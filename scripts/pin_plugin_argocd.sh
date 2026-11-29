@@ -4,12 +4,12 @@
 #
 #   scripts/pin_plugin_argocd.sh <full commit>
 #
-# Writes deploy/kind/plugins/argocd.env (the commit and the digests of the
-# plugin and fake Argo CD images that commit's image workflow published as
-# `sha-<commit>`) and deploy/kind/plugins/argocd-manifest.json (that commit's
-# manifest.json). The pass installs the plugin from that manifest copy and
-# runs both images by digest, so `just test e2e` reads nothing from GitHub;
-# the kind node pulls the two images from ghcr.io. Commit the result.
+# Writes deploy/kind/plugins/argocd.env (the commit and the digest of the
+# plugin image that commit's image workflow published as `sha-<commit>`) and
+# deploy/kind/plugins/argocd-manifest.json (that commit's manifest.json). The
+# pass installs the plugin from that manifest copy and runs the image by
+# digest, so `just test e2e` reads nothing from GitHub; the kind node pulls
+# the image from ghcr.io. Commit the result.
 set -euo pipefail
 commit="${1:?usage: scripts/pin_plugin_argocd.sh <full commit>}"
 case "$commit" in
@@ -29,9 +29,7 @@ digest() {
   esac
 }
 plugin="ghcr.io/scarab-ci/plugin-argocd"
-fake="ghcr.io/scarab-ci/fake-argocd"
 plugin_digest="$(digest "$plugin:sha-$commit")"
-fake_digest="$(digest "$fake:sha-$commit")"
 
 mkdir -p "$dir"
 curl -sfL "https://raw.githubusercontent.com/scarab-ci/plugin-argocd/$commit/manifest.json" \
@@ -49,7 +47,6 @@ cat > "$dir/argocd.env" <<ENV
 # argocd-manifest.json beside this file is that commit's manifest.json.
 PLUGIN_ARGOCD_COMMIT=$commit
 PLUGIN_ARGOCD_IMAGE=$plugin@$plugin_digest
-FAKE_ARGOCD_IMAGE=$fake@$fake_digest
 ENV
 echo "pinned the Argo CD plugin to $commit"
 cat "$dir/argocd.env"

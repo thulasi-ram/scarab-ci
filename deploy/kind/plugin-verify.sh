@@ -3,10 +3,11 @@
 # Argo CD Plugin on a REAL cluster (ADR-0072), on the kind release in its e2e
 # mode, which e2e.sh brought up with plugins on and the dev tag knob:
 #
-#   the published plugin and fake Argo CD images, pinned by digest in
-#   deploy/kind/plugins/argocd.env (scripts/pin_plugin_argocd.sh) → the fake
-#   Argo CD as a Pod and Service in the release namespace (the broker, in the
-#   server Pod, reads it at its Service address) → install the plugin through
+#   the published plugin image, pinned by digest in
+#   deploy/kind/plugins/argocd.env (scripts/pin_plugin_argocd.sh) → a fake
+#   Argo CD (deploy/kind/plugins/fake-argocd.py) as a Pod and Service in the
+#   release namespace (the broker, in the server Pod, reads it at its Service
+#   address) → install the plugin through
 #   the API as an org admin installs any plugin: read its manifest from
 #   `<org>/scarab-libs` on the in-cluster Forgejo (forgejo.sh seeds it from
 #   deploy/kind/plugins/argocd-manifest.json, the pinned commit's copy)
@@ -43,11 +44,13 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/test-env.sh"
 
 org="${PLUGIN_VERIFY_ORG:-acme}"
-# The plugin and fake Argo CD images, by digest, from one commit of
+# The plugin image, by digest, from one commit of
 # github.com/scarab-ci/plugin-argocd.
 # shellcheck source=deploy/kind/plugins/argocd.env
 . "$here/plugins/argocd.env"
 image="$PLUGIN_ARGOCD_IMAGE"
+# The fake Argo CD: plugins/fake-argocd.py in a stock python image.
+fake_image="python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e"
 state="$here/.state"
 # The manifest's copy on the in-cluster Forgejo, at the commit forgejo.sh
 # seeded (an org reads its own repositories through its own connection).
@@ -74,9 +77,10 @@ plugins_ns=scarab-plugins
 echo "    plugin-argocd at $PLUGIN_ARGOCD_COMMIT: $image"
 
 # --- 2. the fake Argo CD in the cluster -------------------------------------
-# A Pod and a Service in the release namespace. The broker, in the server Pod,
-# reads it at the Service's address; this script drives its control API
-# (`/_fake/…`) through a port-forward.
+# plugins/fake-argocd.py, from a ConfigMap, as a Pod and a Service in the
+# release namespace. The broker, in the server Pod, reads it at the
+# Service's address; this script reads its record of requests (`/_fake/…`)
+# through a port-forward.
 fake_name=fake-argocd
 # Set before the fake starts, so no exit path leaves it running. The cluster
 # calls run in subshells, because kc exits when the cluster is gone and that
@@ -84,7 +88,7 @@ fake_name=fake-argocd
 cleanup() {
   local code=$?
   stop_forwards
-  ( kc -n "$ns" delete pod,service "$fake_name" --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
+  ( kc -n "$ns" delete pod,service,configmap "$fake_name" --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
   if [ "$code" -ne 0 ]; then
     echo "---- tail of the server log ----" >&2
     ( kc logs -n "$ns" deploy/"$release" --tail=60 >&2 ) || true
@@ -100,18 +104,25 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 argo_token="verify-$(date +%s)-$RANDOM"
-step "starting the fake Argo CD ($FAKE_ARGOCD_IMAGE)"
-kc -n "$ns" delete pod,service "$fake_name" --ignore-not-found --wait=true >/dev/null
-kc -n "$ns" run "$fake_name" --restart=Never --image="$FAKE_ARGOCD_IMAGE" \
+step "starting the fake Argo CD"
+kc -n "$ns" delete pod,service,configmap "$fake_name" --ignore-not-found --wait=true >/dev/null
+kc -n "$ns" create configmap "$fake_name" --from-file=fake-argocd.py="$here/plugins/fake-argocd.py" >/dev/null
+kc -n "$ns" run "$fake_name" --restart=Never --image="$fake_image" \
   --labels="app=$fake_name" --port=18080 --overrides='{
     "spec": {
       "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
       "containers": [{
-        "name": "'"$fake_name"'", "image": "'"$FAKE_ARGOCD_IMAGE"'",
-        "env": [{"name": "FAKE_ARGOCD_TOKEN", "value": "'"$argo_token"'"}],
+        "name": "'"$fake_name"'", "image": "'"$fake_image"'",
+        "command": ["python3", "-I", "/fake/fake-argocd.py", "--port", "18080"],
+        "env": [
+          {"name": "FAKE_ARGOCD_TOKEN", "value": "'"$argo_token"'"},
+          {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"}
+        ],
         "ports": [{"containerPort": 18080}],
+        "volumeMounts": [{"name": "script", "mountPath": "/fake", "readOnly": true}],
         "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
-      }]
+      }],
+      "volumes": [{"name": "script", "configMap": {"name": "'"$fake_name"'"}}]
     }}' >/dev/null
 kc -n "$ns" expose pod "$fake_name" --port=18080 --target-port=18080 >/dev/null
 kc -n "$ns" wait --for=condition=Ready "pod/$fake_name" --timeout=180s >/dev/null \
