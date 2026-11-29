@@ -128,7 +128,7 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
     );
     assert_eq!(verified["run_id"], "run-1");
 
-    // --- 3. The build library's Step compiles to a rootless-BuildKit Pod. ---
+    // --- 3. The build library's build Step compiles to a rootless-BuildKit Pod. ---
     let ir = scarab_pipeline::compile_with_libraries(
         "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: registry.example/app:1.0, push: \"true\" }\n",
         &scarab_pipeline::Libraries {
@@ -143,12 +143,16 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
         },
     )
     .expect("the build library compiles");
-    let lib_step = ir.steps.iter().find(|s| s.id == "image/image").unwrap();
+    let lib_step = ir
+        .steps
+        .iter()
+        .find(|s| s.id == "image/build[arch=native]")
+        .unwrap();
     assert!(
         !lib_step.registry_auth,
         "the build Step holds no credential"
     );
-    let build_step = StepRun::new(run.clone(), StepId("image/image".into()));
+    let build_step = StepRun::new(run.clone(), StepId("image/build[arch=native]".into()));
     let build_spec = scarab_engine::StepSpec {
         image: lib_step.image.clone(),
         command: lib_step.command.clone(),

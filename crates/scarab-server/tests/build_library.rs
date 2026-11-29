@@ -1,7 +1,8 @@
 //! ADR-0018 (amendment of 2026-11-12): the build library and the two
-//! primitives it uses. The library has two Steps: `image/image` builds in
-//! the sandbox and holds no registry credential, and `image/push` pushes
-//! with `registry_auth: true` and no sandbox.
+//! primitives it uses. The library has one build Step per platform,
+//! `image/build[arch=native]` by default, each building in the sandbox with
+//! no registry credential, and one push Step, `image/push`, with
+//! `registry_auth: true` and no sandbox.
 //!
 //! - `security: { sandbox: rootless-buildkit }` is admitted at Run creation
 //!   only when the library that defines the Step is installed from a source
@@ -155,7 +156,11 @@ async fn trigger(db: &dyn Db, libs: &InMemoryLibraries, event: &Event) -> Trigge
     .unwrap()
 }
 
-/// The stored spec of the build library's Step `id` (`image` or `push`).
+/// The build library's build Step with `platforms` left at `native`.
+const BUILD_STEP: &str = "build[arch=native]";
+
+/// The stored spec of the build library's Step `id` ([`BUILD_STEP`] or
+/// `push`).
 async fn stored(db: &InMemoryDb, run: &RunId, id: &str) -> StepSpec {
     db.step_spec(run, &StepId(format!("image/{id}")))
         .await
@@ -180,8 +185,9 @@ async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
         assert!(out.runs.is_empty(), "{grants:?}: {:?}", out.runs);
         let reason = &out.refused[0].reason;
         assert!(
-            reason.contains("step `image/image` asks for `security.sandbox: rootless-buildkit`")
-                && reason.contains("github.com/thulasi-ram/scarab-ci//libs/build.yaml")
+            reason.contains(
+                "step `image/build[arch=native]` asks for `security.sandbox: rootless-buildkit`"
+            ) && reason.contains("github.com/thulasi-ram/scarab-ci//libs/build.yaml")
                 && reason.contains("does not trust for the build sandbox"),
             "{grants:?}: {reason}"
         );
@@ -191,7 +197,7 @@ async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
     let libs = build_library(&[TrustGrant::BuildSandbox]).await;
     let out = trigger(&db, &libs, &push()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
-    let spec = stored(&db, &out.runs[0], "image").await;
+    let spec = stored(&db, &out.runs[0], BUILD_STEP).await;
     assert_eq!(
         spec.sandbox,
         Some(SandboxConfig {
@@ -248,7 +254,10 @@ async fn forge_credentials_reach_registry_auth_only_by_their_own_grant_and_never
     assert_eq!(auth.forge_library, Some(content_hash(BUILD)));
     assert!(!auth.locked_out);
     // Every grant given, the build Step still holds no credential.
-    assert_eq!(stored(&db, &out.runs[0], "image").await.registry_auth, None);
+    assert_eq!(
+        stored(&db, &out.runs[0], BUILD_STEP).await.registry_auth,
+        None
+    );
 
     let db = InMemoryDb::new();
     let out = trigger(&db, &libs, &fork_pr()).await;
@@ -267,7 +276,7 @@ async fn forge_credentials_reach_registry_auth_only_by_their_own_grant_and_never
 // Launch
 // ---------------------------------------------------------------------------
 
-/// Run `r1`'s build library Step `id` (`image` or `push`), running.
+/// Run `r1`'s build library Step `id` ([`BUILD_STEP`] or `push`), running.
 fn step_run(id: &str) -> StepRun {
     StepRun {
         key: None,
@@ -442,7 +451,7 @@ async fn a_launch_is_refused_once_the_sandbox_trust_is_revoked() {
     let libs = Arc::new(build_library(&[TrustGrant::BuildSandbox]).await);
     let inner = Arc::new(FakeExecutor::new());
     let exec = executor(inner.clone(), libs.clone(), FakeSecrets::new(), false).await;
-    exec.launch(&step_run("image"), &build_spec())
+    exec.launch(&step_run(BUILD_STEP), &build_spec())
         .await
         .expect("trusted for the sandbox: launches");
 
@@ -454,7 +463,7 @@ async fn a_launch_is_refused_once_the_sandbox_trust_is_revoked() {
     let inner = Arc::new(FakeExecutor::new());
     let exec = executor(inner.clone(), libs, FakeSecrets::new(), false).await;
     let err = exec
-        .launch(&step_run("image"), &build_spec())
+        .launch(&step_run(BUILD_STEP), &build_spec())
         .await
         .unwrap_err()
         .to_string();
@@ -462,7 +471,7 @@ async fn a_launch_is_refused_once_the_sandbox_trust_is_revoked() {
         err.contains("no longer trusts") && err.contains("build sandbox"),
         "{err}"
     );
-    let handle = scarab_engine::ports::ExecHandle("fake://r1/image/image/a1".into());
+    let handle = scarab_engine::ports::ExecHandle("fake://r1/image/build[arch=native]/a1".into());
     assert_eq!(inner.launch_count(&handle), 0, "nothing launched");
 }
 
@@ -1050,7 +1059,7 @@ async fn the_registry_auth_secret_does_not_reach_a_step_written_in_the_pipeline_
     );
 }
 
-// Attack: a fork pull request, whose Pipeline is read at the PR head, calls the build library with `push: true` (to a registry that takes anonymous pushes, or one a placement profile's init container logs in to). The removed `build` kind forced `push` off for a fork. Safe outcome: both Steps launch with SCARAB_FORK_PR=true, which the build Step reads to write no layout and export no cache, and the push Step reads to push nothing (`the_build_step_writes_a_layout_only_for_a_push_and_never_for_a_fork` and `the_push_step_does_not_push_when_not_asked_or_for_a_fork` in scarab-executor-k8s); the rendered `push` input stays what the caller wrote, so the decision is Scarab's, not the Pipeline's.
+// Attack: a fork pull request, whose Pipeline is read at the PR head, calls the build library with `push: true` (to a registry that takes anonymous pushes, or one a placement profile's init container logs in to). The removed `build` kind forced `push` off for a fork. Safe outcome: every Step launches with SCARAB_FORK_PR=true, which the build Step reads to write no layout and export no cache, and the push Step reads to push nothing (`the_build_step_writes_a_layout_only_for_a_push_and_never_for_a_fork` and `the_push_step_does_not_push_when_not_asked_or_for_a_fork` in scarab-executor-k8s); the rendered `push` input stays what the caller wrote, so the decision is Scarab's, not the Pipeline's.
 #[tokio::test]
 async fn a_fork_pull_request_build_does_not_push() {
     let env = |spec: &StepSpec, name: &str| {
@@ -1059,7 +1068,7 @@ async fn a_fork_pull_request_build_does_not_push() {
             .find(|(n, _)| n == name)
             .map(|(_, value)| value.clone())
     };
-    for id in ["image", "push"] {
+    for (id, push_var) in [(BUILD_STEP, "SCARAB_BUILD_PUSH"), ("push", "SCARAB_PUSH")] {
         let libs = build_library(&[TrustGrant::BuildSandbox]).await;
         let db = InMemoryDb::new();
         let out = trigger(&db, &libs, &fork_pr()).await;
@@ -1070,7 +1079,7 @@ async fn a_fork_pull_request_build_does_not_push() {
             .await
             .unwrap()
             .expect("the fork's Step renders");
-        assert_eq!(env(&rendered, "SCARAB_BUILD_PUSH").as_deref(), Some("true"));
+        assert_eq!(env(&rendered, push_var).as_deref(), Some("true"), "{id}");
 
         // The launch decorator, over a Run whose recorded trigger is a fork
         // pull request: the stored lock and the trigger both say so.
@@ -1091,7 +1100,7 @@ async fn a_fork_pull_request_build_does_not_push() {
     // A push Run's Steps are told they are not one, and a spec stored
     // without the lock (or written by hand) is still told, from the Run's
     // recorded trigger.
-    for (id, spec) in [("image", build_spec()), ("push", push_spec(false))] {
+    for (id, spec) in [(BUILD_STEP, build_spec()), ("push", push_spec(false))] {
         for fork in [false, true] {
             let libs = build_library(&[TrustGrant::BuildSandbox]).await;
             let inner = Arc::new(FakeExecutor::new());
@@ -1108,46 +1117,8 @@ async fn a_fork_pull_request_build_does_not_push() {
 }
 
 // ---------------------------------------------------------------------------
-// Issue #218: build-multiarch and build-layout
+// Platforms, `push: false` and placement keys
 // ---------------------------------------------------------------------------
-
-const MULTIARCH: &str = include_str!("../../../libs/build-multiarch.yaml");
-const MULTIARCH_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/build-multiarch.yaml@1111111111111111111111111111111111111111";
-const LAYOUT: &str = include_str!("../../../libs/build-layout.yaml");
-const LAYOUT_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/build-layout.yaml@1111111111111111111111111111111111111111";
-
-/// `content`, installed in `acme` as `lib:thulasi-ram::scarab-ci::<name>`
-/// from `source`, which the org trusts with `grants`.
-async fn library_trusted(
-    name: &str,
-    source: &str,
-    content: &str,
-    grants: &[TrustGrant],
-) -> InMemoryLibraries {
-    let libs = InMemoryLibraries::new();
-    install(
-        &libs,
-        &format!("thulasi-ram::scarab-ci::{name}"),
-        source,
-        content,
-    )
-    .await;
-    for grant in grants {
-        libs.trust_source(&TrustedSource {
-            org: "acme".into(),
-            source: trust_key(source).into(),
-            grant: *grant,
-            trusted_by: "amy".into(),
-            trusted_at: 2,
-            step_up_ref: Some("su-1".into()),
-        })
-        .await
-        .unwrap();
-    }
-    libs
-}
 
 /// Triggers the Pipeline `yaml` on `event`.
 async fn trigger_on(
@@ -1170,16 +1141,44 @@ async fn trigger_on(
     .unwrap()
 }
 
-const MULTIARCH_YAML: &str = r#"
+/// The error a push Run of `yaml` fails with when its Pipeline does not
+/// compile: no Run is created.
+async fn compile_error(libs: &InMemoryLibraries, yaml: &str) -> String {
+    let forge = FakeForge::new()
+        .with_file(".scarab/ci.yaml", yaml)
+        .with_commit("refs/heads/main", SHA);
+    let db = InMemoryDb::new();
+    let err = trigger_runs_from_event(
+        &forge,
+        &db,
+        &FakeClock::new(1_000),
+        AdmissionPorts::default().with_libraries(libs),
+        &push(),
+    )
+    .await
+    .expect_err("the Pipeline does not compile")
+    .to_string();
+    assert!(db.list_runs(10).await.unwrap().is_empty(), "no Run: {err}");
+    err
+}
+
+/// The build library for two listed platforms, pushed: two build Steps and
+/// one push Step.
+const TWO_PLATFORMS_YAML: &str = r#"
 on:
   push: {}
   pull_request: {}
 steps:
   - id: x
-    invoke: lib:thulasi-ram::scarab-ci::build-multiarch
+    invoke: lib:thulasi-ram::scarab-ci::build
     with:
       image: "ghcr.io/acme/web:${{ event.sha }}"
+      platforms: linux/amd64,linux/arm64
+      push: true
 "#;
+
+/// The two build Steps [`TWO_PLATFORMS_YAML`] compiles to.
+const TWO_BUILDS: [&str; 2] = ["build[arch=linux/amd64]", "build[arch=linux/arm64]"];
 
 /// The stored spec of the Step `x/<id>`.
 async fn spec(db: &InMemoryDb, run: RunId, id: &str) -> StepSpec {
@@ -1189,22 +1188,40 @@ async fn spec(db: &InMemoryDb, run: RunId, id: &str) -> StepSpec {
         .unwrap_or_else(|| panic!("no Step x/{id}"))
 }
 
-/// build-multiarch's two builds run in the sandbox, so its source needs the
-/// build-sandbox trust; its push Step is the only one that may receive the
-/// registry credential, and receives it only by the registry-credential
-/// trust. A fork pull request's Run builds and is locked out of the
-/// credential.
+/// The build library compiled for `yaml`, as Run creation compiles it.
+fn compiled(yaml: &str) -> scarab_pipeline::PipelineIr {
+    scarab_pipeline::compile_with_libraries(
+        yaml,
+        &scarab_pipeline::Libraries {
+            installed: std::collections::BTreeMap::from([(
+                "thulasi-ram::scarab-ci::build".to_string(),
+                scarab_pipeline::InstalledLibrary {
+                    content: BUILD.into(),
+                    source: BUILD_SOURCE.into(),
+                },
+            )]),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("the Pipeline compiles: {e:?}\n{yaml}"))
+}
+
+/// Issue #218: with two listed platforms every build Step runs in the
+/// sandbox, so the source needs the build-sandbox trust; the push Step is
+/// the only one that may receive the registry credential, and receives it
+/// only by the registry-credential trust. A fork pull request's Run builds
+/// and is locked out of the credential.
 #[tokio::test]
-async fn the_multiarch_library_needs_both_trust_grants() {
+async fn two_platforms_need_both_trust_grants() {
     for grants in [&[][..], &[TrustGrant::RegistryCredential][..]] {
-        let libs = library_trusted("build-multiarch", MULTIARCH_SOURCE, MULTIARCH, grants).await;
+        let libs = build_library(grants).await;
         let db = InMemoryDb::new();
-        let out = trigger_on(&db, &libs, MULTIARCH_YAML, &push()).await;
+        let out = trigger_on(&db, &libs, TWO_PLATFORMS_YAML, &push()).await;
         assert!(out.runs.is_empty(), "{grants:?}: {:?}", out.runs);
         let reason = &out.refused[0].reason;
         assert!(
             reason.contains("asks for `security.sandbox: rootless-buildkit`")
-                && reason.contains("libs/build-multiarch.yaml")
+                && reason.contains("libs/build.yaml")
                 && reason.contains("does not trust for the build sandbox"),
             "{grants:?}: {reason}"
         );
@@ -1213,18 +1230,12 @@ async fn the_multiarch_library_needs_both_trust_grants() {
     let sandboxed = Some(SandboxConfig {
         sandbox: scarab_pipeline::Sandbox::RootlessBuildkit,
         org: "acme".into(),
-        library: content_hash(MULTIARCH),
+        library: content_hash(BUILD),
     });
     // The sandbox alone: the push Step is admitted with no credential.
-    let libs = library_trusted(
-        "build-multiarch",
-        MULTIARCH_SOURCE,
-        MULTIARCH,
-        &[TrustGrant::BuildSandbox],
-    )
-    .await;
+    let libs = build_library(&[TrustGrant::BuildSandbox]).await;
     let db = InMemoryDb::new();
-    let out = trigger_on(&db, &libs, MULTIARCH_YAML, &push()).await;
+    let out = trigger_on(&db, &libs, TWO_PLATFORMS_YAML, &push()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
     let push_step = spec(&db, out.runs[0].clone(), "push").await;
     let auth = push_step.registry_auth.expect("registry_auth");
@@ -1232,18 +1243,12 @@ async fn the_multiarch_library_needs_both_trust_grants() {
 
     // Both grants: the builds run sandboxed with no credential, the push
     // Step unsandboxed with it, as uid 1000.
-    let libs = library_trusted(
-        "build-multiarch",
-        MULTIARCH_SOURCE,
-        MULTIARCH,
-        &[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential],
-    )
-    .await;
+    let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
     let db = InMemoryDb::new();
-    let out = trigger_on(&db, &libs, MULTIARCH_YAML, &push()).await;
+    let out = trigger_on(&db, &libs, TWO_PLATFORMS_YAML, &push()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
     let run = out.runs[0].clone();
-    for arch in ["build[arch=linux/amd64]", "build[arch=linux/arm64]"] {
+    for arch in TWO_BUILDS {
         let build = spec(&db, run.clone(), arch).await;
         assert_eq!(build.sandbox, sandboxed, "{arch}");
         assert_eq!(build.registry_auth, None, "{arch} holds no credential");
@@ -1253,15 +1258,15 @@ async fn the_multiarch_library_needs_both_trust_grants() {
     assert_eq!(push_step.run_as_user, Some(1000));
     assert!(!push_step.run_as_root);
     let auth = push_step.registry_auth.expect("registry_auth");
-    assert_eq!(auth.library, Some(content_hash(MULTIARCH)));
+    assert_eq!(auth.library, Some(content_hash(BUILD)));
     assert!(!auth.locked_out);
 
     // A fork pull request: admitted to build, locked out of the credential.
     let db = InMemoryDb::new();
-    let out = trigger_on(&db, &libs, MULTIARCH_YAML, &fork_pr()).await;
+    let out = trigger_on(&db, &libs, TWO_PLATFORMS_YAML, &fork_pr()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
     let run = out.runs[0].clone();
-    for arch in ["build[arch=linux/amd64]", "build[arch=linux/arm64]"] {
+    for arch in TWO_BUILDS {
         assert_eq!(spec(&db, run.clone(), arch).await.registry_auth, None);
     }
     let auth = spec(&db, run, "push")
@@ -1274,48 +1279,147 @@ async fn the_multiarch_library_needs_both_trust_grants() {
     );
 }
 
-/// build-layout writes the image into the workspace and pushes nothing: it
-/// needs the build-sandbox trust and no registry trust, and none of its
-/// Steps asks for the registry credential.
+/// A build with `push` left at its default `false` (the check that a
+/// Dockerfile builds, which build-layout's one Step was used for too) is
+/// admitted with the build-sandbox trust alone. Its push Step still exists
+/// and is still the only Step that asks for `registry_auth`, for one
+/// platform and for two; it renders `SCARAB_PUSH=false`, so it pushes
+/// nothing and writes no result.
 #[tokio::test]
-async fn build_layout_needs_no_registry_trust() {
-    let yaml = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build-layout\n";
-    let libs = library_trusted("build-layout", LAYOUT_SOURCE, LAYOUT, &[]).await;
-    let db = InMemoryDb::new();
-    let out = trigger_on(&db, &libs, yaml, &push()).await;
-    assert!(out.runs.is_empty(), "{:?}", out.runs);
-    assert!(
-        out.refused[0]
-            .reason
-            .contains("does not trust for the build sandbox"),
-        "{}",
-        out.refused[0].reason
-    );
+async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_for_a_credential() {
+    let native = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: ghcr.io/acme/web }\n";
+    let listed = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: ghcr.io/acme/web, platforms: \"linux/amd64 linux/arm64\" }\n";
+    for (yaml, builds) in [(native, &[BUILD_STEP][..]), (listed, &TWO_BUILDS[..])] {
+        let ir = compiled(yaml);
+        let mut ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
+        ids.sort();
+        let mut want: Vec<String> = builds.iter().map(|b| format!("x/{b}")).collect();
+        want.push("x/push".into());
+        assert_eq!(ids, want);
+        let credentialed: Vec<&str> = ir
+            .steps
+            .iter()
+            .filter(|s| s.registry_auth)
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(credentialed, ["x/push"], "{yaml}");
+        assert_eq!(
+            ir.ir_version,
+            scarab_pipeline::IR_VERSION_INSTANCES,
+            "a matrix from an input and `map` compile at IR 4"
+        );
 
-    let libs = library_trusted(
-        "build-layout",
-        LAYOUT_SOURCE,
-        LAYOUT,
-        &[TrustGrant::BuildSandbox],
+        let libs = build_library(&[]).await;
+        let db = InMemoryDb::new();
+        let out = trigger_on(&db, &libs, yaml, &push()).await;
+        assert!(out.runs.is_empty(), "{:?}", out.runs);
+        assert!(
+            out.refused[0]
+                .reason
+                .contains("does not trust for the build sandbox"),
+            "{}",
+            out.refused[0].reason
+        );
+
+        let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+        let db = InMemoryDb::new();
+        let out = trigger_on(&db, &libs, yaml, &push()).await;
+        assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
+        let run = out.runs[0].clone();
+        for b in builds {
+            let build = spec(&db, run.clone(), b).await;
+            assert_eq!(
+                build.sandbox,
+                Some(SandboxConfig {
+                    sandbox: scarab_pipeline::Sandbox::RootlessBuildkit,
+                    org: "acme".into(),
+                    library: content_hash(BUILD),
+                }),
+                "{b}"
+            );
+            assert_eq!(build.registry_auth, None, "{b}");
+        }
+        let push_id = StepId("x/push".into());
+        let push_step = spec(&db, run.clone(), "push").await;
+        assert_eq!(push_step.sandbox, None);
+        assert!(push_step.registry_auth.is_some());
+        let rendered = scarab_engine::render::render_launch_spec(&db, &run, &push_id, push_step)
+            .await
+            .unwrap()
+            .expect("the push Step renders with no build results");
+        let push_env = rendered
+            .env
+            .iter()
+            .find(|(n, _)| n == "SCARAB_PUSH")
+            .map(|(_, v)| v.as_str());
+        assert_eq!(push_env, Some("false"));
+    }
+}
+
+/// `native` names the node's own platform and is not mixed with a listed
+/// one: such a `platforms` value fails its `validate:` rule, and the
+/// Pipeline does not compile.
+#[tokio::test]
+async fn native_mixed_with_a_listed_platform_is_refused() {
+    let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+    let err = compile_error(
+        &libs,
+        "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: ghcr.io/acme/web, platforms: \"native,linux/arm64\" }\n",
     )
     .await;
-    let db = InMemoryDb::new();
-    let out = trigger_on(&db, &libs, yaml, &push()).await;
-    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
-    let spec = db
-        .step_spec(&out.runs[0], &StepId("x/image".into()))
-        .await
-        .unwrap()
-        .expect("the build-layout Step");
-    assert_eq!(
-        spec.sandbox,
-        Some(SandboxConfig {
-            sandbox: scarab_pipeline::Sandbox::RootlessBuildkit,
-            org: "acme".into(),
-            library: content_hash(LAYOUT),
-        })
+    assert!(
+        err.contains(
+            "input `platforms` for library `lib:thulasi-ram::scarab-ci::build`: failed validation"
+        ),
+        "{err}"
     );
-    assert_eq!(spec.registry_auth, None);
+}
+
+/// The build Step is `build`, so an invoke's placement map routes it with
+/// `build:` (every build Step) or a coordinate key (one build Step, here
+/// `build[arch=native]`). The key `image:` of the library's earlier version
+/// names a Step the library no longer has and fails the Pipeline.
+#[tokio::test]
+async fn the_placement_map_routes_build_and_refuses_the_old_image_key() {
+    let yaml = |map: &str| {
+        format!(
+            "on: {{ push: {{}} }}\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    placement_profiles: {map}\n    with: {{ image: ghcr.io/acme/web }}\n"
+        )
+    };
+    let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+
+    let err = compile_error(
+        &libs,
+        &yaml("{ image: [arm64-builders], push: [ecr-push] }"),
+    )
+    .await;
+    assert!(
+        err.contains(
+            "step `x`: `placement_profiles` names step `image`, which library \
+             `lib:thulasi-ram::scarab-ci::build` does not have"
+        ),
+        "{err}"
+    );
+
+    for map in [
+        "{ build: [arm64-builders], push: [ecr-push] }",
+        "{ \"build[arch=native]\": [arm64-builders], push: [ecr-push] }",
+    ] {
+        let db = InMemoryDb::new();
+        let out = trigger_on(&db, &libs, &yaml(map), &push()).await;
+        assert_eq!(out.runs.len(), 1, "{map}: {:?}", out.refused);
+        let run = out.runs[0].clone();
+        assert_eq!(
+            spec(&db, run.clone(), BUILD_STEP).await.placement_profiles,
+            ["arm64-builders"],
+            "{map}"
+        );
+        assert_eq!(
+            spec(&db, run, "push").await.placement_profiles,
+            ["ecr-push"],
+            "{map}"
+        );
+    }
 }
 
 /// A run.create Policy reads each build instance as a Step of its own,
@@ -1325,23 +1429,17 @@ async fn build_layout_needs_no_registry_trust() {
 #[tokio::test]
 async fn policy_input_for_an_instance_is_a_plain_list() {
     use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
-    let libs = library_trusted(
-        "build-multiarch",
-        MULTIARCH_SOURCE,
-        MULTIARCH,
-        &[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential],
-    )
-    .await;
+    let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
     let yaml = r#"
 on: { push: {} }
 steps:
   - id: app
-    invoke: lib:thulasi-ram::scarab-ci::build-multiarch
+    invoke: lib:thulasi-ram::scarab-ci::build
     placement_profiles:
       "build[arch=linux/amd64]": [amd64]
       "build[arch=linux/arm64]": [arm64]
       push: [ecr-push]
-    with: { image: "ghcr.io/acme/web:1" }
+    with: { image: "ghcr.io/acme/web:1", platforms: "linux/amd64,linux/arm64", push: true }
 "#;
     for (when, matches) in [
         (

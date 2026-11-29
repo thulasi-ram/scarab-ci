@@ -18,6 +18,65 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **One build library replaces the four image libraries.** `libs/build.yaml`
+  (`lib:thulasi-ram::scarab-ci::build`) now builds for the node's own platform or for each
+  platform you list, and pushes when asked; `libs/build-multiarch.yaml`,
+  `libs/build-layout.yaml` and `libs/image-index.yaml` are no longer in Scarab's repository.
+  The changes take effect when an org admin re-installs `libs/build.yaml` at this release's
+  commit. Then remove the `build-multiarch`, `build-layout` and `image-index` installations;
+  trust given to their sources does not reach `libs/build.yaml`.
+  - New inputs: `platforms` (default `native`: one build step for the node's own platform, with
+    no architecture check; or `linux/<arch>[/<variant>]` values separated by commas or spaces,
+    one build step each, each refusing a node of another architecture; `native` cannot be mixed
+    with a listed platform), `extra_tags` and `arch_tags` (default `true`, no effect with one
+    platform). The other inputs are unchanged; `push` still defaults to `false`. One
+    exception: with `push: true`, an `image` that names a digest (`…@sha256:…`) was handed to
+    crane as written; the push step now refuses it (exit 2) after the builds ran. An `image`
+    with no tag is still pushed to `latest`, and now so is an index of two or more platforms,
+    where `build-multiarch` refused an `image` with no tag.
+  - Step ids change from `<id>/image` to `<id>/build[arch=native]` (or
+    `<id>/build[arch=linux/arm64]` and so on); `<id>/push` is unchanged and `needs: [<id>]`
+    still reaches it. A Policy or a step that names `<id>/image` needs the new id.
+  - The `image` output (BuildKit's metadata) is gone: a matrix step's results cannot be
+    exported, so `outputs.<id>.image` is a compile error. `outputs.<id>.push` stays, set only
+    when pushed: the image's digest with one platform, the index's with two or more.
+  - In a placement map, the key `image:` fails to compile (``names step `image`, which library
+    `lib:thulasi-ram::scarab-ci::build` does not have``). Write `build:`, or a coordinate key such
+    as `"build[arch=native]"`. `push:` is unchanged.
+  - With `push: false` the build steps keep the image in BuildKit and the push step does
+    nothing. With `push: true` and one platform the push step pushes the image by digest and
+    tags it with `image`'s tag and `extra_tags`; with two or more it pushes every image, an index
+    under the tag, the arch tags and the extra tags on the index.
+  - With `push: false` each build step still publishes its own `image` result (BuildKit's
+    metadata, with no `layout`), and the push step writes no result. With `push: false`, or on
+    a fork pull request's Run, the push step no longer removes `.scarab-build` from its
+    workspace, as the old push step did; the build steps write nothing there in either case.
+  - With one platform the push step now checks the whole layout before it pushes: every blob
+    the manifest names (the config and each layer) must be in the layout and hash to its name,
+    and a manifest that names a `subject` or is itself an index is refused. It does not read the
+    image's platform, so a config with a label such as `architecture=x86_64` pushes as before.
+  - Every Pipeline that invokes the library compiles to IR version 4, one platform included.
+    Upgrade every server replica before an org re-installs the library; a server older than
+    0.8.0 cannot read IR version 4 and refuses each Run that invokes it. To roll the server
+    back, first put the library back.
+  - A `build-multiarch` invoke becomes `invoke: lib:thulasi-ram::scarab-ci::build` with
+    `platforms: linux/amd64,linux/arm64` and `push: true` (its default platforms, and it always
+    pushed); step ids, coordinate keys and `outputs.<id>.push` stay the same. A
+    `build-multiarch` invoke that listed one platform pushed an index; the build library pushes
+    a plain image, so `push.digest` is now the image's digest.
+  - `build-layout` builds joined by `image-index` with `layouts` become one build invoke with the
+    platforms listed and `push: true`. `image-index` with `images` (joining images already
+    pushed) has no replacement yet.
+  - An `ecr-push` Policy copied from the docs lists the removed libraries' sources; it needs only
+    `libs/build.yaml`.
+
+  See
+  [Building an image](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#building-an-image),
+  [Building a multi-architecture image](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)
+  and the chart README, "Upgrading from 0.9.0".
+
 ## [0.9.0] - 2026-11-28
 
 ### Breaking changes

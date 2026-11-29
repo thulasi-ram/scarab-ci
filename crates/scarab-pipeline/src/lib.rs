@@ -11551,12 +11551,16 @@ mod tests {
         );
     }
 
-    /// `libs/build.yaml` installs and compiles to two Steps: `image/image`
-    /// builds in the sandbox and holds no registry credential, and
-    /// `image/push` needs it, holds the credential, has no sandbox and runs
-    /// as uid 1000, not root. Both take every input
-    /// through env; the invoke exposes both results; a list of placement
-    /// profiles reaches both Steps and a map routes each list to its Step.
+    /// `libs/build.yaml` installs and, with the default `platforms`
+    /// (`native`), compiles to two Steps: `image/build[arch=native]` builds
+    /// in the sandbox and holds no registry credential, and `image/push`
+    /// needs it, holds the credential, has no sandbox and runs as uid 1000,
+    /// not root. Both take every input through env; the invoke exposes the
+    /// push Step's result alone; a list of placement profiles reaches both
+    /// Steps, and a map routes each list to its Step by the authored id
+    /// (`build`) or by the coordinate (`build[arch=native]`). The map key
+    /// `image`, the build Step's id before it became a matrix Step, is
+    /// refused, and so is a reader of the dropped `image` output.
     #[test]
     fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
         check_installed_library(
@@ -11587,17 +11591,19 @@ mod tests {
                 image: busybox
                 needs: [image]
                 env:
-                  - [BUILT, "${{{{ outputs.image.image }}}}"]
                   - [PUSHED, "${{{{ outputs.image.push }}}}"]
             "#
                 ),
                 &with_build_library(),
             )
-            .unwrap()
         };
-        let ir = compile("[arm64]");
+        let ir = compile("[arm64]").unwrap();
         let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap().clone();
-        let (build, push) = (step("image/image"), step("image/push"));
+        assert_eq!(
+            ir.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["src", "image/build[arch=native]", "image/push", "deploy"]
+        );
+        let (build, push) = (step("image/build[arch=native]"), step("image/push"));
         assert_eq!(build.sandbox(), Some(Sandbox::RootlessBuildkit));
         assert!(!build.registry_auth, "the build Step holds no credential");
         assert!(push.registry_auth);
@@ -11608,7 +11614,7 @@ mod tests {
         assert_eq!(push_sec.run_as_user, Some(1000));
         assert!(!push_sec.run_as_root && !push_sec.runs_as_root());
         assert!(push_sec.is_baseline());
-        assert_eq!(push.needs.0, vec!["image/image".to_string()]);
+        assert_eq!(push.needs.0, vec!["image/build[arch=native]".to_string()]);
         assert_eq!(build.needs.0, vec!["src".to_string()]);
         for s in [&build, &push] {
             assert!(s.from_installed_library());
@@ -11627,21 +11633,48 @@ mod tests {
         assert!(push
             .image
             .starts_with("gcr.io/go-containerregistry/crane:debug@sha256:"));
-        let mut needs = step("deploy").needs.0;
-        needs.sort();
         assert_eq!(
-            needs,
-            ["image/image", "image/push"],
-            "a reader of both outputs needs both Steps"
+            step("deploy").needs.0,
+            ["image/push"],
+            "a reader of the output needs the push Step alone"
         );
 
-        let ir = compile("{ image: [arm64-builders, build-cache], push: [ecr-push] }");
-        let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap().clone();
-        assert_eq!(
-            step("image/image").placement_profiles,
-            vec!["arm64-builders", "build-cache"]
+        for map in [
+            "{ build: [arm64-builders, build-cache], push: [ecr-push] }",
+            r#"{ "build[arch=native]": [arm64-builders, build-cache], push: [ecr-push] }"#,
+        ] {
+            let ir = compile(map).unwrap();
+            let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap().clone();
+            assert_eq!(
+                step("image/build[arch=native]").placement_profiles,
+                vec!["arm64-builders", "build-cache"],
+                "{map}"
+            );
+            assert_eq!(
+                step("image/push").placement_profiles,
+                vec!["ecr-push"],
+                "{map}"
+            );
+        }
+        match compile("{ image: [arm64-builders], push: [ecr-push] }") {
+            Err(PipelineError::Validation(errs)) => assert!(
+                errs.iter().any(|e| e
+                    == "step `image`: `placement_profiles` names step `image`, which library \
+                        `lib:thulasi-ram::scarab-ci::build` does not have"),
+                "{errs:?}"
+            ),
+            other => panic!("the old `image` key compiled: {other:?}"),
+        }
+        let errs = library_errors(
+            "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    \
+             with: { image: registry.example/app:1 }\n  - id: deploy\n    image: busybox\n    \
+             needs: [image]\n    env: [[BUILT, \"${{ outputs.image.image }}\"]]\n",
+            &with_build_library(),
         );
-        assert_eq!(step("image/push").placement_profiles, vec!["ecr-push"]);
+        assert!(
+            errs.iter().any(|e| e.contains("outputs.image.image")),
+            "the dropped `image` output was read: {errs:?}"
+        );
     }
 
     /// The build library never asks BuildKit for an insecure entitlement:
@@ -11659,8 +11692,8 @@ mod tests {
         }
         let lib: PipelineIr = serde_yaml::from_str(BUILD_LIBRARY).unwrap();
         let by_id = |id: &str| lib.steps.iter().find(|s| s.id == id).unwrap();
-        assert!(!by_id("image").registry_auth);
-        assert_eq!(by_id("image").sandbox(), Some(Sandbox::RootlessBuildkit));
+        assert!(!by_id("build").registry_auth);
+        assert_eq!(by_id("build").sandbox(), Some(Sandbox::RootlessBuildkit));
         assert!(by_id("push").registry_auth);
         assert_eq!(by_id("push").sandbox(), None);
         assert_eq!(
@@ -11669,7 +11702,7 @@ mod tests {
                 .filter(|s| s.registry_auth || s.sandbox().is_some())
                 .map(|s| s.id.as_str())
                 .collect::<Vec<_>>(),
-            ["image", "push"]
+            ["build", "push"]
         );
     }
 
@@ -12057,7 +12090,11 @@ mod tests {
             &with_build_library(),
         )
         .unwrap();
-        let step = ir.steps.iter().find(|s| s.id == "image/image").unwrap();
+        let step = ir
+            .steps
+            .iter()
+            .find(|s| s.id == "image/build[arch=native]")
+            .unwrap();
         let launch = |args: &str| {
             let results = Results::from([(
                 "meta".to_string(),
@@ -12095,21 +12132,23 @@ mod tests {
         );
     }
 
-    /// The push Step receives the digest BuildKit reported for the image the
-    /// build Step built (`containerimage.digest` in its `image` result) as
-    /// `SCARAB_BUILD_DIGEST`, and an empty value when the build Step
-    /// published no such result, so that the Step's script, not the
-    /// template, decides what a missing digest means.
+    /// The push Step receives the layout and the digest the build Step
+    /// reported (the `layout` and `digest` keys of its `image` result) as
+    /// one `SCARAB_PUSH_LAYOUTS` line, and a line naming the build's
+    /// platform when the result lacks either, so that the Step's script, not
+    /// the template, decides what a missing layout means. The count of
+    /// build Steps is one.
     #[test]
-    fn the_push_step_receives_the_digest_the_build_step_reported() {
+    fn the_push_step_receives_the_layout_and_digest_the_build_step_reported() {
         let ir = compile_with_libraries(
             "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    \
              with: { image: registry.example/app:1, push: \"true\" }\n",
             &with_build_library(),
         )
         .unwrap();
+        let build = "image/build[arch=native]";
         let push = ir.steps.iter().find(|s| s.id == "image/push").unwrap();
-        assert_eq!(push.needs.0, vec!["image/image".to_string()]);
+        assert_eq!(push.needs.0, vec![build.to_string()]);
         let launch = |results: &Results| {
             render(
                 Templates {
@@ -12129,32 +12168,35 @@ mod tests {
             .unwrap()
             .env
             .into_iter()
-            .collect::<BTreeMap<_, _>>()["SCARAB_BUILD_DIGEST"]
-                .clone()
+            .collect::<BTreeMap<_, _>>()
         };
         let digest = format!("sha256:{}", "ab".repeat(32));
+        let layout = format!("/workspace/.scarab-build/{}/oci", "0".repeat(32));
         let built = |image: serde_json::Value| {
             Results::from([(
-                "image/image".to_string(),
+                build.to_string(),
                 BTreeMap::from([("image".to_string(), image)]),
             )])
         };
-        assert_eq!(
-            launch(&built(json!({
-                "containerimage.digest": digest,
-                "containerimage.descriptor": { "digest": digest, "size": 2 },
-            }))),
-            digest
-        );
-        assert_eq!(launch(&built(json!({ "image.name": "x" }))), "");
-        assert_eq!(launch(&Results::new()), "");
-        assert_eq!(
-            launch(&Results::from([(
-                "image/image".to_string(),
-                BTreeMap::new()
-            )])),
-            ""
-        );
+        let env = launch(&built(json!({
+            "containerimage.digest": digest,
+            "digest": digest,
+            "layout": layout,
+        })));
+        assert_eq!(env["SCARAB_PUSH_LAYOUTS"], format!("{layout} {digest}"));
+        assert_eq!(env["SCARAB_PUSH_LAYOUT_COUNT"], "1");
+        assert_eq!(env["SCARAB_PUSH"], "true");
+        let none = "(native wrote no layout)";
+        for results in [
+            built(json!({ "containerimage.digest": digest, "digest": digest })),
+            built(json!({ "image.name": "x" })),
+            Results::new(),
+            Results::from([(build.to_string(), BTreeMap::new())]),
+        ] {
+            let env = launch(&results);
+            assert_eq!(env["SCARAB_PUSH_LAYOUTS"], none, "{results:?}");
+            assert_eq!(env["SCARAB_PUSH_LAYOUT_COUNT"], "1");
+        }
     }
 
     // Attack: a branch name (git allows `,` and `=`) templated into the build library's `image` and `cache_name` adds buildctl output options to the build Step, or crane arguments to the push Step, when it launches. Safe outcome: the rendered value fails the input's `validate:` rule and the launch of either Step is refused; a plain branch renders.
@@ -12197,7 +12239,7 @@ mod tests {
             )
             .map(|r| r.env.into_iter().collect::<BTreeMap<_, _>>())
         };
-        for id in ["image/image", "image/push"] {
+        for id in ["image/build[arch=native]", "image/push"] {
             for branch in [
                 "main,push=true",
                 "main,registry.insecure=true",
@@ -12209,12 +12251,13 @@ mod tests {
                 assert!(launch(id, branch).is_err(), "{id}: {branch:?} rendered");
             }
         }
-        let env = launch("image/image", "main").unwrap();
+        let env = launch("image/build[arch=native]", "main").unwrap();
         assert_eq!(env["SCARAB_BUILD_IMAGE"], "registry.example/app:main");
         assert_eq!(env["SCARAB_BUILD_CACHE_NAME"], "app/main");
+        assert_eq!(env["SCARAB_BUILD_PLATFORM"], "native");
         let env = launch("image/push", "main").unwrap();
-        assert_eq!(env["SCARAB_BUILD_IMAGE"], "registry.example/app:main");
-        assert_eq!(env["SCARAB_BUILD_PUSH"], "true");
+        assert_eq!(env["SCARAB_PUSH_IMAGE"], "registry.example/app:main");
+        assert_eq!(env["SCARAB_PUSH"], "true");
     }
 
     /// No Pipeline or library Step may set the env Scarab uses to tell a
@@ -12856,8 +12899,9 @@ steps:
         assert!(!errs[0].contains("ADR"), "{}", errs[0]);
 
         // The suggestion pastes in: with it in place of the old Step, the
-        // Pipeline compiles against the build library, and the downstream
-        // read of `outputs.img.image` still resolves to its build Step.
+        // Pipeline compiles against the build library once the downstream
+        // read of `outputs.img.image` (BuildKit's metadata, which the
+        // library no longer exports) reads `outputs.img.push` instead.
         // Indented four spaces in the message; two under `steps:` here.
         let replacement: String = errs[0]
             .lines()
@@ -12876,15 +12920,30 @@ steps:
             &PIPELINE_0_3_2[..start],
             &PIPELINE_0_3_2[end..]
         );
+        match compile_with_libraries(&pasted, &with_clone_and_build()) {
+            Err(PipelineError::Validation(errs)) => assert_eq!(
+                errs,
+                [
+                    "step `deploy`: references undeclared output `outputs.img.image` (library \
+                  `lib:thulasi-ram::scarab-ci::build` exposes: [push])"
+                ]
+            ),
+            other => panic!("the read of the dropped `image` output compiled: {other:?}"),
+        }
+        let pasted = pasted.replace("outputs.img.image", "outputs.img.push");
         let ir = compile_with_libraries(&pasted, &with_clone_and_build())
             .unwrap_or_else(|e| panic!("{e:?}\n{pasted}"));
-        let build = ir.steps.iter().find(|s| s.id == "img/image").unwrap();
+        let build = ir
+            .steps
+            .iter()
+            .find(|s| s.id == "img/build[arch=native]")
+            .unwrap();
         assert_eq!(build.needs.0, vec!["checkout/git".to_string()]);
         assert_eq!(build.placement_profiles, vec!["arm64", "big"]);
         assert_eq!(build.timeout, Some(1800));
         assert_eq!(build.resources.cpu_millis, Some(2000));
         let deploy = ir.steps.iter().find(|s| s.id == "deploy").unwrap();
-        assert!(deploy.needs.0.contains(&"img/image".to_string()));
+        assert_eq!(deploy.needs.0, ["img/push"]);
     }
 
     /// The smallest `build:` Steps get one diagnostic each too: one with no
@@ -13392,12 +13451,13 @@ steps:
         for step in ir
             .steps
             .iter()
-            // The library's build Step; its push Step names no context.
+            // The library's build Steps (one per platform, `<invoke>/build[arch=…]`);
+            // its push Step names no context.
             .filter(|s| {
                 s.origin
                     .iter()
                     .any(|l| l.name == "thulasi-ram::scarab-ci::build")
-                    && s.id.ends_with("/image")
+                    && s.id.contains("/build[arch=")
             })
         {
             builds += 1;

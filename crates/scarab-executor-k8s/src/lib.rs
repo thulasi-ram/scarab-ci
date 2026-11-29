@@ -11659,10 +11659,47 @@ mod tests {
         );
     }
 
-    /// The `/bin/sh -c` script of `libs/build.yaml`'s Step `id` (`image` or
-    /// `push`), as the compiler hands it to the executor.
+    /// The build Step `libs/build.yaml` makes for an invoke `image` with the
+    /// default `platforms` (`native`).
+    #[cfg(unix)]
+    const BUILD_STEP: &str = "image/build[arch=native]";
+
+    /// A `given` value the build harness removes from the env instead of
+    /// setting.
+    #[cfg(unix)]
+    const UNSET: &str = "\u{0}unset";
+
+    /// The `/bin/sh -c` script of `libs/build.yaml`'s Step `image/<id>`
+    /// (`build[arch=native]` or `push`), as the compiler hands it to the
+    /// executor. The scripts are the same for every `platforms`: the
+    /// platform reaches a build Step through its env.
     #[cfg(unix)]
     fn build_library_script(id: &str) -> String {
+        let command = build_library_step(id).command;
+        assert_eq!(command.len(), 3, "{command:?}");
+        assert!(
+            command[0].ends_with("/sh") && command[1] == "-c",
+            "{command:?}"
+        );
+        command[2].clone()
+    }
+
+    /// The names of the env variables `libs/build.yaml`'s Step `image/<id>`
+    /// sets, so a harness that sets them by hand can check it sets the
+    /// names the library uses.
+    #[cfg(unix)]
+    fn build_library_env(id: &str) -> Vec<String> {
+        build_library_step(id)
+            .env
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// `libs/build.yaml`'s Step `image/<id>`, compiled for an invoke `image`
+    /// of `registry.example/app:1`.
+    #[cfg(unix)]
+    fn build_library_step(id: &str) -> scarab_pipeline::StepSpec {
         let lib = include_str!("../../../libs/build.yaml");
         let ir = scarab_pipeline::compile_with_libraries(
             "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: registry.example/app:1 }\n",
@@ -11678,18 +11715,10 @@ mod tests {
             },
         )
         .unwrap();
-        let step = ir
-            .steps
-            .iter()
+        ir.steps
+            .into_iter()
             .find(|s| s.id == format!("image/{id}"))
-            .unwrap();
-        let command = &step.command;
-        assert_eq!(command.len(), 3, "{command:?}");
-        assert!(
-            command[0].ends_with("/sh") && command[1] == "-c",
-            "{command:?}"
-        );
-        command[2].clone()
+            .unwrap_or_else(|| panic!("no Step image/{id}"))
     }
 
     /// The build Step's script from `libs/build.yaml`, pointed at a temp
@@ -11733,7 +11762,9 @@ mod tests {
     /// script's `/scarab/results` is `results/` in the temp dir, so it asks
     /// BuildKit for its metadata and extends it; without, the host has no
     /// `/scarab/results` and no metadata is asked for. `SCARAB_STEP` is
-    /// `image/image` unless a case gives another.
+    /// [`BUILD_STEP`] and `SCARAB_BUILD_PLATFORM` is `native`, as the
+    /// library renders them for that Step, unless a case gives another; a
+    /// value of [`UNSET`] removes the variable.
     #[cfg(unix)]
     fn build_script_harness(
         results: bool,
@@ -11743,7 +11774,9 @@ mod tests {
     ) {
         use std::os::unix::fs::PermissionsExt;
 
-        let script = build_library_script("image");
+        let id = BUILD_STEP.trim_start_matches("image/");
+        let script = build_library_script(id);
+        let env = build_library_env(id);
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let ws = base.join("workspace");
@@ -11821,25 +11854,38 @@ exit "${{STUB_EXIT:-0}}"
                 "STUB_EXIT",
                 "STUB_UNAME",
                 "STUB_UNAME_EXIT",
-                "SCARAB_BUILD_CACHE_PER_ARCH",
-                "SCARAB_BUILD_PLATFORM",
             ] {
                 cmd.env_remove(name);
             }
             for (name, value) in [
                 ("SCARAB_BUILD_IMAGE", "registry.example/app:1"),
                 ("SCARAB_BUILD_PUSH", "false"),
+                ("SCARAB_BUILD_PLATFORM", "native"),
                 ("SCARAB_BUILD_CONTEXT", "."),
                 ("SCARAB_BUILD_DOCKERFILE", "Dockerfile"),
                 ("SCARAB_BUILD_ARGS", ""),
                 ("SCARAB_BUILD_CACHE", "none"),
                 ("SCARAB_FORK_PR", "false"),
-                ("SCARAB_STEP", "image/image"),
+                ("SCARAB_STEP", BUILD_STEP),
             ] {
+                assert!(
+                    !name.starts_with("SCARAB_BUILD_") || env.iter().any(|e| e == name),
+                    "the build Step sets no {name}: {env:?}"
+                );
                 cmd.env(name, value);
             }
             for (name, value) in given {
-                cmd.env(name, value);
+                if name.starts_with("SCARAB_BUILD_") {
+                    assert!(
+                        env.iter().any(|e| e == name),
+                        "the build Step sets no {name}: {env:?}"
+                    );
+                }
+                if *value == UNSET {
+                    cmd.env_remove(name);
+                } else {
+                    cmd.env(name, value);
+                }
             }
             let out = cmd.output().unwrap();
             (out, record.exists())
@@ -12089,7 +12135,7 @@ exit "${{STUB_EXIT:-0}}"
         let layout = format!(
             "type=oci,dest={}/{},tar=false",
             ws.display(),
-            layout_rel("image/image")
+            layout_rel(BUILD_STEP)
         );
         assert!(argv.contains(&layout.as_str()), "{argv:?}");
         assert!(argv.contains(&"--export-cache"), "{argv:?}");
@@ -12102,7 +12148,7 @@ exit "${{STUB_EXIT:-0}}"
         );
         assert!(ws
             .join(".scarab-build")
-            .join(layout_key("image/image"))
+            .join(layout_key(BUILD_STEP))
             .is_dir());
         assert_eq!(
             std::fs::read_dir(base.join("registry"))
@@ -12121,7 +12167,7 @@ exit "${{STUB_EXIT:-0}}"
         assert!(called().lines().any(|a| a == kept));
         assert!(ws
             .join(".scarab-build")
-            .join(layout_key("image/image"))
+            .join(layout_key(BUILD_STEP))
             .is_dir());
         // A registry cache is gone: it needs the push credential here.
         assert_eq!(run(&[("SCARAB_BUILD_CACHE", "registry")]), (Some(2), false));
@@ -12138,7 +12184,7 @@ exit "${{STUB_EXIT:-0}}"
         let base = tmp.path().canonicalize().unwrap();
         let ws = base.join("workspace");
         for step in [
-            "image/image",
+            BUILD_STEP,
             "app[platform=linux/arm64,os=x]/image",
             "a/b/c/image",
             "app/build[arch=linux/amd64]",
@@ -12202,65 +12248,48 @@ exit "${{STUB_EXIT:-0}}"
         );
     }
 
-    /// With `SCARAB_BUILD_CACHE_PER_ARCH=true` (build-multiarch sets it) each
-    /// architecture keeps its own S3 cache, named after the node `uname -m`
-    /// reports: `<name>-arm64`, or `buildkit-arm64` with no name, for both
-    /// the import and the export. Unset, the name is the one given; any
-    /// value but `true` or `false` exits 2 before buildctl runs.
+    /// A `native` build (or one whose platform is empty or unset) keeps the
+    /// S3 cache name it is given, for the import and the export, and
+    /// BuildKit's default with none: the node's `uname -m` is not read and
+    /// adds no suffix. A listed platform's cache name is in
+    /// [`per_arch_cache_suffix_from_platform`].
     #[cfg(unix)]
     #[test]
-    fn a_per_arch_cache_is_named_after_the_node() {
-        let (tmp, run) = build_library_harness();
+    fn a_native_build_keeps_the_cache_name_as_given() {
+        let (tmp, run) = build_script_harness(false);
         let base = tmp.path().canonicalize().unwrap();
-        let s3 = |name: &'static str, per_arch: &'static str, machine: &'static str| {
-            let mut given = vec![
-                ("SCARAB_BUILD_CACHE", "s3"),
-                ("SCARAB_BUILD_CACHE_BUCKET", "acme-cache"),
-                ("SCARAB_BUILD_CACHE_REGION", "ap-south-1"),
-                ("SCARAB_BUILD_CACHE_NAME", name),
-                ("STUB_UNAME", machine),
-            ];
-            if !per_arch.is_empty() {
-                given.push(("SCARAB_BUILD_CACHE_PER_ARCH", per_arch));
-            }
-            given
-        };
         let base_ref = "type=s3,region=ap-south-1,bucket=acme-cache";
-        for (name, per_arch, machine, want) in [
-            ("app", "true", "aarch64", ",name=app-arm64"),
-            ("", "true", "aarch64", ",name=buildkit-arm64"),
-            ("app", "true", "x86_64", ",name=app-amd64"),
-            ("app", "false", "aarch64", ",name=app"),
-            ("app", "", "aarch64", ",name=app"),
-            ("", "", "aarch64", ""),
-        ] {
-            assert_eq!(
-                run(&s3(name, per_arch, machine)),
-                (Some(0), true),
-                "{name:?} {per_arch:?} {machine}"
-            );
-            let argv = std::fs::read_to_string(base.join("called")).unwrap();
-            let argv: Vec<&str> = argv.lines().collect();
-            let import = format!("{base_ref}{want}");
-            let export = format!("{base_ref}{want},mode=max");
-            for (flag, value) in [("--import-cache", &import), ("--export-cache", &export)] {
-                let at = argv
-                    .iter()
-                    .position(|a| *a == flag)
-                    .unwrap_or_else(|| panic!("{name:?} {per_arch:?}: no {flag} in {argv:?}"));
+        for platform in ["native", "", UNSET] {
+            for (name, want) in [("app", ",name=app"), ("", "")] {
+                let (out, reached) = run(&[
+                    ("SCARAB_BUILD_PLATFORM", platform),
+                    ("SCARAB_BUILD_CACHE", "s3"),
+                    ("SCARAB_BUILD_CACHE_BUCKET", "acme-cache"),
+                    ("SCARAB_BUILD_CACHE_REGION", "ap-south-1"),
+                    ("SCARAB_BUILD_CACHE_NAME", name),
+                    ("STUB_UNAME", "aarch64"),
+                ]);
                 assert_eq!(
-                    argv[at + 1],
-                    value.as_str(),
-                    "{name:?} {per_arch:?} {machine}"
+                    (out.status.code(), reached),
+                    (Some(0), true),
+                    "{platform:?} {name:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let argv = argv_of(&base).unwrap();
+                let import = format!("{base_ref}{want}");
+                let export = format!("{base_ref}{want},mode=max");
+                for (flag, value) in [("--import-cache", &import), ("--export-cache", &export)] {
+                    let at = argv
+                        .iter()
+                        .position(|a| a == flag)
+                        .unwrap_or_else(|| panic!("{platform:?} {name:?}: no {flag} in {argv:?}"));
+                    assert_eq!(&argv[at + 1], value, "{platform:?} {name:?}");
+                }
+                assert!(
+                    !base.join("uname-called").exists(),
+                    "{platform:?} {name:?}: uname ran"
                 );
             }
-        }
-        for (per_arch, machine) in [("maybe", "aarch64"), ("true", "arm 64"), ("true", "")] {
-            assert_eq!(
-                run(&s3("app", per_arch, machine)),
-                (Some(2), false),
-                "{per_arch:?} {machine:?}"
-            );
         }
     }
 
@@ -12321,6 +12350,10 @@ exit "${{STUB_EXIT:-0}}"
             "windows/amd64",
             "amd64",
             "linux/amd64 ",
+            // `native` is one value of its own, never part of a list.
+            "native ",
+            "Native",
+            "native,linux/amd64",
             // The node check cannot decide these: an x86_64 node never
             // passes 386, `uname -m` does not tell a mips byte order, and
             // BuildKit builds bare arm as arm/v7.
@@ -12423,25 +12456,52 @@ exit "${{STUB_EXIT:-0}}"
         }
     }
 
-    /// With no platform the build is what it was: no `--opt platform`, and
-    /// `uname` is not read unless the per-architecture cache needs it.
+    /// `native`, the default `platforms` value, builds the node's own
+    /// platform unchecked, and so does an empty or unset platform: no
+    /// `--opt platform=`, and `uname` is not read, so a node of any
+    /// architecture builds. A listed platform is checked against the node:
+    /// on a node of another architecture it exits 2 before buildctl runs.
     #[cfg(unix)]
     #[test]
-    fn no_platform_no_change() {
+    fn a_native_build_does_no_arch_check() {
         let (tmp, run) = build_script_harness(false);
         let base = tmp.path().canonicalize().unwrap();
-        assert_eq!(run(&[]).0.status.code(), Some(0));
-        let argv = argv_of(&base).unwrap();
-        assert!(!argv.iter().any(|a| a.starts_with("platform=")), "{argv:?}");
-        let at = argv
-            .iter()
-            .position(|a| a == "filename=Dockerfile")
-            .unwrap();
-        assert_eq!(argv[at + 1], "--output", "{argv:?}");
-        assert!(!base.join("uname-called").exists(), "uname ran");
+        for platform in ["native", "", UNSET] {
+            let (out, reached) = run(&[
+                ("SCARAB_BUILD_PLATFORM", platform),
+                ("STUB_UNAME", "sparc64"),
+            ]);
+            assert_eq!(
+                (out.status.code(), reached),
+                (Some(0), true),
+                "{platform:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let argv = argv_of(&base).unwrap();
+            assert!(
+                !argv.iter().any(|a| a.starts_with("platform=")),
+                "{platform:?}: {argv:?}"
+            );
+            let at = argv
+                .iter()
+                .position(|a| a == "filename=Dockerfile")
+                .unwrap();
+            assert_eq!(argv[at + 1], "--output", "{platform:?}: {argv:?}");
+            assert!(
+                !base.join("uname-called").exists(),
+                "{platform:?}: uname ran"
+            );
+        }
+        let (out, reached) = run(&[
+            ("SCARAB_BUILD_PLATFORM", "linux/amd64"),
+            ("STUB_UNAME", "sparc64"),
+        ]);
+        assert_eq!((out.status.code(), reached), (Some(2), false));
+        assert!(base.join("uname-called").exists(), "uname is read");
     }
 
-    /// The per-architecture cache name follows the platform an instance
+    /// A listed platform keeps its own cache: `<cache_name>-<arch>`, or
+    /// `buildkit-<arch>` with no name, after the platform the instance
     /// builds, its variant included, not the node's `uname -m`.
     #[cfg(unix)]
     #[test]
@@ -12461,7 +12521,6 @@ exit "${{STUB_EXIT:-0}}"
                 ("SCARAB_BUILD_CACHE_BUCKET", "acme-cache"),
                 ("SCARAB_BUILD_CACHE_REGION", "ap-south-1"),
                 ("SCARAB_BUILD_CACHE_NAME", name),
-                ("SCARAB_BUILD_CACHE_PER_ARCH", "true"),
             ]);
             assert_eq!(
                 (out.status.code(), reached),
@@ -12559,7 +12618,7 @@ exit "${{STUB_EXIT:-0}}"
         for (fork, layout) in [
             (
                 "false",
-                Some(format!("{}/{}", ws.display(), layout_rel("image/image"))),
+                Some(format!("{}/{}", ws.display(), layout_rel(BUILD_STEP))),
             ),
             ("true", None),
         ] {
@@ -12680,23 +12739,43 @@ exit "${{STUB_EXIT:-0}}"
         );
     }
 
-    /// The manifest [`write_layout`] puts in a layout, and its digest.
+    /// The config [`write_layout`] puts in a layout: one amd64 image, as the
+    /// push Step reads its platform from it.
     #[cfg(unix)]
-    const LAYOUT_MANIFEST: &str = "{}";
+    const LAYOUT_CONFIG: &str =
+        r#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
+
+    /// The manifest [`write_layout`] puts in a layout: [`LAYOUT_CONFIG`] by
+    /// digest and size, and no layers.
     #[cfg(unix)]
-    const LAYOUT_DIGEST: &str =
-        "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    fn layout_manifest() -> String {
+        format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:{}","size":{}}},"layers":[]}}"#,
+            scarab_storage::sha256_hex(LAYOUT_CONFIG.as_bytes()),
+            LAYOUT_CONFIG.len()
+        )
+    }
+
+    /// The digest of [`layout_manifest`]: the image the build Step built.
+    #[cfg(unix)]
+    fn layout_digest() -> String {
+        format!(
+            "sha256:{}",
+            scarab_storage::sha256_hex(layout_manifest().as_bytes())
+        )
+    }
 
     /// The push Step's script from `libs/build.yaml`, pointed at a temp
     /// workspace holding the layout the build Step writes, a temp results
-    /// directory, and a stub `crane` that records its args, one per line, in
-    /// `called` and prints the reference crane prints (with the layout's
-    /// digest, or `CRANE_DIGEST` when a case sets it). Returns the temp dir
-    /// (workspace at `workspace/`, results at `results/`, a `registry/`
-    /// beside them standing in for the credential mount) and a runner giving
-    /// `(exit code, reached crane)` for the given values; the ones not given
-    /// push `registry.example/app:1` from a non-fork Run whose build Step
-    /// reported the layout's digest.
+    /// directory, and a stub `crane` on `PATH` that appends each call's
+    /// arguments, one call per line, to `called`. `crane push` prints the
+    /// reference crane prints (with the digest it was asked to push, or
+    /// `CRANE_DIGEST` when a case sets it). Returns the temp dir (workspace
+    /// at `workspace/`, results at `results/`, a `registry/` beside them
+    /// standing in for the credential mount) and a runner giving `(exit
+    /// code, reached crane)` for the given values; the ones not given push
+    /// `registry.example/app:1` from a non-fork Run with one build Step,
+    /// [`BUILD_STEP`], whose result named the layout and its digest.
     #[cfg(unix)]
     fn push_library_harness() -> (
         tempfile::TempDir,
@@ -12705,52 +12784,74 @@ exit "${{STUB_EXIT:-0}}"
         use std::os::unix::fs::PermissionsExt;
 
         let script = build_library_script("push");
+        let env = build_library_env("push");
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let ws = base.join("workspace");
         let results = base.join("results");
         let outside = base.join("registry");
-        for d in [&ws, &results, &outside] {
+        let bin = base.join("bin");
+        for d in [&ws, &results, &outside, &bin] {
             std::fs::create_dir(d).unwrap();
         }
         std::fs::write(outside.join("config.json"), "{}").unwrap();
         let record = base.join("called");
-        let stub = base.join("crane");
+        let stub = bin.join("crane");
         std::fs::write(
             &stub,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho registry.example/app@${{CRANE_DIGEST:-{LAYOUT_DIGEST}}}\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ \"$1\" != push ] || echo \"${{3%%@*}}@${{CRANE_DIGEST:-${{3##*@}}}}\"\n",
                 record.display(),
             ),
         )
         .unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
         let pinned = format!("root={WORKSPACE_MOUNT_PATH}\n");
-        let crane = "ref=$(crane \"$@\")";
-        assert!(script.contains(&pinned) && script.contains(crane));
+        assert!(script.contains(&pinned) && script.contains("crane push "));
         assert!(script.contains("/scarab/results"));
         let script = script
             .replace(&pinned, &format!("root='{}'\n", ws.display()))
-            .replace(crane, &format!("ref=$('{}' \"$@\")", stub.display()))
             .replace("/scarab/results", &results.display().to_string());
+        let layouts = format!(
+            "{} {}",
+            ws.join(layout_rel(BUILD_STEP)).display(),
+            layout_digest()
+        );
         let run = move |given: &[(&str, &str)]| {
             let _ = std::fs::remove_file(&record);
             let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.args(["-c", &script, "scarab-push"]).current_dir(&base);
+            cmd.args(["-c", &script, "scarab-push"])
+                .current_dir(&base)
+                .env("PATH", &path);
             // No registry login unless a case gives one.
-            cmd.env_remove("DOCKER_CONFIG");
-            let layout = ws.join(layout_rel("image/image")).display().to_string();
-            for (name, value) in [
-                ("SCARAB_BUILD_IMAGE", "registry.example/app:1"),
-                ("SCARAB_BUILD_PUSH", "true"),
-                ("SCARAB_BUILD_INSECURE_PUSH", "false"),
-                ("SCARAB_BUILD_DIGEST", LAYOUT_DIGEST),
-                ("SCARAB_BUILD_LAYOUT", layout.as_str()),
-                ("SCARAB_FORK_PR", "false"),
+            for name in [
+                "DOCKER_CONFIG",
+                "CRANE_DIGEST",
+                "SCARAB_PUSH_EXTRA_TAGS",
+                "SCARAB_PUSH_ARCH_TAGS",
             ] {
-                cmd.env(name, value);
+                cmd.env_remove(name);
             }
-            for (name, value) in given {
+            for (name, value) in [
+                ("SCARAB_PUSH", "true"),
+                ("SCARAB_PUSH_IMAGE", "registry.example/app:1"),
+                ("SCARAB_PUSH_INSECURE", "false"),
+                ("SCARAB_PUSH_LAYOUTS", layouts.as_str()),
+                ("SCARAB_PUSH_LAYOUT_COUNT", "1"),
+                ("SCARAB_FORK_PR", "false"),
+            ]
+            .into_iter()
+            .chain(given.iter().copied())
+            {
+                assert!(
+                    !name.starts_with("SCARAB_PUSH") || env.iter().any(|e| e == name),
+                    "the push Step sets no {name}: {env:?}"
+                );
                 cmd.env(name, value);
             }
             let out = cmd.output().unwrap();
@@ -12779,12 +12880,13 @@ exit "${{STUB_EXIT:-0}}"
 
     /// Writes the layout the build Step leaves in `ws`: plain directories
     /// and regular files, with an index.json naming one manifest,
-    /// [`LAYOUT_MANIFEST`], stored under its digest [`LAYOUT_DIGEST`].
-    /// It is at `.scarab-build/<key>/oci`, the key that of the build Step
-    /// `image/image`.
+    /// [`layout_manifest`], stored under its digest [`layout_digest`],
+    /// beside its config [`LAYOUT_CONFIG`]. It is at
+    /// `.scarab-build/<key>/oci`, the key that of the build Step
+    /// [`BUILD_STEP`].
     #[cfg(unix)]
     fn write_layout(ws: &std::path::Path) {
-        write_layout_at(&ws.join(layout_rel("image/image")));
+        write_layout_at(&ws.join(layout_rel(BUILD_STEP)));
     }
 
     /// [`write_layout`] at the layout directory `oci`.
@@ -12794,20 +12896,26 @@ exit "${{STUB_EXIT:-0}}"
         std::fs::create_dir_all(&blobs).unwrap();
         std::fs::create_dir_all(oci.join("ingest")).unwrap();
         std::fs::write(oci.join("oci-layout"), "{}").unwrap();
-        std::fs::write(oci.join("index.json"), layout_index(&[LAYOUT_DIGEST])).unwrap();
+        std::fs::write(oci.join("index.json"), layout_index(&[&layout_digest()])).unwrap();
         std::fs::write(
-            blobs.join(LAYOUT_DIGEST.trim_start_matches("sha256:")),
-            LAYOUT_MANIFEST,
+            blobs.join(scarab_storage::sha256_hex(LAYOUT_CONFIG.as_bytes())),
+            LAYOUT_CONFIG,
+        )
+        .unwrap();
+        std::fs::write(
+            blobs.join(layout_digest().trim_start_matches("sha256:")),
+            layout_manifest(),
         )
         .unwrap();
     }
 
-    /// The push Step pushes the layout to the image with crane, writes the
-    /// pushed reference as its `push` result, and removes the layout so
-    /// later Steps do not receive it. `insecure_push` adds `--insecure`
-    /// when the Step holds no registry login, is refused (exit 2) when it
-    /// holds one, since `--insecure` also skips TLS verification, and
-    /// anything but `true` or `false` is refused.
+    /// With one build Step the push Step pushes its layout by digest with
+    /// crane, tags it with `image`'s tag, writes the pushed reference as its
+    /// `push` result, and removes the layout so later Steps do not receive
+    /// it. `insecure_push` adds `--insecure` to each crane call when the
+    /// Step holds no registry login, is refused (exit 2) when it holds one,
+    /// since `--insecure` also skips TLS verification, and anything but
+    /// `true` or `false` is refused.
     #[cfg(unix)]
     #[test]
     fn the_push_step_pushes_the_layout_and_reports_the_digest() {
@@ -12815,49 +12923,49 @@ exit "${{STUB_EXIT:-0}}"
         let base = tmp.path().canonicalize().unwrap();
         let ws = base.join("workspace");
         let called = || std::fs::read_to_string(base.join("called")).unwrap();
+        let digest = layout_digest();
 
         write_layout(&ws);
         assert_eq!(run(&[]), (Some(0), true));
-        let layout = ws.join(layout_rel("image/image")).display().to_string();
+        let layout = ws.join(layout_rel(BUILD_STEP)).display().to_string();
         assert_eq!(
             called().lines().collect::<Vec<_>>(),
-            ["push", layout.as_str(), "registry.example/app:1"]
+            [
+                format!("push {layout} registry.example/app@{digest}"),
+                format!("tag registry.example/app@{digest} 1"),
+            ]
         );
         let result: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(base.join("results/push.json")).unwrap())
                 .unwrap();
-        assert_eq!(result["digest"], LAYOUT_DIGEST);
+        assert_eq!(result["digest"], digest.as_str());
         assert_eq!(
             result["ref"],
-            format!("registry.example/app@{LAYOUT_DIGEST}").as_str()
+            format!("registry.example/app@{digest}").as_str()
         );
         assert!(!ws.join(".scarab-build").exists(), "the layout is removed");
 
         write_layout(&ws);
-        assert_eq!(
-            run(&[("SCARAB_BUILD_INSECURE_PUSH", "true")]),
-            (Some(0), true)
-        );
-        assert_eq!(called().lines().last(), Some("--insecure"));
+        assert_eq!(run(&[("SCARAB_PUSH_INSECURE", "true")]), (Some(0), true));
+        let calls = called();
+        assert_eq!(calls.lines().count(), 2, "{calls}");
+        assert!(calls.lines().all(|c| c.ends_with(" --insecure")), "{calls}");
         // A registry login at $DOCKER_CONFIG/config.json (the credential
         // mount, or a profile's /ecr-login): refused before crane runs.
         write_layout(&ws);
         let login = base.join("registry").display().to_string();
         assert_eq!(
             run(&[
-                ("SCARAB_BUILD_INSECURE_PUSH", "true"),
+                ("SCARAB_PUSH_INSECURE", "true"),
                 ("DOCKER_CONFIG", login.as_str()),
             ]),
             (Some(2), false)
         );
         // The same login without insecure_push pushes.
         assert_eq!(run(&[("DOCKER_CONFIG", login.as_str())]), (Some(0), true));
-        assert_ne!(called().lines().last(), Some("--insecure"));
+        assert!(!called().contains("--insecure"));
         write_layout(&ws);
-        assert_eq!(
-            run(&[("SCARAB_BUILD_INSECURE_PUSH", "yes")]),
-            (Some(2), false)
-        );
+        assert_eq!(run(&[("SCARAB_PUSH_INSECURE", "yes")]), (Some(2), false));
         // No layout to push is a failure, not a silent success.
         std::fs::remove_dir_all(ws.join(".scarab-build")).unwrap();
         assert_eq!(run(&[]), (Some(2), false));
@@ -12865,20 +12973,27 @@ exit "${{STUB_EXIT:-0}}"
 
     /// With `push: false`, or for a fork pull request (SCARAB_FORK_PR is
     /// `true`, or any value but `false`), the push Step exits 0 without
-    /// running crane, and still removes the layout.
+    /// running crane, writes no `push` result, and leaves the workspace as
+    /// it is: the builds of such a Run wrote no layout, so there is none to
+    /// remove.
     #[cfg(unix)]
     #[test]
     fn the_push_step_does_not_push_when_not_asked_or_for_a_fork() {
         let (tmp, run) = push_library_harness();
-        let ws = tmp.path().canonicalize().unwrap().join("workspace");
+        let base = tmp.path().canonicalize().unwrap();
+        let ws = base.join("workspace");
         for given in [
-            &[("SCARAB_BUILD_PUSH", "false")][..],
+            &[("SCARAB_PUSH", "false")][..],
             &[("SCARAB_FORK_PR", "true")][..],
             &[("SCARAB_FORK_PR", "")][..],
         ] {
             write_layout(&ws);
             assert_eq!(run(given), (Some(0), false), "{given:?}");
-            assert!(!ws.join(".scarab-build").exists(), "{given:?}");
+            assert!(
+                ws.join(layout_rel(BUILD_STEP)).join("index.json").is_file(),
+                "{given:?}"
+            );
+            assert!(!base.join("results/push.json").exists(), "{given:?}");
         }
     }
 
@@ -12894,9 +13009,9 @@ exit "${{STUB_EXIT:-0}}"
         let base = tmp.path().canonicalize().unwrap();
         let ws = base.join("workspace");
         let secret = base.join("registry/config.json");
-        let key = layout_key("image/image");
+        let key = layout_key(BUILD_STEP);
         let keyed = ws.join(".scarab-build").join(&key);
-        let oci = ws.join(layout_rel("image/image"));
+        let oci = ws.join(layout_rel(BUILD_STEP));
         let blobs = oci.join("blobs/sha256");
         let reset = || {
             // The unreadable-directory row leaves `ingest` mode 000.
@@ -13002,14 +13117,14 @@ exit "${{STUB_EXIT:-0}}"
         assert_eq!(run(&[]), (Some(0), true), "the clean layout pushes");
     }
 
-    // Attack: a process a Dockerfile RUN left behind rewrites the layout after BuildKit wrote it, before the push Step reads it: index.json names another image (whose blob hashes right), the manifest blob is changed under its name, index.json names two images, or names none; or the build Step's digest is missing while results are collected. Safe outcome: exit 2 before crane runs, and no `push` result. If crane then reports a digest other than the layout's, the Step fails (exit 1) and writes no `push` result.
+    // Attack: a process a Dockerfile RUN left behind rewrites the layout after BuildKit wrote it, before the push Step reads it: index.json names another image (whose blob hashes right), the manifest blob is changed under its name, index.json names two images, or names none; or the build Step's result names another digest, no digest, or no layout. Safe outcome: exit 2 before crane runs, and no `push` result. If crane then reports a digest other than the layout's, the Step fails (exit 1) and writes no `push` result.
     #[cfg(unix)]
     #[test]
     fn the_push_step_pushes_only_the_image_the_build_step_built() {
         let (tmp, run) = push_library_harness();
         let base = tmp.path().canonicalize().unwrap();
         let ws = base.join("workspace");
-        let oci = ws.join(layout_rel("image/image"));
+        let oci = ws.join(layout_rel(BUILD_STEP));
         let result = base.join("results/push.json");
         // Another manifest, stored under its own digest: sha256("[]").
         let other = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
@@ -13037,7 +13152,7 @@ exit "${{STUB_EXIT:-0}}"
                 Box::new(|| {
                     std::fs::write(
                         oci.join("blobs/sha256")
-                            .join(LAYOUT_DIGEST.trim_start_matches("sha256:")),
+                            .join(layout_digest().trim_start_matches("sha256:")),
                         "[]",
                     )
                     .unwrap()
@@ -13047,7 +13162,7 @@ exit "${{STUB_EXIT:-0}}"
                 "index.json names two images",
                 Box::new(|| {
                     std::fs::write(&other_blob, "[]").unwrap();
-                    index(&[LAYOUT_DIGEST, other]);
+                    index(&[&layout_digest(), other]);
                 }),
             ),
             ("index.json names no image", Box::new(|| index(&[]))),
@@ -13062,16 +13177,23 @@ exit "${{STUB_EXIT:-0}}"
             assert_eq!(run(&[]), (Some(2), false), "{what}");
             assert!(!result.exists(), "{what}");
         }
-        // The build Step reported another digest, or none while results are
-        // collected (the harness's results directory exists).
-        for want in [other, ""] {
+        // The build Step's result named another digest, no digest, or no
+        // layout (the library renders a placeholder line for that build).
+        let path = oci.display().to_string();
+        for layouts in [
+            format!("{path} {other}"),
+            format!("{path} "),
+            path.clone(),
+            "(native wrote no layout)".to_string(),
+            String::new(),
+        ] {
             reset();
             assert_eq!(
-                run(&[("SCARAB_BUILD_DIGEST", want)]),
+                run(&[("SCARAB_PUSH_LAYOUTS", layouts.as_str())]),
                 (Some(2), false),
-                "{want:?}"
+                "{layouts:?}"
             );
-            assert!(!result.exists(), "{want:?}");
+            assert!(!result.exists(), "{layouts:?}");
         }
         // crane reports a digest other than the layout's.
         reset();

@@ -133,10 +133,10 @@ describe("review checks", () => {
     expect(clean.map((c) => c.tone)).toEqual(["ok", "ok", "info"]);
   });
   it("reads a library's Steps, not its comments", () => {
-    // build-multiarch's header shows an invoke of itself in a comment, and
-    // asks for no forge_token.
-    const multiarch = readFileSync(new URL("../../../libs/build-multiarch.yaml", import.meta.url), "utf8");
-    const checks = reviewChecks(multiarch, []);
+    // The build library's header shows invokes of itself in comments, and
+    // it asks for no forge_token.
+    const build = readFileSync(new URL("../../../libs/build.yaml", import.meta.url), "utf8");
+    const checks = reviewChecks(build, []);
     expect(checks.filter((c) => c.text.startsWith("Invokes"))).toEqual([]);
     expect(checks.at(-1)).toEqual({
       tone: "info",

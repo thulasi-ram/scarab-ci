@@ -1,118 +1,200 @@
-# Scarab's build library (ADR-0018, amendment of 2026-11-12): build an image
-# from the Run's workspace with rootless BuildKit, and push it when asked. An
-# org admin installs it like any library, from
-# github.com/thulasi-ram/scarab-ci//libs/build.yaml at a release commit, and
-# trusts that source for the build sandbox before any Run may use it.
+# Scarab's build library: build an image from the Run's workspace with
+# rootless BuildKit, for the node's own platform or for each platform you
+# list, and push it when asked. One Step holds the registry credential and
+# makes every registry write. An org admin installs it like any library,
+# from github.com/thulasi-ram/scarab-ci//libs/build.yaml at a release
+# commit, and trusts that source for the build sandbox before any Run may
+# use it, and with the registry credential before any Run may push with it.
 #
-#   - id: image
+# One platform, the node's own (`platforms` defaults to `native`):
+#
+#   - id: app
 #     invoke: lib:thulasi-ram::scarab-ci::build
 #     needs: [checkout]
 #     with:
 #       image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:${{ event.sha }}
 #       push: true
 #
-# It has two Steps, and `needs: [image]` reaches the second:
+# Several platforms, each built on its own node pool, pushed under one index:
 #
-#   image/image  builds. It asks for `security: { sandbox: rootless-buildkit }`,
-#                which Run creation admits only when the org trusts this
-#                file's source for the sandbox. It holds no registry
-#                credential: BuildKit runs with --oci-worker-no-process-sandbox,
-#                so a Dockerfile RUN shares buildkitd's PID namespace and could
-#                read anything the Step holds. When the image is to be pushed
-#                it writes the image as an OCI image layout at
-#                /workspace/.scarab-build/<key>/oci, which reaches the push
-#                Step through the workspace (a large image costs Data Depot
-#                transfer). The key is the first 32 hex characters of the
-#                SHA-256 of the build Step's id, so the layouts of two
-#                builds do not collide in a Step that needs both. Otherwise
-#                it keeps the image in BuildKit.
-#   image/push   pushes the layout with crane. It asks for `registry_auth: true`:
-#                Scarab mounts the Run's registry credential (the REGISTRY_AUTH
-#                secret at Repo scope, then Org scope, else the forge's own
-#                registry credential when the org trusts this source with
-#                forge credentials) at /scarab/registry/config.json and points
-#                DOCKER_CONFIG at it, when the org trusts this source with the
-#                registry credential. It runs no code from the repository. It
-#                pushes the layout only when its manifest has the digest
-#                BuildKit reported to the build Step (passed through the build
-#                Step's `image` result), and it removes the layout from its
-#                own workspace, so a Step that
-#                needs only the invoke does not receive it. This check finds
-#                a stale, half-written or swapped layout. It does not find a
-#                build that rewrites its own result too: a process a
-#                Dockerfile RUN left behind can reach
-#                /scarab/results/image.json as it reaches the layout, and the
-#                Dockerfile's author chooses the image's content anyway. A Step that reads
-#                `outputs.image.image` needs the build Step too and receives
-#                the layout through the build Step's workspace: read
-#                `outputs.image.push.digest` instead, or limit what it
-#                receives with `inputs:`.
+#   - id: app
+#     invoke: lib:thulasi-ram::scarab-ci::build
+#     needs: [checkout, meta]
+#     placement_profiles:
+#       "build[arch=linux/amd64]": [amd64-builders]
+#       "build[arch=linux/arm64]": [arm64-builders]
+#       push: [ecr-push]
+#     with:
+#       image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:${{ outputs.meta.tag }}
+#       platforms: linux/amd64,linux/arm64
+#       push: true
+#       extra_tags: latest
 #
-# Outputs:
-#   ${{ outputs.image.push }}   only when the image was pushed:
-#                               {"ref": "<repository>@sha256:…", "digest":
-#                               "sha256:…"}, as crane reported the push. Deploy
-#                               by this digest.
-#   ${{ outputs.image.image }}  what buildctl wrote with `--metadata-file`; its
-#                               `containerimage.digest` is the digest of the
-#                               image built. The build Step adds that digest
-#                               as `digest` (a key with no ".") and, when it
-#                               wrote a layout, the layout's path as
-#                               `layout`. The push Step pushes only a
-#                               layout whose manifest has that digest, and
-#                               fails (exit 2) on any other, so the two
-#                               digests match. When Scarab does not collect
-#                               results (the server has no results token
-#                               secret, chart value secrets.resultsTokenSecret)
-#                               there is nothing to check against, and the
-#                               push Step fails (exit 2) with push: true.
+# Build only, as a check that the Dockerfile builds; nothing leaves BuildKit:
 #
-# To build one architecture's image and leave the pushing to another Step,
-# use build-layout.yaml with image-index.yaml; to build an image for several
-# platforms and push them under one index, use build-multiarch.yaml.
+#   - id: app
+#     invoke: lib:thulasi-ram::scarab-ci::build
+#     needs: [checkout]
+#     with:
+#       image: ghcr.io/acme/app
+#
+# Deploy by `${{ outputs.app.push.digest }}`.
+#
+# It has one build Step per platform and one push Step, and `needs: [app]`
+# reaches the push Step:
+#
+#   app/build[arch=<platform>]
+#              one per value of `platforms`: app/build[arch=native], or
+#              app/build[arch=linux/amd64] and so on. Each builds the image
+#              with rootless BuildKit and asks for
+#              `security: { sandbox: rootless-buildkit }`, which Run
+#              creation admits only when the org trusts this file's source
+#              for the sandbox. They hold no registry credential: BuildKit
+#              runs with --oci-worker-no-process-sandbox, so a Dockerfile RUN
+#              shares buildkitd's PID namespace and could read anything the
+#              Step holds. With `push: true` each writes its image as an OCI
+#              image layout at /workspace/.scarab-build/<key>/oci, the key
+#              the first 32 hex characters of the SHA-256 of the Step's id,
+#              and names the path and the image's digest in its `image`
+#              result; with `push: false` the image stays in BuildKit and
+#              no layout is written. BuildKit builds only for the node's own
+#              architecture. `native` builds whatever that is. A listed
+#              platform is checked: a build Step whose node is of another
+#              architecture fails (exit 2) before BuildKit starts, so route
+#              each instance to its node pool with a coordinate key in the
+#              map form of `placement_profiles`, as above.
+#   app/push   with `push: false`, does nothing and writes no result. With
+#              `push: true`, pushes every image by digest. With one
+#              platform (`native` included) it then tags the image with
+#              `image`'s tag and each extra tag. With two or more it pushes
+#              the index that joins them under `image`'s tag, tags each
+#              image <tag>-<architecture> (with `arch_tags`), then tags the
+#              index with each extra tag. It asks for `registry_auth: true`:
+#              Scarab mounts the Run's registry credential (the
+#              REGISTRY_AUTH secret at Repo scope, then Org scope, else the
+#              forge's own registry credential when the org trusts this
+#              source with forge credentials) at /scarab/registry/config.json
+#              and points DOCKER_CONFIG at it, when the org trusts this
+#              file's source with the registry credential. It runs no code
+#              from the repository. It receives only the build Steps'
+#              workspaces (`inputs: [build]`), so it needs disk for every
+#              layout, and it removes them from its own workspace after it
+#              pushes, so a Step that needs only the invoke does not
+#              receive them. A retried push Step pushes every image again;
+#              each write puts the same content under the same name.
+#
+# Placement: an invoke's `placement_profiles` list reaches every Step. The
+# map form routes profiles per Step: `build` places every build instance
+# that no coordinate key names, `build[arch=<platform>]` places one
+# instance, and `push` places the push Step. So with one platform both
+# `{ build: [arm64-builders], push: [ecr-push] }` and
+# `{ "build[arch=native]": [arm64-builders], push: [ecr-push] }` work.
+#
+# The push Step checks every layout, and rewrites each layout's index.json
+# (below), before its first registry write, so a Step it refuses (exit 2)
+# writes nothing to the registry. A refusal in the checks also leaves the
+# workspace as it found it. A failure crane or the registry reports after
+# the first write can leave images pushed by digest with no tag, and a
+# retry pushes them again.
+#
+#   - It takes exactly one layout per build Step, each from its build's
+#     `image` result; a build that published no layout fails it (exit 2),
+#     so an index never leaves a platform out.
+#   - Each layout must be at /workspace/.scarab-build/<key>/oci (the key 32
+#     hex characters) and hold only directories and regular files, with no
+#     symlink at any level, and resolve inside the workspace: a Step before
+#     this one, or a Dockerfile RUN, could plant a symlink to
+#     /scarab/registry/config.json, and crane would upload its target as a
+#     blob. Its index.json must name one manifest, that manifest must hash
+#     to its name and equal the digest its build's result names, and every
+#     blob the manifest names (the config and each layer) must be in the
+#     layout and hash to its name. A manifest that names a `subject` (a
+#     referrer), an image that is itself an index, and a layout that already
+#     holds an index.json.scarab are refused.
+#   - With two or more images, the Step also reads each image's platform
+#     from its config, for the index and the arch tags: a config that names
+#     no os or architecture at its top level, an architecture or variant it
+#     does not tag, and two images of one platform are refused. One image is
+#     pushed without its platform being read.
+#   - The digest check shows a layout was not changed after the build's
+#     result named it, not that the build Step made it: a process a
+#     Dockerfile RUN left behind can rewrite the result file as it can the
+#     layout, and the Dockerfile's author chooses the image's content
+#     anyway.
+#   - Without results (the server has no results token secret, chart value
+#     secrets.resultsTokenSecret) there is no digest to check against, so
+#     the push Step fails (exit 2) with `push: true`.
+#   - The Step reads the manifest, and with two or more images each config,
+#     with grep, and crane reads them with Go's JSON decoder, which decodes
+#     a `\u` escape in a key and matches keys without regard to case. So it
+#     refuses a manifest that spells a letter, digit, `.`, `_` or `-` with a
+#     `\u` escape or holds U+017F or U+212A, or that names "config" (in any
+#     case) other than once or other than as a key of the top-level object.
+#     With two or more images it refuses a config the same way when it
+#     holds such an escape or letter, or holds the quoted word "os",
+#     "architecture", "variant" or "os.version" (in any case, as a key or
+#     a value: a label or a CMD can name one) more than once, or once but
+#     not as a key of the top-level object.
+#
+# Output:
+#   ${{ outputs.app.push }}  only when pushed: {"ref": "<repository>@sha256:…",
+#                            "digest": "sha256:…"}, the image's digest with
+#                            one platform and the index's with two or more,
+#                            as crane reported the push. Deploy by this
+#                            digest.
+#
+# The build Steps' `image` results (BuildKit's metadata) are not an output
+# of the library: a matrix Step's results cannot be exported.
 #
 # A fork pull request, or a Run locked out of its Environment's secrets, gets
-# no registry credential, and Scarab tells both Steps so with
-# SCARAB_FORK_PR=true: the build Step then exports no layer cache and writes
-# no layout, and the push Step pushes nothing, whatever the inputs say. A
-# missing SCARAB_FORK_PR is treated the same way.
+# no registry credential, and Scarab tells every Step so with
+# SCARAB_FORK_PR=true: the build Steps then export no layer cache and write
+# no layout, and the push Step pushes nothing and exits 0, whatever the
+# inputs say. A missing SCARAB_FORK_PR is treated the same way.
 #
 # Every input reaches the scripts through an environment variable, never the
-# command. The build Step resolves the context and the Dockerfile with
-# realpath and refuses (exit 2) anything outside /workspace. The push Step
-# refuses (exit 2) a layout that resolves outside /workspace or holds a
-# symlink, or anything else that is not a regular file or a directory: a
-# Step before it, or a Dockerfile RUN, could plant a symlink to
-# /scarab/registry/config.json, and crane would upload its target as a blob.
-#
-# The layer cache is `none` or `s3`. A registry cache is not offered: writing
-# one needs the push credential in the build Step. S3 is reached with the
-# build Pod's own identity (a placement profile's ServiceAccount, for
-# example); Scarab passes no credential.
-#
-# Placement: an invoke's `placement_profiles` list reaches both Steps. A map
-# routes profiles per Step:
-#
-#     placement_profiles: { image: [arm64-builders, build-cache], push: [ecr-push] }
+# command. The build Steps resolve the context and the Dockerfile with
+# realpath and refuse (exit 2) anything outside /workspace. The layer cache
+# is `none` or `s3`, reached with the build Pod's own identity (a placement
+# profile's ServiceAccount, for example); Scarab passes no credential. A
+# registry cache is not offered, as writing one needs the push credential
+# in a build Step.
 #
 # An operator marks a profile that grants push access `registry_auth_only`.
-# Scarab applies it only to this library's push Step, and only when the
-# launch found that Step eligible for a credential (not a fork pull request,
-# not locked out, this library still trusted), whether or not a credential
-# resolves; named on the build Step (through the list form, for one) it
-# fails the build. So route such a profile with the
-# map form.
+# Scarab applies it only to the push Step, and only when the launch found
+# that Step eligible for a credential (not a fork pull request, not locked
+# out, this library still trusted), whether or not a credential resolves;
+# named on a build Step (through the list form, for one) it fails the
+# build. So route such a profile with the map form, as above.
 #
 # Inputs:
-#   image       the reference to build, e.g. ghcr.io/acme/app:1.2.0
+#   image       the image to build, e.g. ghcr.io/acme/app:1.2.0. With
+#               `push: true` it names the tag the image, or the index, is
+#               pushed to (`latest` when it names none, as crane reads it),
+#               and must name no digest
+#   platforms   `native` (the default): one build Step for the node's own
+#               platform, with no architecture check. Or the platforms to
+#               build, linux/<architecture>[/<variant>], separated by commas
+#               or spaces. The architecture is one of amd64, arm, arm64,
+#               loong64, ppc64, ppc64le, riscv64 and s390x; 32-bit arm is
+#               written with its variant, v5 to v8 (linux/arm/v7), and amd64
+#               may name v2 to v4. `native` may not be mixed with a listed
+#               platform. Write it as text in `with:`: the build Steps are
+#               made when the Pipeline compiles, before any template has a
+#               value
+#   push        push the image after building (default false)
+#   extra_tags  more tags in `image`'s repository, for the image (one
+#               platform) or the index (two or more): tag names, not
+#               references, separated by spaces or line breaks (default
+#               empty)
+#   arch_tags   with two or more platforms, also tag each platform's image
+#               <tag>-<architecture>, or <tag>-<architecture>-<variant>
+#               (<tag>-arm-v7); arm64 is <tag>-arm64 whether or not its
+#               config names v8 (default true). A registry rule that expires
+#               untagged images could otherwise remove an image the index
+#               names. It has no effect with one platform
 #   context     the build context, relative to the workspace (default ".")
 #   dockerfile  the Dockerfile, relative to the context (default "Dockerfile")
-#   push        push the image after building (default false)
-#   insecure_push
-#               push over plain HTTP, to a registry with no TLS (default
-#               false); for a test or development registry only. crane
-#               then skips TLS verification too, so the push Step refuses
-#               it (exit 2) when it holds a registry login
 #   build_args  one KEY=VALUE per line, each passed as a build argument. A
 #               name starting BUILDKIT_ (in any case) is refused: BuildKit
 #               reads those as settings, and BUILDKIT_SYNTAX names a frontend
@@ -120,14 +202,23 @@
 #               someone else writes (a commit message, a pull request title)
 #   cache       the layer cache: none or s3 (default none)
 #   cache_bucket, cache_region, cache_name
-#               for cache: s3, where the cache is kept
+#               for cache: s3, where the cache is kept. A listed platform's
+#               build keeps its own cache, `<cache_name>-<architecture>`
+#               (`-arm-v7` for linux/arm/v7), or `buildkit-<architecture>`
+#               when cache_name is empty; a `native` build uses cache_name
+#               as given (BuildKit's default when empty)
+#   insecure_push
+#               reach the registry over plain HTTP, for a registry with no
+#               TLS (default false); for a test or development registry
+#               only. crane then skips TLS verification too, so the push
+#               Step refuses it (exit 2) when it holds a registry login
 kind: library
 interface:
   inputs:
     - name: image
       type: string
       validate: 'value.matches("^[a-z0-9]([a-z0-9._-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$")'
-      description: the image reference to build, with no ","
+      description: the image reference to build, with no ","; to push, one with no digest
     - name: context
       type: string
       required: false
@@ -140,6 +231,12 @@ interface:
       default: Dockerfile
       validate: 'value != "" && !value.matches("^/|(^|/)[.][.](/|$)|[,[:cntrl:]]")'
       description: the Dockerfile, relative to the context, with no ".." and no ","
+    - name: platforms
+      type: string
+      required: false
+      default: native
+      validate: 'value.matches("^[ ,\t\n]*(native|linux/(amd64(/v[2-4])?|arm/v[5-8]|arm64|loong64|ppc64|ppc64le|riscv64|s390x)([ ,\t\n]+linux/(amd64(/v[2-4])?|arm/v[5-8]|arm64|loong64|ppc64|ppc64le|riscv64|s390x))*)[ ,\t\n]*$")'
+      description: native (the node's own platform), or the platforms to build, linux/<architecture>[/<variant>] separated by commas or spaces
     - name: push
       type: boolean
       required: false
@@ -149,7 +246,7 @@ interface:
       type: boolean
       required: false
       default: false
-      description: push over plain HTTP, for a test or development registry with no TLS
+      description: reach the registry over plain HTTP, for a test or development registry with no TLS
     - name: build_args
       type: string
       required: false
@@ -180,9 +277,27 @@ interface:
       default: ""
       validate: 'value.matches("^[A-Za-z0-9._/-]*$")'
       description: for cache s3, the cache's name in the bucket (BuildKit's default when empty)
-  outputs: [image, push]
+    - name: extra_tags
+      type: string
+      required: false
+      default: ""
+      validate: 'value.matches("^[ \n]*([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}([ \n]+[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})*)?[ \n]*$")'
+      description: more tags for the image or the index, tag names separated by spaces or line breaks
+    - name: arch_tags
+      type: boolean
+      required: false
+      default: true
+      description: with two or more platforms, also tag each platform's image <tag>-<architecture>; no effect with one
+  outputs: [push]
 steps:
-  - id: image
+  - id: build
+    # One build Step per value of `platforms`: app/build[arch=native], or
+    # app/build[arch=linux/amd64], …. The values come from the input when
+    # the Pipeline compiles; the compiler refuses a dimension with no value,
+    # so the node's own platform is the value `native`.
+    matrix:
+      dimensions:
+        arch: "${{ inputs.platforms }}"
     image: moby/buildkit:rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
     security: { sandbox: rootless-buildkit }
     env:
@@ -191,7 +306,11 @@ steps:
       - [SCARAB_BUILD_IMAGE, "${{ inputs.image }}"]
       - [SCARAB_BUILD_CONTEXT, "${{ inputs.context }}"]
       - [SCARAB_BUILD_DOCKERFILE, "${{ inputs.dockerfile }}"]
+      # "true" writes the image as a layout, for the push Step.
       - [SCARAB_BUILD_PUSH, "${{ inputs.push }}"]
+      # The platform this instance builds, or `native`; for a listed
+      # platform the script refuses a node of another architecture.
+      - [SCARAB_BUILD_PLATFORM, "${{ matrix.arch }}"]
       - [SCARAB_BUILD_ARGS, "${{ inputs.build_args }}"]
       - [SCARAB_BUILD_CACHE, "${{ inputs.cache }}"]
       - [SCARAB_BUILD_CACHE_BUCKET, "${{ inputs.cache_bucket }}"]
@@ -257,15 +376,16 @@ steps:
             echo "scarab: not pushed: this Run is a fork pull request's, or is locked out of its Environment's secrets" >&2
           push=false
         fi
-        # A library that builds one Step per platform sets
-        # SCARAB_BUILD_PLATFORM (linux/<architecture>[/<variant>]). BuildKit
-        # here builds only for the node's own architecture, so a Step that
-        # landed on a node of another architecture is refused before
-        # BuildKit starts. Unset, the node's own platform is built. Only
+        # SCARAB_BUILD_PLATFORM is the platform this Step builds
+        # (linux/<architecture>[/<variant>]). BuildKit here builds only for
+        # the node's own architecture, so a Step that landed on a node of
+        # another architecture is refused before BuildKit starts. `native`,
+        # empty or unset builds the node's own platform, unchecked. Only
         # platforms this check can tell apart are taken: not 386 (an x86_64
         # node reports the same), not mips (uname -m does not give the byte
         # order), and 32-bit arm only with its variant.
         platform=${SCARAB_BUILD_PLATFORM-}
+        [ "$platform" != native ] || platform=
         if [ -n "$platform" ]; then
           case "$platform" in
             linux/amd64 | linux/amd64/v[2-4] | linux/arm/v[5-8] | linux/arm64 | \
@@ -317,32 +437,17 @@ steps:
             bucket=${SCARAB_BUILD_CACHE_BUCKET-}
             region=${SCARAB_BUILD_CACHE_REGION-}
             name=${SCARAB_BUILD_CACHE_NAME-}
-            # A library that builds one image per architecture from one set
-            # of inputs sets SCARAB_BUILD_CACHE_PER_ARCH, so each
-            # architecture keeps its own cache: <name>-<arch>, or
-            # buildkit-<arch> when no name is given. <arch> is the platform
-            # this Step builds, without linux/ and with - for / (arm-v7),
-            # when SCARAB_BUILD_PLATFORM names one; else the node's.
-            case "${SCARAB_BUILD_CACHE_PER_ARCH-false}" in
-              false) ;;
-              true)
-                if [ -n "$platform" ]; then
-                  m=${platform#linux/}
-                  a=${m%%/*}
-                  v=${m#"$a"}
-                  m=$a${v:+-${v#/}}
-                else
-                  m=$(uname -m) || fail "cannot read this node's architecture"
-                  case "$m" in
-                    x86_64) m=amd64 ;;
-                    aarch64) m=arm64 ;;
-                    "" | *[!A-Za-z0-9_]*) fail "this node's architecture $m is not a name" ;;
-                  esac
-                fi
-                name=${name:-buildkit}-$m
-                ;;
-              *) fail "SCARAB_BUILD_CACHE_PER_ARCH must be true or false" ;;
-            esac
+            # The builds of one invoke share one set of inputs, so a Step
+            # that builds a listed platform keeps its own cache:
+            # <name>-<arch>, or buildkit-<arch> when no name is given.
+            # <arch> is the platform without linux/ and with - for /
+            # (arm-v7). A `native` build keeps the name it is given.
+            if [ -n "$platform" ]; then
+              m=${platform#linux/}
+              a=${m%%/*}
+              v=${m#"$a"}
+              name=${name:-buildkit}-$a${v:+-${v#/}}
+            fi
             [ -n "$bucket" ] || fail "cache s3 needs cache_bucket"
             [ -n "$region" ] || fail "cache s3 needs cache_region"
             case "$bucket$region$name" in
@@ -450,28 +555,33 @@ steps:
           mv -f "$meta.scarab" "$meta"; } ||
           fail "cannot write the image result"
   - id: push
+    needs: [build]
+    # Only the build Steps' workspaces reach this Step, not those of the
+    # Steps the invoke needs.
+    inputs: [build]
     image: gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
-    needs: [image]
-    # The Step reads only the build Step's layout from the workspace, so
-    # only that Step's workspace reaches it, not those of the Steps the
-    # invoke needs.
-    inputs: [image]
     registry_auth: true
     # The image's default user is root. crane and busybox need no user of
-    # their own, so the Step runs as uid 1000, the build Step's uid. It
+    # their own, so the Step runs as uid 1000, the build Steps' uid. It
     # reads and cleans the workspace through the workspace group, as every
     # Step does, and reads the registry login Scarab mounts.
     security: { run_as_user: 1000 }
     env:
-      - [SCARAB_BUILD_IMAGE, "${{ inputs.image }}"]
-      - [SCARAB_BUILD_PUSH, "${{ inputs.push }}"]
-      - [SCARAB_BUILD_INSECURE_PUSH, "${{ inputs.insecure_push }}"]
-      # The digest BuildKit reported for the image it built (the build Step's
-      # `image` result), or empty when the build Step published no result.
-      - [SCARAB_BUILD_DIGEST, "${{ has(outputs.image) && has(outputs.image.image) && 'containerimage.digest' in outputs.image.image ? outputs.image.image['containerimage.digest'] : '' }}"]
-      # Where the build Step wrote the image layout (the `layout` key of its
-      # `image` result), or empty when it published none.
-      - [SCARAB_BUILD_LAYOUT, "${{ has(outputs.image) && has(outputs.image.image) && 'layout' in outputs.image.image ? outputs.image.image.layout : '' }}"]
+      - [SCARAB_PUSH, "${{ inputs.push }}"]
+      - [SCARAB_PUSH_IMAGE, "${{ inputs.image }}"]
+      # `outputs.build` is a list, one entry per build Step, each
+      # {matrix, results}. One line per build: its layout's path and digest
+      # from its `image` result. A build that published none gives a line
+      # the script refuses, so an index never leaves a platform out; with
+      # `push: false`, or on a fork's Run, the script exits 0 before it
+      # reads it.
+      - [SCARAB_PUSH_LAYOUTS, '${{ outputs.build.map(b, has(b.results.image) && has(b.results.image.layout) && has(b.results.image.digest) ? b.results.image.layout + " " + b.results.image.digest : "(" + b.matrix.arch + " wrote no layout)").join("\n") }}']
+      # Exactly one layout per build Step: a result whose `layout` holds a
+      # line break cannot add an image, or turn one image into an index.
+      - [SCARAB_PUSH_LAYOUT_COUNT, "${{ size(outputs.build) }}"]
+      - [SCARAB_PUSH_EXTRA_TAGS, "${{ inputs.extra_tags }}"]
+      - [SCARAB_PUSH_ARCH_TAGS, "${{ inputs.arch_tags }}"]
+      - [SCARAB_PUSH_INSECURE, "${{ inputs.insecure_push }}"]
     command:
       - /busybox/sh
       - -c
@@ -483,6 +593,33 @@ steps:
         fail() { echo "scarab: push refused: $*" >&2; exit 2; }
         nl='
         '
+        # Scarab sets SCARAB_FORK_PR on every launch of this Step; a value
+        # other than `false` (none included) is a fork pull request's Run,
+        # or a Run locked out of its Environment's secrets. Its builds wrote
+        # no layout, and that is not a failure. Nothing else is read first.
+        if [ "${SCARAB_FORK_PR-}" != false ]; then
+          echo "scarab: not pushed: this Run is a fork pull request's, or is locked out of its Environment's secrets"
+          exit 0
+        fi
+        # With push false the builds kept their images in BuildKit and wrote
+        # no layout: there is nothing to push and no result to write.
+        push=${SCARAB_PUSH-false}
+        case "$push" in
+          true) ;;
+          false)
+            echo "scarab: push is false; nothing is pushed"
+            exit 0
+            ;;
+          *) fail "push must be true or false, not $push" ;;
+        esac
+        # Each layout's digest comes from its build's result. Without
+        # results (/scarab/results is absent, because the server has no
+        # results token secret) nothing can be checked, so nothing is
+        # pushed.
+        [ -d /scarab/results ] ||
+          fail "results are not collected, so the layouts' digests cannot be checked against the builds'; set the server's results token secret (SCARAB_RESULTS_TOKEN_SECRET, the chart value secrets.resultsTokenSecret)"
+        # Sets r to the resolved path. The `.` keeps a trailing newline in a
+        # directory name from being dropped by the command substitution.
         resolve() {
           r=$(realpath "$1" && echo .) || return 1
           r=${r%.}
@@ -494,171 +631,512 @@ steps:
             *) return 1 ;;
           esac
         }
+        # The inputs were checked against their `validate:` rules when the
+        # Step launched; the checks below hold the script to them too.
+        image=${SCARAB_PUSH_IMAGE-}
+        insecure=${SCARAB_PUSH_INSECURE-false}
+        archtags=${SCARAB_PUSH_ARCH_TAGS-true}
+        case "$image" in
+          "" | -* | *[!A-Za-z0-9._:/-]*) fail "image $image is not an image reference with no digest" ;;
+        esac
+        # A reference with no tag is pushed to `latest`, as crane reads it.
+        case "${image##*/}" in
+          *:*)
+            tag=${image##*/}
+            tag=${tag#*:}
+            repo=${image%:"$tag"}
+            ;;
+          *)
+            tag=latest
+            repo=$image
+            ;;
+        esac
+        # Upper case and a host:port with no path are left to crane's
+        # parser, which reads them as this script does.
+        case "/$repo/" in
+          *//* | */./* | */../*) fail "image $image has an empty, '.' or '..' path segment" ;;
+        esac
+        case "$tag" in
+          [A-Za-z0-9_]*) ;;
+          *) fail "image $image has a tag that does not start with a letter, digit or '_'" ;;
+        esac
+        case "$tag" in
+          *[!A-Za-z0-9_.-]*) fail "image $image has a tag that is not letters, digits, '.', '_' or '-'" ;;
+        esac
+        [ "${#tag}" -le 128 ] || fail "image $image has a tag longer than 128 characters"
+        case "$insecure" in
+          true | false) ;;
+          *) fail "insecure must be true or false, not $insecure" ;;
+        esac
+        case "$archtags" in
+          true | false) ;;
+          *) fail "arch_tags must be true or false, not $archtags" ;;
+        esac
+        # Tag names, separated by spaces or line breaks. One named twice, or
+        # the same as image's tag, is written once.
+        extras=
+        set -f
+        for t in ${SCARAB_PUSH_EXTRA_TAGS-}; do
+          case "$t" in
+            [A-Za-z0-9_]*) ;;
+            *) fail "extra tag $t does not start with a letter, digit or '_'" ;;
+          esac
+          case "$t" in
+            *[!A-Za-z0-9_.-]*) fail "extra tag $t is not letters, digits, '.', '_' or '-'" ;;
+          esac
+          [ "${#t}" -le 128 ] || fail "extra tag $t is longer than 128 characters"
+          [ "$t" != "$tag" ] || continue
+          case "$nl$extras" in
+            *"$nl$t$nl"*) continue ;;
+          esac
+          extras=$extras$t$nl
+        done
+        set +f
+        # One `<path> sha256:<digest>` per line, the path
+        # <workspace>/.scarab-build/<key>/oci. Empty lines only, or none, is
+        # no layout; empty lines between layouts, or more than one at the
+        # end, are refused, so a build that published no layout is not
+        # left out unnoticed.
+        layouts=
+        nlayouts=0
+        blanks=0
+        while IFS= read -r line; do
+          if [ -z "$line" ]; then
+            blanks=$((blanks + 1))
+            continue
+          fi
+          [ "$blanks" -eq 0 ] ||
+            fail "layouts holds an empty line before $line; a mix of layouts and empty lines is refused"
+          path=${line%% *}
+          want=${line#"$path" }
+          [ "$path $want" = "$line" ] ||
+            fail "layouts line $line is not <path> sha256:<digest>"
+          case "$path" in
+            /*/.scarab-build/*/oci) ;;
+            *) fail "layouts line $line does not name a path <workspace>/.scarab-build/<key>/oci" ;;
+          esac
+          case "$path" in
+            *[!A-Za-z0-9._/-]*) fail "layouts line $line names a path that is not letters, digits, '.', '_', '-' or '/'" ;;
+          esac
+          key=${path%/oci}
+          key=${key##*/}
+          case "$key" in
+            "" | *[!0-9a-f]*) fail "layouts line $line names a path whose key is not 32 hex characters" ;;
+          esac
+          [ "${#key}" -eq 32 ] ||
+            fail "layouts line $line names a path whose key is not 32 hex characters"
+          case "$want" in
+            sha256:*) ;;
+            *) fail "layouts line $line is not <path> sha256:<digest>" ;;
+          esac
+          hex=${want#sha256:}
+          case "$hex" in
+            "" | *[!0-9a-f]*) fail "layouts line $line has a digest that is not lower-case hex" ;;
+          esac
+          [ "${#hex}" -eq 64 ] || fail "layouts line $line has a digest that is not 64 hex characters"
+          case "$nl$layouts" in
+            *"$nl$path "*) fail "layout $path is named twice" ;;
+          esac
+          layouts=$layouts$line$nl
+          nlayouts=$((nlayouts + 1))
+        done <<EOF
+        ${SCARAB_PUSH_LAYOUTS-}
+        EOF
+        [ "$nlayouts" -eq 0 ] || [ "$blanks" -le 1 ] ||
+          fail "layouts ends in more than one empty line; a mix of layouts and empty lines is refused"
+        [ "$nlayouts" -gt 0 ] || fail "layouts names no image"
+        # The library hands this script one layout per build Step and says
+        # how many in SCARAB_PUSH_LAYOUT_COUNT, so a result that adds a line
+        # cannot add an image, or turn one image into an index.
+        expected=${SCARAB_PUSH_LAYOUT_COUNT-}
+        case "$expected" in
+          "") fail "SCARAB_PUSH_LAYOUT_COUNT is not set, so the number of layouts cannot be checked" ;;
+          *[!0-9]*) fail "SCARAB_PUSH_LAYOUT_COUNT must be a number, not $expected" ;;
+          *)
+            # Compared as text, so "02" is not 2.
+            [ "$nlayouts" = "$expected" ] ||
+              fail "layouts names $nlayouts layouts, but this step takes $expected, one per build"
+            ;;
+        esac
+        # One image is pushed and tagged as it is; two or more are joined
+        # under an index.
+        many=false
+        [ "$nlayouts" -eq 1 ] || many=true
+        # crane's --insecure also skips TLS verification, so a registry
+        # login would go to whoever answers at the registry's host.
+        if [ "$insecure" = true ] && [ -e "${DOCKER_CONFIG-}/config.json" ]; then
+          fail "insecure is refused when the step holds a registry login"
+        fi
+        tls=
+        [ "$insecure" = false ] || tls=--insecure
+        # U+017F and U+212A in UTF-8: Go's JSON decoder matches them to
+        # "s" and "k" when it matches a key.
+        longs=$(printf '\305\277')
+        kelvin=$(printf '\342\204\252')
+        # Refuses (exit 2) $2, the JSON text $1 names, when it spells a
+        # letter, digit, ".", "_" or "-" with a \u escape, or holds U+017F
+        # or U+212A: crane decodes either into a key the greps here would
+        # not see.
+        plain() {
+          if printf '%s\n' "$2" |
+            grep -qiE '\\u(00(2[de]|3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9a])|017f|212a)'; then
+            fail "$1 spells a name with a \\u escape"
+          fi
+          case "$2" in
+            *"$longs"* | *"$kelvin"*) fail "$1 holds a letter that JSON decoders read as s or k" ;;
+          esac
+        }
+        # Sets flat to $2, the JSON text $1 names, with its line breaks and
+        # tabs removed, and refuses a text that is not one object: a
+        # byte-order mark or any other first byte fails crane's decoder,
+        # and would do so after this Step has written.
+        flatten() {
+          flat=$(printf '%s' "$2" | tr -d '\n\r\t') || fail "cannot read $1"
+          case "$flat" in
+            "{"*"}") ;;
+            *) fail "$1 is not one JSON object" ;;
+          esac
+        }
+        # Refuses $3, the flattened JSON text $1 names, unless the one "$2"
+        # in it is a key of the top-level object, the only place crane reads
+        # it. The text before the key, with every string removed and then
+        # every closed {} and [] removed, must be "{". In JSON a `"` outside
+        # a string opens one, so removing strings from left to right leaves
+        # only the structure.
+        toplevel() {
+          hit=$(printf '%s\n' "$3" | grep -oi "\"$2\" *:") ||
+            fail "$1 names \"$2\" in a form this step does not read"
+          case "$hit" in
+            *"$nl"*) fail "$1 names \"$2\" more than once" ;;
+          esac
+          pre=${3%%"$hit"*}
+          skel=$(printf '%s\n' "$pre" | sed 's/"[^"\\]*\(\\.[^"\\]*\)*"//g' | tr -cd '{}\133\135"')
+          while :; do
+            new=$(printf '%s\n' "$skel" | sed 's/{}//g; s/\[\]//g')
+            [ "$new" != "$skel" ] || break
+            skel=$new
+          done
+          [ "$skel" = "{" ] || fail "$1 names \"$2\" somewhere other than its top level"
+        }
+        # Sets v to the string value of key $1 in $flat, a flattened JSON
+        # object, or to empty when the key is absent. The key is matched in
+        # any case, as crane's decoder matches it, and only as a key of the
+        # top-level object. A key named more than once (a label named "os",
+        # for one), or one whose value is not a string, is refused rather
+        # than guessed at.
+        field() {
+          n=$(printf '%s\n' "$flat" | grep -oi "\"$1\"" | grep -c .) || n=0
+          [ "$n" -le 1 ] || fail "the config of $src names \"$1\" more than once"
+          v=
+          [ "$n" -eq 1 ] || return 0
+          toplevel "the config of $src" "$1" "$flat"
+          v=$(printf '%s\n' "$flat" | grep -oi "\"$1\" *: *\"[^\"]*\"") ||
+            fail "the config of $src names \"$1\" in a form this step does not read"
+          v=${v%\"}
+          v=${v##*\"}
+        }
+        # Reads the platform from $config, the config of $src, into arch,
+        # variant and platform, and refuses a platform an image before it
+        # has: an index holds one image per platform. arm64/v8 is arm64 and
+        # amd64/v1 is amd64, as containerd reads them; no variant is added
+        # where the config names none.
+        platforms=
+        platform_of() {
+          plain "the config of $src" "$config"
+          flatten "the config of $src" "$config"
+          field os
+          os=$v
+          field architecture
+          arch=$v
+          field variant
+          variant=$v
+          field os.version
+          osversion=$v
+          [ -n "$os" ] && [ -n "$arch" ] ||
+            fail "the config of $src names no os or architecture, so the image's platform cannot be told"
+          case "$os$arch$variant$osversion" in
+            *[!A-Za-z0-9._-]*) fail "the config of $src names a platform that is not letters, digits, '.', '_' or '-'" ;;
+          esac
+          case "$arch/$variant" in
+            arm64/v8 | arm64/8 | amd64/v1) variant= ;;
+          esac
+          platform=$os/$arch
+          [ -z "$variant" ] || platform=$platform/$variant
+          [ -z "$osversion" ] || platform=$platform:$osversion
+          case "$nl$platforms" in
+            *"$nl$platform$nl"*) fail "$src is $platform, as an image before it is; an index holds one image per platform" ;;
+          esac
+          platforms=$platforms$platform$nl
+          echo "scarab: $src is $platform"
+        }
+        # Each layout, read from the workspace. Steps before this one ran
+        # repository code in this workspace, and so did the Dockerfile.
+        # crane would upload what a symlink in a layout points at
+        # (/scarab/registry/config.json, for one), so a layout must be
+        # plain directories and regular files, inside the workspace. Nothing
+        # in the workspace is changed until every check is done.
         [ -d "$root" ] || fail "no workspace at $root"
         cd "$root" || fail "cannot enter the workspace at $root"
         resolve . || fail "cannot resolve the workspace at $root"
         root=$r
-        image=${SCARAB_BUILD_IMAGE-}
-        push=${SCARAB_BUILD_PUSH-false}
-        insecure=${SCARAB_BUILD_INSECURE_PUSH-false}
-        case "$image" in
-          "" | -* | *,*) fail "image $image is not an image reference" ;;
-        esac
-        case "$push" in
-          true | false) ;;
-          *) fail "push must be true or false, not $push" ;;
-        esac
-        case "$insecure" in
-          true | false) ;;
-          *) fail "insecure_push must be true or false, not $insecure" ;;
-        esac
-        # The layout is the build's output for this Step alone: it is removed
-        # from this Step's workspace whenever this Step succeeds, so a Step
-        # that needs only this one does not receive it. rm
-        # removes a symlink at .scarab-build, never its target. A layout that
-        # cannot be removed is reported and does not fail a push that worked.
-        clean() {
-          rm -rf ./.scarab-build ||
-            echo "scarab: could not remove .scarab-build; steps that need this one receive it" >&2
+        pushes=
+        archs=
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          path=${line%% *}
+          want=${line#* }
+          src=$path
+          case "$path" in
+            "$root"/.scarab-build/*/oci) ;;
+            *) fail "the image layout $path is not in $root/.scarab-build" ;;
+          esac
+          key=${path#"$root"/.scarab-build/}
+          key=${key%/oci}
+          case "$key" in
+            "" | *[!0-9a-f]*) fail "the image layout $path is not $root/.scarab-build/<key>/oci" ;;
+          esac
+          [ "${#key}" -eq 32 ] ||
+            fail "the image layout $path is not $root/.scarab-build/<key>/oci"
+          [ ! -L ./.scarab-build ] && [ -d ./.scarab-build ] ||
+            fail ".scarab-build is not a directory a build step wrote"
+          [ ! -L "./.scarab-build/$key" ] && [ -d "./.scarab-build/$key" ] ||
+            fail ".scarab-build/$key is not a directory a build step wrote"
+          [ ! -L "./.scarab-build/$key/oci" ] && [ -d "./.scarab-build/$key/oci" ] ||
+            fail "no image layout at .scarab-build/$key/oci"
+          resolve "./.scarab-build/$key/oci" || fail "cannot resolve the image layout $path"
+          inside "$r" || fail "the image layout $path resolves outside the workspace"
+          [ "$r" = "$path" ] || fail "the image layout $path resolves to $r"
+          layout=$r
+          # A directory find cannot read could hide a symlink, so a find
+          # that fails refuses the layout.
+          odd=$(find "$layout" ! -type f ! -type d) ||
+            fail "cannot list every file in the image layout $path"
+          odd=${odd%%"$nl"*}
+          [ -z "$odd" ] ||
+            fail "the image layout $path holds $odd, which is not a regular file or a directory"
+          [ -f "$layout/oci-layout" ] || fail "the image layout $path has no oci-layout file"
+          # The Step writes index.json.scarab beside index.json before it
+          # pushes; one already there (a file or a directory a Dockerfile RUN
+          # left) would stop that write.
+          if [ -e "$layout/index.json.scarab" ] || [ -L "$layout/index.json.scarab" ]; then
+            fail "the image layout $path already holds index.json.scarab"
+          fi
+          # The layout must hold the image `layouts` names: its index.json
+          # must name one manifest, that manifest's file must hash to its
+          # name, and its digest must be the one `layouts` gives.
+          #
+          # grep reads index.json here; crane would read it with Go's JSON
+          # decoder, which matches keys in any case and decodes \u escapes.
+          # So index.json is refused when it holds a backslash, a byte that
+          # is not printable ASCII or a line break, or the word "digest", in
+          # any case, other than once. crane then reads an index.json
+          # written just before it pushes, not this one.
+          index=$layout/index.json
+          [ -f "$index" ] || fail "the image layout $path has no index.json"
+          n=$(LC_ALL=C tr -d '\11\12\15\40-\176' < "$index" | wc -c) ||
+            fail "cannot read the index.json of $path"
+          [ $((n)) -eq 0 ] ||
+            fail "the index.json of $path holds a byte that is not printable ASCII"
+          if grep -q '\\' "$index"; then
+            fail "the index.json of $path holds a backslash"
+          fi
+          n=$(LC_ALL=C tr 'A-Z' 'a-z' < "$index" | grep -o digest | grep -c .) || n=0
+          [ "$n" -eq 1 ] ||
+            fail "the index.json of $path does not name exactly one image"
+          found=$(grep -o '"digest" *: *"sha256:[0-9a-f]\{64\}"' "$index") || found=
+          case "$found" in
+            "" | *"$nl"*) fail "the index.json of $path does not name exactly one image" ;;
+          esac
+          built=${found##*\"sha256:}
+          built=sha256:${built%\"}
+          blob=$layout/blobs/sha256/${built#sha256:}
+          [ -f "$blob" ] || fail "the image layout $path has no manifest $built"
+          sum=$(sha256sum < "$blob") || fail "cannot hash the manifest $built in $path"
+          [ "sha256:${sum%% *}" = "$built" ] ||
+            fail "the manifest in $path does not hash to its digest $built"
+          [ "$built" = "$want" ] ||
+            fail "the image layout $path holds $built, but layouts names $want"
+          # With two or more images each config is read from its layout, so
+          # the platforms are known before anything is pushed. Every blob the
+          # manifest names, the config and each layer, must be in the layout
+          # and hash to the digest the manifest names, so crane does not fail
+          # on one after this Step has written.
+          manifest=$(cat "$blob") || fail "cannot read the manifest $built in $path"
+          plain "the manifest in $path" "$manifest"
+          flatten "the manifest in $path" "$manifest"
+          mflat=$flat
+          if printf '%s\n' "$mflat" | grep -qi '"manifests"'; then
+            fail "$path holds an index, not one image"
+          fi
+          if printf '%s\n' "$mflat" | grep -qi '"subject"'; then
+            fail "the manifest in $path names a subject; this step pushes images, not referrers"
+          fi
+          n=$(printf '%s\n' "$mflat" | grep -oi '"config"' | grep -c .) || n=0
+          [ "$n" -eq 1 ] || fail "the manifest in $path does not name one config"
+          toplevel "the manifest in $path" config "$mflat"
+          cfg=$(printf '%s\n' "$mflat" | grep -oi '"config" *: *[{][^{}]*[}]') ||
+            fail "the manifest in $path names its config in a form this step does not read"
+          n=$(printf '%s\n' "$cfg" | grep -oi '"digest"' | grep -c .) || n=0
+          [ "$n" -eq 1 ] || fail "the manifest in $path does not name one config digest"
+          c=$(printf '%s\n' "$cfg" | grep -o '"digest" *: *"sha256:[0-9a-f]\{64\}"') ||
+            fail "the manifest in $path names its config digest in a form this step does not read"
+          c=${c##*\"sha256:}
+          c=${c%\"}
+          cblob=$layout/blobs/sha256/$c
+          [ -f "$cblob" ] || fail "the image layout $path has no config sha256:$c"
+          sum=$(sha256sum < "$cblob") || fail "cannot hash the config sha256:$c in $path"
+          [ "${sum%% *}" = "$c" ] ||
+            fail "the config in $path does not hash to its digest sha256:$c"
+          n=$(printf '%s\n' "$mflat" | grep -oi '"digest"' | grep -c .) || n=0
+          ds=$(printf '%s\n' "$mflat" | grep -o '"digest" *: *"sha256:[0-9a-f]\{64\}"') || ds=
+          m=$(printf '%s\n' "$ds" | grep -c .) || m=0
+          [ "$n" = "$m" ] ||
+            fail "the manifest in $path names a digest that is not sha256:<64 hex>"
+          while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            d=${d##*\"sha256:}
+            d=${d%\"}
+            [ "$d" != "$c" ] || continue
+            [ -f "$layout/blobs/sha256/$d" ] || fail "the image layout $path has no blob sha256:$d"
+            sum=$(sha256sum < "$layout/blobs/sha256/$d") || fail "cannot hash the blob sha256:$d in $path"
+            [ "${sum%% *}" = "$d" ] ||
+              fail "a blob in $path does not hash to its digest sha256:$d"
+          done <<EOF
+        $ds
+        EOF
+          pushes="$pushes$layout $built$nl"
+          # One image is pushed as it is, so its platform is not read. The
+          # platform of an image in an index is: the index names it, and
+          # each image gets an arch tag, so its architecture and variant must
+          # be ones this Step knows, whatever arch_tags says.
+          [ "$many" = true ] || continue
+          config=$(cat "$cblob") || fail "cannot read the config sha256:$c in $path"
+          platform_of
+          case "$arch" in
+            386 | amd64 | arm | arm64 | loong64 | mips | mipsle | mips64 | mips64le | ppc64 | ppc64le | riscv64 | s390x) ;;
+            *) fail "$path is $platform, an architecture or variant this step does not tag" ;;
+          esac
+          case "$arch/$variant" in
+            */ | arm/v5 | arm/v6 | arm/v7 | arm/v8 | amd64/v2 | amd64/v3 | amd64/v4) ;;
+            *) fail "$path is $platform, an architecture or variant this step does not tag" ;;
+          esac
+          if [ "$archtags" = true ]; then
+            t=$tag-$arch
+            [ -z "$variant" ] || t=$t-$variant
+            [ "${#t}" -le 128 ] || fail "the arch tag $t of $path is longer than 128 characters"
+            case "$nl$archs" in
+              *" $t$nl"*) fail "$path would be tagged $t, as an image before it would" ;;
+            esac
+            case "$nl$extras" in
+              *"$nl$t$nl"*) fail "$path would be tagged $t, which extra_tags names for the index" ;;
+            esac
+            archs="$archs$built $t$nl"
+          fi
+        done <<EOF
+        $layouts
+        EOF
+        # Sets digest from $1, a reference crane printed, and exits 1 when it
+        # is not <repository>@sha256:<64 hex>.
+        reported() {
+          digest=${1##*@}
+          hex=${digest#sha256:}
+          case "$1$digest" in
+            *[!A-Za-z0-9._:/@-]*) echo "scarab: crane reported $1" >&2; exit 1 ;;
+          esac
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "scarab: crane reported $1, with no digest" >&2; exit 1 ;;
+          esac
+          case "$hex" in
+            *[!0-9a-f]*) echo "scarab: crane reported $1" >&2; exit 1 ;;
+          esac
+          [ "${#hex}" -eq 64 ] || { echo "scarab: crane reported $1" >&2; exit 1; }
         }
-        if [ "$push" = false ]; then
-          clean
-          echo "scarab: push is false; nothing is pushed"
-          exit 0
-        fi
-        # Scarab sets SCARAB_FORK_PR on every launch of this Step; a value
-        # other than `false` (none included) is a fork pull request's build,
-        # or a Run locked out of its Environment's secrets.
-        if [ "${SCARAB_FORK_PR-}" != false ]; then
-          clean
-          echo "scarab: not pushed: this Run is a fork pull request's, or is locked out of its Environment's secrets"
-          exit 0
-        fi
-        # The build Step names the layout's path and the image's digest in
-        # its `image` result. Without results (/scarab/results is absent,
-        # because the server has no results token secret) there is nothing
-        # to check the layout against, so nothing is pushed.
-        [ -d /scarab/results ] ||
-          fail "results are not collected, so the image's digest cannot be checked against the build step's; set the server's results token secret (SCARAB_RESULTS_TOKEN_SECRET, the chart value secrets.resultsTokenSecret)"
-        # <workspace>/.scarab-build/<key>/oci, the key 32 hex characters.
-        layout=${SCARAB_BUILD_LAYOUT-}
-        [ -n "$layout" ] ||
-          fail "the build step reported no image layout (its image result has no layout)"
-        case "$layout" in
-          "$root"/.scarab-build/*/oci) ;;
-          *) fail "the image layout $layout is not $root/.scarab-build/<key>/oci" ;;
-        esac
-        key=${layout#"$root"/.scarab-build/}
-        key=${key%/oci}
-        case "$key" in
-          "" | *[!0-9a-f]*) fail "the image layout $layout is not $root/.scarab-build/<key>/oci" ;;
-        esac
-        [ "${#key}" -eq 32 ] ||
-          fail "the image layout $layout is not $root/.scarab-build/<key>/oci"
-        # Steps before this one ran repository code in this workspace, and
-        # so did the Dockerfile. crane would upload what a symlink in the
-        # layout points at (/scarab/registry/config.json, for one), so the
-        # layout must be plain directories and regular files, inside the
-        # workspace.
-        [ ! -L ./.scarab-build ] && [ -d ./.scarab-build ] ||
-          fail ".scarab-build is not a directory the build step wrote"
-        [ ! -L "./.scarab-build/$key" ] && [ -d "./.scarab-build/$key" ] ||
-          fail ".scarab-build/$key is not a directory the build step wrote"
-        [ ! -L "./.scarab-build/$key/oci" ] && [ -d "./.scarab-build/$key/oci" ] ||
-          fail "no image layout at .scarab-build/$key/oci"
-        resolve "./.scarab-build/$key/oci" || fail "cannot resolve the image layout"
-        inside "$r" || fail "the image layout resolves outside the workspace"
-        [ "$r" = "$layout" ] || fail "the image layout resolves to $r, not $layout"
-        layout=$r
-        # A directory find cannot read could hide a symlink, so a find
-        # that fails refuses the layout.
-        odd=$(find "$layout" ! -type f ! -type d) ||
-          fail "cannot list every file in the image layout"
-        odd=${odd%%"$nl"*}
-        [ -z "$odd" ] ||
-          fail "the image layout holds $odd, which is not a regular file or a directory"
-        # The layout must hold the image the build Step built, not a stale,
-        # half-written or swapped one. Its index.json must name one
-        # manifest, that manifest's file must hash to its name, and, when
-        # Scarab collects results (/scarab/results exists), its digest must
-        # be the one BuildKit reported (the build Step's `image` result).
-        # This does not cover a build that rewrites that result too: a
-        # process a Dockerfile RUN left behind can reach the result file as
-        # it reaches the layout.
+        # Every check is done. From here on the Step writes to the
+        # registry: each layout's image by digest, then for one image its
+        # tag and the extra tags; for two or more the index, the arch tags,
+        # then the extra tags on the index. Until the image is tagged, or
+        # the index pushed, only untagged images exist; crane reads every
+        # config again when it pushes the index, and after that each write
+        # moves a tag to a digest already in the registry.
         #
-        # grep reads index.json here; crane would read it with Go's JSON
-        # decoder, which matches keys in any case and decodes \u escapes.
-        # So index.json is refused when it holds a backslash, a byte that is
-        # not printable ASCII or a line break, or the word "digest", in any
-        # case, other than once. crane then reads an index.json written
-        # below, not this one.
-        index=$layout/index.json
-        [ -f "$index" ] || fail "the image layout has no index.json"
-        n=$(LC_ALL=C tr -d '\11\12\15\40-\176' < "$index" | wc -c) ||
-          fail "cannot read the image layout's index.json"
-        [ $((n)) -eq 0 ] ||
-          fail "the image layout's index.json holds a byte that is not printable ASCII"
-        if grep -q '\\' "$index"; then
-          fail "the image layout's index.json holds a backslash"
+        # crane pushes the manifest a layout's index.json names. It reads an
+        # index.json written here, naming only the manifest checked above,
+        # by its digest and size; BuildKit's oci exporter writes OCI media
+        # types. The config and layers are the ones that manifest names, by
+        # digest. Every index.json is written before the first push, so a
+        # layout whose index.json cannot be written stops the Step before it
+        # writes to the registry.
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          layout=${line%% *}
+          want=${line#* }
+          blob=$layout/blobs/sha256/${want#sha256:}
+          index_json=$layout/index.json
+          size=$(wc -c < "$blob") || fail "cannot read the manifest $want in $layout"
+          { printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":%d}]}\n' "$want" "$((size))" > "$index_json.scarab" &&
+            mv -f "$index_json.scarab" "$index_json"; } ||
+            fail "cannot write the index.json of $layout"
+        done <<EOF
+        $pushes
+        EOF
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          layout=${line%% *}
+          want=${line#* }
+          ref=$(crane push "$layout" "$repo@$want" $tls </dev/null)
+          reported "$ref"
+          if [ "$digest" != "$want" ]; then
+            echo "scarab: crane pushed $ref, but the image layout holds $want" >&2
+            exit 1
+          fi
+          pushed=$ref
+          echo "scarab: pushed $ref"
+        done <<EOF
+        $pushes
+        EOF
+        if [ "$many" = true ]; then
+          set -- index append
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            set -- "$@" -m "$repo@${line#* }"
+          done <<EOF
+        $pushes
+        EOF
+          set -- "$@" -t "$repo:$tag"
+          [ "$insecure" = false ] || set -- "$@" --insecure
+          ref=$(crane "$@")
+          reported "$ref"
+          pushed=$ref
+          echo "scarab: pushed $pushed as $repo:$tag"
+        else
+          crane tag "$repo@$digest" "$tag" $tls </dev/null
+          echo "scarab: tagged $repo@$digest as $tag"
         fi
-        n=$(LC_ALL=C tr 'A-Z' 'a-z' < "$index" | grep -o digest | grep -c .) || n=0
-        [ "$n" -eq 1 ] ||
-          fail "the image layout's index.json does not name exactly one image"
-        found=$(grep -o '"digest" *: *"sha256:[0-9a-f]\{64\}"' "$index") || found=
-        case "$found" in
-          "" | *"$nl"*) fail "the image layout's index.json does not name exactly one image" ;;
-        esac
-        built=${found##*\"sha256:}
-        built=sha256:${built%\"}
-        blob=$layout/blobs/sha256/${built#sha256:}
-        [ -f "$blob" ] || fail "the image layout has no manifest $built"
-        sum=$(sha256sum < "$blob") || fail "cannot hash the manifest $built"
-        [ "sha256:${sum%% *}" = "$built" ] ||
-          fail "the manifest in the image layout does not hash to its digest $built"
-        want=${SCARAB_BUILD_DIGEST-}
-        [ -n "$want" ] ||
-          fail "the build step reported no image digest (its image result has no containerimage.digest)"
-        [ "$want" = "$built" ] ||
-          fail "the image layout holds $built, but the build step built $want"
-        # crane pushes the manifest index.json names. It reads an index.json
-        # written here, naming only the manifest checked above, by its digest
-        # and size; BuildKit's oci exporter writes OCI media types. The
-        # config and layers are the ones that manifest names, by digest.
-        size=$(wc -c < "$blob") || fail "cannot read the manifest $built"
-        { printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":%d}]}\n' "$built" "$((size))" > "$index.scarab" &&
-          mv -f "$index.scarab" "$index"; } ||
-          fail "cannot write the image layout's index.json"
-        # crane's --insecure also skips TLS verification, so a registry
-        # login (the credential mount, or a profile's /ecr-login) would go
-        # to whoever answers at the image's host.
-        if [ "$insecure" = true ] && [ -e "${DOCKER_CONFIG-}/config.json" ]; then
-          echo "scarab: insecure_push is refused when the step holds a registry login" >&2
-          exit 2
-        fi
-        set -- push "$layout" "$image"
-        [ "$insecure" = false ] || set -- "$@" --insecure
-        ref=$(crane "$@")
-        digest=${ref##*@}
-        hex=${digest#sha256:}
-        case "$ref$digest" in
-          *[!A-Za-z0-9._:/@-]*) echo "scarab: crane reported $ref" >&2; exit 1 ;;
-        esac
-        case "$digest" in
-          sha256:*) ;;
-          *) echo "scarab: crane reported $ref, with no digest" >&2; exit 1 ;;
-        esac
-        case "$hex" in
-          *[!0-9a-f]*) echo "scarab: crane reported $ref" >&2; exit 1 ;;
-        esac
-        [ "${#hex}" -eq 64 ] || { echo "scarab: crane reported $ref" >&2; exit 1; }
-        if [ "$digest" != "$built" ]; then
-          echo "scarab: crane pushed $ref, but the image layout holds $built" >&2
-          exit 1
-        fi
-        echo "scarab: pushed $ref"
+        top=$digest
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          want=${line%% *}
+          t=${line#* }
+          crane tag "$repo@$want" "$t" $tls </dev/null
+          echo "scarab: tagged $repo@$want as $t"
+        done <<EOF
+        $archs
+        EOF
+        while IFS= read -r t; do
+          [ -n "$t" ] || continue
+          crane tag "$repo@$top" "$t" $tls </dev/null
+          echo "scarab: tagged $repo@$top as $t"
+        done <<EOF
+        $extras
+        EOF
         # The pushed reference is the Step's `push` result when Scarab
-        # collects results (/scarab/results exists).
-        if [ -d /scarab/results ]; then
-          printf '{"ref":"%s","digest":"%s"}' "$ref" "$digest" > /scarab/results/push.json
-        fi
-        clean
+        # collects results (/scarab/results exists): the index's with two or
+        # more images, the image's with one.
+        printf '{"ref":"%s","digest":"%s"}' "$pushed" "$top" > /scarab/results/push.json
+        # The layouts were for this Step alone: they are removed from its
+        # workspace, so a Step that needs only this one does not receive
+        # them. A layout that cannot be removed is reported and does not
+        # fail a push that worked.
+        rm -rf ./.scarab-build ||
+          echo "scarab: could not remove .scarab-build; steps that need this one receive it" >&2

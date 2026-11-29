@@ -240,9 +240,10 @@ An org secret or the forge trust that a GHCR push needs therefore makes every EC
 build library's push step in that org fail to launch. To push to both, use a Step for each login:
 
 - the build library's push step pushes to GHCR (or the Forgejo registry) with Scarab's credential;
-- a separate Step with no `registry_auth`, which `needs` the build, pushes to ECR with the login a
-  profile gives it. The marker applies a profile only to a `registry_auth` step, so this profile
-  is unmarked: limit it with a Policy, as for
+- a separate Step with no `registry_auth` pushes to ECR with the login a profile gives it. It
+  needs the build step (`needs: ["image/build[arch=native]"]`), whose workspace holds the image
+  layout when `push` is `true`. The marker applies a profile only to a `registry_auth` step, so
+  this profile is unmarked: limit it with a Policy, as for
   [`ecr-pull`](#private-base-images-in-ecr).
 
 We have not written a library step for the second push, so it does not get the push step's
@@ -264,7 +265,7 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
 Without that trust, `ecr-push` is left out of the push step, and crane pushes with no login, which
 ECR refuses.
 
-The push step also needs the server to collect step results: it checks the layout against the
+The push step also needs the server to collect step results: it checks each layout against its
 build step's `image` result, and with no results it refuses (exit 2) with a message that names
 the results token secret. Set the chart value `secrets.resultsTokenSecret` (or a
 `SCARAB_RESULTS_TOKEN_SECRET` key in `secrets.existingSecret`); see
@@ -273,7 +274,7 @@ the results token secret. Set the chart value `secrets.resultsTokenSecret` (or a
 ## 4. The Pipeline
 
 Route `ecr-push` to the push step with the map form of `placement_profiles`. Profiles for the
-build (node pools, the S3 cache identity) go under `image`:
+build (node pools, the S3 cache identity) go under `build`:
 
 ```yaml
 on:
@@ -286,7 +287,7 @@ steps:
     invoke: lib:thulasi-ram::scarab-ci::build
     needs: [checkout]
     placement_profiles:
-      image: [build-cache]
+      build: [build-cache]
       push: [ecr-push]
     with:
       image: "444455556666.dkr.ecr.eu-west-1.amazonaws.com/app:${{ event.sha }}"
@@ -296,8 +297,8 @@ steps:
       cache_region: eu-west-1
 ```
 
-Never name `ecr-push` for the build step, or in a plain list (`placement_profiles: [ecr-push]`),
-which reaches both steps: the build step's launch fails. The build step runs your Dockerfile, and a
+Never name `ecr-push` for `build`, or in a plain list (`placement_profiles: [ecr-push]`), which
+reaches every step: the build step's launch fails. The build step runs your Dockerfile, and a
 `RUN` shares BuildKit's PID namespace, so it could read anything the build step holds.
 
 Each Attempt's Pod logs in again, so a Run started days after the setup gets a password minted for
@@ -305,19 +306,16 @@ it, and a retry gets a new one.
 
 ### One image for amd64 and arm64
 
-Use Scarab's multi-architecture build library
+List both platforms in the build library's `platforms`
 ([Building a multi-architecture image](/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)).
-It builds once per platform in `platforms` (`linux/amd64` and `linux/arm64` by default), each on
-a node of that architecture with no credential, and one step, `push`, pushes every image, the
-index, their arch tags and the index's extra tags. Install it and trust its source for
-the build sandbox and with the registry credential, as
-[Libraries](/scarab-ci/usage/libraries/#install-scarabs-multi-architecture-build-library)
-describes; the build library's trust does not reach it. Route each build instance to its nodes
-by its coordinate, and `ecr-push` to `push` only:
+It builds once per platform, each on a node of that architecture with no credential, and its one
+push step pushes every image, the index, their arch tags and the index's extra tags. The trust
+from part 3 covers it. Route each build step to its nodes by its coordinate, and `ecr-push` to
+`push` only:
 
 ```yaml
   - id: app
-    invoke: lib:thulasi-ram::scarab-ci::build-multiarch
+    invoke: lib:thulasi-ram::scarab-ci::build
     needs: [checkout]
     placement_profiles:
       "build[arch=linux/amd64]": [amd64-builders, build-cache]
@@ -325,6 +323,8 @@ by its coordinate, and `ecr-push` to `push` only:
       push: [ecr-push]
     with:
       image: "444455556666.dkr.ecr.eu-west-1.amazonaws.com/app:${{ event.sha }}"
+      platforms: linux/amd64,linux/arm64
+      push: true
       extra_tags: latest
       cache: s3
       cache_bucket: acme-buildkit-cache
@@ -332,13 +332,11 @@ by its coordinate, and `ecr-push` to `push` only:
 ```
 
 Never name `ecr-push` for `build`, for a `build[…]` coordinate, or in a plain list: those reach
-build steps, and their launch fails. The keys `amd64:` and `arm64:` of the library's earlier
-version are refused when the Pipeline compiles, with an error that names the coordinate key to
-write instead.
+build steps, and their launch fails.
 
 The role in part 1 already reads and writes the `app` repository, which is all the push needs:
-`crane tag` uses `ecr:PutImage` too. Deploy by `${{ outputs.app.push.digest }}`, in a step with
-a `when:` that keeps it off a fork's Run.
+`crane tag` uses `ecr:PutImage` too. Deploy by `${{ outputs.app.push.digest }}`, the index's
+digest, in a step with a `when:` that keeps it off a fork's Run.
 
 - **Arch tags and lifecycle rules.** The push step tags each architecture's image
   `<sha>-amd64` and `<sha>-arm64`. arm64 is tagged `<tag>-arm64` whether or not its config names
@@ -351,33 +349,22 @@ a `when:` that keeps it off a fork's Run.
   `latest` on the next Run. Leave `extra_tags` empty for such a repository.
 - **Retry and disk.** A retried push step pushes every platform again. Its Pod receives every
   build's workspace, so it needs disk for the checkout and every image layout.
-- **Step results.** The push step reads each build's layout from its result, so the server must
-  collect step results (the chart value `secrets.resultsTokenSecret`), as for the build library's
-  push step.
 - **Order of writes.** Every check the step makes itself runs before the first registry write. A
   failure crane or the registry reports after that can leave images pushed by digest with no tag,
   and a retry pushes them again.
-
-To compose the pieces yourself (the build layout library for each build, then the image index
-library with `layouts`), see
-[Joining images into one multi-architecture image](/scarab-ci/usage/pipeline-syntax/#joining-images-into-one-multi-architecture-image).
-The image index library's one step holds the registry credential, so `ecr-push` reaches it from a
-plain list, `placement_profiles: [ecr-push]`; the build layout steps hold no credential and must
-not name it.
 
 ## What the marker does
 
 Pipeline authors name profiles, so without `registry_auth_only` any step could ask for
 `ecr-push`. With it, Scarab decides at each launch, before it merges the profile:
 
-- **The build library's push step**, the multi-architecture build library's push step, or the
-  image index library's step, in a Run that is not a fork pull request and not locked out of its
-  Environment's secrets, from a library source the org trusted with the registry credential when
+- **The build library's push step**, in a Run that is not a fork pull request and not locked out
+  of its Environment's secrets, from a library source the org trusted with the registry credential when
   the Run was created and still trusts: the profile applies.
 - **The same push step otherwise**: the profile is left out, and the server logs that it was. A
   fork pull request's push step pushes nothing and succeeds. Without the trust, crane pushes with
   no login and ECR refuses the push.
-- **Any step without `registry_auth`**, such as the build step or a step a fork pull request adds
+- **Any step without `registry_auth`**, such as a build step or a step a fork pull request adds
   to the Pipeline file: the launch fails, and the error names the profile and the step.
 - **A step written in the Pipeline file with `registry_auth: true`**: it comes from no library, so
   the profile is left out.
@@ -432,9 +419,9 @@ rules:
   - when: >-
       steps.exists(s, 'ecr-push' in s.placement_profiles
       && !s.origin.exists(o, o.kind == 'library' && has(o.source)
-      && o.source.matches('^github[.]com/thulasi-ram/scarab-ci//libs/(build|build-multiarch|image-index)[.]yaml@')))
+      && o.source.startsWith('github.com/thulasi-ram/scarab-ci//libs/build.yaml@')))
     effect: deny
-    message: "Only the build, multi-architecture build and image index libraries' steps may name the ecr-push placement profile."
+    message: "Only the build library's steps may name the ecr-push placement profile."
 ```
 
 - The first rule refuses a Run that names `ecr-push` unless it is on `refs/heads/main` and not
@@ -442,11 +429,11 @@ rules:
   at all, so keep the push in a Pipeline that triggers only on `main`, as in part 4, and build pull
   requests in another Pipeline.
 - The second rule refuses, when the Run is created, a step that names `ecr-push` and does not
-  come from one of the three libraries that hold the registry credential: build,
-  multi-architecture build and image index. It matches each library by the source it was
-  installed from, since the name is chosen at install. Take a library you do not install out of
-  the pattern. The build layout library is not listed: its one step is a build step, holds no
-  credential, and must never get the push role.
+  come from the build library, whose push step holds the registry credential. It matches the
+  library by the source it was installed from, since the name is chosen at install. The rule
+  does not tell the build steps from the push step; the marker does that at launch. A Policy
+  copied from an earlier version of this page also lists `libs/build-multiarch.yaml` and
+  `libs/image-index.yaml`, which Scarab no longer publishes: take them out.
 - To limit the profile to an Environment instead, use
   `has(pipeline.environment) && pipeline.environment == 'production'` in place of the ref check.
 - The editor starts a new Policy in `audit` mode. Run **Try it on recent decisions** before you
@@ -577,11 +564,11 @@ scarab:
                     readOnly: true
 ```
 
-Route it to the build step with the map form, next to `ecr-push` on the push step:
+Route it to the build steps with the map form, next to `ecr-push` on the push step:
 
 ```yaml
     placement_profiles:
-      image: [ecr-pull]
+      build: [ecr-pull]
       push: [ecr-push]
 ```
 
@@ -627,7 +614,7 @@ Scarab has no pull credential of its own for the build step.
 
 ## Costs and limits
 
-- **The image moves through the workspace.** The build step writes the image as an OCI layout to
+- **The image moves through the workspace.** Each build step writes its image as an OCI layout to
   the workspace, and the push step receives it from there, so a large image costs a transfer
   through the Data Depot.
 - **Private base images in ECR only.** The build step holds no registry credential. A pull-only
