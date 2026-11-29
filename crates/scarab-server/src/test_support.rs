@@ -67,8 +67,8 @@ impl AnonymousFetcher for StaticFetcher {
 }
 
 /// A copy of the Argo CD plugin's manifest, kept as a test fixture. The
-/// plugin lives in its own repository; this copy is what core's tests
-/// install, not the file the plugin ships.
+/// plugin lives in github.com/scarab-ci/plugin-argocd; this copy is what
+/// core's tests install, not the file the plugin ships.
 pub const ARGOCD_MANIFEST: &str = include_str!("../tests/fixtures/plugins/argocd-manifest.json");
 
 /// A source for [`ARGOCD_MANIFEST`]: the file's path in this repository at

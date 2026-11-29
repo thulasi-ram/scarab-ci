@@ -2913,22 +2913,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scarab-plugin-argocd"
-version = "0.9.0"
-dependencies = [
- "axum",
- "futures",
- "reqwest",
- "scarab-plugin",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "scarab-plugin-k8s"
 version = "0.9.0"
 dependencies = [
@@ -2946,19 +2930,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "scarab-plugin-mcp"
-version = "0.9.0"
-dependencies = [
- "axum",
- "reqwest",
- "scarab-plugin",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

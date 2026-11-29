@@ -60,22 +60,22 @@ the operations you ticked, so leave the writes unticked unless you need them.
    plugins:
      enabled: true
      trustedPublishers:
-       - ghcr.io/thulasi-ram/scarab-plugin-mcp
+       - ghcr.io/scarab-ci/plugin-mcp
    ```
 
    with `secrets.oauthRefreshKey` set. The list is empty by default: no endpoint plugin runs
    until an operator names its repository, Scarab's own included.
 2. **Org admin:** install it like any other plugin
    ([Install a plugin](/scarab-ci/get-started/deploy-helm/#install-a-plugin)). Its manifest is
-   `github.com/thulasi-ram/scarab-ci//crates/scarab-plugin-mcp/manifest.json@<commit>` at the
-   full commit of a release tag. It asks for no capability and registers one endpoint, `mcp`,
+   `github.com/scarab-ci/plugin-mcp//manifest.json@<commit>`, from the plugin's repository
+   [scarab-ci/plugin-mcp](https://github.com/scarab-ci/plugin-mcp), at a full commit. It asks for no capability and registers one endpoint, `mcp`,
    with one operation per MCP message and per tool, each naming the operations in the table
-   above. Scarab publishes the image as `ghcr.io/thulasi-ram/scarab-plugin-mcp` for linux/amd64
-   and linux/arm64, with the same tags as the Argo CD plugin. Install the build from the
+   above. The plugin's repository publishes the image as `ghcr.io/scarab-ci/plugin-mcp` for
+   linux/amd64 and linux/arm64, with the same tags as the Argo CD plugin. Install the build from the
    manifest's commit, pinned by digest:
 
    ```sh
-   docker buildx imagetools inspect ghcr.io/thulasi-ram/scarab-plugin-mcp:<version>
+   docker buildx imagetools inspect ghcr.io/scarab-ci/plugin-mcp:sha-<commit>
    ```
 
    Installing asks for your passkey, and so does each new digest. The install answer carries the

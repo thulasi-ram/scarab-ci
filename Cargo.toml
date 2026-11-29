@@ -16,10 +16,6 @@
 #     crate simply cannot be named inside a pure crate's manifest.
 [workspace]
 resolver = "2"
-# `crates/scarab-plugin-argocd` (ADR-0072) is a member like any other, but it
-# names NO `scarab-*` crate outside `[dev-dependencies]`: it is Scarab's own
-# plugin and proves the plugin contract any publisher uses is reachable over
-# HTTP alone.
 members = ["crates/*"]
 
 [workspace.package]

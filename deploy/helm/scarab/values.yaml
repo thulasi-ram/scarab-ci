@@ -746,7 +746,7 @@ plugins:
   # Scarab's own included.
   #
   #   trustedPublishers:
-  #     - ghcr.io/thulasi-ram/scarab-plugin-mcp
+  #     - ghcr.io/scarab-ci/plugin-mcp
   trustedPublishers: []
   # Where plugin Pods and the isolation probe's Pods schedule
   # (SCARAB_PLUGIN_PLACEMENT). On a cluster whose every node is tainted this

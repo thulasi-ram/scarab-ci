@@ -653,8 +653,8 @@ mod tests {
 
     /// The MCP plugin's tests map each PluginApi call they observe to an
     /// ApiOperation through its `tests/fixtures/plugin_api_routes.json`.
-    /// The plugin lives in its own repository, so this is a copy of that
-    /// file. Every entry must be a route of this server with that operation,
+    /// The plugin lives in github.com/scarab-ci/plugin-mcp, so this is a
+    /// copy of that file. Every entry must be a route of this server with that operation,
     /// served on PluginApi: a change here that fails this test breaks the
     /// plugin, and the copy changes only when the plugin's file does.
     #[test]
