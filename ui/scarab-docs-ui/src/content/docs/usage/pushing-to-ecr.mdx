@@ -7,7 +7,7 @@ import Doodle from '../../../components/Doodle.astro';
 
 <Doodle icon="package" size={200} rotate={-8} opacity={0.18} top="7rem" right="-2rem" />
 
-Scarab's build library, `lib:thulasi-ram::scarab-ci::build`, pushes with a dockerconfigjson: the
+Scarab's build library, `lib:scarab-ci::image::build`, pushes with a dockerconfigjson: the
 `REGISTRY_AUTH` secret, or the credential the forge derives for its own registry (see
 [Building an image](/scarab-ci/usage/pipeline-syntax/#building-an-image)). An Amazon
 ECR password does not fit in a stored secret: `aws ecr get-login-password` returns one that is
@@ -251,7 +251,7 @@ checks on the image layout.
 
 ## 3. Trust the build library
 
-Install `lib:thulasi-ram::scarab-ci::build` and trust its source for the build sandbox, as
+Install `lib:scarab-ci::image::build` and trust its source for the build sandbox, as
 [Libraries](/scarab-ci/usage/libraries/#install-scarabs-build-library) describes. Then trust the
 same source with the registry credential:
 
@@ -259,7 +259,7 @@ same source with the registry credential:
 curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $SCARAB_TOKEN" \
-  -d '{"source": "github.com/thulasi-ram/scarab-ci//libs/build.yaml", "grant": "registry_credential"}'
+  -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
 Without that trust, `ecr-push` is left out of the push step, and crane pushes with no login, which
@@ -282,9 +282,9 @@ on:
     when: "event.branch == 'main'"
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
   - id: image
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     needs: [checkout]
     placement_profiles:
       build: [build-cache]
@@ -315,7 +315,7 @@ from part 3 covers it. Route each build step to its nodes by its coordinate, and
 
 ```yaml
   - id: app
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     needs: [checkout]
     placement_profiles:
       "build[arch=linux/amd64]": [amd64-builders, build-cache]
@@ -419,7 +419,7 @@ rules:
   - when: >-
       steps.exists(s, 'ecr-push' in s.placement_profiles
       && !s.origin.exists(o, o.kind == 'library' && has(o.source)
-      && o.source.startsWith('github.com/thulasi-ram/scarab-ci//libs/build.yaml@')))
+      && o.source.startsWith('github.com/scarab-ci/image//build.yaml@')))
     effect: deny
     message: "Only the build library's steps may name the ecr-push placement profile."
 ```
@@ -432,8 +432,9 @@ rules:
   come from the build library, whose push step holds the registry credential. It matches the
   library by the source it was installed from, since the name is chosen at install. The rule
   does not tell the build steps from the push step; the marker does that at launch. A Policy
-  copied from an earlier version of this page also lists `libs/build-multiarch.yaml` and
-  `libs/image-index.yaml`, which Scarab no longer publishes: take them out.
+  copied from an earlier version of this page lists sources in Scarab's own repository
+  (`github.com/thulasi-ram/scarab-ci//libs/…`), which no longer publishes libraries: replace
+  them with `github.com/scarab-ci/image//build.yaml`.
 - To limit the profile to an Environment instead, use
   `has(pipeline.environment) && pipeline.environment == 'production'` in place of the ref check.
 - The editor starts a new Policy in `audit` mode. Run **Try it on recent decisions** before you
@@ -597,7 +598,7 @@ rules:
   - when: >-
       steps.exists(s, 'ecr-pull' in s.placement_profiles
       && !s.origin.exists(o, o.kind == 'library' && has(o.source)
-      && o.source.startsWith('github.com/thulasi-ram/scarab-ci//libs/build.yaml@')))
+      && o.source.startsWith('github.com/scarab-ci/image//build.yaml@')))
     effect: deny
     message: "Only the build library's steps may name the ecr-pull placement profile."
 ```

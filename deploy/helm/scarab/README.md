@@ -502,7 +502,7 @@ a step with `registry_auth` that the launch found eligible for a credential (a
 step from a library the org trusts with the registry credential, not a fork pull
 request);
 named on any other step it fails that step's launch, and on a fork's push step it
-is left out. For `lib:thulasi-ram::scarab-ci::build`, route it to the push step:
+is left out. For `lib:scarab-ci::image::build`, route it to the push step:
 `placement_profiles: { build: [arm64], push: [ecr-push] }`. A marked profile
 cannot also be `default: true`; the server refuses that config at boot.
 
@@ -628,13 +628,23 @@ The StatefulSet's `serviceName` is unchanged, so upgrading needs no migration.
 
 > **Unverified in this chart version:** per-availability-zone placement.
 
-### Upgrading from 0.9.0: one build library
+### Upgrading from 0.9.0: one build library, in its own repository
 
-No migration. The build library, `libs/build.yaml`, now does what
-`libs/build-multiarch.yaml`, `libs/build-layout.yaml` and
-`libs/image-index.yaml` did, and those three files are gone from Scarab's
-repository. The changes take effect when an org admin re-installs
-`libs/build.yaml` at this release's commit.
+No migration. The clone and build libraries moved out of Scarab's repository:
+the clone library is `github.com/scarab-ci/source//clone.yaml` (invoked as
+`lib:scarab-ci::source::clone`, its image published as
+`ghcr.io/scarab-ci/clone`), and the build library is
+`github.com/scarab-ci/image//build.yaml` (`lib:scarab-ci::image::build`).
+Installations from `libs/clone.yaml` and `libs/build.yaml` keep working at the
+commit they name and get no new versions. Trust is kept per source, so an org
+admin installs from the new sources, trusts them, and changes each Pipeline's
+`invoke:` (or installs the new files under the old names); see
+[Moving the clone and build libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#moving-the-clone-and-build-libraries-to-their-new-repositories).
+
+The build library now does what `libs/build-multiarch.yaml`,
+`libs/build-layout.yaml` and `libs/image-index.yaml` did, and those three
+files are no longer published. The changes below take effect when an org
+installs the new build library.
 
 - **Order: servers first, then the library.** Every Pipeline that invokes the
   new build library compiles to IR version 4, with one platform too, because
@@ -654,8 +664,8 @@ repository. The changes take effect when an org admin re-installs
   platforms listed replaces `build-layout` builds joined by `image-index`
   with `layouts`. `image-index` with `images` has no replacement yet. Then
   remove the three installations. Trust given to their sources does not reach
-  `libs/build.yaml`: trust it for the build sandbox, and with the registry
-  credential to push.
+  the build library's source: trust it for the build sandbox, and with the
+  registry credential to push.
 
 ### Upgrading from 0.8.4: Fork Run approval
 

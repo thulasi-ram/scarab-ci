@@ -187,42 +187,46 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-yanks" \
 
 ## Install Scarab's clone library
 
-`lib:thulasi-ram::scarab-ci::clone` checks out the Run's repository
+`lib:scarab-ci::source::clone` checks out the Run's repository
 ([Checking out the repository](/scarab-ci/usage/pipeline-syntax/#checking-out-the-repository)).
-It is the file `libs/clone.yaml` in Scarab's repository, and an org admin installs it like any
+It is the file `clone.yaml` in the repository
+[scarab-ci/source](https://github.com/scarab-ci/source), and an org admin installs it like any
 other library. Scarab installs no library into an org by itself, a new org included, and gives
-no library more trust because Scarab published it.
+no library more trust because Scarab's maintainers publish it.
 
 1. Settings › Libraries › **Install library**, with the file
-   `github.com/thulasi-ram/scarab-ci//libs/clone.yaml` and a Scarab release tag as the ref, such
-   as `v0.4.0`. Use a release tag: each Scarab release checks that the file at its tag pins a
-   published scarab-clone image by digest. Scarab reads it from github.com without credentials.
-2. Keep the default name, `thulasi-ram::scarab-ci::clone` (the repository's owner and name and
+   `github.com/scarab-ci/source//clone.yaml` and a tag or a full commit of that repository as
+   the ref. The file at every commit on its `main` branch pins a clone image that repository
+   has already published, by digest. Scarab reads it from github.com without credentials.
+2. Keep the default name, `scarab-ci::source::clone` (the repository's owner and name and
    the file name), which is the name Scarab's docs and errors use. Review the file and install
    it. Confirm with your passkey.
 3. On a Forgejo or GitHub token connection, also trust its source with forge credentials
    ([below](#trusting-a-library-with-forge-credentials)). Without that, a Run that invokes it is
    refused with the reason. On a GitHub App connection this step is not needed.
 
-The library pins the scarab-clone image by digest. To run checkouts from a mirror's image, install
-a copy of `libs/clone.yaml` that pins the mirror's image, and trust the mirror's source instead.
-Its default name names the mirror's repository; type `thulasi-ram::scarab-ci::clone` as the name
+The library pins the clone image, `ghcr.io/scarab-ci/clone`, by digest. To run checkouts from a
+mirror's image, install a copy of `clone.yaml` that pins the mirror's image, and trust the
+mirror's source instead.
+Its default name names the mirror's repository; type `scarab-ci::source::clone` as the name
 to keep Pipelines unchanged.
 
 ## Install Scarab's build library
 
-`lib:thulasi-ram::scarab-ci::build` builds an image with rootless BuildKit, for the node's own
+`lib:scarab-ci::image::build` builds an image with rootless BuildKit, for the node's own
 platform or for each platform you list, and pushes it with crane
 ([Building an image](/scarab-ci/usage/pipeline-syntax/#building-an-image),
 [Building a multi-architecture image](/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)).
-It is the file `libs/build.yaml` in Scarab's repository. Its matrix step `build` has one instance
+It is the file `build.yaml` in the repository
+[scarab-ci/image](https://github.com/scarab-ci/image). Its matrix step `build` has one instance
 per platform, each building in the build sandbox with no registry credential; its step `push`
 pushes and holds the credential. Install it the same way as the clone library, then give its
 source the trust its steps need:
 
 1. Settings › Libraries › **Install library**, with the file
-   `github.com/thulasi-ram/scarab-ci//libs/build.yaml` and a Scarab release tag as the ref.
-2. Keep the default name, `thulasi-ram::scarab-ci::build`. Review the file and install it.
+   `github.com/scarab-ci/image//build.yaml` and a tag or a full commit of that repository as
+   the ref.
+2. Keep the default name, `scarab-ci::image::build`. Review the file and install it.
    Confirm with your passkey.
 3. Trust its source for the build sandbox
    ([below](#trusting-a-library-for-the-build-sandbox)). Without that, a Run that invokes it is
@@ -272,12 +276,12 @@ now the matrix step `build`, with one instance per platform. After the upgrade:
 
 **Replacing build-multiarch, build-layout and image-index.** Scarab's releases had three more
 image libraries, `libs/build-multiarch.yaml`, `libs/build-layout.yaml` and
-`libs/image-index.yaml`. The build library now does what they did, and they are no longer in
-Scarab's repository. Trust is kept per source, so the trust you gave their sources does not
-reach `libs/build.yaml`: trust it as above. Then change each Pipeline that invokes them
+`libs/image-index.yaml`. The build library now does what they did, and they are no longer
+published. Trust is kept per source, so the trust you gave their sources does not
+reach `github.com/scarab-ci/image//build.yaml`: trust it as above. Then change each Pipeline that invokes them
 ([Building a multi-architecture image](/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)),
 and remove the three installations ([Remove](#remove)). An `ecr-push` Policy that lists their
-sources needs only `libs/build.yaml`
+sources needs only `github.com/scarab-ci/image//build.yaml`
 ([Pushing images to Amazon ECR](/scarab-ci/usage/pushing-to-ecr/#an-org-policy-optional)).
 
 **Upgrading from the `build` step kind.** The release that ships this library removes the
@@ -293,7 +297,7 @@ written from the step's own `build:`, `needs`, `when`, `timeout`, `resources` an
 
 # after
 - id: image
-  invoke: lib:thulasi-ram::scarab-ci::build
+  invoke: lib:scarab-ci::image::build
   with: { context: ., dockerfile: Dockerfile, image: ghcr.io/acme/app:1.2.0, push: true }
 ```
 
@@ -305,6 +309,28 @@ the upgrade that has not launched yet fails when it would launch, and again on e
 rerun, with the same replacement; start a new Run once the Pipeline is changed. A Pipeline that
 fails its check creates no Run and posts no commit status yet; the error shows in the
 repository's Runs list in Scarab.
+
+## Moving the clone and build libraries to their new repositories
+
+Up to Scarab 0.9.0 the clone and build libraries were files in Scarab's repository,
+`github.com/thulasi-ram/scarab-ci//libs/clone.yaml` and `//libs/build.yaml`, installed as
+`thulasi-ram::scarab-ci::clone` and `thulasi-ram::scarab-ci::build`. They now live in
+`github.com/scarab-ci/source` and `github.com/scarab-ci/image`, and that repository publishes the
+clone image, `ghcr.io/scarab-ci/clone`. An installation from the old files keeps working at the
+commit it names, and gets no new versions.
+
+Trust is kept per source, and an upgrade reads a newer commit of the same file, so moving is a
+new install:
+
+1. Install `github.com/scarab-ci/source//clone.yaml` and `github.com/scarab-ci/image//build.yaml`
+   under their default names, as above, and give the new sources the trust the old ones have.
+2. In each Pipeline, change `lib:thulasi-ram::scarab-ci::clone` to `lib:scarab-ci::source::clone`
+   and `lib:thulasi-ram::scarab-ci::build` to `lib:scarab-ci::image::build`. A Policy that names
+   the old sources or names needs the new ones.
+3. Remove the old installations ([Remove](#remove)) and the old sources' trust.
+
+To keep Pipelines unchanged instead, remove an old installation and install the new file under
+the old name.
 
 ## Trusting a library with forge credentials
 
@@ -318,7 +344,7 @@ Settings › Libraries (**Trust source**), or with the API:
 curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $SCARAB_TOKEN" \
-  -d '{"source": "github.com/thulasi-ram/scarab-ci//libs/clone.yaml", "grant": "forge_credentials"}'
+  -d '{"source": "github.com/scarab-ci/source//clone.yaml", "grant": "forge_credentials"}'
 ```
 
 `grant` is `forge_credentials` when you leave it out.
@@ -352,7 +378,7 @@ with the API:
 curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $SCARAB_TOKEN" \
-  -d '{"source": "github.com/thulasi-ram/scarab-ci//libs/build.yaml", "grant": "build_sandbox"}'
+  -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "build_sandbox"}'
 ```
 
 Each grant is separate: trusting a source with forge credentials or the registry credential does
@@ -377,7 +403,7 @@ credentials as well. No source is trusted by default:
 curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $SCARAB_TOKEN" \
-  -d '{"source": "github.com/thulasi-ram/scarab-ci//libs/build.yaml", "grant": "registry_credential"}'
+  -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
 A step that may not have the credential is not refused: it runs without one, and a push fails at
