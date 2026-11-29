@@ -11,10 +11,7 @@
 //! executor and stores. One test runs the real `git` and the clone image's
 //! askpass helper against an HTTP listener on 127.0.0.1. No other network.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -41,7 +38,7 @@ use scarab_testkit::{
 };
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
-const CLONE: &str = include_str!("../../../libs/clone.yaml");
+const CLONE: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 const CLONE_SOURCE: &str =
     "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
 
@@ -622,130 +619,4 @@ steps:
             );
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// 2. What the clone image does with the token: submodules
-// ---------------------------------------------------------------------------
-
-/// An HTTP listener on 127.0.0.1 that answers every request with a Basic
-/// challenge and records each request's path and `Authorization` header.
-fn challenge_server() -> (u16, Arc<Mutex<Vec<(String, Option<String>)>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(mut conn) = conn else { continue };
-            conn.set_read_timeout(Some(Duration::from_secs(5))).ok();
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                match conn.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                }
-            }
-            let head = String::from_utf8_lossy(&buf).to_string();
-            let path = head
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or_default()
-                .to_string();
-            let auth = head
-                .lines()
-                .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
-                .map(|l| l.split_once(':').unwrap().1.trim().to_string());
-            let answered = auth.is_some();
-            log.lock().unwrap().push((path, auth));
-            let resp = if answered {
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            } else {
-                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"forge\"\r\n\
-                 Content-Length: 0\r\nConnection: close\r\n\r\n"
-            };
-            let _ = conn.write_all(resp.as_bytes());
-        }
-    });
-    (port, seen)
-}
-
-/// ATTACK: with `submodules: true`, `scarab-clone.sh` runs
-/// `git submodule update` over URLs from the checked-out `.gitmodules`
-/// (the pushed branch's, or a fork pull request's, content). The askpass
-/// helper is pinned to the clone URL's HOST only, and a long-lived
-/// Forgejo / PAT token reads every repository its user can. A
-/// `.gitmodules` entry naming another repository on the same forge
-/// (`https://forge/other-org/private.git`) therefore gets the long-lived
-/// token, and the private repository lands in the workspace the
-/// repository's own Steps read. The token must answer only for the Run's
-/// repository.
-///
-/// Reduced to the credential exchange `git submodule update` performs:
-/// the real `git` with the image's real askpass helper, against a listener
-/// on 127.0.0.1 that challenges every request.
-#[test]
-#[ignore = "fixed off main: fix/clone-askpass-path"]
-fn rt2_the_clone_token_does_not_answer_for_another_repository_on_the_forge() {
-    let dir = tempfile::tempdir().unwrap();
-    let askpass_src = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docker/clone/scarab-askpass"
-    );
-    let askpass = dir.path().join("askpass");
-    std::fs::write(
-        &askpass,
-        format!("#!/bin/sh\nexec sh '{askpass_src}' \"$@\"\n"),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let token = dir.path().join("forge-token");
-    std::fs::write(&token, "LONG-LIVED-PAT").unwrap();
-    let user = dir.path().join("forge-username");
-    std::fs::write(&user, "scarab-bot").unwrap();
-    let (port, seen) = challenge_server();
-    let base = format!("http://127.0.0.1:{port}");
-    let mut child = std::process::Command::new("git")
-        .args(["ls-remote", &format!("{base}/other-org/private.git")])
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", dir.path())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", &askpass)
-        .env("SCARAB_CLONE_URL", format!("{base}/acme/web.git"))
-        .env("SCARAB_CLONE_TOKEN_FILE", &token)
-        .env("SCARAB_CLONE_USERNAME_FILE", &user)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("git runs");
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(30) {
-            let _ = child.kill();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let seen = seen.lock().unwrap().clone();
-    assert!(!seen.is_empty(), "git never reached the listener");
-    // "scarab-bot:LONG-LIVED-PAT" in Basic auth.
-    let leaked: Vec<_> = seen
-        .iter()
-        .filter(|(path, auth)| {
-            path.starts_with("/other-org/")
-                && auth.as_deref() == Some("Basic c2NhcmFiLWJvdDpMT05HLUxJVkVELVBBVA==")
-        })
-        .collect();
-    assert!(
-        leaked.is_empty(),
-        "the clone token was sent for another repository on the forge: {leaked:?}"
-    );
 }

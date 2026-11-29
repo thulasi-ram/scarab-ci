@@ -72,7 +72,7 @@ fn stack(
 }
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
-const CLONE: &str = include_str!("../../../libs/clone.yaml");
+const CLONE: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 const CLONE_SOURCE: &str =
     "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
 
