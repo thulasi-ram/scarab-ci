@@ -12271,8 +12271,8 @@ mod tests {
 
     // --- the clone library replaces the clone kind (ADR-0076 §9) ------------
 
-    /// `libs/clone.yaml`, as the release ships it.
-    const CLONE_LIBRARY: &str = include_str!("../../../libs/clone.yaml");
+    /// A copy of Scarab's clone library, kept as a test fixture.
+    const CLONE_LIBRARY: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 
     /// The clone and build libraries, installed as an org installs them.
     fn with_clone_and_build() -> Libraries {

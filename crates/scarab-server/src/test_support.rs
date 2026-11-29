@@ -77,8 +77,10 @@ pub const ARGOCD_MANIFEST_SOURCE: &str =
     "github.com/thulasi-ram/scarab-ci//crates/scarab-plugin-argocd/manifest.json@\
      0000000000000000000000000000000000000a90";
 
-/// Scarab's clone library as this repository holds it.
-pub const CLONE_LIBRARY: &str = include_str!("../../../libs/clone.yaml");
+/// A copy of Scarab's clone library, kept as a test fixture
+/// (crates/scarab-testkit/fixtures/libraries/). Core's tests install this
+/// copy, not the file the library's own repository ships.
+pub const CLONE_LIBRARY: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 
 /// A source for [`CLONE_LIBRARY`]: its path in this repository at a
 /// made-up commit.

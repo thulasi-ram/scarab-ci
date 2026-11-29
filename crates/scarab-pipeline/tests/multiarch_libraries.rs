@@ -888,7 +888,7 @@ fn the_repository_pipelines_stay_below_version_4() {
     libraries.installed.insert(
         "thulasi-ram::scarab-ci::clone".to_string(),
         InstalledLibrary {
-            content: include_str!("../../../libs/clone.yaml").to_string(),
+            content: include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml").to_string(),
             source: "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111".to_string(),
         },
     );
