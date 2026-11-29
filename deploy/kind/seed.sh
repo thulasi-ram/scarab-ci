@@ -21,9 +21,9 @@
 # passkey (the `production` Environment and the clone and build libraries).
 # Without login up.sh did them with plain curl; with login they are
 # crown-jewel operations. Without --checklist, the clone and build libraries
-# installed in the org are compared with libs/clone.yaml and libs/build.yaml
-# in this checkout (read-only, with psql in the Postgres Pod), and the step
-# that installs each one that differs is printed.
+# installed in the org are compared with their pinned copies in this checkout
+# (scripts/pin_libraries.sh; read-only, with psql in the Postgres Pod), and
+# the step that installs each one that differs is printed.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,33 +65,40 @@ for p in $pending; do
 done
 
 # Scarab's clone and build libraries, installed like any library from their
-# sources on github.com at the last commit that changed each. Dogfood runs in
+# sources on github.com (github.com/scarab-ci/source and
+# github.com/scarab-ci/image) at the commits the stack's pinned copies come
+# from (crates/scarab-testkit/fixtures/libraries/pins.env). Dogfood runs in
 # GitHub App mode against real GitHub, so reading a library from github.com
 # is what a real install does (the dev and e2e modes install from the
 # in-cluster Forgejo instead, deploy/kind/libs.sh). The clone library's token
 # is minted per Run, so its source needs no trust. The build library's Step
 # runs rootless BuildKit, so its source must be trusted for the build
 # sandbox; the dogfood pipeline does not push, so it needs no trust with
-# forge credentials. The commit must be pushed: the server reads the file
-# from GitHub.
-library_commit() { # $1 the library's name
-  git -C "$here/../.." log -1 --format=%H -- "libs/$1.yaml" 2>/dev/null || true
+# forge credentials.
+library_repo() { # $1 the library's file name: the repository it lives in
+  case "$1" in clone) echo source ;; build) echo image ;; esac
 }
-library_step() { # $1 the step's number, $2 the library's name
-  local commit
+library_commit() { # $1 the library's file name
+  local key
+  case "$1" in clone) key=SOURCE_COMMIT ;; build) key=IMAGE_COMMIT ;; esac
+  env_get "$libraries_dir/pins.env" "$key"
+}
+library_step() { # $1 the step's number, $2 the library's file name
+  local repo commit
+  repo="$(library_repo "$2")"
   commit="$(library_commit "$2")"
   cat <<TXT
     $1. Org settings > Libraries > Install: fetch
-       github.com/thulasi-ram/scarab-ci//libs/$2.yaml@${commit:-<commit>}
+       github.com/scarab-ci/$repo//$2.yaml@$commit
        review it and install it under its default name,
-       thulasi-ram::scarab-ci::$2 (from github.com: this stack runs against
+       scarab-ci::$repo::$2 (from github.com: this stack runs against
        real GitHub). If another version is installed, this upgrades it.
 TXT
 }
-build_source=github.com/thulasi-ram/scarab-ci//libs/build.yaml
+build_source=github.com/scarab-ci/image//build.yaml
 trust_step() { # $1 the step's number
   cat <<TXT
-    $1. Org settings > Libraries > thulasi-ram::scarab-ci::build > Build sandbox: trust
+    $1. Org settings > Libraries > scarab-ci::image::build > Build sandbox: trust
        $build_source, or Runs that build an image are refused. The dogfood
        pipeline does not push (the library's push Step exits without
        pushing), so it needs no registry-credential trust.
@@ -114,22 +121,23 @@ TXT
   echo "    6. To use the API, issue a token in Org settings > API tokens."
 else
   # Each installed version's content hash (SHA-256 of the file, ADR-0076),
-  # read with psql in the Postgres Pod, against libs/<name>.yaml here. The
-  # org and the name go in as psql variables, never spliced into the SQL.
+  # read with psql in the Postgres Pod, against the pinned copy of
+  # <name>.yaml here. The org and the name go in as psql variables, never
+  # spliced into the SQL.
   step=1
   for name in clone build; do
-    want="$(shasum -a 256 "$here/../../libs/$name.yaml" | awk '{print $1}')"
+    want="$(shasum -a 256 "$libraries_dir/$name.yaml" | awk '{print $1}')"
     if have="$(printf '%s\n' "SELECT content_hash FROM library_installations
-        WHERE org = :'org' AND name = 'thulasi-ram::scarab-ci::' || :'name';" \
+        WHERE org = :'org' AND name = :'name';" \
       | kc exec -i -n "$ns" deploy/scarab-postgres -- \
           psql -U scarab -d scarab_dogfood -v ON_ERROR_STOP=1 -v org="$org" \
-            -v name="$name" -tA)"; then
+            -v name="scarab-ci::$(library_repo "$name")::$name" -tA)"; then
       if [ "$have" != "$want" ]; then
         if [ -z "$have" ]; then
           echo "==> the $name library is not installed in $org (needs a passkey confirmation)"
         else
           commit="$(library_commit "$name")"
-          echo "==> the $name library installed in $org is not libs/$name.yaml at ${commit:-HEAD} (needs a passkey confirmation)"
+          echo "==> the $name library installed in $org is not scarab-ci/$(library_repo "$name")@$commit (needs a passkey confirmation)"
         fi
         library_step "$step" "$name"
         step=$((step + 1))

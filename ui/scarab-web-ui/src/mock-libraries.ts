@@ -47,7 +47,7 @@ const CLONE_NEW = h("b4d0f2a8c6e3");
 const HELM = h("5d1e0c7a9b3f");
 const HELM_NEW = h("0c4e7b2a91f5");
 const PROBE = h("2c8f61d0a9e4");
-const CLONE_SRC = "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e";
+const CLONE_SRC = "github.com/scarab-ci/source//clone.yaml@1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e";
 const HELM_SRC = "github.com/acme/scarab-libs//deploy-helm.yaml@8c2f4e1a9d7b3c5e0f6a2b8d4c1e7f9a3b5d2c6e";
 const HELM_OLD_SRC = "github.com/acme/scarab-libs//deploy-helm.yaml@3a9e5c1f7b2d8e4a6c0f9b3d5e7a1c2f4b6d8e0a";
 const KANIKO = h("7e2b9a4c1d08");
@@ -64,7 +64,7 @@ const HELM_NEW_SRC = "github.com/acme/scarab-libs//deploy-helm.yaml@d41f07b29c3e
 /** deploy-helm's installed file, the same at a later commit. */
 const HELM_MOVED_SRC = "github.com/acme/scarab-libs//deploy-helm.yaml@1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
 const YANK_REASON =
-  "scarab-clone 0.4.0 writes the forge token to the log when a fetch fails; upgrade to b4d0f2a8c6e3 (v0.4.1)";
+  "clone image 0.4.0 writes the forge token to the log when a fetch fails; upgrade to b4d0f2a8c6e3 (v0.4.1)";
 
 // ── Settings › Libraries ─────────────────────────────────────────────────
 /** The commit a pinned source names. */
@@ -85,7 +85,7 @@ const fullLibraries: S["OrgLibrariesDto"] = {
   installations: [
     installation({
       id: "3e81c0a9f2",
-      name: "thulasi-ram::scarab-ci::clone",
+      name: "scarab-ci::source::clone",
       content_hash: CLONE,
       source: CLONE_SRC,
       requested_ref: "v0.4.0",
@@ -317,7 +317,7 @@ const runBase = (id: string, n: number, status: string, pipeline: string, title:
   steps,
 });
 
-const cloneO = (y = false) => [lib("thulasi-ram::scarab-ci::clone", y ? CLONE : CLONE_NEW, CLONE_SRC, y)];
+const cloneO = (y = false) => [lib("scarab-ci::source::clone", y ? CLONE : CLONE_NEW, CLONE_SRC, y)];
 const helmO = [lib("acme::scarab-libs::deploy-helm", HELM, HELM_SRC)];
 
 const libRun = runBase(LIB_RUN_ID, 421, "running", "deploy", "Bump chart to 1.8.2", [
@@ -335,7 +335,7 @@ const libRun = runBase(LIB_RUN_ID, 421, "running", "deploy", "Bump chart to 1.8.
 ]);
 
 const yankDetail =
-  "step `charts/git` uses `lib:thulasi-ram::scarab-ci::clone` version a3c9e1f7b5d2, which an org admin yanked: " + YANK_REASON;
+  "step `charts/git` uses `lib:scarab-ci::source::clone` version a3c9e1f7b5d2, which an org admin yanked: " + YANK_REASON;
 const yankRun: RunStatusDto = {
   ...runBase(YANK_RUN_ID, 96, "failed", "deploy", "Pin the payments chart", [
     step({ id: "checkout/git", status: "succeeded", origin: cloneO(true), attempt_list: [attempt(12)] }),
@@ -343,7 +343,7 @@ const yankRun: RunStatusDto = {
     step({ id: "charts/git", status: "failed", needs: ["test"], origin: cloneO(true), attempt_list: [attempt(10, "failed", { failure: "config", detail: yankDetail })] }),
     step({ id: "ship/helm", status: "pending", needs: ["charts/git"], origin: helmO }),
   ]),
-  yanked_libraries: [{ name: "thulasi-ram::scarab-ci::clone", content_hash: CLONE, reason: YANK_REASON, yanked_by: "a.kim", yanked_at: ago(11 * min), steps: ["checkout/git", "charts/git"] }],
+  yanked_libraries: [{ name: "scarab-ci::source::clone", content_hash: CLONE, reason: YANK_REASON, yanked_by: "a.kim", yanked_at: ago(11 * min), steps: ["checkout/git", "charts/git"] }],
 };
 
 function pluginRun(): RunStatusDto {
@@ -460,7 +460,7 @@ const refused: S["RefusedRunDto"][] = [
     reason_kind: "yanked",
     message: "this Run uses a yanked library: " + yankDetail,
     created_at: ago(40 * min),
-    errors: [{ kind: "other", message: "`checkout/git` uses `lib:thulasi-ram::scarab-ci::clone` a3c9e1f7b5d2, which is yanked: " + YANK_REASON }],
+    errors: [{ kind: "other", message: "`checkout/git` uses `lib:scarab-ci::source::clone` a3c9e1f7b5d2, which is yanked: " + YANK_REASON }],
   },
 ];
 
@@ -568,7 +568,7 @@ export function libraryRoute(
   if (/^\/v1\/orgs\/[^/]+\/library-yanks$/.test(p) && method === "POST") {
     return json({
       content_hash: CLONE,
-      name: "thulasi-ram::scarab-ci::clone",
+      name: "scarab-ci::source::clone",
       source: CLONE_SRC,
       reason: YANK_REASON,
       yanked_by: "a.kim",

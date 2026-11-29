@@ -1,11 +1,11 @@
 # Build (and publish) Scarab's container images, multi-arch:
 #   - scarab-server           (the converged API/worker binary, docker/server/Dockerfile)
-#   - scarab-clone            (the canonical clone step image, ADR-0045)
 #   - scarab-results-sidecar  (the trusted results-egress sidecar, ADR-0042)
 #   - scarab-wsfetch          (the workspace fetcher init container, ADR-0061 s3-feed)
 #
 # The Argo CD and MCP plugins build and publish their own images from their
-# repositories, github.com/scarab-ci/plugin-argocd and plugin-mcp.
+# repositories, github.com/scarab-ci/plugin-argocd and plugin-mcp, and the
+# clone library's image is published from github.com/scarab-ci/source.
 #
 # ⚠ scarab-wsfetch is a temporally-ordered STEPPING STONE (ADR-0061 D2.3): it is
 # eager, and the CSI/FUSE node driver replaces it. git-bug 0628369 closes only
@@ -52,11 +52,11 @@ concurrency:
 jobs:
   # Which images does this push actually change? (git-bug 602940c)
   #
-  # A stylesheet edit used to rebuild all four images × two arches — eight
-  # check runs, six of them for images that contain no UI. Only `scarab-server`
-  # embeds it (its Dockerfile has an npm stage that copies `dist/`); `clone` and
-  # `results-sidecar` are self-contained shell images whose build context is
-  # their own directory, and `wsfetch` is a cargo bin target.
+  # A stylesheet edit used to rebuild every image × two arches, most of them
+  # images that contain no UI. Only `scarab-server` embeds it (its Dockerfile
+  # has an npm stage that copies `dist/`); `results-sidecar` is a
+  # self-contained image whose build context is its own directory, and
+  # `wsfetch` is a cargo bin target.
   #
   # The per-image filters live in `.github/path-filters.yml` — the same file
   # `ci.yml` reads, so "did the UI change?" has one answer in this repo.
@@ -148,7 +148,7 @@ jobs:
             ok=false
           else
             echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin >/dev/null
-            for img in scarab-server scarab-clone scarab-results-sidecar scarab-wsfetch; do
+            for img in scarab-server scarab-results-sidecar scarab-wsfetch; do
               if ! docker buildx imagetools inspect "$IMAGE_BASE/$img:sha-$BEFORE" >/dev/null 2>&1; then
                 echo "$img:sha-$BEFORE was never published: building all"
                 ok=false
@@ -171,14 +171,13 @@ jobs:
       - name: Select the images to build
         id: select
         env:
-          ALL: '["scarab-server","scarab-clone","scarab-results-sidecar","scarab-wsfetch"]'
+          ALL: '["scarab-server","scarab-results-sidecar","scarab-wsfetch"]'
           IS_PR: ${{ github.event_name == 'pull_request' }}
           # ci:full on a PR: build every image, as an unfiltered run would.
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
           PREV_OK: ${{ steps.prev.outputs.ok == 'true' }}
           BEFORE: ${{ github.event.before }}
           SERVER: ${{ steps.filter.outputs.image_server }}
-          CLONE: ${{ steps.filter.outputs.image_clone }}
           SIDECAR: ${{ steps.filter.outputs.image_results_sidecar }}
           WSFETCH: ${{ steps.filter.outputs.image_wsfetch }}
         run: |
@@ -188,9 +187,9 @@ jobs:
             images="$ALL"
           else
             images=$(jq -cn \
-              --arg server "$SERVER" --arg clone "$CLONE" \
+              --arg server "$SERVER" \
               --arg sidecar "$SIDECAR" --arg wsfetch "$WSFETCH" \
-              '[ {"scarab-server":$server, "scarab-clone":$clone,
+              '[ {"scarab-server":$server,
                   "scarab-results-sidecar":$sidecar, "scarab-wsfetch":$wsfetch}
                  | to_entries[] | select(.value == "true") | .key ]')
             if [ "$IS_PR" != "true" ]; then
@@ -236,8 +235,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The one mapping from image name to build context. `scarab-clone` and
-      # `scarab-results-sidecar` are self-contained (their context IS their
+      # The one mapping from image name to build context.
+      # `scarab-results-sidecar` is self-contained (its context IS its
       # directory); the other two build from the repo root because they are
       # cargo targets — the fetcher deliberately so, to share the one
       # `Cas::materialize` that carries the fidelity rules.
@@ -249,7 +248,6 @@ jobs:
           set -euo pipefail
           case "$IMAGE" in
             scarab-server)          ctx=.                ; df=docker/server/Dockerfile   ;;
-            scarab-clone)           ctx=docker/clone     ; df=docker/clone/Dockerfile    ;;
             scarab-results-sidecar) ctx=docker/sidecar   ; df=docker/sidecar/Dockerfile  ;;
             scarab-wsfetch)         ctx=.                ; df=docker/wsfetch/Dockerfile  ;;
             *)

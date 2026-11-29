@@ -2,14 +2,14 @@
 # rootless BuildKit, for the node's own platform or for each platform you
 # list, and push it when asked. One Step holds the registry credential and
 # makes every registry write. An org admin installs it like any library,
-# from github.com/thulasi-ram/scarab-ci//libs/build.yaml at a release
+# from github.com/scarab-ci/image//build.yaml at a tagged
 # commit, and trusts that source for the build sandbox before any Run may
 # use it, and with the registry credential before any Run may push with it.
 #
 # One platform, the node's own (`platforms` defaults to `native`):
 #
 #   - id: app
-#     invoke: lib:thulasi-ram::scarab-ci::build
+#     invoke: lib:scarab-ci::image::build
 #     needs: [checkout]
 #     with:
 #       image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:${{ event.sha }}
@@ -18,7 +18,7 @@
 # Several platforms, each built on its own node pool, pushed under one index:
 #
 #   - id: app
-#     invoke: lib:thulasi-ram::scarab-ci::build
+#     invoke: lib:scarab-ci::image::build
 #     needs: [checkout, meta]
 #     placement_profiles:
 #       "build[arch=linux/amd64]": [amd64-builders]
@@ -33,7 +33,7 @@
 # Build only, as a check that the Dockerfile builds; nothing leaves BuildKit:
 #
 #   - id: app
-#     invoke: lib:thulasi-ram::scarab-ci::build
+#     invoke: lib:scarab-ci::image::build
 #     needs: [checkout]
 #     with:
 #       image: ghcr.io/acme/app

@@ -60,6 +60,20 @@ load_image() {
   mv "$loaded.new" "$loaded"
 }
 
+# The pinned copies of Scarab's clone and build libraries
+# (scripts/pin_libraries.sh), which the stack seeds into Forgejo and installs.
+libraries_dir="$repo_root/crates/scarab-testkit/fixtures/libraries"
+# clone_image: the image the pinned clone library runs, by digest. It is
+# USER 65532 (the workspace group) and has a shell, so the demo and chaos
+# Steps run it too: the hardened Step baseline refuses an image whose
+# default user is root.
+clone_image() {
+  local img
+  img="$(sed -nE 's/^[[:space:]]*image:[[:space:]]*(ghcr\.io\/scarab-ci\/clone:[^[:space:]]+@sha256:[0-9a-f]{64})$/\1/p' "$libraries_dir/clone.yaml")"
+  [ "$(printf '%s\n' "$img" | grep -c .)" = 1 ] || die "$libraries_dir/clone.yaml: expected one ghcr.io/scarab-ci/clone image line"
+  printf '%s\n' "$img"
+}
+
 # env_get FILE KEY: the value of KEY's last line in an env file, read without
 # sourcing it (values are never printed). The value is everything after the
 # FIRST '=' (base64 keeps its '='). A leading `export `, a trailing CR and one

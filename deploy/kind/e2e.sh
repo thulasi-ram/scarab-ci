@@ -165,7 +165,9 @@ export SCARAB_TEST_WORKSPACE_POD_URL="http://$release-workspace.$ns.svc"
 SCARAB_TEST_WORKSPACE_SECRET="$(cat "$kind_dir/.state/workspace-token-secret")"
 export SCARAB_TEST_WORKSPACE_SECRET
 export SCARAB_TEST_WSFETCH_IMAGE=scarab-wsfetch:dev
-export SCARAB_TEST_CLONE_IMAGE=scarab-clone:dev
+# The clone image the pinned clone library runs, by digest (pulled by the node).
+SCARAB_TEST_CLONE_IMAGE="$(clone_image)"
+export SCARAB_TEST_CLONE_IMAGE
 export SCARAB_TEST_SIDECAR_IMAGE=scarab-results-sidecar:dev
 export SCARAB_TEST_REGISTRY="registry.$tns.svc.cluster.local:5000"
 export SCARAB_TEST_HOST_IP="$pod_host"

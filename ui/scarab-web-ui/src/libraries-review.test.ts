@@ -30,11 +30,11 @@ describe("trust", () => {
     expect(trustNote(lib, [{ source: "github.com/acme/libs//x.yaml", trusted_by: "a.kim" }])).toMatch(/by a\.kim/);
   });
   it("trusts no library by default, whoever publishes it", () => {
-    const clone = { source: `github.com/thulasi-ram/scarab-ci//libs/clone.yaml@${C}` };
+    const clone = { source: `github.com/scarab-ci/source//clone.yaml@${C}` };
     expect(trustNote(clone, [])).toBeNull();
     expect(trustNote(clone, [{ source: "github.com/acme/libs//x.yaml", trusted_by: "a.kim" }])).toBeNull();
     expect(
-      trustNote(clone, [{ source: "github.com/thulasi-ram/scarab-ci//libs/clone.yaml", trusted_by: "a.kim" }]),
+      trustNote(clone, [{ source: "github.com/scarab-ci/source//clone.yaml", trusted_by: "a.kim" }]),
     ).toMatch(/by a\.kim/);
   });
 });
@@ -135,7 +135,7 @@ describe("review checks", () => {
   it("reads a library's Steps, not its comments", () => {
     // The build library's header shows invokes of itself in comments, and
     // it asks for no forge_token.
-    const build = readFileSync(new URL("../../../libs/build.yaml", import.meta.url), "utf8");
+    const build = readFileSync(new URL("../../../crates/scarab-testkit/fixtures/libraries/build.yaml", import.meta.url), "utf8");
     const checks = reviewChecks(build, []);
     expect(checks.filter((c) => c.text.startsWith("Invokes"))).toEqual([]);
     expect(checks.at(-1)).toEqual({

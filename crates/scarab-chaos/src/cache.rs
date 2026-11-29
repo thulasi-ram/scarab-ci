@@ -673,7 +673,7 @@ mod tests {
     /// Step before it writes.
     #[test]
     fn the_probe_pipeline_compiles_with_a_cache_and_an_api_trigger() {
-        let ir = scarab_pipeline::compile_yaml(&pipeline_yaml("scarab-clone:dev"))
+        let ir = scarab_pipeline::compile_yaml(&pipeline_yaml(&crate::scenario::workload_image()))
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(ir.triggers.0.contains_key("api"));
         assert_eq!(ir.interface.inputs.len(), 1);

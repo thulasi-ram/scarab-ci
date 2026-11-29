@@ -85,7 +85,7 @@ pub const CLONE_LIBRARY: &str = include_str!("../../scarab-testkit/fixtures/libr
 /// A source for [`CLONE_LIBRARY`]: its path in this repository at a
 /// made-up commit.
 pub const CLONE_LIBRARY_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@00000000000000000000000000000000000c1013";
+    "github.com/scarab-ci/source//clone.yaml@00000000000000000000000000000000000c1013";
 
 /// The SHA-256 of a manifest as an install records it and
 /// `POST …/plugin-fetch` returns it.

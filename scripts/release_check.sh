@@ -6,9 +6,6 @@
 #   versions     Cargo.toml workspace.package.version, Chart.yaml version and
 #                appVersion all equal <version> (the check image.yml runs on
 #                the tag, before it pushes an image)
-#   clone pin    libs/clone.yaml pins one scarab-clone image by digest, and
-#                not the <version> build: a release cannot pin the image it
-#                builds itself (scripts/pin_clone_image.sh, ADR-0076 §9)
 #   changelog    CHANGELOG.md has a [<version>] section; prints the Release
 #                text release.yml will write from it
 #   docs links   every Features entry under [Unreleased] and [<version>] links a
@@ -49,22 +46,6 @@ if [ ${#bad[@]} -eq 0 ]; then
   record PASS versions "Cargo.toml, Chart.yaml version and appVersion are $version"
 else
   record FAIL versions "$(IFS=';'; echo "${bad[*]}" | sed 's/;/; /g')"
-fi
-
-section "clone pin"
-pins=$(grep -E '^[[:space:]]*image:[[:space:]]*ghcr\.io/thulasi-ram/scarab-clone' libs/clone.yaml || true)
-echo "${pins:-(no scarab-clone image line)}"
-count=$(printf '%s' "$pins" | grep -c . || true)
-pin=$(printf '%s' "$pins" | sed -E 's/^[[:space:]]*image:[[:space:]]*//')
-tag=$(printf '%s' "$pin" | sed -nE 's#^ghcr\.io/thulasi-ram/scarab-clone:([^@]+)@sha256:[0-9a-f]{64}$#\1#p')
-if [ "$count" != 1 ]; then
-  record FAIL "clone pin" "libs/clone.yaml has $count scarab-clone image lines, want 1"
-elif [ -z "$tag" ]; then
-  record FAIL "clone pin" "libs/clone.yaml does not pin scarab-clone:<tag>@sha256:<digest>: $pin"
-elif [ "$tag" = "$version" ] || [ "$tag" = "v$version" ]; then
-  record FAIL "clone pin" "libs/clone.yaml pins the $version build, which this release builds; pin an earlier one"
-else
-  record PASS "clone pin" "scarab-clone:$tag by digest"
 fi
 
 section "changelog"

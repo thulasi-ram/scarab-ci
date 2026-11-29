@@ -40,7 +40,7 @@ use scarab_testkit::{
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const CLONE: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 const CLONE_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
+    "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111";
 
 fn repo() -> RepoRef {
     RepoRef {
@@ -71,7 +71,7 @@ fn long_lived(files: &[(&str, &str)]) -> FakeForge {
         .with_commit("refs/heads/main", SHA)
 }
 
-/// `content` installed in `org` as `thulasi-ram::scarab-ci::clone` from `source`; with
+/// `content` installed in `org` as `scarab-ci::source::clone` from `source`; with
 /// `trusted`, `org` also trusts that source.
 async fn install_in(
     libs: &InMemoryLibraries,
@@ -85,7 +85,7 @@ async fn install_in(
         content_hash: content_hash(content),
         content: content.into(),
         source: source.into(),
-        name: "thulasi-ram::scarab-ci::clone".into(),
+        name: "scarab-ci::source::clone".into(),
         fetched_by: "amy".into(),
         fetched_at: 1,
         requested_ref: None,
@@ -96,7 +96,7 @@ async fn install_in(
     libs.install(
         &NewInstallation {
             org: org.into(),
-            name: "thulasi-ram::scarab-ci::clone".into(),
+            name: "scarab-ci::source::clone".into(),
             content_hash: content_hash(content),
             installed_by: "amy".into(),
             installed_at: 1,
@@ -143,7 +143,7 @@ fn step_run(run: &str, id: &str) -> StepRun {
 /// A stored spec decoded from JSON, as the Db hands it to a launch.
 fn spec_from(forge_token: serde_json::Value) -> StepSpec {
     serde_json::from_value(serde_json::json!({
-        "image": "ghcr.io/thulasi-ram/scarab-clone@sha256:abc",
+        "image": "ghcr.io/scarab-ci/clone@sha256:abc",
         "command": [],
         "env": [],
         "forge_token": forge_token,
@@ -275,7 +275,7 @@ const CHECKOUT_YAML: &str = r#"
 on:
   push: {}
 steps:
-  - { id: checkout, invoke: lib:thulasi-ram::scarab-ci::clone }
+  - { id: checkout, invoke: lib:scarab-ci::source::clone }
 "#;
 
 /// ATTACK: the trusted clone version a Run was admitted with is yanked
@@ -427,7 +427,7 @@ async fn rt2_an_inline_api_run_cannot_store_a_forge_token() {
                 "command": ["sh", "-c", "cat /scarab/secrets/forge-token"],
                 "forge_token": { "access": "read", "owner": "acme", "name": "web",
                                  "trusted_library": content_hash(CLONE) },
-                "origin": [{ "kind": "library", "name": "thulasi-ram::scarab-ci::clone",
+                "origin": [{ "kind": "library", "name": "scarab-ci::source::clone",
                              "source": CLONE_SOURCE, "content_hash": content_hash(CLONE) }]
             }]
         }
@@ -467,7 +467,7 @@ on:
 steps:
   - { id: prep, image: busybox, results: [sub] }
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
     needs: [prep]
     with: { submodules: "${{ outputs.prep.sub }}" }
 "#;

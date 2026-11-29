@@ -20,13 +20,25 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Breaking changes
 
-- **One build library replaces the four image libraries.** `libs/build.yaml`
-  (`lib:thulasi-ram::scarab-ci::build`) now builds for the node's own platform or for each
+- **The clone and build libraries move to their own repositories.** Scarab's repository no
+  longer holds `libs/` or the clone image, and a release no longer attaches library files.
+  The clone library is `github.com/scarab-ci/source//clone.yaml`, invoked as
+  `lib:scarab-ci::source::clone`, and that repository publishes its image as
+  `ghcr.io/scarab-ci/clone` (`ghcr.io/thulasi-ram/scarab-clone` gets no new builds). The build
+  library is `github.com/scarab-ci/image//build.yaml`, invoked as `lib:scarab-ci::image::build`.
+  Installations from `github.com/thulasi-ram/scarab-ci//libs/clone.yaml` and `//libs/build.yaml`
+  keep working at the commit they name and get no new versions. Trust is kept per source, so an
+  org admin installs from the new sources, gives them the trust the old ones have, changes each
+  Pipeline's `invoke:` (or installs the new files under the old names), and removes the old
+  installations. A Policy that names the old sources needs the new ones. See
+  [Moving the clone and build libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#moving-the-clone-and-build-libraries-to-their-new-repositories).
+- **One build library replaces the four image libraries.** The build library
+  (`lib:scarab-ci::image::build`) now builds for the node's own platform or for each
   platform you list, and pushes when asked; `libs/build-multiarch.yaml`,
-  `libs/build-layout.yaml` and `libs/image-index.yaml` are no longer in Scarab's repository.
-  The changes take effect when an org admin re-installs `libs/build.yaml` at this release's
-  commit. Then remove the `build-multiarch`, `build-layout` and `image-index` installations;
-  trust given to their sources does not reach `libs/build.yaml`.
+  `libs/build-layout.yaml` and `libs/image-index.yaml` are no longer published.
+  The changes take effect when an org admin installs the build library from
+  `github.com/scarab-ci/image`. Then remove the `build-multiarch`, `build-layout` and
+  `image-index` installations; trust given to their sources does not reach the build library's.
   - New inputs: `platforms` (default `native`: one build step for the node's own platform, with
     no architecture check; or `linux/<arch>[/<variant>]` values separated by commas or spaces,
     one build step each, each refusing a node of another architecture; `native` cannot be mixed
@@ -43,7 +55,7 @@ release.yml uses that version's section as the GitHub Release text. See
     exported, so `outputs.<id>.image` is a compile error. `outputs.<id>.push` stays, set only
     when pushed: the image's digest with one platform, the index's with two or more.
   - In a placement map, the key `image:` fails to compile (``names step `image`, which library
-    `lib:thulasi-ram::scarab-ci::build` does not have``). Write `build:`, or a coordinate key such
+    `lib:scarab-ci::image::build` does not have``). Write `build:`, or a coordinate key such
     as `"build[arch=native]"`. `push:` is unchanged.
   - With `push: false` the build steps keep the image in BuildKit and the push step does
     nothing. With `push: true` and one platform the push step pushes the image by digest and
@@ -58,10 +70,10 @@ release.yml uses that version's section as the GitHub Release text. See
     and a manifest that names a `subject` or is itself an index is refused. It does not read the
     image's platform, so a config with a label such as `architecture=x86_64` pushes as before.
   - Every Pipeline that invokes the library compiles to IR version 4, one platform included.
-    Upgrade every server replica before an org re-installs the library; a server older than
+    Upgrade every server replica before an org installs the library; a server older than
     0.8.0 cannot read IR version 4 and refuses each Run that invokes it. To roll the server
     back, first put the library back.
-  - A `build-multiarch` invoke becomes `invoke: lib:thulasi-ram::scarab-ci::build` with
+  - A `build-multiarch` invoke becomes `invoke: lib:scarab-ci::image::build` with
     `platforms: linux/amd64,linux/arm64` and `push: true` (its default platforms, and it always
     pushed); step ids, coordinate keys and `outputs.<id>.push` stay the same. A
     `build-multiarch` invoke that listed one platform pushed an index; the build library pushes
@@ -70,7 +82,7 @@ release.yml uses that version's section as the GitHub Release text. See
     platforms listed and `push: true`. `image-index` with `images` (joining images already
     pushed) has no replacement yet.
   - An `ecr-push` Policy copied from the docs lists the removed libraries' sources; it needs only
-    `libs/build.yaml`.
+    `github.com/scarab-ci/image//build.yaml`.
 
   See
   [Building an image](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#building-an-image),

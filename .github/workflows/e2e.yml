@@ -78,9 +78,9 @@ jobs:
             sudo docker system prune -af >/dev/null 2>&1 || true
           fi
           df -h /
-      # The PR head, not the merge commit: up.sh points the release's library
-      # manifest at the checked-out commit, and the server fetches libs/ from
-      # github.com at that commit, so it must be one GitHub has on a branch.
+      # The PR head, not the merge commit: the clone cases fetch this
+      # repository from github.com at the checked-out commit, so it must be
+      # one GitHub has on a branch.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}

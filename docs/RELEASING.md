@@ -40,17 +40,10 @@ On a branch from main:
    line of `deploy/helm/scarab/README.md`, and in `openapi.json`
    (`cargo run -p scarab-server -- --emit-openapi openapi.json`). Run
    `cargo check` so `Cargo.lock` follows.
-3. If `docker/clone` changed since the last release, pin `libs/clone.yaml` to
-   a published build of it: `scripts/pin_clone_image.sh sha-<commit>`. A
-   release cannot pin the image it builds itself. The docs tell org admins to
-   install `libs/clone.yaml` from a release tag's commit, so the file at each
-   tag must pin an image that is already published.
-4. If the UI changed, run `just docs screenshots` and look at the images
+3. If the UI changed, run `just docs screenshots` and look at the images
    before you commit them.
-5. Run `just release X.Y.Z`. It checks:
+4. Run `just release X.Y.Z`. It checks:
    - `Cargo.toml` and both `Chart.yaml` fields say `X.Y.Z`;
-   - `libs/clone.yaml` pins one `scarab-clone` image by digest, and not the
-     `X.Y.Z` build;
    - `CHANGELOG.md` has a `[X.Y.Z]` section, and prints the Release text
      release.yml will write from it;
    - every Features entry under `[Unreleased]` and `[X.Y.Z]` links a docs page
@@ -74,13 +67,13 @@ git push origin vX.Y.Z
 
 The tag starts three workflows:
 
-- `image.yml` checks the versions again, builds and pushes the four images,
+- `image.yml` checks the versions again, builds and pushes the three images,
   and publishes the chart to `oci://ghcr.io/thulasi-ram/charts/scarab`.
 - `release.yml` creates the GitHub Release. Its text is the `[X.Y.Z]` section
   of CHANGELOG.md, the install lines, and GitHub's list of merged pull
-  requests. It fails when the section is missing. It also uploads the
-  library files under `libs/` as copies to read; the server does not read
-  them, and the release writes no library manifest.
+  requests. It fails when the section is missing. The clone and build
+  libraries are released from github.com/scarab-ci/source and
+  github.com/scarab-ci/image.
 - `docs.yml` publishes the docs for the `X.Y` line.
 
 To change the Release text afterwards, edit CHANGELOG.md on main and edit the

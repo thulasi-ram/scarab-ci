@@ -63,7 +63,7 @@ on:
 
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
 
   - id: check
     image: rust:1-bookworm
@@ -448,7 +448,7 @@ Some steps are **kinds** with no image that the engine runs on your behalf (you 
 
 ### Checking out the repository
 
-Scarab's clone library, `lib:thulasi-ram::scarab-ci::clone`, checks out the Run's repository at the commit
+Scarab's clone library, `lib:scarab-ci::source::clone`, checks out the Run's repository at the commit
 the Run is pinned to. An org admin installs it like any other library; no org has it until then
 ([Install Scarab's clone library](/scarab-ci/usage/libraries/#install-scarabs-clone-library)).
 On a Forgejo or GitHub token connection its source must also be trusted with forge credentials
@@ -456,10 +456,10 @@ On a Forgejo or GitHub token connection its source must also be trusted with for
 
 ```yaml
 - id: checkout
-  invoke: lib:thulasi-ram::scarab-ci::clone   # depth 1, the Run's commit
+  invoke: lib:scarab-ci::source::clone   # depth 1, the Run's commit
 
 - id: full
-  invoke: lib:thulasi-ram::scarab-ci::clone
+  invoke: lib:scarab-ci::source::clone
   with: { depth: full, submodules: true, lfs: true }
   timeout: 1800                               # carried onto the library's step
 ```
@@ -469,21 +469,21 @@ On a Forgejo or GitHub token connection its source must also be trusted with for
 the same on GitHub and Forgejo.
 
 The `clone` step kind is gone. A `clone:` step fails the pipeline check with a message that names
-`invoke: lib:thulasi-ram::scarab-ci::clone`.
+`invoke: lib:scarab-ci::source::clone`.
 
 ### Building an image
 
-Scarab's build library, `lib:thulasi-ram::scarab-ci::build`, builds an image from the Run's workspace with
+Scarab's build library, `lib:scarab-ci::image::build`, builds an image from the Run's workspace with
 rootless BuildKit, for the node's own platform or for each platform you list, and pushes it when you
 ask. An org admin installs it and trusts its source for the build sandbox; no org has it until then
 ([Install Scarab's build library](/scarab-ci/usage/libraries/#install-scarabs-build-library)).
 
 ```yaml
 - id: checkout
-  invoke: lib:thulasi-ram::scarab-ci::clone
+  invoke: lib:scarab-ci::source::clone
 
 - id: image
-  invoke: lib:thulasi-ram::scarab-ci::build
+  invoke: lib:scarab-ci::image::build
   needs: [checkout]
   with:
     image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:${{ event.sha }}
@@ -655,7 +655,7 @@ request's push step exit 0 before this check.
 
   ```yaml
   - id: image
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     placement_profiles:
       build: [arm64-builders, build-cache]
       push: [ecr-push]
@@ -664,7 +664,7 @@ request's push step exit 0 before this check.
 
   The library's earlier version named its build step `image`. A placement map that names
   `image:` now fails to compile, with an error that says it ``names step `image`, which library
-  `lib:thulasi-ram::scarab-ci::build` does not have``. Write `build:` instead.
+  `lib:scarab-ci::image::build` does not have``. Write `build:` instead.
 
 - **IR version 4.** The library reads its build steps as a list and joins them, so every Pipeline
   that invokes it compiles to IR version 4, with one platform too. Every server replica must
@@ -672,7 +672,7 @@ request's push step exit 0 before this check.
   ([A matrix from an input](/scarab-ci/usage/libraries/#a-matrix-from-an-input)).
 
 The `build` step kind is gone. A `build:` step fails the pipeline check with one error that holds
-its replacement, an `invoke: lib:thulasi-ram::scarab-ci::build` step written from the old step's fields. The local executor refuses the build library's build steps; they
+its replacement, an `invoke: lib:scarab-ci::image::build` step written from the old step's fields. The local executor refuses the build library's build steps; they
 need the Kubernetes executor.
 
 ### Building a multi-architecture image
@@ -684,10 +684,10 @@ platform.
 
 ```yaml
 - id: checkout
-  invoke: lib:thulasi-ram::scarab-ci::clone
+  invoke: lib:scarab-ci::source::clone
 
 - id: app
-  invoke: lib:thulasi-ram::scarab-ci::build
+  invoke: lib:scarab-ci::image::build
   needs: [checkout]
   placement_profiles:
     "build[arch=linux/amd64]": [amd64-builders]
@@ -768,7 +768,7 @@ Earlier releases joined images with the image index library, beside the multi-ar
 build layout libraries. The build library now does what the three did, and they are no longer
 published.
 
-- `build-multiarch`: invoke `lib:thulasi-ram::scarab-ci::build` instead, with
+- `build-multiarch`: invoke `lib:scarab-ci::image::build` instead, with
   `platforms: linux/amd64,linux/arm64` (its default) and `push: true` (it always pushed). The
   step ids (`app/build[arch=linux/amd64]`, `app/push`), the coordinate keys and
   `outputs.app.push` stay the same. One difference: a list of one platform now pushes a plain

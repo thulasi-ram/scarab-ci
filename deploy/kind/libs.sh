@@ -7,9 +7,8 @@
 #   deploy/kind/libs.sh connection <org>  # print the id of <org>'s Forgejo
 #                                         # connection, made if needed
 #
-# deploy/kind/forgejo.sh seeds `<org>/scarab-libs` (clone.yaml pinned to the
-# locally built scarab-clone:dev image, build.yaml, notify.yaml,
-# argocd/manifest.json) and
+# deploy/kind/forgejo.sh seeds `<org>/scarab-libs` (the pinned copies of
+# clone.yaml and build.yaml, notify.yaml, argocd/manifest.json) and
 # records its commit in .state/libs/<org>.commit. An org reads a private
 # source only through a connection of its own, and only its own
 # repositories, so this:
@@ -21,11 +20,12 @@
 #      in dev mode such a connection is kept and used, and the install is
 #      skipped with a warning when its token no longer reads the source.
 #   2. fetches `<host>/<org>/scarab-libs//clone.yaml@<commit>` through it,
-#      installs it as `lib:thulasi-ram::scarab-ci::clone` (or upgrades what
+#      installs it as `lib:scarab-ci::source::clone` (or upgrades what
 #      is there), and does the same for build.yaml as
-#      `lib:thulasi-ram::scarab-ci::build`. The name is given: the default
+#      `lib:scarab-ci::image::build`. The name is given: the default
 #      would be `<org>::scarab-libs::clone`, and the stack's pipelines invoke
-#      the name an install from github.com/thulasi-ram/scarab-ci gets,
+#      the names an install from github.com/scarab-ci/source and
+#      github.com/scarab-ci/image gets,
 #   3. trusts clone.yaml's source with forge credentials (POST
 #      …/library-trust), so a Step of the library receives the connection's
 #      long-lived token: the stack has no GitHub App to mint one per Run;
@@ -123,13 +123,11 @@ if [ "$cmd" = connection ]; then
   exit 0
 fi
 
-# install_lib FILE GRANT: fetch FILE.yaml from the seeded repo through the
-# connection, install it as lib:thulasi-ram::scarab-ci::FILE (or upgrade what
-# is there), and trust its source with GRANT (forge_credentials or
-# build_sandbox).
+# install_lib FILE NAME GRANT: fetch FILE.yaml from the seeded repo through
+# the connection, install it as lib:NAME (or upgrade what is there), and
+# trust its source with GRANT (forge_credentials or build_sandbox).
 install_lib() {
-  local file="$1" grant="$2" name source fetched hash current replaces carry
-  name="thulasi-ram::scarab-ci::$file"
+  local file="$1" name="$2" grant="$3" source fetched hash current replaces carry
   source="$host/$org/$libs_repo//$file.yaml@$commit"
   echo "==> installing lib:$name into $org from $source"
   if ! fetched="$(call POST "/v1/orgs/$org/libraries/fetch" \
@@ -160,6 +158,5 @@ install_lib() {
   echo "    trusted ${source%@*} with $grant"
 }
 
-# clone.yaml pins scarab-clone:dev.
-install_lib clone forge_credentials
-install_lib build build_sandbox
+install_lib clone scarab-ci::source::clone forge_credentials
+install_lib build scarab-ci::image::build build_sandbox

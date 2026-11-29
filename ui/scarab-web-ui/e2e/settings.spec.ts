@@ -847,9 +847,9 @@ test("Library policies list the sources trusted with the forge token, read-only"
   await page.goto("/orgs/acme/settings/libraries");
   const table = page.locator("#library-policies").getByRole("table", { name: "Sources trusted with the forge token" });
   await expect(table.getByRole("row")).toHaveCount(4);
-  const clone = table.getByRole("row").filter({ hasText: "libs/clone.yaml" });
+  const clone = table.getByRole("row").filter({ hasText: "source//clone.yaml" });
   await expect(clone).toContainText("a.kim");
-  await expect(clone.getByRole("link", { name: "lib:thulasi-ram::scarab-ci::clone" })).toHaveAttribute(
+  await expect(clone.getByRole("link", { name: "lib:scarab-ci::source::clone" })).toHaveAttribute(
     "href",
     "/orgs/acme/settings/libraries/3e81c0a9f2/manage",
   );

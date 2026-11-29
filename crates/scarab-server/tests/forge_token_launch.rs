@@ -84,7 +84,7 @@ fn ledger_logs() -> Arc<LogService> {
 
 fn token_spec(access: ForgeToken) -> StepSpec {
     StepSpec {
-        image: "ghcr.io/thulasi-ram/scarab-clone@sha256:abc".into(),
+        image: "ghcr.io/scarab-ci/clone@sha256:abc".into(),
         command: vec![],
         env: vec![],
         secrets: vec![],
@@ -607,7 +607,7 @@ async fn a_clone_library_launch_gets_the_long_lived_token_only_once_its_source_i
         content_hash: content_hash(CLONE_LIBRARY),
         content: CLONE_LIBRARY.into(),
         source: CLONE_LIBRARY_SOURCE.into(),
-        name: "thulasi-ram::scarab-ci::clone".into(),
+        name: "scarab-ci::source::clone".into(),
         fetched_by: "amy".into(),
         fetched_at: 1,
         requested_ref: None,

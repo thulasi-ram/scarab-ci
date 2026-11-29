@@ -13,12 +13,14 @@ base="${SCARAB_BASE:-http://127.0.0.1:8080}"
 # been failing since ADR-0039 landed, which is a bad state for the one recipe
 # whose whole job is to say "the stack works".
 #
-# `scarab-clone` is used because it is ours, it is `USER 65532`, and it is an
-# alpine base so it still has a shell (a distroless :nonroot image would not).
+# The clone image the pinned clone library runs (lib.sh's clone_image) is
+# used because the stack pulls it anyway, it is pinned by digest, it is
+# `USER 65532`, and it is an alpine base so it still has a shell (a
+# distroless :nonroot image would not).
 # Opting out via `run_as_root: true` would be the other fix and is worse for a
 # smoke test: it needs an admitted governance grant (ADR-0039), so the demo would
 # start depending on Environment configuration.
-image="${SCARAB_DEMO_IMAGE:-ghcr.io/thulasi-ram/scarab-clone:edge}"
+image="${SCARAB_DEMO_IMAGE:-$(. "$(dirname "$0")/lib.sh" && clone_image)}"
 echo "==> POST $base/v1/runs (image: $image)"
 id="$(curl -sf -X POST "$base/v1/runs" \
   -H 'content-type: application/json' \
