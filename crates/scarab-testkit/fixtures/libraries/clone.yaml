@@ -1,10 +1,10 @@
 # Scarab's clone library (ADR-0076 §9): check out the Run's repository at the
 # commit the Run is pinned to. An org admin installs it like any library, from
-# github.com/thulasi-ram/scarab-ci//libs/clone.yaml at a release commit, and
-# trusts that source before it receives a long-lived forge token.
+# github.com/scarab-ci/source//clone.yaml at a tagged commit, and trusts that
+# source before it receives a long-lived forge token.
 #
 #   - id: checkout
-#     invoke: lib:thulasi-ram::scarab-ci::clone
+#     invoke: lib:scarab-ci::source::clone
 #     with: { depth: full, lfs: true }
 #
 # Its one Step is `checkout/git`; `needs: [checkout]` reaches it across the
@@ -12,16 +12,12 @@
 # when each Attempt launches and mounts it as /scarab/secrets/forge-token and
 # /scarab/secrets/forge-username. It is never an environment variable.
 #
-# The image is pinned by digest to a published scarab-clone build. A release
-# cannot pin the image it builds itself (its digest exists only after the
-# build), so this file pins an image an earlier build published, and a change
-# to docker/clone ships in the release after the one that builds it:
-# `scripts/pin_clone_image.sh <tag>` writes the digest of a published tag here.
+# The image, built from clone/, is pinned by digest. A commit cannot pin the
+# image built from it (the digest exists only after the build), so a change
+# to clone/ is published first, by image.yml on main, and then
+# `scripts/pin-clone-image.sh sha-<commit>` writes that build's digest here.
 # SCARAB_CLONE_TOKEN_FILE points images built before the forge-token file
-# existed at it; newer images read it by default. The pinned image is the main
-# build at ac8c661a (v0.3.0's library): it offers the credential only for the
-# cloned repository, answers git with the username in the forge-username file,
-# and fetches as many commits as a numeric depth asks for.
+# existed at it; newer images read it by default.
 kind: library
 interface:
   inputs:
@@ -43,7 +39,7 @@ interface:
       description: pull Git LFS objects
 steps:
   - id: git
-    image: ghcr.io/thulasi-ram/scarab-clone:sha-ac8c661a540d702a9c46492c7525bac1bf7c28a4@sha256:85c0df2a66d5fc110b31f8197834635b36eeeb949b1926bf93137e6f99f2e23d
+    image: ghcr.io/scarab-ci/clone:sha-76272542d528e5083166438ea68e01c43eefacc0@sha256:9f2826c918c62ec1e875aa53b69c75a6f9c83b8267c06f38195c636922b307f4
     forge_token: read
     env:
       - [SCARAB_CLONE_URL, "${{ event.repo.clone_url }}"]
