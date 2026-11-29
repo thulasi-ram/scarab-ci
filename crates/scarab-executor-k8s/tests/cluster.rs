@@ -83,6 +83,41 @@ async fn poll_to_terminal(exec: &K8sExecutor, h: &ExecHandle, ticks: u32) -> Opt
     None
 }
 
+/// The last 50 lines of the step container's log in the Pod `h` names, to
+/// put in a failure message, so a live failure names its cause (a library
+/// script's `refused:` line, say). Reading it is best effort: when the Pod
+/// or its log is gone, it says why instead.
+async fn step_log_tail(ns: &str, h: &ExecHandle) -> String {
+    use k8s_openapi::api::core::v1::Pod;
+    let pods: kube::Api<Pod> = kube::Api::namespaced(kube_client().await, ns);
+    let params = kube::api::LogParams {
+        container: Some("step".into()),
+        tail_lines: Some(50),
+        ..Default::default()
+    };
+    match pods.logs(&h.0, &params).await {
+        Ok(log) => format!("step log of {}:\n{log}", h.0),
+        Err(e) => format!("(the step log of {} could not be read: {e})", h.0),
+    }
+}
+
+/// [`poll_to_terminal`], then the state and, unless it is `Succeeded`, the
+/// tail of the step's log ([`step_log_tail`]) for the assertion message.
+async fn terminal_with_log(
+    exec: &K8sExecutor,
+    ns: &str,
+    h: &ExecHandle,
+    ticks: u32,
+) -> (Option<ExecState>, String) {
+    let state = poll_to_terminal(exec, h, ticks).await;
+    let log = if state == Some(ExecState::Succeeded) {
+        String::new()
+    } else {
+        step_log_tail(ns, h).await
+    };
+    (state, log)
+}
+
 /// Wait for `h` to reach `Running` with the same transient tolerance as
 /// [`poll_to_terminal`], and return the last state observed — so the caller
 /// asserts on one reading instead of re-polling (which could catch a *later*
@@ -2109,7 +2144,7 @@ async fn the_build_library_builds_and_pushes_to_a_local_registry() {
     let (port, received) = results_listener().await;
 
     let client = kube_client().await;
-    let exec = K8sExecutor::with_client(ns, client)
+    let exec = K8sExecutor::with_client(ns.clone(), client)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
         .with_workspace_service(ws.fetch.clone())
@@ -2199,11 +2234,11 @@ async fn the_build_library_builds_and_pushes_to_a_local_registry() {
 
     let push = library_step_run(&run_id, "image/push", vec![StepId(NATIVE_BUILD.into())]);
     let ph = exec.launch(&push, &real).await.expect("launch push");
-    let terminal = poll_to_terminal(&exec, &ph, 300).await;
+    let (terminal, log) = terminal_with_log(&exec, &ns, &ph, 300).await;
     assert_eq!(
         terminal,
         Some(ExecState::Succeeded),
-        "push step succeeds: BuildKit's layout holds the digest BuildKit reported"
+        "push step succeeds: BuildKit's layout holds the digest BuildKit reported\n{log}"
     );
 
     // The same layout, with the build Step said to have built another
@@ -2306,7 +2341,7 @@ async fn the_build_library_builds_one_listed_platform_and_pushes_one_image() {
         .find_map(|n| n.status?.node_info.map(|i| i.architecture))
         .expect("a node's architecture");
     let platform = format!("linux/{arch}");
-    let exec = K8sExecutor::with_client(ns, client)
+    let exec = K8sExecutor::with_client(ns.clone(), client)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
         .with_workspace_service(ws.fetch.clone())
@@ -2386,10 +2421,11 @@ async fn the_build_library_builds_one_listed_platform_and_pushes_one_image() {
         )
         .await
         .expect("launch push");
+    let (terminal, log) = terminal_with_log(&exec, &ns, &ph, 300).await;
     assert_eq!(
-        poll_to_terminal(&exec, &ph, 300).await,
+        terminal,
         Some(ExecState::Succeeded),
-        "the push Step pushes the one image"
+        "the push Step pushes the one image\n{log}"
     );
 
     let verify = StepSpec {
@@ -2591,20 +2627,34 @@ async fn layouts_workspace(
 /// joins them under `live`, tags them `live-amd64` and `live-arm64`, and
 /// tags the index `live2`; a verification Step reads the registry back.
 /// Given an amd64 layout for both build Steps it is refused (exit 2) in the
-/// real image's busybox: an index holds one image per platform. Needs
-/// SCARAB_TEST_REGISTRY, as the build library's case does. `#[ignore]`d +
-/// SCARAB_TEST_KUBE gated.
+/// real image's busybox: an index holds one image per platform. The push
+/// Step checks each layout against its build's result, so it runs with the
+/// results egress, as Scarab runs it, and its own `push` result names the
+/// index the verification reads. Needs SCARAB_TEST_REGISTRY,
+/// SCARAB_TEST_SIDECAR_IMAGE and SCARAB_TEST_HOST_IP, as the build
+/// library's case does. `#[ignore]`d + SCARAB_TEST_KUBE gated.
 #[tokio::test]
 #[ignore = "requires a dev kubernetes cluster; opt in with SCARAB_TEST_KUBE=1"]
 async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry() {
     let ns = enter_tier();
     let registry = tier_var("SCARAB_TEST_REGISTRY");
+    let sidecar_image = tier_var("SCARAB_TEST_SIDECAR_IMAGE");
+    let host_ip = tier_var("SCARAB_TEST_HOST_IP");
     let ws = workspace_fixture();
+    // The push Step checks each layout against its build's result, and
+    // refuses (exit 2) when Scarab collects no results: /scarab/results
+    // exists only with the results egress.
+    let (port, received) = results_listener().await;
     let client = kube_client().await;
-    let exec = K8sExecutor::with_client(ns, client)
+    let exec = K8sExecutor::with_client(ns.clone(), client)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
-        .with_workspace_service(ws.fetch.clone());
+        .with_workspace_service(ws.fetch.clone())
+        .with_results_egress(scarab_executor_k8s::ResultsEgress {
+            base_url: format!("http://{host_ip}:{port}"),
+            token_secret: b"live-index-results-secret".to_vec(),
+            sidecar_image,
+        });
 
     let repo = format!("{registry}/scarab-index");
     let target = format!("{repo}:live");
@@ -2640,10 +2690,32 @@ async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry
         )
         .await
         .expect("launch push");
+    let (terminal, log) = terminal_with_log(&exec, &ns, &ph, 300).await;
     assert_eq!(
-        poll_to_terminal(&exec, &ph, 300).await,
+        terminal,
         Some(ExecState::Succeeded),
-        "the push Step joins amd64 and arm64"
+        "the push Step joins amd64 and arm64\n{log}"
+    );
+    // Its `push` result names the index, which the verification reads back.
+    let mut pushed = None;
+    for _ in 0..60 {
+        pushed = received
+            .lock()
+            .await
+            .iter()
+            .filter(|(s, _)| s == "image/push")
+            .find_map(|(_, body)| body.get("push").cloned());
+        if pushed.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let pushed = pushed.expect("the push Step published its push result");
+    let index = pushed["digest"].as_str().expect("a digest").to_string();
+    assert_eq!(
+        pushed["ref"],
+        format!("{repo}@{index}").as_str(),
+        "{pushed}"
     );
 
     // The verification Step runs in the same image, as the same user, as
@@ -2659,7 +2731,8 @@ async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry
                  echo \"$m\" | grep -q '\"architecture\":\"arm64\"'; \
                  [ \"$(crane digest --insecure {repo}:live-amd64)\" = '{amd64}' ]; \
                  [ \"$(crane digest --insecure {repo}:live-arm64)\" = '{arm64}' ]; \
-                 [ \"$(crane digest --insecure {repo}:live2)\" = \"$(crane digest --insecure {target})\" ]"
+                 [ \"$(crane digest --insecure {target})\" = '{index}' ]; \
+                 [ \"$(crane digest --insecure {repo}:live2)\" = '{index}' ]"
             ),
         ],
         env: vec![],
@@ -2688,9 +2761,16 @@ async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry
         )
         .await
         .expect("launch push of one platform twice");
-    match poll_to_terminal(&exec, &sh, 300).await {
-        Some(ExecState::Failed { exit_code, .. }) => assert_eq!(exit_code, Some(2)),
-        other => panic!("two amd64 images: expected Failed(2), got {other:?}"),
+    let (terminal, log) = terminal_with_log(&exec, &ns, &sh, 300).await;
+    match terminal {
+        Some(ExecState::Failed { exit_code, .. }) => {
+            assert_eq!(exit_code, Some(2), "{log}");
+            assert!(
+                log.contains("an index holds one image per platform"),
+                "two amd64 images are refused for their platform\n{log}"
+            );
+        }
+        other => panic!("two amd64 images: expected Failed(2), got {other:?}\n{log}"),
     }
 
     for handle in [&sh, &vh, &ph] {
