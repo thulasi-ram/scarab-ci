@@ -441,7 +441,7 @@ const GATE_KINDS: [&str; 4] = ["manual", "timer", "external", "plugin"];
 /// The Pipeline check's answer to a `clone:` Step, removed by ADR-0076 §9:
 /// it names the library that replaces it.
 pub const RETIRED_CLONE: &str = "the `clone` Step kind was removed (ADR-0076 §9); check out \
-    the repository with `invoke: lib:thulasi-ram::scarab-ci::clone`, and set `depth`, `submodules` and \
+    the repository with `invoke: lib:scarab-ci::source::clone`, and set `depth`, `submodules` and \
     `lfs` under `with:`";
 
 /// The docs section an org admin follows to install the build library.
@@ -548,13 +548,13 @@ pub fn retired_build(step: &RetiredBuild<'_>) -> String {
             list(step.placement_profiles)
         );
     }
-    let _ = writeln!(out, "      invoke: lib:thulasi-ram::scarab-ci::build");
+    let _ = writeln!(out, "      invoke: lib:scarab-ci::image::build");
     let _ = writeln!(out, "      with: {{ {} }}", with.join(", "));
     let _ = write!(
         out,
         "The old step's `env`, `retry` and `artifacts` are not carried over: an invoke step \
          does not take them. The library cannot pull a private base image yet.\n\
-         An org admin must first install lib:thulasi-ram::scarab-ci::build and trust it for the build \
+         An org admin must first install lib:scarab-ci::image::build and trust it for the build \
          sandbox, and with the registry credential to push: see {BUILD_LIBRARY_DOCS}"
     );
     out
@@ -816,7 +816,7 @@ pub struct StepSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<serde_json::Value>,
     /// Removed by ADR-0076 §9: the `clone` Step kind, replaced by `invoke:
-    /// lib:thulasi-ram::scarab-ci::clone`. Kept as raw data only so the Pipeline check
+    /// lib:scarab-ci::source::clone`. Kept as raw data only so the Pipeline check
     /// can refuse it with [`RETIRED_CLONE`] instead of an unknown-field
     /// error. Nothing reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -838,7 +838,7 @@ pub struct StepSpec {
     #[serde(default, skip_serializing_if = "is_false")]
     pub registry_auth: bool,
     /// Removed by the ADR-0018 amendment of 2026-11-12: the `build` Step
-    /// kind, replaced by `invoke: lib:thulasi-ram::scarab-ci::build`. Kept as raw data
+    /// kind, replaced by `invoke: lib:scarab-ci::image::build`. Kept as raw data
     /// only so the Pipeline check can refuse it with [`retired_build`]
     /// instead of an unknown-field error. Nothing reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3163,7 +3163,7 @@ fn library_name_part_ok(part: &str) -> bool {
 }
 
 /// The last part of a library name, after its last `::` or `/`: `clone` for
-/// `thulasi-ram::scarab-ci::clone`.
+/// `scarab-ci::source::clone`.
 pub fn library_name_last_part(name: &str) -> &str {
     let after_slash = name.rsplit('/').next().unwrap_or(name);
     after_slash.rsplit("::").next().unwrap_or(after_slash)
@@ -5802,7 +5802,7 @@ fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<StepSpec>, 
 
 /// Whether an invoke link is the clone library (ADR-0076 §9): an installed
 /// library whose name's last part is `clone`
-/// (`lib:thulasi-ram::scarab-ci::clone`, or a mirror's). The missing-checkout lint reads it. A name proves nothing about
+/// (`lib:scarab-ci::source::clone`, or a mirror's). The missing-checkout lint reads it. A name proves nothing about
 /// where a library came from; this is a warning, and which Steps may hold a
 /// forge credential is decided at Run creation from the installation's
 /// content and source, never from its name.
@@ -5837,7 +5837,7 @@ pub fn lint(ir: &PipelineIr) -> Vec<String> {
         warnings.push(
             "pipeline triggers on push/pull_request but does not check out the repository — \
              its steps will run without source; add `- { id: checkout, invoke: \
-             lib:thulasi-ram::scarab-ci::clone }` and depend on it via `needs`"
+             lib:scarab-ci::source::clone }` and depend on it via `needs`"
                 .to_string(),
         );
     }
@@ -9638,7 +9638,7 @@ mod tests {
             assert!(library_name_error(bad).is_some(), "{bad:?}");
         }
         assert_eq!(
-            library_name_last_part("thulasi-ram::scarab-ci::clone"),
+            library_name_last_part("scarab-ci::source::clone"),
             "clone"
         );
         assert_eq!(library_name_last_part("acme::platform/clone"), "clone");
@@ -11431,15 +11431,15 @@ mod tests {
 
     // --- the build sandbox and registry credential (ADR-0018, 2026-11-12) ---
 
-    /// `libs/build.yaml`, as the release ships it.
-    const BUILD_LIBRARY: &str = include_str!("../../../libs/build.yaml");
+    /// The build library (github.com/scarab-ci/image), the pinned copy.
+    const BUILD_LIBRARY: &str = include_str!("../../scarab-testkit/fixtures/libraries/build.yaml");
     const BUILD_SOURCE: &str =
-        "github.com/thulasi-ram/scarab-ci//libs/build.yaml@1111111111111111111111111111111111111111";
+        "github.com/scarab-ci/image//build.yaml@1111111111111111111111111111111111111111";
 
     fn with_build_library() -> Libraries {
         Libraries {
             files: BTreeMap::new(),
-            installed: installed(&[("thulasi-ram::scarab-ci::build", BUILD_SOURCE, BUILD_LIBRARY)]),
+            installed: installed(&[("scarab-ci::image::build", BUILD_SOURCE, BUILD_LIBRARY)]),
             plugin_gates: Default::default(),
         }
     }
@@ -11551,7 +11551,7 @@ mod tests {
         );
     }
 
-    /// `libs/build.yaml` installs and, with the default `platforms`
+    /// The build library installs and, with the default `platforms`
     /// (`native`), compiles to two Steps: `image/build[arch=native]` builds
     /// in the sandbox and holds no registry credential, and `image/push`
     /// needs it, holds the credential, has no sandbox and runs as uid 1000,
@@ -11564,11 +11564,11 @@ mod tests {
     #[test]
     fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
         check_installed_library(
-            "thulasi-ram::scarab-ci::build",
+            "scarab-ci::image::build",
             BUILD_LIBRARY,
             &BTreeMap::new(),
         )
-        .expect("libs/build.yaml installs");
+        .expect("build.yaml installs");
         let compile = |placement: &str| {
             compile_with_libraries(
                 &format!(
@@ -11577,7 +11577,7 @@ mod tests {
             steps:
               - {{ id: src, image: busybox, command: [echo] }}
               - id: image
-                invoke: lib:thulasi-ram::scarab-ci::build
+                invoke: lib:scarab-ci::image::build
                 needs: [src]
                 placement_profiles: {placement}
                 with:
@@ -11660,13 +11660,13 @@ mod tests {
             Err(PipelineError::Validation(errs)) => assert!(
                 errs.iter().any(|e| e
                     == "step `image`: `placement_profiles` names step `image`, which library \
-                        `lib:thulasi-ram::scarab-ci::build` does not have"),
+                        `lib:scarab-ci::image::build` does not have"),
                 "{errs:?}"
             ),
             other => panic!("the old `image` key compiled: {other:?}"),
         }
         let errs = library_errors(
-            "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    \
+            "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    \
              with: { image: registry.example/app:1 }\n  - id: deploy\n    image: busybox\n    \
              needs: [image]\n    env: [[BUILT, \"${{ outputs.image.image }}\"]]\n",
             &with_build_library(),
@@ -11687,7 +11687,7 @@ mod tests {
         for word in ["security.insecure", "--allow", "allow-insecure-entitlement"] {
             assert!(
                 !BUILD_LIBRARY.contains(word),
-                "libs/build.yaml mentions {word}"
+                "build.yaml mentions {word}"
             );
         }
         let lib: PipelineIr = serde_yaml::from_str(BUILD_LIBRARY).unwrap();
@@ -11957,7 +11957,7 @@ mod tests {
     fn the_build_library_refuses_inputs_that_leave_the_workspace_or_add_options() {
         let refused = |input: &str, value: &str| {
             let yaml = format!(
-                "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with:\n      \
+                "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      \
                  image: registry.example/app:1\n      {input}: {}\n",
                 serde_json::to_string(value).unwrap()
             );
@@ -12030,10 +12030,10 @@ mod tests {
             r#"
             steps:
               - id: image
-                invoke: lib:thulasi-ram::scarab-ci::build
+                invoke: lib:scarab-ci::image::build
                 with:
                   image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:v1.2.3
-                  context: docker/clone
+                  context: services/app
                   dockerfile: build/Dockerfile
                   build_args: "VERSION=1.2.3\nNOTE=a b=c"
                   cache: s3
@@ -12047,7 +12047,7 @@ mod tests {
         // A `.` in a path is not a `..` component.
         for path in [".", "./", "./x", "x/./y", "x..y", "..x", "x.."] {
             let yaml = format!(
-                "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with:\n      \
+                "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      \
                  image: registry.example/app:1\n      context: {}\n",
                 serde_json::to_string(path).unwrap()
             );
@@ -12065,7 +12065,7 @@ mod tests {
         ] {
             let errs = library_errors(
                 &format!(
-                    "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    \
+                    "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    \
                      with: {{ image: registry.example/app:1, build_args: \"{args}\" }}\n"
                 ),
                 &with_build_library(),
@@ -12081,7 +12081,7 @@ mod tests {
             steps:
               - { id: meta, image: busybox, command: [echo] }
               - id: image
-                invoke: lib:thulasi-ram::scarab-ci::build
+                invoke: lib:scarab-ci::image::build
                 needs: [meta]
                 with:
                   image: registry.example/app:1
@@ -12141,7 +12141,7 @@ mod tests {
     #[test]
     fn the_push_step_receives_the_layout_and_digest_the_build_step_reported() {
         let ir = compile_with_libraries(
-            "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    \
+            "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    \
              with: { image: registry.example/app:1, push: \"true\" }\n",
             &with_build_library(),
         )
@@ -12207,7 +12207,7 @@ mod tests {
             on: { push: {} }
             steps:
               - id: image
-                invoke: lib:thulasi-ram::scarab-ci::build
+                invoke: lib:scarab-ci::image::build
                 with:
                   image: "registry.example/app:${{ event.branch }}"
                   push: "true"
@@ -12328,8 +12328,8 @@ mod tests {
         Libraries {
             files: BTreeMap::new(),
             installed: installed(&[(
-                "thulasi-ram::scarab-ci::clone",
-                "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111",
+                "scarab-ci::source::clone",
+                "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111",
                 CLONE_LIBRARY,
             )]),
             plugin_gates: Default::default(),
@@ -12345,7 +12345,7 @@ mod tests {
             let errs = errors(yaml);
             assert!(
                 errs.iter().any(|e| e.contains("step `checkout`")
-                    && e.contains("invoke: lib:thulasi-ram::scarab-ci::clone")),
+                    && e.contains("invoke: lib:scarab-ci::source::clone")),
                 "{errs:?}"
             );
         }
@@ -12358,7 +12358,7 @@ mod tests {
             on: { push: {} }
             steps:
               - id: checkout
-                invoke: lib:thulasi-ram::scarab-ci::clone
+                invoke: lib:scarab-ci::source::clone
                 with: { depth: full, lfs: "true" }
                 timeout: 1800
                 placement_profiles: [big]
@@ -12397,7 +12397,7 @@ mod tests {
         let ir = compile("steps: [{ id: push, image: alpine/git, forge_token: write }]");
         assert_eq!(ir.steps[0].forge_token, Some(ForgeToken::Write));
         let errs = library_errors(
-            "steps: [{ id: c, invoke: lib:thulasi-ram::scarab-ci::clone, forge_token: write }]",
+            "steps: [{ id: c, invoke: lib:scarab-ci::source::clone, forge_token: write }]",
             &with_clone(),
         );
         assert!(
@@ -12536,7 +12536,7 @@ mod tests {
     #[test]
     fn a_library_step_renders_the_runs_event_values() {
         let ir = compile_with_libraries(
-            "steps: [{ id: checkout, invoke: lib:thulasi-ram::scarab-ci::clone }]",
+            "steps: [{ id: checkout, invoke: lib:scarab-ci::source::clone }]",
             &with_clone(),
         )
         .unwrap();
@@ -12835,7 +12835,7 @@ mod tests {
             let errs = errors(yaml);
             assert!(
                 errs.iter().any(|e| e.starts_with("step `image`: ")
-                    && e.contains("invoke: lib:thulasi-ram::scarab-ci::build")),
+                    && e.contains("invoke: lib:scarab-ci::image::build")),
                 "{errs:?}"
             );
             assert!(
@@ -12851,7 +12851,7 @@ mod tests {
 on: { push: {} }
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
   - id: img
     needs: [checkout]
     when: "event.branch == 'main'"
@@ -12888,11 +12888,11 @@ steps:
              - id: img\n      needs: [checkout]\n      when: \"event.branch == 'main'\"\n      \
              timeout: 1800\n      resources: { cpu_millis: 2000, memory_mib: 4096 }\n      \
              placement_profiles: [arm64, big]\n      \
-             invoke: lib:thulasi-ram::scarab-ci::build\n      with: { image: \"ghcr.io/acme/app:${{ event.sha }}\", \
+             invoke: lib:scarab-ci::image::build\n      with: { image: \"ghcr.io/acme/app:${{ event.sha }}\", \
              context: services/api, dockerfile: Dockerfile.prod, push: true }\n\
              The old step's `env`, `retry` and `artifacts` are not carried over: an invoke \
              step does not take them. The library cannot pull a private base image yet.\n\
-             An org admin must first install lib:thulasi-ram::scarab-ci::build and trust it for the build \
+             An org admin must first install lib:scarab-ci::image::build and trust it for the build \
              sandbox, and with the registry credential to push: see \
              https://thulasi-ram.github.io/scarab-ci/usage/libraries/#install-scarabs-build-library"
         );
@@ -12925,7 +12925,7 @@ steps:
                 errs,
                 [
                     "step `deploy`: references undeclared output `outputs.img.image` (library \
-                  `lib:thulasi-ram::scarab-ci::build` exposes: [push])"
+                  `lib:scarab-ci::image::build` exposes: [push])"
                 ]
             ),
             other => panic!("the read of the dropped `image` output compiled: {other:?}"),
@@ -13000,7 +13000,7 @@ steps:
             r#"
             on: { push: {} }
             steps:
-              - { id: checkout, invoke: lib:thulasi-ram::scarab-ci::clone }
+              - { id: checkout, invoke: lib:scarab-ci::source::clone }
               - { id: build, image: busybox, needs: [checkout] }
             "#,
             &with_clone(),
@@ -13456,7 +13456,7 @@ steps:
             .filter(|s| {
                 s.origin
                     .iter()
-                    .any(|l| l.name == "thulasi-ram::scarab-ci::build")
+                    .any(|l| l.name == "scarab-ci::image::build")
                     && s.id.contains("/build[arch=")
             })
         {

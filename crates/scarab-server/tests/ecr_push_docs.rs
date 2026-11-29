@@ -44,12 +44,12 @@ const PAGE: &str =
 /// The pipeline syntax page, whose build examples are checked here too.
 const SYNTAX_PAGE: &str =
     include_str!("../../../ui/scarab-docs-ui/src/content/docs/usage/pipeline-syntax.mdx");
-const BUILD: &str = include_str!("../../../libs/build.yaml");
-const CLONE: &str = include_str!("../../../libs/clone.yaml");
+const BUILD: &str = include_str!("../../scarab-testkit/fixtures/libraries/build.yaml");
+const CLONE: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 const BUILD_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/build.yaml@1111111111111111111111111111111111111111";
+    "github.com/scarab-ci/image//build.yaml@1111111111111111111111111111111111111111";
 const CLONE_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
+    "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111";
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
 const BRANCH_RULE: &str =
@@ -169,14 +169,14 @@ fn the_page_pipeline_routes_ecr_push_only_to_the_build_librarys_push_step() {
     let libraries = Libraries {
         installed: BTreeMap::from([
             (
-                "thulasi-ram::scarab-ci::build".to_string(),
+                "scarab-ci::image::build".to_string(),
                 InstalledLibrary {
                     content: BUILD.into(),
                     source: BUILD_SOURCE.into(),
                 },
             ),
             (
-                "thulasi-ram::scarab-ci::clone".to_string(),
+                "scarab-ci::source::clone".to_string(),
                 InstalledLibrary {
                     content: CLONE.into(),
                     source: CLONE_SOURCE.into(),
@@ -301,9 +301,9 @@ async fn trust(libs: &InMemoryLibraries, source: &str, grant: TrustGrant) {
 /// credential, not with forge credentials.
 async fn libraries() -> InMemoryLibraries {
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     trust(&libs, CLONE_SOURCE, TrustGrant::ForgeCredentials).await;
-    install(&libs, "thulasi-ram::scarab-ci::build", BUILD, BUILD_SOURCE).await;
+    install(&libs, "scarab-ci::image::build", BUILD, BUILD_SOURCE).await;
     trust(&libs, BUILD_SOURCE, TrustGrant::BuildSandbox).await;
     trust(&libs, BUILD_SOURCE, TrustGrant::RegistryCredential).await;
     libs
@@ -463,7 +463,7 @@ async fn the_page_policy_refuses_a_pipeline_file_step_naming_ecr_push() {
 fn two_architecture_pipeline() -> String {
     let found: Vec<String> = blocks("yaml")
         .into_iter()
-        .filter(|b| b.contains("lib:thulasi-ram::scarab-ci::build") && b.contains("platforms:"))
+        .filter(|b| b.contains("lib:scarab-ci::image::build") && b.contains("platforms:"))
         .collect();
     assert_eq!(found.len(), 1, "{found:?}");
     let mut doc: serde_yaml::Value = serde_yaml::from_str(&page_pipeline()).unwrap();
@@ -478,7 +478,7 @@ fn two_architecture_pipeline() -> String {
 fn the_libraries() -> Libraries {
     let installed = |name: &str, content: &str, source: &str| {
         (
-            format!("thulasi-ram::scarab-ci::{name}"),
+            name.to_string(),
             InstalledLibrary {
                 content: content.into(),
                 source: source.into(),
@@ -487,8 +487,8 @@ fn the_libraries() -> Libraries {
     };
     Libraries {
         installed: BTreeMap::from([
-            installed("build", BUILD, BUILD_SOURCE),
-            installed("clone", CLONE, CLONE_SOURCE),
+            installed("scarab-ci::image::build", BUILD, BUILD_SOURCE),
+            installed("scarab-ci::source::clone", CLONE, CLONE_SOURCE),
         ]),
         ..Default::default()
     }
@@ -506,7 +506,7 @@ fn as_pipeline(block: &str) -> String {
     if !steps.iter().any(|s| s["id"].as_str() == Some("checkout")) {
         steps.insert(
             0,
-            serde_yaml::from_str("{ id: checkout, invoke: \"lib:thulasi-ram::scarab-ci::clone\" }")
+            serde_yaml::from_str("{ id: checkout, invoke: \"lib:scarab-ci::source::clone\" }")
                 .unwrap(),
         );
     }
@@ -515,11 +515,11 @@ fn as_pipeline(block: &str) -> String {
     serde_yaml::to_string(&doc).unwrap()
 }
 
-/// The page block on `page` that invokes `lib` (and holds `also`).
+/// The page block on `page` that invokes `lib:<lib>` (and holds `also`).
 fn the_page_block(page: &str, lib: &str, also: &str) -> String {
     let found: Vec<String> = page_blocks(page, "yaml")
         .into_iter()
-        .filter(|b| b.contains(&format!("lib:thulasi-ram::scarab-ci::{lib}")) && b.contains(also))
+        .filter(|b| b.contains(&format!("lib:{lib}")) && b.contains(also))
         .collect();
     assert_eq!(found.len(), 1, "{lib} {also}: {found:?}");
     as_pipeline(&found[0])
@@ -638,14 +638,14 @@ fn the_pipeline_syntax_build_examples_compile_and_place_their_steps() {
             .clone()
     };
 
-    let ir = compile(&the_page_block(SYNTAX_PAGE, "build", "build_args: |"));
+    let ir = compile(&the_page_block(SYNTAX_PAGE, "scarab-ci::image::build", "build_args: |"));
     assert_eq!(step(&ir, "deploy").needs.0, ["image/push"]);
     let env = launch_env(&ir, "image/push", serde_json::json!({})).unwrap();
     assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");
 
     let ir = compile(&the_page_block(
         SYNTAX_PAGE,
-        "build",
+        "scarab-ci::image::build",
         "build: [arm64-builders",
     ));
     assert_eq!(
@@ -660,7 +660,7 @@ fn the_pipeline_syntax_build_examples_compile_and_place_their_steps() {
         ["ecr-push".to_string()]
     );
 
-    let ir = compile(&the_page_block(SYNTAX_PAGE, "build", "platforms:"));
+    let ir = compile(&the_page_block(SYNTAX_PAGE, "scarab-ci::image::build", "platforms:"));
     assert_eq!(step(&ir, "deploy").needs.0, ["app/push"]);
     let env = launch_env(&ir, "app/push", serde_json::json!({})).unwrap();
     assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");

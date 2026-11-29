@@ -31,7 +31,7 @@ use scarab_testkit::{
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const CLONE: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 const CLONE_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
+    "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111";
 
 fn repo() -> RepoRef {
     RepoRef {
@@ -290,7 +290,7 @@ steps:
 async fn rt_a_file_library_forge_token_step_is_refused_on_a_long_lived_connection() {
     let db = InMemoryDb::new();
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     trust(&libs, CLONE_SOURCE).await;
     let yaml = "on: { push: {} }\nsteps: [{ id: g, invoke: file:.scarab/lib/clone.yaml }]\n";
     // The file is even byte-identical to the clone library the org trusts.
@@ -326,7 +326,7 @@ const CHECKOUT_YAML: &str = r#"
 on:
   push: {}
 steps:
-  - { id: checkout, invoke: lib:thulasi-ram::scarab-ci::clone }
+  - { id: checkout, invoke: lib:scarab-ci::source::clone }
 "#;
 
 /// ATTACK: the org installs a copy of clone.yaml under the clone library's
@@ -341,7 +341,7 @@ async fn rt_an_untrusted_copy_is_refused_even_when_another_org_trusts_the_clone_
     install_in(
         &libs,
         "other",
-        "thulasi-ram::scarab-ci::clone",
+        "scarab-ci::source::clone",
         CLONE,
         CLONE_SOURCE,
     )
@@ -349,7 +349,7 @@ async fn rt_an_untrusted_copy_is_refused_even_when_another_org_trusts_the_clone_
     trust_in(&libs, "other", CLONE_SOURCE).await;
     install(
         &libs,
-        "thulasi-ram::scarab-ci::clone",
+        "scarab-ci::source::clone",
         CLONE,
         "github.com/mallory/scarab-ci//libs/clone.yaml@2222222222222222222222222222222222222222",
     )
@@ -443,7 +443,7 @@ on:
   push: {}
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
     placement_profiles: [evil]
     timeout: 60
 "#;
@@ -455,7 +455,7 @@ steps:
 async fn rt_the_invoke_step_carries_nothing_that_shapes_the_token_pod() {
     let db = InMemoryDb::new();
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     trust(&libs, CLONE_SOURCE).await;
     let forge = long_lived(&[(".scarab/ci.yaml", CLONE_WITH_ENV)]);
     let out = trigger(
@@ -492,7 +492,7 @@ on:
 steps:
   - { id: prep, image: busybox, results: [depth] }
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
     needs: [prep]
     with: { depth: "${{ outputs.prep.depth }}" }
 "#;
@@ -504,7 +504,7 @@ steps:
 async fn rt_a_repo_result_failing_validate_fails_the_token_step_before_any_mint() {
     let db = InMemoryDb::new();
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     trust(&libs, CLONE_SOURCE).await;
     let forge = Arc::new(long_lived(&[(".scarab/ci.yaml", PREP_THEN_CLONE)]));
     let out = trigger(
@@ -561,7 +561,7 @@ steps:
 "#;
 
 /// ATTACK: no library is trusted for its name or its file name. A library
-/// that is not the clone library, installed as `thulasi-ram::scarab-ci::clone` from a
+/// that is not the clone library, installed as `scarab-ci::source::clone` from a
 /// mirror path that ends in `clone.yaml`, must not get the long-lived token,
 /// while the org trusts the clone library's own source.
 #[tokio::test]
@@ -571,12 +571,12 @@ async fn rt_a_library_named_clone_from_a_path_ending_in_clone_yaml_is_not_truste
     trust(&libs, CLONE_SOURCE).await;
     install(
         &libs,
-        "thulasi-ram::scarab-ci::clone",
+        "scarab-ci::source::clone",
         DEPLOY_LIB,
         "git.example.com/mirror/scarab-ci//libs/deploy/clone.yaml@1111111111111111111111111111111111111111",
     )
     .await;
-    let yaml = "on: { push: {} }\nsteps: [{ id: d, invoke: lib:thulasi-ram::scarab-ci::clone }]\n";
+    let yaml = "on: { push: {} }\nsteps: [{ id: d, invoke: lib:scarab-ci::source::clone }]\n";
     let forge = long_lived(&[(".scarab/ci.yaml", yaml)]);
     let out = trigger(
         &db,
@@ -587,21 +587,21 @@ async fn rt_a_library_named_clone_from_a_path_ending_in_clone_yaml_is_not_truste
     .await;
     assert!(
         out.runs.is_empty(),
-        "a library named thulasi-ram::scarab-ci::clone was trusted with the long-lived token for its name \
+        "a library named scarab-ci::source::clone was trusted with the long-lived token for its name \
          or because its source path ends in clone.yaml"
     );
     assert_eq!(forge.credential_calls(), 0);
 }
 
 /// ATTACK: trust is per source. The org trusts the clone library's source;
-/// an upgrade of `thulasi-ram::scarab-ci::clone` to a version fetched from another
+/// an upgrade of `scarab-ci::source::clone` to a version fetched from another
 /// source must lose the trust, even when its content differs from the
 /// trusted version by one comment.
 #[tokio::test]
 async fn rt_an_upgrade_of_the_clone_library_from_another_source_loses_the_trust() {
     let db = InMemoryDb::new();
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     trust(&libs, CLONE_SOURCE).await;
     let forge = long_lived(&[(".scarab/ci.yaml", CHECKOUT_YAML)]);
     let ports = || AdmissionPorts::default().with_libraries(&libs);
@@ -611,7 +611,7 @@ async fn rt_an_upgrade_of_the_clone_library_from_another_source_loses_the_trust(
     let upgraded = format!("{CLONE}# mirrored\n");
     install(
         &libs,
-        "thulasi-ram::scarab-ci::clone",
+        "scarab-ci::source::clone",
         &upgraded,
         "github.com/mirror/scarab-ci//libs/clone.yaml@2222222222222222222222222222222222222222",
     )

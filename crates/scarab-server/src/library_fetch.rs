@@ -34,7 +34,7 @@ pub struct LibrarySource {
     pub host: String,
     pub owner: String,
     pub repo: String,
-    /// Repo-relative, e.g. `libs/clone.yaml`.
+    /// Repo-relative, e.g. `clone.yaml`.
     pub path: String,
     /// A full commit id: 40 or 64 lowercase hex characters.
     pub commit: String,

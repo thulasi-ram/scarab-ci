@@ -171,6 +171,25 @@ impl Kind {
     }
 }
 
+/// The pinned copy of Scarab's clone library (scripts/pin_libraries.sh).
+const CLONE_LIBRARY: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
+
+/// The image the workload's Steps run: the clone image the pinned clone
+/// library runs, by digest. The kind stack pulls it for checkouts anyway; it
+/// is `USER 65532` (the workspace group), which the hardened Step baseline
+/// needs, and has a shell.
+pub fn workload_image() -> String {
+    let images: Vec<&str> = CLONE_LIBRARY
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("image:"))
+        .map(str::trim)
+        .collect();
+    match images.as_slice() {
+        [one] => one.to_string(),
+        other => panic!("the pinned clone library names {} images", other.len()),
+    }
+}
+
 /// The workload: `runs` chained pipelines submitted together. Each producer
 /// writes `files` files of `file_mib` MiB of random bytes and a SHA-256 list;
 /// each consumer inherits the workspace and checks every file against it.
@@ -191,7 +210,7 @@ impl Default for Workload {
             runs: 3,
             files: 64,
             file_mib: 2,
-            image: "scarab-clone:dev".into(),
+            image: workload_image(),
             // One run took 151 s alone at 2+2 (d-probe-1.log); three at once
             // share 2 vCPU.
             expected_secs: 300,

@@ -74,14 +74,14 @@ fn stack(
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const CLONE: &str = include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml");
 const CLONE_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
+    "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111";
 
 const CHECKOUT_YAML: &str = r#"
 on:
   push: {}
 steps:
   - { id: prep, image: busybox }
-  - { id: checkout, invoke: lib:thulasi-ram::scarab-ci::clone, needs: [prep] }
+  - { id: checkout, invoke: lib:scarab-ci::source::clone, needs: [prep] }
   - { id: build, image: busybox, needs: [checkout] }
 "#;
 
@@ -194,7 +194,7 @@ async fn trust(libs: &InMemoryLibraries, source: &str) {
 /// trusted by an org admin.
 async fn with_trusted_clone() -> InMemoryLibraries {
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     trust(&libs, CLONE_SOURCE).await;
     libs
 }
@@ -388,7 +388,7 @@ async fn a_forge_token_step_on_an_http_connection_is_refused() {
 async fn the_clone_library_gets_no_long_lived_token_until_its_source_is_trusted() {
     let db = InMemoryDb::new();
     let libs = InMemoryLibraries::new();
-    install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
+    install(&libs, "scarab-ci::source::clone", CLONE, CLONE_SOURCE).await;
     let forge = long_lived(&[(".scarab/ci.yaml", CHECKOUT_YAML)]);
     let reason = refused_reason(
         &trigger(
@@ -433,7 +433,7 @@ async fn a_clone_copy_from_an_untrusted_source_is_refused_a_long_lived_token() {
     trust(&libs, CLONE_SOURCE).await;
     install(
         &libs,
-        "thulasi-ram::scarab-ci::clone",
+        "scarab-ci::source::clone",
         CLONE,
         "github.com/mallory/clone//libs/clone.yaml@2222222222222222222222222222222222222222",
     )
@@ -891,7 +891,7 @@ async fn reading_event_sha_on_a_trigger_without_one_refuses_the_run() {
     let db = InMemoryDb::new();
     let libs = with_trusted_clone().await;
     let yaml =
-        "on: { tag: {} }\nsteps: [{ id: checkout, invoke: lib:thulasi-ram::scarab-ci::clone }]\n";
+        "on: { tag: {} }\nsteps: [{ id: checkout, invoke: lib:scarab-ci::source::clone }]\n";
     let forge = long_lived(&[(".scarab/ci.yaml", yaml)]).with_commit("refs/tags/v1", SHA);
     let tag = Event::Tag {
         actor: "octocat".into(),
@@ -930,7 +930,7 @@ async fn a_clone_step_fails_naming_the_library() {
     .unwrap_err();
     assert!(
         err.to_string()
-            .contains("invoke: lib:thulasi-ram::scarab-ci::clone"),
+            .contains("invoke: lib:scarab-ci::source::clone"),
         "{err}"
     );
 }
@@ -954,7 +954,7 @@ async fn a_build_step_fails_naming_the_library() {
     .unwrap_err();
     assert!(
         err.to_string()
-            .contains("invoke: lib:thulasi-ram::scarab-ci::build"),
+            .contains("invoke: lib:scarab-ci::image::build"),
         "{err}"
     );
 }

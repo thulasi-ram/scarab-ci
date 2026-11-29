@@ -1104,12 +1104,12 @@ async fn the_clone_library_installs_like_any_other_and_its_source_is_not_trusted
     h.http.serve(CLONE_LIBRARY_SOURCE, CLONE_LIBRARY);
     let (st, b) = fetch(&h, json!({ "source": CLONE_LIBRARY_SOURCE })).await;
     assert_eq!(st, StatusCode::OK, "{b}");
-    assert_eq!(b["name"], "thulasi-ram::scarab-ci::clone");
+    assert_eq!(b["name"], "scarab-ci::source::clone");
     assert!(b.get("first_party").is_none(), "{b}");
     let (st, i) = install(
         &h,
         json!({
-            "name": "thulasi-ram::scarab-ci::clone",
+            "name": "scarab-ci::source::clone",
             "content_hash": content_hash(CLONE_LIBRARY)
         }),
     )
@@ -1135,13 +1135,13 @@ async fn the_clone_library_installs_like_any_other_and_its_source_is_not_trusted
     let (_, list) = call(&h.app, "GET", "/v1/orgs/acme/libraries", None).await;
     assert_eq!(
         list["trusted_sources"][0]["source"],
-        "github.com/thulasi-ram/scarab-ci//libs/clone.yaml"
+        "github.com/scarab-ci/source//clone.yaml"
     );
 }
 
 /// A fetch stores what it reads under the name the request gives, or the
 /// source's owner, repository and file name: the clone library's content
-/// read from a mirror is not renamed to `thulasi-ram::scarab-ci::clone`,
+/// read from a mirror is not renamed to `scarab-ci::source::clone`,
 /// and can be stored under any name.
 #[tokio::test]
 async fn the_clone_librarys_content_is_stored_under_the_name_the_fetch_gives() {

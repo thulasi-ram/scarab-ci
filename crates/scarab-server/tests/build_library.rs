@@ -37,9 +37,9 @@ use scarab_testkit::{
 };
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
-const BUILD: &str = include_str!("../../../libs/build.yaml");
+const BUILD: &str = include_str!("../../scarab-testkit/fixtures/libraries/build.yaml");
 const BUILD_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/build.yaml@1111111111111111111111111111111111111111";
+    "github.com/scarab-ci/image//build.yaml@1111111111111111111111111111111111111111";
 
 const BUILD_YAML: &str = r#"
 on:
@@ -47,7 +47,7 @@ on:
   pull_request: {}
 steps:
   - id: image
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     with:
       image: "ghcr.io/acme/web:${{ event.sha }}"
       push: "true"
@@ -102,7 +102,7 @@ async fn build_library(grants: &[TrustGrant]) -> InMemoryLibraries {
         content_hash: content_hash(BUILD),
         content: BUILD.into(),
         source: BUILD_SOURCE.into(),
-        name: "thulasi-ram::scarab-ci::build".into(),
+        name: "scarab-ci::image::build".into(),
         fetched_by: "amy".into(),
         fetched_at: 1,
         requested_ref: None,
@@ -113,7 +113,7 @@ async fn build_library(grants: &[TrustGrant]) -> InMemoryLibraries {
     libs.install(
         &NewInstallation {
             org: "acme".into(),
-            name: "thulasi-ram::scarab-ci::build".into(),
+            name: "scarab-ci::image::build".into(),
             content_hash: content_hash(BUILD),
             installed_by: "amy".into(),
             installed_at: 1,
@@ -187,7 +187,7 @@ async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
         assert!(
             reason.contains(
                 "step `image/build[arch=native]` asks for `security.sandbox: rootless-buildkit`"
-            ) && reason.contains("github.com/thulasi-ram/scarab-ci//libs/build.yaml")
+            ) && reason.contains("github.com/scarab-ci/image//build.yaml")
                 && reason.contains("does not trust for the build sandbox"),
             "{grants:?}: {reason}"
         );
@@ -1170,7 +1170,7 @@ on:
   pull_request: {}
 steps:
   - id: x
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     with:
       image: "ghcr.io/acme/web:${{ event.sha }}"
       platforms: linux/amd64,linux/arm64
@@ -1194,7 +1194,7 @@ fn compiled(yaml: &str) -> scarab_pipeline::PipelineIr {
         yaml,
         &scarab_pipeline::Libraries {
             installed: std::collections::BTreeMap::from([(
-                "thulasi-ram::scarab-ci::build".to_string(),
+                "scarab-ci::image::build".to_string(),
                 scarab_pipeline::InstalledLibrary {
                     content: BUILD.into(),
                     source: BUILD_SOURCE.into(),
@@ -1221,7 +1221,7 @@ async fn two_platforms_need_both_trust_grants() {
         let reason = &out.refused[0].reason;
         assert!(
             reason.contains("asks for `security.sandbox: rootless-buildkit`")
-                && reason.contains("libs/build.yaml")
+                && reason.contains("scarab-ci/image//build.yaml")
                 && reason.contains("does not trust for the build sandbox"),
             "{grants:?}: {reason}"
         );
@@ -1287,8 +1287,8 @@ async fn two_platforms_need_both_trust_grants() {
 /// nothing and writes no result.
 #[tokio::test]
 async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_for_a_credential() {
-    let native = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: ghcr.io/acme/web }\n";
-    let listed = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: ghcr.io/acme/web, platforms: \"linux/amd64 linux/arm64\" }\n";
+    let native = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    with: { image: ghcr.io/acme/web }\n";
+    let listed = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    with: { image: ghcr.io/acme/web, platforms: \"linux/amd64 linux/arm64\" }\n";
     for (yaml, builds) in [(native, &[BUILD_STEP][..]), (listed, &TWO_BUILDS[..])] {
         let ir = compiled(yaml);
         let mut ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
@@ -1364,12 +1364,12 @@ async fn native_mixed_with_a_listed_platform_is_refused() {
     let libs = build_library(&[TrustGrant::BuildSandbox]).await;
     let err = compile_error(
         &libs,
-        "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with: { image: ghcr.io/acme/web, platforms: \"native,linux/arm64\" }\n",
+        "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    with: { image: ghcr.io/acme/web, platforms: \"native,linux/arm64\" }\n",
     )
     .await;
     assert!(
         err.contains(
-            "input `platforms` for library `lib:thulasi-ram::scarab-ci::build`: failed validation"
+            "input `platforms` for library `lib:scarab-ci::image::build`: failed validation"
         ),
         "{err}"
     );
@@ -1383,7 +1383,7 @@ async fn native_mixed_with_a_listed_platform_is_refused() {
 async fn the_placement_map_routes_build_and_refuses_the_old_image_key() {
     let yaml = |map: &str| {
         format!(
-            "on: {{ push: {{}} }}\nsteps:\n  - id: x\n    invoke: lib:thulasi-ram::scarab-ci::build\n    placement_profiles: {map}\n    with: {{ image: ghcr.io/acme/web }}\n"
+            "on: {{ push: {{}} }}\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    placement_profiles: {map}\n    with: {{ image: ghcr.io/acme/web }}\n"
         )
     };
     let libs = build_library(&[TrustGrant::BuildSandbox]).await;
@@ -1396,7 +1396,7 @@ async fn the_placement_map_routes_build_and_refuses_the_old_image_key() {
     assert!(
         err.contains(
             "step `x`: `placement_profiles` names step `image`, which library \
-             `lib:thulasi-ram::scarab-ci::build` does not have"
+             `lib:scarab-ci::image::build` does not have"
         ),
         "{err}"
     );
@@ -1434,7 +1434,7 @@ async fn policy_input_for_an_instance_is_a_plain_list() {
 on: { push: {} }
 steps:
   - id: app
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     placement_profiles:
       "build[arch=linux/amd64]": [amd64]
       "build[arch=linux/arm64]": [arm64]

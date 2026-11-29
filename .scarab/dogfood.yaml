@@ -119,10 +119,10 @@ services:
 
 steps:
   # --- checkout (ADR-0076 §9): Scarab's clone library ------------------------
-  # An org admin installs `lib:thulasi-ram::scarab-ci::clone`; its Step is
+  # An org admin installs `lib:scarab-ci::source::clone`; its Step is
   # `checkout/git`, and `needs: [checkout]` reaches it across the invoke.
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
 
   # --- ordinary step + run_as_root grant (ADR-0039) + timeout (ADR-0047) ----
   # The stock rust image is USER root, so opt into the self-service run-as-root
@@ -271,7 +271,7 @@ steps:
     artifacts:
       - "*.txt"
 
-  # --- build (ADR-0018): rootless BuildKit, lib:thulasi-ram::scarab-ci::build -
+  # --- build (ADR-0018): rootless BuildKit, lib:scarab-ci::image::build -
   # + resources (ADR-0055). An org admin installs the build library and trusts
   # its source for the build sandbox (deploy/kind/libs.sh does both in the
   # dev and e2e modes; seed.sh lists them for dogfood). The Pipeline names
@@ -279,8 +279,8 @@ steps:
   # BuildKit with no registry credential (`platforms` defaults to `native`,
   # the node's own platform), and its `build/push` Step pushes with crane.
   # With push "false" the build writes no image layout and the push Step
-  # exits without pushing. `docker/clone` is a REAL self-contained context — a
-  # small alpine image with no cargo build in it, so this leg stays fast;
+  # exits without pushing. `docker/sidecar` is a REAL self-contained context —
+  # a small alpine image with no cargo build in it, so this leg stays fast;
   # `dockerfile` is resolved inside the context dir. Other steps need
   # `build`, which reaches `build/push`.
   #
@@ -289,11 +289,11 @@ steps:
   # is left off, so both run with the operator's `default` profile.
   - id: build
     needs: [lint, test]
-    invoke: lib:thulasi-ram::scarab-ci::build
+    invoke: lib:scarab-ci::image::build
     with:
-      context: docker/clone
+      context: docker/sidecar
       dockerfile: Dockerfile
-      image: ghcr.io/thulasi-ram/scarab-clone
+      image: ghcr.io/thulasi-ram/scarab-results-sidecar
       push: "false"
     # Sized to fit a single-node colima, not a real build farm.
     resources:

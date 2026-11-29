@@ -91,7 +91,7 @@ describe("toFetchBody", () => {
 describe("the library name rule", () => {
   it("takes parts joined by :: or /", () => {
     for (const good of [
-      "thulasi-ram::scarab-ci::clone",
+      "scarab-ci::source::clone",
       "acme::scarab-libs::deploy-helm",
       "deploy",
       "acme::platform/helm",

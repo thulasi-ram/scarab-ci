@@ -611,7 +611,7 @@ async fn stepup_loosening_library_routes_need_a_step_up_and_tightening_ones_do_n
         .cookie(
             "POST",
             "/v1/orgs/acme/library-trust",
-            Some(json!({ "source": "github.com/thulasi-ram/scarab-ci//libs/clone.yaml" })),
+            Some(json!({ "source": "github.com/scarab-ci/source//clone.yaml" })),
             &s,
         )
         .await;

@@ -516,7 +516,7 @@ on:
   pull_request: { branches: [develop] }
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
     with: { depth: "1" }
   - id: plan
     image: ghcr.io/opentofu/opentofu:1.8.3
@@ -536,8 +536,8 @@ steps:
     invoked: [
       {
         kind: "library",
-        name: "thulasi-ram::scarab-ci::clone",
-        source: "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@ac8c661a4e0f3b2d9c7a5e1f0b6d4c2a8e9f7b13",
+        name: "scarab-ci::source::clone",
+        source: "github.com/scarab-ci/source//clone.yaml@ac8c661a4e0f3b2d9c7a5e1f0b6d4c2a8e9f7b13",
         content_hash: "9d4b1e7c3a2f8e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d",
         steps: ["checkout/git"],
       },
@@ -784,8 +784,8 @@ const matrixRunStatus: RunStatusDto = {
       origin: [
         {
           kind: "library",
-          name: "thulasi-ram::scarab-ci::clone",
-          source: "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@ac8c661a4e0f3b2d9c7a5e1f0b6d4c2a8e9f7b13",
+          name: "scarab-ci::source::clone",
+          source: "github.com/scarab-ci/source//clone.yaml@ac8c661a4e0f3b2d9c7a5e1f0b6d4c2a8e9f7b13",
           content_hash: "9d4b1e7c3a2f8e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d",
         },
       ],

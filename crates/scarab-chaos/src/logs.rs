@@ -857,7 +857,11 @@ mod tests {
     #[test]
     fn the_log_pipeline_compiles_in_its_environment_with_the_secret() {
         let ir =
-            scarab_pipeline::compile_yaml(&pipeline_yaml("scarab-clone:dev", LINES, SECRET_EVERY))
+            scarab_pipeline::compile_yaml(&pipeline_yaml(
+                &crate::scenario::workload_image(),
+                LINES,
+                SECRET_EVERY,
+            ))
                 .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(ir.triggers.0.contains_key("api"));
         assert_eq!(ir.environment.as_deref(), Some(ENVIRONMENT));

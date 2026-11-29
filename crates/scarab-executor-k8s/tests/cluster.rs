@@ -430,7 +430,7 @@ fn clone_credential() -> Option<scarab_engine::ForgeCredential> {
         })
 }
 
-/// What `lib:thulasi-ram::scarab-ci::clone` renders for its `git` Step (ADR-0076 §9):
+/// What `lib:scarab-ci::source::clone` renders for its `git` Step (ADR-0076 §9):
 /// the clone image, the clone's env, and a forge credential.
 fn clone_env(sha: &str, depth: &str) -> Vec<(String, String)> {
     [
@@ -1473,12 +1473,12 @@ async fn declared_outputs_publish_only_those_paths_through_the_cas() {
     }
 }
 
-/// LIVE clone step (ADR-0045): the canonical scarab-clone image clones a real
+/// LIVE clone step (ADR-0045): the clone image clones a real
 /// public repo at a pinned SHA into /workspace, the workspace (incl. .git) is
 /// snapshotted into the CAS, and .git/config is credential-free. Anonymous
 /// (public) clone — the token path is covered by unit + enrichment tests.
-/// Needs the image in the cluster: SCARAB_TEST_CLONE_IMAGE (e.g. a locally
-/// imported scarab-clone:test). `#[ignore]`d + SCARAB_TEST_KUBE gated.
+/// Needs the image: SCARAB_TEST_CLONE_IMAGE (`just test e2e` sets it to the
+/// image the pinned clone library runs, by digest). `#[ignore]`d + SCARAB_TEST_KUBE gated.
 #[tokio::test]
 #[ignore = "requires a dev kubernetes cluster; opt in with SCARAB_TEST_KUBE=1"]
 async fn clone_step_produces_a_source_workspace() {
@@ -1517,7 +1517,7 @@ async fn clone_step_produces_a_source_workspace() {
         command: vec![],
         env: clone_env(sha.as_str(), "1"),
         secrets: vec![],
-        run_as_root: false, // scarab-clone is non-root by construction
+        run_as_root: false, // the clone image is non-root by construction
         run_as_user: None,
         add_capabilities: vec![],
         privileged: false,
@@ -1872,26 +1872,27 @@ async fn clone_vanished_sha_fails_fast_with_source_unavailable() {
     exec.cancel(&h).await.expect("cleanup");
 }
 
-/// The build Step `libs/build.yaml` makes for an invoke `image` with the
+/// The build Step the build library makes for an invoke `image` with the
 /// default `platforms` (`native`).
 const NATIVE_BUILD: &str = "image/build[arch=native]";
 
-/// `libs/build.yaml` compiled as Run creation stores it, for one invoke
-/// `image` whose `with:` holds `with` (YAML lines, each after the first
-/// indented six spaces). Every build Step runs in the `rootless-buildkit`
-/// sandbox with no registry credential; the push Step `image/push` holds
+/// The build library (the pinned copy in scarab-testkit) compiled as Run
+/// creation stores it, for one invoke `image` whose `with:` holds `with`
+/// (YAML lines, each after the first indented six spaces). Every build Step
+/// runs in the `rootless-buildkit` sandbox with no registry credential; the
+/// push Step `image/push` holds
 /// the credential and is not sandboxed.
 fn build_library_ir(with: &str) -> scarab_pipeline::PipelineIr {
     let ir = scarab_pipeline::compile_with_libraries(
         &format!(
-            "steps:\n  - id: image\n    invoke: lib:thulasi-ram::scarab-ci::build\n    with:\n      {with}"
+            "steps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    with:\n      {with}"
         ),
         &scarab_pipeline::Libraries {
             installed: std::collections::BTreeMap::from([(
-                "thulasi-ram::scarab-ci::build".to_string(),
+                "scarab-ci::image::build".to_string(),
                 scarab_pipeline::InstalledLibrary {
-                    content: include_str!("../../../libs/build.yaml").to_string(),
-                    source: "github.com/thulasi-ram/scarab-ci//libs/build.yaml@test".into(),
+                    content: include_str!("../../scarab-testkit/fixtures/libraries/build.yaml").to_string(),
+                    source: "github.com/scarab-ci/image//build.yaml@test".into(),
                 },
             )]),
             ..Default::default()
@@ -2107,9 +2108,9 @@ fn library_spec_with(
     }
 }
 
-/// LIVE `lib:thulasi-ram::scarab-ci::build` (ADR-0018, amendment of
+/// LIVE `lib:scarab-ci::image::build` (ADR-0018, amendment of
 /// 2026-11-12) with the default `platforms`, `native`: the library's two
-/// Steps, compiled from `libs/build.yaml` and rendered as the scheduler
+/// Steps, compiled from the build library and rendered as the scheduler
 /// renders them. The build Step `image/build[arch=native]` runs in the
 /// `rootless-buildkit` sandbox with no registry credential and writes a
 /// trivial image, built from a CAS-materialized workspace, as an OCI layout
@@ -2300,7 +2301,7 @@ async fn the_build_library_builds_and_pushes_to_a_local_registry() {
     }
 }
 
-/// LIVE `lib:thulasi-ram::scarab-ci::build` with `platforms` naming one
+/// LIVE `lib:scarab-ci::image::build` with `platforms` naming one
 /// platform, the node's (`linux/<Node .status.nodeInfo .architecture>`):
 /// compiled as Run creation stores it, the one build Step
 /// `image/build[arch=linux/<arch>]` builds in the sandbox with `--opt
@@ -2614,7 +2615,7 @@ async fn layouts_workspace(
     (root, results, digests)
 }
 
-/// LIVE: the push Step of `lib:thulasi-ram::scarab-ci::build` with two
+/// LIVE: the push Step of `lib:scarab-ci::image::build` with two
 /// `platforms`, linux/amd64 and linux/arm64, joins two layouts into an
 /// index with the pinned crane in a local in-cluster registry. The kind
 /// node has one architecture, so BuildKit cannot build both here: the
