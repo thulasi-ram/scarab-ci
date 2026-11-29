@@ -652,14 +652,15 @@ mod tests {
     }
 
     /// The MCP plugin's tests map each PluginApi call they observe to an
-    /// ApiOperation through `fixtures/plugin_api_routes.json`. Every entry
-    /// there must be a route of this server with that operation, served on
-    /// PluginApi: otherwise the plugin's "uses exactly what it may" test
-    /// would pass against a table that no longer matches the server.
+    /// ApiOperation through its `tests/fixtures/plugin_api_routes.json`.
+    /// The plugin lives in its own repository, so this is a copy of that
+    /// file. Every entry must be a route of this server with that operation,
+    /// served on PluginApi: a change here that fails this test breaks the
+    /// plugin, and the copy changes only when the plugin's file does.
     #[test]
     fn the_mcp_plugin_s_route_fixture_matches_this_server() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../scarab-plugin-mcp/tests/fixtures/plugin_api_routes.json"
+            "../tests/fixtures/plugins/mcp-plugin-api-routes.json"
         ))
         .unwrap();
         let served = plugin_api_served();

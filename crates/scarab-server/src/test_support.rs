@@ -66,8 +66,10 @@ impl AnonymousFetcher for StaticFetcher {
     }
 }
 
-/// The Argo CD plugin's manifest as this repository holds it.
-pub const ARGOCD_MANIFEST: &str = include_str!("../../scarab-plugin-argocd/manifest.json");
+/// A copy of the Argo CD plugin's manifest, kept as a test fixture. The
+/// plugin lives in its own repository; this copy is what core's tests
+/// install, not the file the plugin ships.
+pub const ARGOCD_MANIFEST: &str = include_str!("../tests/fixtures/plugins/argocd-manifest.json");
 
 /// A source for [`ARGOCD_MANIFEST`]: the file's path in this repository at
 /// a made-up commit.

@@ -2251,12 +2251,11 @@ pub(crate) async fn plugin_broker_journal(
 mod tests {
     use super::*;
 
-    /// The Argo CD plugin's manifest in this repository, the file its docs
-    /// point an admin at, is admissible like any other.
+    /// The fixture copy of the Argo CD plugin's manifest is admissible like
+    /// any other. The plugin's own repository checks the file it ships.
     #[test]
-    fn the_argocd_manifest_in_the_repository_is_admitted() {
-        let m: PluginManifest =
-            serde_json::from_str(include_str!("../../scarab-plugin-argocd/manifest.json")).unwrap();
+    fn the_argocd_fixture_manifest_is_admitted() {
+        let m: PluginManifest = serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
         assert_eq!(admit_for_mmp(&m), Ok(()));
     }
 
@@ -2351,7 +2350,7 @@ mod tests {
     #[test]
     fn a_trusted_service_plugin_runs_only_from_a_listed_publisher() {
         let plain: PluginManifest =
-            serde_json::from_str(include_str!("../../scarab-plugin-argocd/manifest.json")).unwrap();
+            serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
         let mut endpoint = plain.clone();
         endpoint.extensions = vec![serde_json::from_value(serde_json::json!({
             "point": "endpoint",

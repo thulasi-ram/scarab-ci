@@ -472,6 +472,37 @@ async fn a_plugin_releases_its_own_gate_with_typed_outputs() {
         json!([{ "name": "revision", "type": "string", "value": "abc123" }])
     );
     assert_eq!(live["origin"][0]["kind"], "plugin");
+
+    // The Step that needs the gate runs, with the released revision in its
+    // env. The scheduler keeps world()'s name, which holds the Run's lease.
+    let exec = FakeExecutor::new();
+    exec.script_outcome(ExecState::Succeeded);
+    let sched = Scheduler::new(
+        w.pg.as_ref(),
+        w.clock.as_ref() as &dyn Clock,
+        &exec,
+        "sched",
+    );
+    for _ in 0..4 {
+        sched.tick(&w.run).await.unwrap();
+    }
+    let after =
+        w.pg.steps_of_run(&w.run)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step.0 == "after")
+            .unwrap();
+    assert_eq!(after.status, StepStatus::Succeeded);
+    let spec = exec
+        .launched_spec(&FakeExecutor::handle_for(&after))
+        .expect("after was launched");
+    assert!(
+        spec.env
+            .contains(&("REV".to_string(), "abc123".to_string())),
+        "{:?}",
+        spec.env
+    );
     w.tdb.cleanup().await;
 }
 
