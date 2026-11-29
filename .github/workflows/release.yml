@@ -1,7 +1,4 @@
-# The GitHub Release for a `v*` tag, with the library files as assets.
-#
-# Scarab's own libraries (libs/) are installed like any other library, from
-# their git source at a release commit; the assets are copies for reading.
+# The GitHub Release for a `v*` tag.
 #
 # The Release text is the tag's section of CHANGELOG.md, then the install
 # lines (scripts/changelog.py notes), then GitHub's list of merged pull
@@ -39,7 +36,7 @@ jobs:
           set -euo pipefail
           python3 -I scripts/changelog.py notes "$TAG" > release-notes.md
           cat release-notes.md
-      - name: Create the Release and upload the assets
+      - name: Create the Release
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -49,6 +46,3 @@ jobs:
           else
             echo "::notice::$TAG already has a Release; its text is left as it is"
           fi
-          shopt -s nullglob
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            libs/*.yaml
