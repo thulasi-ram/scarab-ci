@@ -9637,10 +9637,7 @@ mod tests {
         ] {
             assert!(library_name_error(bad).is_some(), "{bad:?}");
         }
-        assert_eq!(
-            library_name_last_part("scarab-ci::source::clone"),
-            "clone"
-        );
+        assert_eq!(library_name_last_part("scarab-ci::source::clone"), "clone");
         assert_eq!(library_name_last_part("acme::platform/clone"), "clone");
         assert_eq!(library_name_last_part("acme/x::clone"), "clone");
         assert_eq!(library_name_last_part("clone"), "clone");
@@ -11563,12 +11560,8 @@ mod tests {
     /// refused, and so is a reader of the dropped `image` output.
     #[test]
     fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
-        check_installed_library(
-            "scarab-ci::image::build",
-            BUILD_LIBRARY,
-            &BTreeMap::new(),
-        )
-        .expect("build.yaml installs");
+        check_installed_library("scarab-ci::image::build", BUILD_LIBRARY, &BTreeMap::new())
+            .expect("build.yaml installs");
         let compile = |placement: &str| {
             compile_with_libraries(
                 &format!(
@@ -11685,10 +11678,7 @@ mod tests {
     #[test]
     fn the_build_library_asks_for_no_insecure_entitlement_and_one_credential() {
         for word in ["security.insecure", "--allow", "allow-insecure-entitlement"] {
-            assert!(
-                !BUILD_LIBRARY.contains(word),
-                "build.yaml mentions {word}"
-            );
+            assert!(!BUILD_LIBRARY.contains(word), "build.yaml mentions {word}");
         }
         let lib: PipelineIr = serde_yaml::from_str(BUILD_LIBRARY).unwrap();
         let by_id = |id: &str| lib.steps.iter().find(|s| s.id == id).unwrap();
@@ -13454,9 +13444,7 @@ steps:
             // The library's build Steps (one per platform, `<invoke>/build[arch=…]`);
             // its push Step names no context.
             .filter(|s| {
-                s.origin
-                    .iter()
-                    .any(|l| l.name == "scarab-ci::image::build")
+                s.origin.iter().any(|l| l.name == "scarab-ci::image::build")
                     && s.id.contains("/build[arch=")
             })
         {

@@ -638,7 +638,11 @@ fn the_pipeline_syntax_build_examples_compile_and_place_their_steps() {
             .clone()
     };
 
-    let ir = compile(&the_page_block(SYNTAX_PAGE, "scarab-ci::image::build", "build_args: |"));
+    let ir = compile(&the_page_block(
+        SYNTAX_PAGE,
+        "scarab-ci::image::build",
+        "build_args: |",
+    ));
     assert_eq!(step(&ir, "deploy").needs.0, ["image/push"]);
     let env = launch_env(&ir, "image/push", serde_json::json!({})).unwrap();
     assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");
@@ -660,7 +664,11 @@ fn the_pipeline_syntax_build_examples_compile_and_place_their_steps() {
         ["ecr-push".to_string()]
     );
 
-    let ir = compile(&the_page_block(SYNTAX_PAGE, "scarab-ci::image::build", "platforms:"));
+    let ir = compile(&the_page_block(
+        SYNTAX_PAGE,
+        "scarab-ci::image::build",
+        "platforms:",
+    ));
     assert_eq!(step(&ir, "deploy").needs.0, ["app/push"]);
     let env = launch_env(&ir, "app/push", serde_json::json!({})).unwrap();
     assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");

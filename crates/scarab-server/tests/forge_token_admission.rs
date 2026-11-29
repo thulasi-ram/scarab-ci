@@ -890,8 +890,7 @@ async fn a_bad_branch_refuses_only_the_pipelines_that_read_it() {
 async fn reading_event_sha_on_a_trigger_without_one_refuses_the_run() {
     let db = InMemoryDb::new();
     let libs = with_trusted_clone().await;
-    let yaml =
-        "on: { tag: {} }\nsteps: [{ id: checkout, invoke: lib:scarab-ci::source::clone }]\n";
+    let yaml = "on: { tag: {} }\nsteps: [{ id: checkout, invoke: lib:scarab-ci::source::clone }]\n";
     let forge = long_lived(&[(".scarab/ci.yaml", yaml)]).with_commit("refs/tags/v1", SHA);
     let tag = Event::Tag {
         actor: "octocat".into(),

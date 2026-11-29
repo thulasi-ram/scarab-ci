@@ -75,7 +75,9 @@ fn the_repository_pipelines_compile() {
         "scarab-ci::source::clone".to_string(),
         InstalledLibrary {
             content: include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml").to_string(),
-            source: "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111".to_string(),
+            source:
+                "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111"
+                    .to_string(),
         },
     );
     libraries.files.insert(
