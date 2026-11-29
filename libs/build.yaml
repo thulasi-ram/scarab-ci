@@ -90,10 +90,12 @@
 # `{ build: [arm64-builders], push: [ecr-push] }` and
 # `{ "build[arch=native]": [arm64-builders], push: [ecr-push] }` work.
 #
-# The push Step checks every layout before its first registry write, so a
-# Step it refuses writes nothing and leaves the workspace as it found it. A
-# failure crane or the registry reports after that can leave images pushed
-# by digest with no tag, and a retry pushes them again.
+# The push Step checks every layout, and rewrites each layout's index.json
+# (below), before its first registry write, so a Step it refuses (exit 2)
+# writes nothing to the registry. A refusal in the checks also leaves the
+# workspace as it found it. A failure crane or the registry reports after
+# the first write can leave images pushed by digest with no tag, and a
+# retry pushes them again.
 #
 #   - It takes exactly one layout per build Step, each from its build's
 #     `image` result; a build that published no layout fails it (exit 2),
@@ -107,9 +109,13 @@
 #     to its name and equal the digest its build's result names, and every
 #     blob the manifest names (the config and each layer) must be in the
 #     layout and hash to its name. A manifest that names a `subject` (a
-#     referrer), an image that is itself an index, a config that names no os
-#     or architecture at its top level, and two images of one platform are
-#     refused.
+#     referrer), an image that is itself an index, and a layout that already
+#     holds an index.json.scarab are refused.
+#   - With two or more images, the Step also reads each image's platform
+#     from its config, for the index and the arch tags: a config that names
+#     no os or architecture at its top level, an architecture or variant it
+#     does not tag, and two images of one platform are refused. One image is
+#     pushed without its platform being read.
 #   - The digest check shows a layout was not changed after the build's
 #     result named it, not that the build Step made it: a process a
 #     Dockerfile RUN left behind can rewrite the result file as it can the
@@ -118,13 +124,17 @@
 #   - Without results (the server has no results token secret, chart value
 #     secrets.resultsTokenSecret) there is no digest to check against, so
 #     the push Step fails (exit 2) with `push: true`.
-#   - The Step reads the manifest and config with grep, and crane reads them
-#     with Go's JSON decoder, which decodes a `\u` escape in a key and
-#     matches keys without regard to case. So the Step refuses a manifest
-#     or config that spells a letter, digit, `.`, `_` or `-` with a `\u`
-#     escape or holds U+017F or U+212A, matches the keys it reads in any
-#     case, refuses a key it finds more than once, and reads them only at
-#     the top level of the object, as crane does.
+#   - The Step reads the manifest, and with two or more images each config,
+#     with grep, and crane reads them with Go's JSON decoder, which decodes
+#     a `\u` escape in a key and matches keys without regard to case. So it
+#     refuses a manifest that spells a letter, digit, `.`, `_` or `-` with a
+#     `\u` escape or holds U+017F or U+212A, or that names "config" (in any
+#     case) other than once or other than as a key of the top-level object.
+#     With two or more images it refuses a config the same way when it
+#     holds such an escape or letter, or holds the quoted word "os",
+#     "architecture", "variant" or "os.version" (in any case, as a key or
+#     a value: a label or a CMD can name one) more than once, or once but
+#     not as a key of the top-level object.
 #
 # Output:
 #   ${{ outputs.app.push }}  only when pushed: {"ref": "<repository>@sha256:…",
@@ -737,11 +747,10 @@ steps:
         [ "$nlayouts" -gt 0 ] || fail "layouts names no image"
         # The library hands this script one layout per build Step and says
         # how many in SCARAB_PUSH_LAYOUT_COUNT, so a result that adds a line
-        # cannot add an image, or turn one image into an index. Unset or
-        # empty, the count is not checked.
+        # cannot add an image, or turn one image into an index.
         expected=${SCARAB_PUSH_LAYOUT_COUNT-}
         case "$expected" in
-          "") ;;
+          "") fail "SCARAB_PUSH_LAYOUT_COUNT is not set, so the number of layouts cannot be checked" ;;
           *[!0-9]*) fail "SCARAB_PUSH_LAYOUT_COUNT must be a number, not $expected" ;;
           *)
             # Compared as text, so "02" is not 2.
@@ -906,6 +915,12 @@ steps:
           [ -z "$odd" ] ||
             fail "the image layout $path holds $odd, which is not a regular file or a directory"
           [ -f "$layout/oci-layout" ] || fail "the image layout $path has no oci-layout file"
+          # The Step writes index.json.scarab beside index.json before it
+          # pushes; one already there (a file or a directory a Dockerfile RUN
+          # left) would stop that write.
+          if [ -e "$layout/index.json.scarab" ] || [ -L "$layout/index.json.scarab" ]; then
+            fail "the image layout $path already holds index.json.scarab"
+          fi
           # The layout must hold the image `layouts` names: its index.json
           # must name one manifest, that manifest's file must hash to its
           # name, and its digest must be the one `layouts` gives.
@@ -941,11 +956,11 @@ steps:
             fail "the manifest in $path does not hash to its digest $built"
           [ "$built" = "$want" ] ||
             fail "the image layout $path holds $built, but layouts names $want"
-          # The config is read from the layout, so the platform is known
-          # before anything is pushed. Every blob the manifest names, the
-          # config and each layer, must be in the layout and hash to the
-          # digest the manifest names, so crane does not fail on one after
-          # this Step has written.
+          # With two or more images each config is read from its layout, so
+          # the platforms are known before anything is pushed. Every blob the
+          # manifest names, the config and each layer, must be in the layout
+          # and hash to the digest the manifest names, so crane does not fail
+          # on one after this Step has written.
           manifest=$(cat "$blob") || fail "cannot read the manifest $built in $path"
           plain "the manifest in $path" "$manifest"
           flatten "the manifest in $path" "$manifest"
@@ -989,12 +1004,14 @@ steps:
           done <<EOF
         $ds
         EOF
+          pushes="$pushes$layout $built$nl"
+          # One image is pushed as it is, so its platform is not read. The
+          # platform of an image in an index is: the index names it, and
+          # each image gets an arch tag, so its architecture and variant must
+          # be ones this Step knows, whatever arch_tags says.
+          [ "$many" = true ] || continue
           config=$(cat "$cblob") || fail "cannot read the config sha256:$c in $path"
           platform_of
-          pushes="$pushes$layout $built$nl"
-          [ "$many" = true ] || continue
-          # An image in an index gets an arch tag, so its architecture and
-          # variant must be ones this Step knows, whatever arch_tags says.
           case "$arch" in
             386 | amd64 | arm | arm64 | loong64 | mips | mipsle | mips64 | mips64le | ppc64 | ppc64le | riscv64 | s390x) ;;
             *) fail "$path is $platform, an architecture or variant this step does not tag" ;;
@@ -1047,7 +1064,9 @@ steps:
         # index.json written here, naming only the manifest checked above,
         # by its digest and size; BuildKit's oci exporter writes OCI media
         # types. The config and layers are the ones that manifest names, by
-        # digest.
+        # digest. Every index.json is written before the first push, so a
+        # layout whose index.json cannot be written stops the Step before it
+        # writes to the registry.
         while IFS= read -r line; do
           [ -n "$line" ] || continue
           layout=${line%% *}
@@ -1058,6 +1077,13 @@ steps:
           { printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":%d}]}\n' "$want" "$((size))" > "$index_json.scarab" &&
             mv -f "$index_json.scarab" "$index_json"; } ||
             fail "cannot write the index.json of $layout"
+        done <<EOF
+        $pushes
+        EOF
+        while IFS= read -r line; do
+          [ -n "$line" ] || continue
+          layout=${line%% *}
+          want=${line#* }
           ref=$(crane push "$layout" "$repo@$want" $tls </dev/null)
           reported "$ref"
           if [ "$digest" != "$want" ]; then

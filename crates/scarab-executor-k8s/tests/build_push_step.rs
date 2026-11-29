@@ -233,7 +233,7 @@ impl Harness {
         // `push <dir> <repo>@<digest>` reports the digest it was given (or
         // CRANE_PUSH_DIGEST) and keeps the index.json it was asked to push;
         // `index append` reports CRANE_DIGEST, or fails with
-        // CRANE_INDEX_FAIL.
+        // CRANE_INDEX_FAIL; `tag` fails with CRANE_TAG_FAIL.
         std::fs::write(
             &stub,
             r#"#!/bin/sh
@@ -247,7 +247,9 @@ case "$1" in
     cat "$2/index.json" >> "$CRANE_SAW"
     echo "${3%%@*}@${CRANE_PUSH_DIGEST:-${3##*@}}"
     ;;
-  tag) ;;
+  tag)
+    [ -z "${CRANE_TAG_FAIL-}" ] || { echo "UNAUTHORIZED: $*" >&2; exit 1; }
+    ;;
   *) exit 99 ;;
 esac
 "#,
@@ -320,8 +322,11 @@ esac
 
     /// Runs the script with the given env over the defaults (push true, to
     /// `registry.example/app:1`, not insecure, not a fork, no registry
-    /// login, no layouts, no layout count); a value of [`UNSET`] removes
-    /// the variable.
+    /// login, no layouts); a value of [`UNSET`] removes the variable.
+    /// Unless a case gives `SCARAB_PUSH_LAYOUT_COUNT`, it is set as the
+    /// library renders it, one per build Step: the number of lines of
+    /// `SCARAB_PUSH_LAYOUTS` that are not empty (a build with no layout
+    /// renders a line too), and at least one.
     fn ran(&self, given: &[(&str, &str)]) -> Ran {
         let log = self.base.join("called");
         let _ = std::fs::remove_file(&log);
@@ -347,6 +352,7 @@ esac
         for name in [
             "CRANE_PUSH_DIGEST",
             "CRANE_INDEX_FAIL",
+            "CRANE_TAG_FAIL",
             "SCARAB_PUSH_LAYOUTS",
             "SCARAB_PUSH_EXTRA_TAGS",
             "SCARAB_PUSH_ARCH_TAGS",
@@ -354,6 +360,15 @@ esac
             "SCARAB_STEP",
         ] {
             cmd.env_remove(name);
+        }
+        if !given.iter().any(|(k, _)| *k == "SCARAB_PUSH_LAYOUT_COUNT") {
+            let layouts = given
+                .iter()
+                .rev()
+                .find(|(k, _)| *k == "SCARAB_PUSH_LAYOUTS")
+                .map_or("", |(_, v)| *v);
+            let builds = layouts.lines().filter(|l| !l.is_empty()).count().max(1);
+            cmd.env("SCARAB_PUSH_LAYOUT_COUNT", builds.to_string());
         }
         for (name, value) in given {
             if *value == UNSET {
@@ -892,10 +907,12 @@ fn insecure_reaches_every_crane_call_and_is_refused_beside_a_login() {
     }
 }
 
-/// A config that names no architecture would give crane no platform for
-/// the image; one that names `os` twice (a label called `os`) is refused
-/// rather than guessed at. Each exits 2 before any registry write, as the
-/// only layout or as the second of two.
+/// With two or more images each config's platform is read for the index:
+/// a config that names no architecture gives no platform, and one that
+/// names `os` twice (a label called `os`) is refused rather than guessed
+/// at. Each exits 2 before any registry write, as the first or the second
+/// of two. One image is pushed without its platform being read, so the
+/// same configs push.
 #[test]
 fn the_step_refuses_a_config_it_cannot_read_a_platform_from() {
     for (config, why) in [
@@ -908,21 +925,152 @@ fn the_step_refuses_a_config_it_cannot_read_a_platform_from() {
             "names \"os\" more than once",
         ),
     ] {
-        for count in [1, 2] {
+        for second in [false, true] {
             let h = Harness::new();
             let one = h.layout("app/build[arch=linux/amd64]", AMD64);
             let l = h.layout_with("app/build[arch=linux/arm64]", config, &manifest_naming);
-            let layouts = if count == 1 {
-                l.line()
-            } else {
+            let layouts = if second {
                 lines(&[&one, &l])
+            } else {
+                lines(&[&l, &one])
             };
             let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &layouts)]);
-            assert_eq!(ran.code, Some(2), "{config} {count}: {}", ran.stderr);
-            assert!(ran.stderr.contains(why), "{config} {count}: {}", ran.stderr);
+            assert_eq!(ran.code, Some(2), "{config} {second}: {}", ran.stderr);
+            assert!(
+                ran.stderr.contains(why),
+                "{config} {second}: {}",
+                ran.stderr
+            );
             assert!(ran.calls.is_empty(), "{config}: crane ran: {:?}", ran.calls);
         }
+
+        let h = Harness::new();
+        let l = h.layout_with("app/build[arch=native]", config, &manifest_naming);
+        let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &l.line())]);
+        assert_eq!(ran.code, Some(0), "{config}: {}", ran.stderr);
+        assert_eq!(
+            ran.calls,
+            [
+                format!("push {} {REPO}@{}", l.oci.display(), l.digest),
+                format!("tag {REPO}@{} 1", l.digest),
+            ],
+            "{config}"
+        );
     }
+}
+
+/// One image pushes whatever its config holds beside its platform: a label
+/// named `architecture` (Red Hat's UBI images carry one), a `CMD` naming
+/// `os`, and a history line with a `\u` escape (`RUN printf 'A'` writes
+/// one). Its bytes are still checked: the config must hash to its digest.
+/// The same configs, joined under an index, are refused before any write,
+/// since there the platform is read.
+#[test]
+fn one_image_pushes_a_config_whose_platform_cannot_be_read() {
+    let escaped = format!(
+        r#"{{"architecture":"amd64","os":"linux","history":[{{"created_by":"RUN printf '{}'"}}]}}"#,
+        esc("0041")
+    );
+    for config in [
+        r#"{"architecture":"amd64","os":"linux","config":{"Labels":{"architecture":"x86_64"}}}"#
+            .to_string(),
+        r#"{"architecture":"amd64","os":"linux","config":{"Cmd":["os"]}}"#.to_string(),
+        escaped,
+    ] {
+        let h = Harness::new();
+        let l = h.layout_with("app/build[arch=native]", &config, &manifest_naming);
+        let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &l.line())]);
+        assert_eq!(ran.code, Some(0), "{config}: {}", ran.stderr);
+        assert_eq!(
+            ran.calls,
+            [
+                format!("push {} {REPO}@{}", l.oci.display(), l.digest),
+                format!("tag {REPO}@{} 1", l.digest),
+            ],
+            "{config}"
+        );
+        assert_eq!(h.result().expect("the push result")["digest"], l.digest);
+
+        let h = Harness::new();
+        let one = h.layout("app/build[arch=linux/arm64]", ARM64);
+        let l = h.layout_with("app/build[arch=linux/amd64]", &config, &manifest_naming);
+        let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &lines(&[&l, &one]))]);
+        assert_eq!(ran.code, Some(2), "{config}: {}", ran.stderr);
+        assert!(ran.calls.is_empty(), "{config}: crane ran: {:?}", ran.calls);
+
+        // A config whose bytes changed after the manifest named it is
+        // refused for one image too.
+        let h = Harness::new();
+        let l = h.layout_with("app/build[arch=native]", &config, &manifest_naming);
+        let c = scarab_storage::sha256_hex(config.as_bytes());
+        std::fs::write(l.blob(&format!("sha256:{c}")), "{}").unwrap();
+        let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &l.line())]);
+        assert_eq!(ran.code, Some(2), "{config}: {}", ran.stderr);
+        assert!(
+            ran.stderr.contains("does not hash to its digest"),
+            "{config}: {}",
+            ran.stderr
+        );
+        assert!(ran.calls.is_empty(), "{config}: crane ran: {:?}", ran.calls);
+    }
+}
+
+/// A layout that already holds `index.json.scarab` (a file or a directory
+/// a Dockerfile `RUN` left), where the Step writes its own index.json
+/// before pushing, is refused before any registry write: as the only
+/// layout, and as the second of two, where the first would otherwise be
+/// pushed already.
+#[test]
+fn a_layout_holding_index_json_scarab_is_refused_before_any_write() {
+    for dir in [false, true] {
+        for second in [false, true] {
+            let h = Harness::new();
+            let (one, two) = h.two();
+            let bad = if second { &two } else { &one };
+            let at = bad.oci.join("index.json.scarab");
+            if dir {
+                std::fs::create_dir(&at).unwrap();
+            } else {
+                std::fs::write(&at, "{}").unwrap();
+            }
+            let layouts = if second {
+                lines(&[&one, &two])
+            } else {
+                one.line()
+            };
+            let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &layouts)]);
+            assert_eq!(ran.code, Some(2), "{dir} {second}: {}", ran.stderr);
+            assert!(
+                ran.stderr.contains("already holds index.json.scarab"),
+                "{dir} {second}: {}",
+                ran.stderr
+            );
+            assert!(
+                ran.calls.is_empty(),
+                "{dir} {second}: crane ran: {:?}",
+                ran.calls
+            );
+            assert!(h.result().is_none());
+        }
+    }
+}
+
+/// A `crane tag` that fails after the image was pushed fails the Step, and
+/// no `push` result is written: the image is not reachable by its tag.
+#[test]
+fn a_failed_tag_of_one_image_fails_the_step_with_no_result() {
+    let h = Harness::new();
+    let l = h.layout("app/build[arch=native]", AMD64);
+    let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &l.line()), ("CRANE_TAG_FAIL", "1")]);
+    assert_ne!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        ran.calls,
+        [
+            format!("push {} {REPO}@{}", l.oci.display(), l.digest),
+            format!("tag {REPO}@{} 1", l.digest),
+        ]
+    );
+    assert!(h.result().is_none(), "a push result was written");
 }
 
 /// The script holds the inputs to their `validate:` rules on its own: each
@@ -1206,13 +1354,14 @@ fn an_indented_layout_is_pushed_like_a_compact_one() {
 
 /// BuildKit's key order: a config whose top-level `os` comes after nested
 /// Labels and a history entry holding an escaped quote and a `{` is read
-/// as the top-level `os`, and pushed.
+/// as the top-level `os`, and joined under an index.
 #[test]
 fn a_config_with_nested_labels_and_escaped_history_is_read_at_its_top_level() {
     let h = Harness::new();
     let config = r#"{"architecture":"arm64","config":{"Labels":{"maintainer":"x","org.example":"{}"}},"history":[{"created_by":"/bin/sh -c echo \"{\" \"[\""}],"os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
-    let l = h.layout_with("app/build[arch=native]", config, &manifest_naming);
-    let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &l.line())]);
+    let one = h.layout("app/build[arch=linux/amd64]", AMD64);
+    let l = h.layout_with("app/build[arch=linux/arm64]", config, &manifest_naming);
+    let ran = h.ran(&[("SCARAB_PUSH_LAYOUTS", &lines(&[&one, &l]))]);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(
         ran.stdout
@@ -1227,8 +1376,15 @@ fn a_config_with_nested_labels_and_escaped_history_is_read_at_its_top_level() {
 type Break = Box<dyn Fn(&Harness, &Layout) -> Option<String>>;
 
 /// Rows of [`every_layout_check_runs_before_the_first_registry_write`]
-/// that only an index refuses: one image gets no arch tag.
-const INDEX_ONLY: [&str; 3] = [
+/// that only an index refuses: one image's platform is not read, and it
+/// gets no arch tag. [`one_image_pushes_a_config_whose_platform_cannot_be_read`]
+/// shows one image pushes such configs.
+const INDEX_ONLY: [&str; 8] = [
+    "the config names no os or architecture",
+    "the config spells a key with a \\u escape",
+    "a Label names the variant",
+    "os and architecture only in Labels",
+    "the config starts with a byte-order mark",
     "the architecture is not one this step tags",
     "arm64 with variant v9",
     "amd64 with variant v8",
@@ -1663,19 +1819,20 @@ fn every_layout_check_runs_before_the_first_registry_write() {
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
 }
 
-/// A Label named `os.version` must not make a platform, whether or not the
-/// image gets an arch tag; nor may an architecture this Step does not know
-/// join an index, with `arch_tags: false` too.
+/// In an index, a Label named `os.version` must not make a platform,
+/// whether or not the image gets an arch tag; nor may an architecture this
+/// Step does not know join an index, with `arch_tags: false` too.
 #[test]
 fn top_level_and_known_architecture_checks_hold_without_arch_tags() {
     let h = Harness::new();
+    let one = h.layout("app/build[arch=linux/amd64]", AMD64);
     let l = h.layout_with(
-        "app/build[arch=native]",
+        "app/build[arch=linux/arm64]",
         r#"{"architecture":"arm64","os":"linux","config":{"Labels":{"os.version":"10.0.1"}},"rootfs":{}}"#,
         &manifest_naming,
     );
     let ran = h.ran(&[
-        ("SCARAB_PUSH_LAYOUTS", &l.line()),
+        ("SCARAB_PUSH_LAYOUTS", &lines(&[&one, &l])),
         ("SCARAB_PUSH_ARCH_TAGS", "false"),
     ]);
     assert_eq!(ran.code, Some(2), "{}", ran.stderr);
@@ -2054,10 +2211,10 @@ fn arch_tags_false_writes_no_arch_tag() {
 // Attack: a build result whose `layout` holds a line break (written in the
 // build Pod, where a Dockerfile RUN's process can reach it) adds a line to
 // `layouts`, and so an image of its choosing to the index, or turns one
-// image into an index. Safe outcome: with SCARAB_PUSH_LAYOUT_COUNT set (the
-// library sets it to the number of build Steps), any other count of
-// layouts exits 2 before crane runs; a count that is not a number is
-// refused; unset or empty, the count is not checked.
+// image into an index. Safe outcome: SCARAB_PUSH_LAYOUT_COUNT (the library
+// sets it to the number of build Steps) must be set; any other count of
+// layouts, a count that is not a number, and an unset or empty count each
+// exit 2 before crane runs.
 #[test]
 fn a_layout_count_other_than_the_one_expected_is_refused() {
     let h = Harness::new();
@@ -2072,8 +2229,10 @@ fn a_layout_count_other_than_the_one_expected_is_refused() {
         ("2", "\n".to_string(), 2),
         ("two", format!("{l1}\n{l2}"), 2),
         ("-1", format!("{l1}\n{l2}"), 2),
-        ("", l1.clone(), 0),
-        (UNSET, format!("{l1}\n{l2}\n{l3}"), 0),
+        // The library always sets it: unset or empty is refused.
+        ("", l1.clone(), 2),
+        (UNSET, l1.clone(), 2),
+        (UNSET, format!("{l1}\n{l2}\n{l3}"), 2),
         ("1", l1.clone(), 0),
         ("3", format!("{l1}\n{l2}\n{l3}"), 0),
         ("2", format!("{l1}\n{l2}"), 0),
