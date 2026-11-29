@@ -844,7 +844,7 @@ steps:
           field os.version
           osversion=$v
           [ -n "$os" ] && [ -n "$arch" ] ||
-            fail "the config of $src names no os or architecture, so the index could not say which platform it is"
+            fail "the config of $src names no os or architecture, so the image's platform cannot be told"
           case "$os$arch$variant$osversion" in
             *[!A-Za-z0-9._-]*) fail "the config of $src names a platform that is not letters, digits, '.', '_' or '-'" ;;
           esac
@@ -1077,12 +1077,12 @@ steps:
           done <<EOF
         $pushes
         EOF
-          set -- "$@" -t "$image"
+          set -- "$@" -t "$repo:$tag"
           [ "$insecure" = false ] || set -- "$@" --insecure
           ref=$(crane "$@")
           reported "$ref"
           pushed=$ref
-          echo "scarab: pushed $pushed as $image"
+          echo "scarab: pushed $pushed as $repo:$tag"
         else
           crane tag "$repo@$digest" "$tag" $tls </dev/null
           echo "scarab: tagged $repo@$digest as $tag"
