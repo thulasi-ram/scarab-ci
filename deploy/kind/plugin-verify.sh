@@ -3,21 +3,22 @@
 # Argo CD Plugin on a REAL cluster (ADR-0072), on the kind release in its e2e
 # mode, which e2e.sh brought up with plugins on and the dev tag knob:
 #
-#   build the plugin image → kind load → a fake Argo CD on the host (the
-#   broker, in the server Pod, reads it at the host address a Pod reaches) →
-#   install the plugin through the API as an org admin installs any plugin:
-#   read its manifest from `<org>/scarab-libs` on the in-cluster Forgejo
-#   (forgejo.sh seeds it from crates/scarab-plugin-argocd/manifest.json, naming
-#   the local image repository instead of the published one)
+#   the published plugin and fake Argo CD images, pinned by digest in
+#   deploy/kind/plugins/argocd.env (scripts/pin_plugin_argocd.sh) → the fake
+#   Argo CD as a Pod and Service in the release namespace (the broker, in the
+#   server Pod, reads it at its Service address) → install the plugin through
+#   the API as an org admin installs any plugin: read its manifest from
+#   `<org>/scarab-libs` on the in-cluster Forgejo (forgejo.sh seeds it from
+#   deploy/kind/plugins/argocd-manifest.json, the pinned commit's copy)
 #   through the org's connection (libs.sh), then install with that manifest's
-#   hash → bind its connection → wait for the
+#   hash and the image by digest → bind its connection → wait for the
 #   isolation probe and the Pod →
 #   wait until the Pod has read Argo CD through the broker's read proxy (its
 #   standby check) → a Pod that is no plugin workload cannot reach the broker
 #   port → kill switch: the broker answers 403 and the workload is scaled to
 #   zero.
 #
-# What it proves that the contract test cannot: the image runs under the
+# What it proves that the plugin's own tests and core's broker tests cannot: the image runs under the
 # restricted profile on a read-only root, the projected token verifies through
 # TokenReview, the NetworkPolicy lets the Pod reach the broker (and the probe
 # proves it reaches nothing else), and the kill switch stops a live Pod.
@@ -26,8 +27,8 @@
 # ingest, an Environment's Deployments or a DeploymentGate.
 #
 # Idempotent: every run installs a NEW installation (names are never reused in
-# an org). It runs as its own process, so its EXIT trap (below) stops the fake
-# Argo CD and the broker port-forward however the pass ends, and e2e.sh's
+# an org). It runs as its own process, so its EXIT trap (below) deletes the
+# fake Argo CD and stops the port-forwards however the pass ends, and e2e.sh's
 # trap is not replaced.
 #
 # Every cluster command goes through kc (deploy/kind/lib.sh): the stack's own
@@ -36,17 +37,17 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
 # shellcheck source=deploy/kind/lib.sh
 . "$here/lib.sh"
 # shellcheck source=deploy/kind/test-env.sh
 . "$here/test-env.sh"
 
 org="${PLUGIN_VERIFY_ORG:-acme}"
-# A tag, not a digest: kind images have no repository digest, and e2e.sh
-# turns on the dev knob that admits a tag for any plugin.
-repo="${PLUGIN_VERIFY_REPO:-scarab.local/scarab-plugin-argocd}"
-image="$repo:verify"
+# The plugin and fake Argo CD images, by digest, from one commit of
+# github.com/scarab-ci/plugin-argocd.
+# shellcheck source=deploy/kind/plugins/argocd.env
+. "$here/plugins/argocd.env"
+image="$PLUGIN_ARGOCD_IMAGE"
 state="$here/.state"
 # The manifest's copy on the in-cluster Forgejo, at the commit forgejo.sh
 # seeded (an org reads its own repositories through its own connection).
@@ -54,7 +55,7 @@ libs_commit="$(cat "$state/libs/$org.commit" 2>/dev/null || true)"
 forgejo_host="scarab-forgejo.$ns.svc.cluster.local"
 manifest_source="$forgejo_host/$org/scarab-libs//argocd/manifest.json@$libs_commit"
 
-need docker; need kind; need kubectl; need curl; need python3; need cargo
+need kubectl; need curl; need python3
 
 step() { echo "==> $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -66,47 +67,24 @@ json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.
 [ "$(cat "$state/mode" 2>/dev/null || true)" = e2e ] \
   || fail "the release is not in e2e mode; run this through \`just test e2e\`"
 
-# --- 1. images + host binaries ------------------------------------------------
-step "building the plugin image ($image)"
-docker build -q -f "$root/docker/plugin-argocd/Dockerfile" -t "$image" "$root" >/dev/null
-step "building the fake Argo CD (host)"
-( cd "$root" && cargo build -q -p scarab-plugin-argocd --features fake --bin fake-argocd )
-target_dir="$(cargo_target_dir)"
-
-# --- 2. the release ------------------------------------------------------------
+# --- 1. the release ------------------------------------------------------------
 scarab_addr
 api="$base"
 plugins_ns=scarab-plugins
+echo "    plugin-argocd at $PLUGIN_ARGOCD_COMMIT: $image"
 
-step "loading $image into kind"
-load_image "$image"
-
-# --- 3. the fake Argo CD on the host -----------------------------------------
-# The broker runs in the server Pod, so it reaches the fake at the host
-# address a Pod uses; the fake binds 0.0.0.0 for that. e2e.sh has probed it
-# already.
-pod_host="${SCARAB_E2E_POD_HOST:-}"
-[ -n "$pod_host" ] || probe_pod_host
-fake_port="${PLUGIN_VERIFY_FAKE_PORT:-$(free_port)}"
-fake_pid_file="$state/fake-argocd.pid"
-if [ -f "$fake_pid_file" ]; then
-  old="$(cat "$fake_pid_file")"
-  case "$(ps -o comm= -p "$old" 2>/dev/null)" in *fake-argocd*) kill "$old" 2>/dev/null || true; sleep 1 ;; esac
-  rm -f "$fake_pid_file"
-fi
-if (exec 3<>"/dev/tcp/127.0.0.1/$fake_port") 2>/dev/null; then
-  fail "127.0.0.1:$fake_port is taken by something else (set PLUGIN_VERIFY_FAKE_PORT)"
-fi
-# Set before the fake starts, so no exit path leaves it serving on 0.0.0.0.
-# The fake is stopped first; the cluster calls run in subshells, because kc
-# exits when the cluster is gone and that must not skip the rest.
+# --- 2. the fake Argo CD in the cluster -------------------------------------
+# A Pod and a Service in the release namespace. The broker, in the server Pod,
+# reads it at the Service's address; this script drives its control API
+# (`/_fake/…`) through a port-forward.
+fake_name=fake-argocd
+# Set before the fake starts, so no exit path leaves it running. The cluster
+# calls run in subshells, because kc exits when the cluster is gone and that
+# must not skip the rest.
 cleanup() {
   local code=$?
-  if [ -f "$fake_pid_file" ]; then
-    kill "$(cat "$fake_pid_file")" 2>/dev/null || true
-    rm -f "$fake_pid_file"
-  fi
   stop_forwards
+  ( kc -n "$ns" delete pod,service "$fake_name" --ignore-not-found --wait=false >/dev/null 2>&1 ) || true
   if [ "$code" -ne 0 ]; then
     echo "---- tail of the server log ----" >&2
     ( kc logs -n "$ns" deploy/"$release" --tail=60 >&2 ) || true
@@ -122,18 +100,32 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 argo_token="verify-$(date +%s)-$RANDOM"
-FAKE_ARGOCD_TOKEN="$argo_token" nohup "$target_dir/debug/fake-argocd" --addr "0.0.0.0:$fake_port" \
-  > "$state/fake-argocd.log" 2>&1 &
-echo $! > "$fake_pid_file"
+step "starting the fake Argo CD ($FAKE_ARGOCD_IMAGE)"
+kc -n "$ns" delete pod,service "$fake_name" --ignore-not-found --wait=true >/dev/null
+kc -n "$ns" run "$fake_name" --restart=Never --image="$FAKE_ARGOCD_IMAGE" \
+  --labels="app=$fake_name" --port=18080 --overrides='{
+    "spec": {
+      "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
+      "containers": [{
+        "name": "'"$fake_name"'", "image": "'"$FAKE_ARGOCD_IMAGE"'",
+        "env": [{"name": "FAKE_ARGOCD_TOKEN", "value": "'"$argo_token"'"}],
+        "ports": [{"containerPort": 18080}],
+        "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
+      }]
+    }}' >/dev/null
+kc -n "$ns" expose pod "$fake_name" --port=18080 --target-port=18080 >/dev/null
+kc -n "$ns" wait --for=condition=Ready "pod/$fake_name" --timeout=180s >/dev/null \
+  || { ( kc -n "$ns" describe pod "$fake_name" | tail -20 >&2 ) || true; fail "the fake Argo CD Pod did not become Ready"; }
+forward "$fake_name" 18080
+fake="http://127.0.0.1:$fwd_port"
+for _ in $(seq 1 30); do curl -sf "$fake/_fake/healthz" >/dev/null && break; sleep 0.5; done
+curl -sf "$fake/_fake/healthz" >/dev/null || fail "the fake Argo CD does not answer through its port-forward"
+fake_for_server="http://$fake_name.$ns.svc.cluster.local:18080"
 # The broker's port, for the whoami checks from the host.
 forward "$release-broker" 8090
 broker="http://127.0.0.1:$fwd_port"
-fake="http://127.0.0.1:$fake_port"
-for _ in $(seq 1 30); do curl -sf "$fake/_fake/healthz" >/dev/null && break; sleep 0.5; done
-curl -sf "$fake/_fake/healthz" >/dev/null || fail "the fake Argo CD did not start (see $state/fake-argocd.log)"
-fake_for_server="http://$pod_host:$fake_port"
 
-# --- 4. install and bind -------------------------------------------------------
+# --- 3. install and bind -------------------------------------------------------
 name="argo-$(date +%s)"
 [ -n "$libs_commit" ] || fail "forgejo.sh seeded no $org/scarab-libs; run this through \`just test e2e\`"
 # The e2e cases before this pass reclaim every connection to the in-cluster
@@ -167,7 +159,7 @@ for i in $(seq 1 150); do
 done
 echo "    probe passed; runtime_status=running"
 
-# --- 5. the Pod reads Argo CD through the broker --------------------------------
+# --- 4. the Pod reads Argo CD through the broker --------------------------------
 # The plugin's standby check reads `GET /api/version` through the read proxy at
 # start and then every minute; the fake records every request it serves.
 step "waiting for the Pod's read of Argo CD through the broker (up to 3 min)"
@@ -189,7 +181,7 @@ assert not bad, bad
 print("    ok: %d requests, all authorized" % len(seen))
 ' || fail "a request reached Argo without the credential"
 
-# --- 5b. the broker port refuses a Pod that is no plugin workload ------------
+# --- 4b. the broker port refuses a Pod that is no plugin workload ------------
 # The chart's broker-ingress NetworkPolicy (git-bug da0af59): only plugin
 # workloads in the plugin namespace reach the broker port; the API port stays
 # open to everyone. A throwaway Pod in the release namespace dials both on the
@@ -223,7 +215,7 @@ reach() {
   || fail "a Pod in $ns that is no plugin workload reached the broker port"
 echo "    ok: the API port answers it, the broker port does not"
 
-# --- 6. kill switch ------------------------------------------------------------
+# --- 5. kill switch ------------------------------------------------------------
 step "kill switch"
 pod="$(kc -n "$plugins_ns" get pods -l "scarab.io/plugin-installation=$id" \
   --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"

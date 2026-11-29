@@ -14,11 +14,12 @@
 #   5. the executor's and the plugin runtime's live cluster suites, in
 #      namespace scarab-kube-tests (the test process stands in for the
 #      control plane, so it gets the Depot, its bucket and its token secret)
-#   6. the Argo CD plugin against a fake Argo CD on the host
-#      (plugin-verify.sh, ADR-0072). Not nextest: it runs when there is no
-#      filter or the filter is part of its name, `plugin-argocd`. It is a
-#      child process with its own EXIT trap, which stops the fake Argo CD and
-#      its port-forward however the pass ends.
+#   6. the published Argo CD plugin, pinned by digest, against a fake Argo
+#      CD in the cluster (plugin-verify.sh, ADR-0072). Not nextest: it runs
+#      when there is no filter or the filter is part of its name,
+#      `plugin-argocd`. It is a child process with its own EXIT trap, which
+#      deletes the fake Argo CD and stops its port-forwards however the pass
+#      ends.
 #   7. crash_resume, alone and last, one test at a time in name order: it
 #      kills the server every case talks to, and restarts the kubelet and
 #      containerd on the node
@@ -61,16 +62,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Plugins on for the Argo CD pass, with the dev-only tag knob: kind images have
-# no repository digest (owner default 8). Set for the whole run, so the pass
+# Plugins on for the Argo CD pass, which installs the published plugin by
+# digest (deploy/kind/plugins/argocd.env). Set for the whole run, so the pass
 # needs no second helm upgrade, which would roll the Pods under the other
 # passes' port-forwards.
-plugin_repo=scarab.local/scarab-plugin-argocd
 mkdir -p "$here/.state"
 plugin_values="$here/.state/e2e-plugin-values.json"
 cat > "$plugin_values" <<EOF
-{"plugins": {"enabled": true, "trustedPublishers": ["scarab.local/scarab-plugin-mcp"]},
- "scarab": {"extraEnv": {"SCARAB_DEV_PLUGIN_ALLOW_TAG": "1"}}}
+{"plugins": {"enabled": true, "trustedPublishers": ["ghcr.io/scarab-ci/plugin-mcp"]}}
 EOF
 # Only this recipe asks up.sh for the public Forgejo tunnel.
 SCARAB_E2E_TUNNEL=1 SCARAB_KIND_EXTRA_VALUES="$plugin_values" bash "$here/up.sh" e2e
@@ -207,7 +206,7 @@ pass cluster -p scarab-executor-k8s -p scarab-plugin-k8s --test cluster --run-ig
 case plugin-argocd in
   *"$filter"*)
     echo "==> pass: plugin-argocd"
-    PLUGIN_VERIFY_REPO="$plugin_repo" bash "$here/plugin-verify.sh" \
+    bash "$here/plugin-verify.sh" \
       || { rc=$?; echo "==> pass FAILED: plugin-argocd"; } ;;
   *) echo "==> pass: plugin-argocd skipped (the filter '$filter' is not part of its name)" ;;
 esac

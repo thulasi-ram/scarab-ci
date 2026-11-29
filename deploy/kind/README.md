@@ -289,7 +289,7 @@ non-zero when any failed:
 | forgejo-onboarding | add connection → pick-list → bind → hook → real push → Run, through the server; one test at a time |
 | forgejo-tunnel | the forge_token cases, through the quick tunnel |
 | cluster | the executor's and the plugin runtime's live cluster suites, in namespace `scarab-kube-tests` |
-| plugin-argocd | `plugin-verify.sh`: builds the Argo CD plugin image and loads it, starts a fake Argo CD on the host, installs the plugin through the API from the manifest in `acme/scarab-libs` on the in-cluster Forgejo (fetch, then install with the reviewed hash and a tag under the dev knob), binds its connection, then checks the isolation probe, the Pod's read of Argo CD through the broker with the bound credential, and that the kill switch makes the broker answer 403 and scales the workload to 0. It stops the fake Argo CD when it ends |
+| plugin-argocd | `plugin-verify.sh`: runs the published Argo CD plugin (github.com/scarab-ci/plugin-argocd) at the commit `plugins/argocd.env` pins, by digest. It starts the fake Argo CD image from the same commit as a Pod and Service in the release namespace, installs the plugin through the API from the manifest in `acme/scarab-libs` on the in-cluster Forgejo (fetch, then install with the reviewed hash and the image by digest), binds its connection, then checks the isolation probe, the Pod's read of Argo CD through the broker with the bound credential, and that the kill switch makes the broker answer 403 and scales the workload to 0. It deletes the fake Argo CD when it ends. `scripts/pin_plugin_argocd.sh <commit>` moves the pin |
 | crash_resume | last, on its own: it kills the server every other case talks to |
 
 `just test e2e <filter>` passes a nextest filter to every nextest pass; the
@@ -564,7 +564,7 @@ pushed first.
   `libs/clone.yaml` with its image pinned to `scarab-clone:dev`),
   `build.yaml` (`libs/build.yaml`), `notify.yaml` (`.scarab/lib/notify.yaml`)
   and `argocd/manifest.json`
-  (`crates/scarab-plugin-argocd/manifest.json`). An org reads a private source
+  (`plugins/argocd-manifest.json`, the pinned commit's copy). An org reads a private source
   only through its own connection and only from its own repositories, so each
   org gets its own copy, owned by a Forgejo user of the org's name.
 - `libs.sh install <org>` makes a Forgejo connection for the org (replacing
