@@ -72,10 +72,10 @@ fn get<'a>(env: &'a [(String, String)], name: &str) -> &'a str {
 fn the_repository_pipelines_compile() {
     let mut libraries = libraries();
     libraries.installed.insert(
-        "thulasi-ram::scarab-ci::clone".to_string(),
+        "scarab-ci::source::clone".to_string(),
         InstalledLibrary {
             content: include_str!("../../scarab-testkit/fixtures/libraries/clone.yaml").to_string(),
-            source: "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111".to_string(),
+            source: "github.com/scarab-ci/source//clone.yaml@1111111111111111111111111111111111111111".to_string(),
         },
     );
     libraries.files.insert(
