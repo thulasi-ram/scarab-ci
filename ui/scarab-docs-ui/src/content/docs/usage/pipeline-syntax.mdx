@@ -562,7 +562,7 @@ path. The push step reads those two keys. The `image` result is not an output of
 because a matrix step's results cannot be exported: `outputs.image.image` is a compile error.
 
 **What the push step checks.** Before its first registry write, the push step checks every
-layout and refuses (exit 2):
+layout and refuses (exit 2), so a refused push step writes nothing to the registry:
 
 - a build step that published no layout: the step takes exactly one layout per build step, so an
   index never leaves a platform out;
@@ -573,15 +573,22 @@ layout and refuses (exit 2):
 - an `index.json` that does not name one manifest, or that holds a backslash or a byte that is
   not printable ASCII; a manifest that does not hash to its name or is not the digest its build's
   `image` result names; a blob the manifest names (the config or a layer) that is missing from
-  the layout or does not hash to its name;
-- a manifest that names a `subject` (a referrer), an image that is itself an index, a config that
-  names no `os` or `architecture` at its top level, and two images of one platform;
-- a manifest or config that spells a letter, digit, `.`, `_` or `-` with a `\u` escape, or names
-  a key it reads more than once in any case (`os` and `OS`). crane's JSON decoder reads both
-  forms, so the step would otherwise check another field than the one crane reads.
+  the layout or does not hash to its name; an `index.json.scarab` already in the layout, where the
+  step writes its own `index.json`;
+- a manifest that names a `subject` (a referrer), an image that is itself an index, or that
+  spells a letter, digit, `.`, `_` or `-` with a `\u` escape, or names `config` (in any case)
+  more than once or below its top level. crane's JSON decoder reads both forms, so the step would
+  otherwise check another field than the one crane reads;
+- with two or more platforms only, where the step reads each image's platform for the index and
+  the arch tags: a config that names no `os` or `architecture` at its top level, an architecture
+  or variant the step does not tag, two images of one platform, and a config that spells a key
+  with a `\u` escape or holds the quoted word `"os"`, `"architecture"`, `"variant"` or
+  `"os.version"` (in any case, as a key or a value: a label such as `architecture=x86_64` or a
+  `CMD ["os"]` counts) more than once, or once but not as a top-level key. With one platform the
+  config is checked only against its digest, and such an image is pushed.
 
-crane then pushes from an `index.json` the step writes, naming only the checked manifest, and the
-step fails if crane reports another digest. The digest check shows a layout was not changed after
+crane then pushes from an `index.json` the step writes in each layout, naming only the checked
+manifest, before the first push; the step fails if crane reports another digest. The digest check shows a layout was not changed after
 its build's result named it, not that the build step made it: a process a Dockerfile `RUN` left
 behind can rewrite the result file as it can the layout, and the Dockerfile's author chooses the
 image's content anyway. A failure crane or the registry reports after the first write can leave

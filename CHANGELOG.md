@@ -34,7 +34,8 @@ release.yml uses that version's section as the GitHub Release text. See
     platform). The other inputs are unchanged; `push` still defaults to `false`. One
     exception: with `push: true`, an `image` that names a digest (`…@sha256:…`) was handed to
     crane as written; the push step now refuses it (exit 2) after the builds ran. An `image`
-    with no tag is still pushed to `latest`.
+    with no tag is still pushed to `latest`, and now so is an index of two or more platforms,
+    where `build-multiarch` refused an `image` with no tag.
   - Step ids change from `<id>/image` to `<id>/build[arch=native]` (or
     `<id>/build[arch=linux/arm64]` and so on); `<id>/push` is unchanged and `needs: [<id>]`
     still reaches it. A Policy or a step that names `<id>/image` needs the new id.
@@ -48,6 +49,14 @@ release.yml uses that version's section as the GitHub Release text. See
     nothing. With `push: true` and one platform the push step pushes the image by digest and
     tags it with `image`'s tag and `extra_tags`; with two or more it pushes every image, an index
     under the tag, the arch tags and the extra tags on the index.
+  - With `push: false` each build step still publishes its own `image` result (BuildKit's
+    metadata, with no `layout`), and the push step writes no result. With `push: false`, or on
+    a fork pull request's Run, the push step no longer removes `.scarab-build` from its
+    workspace, as the old push step did; the build steps write nothing there in either case.
+  - With one platform the push step now checks the whole layout before it pushes: every blob
+    the manifest names (the config and each layer) must be in the layout and hash to its name,
+    and a manifest that names a `subject` or is itself an index is refused. It does not read the
+    image's platform, so a config with a label such as `architecture=x86_64` pushes as before.
   - Every Pipeline that invokes the library compiles to IR version 4, one platform included.
     Upgrade every server replica before an org re-installs the library; a server older than
     0.8.0 cannot read IR version 4 and refuses each Run that invokes it. To roll the server
