@@ -11,11 +11,10 @@
 #     forge_token cases, one with a submodule at the tunnel URL
 #   - `<owner>/scarab-libs` for each org the stack installs libraries or
 #     plugins into (the admin `scarab-admin`, SCARAB_DEV_ORG and
-#     PLUGIN_VERIFY_ORG): Scarab's clone library pinned to the locally built
-#     scarab-clone:dev image, the build library, the notify library, and the
-#     Argo CD plugin's manifest. deploy/kind/libs.sh installs from it through a connection, so
-#     a local change to any of them is testable without a push and no install
-#     reads github.com. An org reads only its own repositories through its
+#     PLUGIN_VERIFY_ORG): the pinned copies of Scarab's clone and build
+#     libraries (scripts/pin_libraries.sh), the notify library, and the Argo
+#     CD plugin's manifest. deploy/kind/libs.sh installs from it through a
+#     connection, so no install reads github.com. An org reads only its own repositories through its
 #     connection, so each org has its own copy, owned by a Forgejo user of
 #     the org's name (only the admin's own copy counts toward the repo total
 #     the pagination case expects).
@@ -272,7 +271,7 @@ on:
   push: {}
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
   - id: show
     image: busybox:latest
     security:
@@ -298,7 +297,7 @@ on:
   push: {}
 steps:
   - id: checkout
-    invoke: lib:thulasi-ram::scarab-ci::clone
+    invoke: lib:scarab-ci::source::clone
     with: { submodules: true }
 YAML
 )"
@@ -326,19 +325,10 @@ fi
 libs_repo=scarab-libs
 dev_org="${SCARAB_DEV_ORG:-thulasi-ram}"
 verify_org="${PLUGIN_VERIFY_ORG:-acme}"
-# libs/clone.yaml with its image pinned to the scarab-clone:dev image up.sh
-# builds and loads into kind, as an installed copy runs it.
-clone_dev="$(python3 -I - "$repo_root/libs/clone.yaml" scarab-clone:dev <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
-new, n = re.subn(r"(?m)^(\s*image:\s*)ghcr\.io/thulasi-ram/scarab-clone\S*$", r"\g<1>" + sys.argv[2], text)
-if n != 1:
-    sys.exit("libs/clone.yaml: expected one scarab-clone image line")
-sys.stdout.write(new)
-PY
-)"
+# The pinned copy of the clone library, as published: it runs the clone
+# image it pins by digest, which the kind node pulls from ghcr.io.
+clone_lib="$(cat "$libraries_dir/clone.yaml")"
 mkdir -p "$state/libs"
-printf '%s' "$clone_dev" > "$state/libs/clone.yaml"
 # The Argo CD plugin's manifest at the commit deploy/kind/plugins/argocd.env
 # pins (scripts/pin_plugin_argocd.sh). It names the published image
 # repository, which plugin-verify.sh installs by digest.
@@ -347,14 +337,14 @@ seeded_owners=""
 for o in "$owner" "$dev_org" "$verify_org"; do
   case " $seeded_owners " in *" $o "*) continue ;; esac
   seeded_owners="$seeded_owners $o"
-  echo "==> seeding $o/$libs_repo (clone pinned to scarab-clone:dev, build, notify, the Argo CD manifest)"
+  echo "==> seeding $o/$libs_repo (clone, build, notify, the Argo CD manifest)"
   if [ "$o" != "$owner" ]; then
     fj admin user create --username "$o" --password "$password" \
       --email "$o@verify.invalid" --must-change-password=false >/dev/null 2>&1 || true
   fi
   REPO_OWNER="$o" ensure_repo "$libs_repo" true
-  REPO_OWNER="$o" put_file "$libs_repo" "clone.yaml" "$clone_dev"
-  REPO_OWNER="$o" put_file "$libs_repo" "build.yaml" "$(cat "$repo_root/libs/build.yaml")"
+  REPO_OWNER="$o" put_file "$libs_repo" "clone.yaml" "$clone_lib"
+  REPO_OWNER="$o" put_file "$libs_repo" "build.yaml" "$(cat "$libraries_dir/build.yaml")"
   REPO_OWNER="$o" put_file "$libs_repo" "notify.yaml" "$(cat "$repo_root/.scarab/lib/notify.yaml")"
   REPO_OWNER="$o" put_file "$libs_repo" "argocd/manifest.json" "$argocd_manifest"
   commit="$(api "$base/api/v1/repos/$o/$libs_repo/branches/main" \
@@ -395,7 +385,7 @@ SCARAB_TEST_FORGEJO_ADMIN_PASSWORD=$password
 SCARAB_TEST_FORGEJO_LIBS_REPO=$libs_repo
 SCARAB_TEST_FORGEJO_LIBS_COMMIT=$libs_commit
 SCARAB_TEST_CLONE_SOURCE=$server_host/$owner/$libs_repo//clone.yaml@$libs_commit
-SCARAB_TEST_CLONE_HASH=$(printf '%s' "$clone_dev" | shasum -a 256 | awk '{print $1}')
+SCARAB_TEST_CLONE_HASH=$(printf '%s' "$clone_lib" | shasum -a 256 | awk '{print $1}')
 EOF
 )
 if [ -n "$tunnel_url" ]; then

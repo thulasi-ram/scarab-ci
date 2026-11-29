@@ -35,7 +35,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # otherwise file-wins for durable config + secrets. Capture caller-provided
 # image refs now; re-apply after the .env load. There is no clone image to
 # pass: checkouts run the image the installed clone library names
-# (libs/clone.yaml), and the server ignores SCARAB_CLONE_IMAGE.
+# (github.com/scarab-ci/source), and the server ignores SCARAB_CLONE_IMAGE.
 _img_repo="${IMAGE_REPOSITORY:-}"
 _img_sidecar="${SCARAB_SIDECAR_IMAGE:-}"
 _img_wsfetch="${SCARAB_WSFETCH_IMAGE:-}"

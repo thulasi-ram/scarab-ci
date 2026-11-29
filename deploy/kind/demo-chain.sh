@@ -19,8 +19,9 @@ base="${SCARAB_BASE:-http://127.0.0.1:8080}"
 
 # The image MUST default to a non-root USER — see the long note in demo.sh: the
 # ADR-0039 hardened baseline sets `runAsNonRoot: true`, so a root-default image
-# never starts. `scarab-clone` is ours, is USER 65532, and has a shell.
-image="${SCARAB_DEMO_IMAGE:-ghcr.io/thulasi-ram/scarab-clone:edge}"
+# never starts. The clone image the pinned clone library runs (lib.sh's
+# clone_image) is USER 65532 and has a shell.
+image="${SCARAB_DEMO_IMAGE:-$(. "$(dirname "$0")/lib.sh" && clone_image)}"
 
 echo "==> POST $base/v1/runs (chained: produce → consume; image: $image)"
 id="$(curl -sf -X POST "$base/v1/runs" \

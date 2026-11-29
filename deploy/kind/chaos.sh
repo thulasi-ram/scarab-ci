@@ -215,7 +215,7 @@ cleanup() {
   if bash "$here/up.sh" "$back"; then
     scarab_addr
     echo "==> just stack demo on $back"
-    SCARAB_BASE="$base" SCARAB_DEMO_IMAGE="${SCARAB_DEMO_IMAGE:-scarab-clone:dev}" bash "$here/demo.sh" \
+    SCARAB_BASE="$base" SCARAB_DEMO_IMAGE="${SCARAB_DEMO_IMAGE:-$(clone_image)}" bash "$here/demo.sh" \
       || { echo "error: just stack demo failed after switching back to $back" >&2; [ "$rc" = 1 ] || rc=2; }
   else
     echo "error: could not switch back to $back" >&2

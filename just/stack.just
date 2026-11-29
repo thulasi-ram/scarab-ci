@@ -96,8 +96,8 @@ up mode="dev" ref="":
 # a first sign-in creates). It grants only to someone with no role binding in
 # the org (`--if-absent`; a revoked one counts), so a role the Owner changed
 # or removed in the UI stays. It also says when the installed clone or build
-# library is not libs/clone.yaml or libs/build.yaml. `checklist` prints the
-# one-time steps of a fresh database that need a passkey instead. See
+# library is not the pinned copy (scripts/pin_libraries.sh). `checklist` prints
+# the one-time steps of a fresh database that need a passkey instead. See
 # deploy/kind/seed.sh.
 [doc('Grant the dogfood Owner and member their roles; `checklist` adds the fresh-database steps')]
 seed mode="dogfood" what="":
@@ -185,4 +185,4 @@ demo what="":
       exit 2
     fi
     . deploy/kind/lib.sh; scarab_addr   # base: SCARAB_ADDR, normalised
-    SCARAB_BASE="${SCARAB_BASE:-$base}" SCARAB_DEMO_IMAGE="${SCARAB_DEMO_IMAGE:-scarab-clone:dev}" bash "$script"
+    SCARAB_BASE="${SCARAB_BASE:-$base}" SCARAB_DEMO_IMAGE="${SCARAB_DEMO_IMAGE:-$(clone_image)}" bash "$script"

@@ -69,14 +69,15 @@ the mount. `just stack up` builds them locally and loads them into the node:
 |---|---|---|
 | `scarab-wsfetch:dev` | `docker/runtime/wsfetch.Dockerfile`: the runtime image plus the zigbuilt `scarab-wsfetch` | the fetch init container and the drain helper (`workspace.fetcherImage`) |
 | `scarab-results-sidecar:dev` | `docker/sidecar` | the results sidecar (`scarab.sidecarImage`) |
-| `scarab-clone:dev` | `docker/clone` | the clone library's image, and the image `just stack demo` runs |
 
 Local builds keep these helpers in step with the tree. A published `edge` tag
 is built from `main`, and a `scarab-wsfetch` older than the server fails every
-drain. The clone library the stack installs is a copy of `libs/clone.yaml`
-that pins `scarab-clone:dev` (see [Libraries and plugins](#libraries-and-plugins)),
-so a change under `docker/clone` or to `libs/clone.yaml` is tested without a
-push.
+drain. The clone and build libraries the stack installs are the pinned copies
+in `crates/scarab-testkit/fixtures/libraries/` (see
+[Libraries and plugins](#libraries-and-plugins)). The clone library runs the
+published `ghcr.io/scarab-ci/clone` image it pins by digest, which the node
+pulls; `just stack demo` and `just test chaos` run their Steps on the same
+image, because it is `USER 65532` and has a shell.
 
 Images are loaded as a one-platform archive (`docker save --platform` and
 `kind load image-archive`). `kind load docker-image` imports every platform
@@ -193,8 +194,8 @@ this machine only.
 On a fresh database, `up.sh` also prints a checklist of the steps that now need
 a passkey, which it used to do with plain curl (`just stack seed dogfood
 checklist` prints it again). On an existing database it compares the clone
-and build libraries installed in the org with `libs/clone.yaml` and
-`libs/build.yaml` in the checkout (read with `psql` in the Postgres Pod) and
+and build libraries installed in the org with their pinned copies in the
+checkout (read with `psql` in the Postgres Pod) and
 prints the step for each one that differs, and prints step 5 whenever the
 build library's source is not trusted for the build sandbox:
 
@@ -203,21 +204,22 @@ build library's source is not trusted for the build sandbox:
 2. Org settings > Environments: create `production` and make it eligible for
    all projects; the dogfood pipeline deploys to it.
 3. Org settings > Libraries > Install: fetch
-   `github.com/thulasi-ram/scarab-ci//libs/clone.yaml@<commit>` (the commit
-   seed.sh prints: the last pushed commit that changed the file), review it and
-   install it under its default name, `thulasi-ram::scarab-ci::clone`. It runs
-   the published `scarab-clone` image the file pins. Nothing is installed in a new org without this step.
+   `github.com/scarab-ci/source//clone.yaml@<commit>` (the commit
+   seed.sh prints: the one the pinned copy comes from, `pins.env`), review it
+   and install it under its default name, `scarab-ci::source::clone`. It runs
+   the published `ghcr.io/scarab-ci/clone` image the file pins. Nothing is
+   installed in a new org without this step.
    GitHub App mode mints the forge token per Run, so the source needs no
    trust. Dogfood runs against real GitHub, so installing from github.com is
    expected here; the dev and e2e modes install from the in-cluster Forgejo
    instead.
 4. Org settings > Libraries > Install: fetch
-   `github.com/thulasi-ram/scarab-ci//libs/build.yaml@<commit>` the same way
-   and install it under its default name, `thulasi-ram::scarab-ci::build`. The
+   `github.com/scarab-ci/image//build.yaml@<commit>` the same way
+   and install it under its default name, `scarab-ci::image::build`. The
    dogfood pipeline's `build` step invokes it: `build/build[arch=native]` builds and
    `build/push` would push.
 5. On the build library's page, trust its source,
-   `github.com/thulasi-ram/scarab-ci//libs/build.yaml`, for the build sandbox.
+   `github.com/scarab-ci/image//build.yaml`, for the build sandbox.
    The dogfood build does not push (its push Step exits without pushing), so
    the source needs no trust with the registry credential or forge
    credentials.
@@ -561,9 +563,8 @@ pushed first.
 
 - `forgejo.sh` (every mode) seeds `<owner>/scarab-libs` for the Forgejo admin
   (`scarab-admin`), for `SCARAB_DEV_ORG` (default `thulasi-ram`) and for
-  `PLUGIN_VERIFY_ORG` (default `acme`): `clone.yaml` (this checkout's
-  `libs/clone.yaml` with its image pinned to `scarab-clone:dev`),
-  `build.yaml` (`libs/build.yaml`), `notify.yaml` (`.scarab/lib/notify.yaml`)
+  `PLUGIN_VERIFY_ORG` (default `acme`): `clone.yaml` and `build.yaml` (the
+  pinned copies, `scripts/pin_libraries.sh`), `notify.yaml` (`.scarab/lib/notify.yaml`)
   and `argocd/manifest.json`
   (`plugins/argocd-manifest.json`, the pinned commit's copy). An org reads a private source
   only through its own connection and only from its own repositories, so each
@@ -571,11 +572,11 @@ pushed first.
 - `libs.sh install <org>` makes a Forgejo connection for the org (replacing
   one an earlier run left: `forgejo.sh` revokes the previous token), fetches
   `scarab-forgejo.scarab.svc.cluster.local/<org>/scarab-libs//clone.yaml@<commit>`
-  through it, installs it as `lib:thulasi-ram::scarab-ci::clone` (named in the
+  through it, installs it as `lib:scarab-ci::source::clone` (named in the
   request: the default would be `<org>::scarab-libs::clone`), and trusts that
   source with forge credentials through `/library-trust`, so its Step receives
   the connection's token. It installs `build.yaml` the same way as
-  `lib:thulasi-ram::scarab-ci::build` and trusts that source for the build
+  `lib:scarab-ci::image::build` and trusts that source for the build
   sandbox, so its build Step may run rootless BuildKit. The build library is not trusted with
   the registry credential or forge credentials: no pipeline of the stack
   pushes, so its push Step exits without pushing. Both Steps pull the images

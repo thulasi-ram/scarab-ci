@@ -318,8 +318,7 @@ build -t scarab-runtime:dev "$root/docker/runtime"
 build -t scarab-wsfetch:dev --build-arg BASE=scarab-runtime:dev \
   -f "$root/docker/runtime/wsfetch.Dockerfile" "$mount/bin"
 build -t scarab-results-sidecar:dev "$root/docker/sidecar"
-build -t scarab-clone:dev "$root/docker/clone"
-for img in scarab-runtime:dev scarab-wsfetch:dev scarab-results-sidecar:dev scarab-clone:dev; do
+for img in scarab-runtime:dev scarab-wsfetch:dev scarab-results-sidecar:dev; do
   load_image "$img"
 done
 # Third-party images pinned by tag only are loaded from the host's store, so a
@@ -730,8 +729,8 @@ if [ "$mode" != dogfood ]; then
 fi
 
 # Scarab's clone library, installed from the in-cluster Forgejo as an org admin
-# installs any library, pinned to the scarab-clone:dev image built above, with
-# its source trusted, and its build library, trusted for the build sandbox
+# installs any library, running the published clone image it pins by digest,
+# with its source trusted, and its build library, trusted for the build sandbox
 # (deploy/kind/libs.sh). Dev: the dev org. e2e: the Forgejo
 # admin's org, where the forge_token cases run. Dogfood installs from
 # github.com by hand (seed.sh); chaos runs no library.
@@ -746,7 +745,7 @@ if [ "$mode" = dogfood ]; then
   # steps that need a passkey: the `production` Environment and the clone and
   # build libraries, installed from their sources like any library. On an
   # existing one, the step that installs a library when the installed version
-  # is not the file in libs/. Without login up.sh did those with plain curl.
+  # is not the pinned copy (scripts/pin_libraries.sh). Without login up.sh did those with plain curl.
   if [ "$fresh_database" = 1 ]; then
     bash "$here/seed.sh" --checklist
   else
