@@ -1750,10 +1750,8 @@ async fn shutdown_writes_the_row_of_a_read_still_waiting_on_its_upstream() {
 #[tokio::test]
 async fn every_broker_route_the_argocd_plugin_calls_is_served_and_wants_a_plugin_token() {
     let Some(h) = harness().await else { return };
-    let routes: Value = serde_json::from_str(include_str!(
-        "fixtures/plugins/argocd-broker-routes.json"
-    ))
-    .unwrap();
+    let routes: Value =
+        serde_json::from_str(include_str!("fixtures/plugins/argocd-broker-routes.json")).unwrap();
     // A path in the router's syntax, its parameters filled in.
     let fill = |path: &str| -> String {
         path.split('/')

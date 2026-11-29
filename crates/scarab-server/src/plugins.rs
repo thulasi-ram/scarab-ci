@@ -2255,8 +2255,7 @@ mod tests {
     /// any other. The plugin's own repository checks the file it ships.
     #[test]
     fn the_argocd_fixture_manifest_is_admitted() {
-        let m: PluginManifest =
-            serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
+        let m: PluginManifest = serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
         assert_eq!(admit_for_mmp(&m), Ok(()));
     }
 
