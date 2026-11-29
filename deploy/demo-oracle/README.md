@@ -327,7 +327,8 @@ second, independent R2 writer besides the control plane.
 
 Two values in `.env` are the ones you cannot lose: `SCARAB_MASTER_KEY` (change it
 and every stored secret becomes undecryptable) and, if you keep the DB,
-`.workspace-token-secret`.
+`.workspace-token-secret`. Losing `.oauth-refresh-key` ends every connected app's
+refresh; its users connect again.
 
 > ⚠ The dump job's `aws-cli` container sets
 > `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and
