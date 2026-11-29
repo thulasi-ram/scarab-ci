@@ -31,7 +31,10 @@ release.yml uses that version's section as the GitHub Release text. See
     no architecture check; or `linux/<arch>[/<variant>]` values separated by commas or spaces,
     one build step each, each refusing a node of another architecture; `native` cannot be mixed
     with a listed platform), `extra_tags` and `arch_tags` (default `true`, no effect with one
-    platform). The other inputs are unchanged; `push` still defaults to `false`.
+    platform). The other inputs are unchanged; `push` still defaults to `false`. One
+    exception: with `push: true`, an `image` that names a digest (`…@sha256:…`) was handed to
+    crane as written; the push step now refuses it (exit 2) after the builds ran. An `image`
+    with no tag is still pushed to `latest`.
   - Step ids change from `<id>/image` to `<id>/build[arch=native]` (or
     `<id>/build[arch=linux/arm64]` and so on); `<id>/push` is unchanged and `needs: [<id>]`
     still reaches it. A Policy or a step that names `<id>/image` needs the new id.
