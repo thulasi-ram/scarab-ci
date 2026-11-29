@@ -1740,3 +1740,53 @@ async fn shutdown_writes_the_row_of_a_read_still_waiting_on_its_upstream() {
     );
     h.finish().await;
 }
+
+/// The Argo CD plugin lives in its own repository and lists the broker
+/// routes it calls in its `tests/fixtures/broker_routes.json`; this is a
+/// copy of that file. Each route must still be served here and still want a
+/// plugin token: a request with none answers 401, where a route this
+/// router does not serve answers 404. A change here that fails this test
+/// breaks the plugin, and the copy changes only when the plugin's file does.
+#[tokio::test]
+async fn every_broker_route_the_argocd_plugin_calls_is_served_and_wants_a_plugin_token() {
+    let Some(h) = harness().await else { return };
+    let routes: Value = serde_json::from_str(include_str!(
+        "fixtures/plugins/argocd-broker-routes.json"
+    ))
+    .unwrap();
+    // A path in the router's syntax, its parameters filled in.
+    let fill = |path: &str| -> String {
+        path.split('/')
+            .map(|seg| match seg {
+                "{*rest}" => "api/version",
+                s if s.starts_with('{') => "x",
+                s => s,
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let entries = routes.as_array().unwrap();
+    assert!(!entries.is_empty());
+    for entry in entries {
+        let method = entry["method"].as_str().unwrap();
+        let path = entry["path"].as_str().unwrap();
+        let req = Request::builder()
+            .method(method)
+            .uri(fill(path))
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send(&h.broker, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}: {body}");
+    }
+    // The check above tells a served route from one that is not.
+    let (status, _, _) = send(
+        &h.broker,
+        Request::builder()
+            .uri("/_scarab/plugin/v1/no-such-route")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    h.finish().await;
+}
