@@ -1741,7 +1741,7 @@ async fn shutdown_writes_the_row_of_a_read_still_waiting_on_its_upstream() {
     h.finish().await;
 }
 
-/// The Argo CD plugin lives in its own repository and lists the broker
+/// The Argo CD plugin (github.com/scarab-ci/plugin-argocd) lists the broker
 /// routes it calls in its `tests/fixtures/broker_routes.json`; this is a
 /// copy of that file. Each route must still be served here and still want a
 /// plugin token: a request with none answers 401, where a route this

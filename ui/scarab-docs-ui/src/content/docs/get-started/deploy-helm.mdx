@@ -686,7 +686,7 @@ The installation records the source it was read from and the connection it was r
 An installation made before Scarab recorded sources shows "source not recorded".
 
 A manifest can name the image repository the plugin ships as, in its `image` field
-(`"image": "ghcr.io/thulasi-ram/scarab-plugin-argocd"`, no tag or digest). Scarab then refuses an
+(`"image": "ghcr.io/scarab-ci/plugin-argocd"`, no tag or digest). Scarab then refuses an
 install or upgrade with an image of any other repository (400), so the manifest cannot be paired
 with someone else's build. A manifest without `image` installs with any repository, and the review
 says that it names none.
