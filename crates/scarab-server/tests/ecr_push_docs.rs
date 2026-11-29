@@ -12,10 +12,10 @@
 //!   Environment variant the page gives in prose. It admits the page's
 //!   Pipeline on main and refuses it on another branch, for a fork pull
 //!   request, and with a Pipeline-file Step that names `ecr-push`.
-//! - The page's multi-architecture step (issue #218, the build-multiarch
-//!   library) routes `ecr-push` to its push Step only, and the Policy admits
-//!   it; the pipeline syntax page's multi-architecture examples compile and
-//!   render.
+//! - The page's multi-architecture step (issue #218: the build library
+//!   with two platforms) routes `ecr-push` to its push Step only, and the
+//!   Policy admits it; the pipeline syntax page's build examples compile,
+//!   place their Steps and render.
 //!
 //! The profile's merge onto a push Step Pod is tested in scarab-executor-k8s
 //! (`the_ecr_push_profile_from_the_docs_*`).
@@ -41,30 +41,21 @@ use scarab_testkit::{FakeClock, FakeForge, InMemoryDb, InMemoryLibraries, InMemo
 
 const PAGE: &str =
     include_str!("../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
-/// The pipeline syntax page, whose image index example is checked here too.
+/// The pipeline syntax page, whose build examples are checked here too.
 const SYNTAX_PAGE: &str =
     include_str!("../../../ui/scarab-docs-ui/src/content/docs/usage/pipeline-syntax.mdx");
 const BUILD: &str = include_str!("../../../libs/build.yaml");
 const CLONE: &str = include_str!("../../../libs/clone.yaml");
-const INDEX: &str = include_str!("../../../libs/image-index.yaml");
-const MULTIARCH: &str = include_str!("../../../libs/build-multiarch.yaml");
-const LAYOUT: &str = include_str!("../../../libs/build-layout.yaml");
 const BUILD_SOURCE: &str =
     "github.com/thulasi-ram/scarab-ci//libs/build.yaml@1111111111111111111111111111111111111111";
 const CLONE_SOURCE: &str =
     "github.com/thulasi-ram/scarab-ci//libs/clone.yaml@1111111111111111111111111111111111111111";
-const INDEX_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/image-index.yaml@1111111111111111111111111111111111111111";
-const MULTIARCH_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/build-multiarch.yaml@1111111111111111111111111111111111111111";
-const LAYOUT_SOURCE: &str =
-    "github.com/thulasi-ram/scarab-ci//libs/build-layout.yaml@1111111111111111111111111111111111111111";
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
 const BRANCH_RULE: &str =
     "policy `ecr-push`: Only Runs on main, not from a fork, may name the ecr-push placement profile.";
 const LIBRARY_RULE: &str =
-    "policy `ecr-push`: Only the build, multi-architecture build and image index libraries' steps may name the ecr-push placement profile.";
+    "policy `ecr-push`: Only the build library's steps may name the ecr-push placement profile.";
 
 /// The page's fenced code blocks of `lang`, with the fence's indent removed
 /// from each line (a block inside a list item is indented).
@@ -116,6 +107,9 @@ fn the_block_with(key: &str) -> String {
     found.into_iter().next().unwrap()
 }
 
+/// The page Pipeline's build Step: `platforms` is left at `native`.
+const BUILD_STEP: &str = "image/build[arch=native]";
+
 fn page_pipeline() -> String {
     the_block_with("steps")
 }
@@ -148,8 +142,8 @@ fn pipeline_with(on: &str, extra: &str) -> String {
 #[test]
 fn every_yaml_and_json_block_on_the_page_parses() {
     let yaml = yaml_blocks();
-    // The ServiceAccount, the chart values, the Pipeline, the image index
-    // steps, the Policy, and for private base images the pull profile's
+    // The ServiceAccount, the chart values, the Pipeline, the
+    // multi-architecture step, the Policy, and for private base images the pull profile's
     // chart values, its placement map and its Policy.
     assert_eq!(yaml.len(), 8, "{yaml:?}");
     let json = blocks("json");
@@ -204,7 +198,7 @@ fn the_page_pipeline_routes_ecr_push_only_to_the_build_librarys_push_step() {
             .to_vec()
     };
     assert_eq!(profiles("image/push"), vec!["ecr-push".to_string()]);
-    assert_eq!(profiles("image/image"), vec!["build-cache".to_string()]);
+    assert_eq!(profiles(BUILD_STEP), vec!["build-cache".to_string()]);
     let named: Vec<&str> = ir
         .steps
         .iter()
@@ -220,6 +214,8 @@ fn the_page_pipeline_routes_ecr_push_only_to_the_build_librarys_push_step() {
     assert_eq!(named, vec!["image/push"]);
     let push = ir.steps.iter().find(|s| s.id == "image/push").unwrap();
     assert!(push.registry_auth, "the push step asks for registry_auth");
+    // One platform too: the library reads its build Steps as a list.
+    assert_eq!(ir.ir_version, scarab_pipeline::IR_VERSION_INSTANCES);
 }
 
 fn repo() -> RepoRef {
@@ -300,11 +296,9 @@ async fn trust(libs: &InMemoryLibraries, source: &str, grant: TrustGrant) {
     .unwrap();
 }
 
-/// The clone library trusted with forge credentials, the build library
+/// The clone library trusted with forge credentials, and the build library
 /// trusted as the page says: for the build sandbox and with the registry
-/// credential, not with forge credentials; the multi-architecture build
-/// library trusted the same way; and the image index library trusted with
-/// the registry credential.
+/// credential, not with forge credentials.
 async fn libraries() -> InMemoryLibraries {
     let libs = InMemoryLibraries::new();
     install(&libs, "thulasi-ram::scarab-ci::clone", CLONE, CLONE_SOURCE).await;
@@ -312,23 +306,6 @@ async fn libraries() -> InMemoryLibraries {
     install(&libs, "thulasi-ram::scarab-ci::build", BUILD, BUILD_SOURCE).await;
     trust(&libs, BUILD_SOURCE, TrustGrant::BuildSandbox).await;
     trust(&libs, BUILD_SOURCE, TrustGrant::RegistryCredential).await;
-    install(
-        &libs,
-        "thulasi-ram::scarab-ci::image-index",
-        INDEX,
-        INDEX_SOURCE,
-    )
-    .await;
-    trust(&libs, INDEX_SOURCE, TrustGrant::RegistryCredential).await;
-    install(
-        &libs,
-        "thulasi-ram::scarab-ci::build-multiarch",
-        MULTIARCH,
-        MULTIARCH_SOURCE,
-    )
-    .await;
-    trust(&libs, MULTIARCH_SOURCE, TrustGrant::BuildSandbox).await;
-    trust(&libs, MULTIARCH_SOURCE, TrustGrant::RegistryCredential).await;
     libs
 }
 
@@ -406,7 +383,7 @@ async fn a_push_to_main_runs_the_page_pipeline_with_ecr_push_on_the_push_step_on
             vec!["ecr-push".to_string()]
         );
         assert_eq!(
-            stored_profiles(&db, run, "image/image").await,
+            stored_profiles(&db, run, BUILD_STEP).await,
             vec!["build-cache".to_string()]
         );
         let push = db
@@ -481,12 +458,12 @@ async fn the_page_policy_refuses_a_pipeline_file_step_naming_ecr_push() {
     assert_eq!(refused_messages(&out), vec![LIBRARY_RULE.to_string()]);
 }
 
-/// The page's multi-architecture step (the build-multiarch library),
-/// added to the page's Pipeline in place of its one build.
+/// The page's multi-architecture step (the build library with two
+/// platforms), added to the page's Pipeline in place of its one build.
 fn two_architecture_pipeline() -> String {
     let found: Vec<String> = blocks("yaml")
         .into_iter()
-        .filter(|b| b.contains("lib:thulasi-ram::scarab-ci::build-multiarch"))
+        .filter(|b| b.contains("lib:thulasi-ram::scarab-ci::build") && b.contains("platforms:"))
         .collect();
     assert_eq!(found.len(), 1, "{found:?}");
     let mut doc: serde_yaml::Value = serde_yaml::from_str(&page_pipeline()).unwrap();
@@ -512,9 +489,6 @@ fn the_libraries() -> Libraries {
         installed: BTreeMap::from([
             installed("build", BUILD, BUILD_SOURCE),
             installed("clone", CLONE, CLONE_SOURCE),
-            installed("image-index", INDEX, INDEX_SOURCE),
-            installed("build-multiarch", MULTIARCH, MULTIARCH_SOURCE),
-            installed("build-layout", LAYOUT, LAYOUT_SOURCE),
         ]),
         ..Default::default()
     }
@@ -595,51 +569,16 @@ fn layout_path(c: char) -> String {
     format!("/workspace/.scarab-build/{}/oci", c.to_string().repeat(32))
 }
 
-/// Compile `pipeline`, check that its `app/index` Step needs the two
-/// builds' push Steps only, and render that Step's `SCARAB_INDEX_IMAGES` at
-/// launch: with no `push` result from either build (a fork pull request) it
-/// is blank; with both pushed it is their references, one per line.
-fn assert_index_step_renders(pipeline: &str) {
-    let ir = scarab_pipeline::compile_with_libraries(pipeline, &the_libraries())
-        .unwrap_or_else(|e| panic!("the Pipeline compiles: {e:?}\n{pipeline}"));
-    let index = ir
-        .steps
-        .iter()
-        .find(|s| s.id == "app/index")
-        .expect("the index step");
-    let mut needs = index.needs.0.clone();
-    needs.sort();
-    assert_eq!(needs, ["amd64/push", "arm64/push"]);
-    let images = |results: serde_json::Value| -> Result<String, String> {
-        Ok(env_value(
-            &launch_env(&ir, "app/index", results)?,
-            "SCARAB_INDEX_IMAGES",
-        ))
-    };
-    let fork = images(serde_json::json!({ "amd64/push": {}, "arm64/push": {} }))
-        .expect("the index step renders when no build pushed");
-    assert!(fork.trim().is_empty(), "{fork:?}");
-    let repo = "444455556666.dkr.ecr.eu-west-1.amazonaws.com/app";
-    let amd64 = format!("sha256:{}", "1".repeat(64));
-    let arm64 = format!("sha256:{}", "2".repeat(64));
-    let pushed = images(serde_json::json!({
-        "amd64/push": { "push": { "ref": format!("{repo}@{amd64}"), "digest": amd64 } },
-        "arm64/push": { "push": { "ref": format!("{repo}@{arm64}"), "digest": arm64 } },
-    }))
-    .expect("the index step renders the pushed references");
-    assert_eq!(pushed, format!("{repo}@{amd64}\n{repo}@{arm64}\n"));
-}
-
-/// The page's build instances: `build-multiarch`'s build Step, once per
-/// platform of its `platforms` default.
+/// The page's build instances: the build library's build Step, once per
+/// platform of its `platforms`.
 const AMD: &str = "app/build[arch=linux/amd64]";
 const ARM: &str = "app/build[arch=linux/arm64]";
 
 /// The page's multi-architecture step compiles to two builds and one push
-/// Step that receives only the builds' workspaces; at launch its
-/// `SCARAB_INDEX_LAYOUTS` is the two builds' layouts and digests, one per
-/// line, and a placeholder line for a build with no layout (a fork's, whose
-/// push Step exits 0 before it reads the line).
+/// Step that receives only the builds' workspaces; at launch it is told to
+/// push, and its `SCARAB_PUSH_LAYOUTS` is the two builds' layouts and
+/// digests, one per line, and a placeholder line for a build with no layout
+/// (a fork's, whose push Step exits 0 before it reads the line).
 #[test]
 fn the_page_multiarch_push_step_renders_the_two_layouts() {
     let pipeline = two_architecture_pipeline();
@@ -661,72 +600,73 @@ fn the_page_multiarch_push_step_renders_the_two_layouts() {
         }),
     )
     .unwrap();
+    assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");
     assert_eq!(
-        env_value(&env, "SCARAB_INDEX_LAYOUTS"),
+        env_value(&env, "SCARAB_PUSH_LAYOUTS"),
         format!("{} {amd64}\n{} {arm64}", layout_path('a'), layout_path('b'))
     );
-    assert_eq!(env_value(&env, "SCARAB_INDEX_EXTRA_TAGS"), "latest");
+    assert_eq!(env_value(&env, "SCARAB_PUSH_LAYOUT_COUNT"), "2");
+    assert_eq!(env_value(&env, "SCARAB_PUSH_EXTRA_TAGS"), "latest");
     assert_eq!(
-        env_value(&env, "SCARAB_INDEX_IMAGE"),
+        env_value(&env, "SCARAB_PUSH_IMAGE"),
         format!("444455556666.dkr.ecr.eu-west-1.amazonaws.com/app:{SHA}")
     );
     let fork = launch_env(&ir, "app/push", serde_json::json!({})).unwrap();
     assert_eq!(
-        env_value(&fork, "SCARAB_INDEX_LAYOUTS"),
+        env_value(&fork, "SCARAB_PUSH_LAYOUTS"),
         "(linux/amd64 wrote no layout)\n(linux/arm64 wrote no layout)"
     );
 }
 
-/// AUD-15: the pipeline syntax page's multi-architecture examples compile
-/// with the libraries and render: the image index library joining pushed
-/// references, as the ECR page's did; build-layout builds feeding it
-/// layouts (blank lines from a fork's builds, `<layout> <digest>` lines
-/// otherwise); and build-multiarch, whose deploy Step needs its push Step.
+/// AUD-15: the pipeline syntax page's build examples compile with the
+/// libraries: the one-platform example's deploy Step needs the push Step,
+/// the placement example routes `build` to the build Step and `push` to
+/// the push Step, and the multi-architecture example places each build
+/// instance by its coordinate key, pushes, and its deploy Step needs the
+/// push Step.
 #[test]
-fn the_pipeline_syntax_multiarch_examples_compile_and_render() {
-    assert_index_step_renders(&the_page_block(SYNTAX_PAGE, "image-index", "images: |"));
+fn the_pipeline_syntax_build_examples_compile_and_place_their_steps() {
+    let compile = |pipeline: &str| {
+        scarab_pipeline::compile_with_libraries(pipeline, &the_libraries())
+            .unwrap_or_else(|e| panic!("the Pipeline compiles: {e:?}\n{pipeline}"))
+    };
+    let step = |ir: &scarab_pipeline::PipelineIr, id: &str| {
+        ir.steps
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap_or_else(|| panic!("no step `{id}`"))
+            .clone()
+    };
 
-    let pipeline = the_page_block(SYNTAX_PAGE, "image-index", "layouts: |");
-    let ir = scarab_pipeline::compile_with_libraries(&pipeline, &the_libraries())
-        .unwrap_or_else(|e| panic!("the Pipeline compiles: {e:?}\n{pipeline}"));
-    let digest = format!("sha256:{}", "1".repeat(64));
-    let fork = launch_env(
-        &ir,
-        "app/index",
-        serde_json::json!({
-            "amd64/image": { "image": { "digest": digest } },
-            "arm64/image": { "image": { "digest": digest } },
-        }),
-    )
-    .expect("a fork's builds render");
-    assert_eq!(env_value(&fork, "SCARAB_INDEX_LAYOUTS"), "\n\n");
-    let built = launch_env(
-        &ir,
-        "app/index",
-        serde_json::json!({
-            "amd64/image": { "image": { "digest": digest, "layout": layout_path('a') } },
-            "arm64/image": { "image": { "digest": digest, "layout": layout_path('b') } },
-        }),
-    )
-    .expect("the builds' layouts render");
+    let ir = compile(&the_page_block(SYNTAX_PAGE, "build", "build_args: |"));
+    assert_eq!(step(&ir, "deploy").needs.0, ["image/push"]);
+    let env = launch_env(&ir, "image/push", serde_json::json!({})).unwrap();
+    assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");
+
+    let ir = compile(&the_page_block(
+        SYNTAX_PAGE,
+        "build",
+        "build: [arm64-builders",
+    ));
     assert_eq!(
-        env_value(&built, "SCARAB_INDEX_LAYOUTS"),
-        format!(
-            "{} {digest}\n{} {digest}\n",
-            layout_path('a'),
-            layout_path('b')
-        )
+        step(&ir, BUILD_STEP).placement_profiles.compiled().unwrap(),
+        ["arm64-builders".to_string(), "build-cache".to_string()]
+    );
+    assert_eq!(
+        step(&ir, "image/push")
+            .placement_profiles
+            .compiled()
+            .unwrap(),
+        ["ecr-push".to_string()]
     );
 
-    let pipeline = the_page_block(SYNTAX_PAGE, "build-multiarch", "deploy");
-    let ir = scarab_pipeline::compile_with_libraries(&pipeline, &the_libraries())
-        .unwrap_or_else(|e| panic!("the Pipeline compiles: {e:?}\n{pipeline}"));
-    let deploy = ir.steps.iter().find(|s| s.id == "deploy").unwrap();
-    assert_eq!(deploy.needs.0, ["app/push"]);
+    let ir = compile(&the_page_block(SYNTAX_PAGE, "build", "platforms:"));
+    assert_eq!(step(&ir, "deploy").needs.0, ["app/push"]);
+    let env = launch_env(&ir, "app/push", serde_json::json!({})).unwrap();
+    assert_eq!(env_value(&env, "SCARAB_PUSH"), "true");
     for (id, builders) in [(AMD, "amd64-builders"), (ARM, "arm64-builders")] {
-        let build = ir.steps.iter().find(|s| s.id == id).unwrap();
         assert_eq!(
-            build.placement_profiles.compiled().unwrap(),
+            step(&ir, id).placement_profiles.compiled().unwrap(),
             [builders.to_string()],
             "{id}"
         );
@@ -768,5 +708,5 @@ async fn the_page_multiarch_step_runs_with_ecr_push_on_the_push_step_only() {
         .unwrap()
         .unwrap();
     let auth = push.registry_auth.expect("registry_auth");
-    assert_eq!(auth.library, Some(content_hash(MULTIARCH)));
+    assert_eq!(auth.library, Some(content_hash(BUILD)));
 }
