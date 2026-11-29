@@ -289,6 +289,21 @@ if [ "$SCARAB_WORKSPACE_TOKEN_SECRET" = "${SCARAB_RESULTS_TOKEN_SECRET:-}" ]; th
   exit 1
 fi
 
+# ---------------------------------------------------------------------------
+# The OAuth refresh key (values.yaml turns the OAuth server on for the MCP
+# plugin). Generated once and kept on disk like the workspace token secret:
+# a new key on each deploy would end every connected app's refresh.
+# ---------------------------------------------------------------------------
+OAUTH_REFRESH_KEY_FILE="$HERE/.oauth-refresh-key"
+if [ -z "${SCARAB_OAUTH_REFRESH_KEY:-}" ]; then
+  if [ ! -f "$OAUTH_REFRESH_KEY_FILE" ]; then
+    head -c 32 /dev/urandom | base64 | tr -d '\n' > "$OAUTH_REFRESH_KEY_FILE"
+    chmod 600 "$OAUTH_REFRESH_KEY_FILE"
+    echo "==> generated an OAuth refresh key at deploy/demo-oracle/.oauth-refresh-key"
+  fi
+  SCARAB_OAUTH_REFRESH_KEY="$(cat "$OAUTH_REFRESH_KEY_FILE")"
+fi
+
 # GitHub App PEM at BOOT rather than a post-boot PUT /v1/secrets: the PEM is
 # mounted from a k8s Secret this script maintains from .env, so a wiped or
 # restored DB no longer loses the App credential — only the installation
@@ -344,6 +359,7 @@ secrets:
   githubWebhookSecret: "${SCARAB_GITHUB_WEBHOOK_SECRET:-}"
   resultsTokenSecret: "${SCARAB_RESULTS_TOKEN_SECRET:-}"
   workspaceTokenSecret: "${SCARAB_WORKSPACE_TOKEN_SECRET}"
+  oauthRefreshKey: "${SCARAB_OAUTH_REFRESH_KEY}"
   s3AccessKey: "${SCARAB_S3_ACCESS_KEY}"
   s3SecretKey: "${SCARAB_S3_SECRET_KEY}"
   # The client secret never passes through helm values — the chart wires it in

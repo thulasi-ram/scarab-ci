@@ -46,6 +46,9 @@
 # per deploy would invalidate every in-flight Step's credential mid-run. Its `.env` needs no
 # entry here — the `.env` rule above already covers it.
 /deploy/demo-oracle/.workspace-token-secret
+# The OAuth refresh key deploy.sh generates once: a new one ends every connected
+# app's refresh.
+/deploy/demo-oracle/.oauth-refresh-key
 
 # `.cargo/config.toml` IS tracked — repo-level build settings belong in version
 # control. `cargo login` writes a registry token next to it, and that must never

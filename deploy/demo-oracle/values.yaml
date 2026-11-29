@@ -193,3 +193,16 @@ service:
 # render would fail. /metrics is still served — port-forward it if you want it.
 serviceMonitor:
   enabled: false
+
+# The MCP plugin, so an app such as claude.ai can read the demo's Runs. Its
+# endpoint needs the OAuth server; deploy.sh sets secrets.oauthRefreshKey from
+# .oauth-refresh-key, and scarab.publicUrl from .env. Only this image
+# repository may run as a plugin; an org admin still installs it, pinned by
+# digest, with a passkey.
+oauthServer:
+  enabled: true
+
+plugins:
+  enabled: true
+  trustedPublishers:
+    - ghcr.io/scarab-ci/plugin-mcp
