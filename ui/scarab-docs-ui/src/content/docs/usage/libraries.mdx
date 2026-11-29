@@ -211,11 +211,14 @@ to keep Pipelines unchanged.
 
 ## Install Scarab's build library
 
-`lib:thulasi-ram::scarab-ci::build` builds an image with rootless BuildKit and pushes it with crane
-([Building an image](/scarab-ci/usage/pipeline-syntax/#building-an-image)). It is the file
-`libs/build.yaml` in Scarab's repository. It has two steps: `image` builds in the build sandbox
-and holds no registry credential, and `push` pushes and holds it. Install it the same way as the
-clone library, then give its source the trust its steps need:
+`lib:thulasi-ram::scarab-ci::build` builds an image with rootless BuildKit, for the node's own
+platform or for each platform you list, and pushes it with crane
+([Building an image](/scarab-ci/usage/pipeline-syntax/#building-an-image),
+[Building a multi-architecture image](/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)).
+It is the file `libs/build.yaml` in Scarab's repository. Its matrix step `build` has one instance
+per platform, each building in the build sandbox with no registry credential; its step `push`
+pushes and holds the credential. Install it the same way as the clone library, then give its
+source the trust its steps need:
 
 1. Settings › Libraries › **Install library**, with the file
    `github.com/thulasi-ram/scarab-ci//libs/build.yaml` and a Scarab release tag as the ref.
@@ -229,29 +232,53 @@ clone library, then give its source the trust its steps need:
    `REGISTRY_AUTH` secret. Without that the push runs anonymously and fails at a registry that
    needs a login. To push to the forge's own registry (GHCR, the Forgejo package registry) with
    no `REGISTRY_AUTH` secret, also trust its source with forge credentials
-   ([below](#trusting-a-library-with-forge-credentials)). The build step never receives a
-   credential, so it pulls only public base images, unless a placement profile logs its Pod in
-   to ECR ([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
+   ([below](#trusting-a-library-with-forge-credentials)). The build steps never receive a
+   credential, so they pull only public base images, unless a placement profile logs their Pods
+   in to ECR ([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
 5. If a placement profile grants push access (a ServiceAccount with a push role, say), the
    operator marks it `registry_auth_only: true`, and Pipelines route it to the push step with
-   `placement_profiles: { push: [<profile>] }`. Scarab applies a marked profile only to that step,
+   `placement_profiles: { push: [<profile>] }`, beside `build: [...]` or a coordinate key for
+   each build step. Scarab applies a marked profile only to that step,
    and only when the launch found that step eligible for a registry credential (step 4, in a Run
    that is not a fork pull request), whether or not a `REGISTRY_AUTH` secret exists
-   ([Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)).
+   ([Placement & resources](/scarab-ci/usage/pipeline-syntax/#placement--resources)). Named on a
+   build step it fails that step's launch.
 
 The push step runs as uid 1000 (`security: { run_as_user: 1000 }`), not as root, so an org
 Policy that denies run-as-root does not refuse it.
 
-`push: true` needs the server to collect step results: the push step checks the layout against
-the build step's `image` result, and refuses (exit 2) when there is none. Set the chart value
-`secrets.resultsTokenSecret`. An earlier version of the library pushed without the check, with a
-warning; upgrading it on a server with no results token secret makes every push fail
-([`push: true` needs step results](/scarab-ci/usage/pipeline-syntax/#building-an-image)).
+`push: true` needs the server to collect step results: the push step checks each layout against
+its build step's `image` result, and refuses (exit 2) when there is none. Set the chart value
+`secrets.resultsTokenSecret` ([`push: true` needs step results](/scarab-ci/usage/pipeline-syntax/#building-an-image)).
 
 The library pins the rootless BuildKit image and the crane image by digest. A newer BuildKit or
 crane is a new version of the file: upgrade the installation, and trust carries over because the
 source is the same. To run a different builder, or BuildKit with other flags, install your own
 library and trust its source instead. It gets the sandbox on the same terms as Scarab's.
+
+**Upgrading from the version with an `image` step.** The library's build step was `image`; it is
+now the matrix step `build`, with one instance per platform. After the upgrade:
+
+- Step ids change: `<id>/image` becomes `<id>/build[arch=native]` (or one id per listed
+  platform). A Policy or a step that names the old id needs the new one. `<id>/push` is unchanged.
+- A placement map that names `image:` fails to compile, and the error names the step `image`.
+  Write `build:` instead (or `"build[arch=native]":`).
+- `outputs.<id>.image` (BuildKit's metadata) is gone: a matrix step's results cannot be exported,
+  and reading it is a compile error. Read `outputs.<id>.push` for the pushed digest.
+- Every Pipeline that invokes the library compiles to IR version 4, so upgrade every server
+  replica before you upgrade the library. A server older than 0.8.0 cannot read IR version 4 and
+  refuses each Run that invokes it ([below](#a-matrix-from-an-input)). To roll the server back,
+  first put the library back to its earlier version.
+
+**Replacing build-multiarch, build-layout and image-index.** Scarab's releases had three more
+image libraries, `libs/build-multiarch.yaml`, `libs/build-layout.yaml` and
+`libs/image-index.yaml`. The build library now does what they did, and they are no longer in
+Scarab's repository. Trust is kept per source, so the trust you gave their sources does not
+reach `libs/build.yaml`: trust it as above. Then change each Pipeline that invokes them
+([Building a multi-architecture image](/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)),
+and remove the three installations ([Remove](#remove)). An `ecr-push` Policy that lists their
+sources needs only `libs/build.yaml`
+([Pushing images to Amazon ECR](/scarab-ci/usage/pushing-to-ecr/#an-org-policy-optional)).
 
 **Upgrading from the `build` step kind.** The release that ships this library removes the
 `build:` step kind, with no release in between that accepts both. A Pipeline with a `build:` step
@@ -270,114 +297,14 @@ written from the step's own `build:`, `needs`, `when`, `timeout`, `resources` an
   with: { context: ., dockerfile: Dockerfile, image: ghcr.io/acme/app:1.2.0, push: true }
 ```
 
-`${{ outputs.image.image }}` reads the same result as before: BuildKit's metadata, whose
-`containerimage.digest` is the digest of the image built. `${{ outputs.image.push }}` is new: the
-pushed reference and digest, set only when the image was pushed; deploy by
-`outputs.image.push.digest`. A step that reads `outputs.image.image` also receives the build
-step's workspace, image layout included. `cache: registry` is gone, because
-writing a registry cache needs the push credential in the build step; use `cache: s3` or no
-cache. A step of a Run created before the upgrade that has not launched yet fails when it would
-launch, and again on each retry or rerun, with the same replacement; start a new Run once the
-Pipeline is changed. A Pipeline that fails its check creates no Run and posts no commit status
-yet; the error shows in the repository's Runs list in Scarab.
-
-## Install Scarab's image index library
-
-`lib:thulasi-ram::scarab-ci::image-index` joins images built for different architectures into one
-multi-architecture image with crane
-([Joining images into one multi-architecture image](/scarab-ci/usage/pipeline-syntax/#joining-images-into-one-multi-architecture-image)).
-It is the file `libs/image-index.yaml` in Scarab's repository. Its one step, `index`, pushes the
-images that build layout steps left in the workspace (`layouts`) and the index, so it holds the
-registry credential. It needs no build sandbox.
-
-1. Settings › Libraries › **Install library**, with the file
-   `github.com/thulasi-ram/scarab-ci//libs/image-index.yaml` and a Scarab release tag as the ref.
-2. Keep the default name, `thulasi-ram::scarab-ci::image-index`. Review the file and install it.
-   Confirm with your passkey.
-3. Trust its source with the registry credential
-   ([below](#trusting-a-library-with-the-registry-credential)). Without that the step runs
-   anonymously, and the push fails at a registry that needs a login. To push to the forge's own
-   registry with no `REGISTRY_AUTH` secret, also trust its source with forge credentials. Trust
-   given to the build library's source does not reach this one: each source is trusted on its
-   own.
-4. A placement profile marked `registry_auth_only` (an ECR push role, say) reaches the step from
-   a plain list, `placement_profiles: [<profile>]`, since the library has no other step.
-
-The step runs as uid 1000 and pins the same crane image as the build library, by digest.
-
-**Upgrading from a version without `layouts`.** Earlier versions read only images already in a
-registry (`images`), and their header said the step reads nothing from the workspace. Many orgs
-trusted the source with the registry credential on that basis. Trust is kept per source, so it
-carries over to the upgrade, and with `layouts` the upgraded step reads image layouts from the
-workspace and uploads them to the registry under that trust. It still runs no code from your
-repository, and it checks each layout before it uploads anything (only directories and regular
-files, no symlink, the manifest and every blob it names hash to their names, the manifest is the
-digest its `layouts` line gives). The image index library pushes whatever layout its `layouts`
-lines name: any step of the Pipeline, a plain `run:` step included, can write a layout under
-`/workspace/.scarab-build/` and name its digest, so the digest check shows the layout was not
-changed after it was named, not that a build step made it. The upgrade's review page lists the registry credential under **Trust**, and you
-tick it to carry it over. A Pipeline that passes only `image` and `images` gets the same registry
-calls as before and no workspace read.
-
-## Install Scarab's build layout library
-
-`lib:thulasi-ram::scarab-ci::build-layout` is the build library's build step without its push
-step: it builds an image with rootless BuildKit and leaves it in the workspace as an OCI image
-layout for the image index library to push
-([Joining images into one multi-architecture image](/scarab-ci/usage/pipeline-syntax/#joining-images-into-one-multi-architecture-image)).
-It is the file `libs/build-layout.yaml` in Scarab's repository. Its one step holds no credential
-and pushes nothing.
-
-1. Settings › Libraries › **Install library**, with the file
-   `github.com/thulasi-ram/scarab-ci//libs/build-layout.yaml` and a Scarab release tag as the ref.
-2. Keep the default name, `thulasi-ram::scarab-ci::build-layout`. Review the file and install it.
-   Confirm with your passkey.
-3. Trust its source for the build sandbox
-   ([below](#trusting-a-library-for-the-build-sandbox)). It needs no registry credential trust,
-   and should not be given one.
-
-Never route a profile that grants push access to its step: the step runs your Dockerfile.
-
-## Install Scarab's multi-architecture build library
-
-`lib:thulasi-ram::scarab-ci::build-multiarch` builds an image once per platform its `platforms`
-input names (`linux/amd64` and `linux/arm64` by default), each on a node of that architecture,
-and pushes every image, their tags and the index from one step
-([Building a multi-architecture image](/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)).
-It is the file `libs/build-multiarch.yaml` in Scarab's repository. Its matrix step `build` (one
-instance per platform) builds in the build sandbox and holds no credential; its step `push` holds
-the registry credential.
-It holds its own copy of the build and index scripts and invokes no other library, so you review
-the whole of it at install.
-
-1. Settings › Libraries › **Install library**, with the file
-   `github.com/thulasi-ram/scarab-ci//libs/build-multiarch.yaml` and a Scarab release tag as the
-   ref.
-2. Keep the default name, `thulasi-ram::scarab-ci::build-multiarch`. Review the file and install
-   it. Confirm with your passkey.
-3. Trust its source for the build sandbox
-   ([below](#trusting-a-library-for-the-build-sandbox)). Without that, a Run that invokes it is
-   refused with the reason.
-4. Trust its source with the registry credential
-   ([below](#trusting-a-library-with-the-registry-credential)). To push to the forge's own
-   registry with no `REGISTRY_AUTH` secret, also trust it with forge credentials. Trust given to
-   the build or image index library's source does not reach this one.
-5. A profile marked `registry_auth_only` goes to the push step with the map form, beside a
-   coordinate key for each build instance:
-   `placement_profiles: { "build[arch=linux/amd64]": [...], "build[arch=linux/arm64]": [...], push: [<profile>] }`.
-   Named on a build instance it fails that instance's launch.
-
-**Upgrading from the version with fixed `amd64` and `arm64` steps.** Those steps are now
-instances of `build`. After the upgrade, a Pipeline whose invoke names `amd64:` or `arm64:` in its
-placement map fails to compile, and the error names the coordinate key to write
-(`"build[arch=linux/amd64]"`). Change the Pipelines that invoke it in the same change as the
-upgrade, or upgrade first and fix each Pipeline the error names. Upgrade every server replica
-before you upgrade the library: an older server cannot parse its matrix and refuses each Run
-that invokes it ([below](#a-matrix-from-an-input)). To roll the server back, first put the
-library back to its earlier version.
-
-The push step runs as uid 1000. The library pins the same BuildKit and crane images as the build
-library, by digest.
+`${{ outputs.image.push }}` holds the pushed reference and digest, set only when the image was
+pushed; deploy by `outputs.image.push.digest`. The step kind's `image` result (BuildKit's
+metadata) has no replacement. `cache: registry` is gone, because writing a registry cache needs
+the push credential in a build step; use `cache: s3` or no cache. A step of a Run created before
+the upgrade that has not launched yet fails when it would launch, and again on each retry or
+rerun, with the same replacement; start a new Run once the Pipeline is changed. A Pipeline that
+fails its check creates no Run and posts no commit status yet; the error shows in the
+repository's Runs list in Scarab.
 
 ## Trusting a library with forge credentials
 
@@ -461,7 +388,8 @@ credential**.
 ## A matrix from an input
 
 For library authors. A library step's matrix dimension may be one input instead of a literal
-list, so the caller chooses how many instances the step has. `build-multiarch` uses it:
+list, so the caller chooses how many instances the step has. Scarab's build library uses it for
+`platforms`. A shorter example:
 
 ```yaml
 kind: library

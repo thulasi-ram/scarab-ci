@@ -503,7 +503,7 @@ step from a library the org trusts with the registry credential, not a fork pull
 request);
 named on any other step it fails that step's launch, and on a fork's push step it
 is left out. For `lib:thulasi-ram::scarab-ci::build`, route it to the push step:
-`placement_profiles: { image: [arm64], push: [ecr-push] }`. A marked profile
+`placement_profiles: { build: [arm64], push: [ecr-push] }`. A marked profile
 cannot also be `default: true`; the server refuses that config at boot.
 
 **`baseline` and `k8s` are Pod fragments, not pod-spec fragments.** They are
@@ -627,6 +627,35 @@ the old count until the release is upgraded.
 The StatefulSet's `serviceName` is unchanged, so upgrading needs no migration.
 
 > **Unverified in this chart version:** per-availability-zone placement.
+
+### Upgrading from 0.9.0: one build library
+
+No migration. The build library, `libs/build.yaml`, now does what
+`libs/build-multiarch.yaml`, `libs/build-layout.yaml` and
+`libs/image-index.yaml` did, and those three files are gone from Scarab's
+repository. The changes take effect when an org admin re-installs
+`libs/build.yaml` at this release's commit.
+
+- **Order: servers first, then the library.** Every Pipeline that invokes the
+  new build library compiles to IR version 4, with one platform too, because
+  the library reads its build steps as a list. Upgrade every server replica
+  before an org re-installs the library. A server older than 0.8.0 cannot read
+  IR version 4 and refuses each Run that invokes the library. To roll the
+  server back, first put the library back to its earlier version.
+- **Step ids and placement keys change.** The build step `<id>/image` is now
+  `<id>/build[arch=native]` (one id per platform when `platforms` lists
+  them). A placement map that names `image:` fails to compile; write
+  `build:`. `<id>/push` and `push:` are unchanged.
+- **`outputs.<id>.image` is gone.** Read `outputs.<id>.push`, set only when
+  the image was pushed.
+- **The removed libraries.** Change each Pipeline that invokes
+  `build-multiarch` to invoke the build library with
+  `platforms: linux/amd64,linux/arm64` and `push: true`; one invoke with the
+  platforms listed replaces `build-layout` builds joined by `image-index`
+  with `layouts`. `image-index` with `images` has no replacement yet. Then
+  remove the three installations. Trust given to their sources does not reach
+  `libs/build.yaml`: trust it for the build sandbox, and with the registry
+  credential to push.
 
 ### Upgrading from 0.8.4: Fork Run approval
 

@@ -214,7 +214,8 @@ build library's source is not trusted for the build sandbox:
 4. Org settings > Libraries > Install: fetch
    `github.com/thulasi-ram/scarab-ci//libs/build.yaml@<commit>` the same way
    and install it under its default name, `thulasi-ram::scarab-ci::build`. The
-   dogfood pipeline's `build` step invokes it: `build/image` builds and `build/push` pushes.
+   dogfood pipeline's `build` step invokes it: `build/build[arch=native]` builds and
+   `build/push` would push.
 5. On the build library's page, trust its source,
    `github.com/thulasi-ram/scarab-ci//libs/build.yaml`, for the build sandbox.
    The dogfood build does not push (its push Step exits without pushing), so
