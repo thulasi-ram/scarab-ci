@@ -1,0 +1,1154 @@
+//! Identity fakes: the authenticator, sessions, API tokens, identities,
+//! RBAC grants and OAuth state.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use scarab_identity::{Authenticator, IdentityError, Principal, Session, SessionStore};
+
+/// An [`Authenticator`] that maps a seeded credential string to a [`Principal`]
+/// — the login boundary mocked for tests (no real OAuth round-trip).
+#[derive(Default)]
+pub struct FakeAuthenticator {
+    principals: Mutex<HashMap<String, Principal>>,
+}
+
+impl FakeAuthenticator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seed `credential` to resolve to `principal`.
+    pub fn with_credential(self, credential: impl Into<String>, principal: Principal) -> Self {
+        self.principals
+            .lock()
+            .unwrap()
+            .insert(credential.into(), principal);
+        self
+    }
+}
+
+#[async_trait]
+impl Authenticator for FakeAuthenticator {
+    async fn authenticate(&self, credential: &str) -> Result<Principal, IdentityError> {
+        self.principals
+            .lock()
+            .unwrap()
+            .get(credential)
+            .cloned()
+            .ok_or(IdentityError::AuthFailed)
+    }
+}
+
+/// An in-memory [`SessionStore`] with the Postgres adapter's semantics:
+/// keyed by `session_id_hash(id)`, the id itself never held (git-bug
+/// 51d6bcb); `get` hands back the id it was asked for.
+#[derive(Default)]
+pub struct InMemorySessions {
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+impl InMemorySessions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl SessionStore for InMemorySessions {
+    async fn put(&self, session: &Session) -> Result<(), IdentityError> {
+        let stored = Session {
+            id: String::new(),
+            ..session.clone()
+        };
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(scarab_identity::session_id_hash(&session.id), stored);
+        Ok(())
+    }
+
+    async fn get(&self, id: &str) -> Result<Option<Session>, IdentityError> {
+        Ok(self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&scarab_identity::session_id_hash(id))
+            .map(|s| Session {
+                id: id.to_string(),
+                ..s.clone()
+            }))
+    }
+
+    async fn delete(&self, id: &str) -> Result<(), IdentityError> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .remove(&scarab_identity::session_id_hash(id));
+        Ok(())
+    }
+}
+
+/// An in-memory [`scarab_identity::ApiTokenStore`] with the same semantics as
+/// the Postgres adapter: keyed on the hash of the plaintext (never the
+/// plaintext), revocation idempotent-but-honest, and `touch` monotonic in
+/// `last_used_at` while it always adds its `uses` to the count.
+#[derive(Default)]
+pub struct InMemoryApiTokens {
+    /// hash → record. The hash is the key here for the same reason it is the
+    /// unique index there: lookup by digest is the whole verification step.
+    tokens: Mutex<HashMap<String, scarab_identity::ApiToken>>,
+}
+
+impl InMemoryApiTokens {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
+    async fn put(
+        &self,
+        token: &scarab_identity::ApiToken,
+        hash: &str,
+    ) -> Result<(), IdentityError> {
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(hash.to_string(), token.clone());
+        Ok(())
+    }
+
+    async fn by_hash(
+        &self,
+        plain_hash: &str,
+        restricted_hash: &str,
+    ) -> Result<Option<scarab_identity::ApiToken>, IdentityError> {
+        // The Postgres adapter's rule: a row matches only under the hash its
+        // restrictions call for.
+        let tokens = self.tokens.lock().unwrap();
+        let plain = tokens.get(plain_hash).filter(|t| !t.is_restricted());
+        let restricted = tokens.get(restricted_hash).filter(|t| t.is_restricted());
+        Ok(plain.or(restricted).cloned())
+    }
+
+    async fn by_id(&self, id: &str) -> Result<Option<scarab_identity::ApiToken>, IdentityError> {
+        Ok(self
+            .tokens
+            .lock()
+            .unwrap()
+            .values()
+            .find(|t| t.id == id)
+            .cloned())
+    }
+
+    async fn list(&self, org: &str) -> Result<Vec<scarab_identity::ApiToken>, IdentityError> {
+        let mut out: Vec<scarab_identity::ApiToken> = self
+            .tokens
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|t| t.scope.org() == org)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn list_owned(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<scarab_identity::ApiToken>, IdentityError> {
+        let mut out: Vec<scarab_identity::ApiToken> = self
+            .tokens
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|t| t.owner_subject == owner)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, IdentityError> {
+        let mut rows = self.tokens.lock().unwrap();
+        let Some(t) = rows.values_mut().find(|t| t.id == id) else {
+            return Ok(false);
+        };
+        if t.revoked_at.is_some() {
+            return Ok(false);
+        }
+        t.revoked_at = Some(now_ms);
+        Ok(true)
+    }
+
+    async fn touch(&self, id: &str, now_ms: i64, uses: u64) -> Result<(), IdentityError> {
+        let mut rows = self.tokens.lock().unwrap();
+        if let Some(t) = rows.values_mut().find(|t| t.id == id) {
+            if t.last_used_at.is_none_or(|prev| prev < now_ms) {
+                t.last_used_at = Some(now_ms);
+            }
+            t.use_count = t.use_count.saturating_add(uses);
+        }
+        Ok(())
+    }
+}
+
+/// An in-memory [`scarab_identity::IdentityStore`] with the Postgres adapter's
+/// rules (ADR-0069, ADR-0080): an identity is keyed by `(provider,
+/// external_id)`, a new one always mints a NEW Principal with a new id, and a
+/// handle is never re-minted, in any case. Ids come from a counter, not a
+/// CSPRNG: a fake needs them distinct, not secret.
+#[derive(Default)]
+pub struct InMemoryIdentities {
+    inner: Mutex<IdentitiesState>,
+}
+
+#[derive(Default)]
+struct IdentitiesState {
+    /// id → record
+    principals: HashMap<String, scarab_identity::PrincipalRecord>,
+    /// (provider, external_id) → (principal id, identity)
+    identities: HashMap<(String, String), (String, scarab_identity::ProviderIdentity)>,
+    /// Ids of legacy placeholders (migration 0093) not adopted yet.
+    placeholders: std::collections::HashSet<String>,
+    minted: u64,
+}
+
+impl IdentitiesState {
+    fn next_id(&mut self) -> String {
+        self.minted += 1;
+        let mut bytes = [0u8; 16];
+        bytes[8..].copy_from_slice(&self.minted.to_be_bytes());
+        scarab_identity::principal_id_from_bytes(bytes)
+    }
+
+    fn handle_taken(&self, handle: &str) -> bool {
+        let lower = handle.to_lowercase();
+        self.principals
+            .values()
+            .any(|p| p.handle.to_lowercase() == lower)
+    }
+}
+
+impl InMemoryIdentities {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A claimed Principal whose **id is its handle**, pinned to
+    /// `identity`: for tests about grants and sessions that name people by
+    /// readable strings. Minted ids are `p_` + 32 hex (ADR-0080).
+    pub fn seed(&self, handle: &str, identity: &scarab_identity::ProviderIdentity) -> String {
+        let mut st = self.inner.lock().unwrap();
+        st.principals.insert(
+            handle.to_string(),
+            scarab_identity::PrincipalRecord {
+                id: handle.to_string(),
+                handle: handle.to_string(),
+                display_name: identity.display_name.clone(),
+                created_at: 0,
+                claimed_at: Some(0),
+                merged_into: None,
+            },
+        );
+        st.identities.insert(
+            (identity.provider.clone(), identity.external_id.clone()),
+            (handle.to_string(), identity.clone()),
+        );
+        handle.to_string()
+    }
+
+    /// A Principal with `handle` and no identity — what migration 0093
+    /// leaves for a pre-0052 binding subject that named nobody (ADR-0080 §6).
+    pub fn seed_placeholder(&self, handle: &str) -> String {
+        let mut st = self.inner.lock().unwrap();
+        let id = st.next_id();
+        st.principals.insert(
+            id.clone(),
+            scarab_identity::PrincipalRecord {
+                id: id.clone(),
+                handle: handle.to_string(),
+                display_name: None,
+                created_at: 0,
+                claimed_at: None,
+                merged_into: None,
+            },
+        );
+        st.placeholders.insert(id.clone());
+        id
+    }
+
+    fn pin_or_mint(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+        claim: bool,
+    ) -> scarab_identity::PrincipalRecord {
+        let mut st = self.inner.lock().unwrap();
+        let key = (identity.provider.clone(), identity.external_id.clone());
+        if let Some((id, held)) = st.identities.get(&key).cloned() {
+            let refreshed = if claim {
+                identity.clone()
+            } else {
+                scarab_identity::ProviderIdentity {
+                    handle: identity.handle.clone(),
+                    ..held
+                }
+            };
+            st.identities.insert(key, (id.clone(), refreshed));
+            if claim {
+                if let Some(p) = st.principals.get_mut(&id) {
+                    if identity.display_name.is_some() {
+                        p.display_name = identity.display_name.clone();
+                    }
+                    p.claimed_at.get_or_insert(now_ms);
+                }
+            }
+            return st.principals[&id].clone();
+        }
+        let adopt = (placeholder == scarab_identity::Placeholder::AdoptExact)
+            .then(|| {
+                st.principals
+                    .values()
+                    .find(|p| {
+                        p.handle == base_handle
+                            && st.placeholders.contains(&p.id)
+                            && p.claimed_at.is_none()
+                            && p.merged_into.is_none()
+                    })
+                    .map(|p| p.id.clone())
+            })
+            .flatten();
+        let id = match adopt {
+            Some(id) => {
+                st.placeholders.remove(&id);
+                let p = st.principals.get_mut(&id).expect("just found");
+                if identity.display_name.is_some() {
+                    p.display_name = identity.display_name.clone();
+                }
+                p.claimed_at = claim.then_some(now_ms);
+                id
+            }
+            None => {
+                let handle = (1..)
+                    .map(|n| scarab_identity::handle_candidate(base_handle, n))
+                    .find(|c| !st.handle_taken(c))
+                    .expect("an unbounded candidate sequence always has a free handle");
+                let id = st.next_id();
+                st.principals.insert(
+                    id.clone(),
+                    scarab_identity::PrincipalRecord {
+                        id: id.clone(),
+                        handle,
+                        display_name: identity.display_name.clone(),
+                        created_at: now_ms,
+                        claimed_at: claim.then_some(now_ms),
+                        merged_into: None,
+                    },
+                );
+                id
+            }
+        };
+        st.identities.insert(key, (id.clone(), identity.clone()));
+        st.principals[&id].clone()
+    }
+}
+
+#[async_trait]
+impl scarab_identity::IdentityStore for InMemoryIdentities {
+    async fn pinned(
+        &self,
+        provider: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, IdentityError> {
+        let st = self.inner.lock().unwrap();
+        Ok(st
+            .identities
+            .get(&(provider.to_string(), external_id.to_string()))
+            .map(|(id, _)| id.clone()))
+    }
+
+    async fn sign_in(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+    ) -> Result<scarab_identity::PrincipalRecord, IdentityError> {
+        Ok(self.pin_or_mint(identity, base_handle, placeholder, now_ms, true))
+    }
+
+    async fn pin(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+    ) -> Result<scarab_identity::PrincipalRecord, IdentityError> {
+        Ok(self.pin_or_mint(identity, base_handle, placeholder, now_ms, false))
+    }
+
+    /// Attach / already-linked / conflict, exactly as Postgres. A **merge**
+    /// is refused here: it rewrites bindings, approver lists, tokens and
+    /// sessions in one transaction across tables this fake cannot see, and a
+    /// fake that half-merged would let a test pass that production fails.
+    async fn link(
+        &self,
+        principal: &str,
+        identity: &scarab_identity::ProviderIdentity,
+        now_ms: i64,
+        _folded: &scarab_identity::FoldedPasskey,
+    ) -> Result<scarab_identity::LinkOutcome, IdentityError> {
+        let mut st = self.inner.lock().unwrap();
+        let key = (identity.provider.clone(), identity.external_id.clone());
+        let holder = st.identities.get(&key).map(|(p, _)| p.clone());
+        if holder.as_deref() == Some(principal) {
+            return Ok(scarab_identity::LinkOutcome::AlreadyLinked);
+        }
+        if let Some((_, (_, held))) = st
+            .identities
+            .iter()
+            .find(|((prov, _), (p, _))| prov == &identity.provider && p == principal)
+        {
+            return Err(IdentityError::Conflict(format!(
+                "you already have a {} account linked (`{}`) — unlink it first",
+                identity.provider, held.handle
+            )));
+        }
+        match holder {
+            None => {
+                st.identities
+                    .insert(key, (principal.to_string(), identity.clone()));
+                let _ = now_ms;
+                Ok(scarab_identity::LinkOutcome::Attached)
+            }
+            Some(from) => {
+                let held = st.identities.values().filter(|(p, _)| *p == from).count();
+                if held > 1 {
+                    let from = st
+                        .principals
+                        .get(&from)
+                        .map_or(from.clone(), |p| p.handle.clone());
+                    return Err(IdentityError::Conflict(format!(
+                        "that {} account belongs to `{from}`, which also signs in another way",
+                        identity.provider
+                    )));
+                }
+                Err(IdentityError::Issuance(
+                    "merging Principals needs the Postgres adapter (one transaction across \
+                     bindings, approvers, tokens and sessions)"
+                        .into(),
+                ))
+            }
+        }
+    }
+
+    async fn unlink(&self, principal: &str, provider: &str) -> Result<(), IdentityError> {
+        let mut st = self.inner.lock().unwrap();
+        let mine: Vec<_> = st
+            .identities
+            .iter()
+            .filter(|(_, (p, _))| p == principal)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let Some(key) = mine.iter().find(|(prov, _)| prov == provider).cloned() else {
+            return Err(IdentityError::Conflict(format!(
+                "no {provider} account is linked"
+            )));
+        };
+        if mine.len() == 1 {
+            return Err(IdentityError::Conflict(format!(
+                "{provider} is your only way to sign in — link another account first"
+            )));
+        }
+        st.identities.remove(&key);
+        Ok(())
+    }
+
+    async fn aliases_of(
+        &self,
+        id: &str,
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
+        let st = self.inner.lock().unwrap();
+        let mut out: Vec<scarab_identity::PrincipalRecord> = Vec::new();
+        let mut frontier = vec![id.to_string()];
+        while let Some(target) = frontier.pop() {
+            for p in st.principals.values() {
+                if p.merged_into.as_deref() == Some(target.as_str())
+                    && !out.iter().any(|o| o.id == p.id)
+                {
+                    out.push(p.clone());
+                    frontier.push(p.id.clone());
+                }
+            }
+        }
+        out.sort_by(|a, b| a.handle.cmp(&b.handle));
+        Ok(out)
+    }
+
+    async fn principal(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_identity::PrincipalRecord>, IdentityError> {
+        Ok(self.inner.lock().unwrap().principals.get(id).cloned())
+    }
+
+    async fn by_handle(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
+        let st = self.inner.lock().unwrap();
+        if let Some(p) = st.principals.values().find(|p| p.handle == handle) {
+            return Ok(vec![p.clone()]);
+        }
+        let lower = handle.to_lowercase();
+        let mut out: Vec<_> = st
+            .principals
+            .values()
+            .filter(|p| p.handle.to_lowercase() == lower)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.handle.cmp(&b.handle));
+        Ok(out)
+    }
+
+    async fn identities_of(
+        &self,
+        id: &str,
+    ) -> Result<Vec<scarab_identity::ProviderIdentity>, IdentityError> {
+        let st = self.inner.lock().unwrap();
+        let mut out: Vec<_> = st
+            .identities
+            .values()
+            .filter(|(p, _)| p == id)
+            .map(|(_, i)| i.clone())
+            .collect();
+        out.sort_by(|a, b| a.provider.cmp(&b.provider));
+        Ok(out)
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<scarab_identity::PrincipalMatch>, IdentityError> {
+        let q = query.to_lowercase();
+        let mut found: Vec<(String, String)> = {
+            let st = self.inner.lock().unwrap();
+            st.principals
+                .values()
+                .filter(|p| p.merged_into.is_none())
+                .filter(|p| {
+                    p.handle.to_lowercase().starts_with(&q)
+                        || p.display_name
+                            .as_deref()
+                            .is_some_and(|d| d.to_lowercase().contains(&q))
+                        || st
+                            .identities
+                            .values()
+                            .any(|(pid, i)| pid == &p.id && i.handle.to_lowercase().starts_with(&q))
+                })
+                .map(|p| (p.handle.clone(), p.id.clone()))
+                .collect()
+        };
+        found.sort();
+        found.truncate(limit);
+        let mut out = Vec::new();
+        for (_, id) in found {
+            let identities = scarab_identity::IdentityStore::identities_of(self, &id).await?;
+            let st = self.inner.lock().unwrap();
+            let p = &st.principals[&id];
+            out.push(scarab_identity::PrincipalMatch {
+                id: id.clone(),
+                handle: p.handle.clone(),
+                display_name: p.display_name.clone(),
+                claimed: p.claimed_at.is_some(),
+                identities,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// An in-memory [`scarab_identity::RbacStore`] with the same origin semantics
+/// as the Postgres adapter: native rows are authoritative (imports never
+/// clobber them), a native revoke is a tombstone imports cannot resurrect,
+/// and `role_of` applies Org→Project inheritance.
+#[derive(Default)]
+pub struct InMemoryRbac {
+    /// (subject, org, project) → (role, origin); project "" = org scope;
+    /// role None = native tombstone.
+    rows: Mutex<
+        HashMap<
+            (String, String, String),
+            (
+                Option<scarab_identity::Role>,
+                scarab_identity::BindingOrigin,
+            ),
+        >,
+    >,
+    /// (subject, org, project) → the provider an import row was seeded via
+    /// (ADR-0069 `imported_via`); absent = native, or pre-provenance.
+    via: Mutex<HashMap<(String, String, String), String>>,
+}
+
+impl InMemoryRbac {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn rbac_key(subject: &str, scope: &scarab_identity::Scope) -> (String, String, String) {
+    match scope {
+        scarab_identity::Scope::Org(org) => (subject.to_string(), org.clone(), String::new()),
+        scarab_identity::Scope::Project { org, name } => {
+            (subject.to_string(), org.clone(), name.clone())
+        }
+    }
+}
+
+#[async_trait]
+impl scarab_identity::RbacStore for InMemoryRbac {
+    async fn grant(
+        &self,
+        binding: &scarab_identity::Binding,
+        origin: scarab_identity::BindingOrigin,
+    ) -> Result<(), IdentityError> {
+        let key = rbac_key(&binding.subject, &binding.scope);
+        let mut rows = self.rows.lock().unwrap();
+        match origin {
+            scarab_identity::BindingOrigin::Native => {
+                rows.insert(key, (Some(binding.role), origin));
+            }
+            scarab_identity::BindingOrigin::Import => {
+                let native_owned = matches!(
+                    rows.get(&key),
+                    Some((_, scarab_identity::BindingOrigin::Native))
+                );
+                if !native_owned {
+                    rows.insert(key, (Some(binding.role), origin));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn revoke(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<(), IdentityError> {
+        self.rows.lock().unwrap().insert(
+            rbac_key(subject, scope),
+            (None, scarab_identity::BindingOrigin::Native),
+        );
+        Ok(())
+    }
+
+    async fn role_of(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<Option<scarab_identity::Role>, IdentityError> {
+        let rows = self.rows.lock().unwrap();
+        let exact = rows.get(&rbac_key(subject, scope)).and_then(|(r, _)| *r);
+        let org = rows
+            .get(&rbac_key(
+                subject,
+                &scarab_identity::Scope::Org(scope.org().to_string()),
+            ))
+            .and_then(|(r, _)| *r);
+        Ok(exact.max(org))
+    }
+
+    async fn max_role(
+        &self,
+        subject: &str,
+    ) -> Result<Option<scarab_identity::Role>, IdentityError> {
+        Ok(self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((s, _, _), _)| s == subject)
+            .filter_map(|(_, (role, _))| *role)
+            .max())
+    }
+
+    async fn bindings(
+        &self,
+        org: &str,
+    ) -> Result<Vec<(scarab_identity::Binding, scarab_identity::BindingOrigin)>, IdentityError>
+    {
+        let rows = self.rows.lock().unwrap();
+        let mut out: Vec<(scarab_identity::Binding, scarab_identity::BindingOrigin)> = rows
+            .iter()
+            .filter(|((_, o, _), (role, _))| o == org && role.is_some())
+            .map(|((subject, o, p), (role, origin))| {
+                (
+                    scarab_identity::Binding {
+                        subject: subject.clone(),
+                        scope: if p.is_empty() {
+                            scarab_identity::Scope::Org(o.clone())
+                        } else {
+                            scarab_identity::Scope::Project {
+                                org: o.clone(),
+                                name: p.clone(),
+                            }
+                        },
+                        role: role.unwrap(),
+                    },
+                    *origin,
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.subject.cmp(&b.0.subject));
+        Ok(out)
+    }
+
+    async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, IdentityError> {
+        let orgs: std::collections::BTreeSet<String> = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((s, _, _), (role, _))| s == subject && role.is_some())
+            .map(|((_, org, _), _)| org.clone())
+            .collect();
+        Ok(orgs.into_iter().collect())
+    }
+
+    async fn import_seeds(
+        &self,
+        scope: &scarab_identity::Scope,
+        via: &str,
+        seeds: &[(String, scarab_identity::Role)],
+        prune: bool,
+    ) -> Result<u64, IdentityError> {
+        let mut rows = self.rows.lock().unwrap();
+        let mut vias = self.via.lock().unwrap();
+        for (subject, role) in seeds {
+            let key = rbac_key(subject, scope);
+            if !matches!(
+                rows.get(&key),
+                Some((_, scarab_identity::BindingOrigin::Native))
+            ) {
+                rows.insert(
+                    key.clone(),
+                    (Some(*role), scarab_identity::BindingOrigin::Import),
+                );
+                vias.insert(key, via.to_string());
+            }
+        }
+        let mut pruned = 0;
+        if prune {
+            let (_, org, project) = rbac_key("", scope);
+            let doomed: Vec<_> = rows
+                .iter()
+                .filter(|((s, o, p), (_, origin))| {
+                    o == &org
+                        && p == &project
+                        && *origin == scarab_identity::BindingOrigin::Import
+                        && vias
+                            .get(&(s.clone(), o.clone(), p.clone()))
+                            .is_none_or(|v| v == via)
+                        && !seeds.iter().any(|(keep, _)| keep == s)
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in doomed {
+                rows.remove(&k);
+                vias.remove(&k);
+                pruned += 1;
+            }
+        }
+        Ok(pruned)
+    }
+
+    async fn drop_imports(&self, subject: &str, via: &str) -> Result<u64, IdentityError> {
+        let mut rows = self.rows.lock().unwrap();
+        let mut vias = self.via.lock().unwrap();
+        let doomed: Vec<_> = rows
+            .iter()
+            .filter(|((s, o, p), (_, origin))| {
+                s == subject
+                    && *origin == scarab_identity::BindingOrigin::Import
+                    && vias
+                        .get(&(s.clone(), o.clone(), p.clone()))
+                        .map(String::as_str)
+                        == Some(via)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &doomed {
+            rows.remove(k);
+            vias.remove(k);
+        }
+        Ok(doomed.len() as u64)
+    }
+}
+
+/// An in-memory [`scarab_identity::OAuthStore`] with the Postgres adapter's
+/// rules: a code is spent once, only before it expires and only by its
+/// client, redirect and challenge; a rotation moves only the generation and
+/// access token it names; one retry per rotation; a revocation happens once
+/// and revokes every access token minted for the grant. Access tokens go
+/// into the [`InMemoryApiTokens`] it was given.
+#[derive(Default)]
+pub struct InMemoryOAuth {
+    state: Mutex<InMemoryOAuthState>,
+    tokens: Arc<InMemoryApiTokens>,
+}
+
+#[derive(Default)]
+struct InMemoryOAuthState {
+    hosts: Vec<scarab_identity::OAuthClientMetadataHost>,
+    /// code hash → (code, consumed).
+    codes: HashMap<String, (scarab_identity::OAuthAuthorizationCode, bool)>,
+    grants: HashMap<String, scarab_identity::OAuthGrant>,
+    /// access token id → the grant it was minted for.
+    token_grants: HashMap<String, String>,
+}
+
+impl InMemoryOAuth {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// One whose access tokens are stored in `tokens`, the store the server
+    /// authenticates with.
+    pub fn with_api_tokens(tokens: Arc<InMemoryApiTokens>) -> Self {
+        Self {
+            state: Mutex::default(),
+            tokens,
+        }
+    }
+
+    /// Revoke every live access token minted for one of `grant_ids`.
+    fn revoke_grant_tokens(&self, st: &InMemoryOAuthState, grant_ids: &[String], now_ms: i64) {
+        let mut tokens = self.tokens.tokens.lock().unwrap();
+        for t in tokens.values_mut() {
+            let of_grant = st
+                .token_grants
+                .get(&t.id)
+                .is_some_and(|g| grant_ids.contains(g));
+            if of_grant && t.revoked_at.is_none() {
+                t.revoked_at = Some(now_ms);
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl scarab_identity::OAuthStore for InMemoryOAuth {
+    async fn client_metadata_hosts(
+        &self,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::OAuthClientMetadataHost>, IdentityError> {
+        let mut out: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
+            .filter(|h| h.org == org)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.host.cmp(&b.host));
+        Ok(out)
+    }
+
+    async fn put_client_metadata_host(
+        &self,
+        host: &scarab_identity::OAuthClientMetadataHost,
+    ) -> Result<(), IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        if !st
+            .hosts
+            .iter()
+            .any(|h| h.org == host.org && h.host == host.host)
+        {
+            st.hosts.push(host.clone());
+        }
+        Ok(())
+    }
+
+    async fn delete_client_metadata_host(
+        &self,
+        org: &str,
+        host: &str,
+        now_ms: i64,
+    ) -> Result<bool, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.hosts.len();
+        st.hosts.retain(|h| !(h.org == org && h.host == host));
+        if st.hosts.len() == before {
+            return Ok(false);
+        }
+        let mut revoked = Vec::new();
+        for g in st.grants.values_mut() {
+            if g.org == org && g.client_host == host && g.revoked_at.is_none() {
+                g.revoked_at = Some(now_ms);
+                g.revoked_reason = Some("client metadata host removed".to_string());
+                revoked.push(g.id.clone());
+            }
+        }
+        self.revoke_grant_tokens(&st, &revoked, now_ms);
+        Ok(true)
+    }
+
+    async fn put_authorization_code(
+        &self,
+        code: &scarab_identity::OAuthAuthorizationCode,
+        code_hash: &str,
+    ) -> Result<(), IdentityError> {
+        self.state
+            .lock()
+            .unwrap()
+            .codes
+            .insert(code_hash.to_string(), (code.clone(), false));
+        Ok(())
+    }
+
+    async fn consume_authorization_code(
+        &self,
+        code_hash: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_challenge: &str,
+        now_ms: i64,
+    ) -> Result<Option<scarab_identity::OAuthAuthorizationCode>, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        match st.codes.get_mut(code_hash) {
+            Some((code, consumed))
+                if !*consumed
+                    && code.expires_at > now_ms
+                    && code.client_id == client_id
+                    && code.redirect_uri == redirect_uri
+                    && code.code_challenge == code_challenge =>
+            {
+                *consumed = true;
+                Ok(Some(code.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn pending_authorization_code(
+        &self,
+        code_hash: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_challenge: &str,
+        now_ms: i64,
+    ) -> Result<Option<scarab_identity::OAuthAuthorizationCode>, IdentityError> {
+        let st = self.state.lock().unwrap();
+        Ok(match st.codes.get(code_hash) {
+            Some((code, false))
+                if code.expires_at > now_ms
+                    && code.client_id == client_id
+                    && code.redirect_uri == redirect_uri
+                    && code.code_challenge == code_challenge =>
+            {
+                Some(code.clone())
+            }
+            _ => None,
+        })
+    }
+
+    async fn replayed_authorization_code(
+        &self,
+        code_hash: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_challenge: &str,
+    ) -> Result<Option<String>, IdentityError> {
+        let st = self.state.lock().unwrap();
+        Ok(match st.codes.get(code_hash) {
+            Some((code, true))
+                if code.client_id == client_id
+                    && code.redirect_uri == redirect_uri
+                    && code.code_challenge == code_challenge =>
+            {
+                Some(code.grant_id.clone())
+            }
+            _ => None,
+        })
+    }
+
+    async fn delete_expired_authorization_codes(&self, now_ms: i64) -> Result<u64, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.codes.len();
+        st.codes.retain(|_, (c, _)| c.expires_at > now_ms);
+        Ok((before - st.codes.len()) as u64)
+    }
+
+    async fn put_oauth_grant(
+        &self,
+        grant: &scarab_identity::OAuthGrant,
+    ) -> Result<(), IdentityError> {
+        self.state
+            .lock()
+            .unwrap()
+            .grants
+            .insert(grant.id.clone(), grant.clone());
+        Ok(())
+    }
+
+    async fn put_oauth_access_token(
+        &self,
+        token: &scarab_identity::PrincipalToken,
+        stored_hash: &str,
+        grant_id: &str,
+    ) -> Result<(), IdentityError> {
+        scarab_identity::ApiTokenStore::put(self.tokens.as_ref(), token, stored_hash).await?;
+        self.state
+            .lock()
+            .unwrap()
+            .token_grants
+            .insert(token.id.clone(), grant_id.to_string());
+        Ok(())
+    }
+
+    async fn oauth_grant(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_identity::OAuthGrant>, IdentityError> {
+        Ok(self.state.lock().unwrap().grants.get(id).cloned())
+    }
+
+    async fn oauth_grants_of(
+        &self,
+        principal: &str,
+    ) -> Result<Vec<scarab_identity::OAuthGrant>, IdentityError> {
+        let mut out: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .grants
+            .values()
+            .filter(|g| g.principal_subject == principal)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn rotate_oauth_grant(
+        &self,
+        id: &str,
+        from_generation: i64,
+        previous_access_token_id: Option<&str>,
+        access_token_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        match st.grants.get_mut(id) {
+            Some(g)
+                if g.generation == from_generation
+                    && g.revoked_at.is_none()
+                    && g.access_token_id.as_deref() == previous_access_token_id =>
+            {
+                g.generation += 1;
+                g.rotated_at = Some(now_ms);
+                g.last_used_at = now_ms;
+                g.access_token_id = Some(access_token_id.to_string());
+                g.retried = false;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn replace_oauth_grant_access_token(
+        &self,
+        id: &str,
+        generation: i64,
+        previous_access_token_id: Option<&str>,
+        access_token_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        match st.grants.get_mut(id) {
+            Some(g)
+                if g.generation == generation
+                    && g.revoked_at.is_none()
+                    && !g.retried
+                    && g.access_token_id.as_deref() == previous_access_token_id =>
+            {
+                g.access_token_id = Some(access_token_id.to_string());
+                g.last_used_at = now_ms;
+                g.retried = true;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn revoke_oauth_grant(
+        &self,
+        id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<Option<scarab_identity::OAuthGrant>, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        let revoked = match st.grants.get_mut(id) {
+            Some(g) if g.revoked_at.is_none() => {
+                g.revoked_at = Some(now_ms);
+                g.revoked_reason = Some(reason.to_string());
+                Some(g.clone())
+            }
+            _ => None,
+        };
+        if revoked.is_some() {
+            self.revoke_grant_tokens(&st, &[id.to_string()], now_ms);
+        }
+        Ok(revoked)
+    }
+
+    async fn revoke_installation_oauth_grants(
+        &self,
+        installation_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<Vec<scarab_identity::OAuthGrant>, IdentityError> {
+        let mut st = self.state.lock().unwrap();
+        let mut out = Vec::new();
+        for g in st.grants.values_mut() {
+            if g.installation_id == installation_id && g.revoked_at.is_none() {
+                g.revoked_at = Some(now_ms);
+                g.revoked_reason = Some(reason.to_string());
+                out.push(g.clone());
+            }
+        }
+        let ids: Vec<String> = out.iter().map(|g| g.id.clone()).collect();
+        self.revoke_grant_tokens(&st, &ids, now_ms);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reference that is a Principal's id finds it by id, before any
+    /// handle lookup (ADR-0080): a placeholder's minted id is found.
+    #[tokio::test]
+    async fn lookup_principal_finds_a_principal_by_its_id() {
+        let ids = InMemoryIdentities::new();
+        let id = ids.seed_placeholder("old.handle");
+        assert!(scarab_identity::is_principal_id(&id));
+        let found = scarab_identity::lookup_principal(&ids, &id)
+            .await
+            .unwrap()
+            .expect("the id names a Principal");
+        assert_eq!(found.id, id);
+        assert_eq!(found.handle, "old.handle");
+    }
+}
