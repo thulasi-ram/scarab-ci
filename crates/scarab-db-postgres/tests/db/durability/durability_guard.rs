@@ -14,7 +14,7 @@
 //! - the engine timeout backstop settles Timeout across a crash.
 //!
 //! The kubelet-enforced live timeout variant is `#[ignore]`+SCARAB_TEST_KUBE
-//! gated in `scarab-executor-k8s/tests/cluster.rs`. Skips cleanly when
+//! gated in `scarab-executor-k8s/tests/cluster/`. Skips cleanly when
 //! SCARAB_TEST_DATABASE_URL is unset.
 
 use crate::common::fresh_db;

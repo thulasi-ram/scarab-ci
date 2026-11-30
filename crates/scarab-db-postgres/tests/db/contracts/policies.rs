@@ -2,7 +2,7 @@
 //! the in-memory fake (`scarab_testkit::InMemoryPolicies`, always) and the
 //! Postgres adapter (a throwaway database per test, skipping cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset — see `common`). The style of
-//! `contracts/db.rs`.
+//! `contracts/db/`.
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;

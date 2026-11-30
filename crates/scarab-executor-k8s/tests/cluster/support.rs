@@ -273,7 +273,7 @@ pub(crate) struct WorkspaceFixture {
 }
 
 /// A direct handle on the COLD store the tier's Depot archives into, resolved
-/// exactly as the Depot resolves its own (`config.rs`): `SCARAB_S3_BUCKET` set
+/// exactly as the Depot resolves its own (`base/config/stores.rs`): `SCARAB_S3_BUCKET` set
 /// → S3/MinIO, else the local object dir. Both runners line up by
 /// construction, and both are MinIO now (ADR-0067): `just test e2e`, locally and
 /// in the CI e2e workflow, exports the e2e mode's bucket (through a

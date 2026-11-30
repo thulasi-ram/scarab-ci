@@ -291,7 +291,7 @@ impl Counters {
 }
 
 /// Nanoseconds as whole milliseconds — the unit every other `ws-timing` field
-/// uses (`crates/scarab-executor-k8s/src/lib.rs`, legs `feed`/`drain`).
+/// uses (`crates/scarab-executor-k8s/src/drain.rs`, legs `feed`/`drain`).
 fn ms(ns: u64) -> u64 {
     ns / 1_000_000
 }

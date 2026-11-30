@@ -300,7 +300,7 @@ pub(super) async fn pack_reclaim_pass(
 /// See the STOP LINE above: `NOT committed` in every DELETE is the boundary.
 ///
 /// `pub` for one caller class only: the cross-crate acceptance tests
-/// (`crates/scarab-workspace-client/tests/drain_roundtrip.rs`), which prove a
+/// (`crates/scarab-workspace-client/tests/drain_roundtrip/`), which prove a
 /// reclaim pass mid-drain cannot damage a live scattered drain. Production
 /// entry is [`pack_reclaim_pass`].
 pub async fn reclaim_stale_staging_once(

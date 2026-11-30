@@ -2,7 +2,7 @@
 //! CAUSE is threaded, not dropped — `ExecState::Failed { cause }` must land as
 //! `failure_detail` on the attempt row AND as `cause` on the persisted
 //! `AttemptFinished` event. Driven over the in-memory store so it runs without
-//! Postgres (the PG column round-trip is `contracts/db.rs`; the two stores'
+//! Postgres (the PG column round-trip is `contracts/db/`; the two stores'
 //! `set_attempt_failure` are contract twins).
 //!
 //! The mutation this file kills: any link of the chain

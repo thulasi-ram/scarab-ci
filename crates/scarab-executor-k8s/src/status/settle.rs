@@ -552,7 +552,7 @@ fn is_workspace_pod(pod: &Pod) -> bool {
 /// not exist. That is the one thing this product may not do (CONTEXT.md §2), and
 /// it is worth restating that the engine will not catch it downstream: on
 /// `Succeeded` it records `output()` *if `Some`* and finalises the step either way
-/// (`scheduler.rs`, the `ExecState::Succeeded` arm).
+/// (`scheduler/launch.rs`, the `ExecState::Succeeded` arm).
 ///
 /// # Why a failure and not more withholding
 ///

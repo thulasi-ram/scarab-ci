@@ -12,7 +12,7 @@ use crate::fault::{Fault, Landing};
 pub const FORMAT: u32 = 1;
 
 /// The scheduler lease (ADR-0011): a peer takes over at most this long after
-/// a holder stops (`crates/scarab-engine/src/scheduler.rs`).
+/// a holder stops (`crates/scarab-engine/src/scheduler/mod.rs`).
 pub const LEASE_TTL_SECS: u64 = 30;
 
 /// The outbox claim window at k8s (`outbox_visibility_ms`, 30 s): a launch
@@ -58,7 +58,7 @@ pub fn pause_secs(grace_secs: Option<i64>) -> u64 {
         .min(MAX_PAUSE_SECS)
 }
 
-/// `WS_DRAIN_ESCALATION_MS` (`crates/scarab-executor-k8s/src/lib.rs`): how long
+/// `WS_DRAIN_ESCALATION_MS` (`crates/scarab-executor-k8s/src/drain.rs`): how long
 /// the control plane keeps re-driving a failing drain before it gives up.
 pub const DRAIN_ESCALATION_SECS: u64 = 300;
 

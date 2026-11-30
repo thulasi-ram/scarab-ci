@@ -21,7 +21,7 @@ type Interval = (Option<i64>, Option<i64>);
 
 /// The causes the executor gives when it judges a node lost while the step's
 /// egress still shows `running` (`settled_state` in
-/// `crates/scarab-executor-k8s/src/lib.rs`). N1 fails on either.
+/// `crates/scarab-executor-k8s/src/status/settle.rs`). N1 fails on either.
 pub const LOST_NODE_CAUSES: &[&str] = &["workspace snapshot lost", "egress sidecar died"];
 
 /// The executor's cause when a drain helper's record POST failed

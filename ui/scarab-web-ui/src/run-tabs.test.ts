@@ -322,7 +322,7 @@ describe("try tabs", () => {
     expect(tryWords(1, { outcome: "failed", failure: "gate" }, "Wait")).toBe("Wait 1 · failed: gate failed");
   });
 
-  // The engine's own verdicts (crates/scarab-engine/src/scheduler.rs): a
+  // The engine's own verdicts (crates/scarab-engine/src/scheduler/gates.rs): a
   // release by the Approve button or an external gate's token has reason
   // "released" and no `by`; a plugin's release names the plugin in both; an
   // expiry and a timer name no one; only a reject (and a plugin's fail) sets

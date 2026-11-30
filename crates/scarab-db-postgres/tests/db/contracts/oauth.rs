@@ -3,7 +3,7 @@
 //! against the in-memory store the server tests use
 //! (`scarab_testkit::InMemoryOAuth`, unconditional) and the Postgres adapter
 //! (skipping when `SCARAB_TEST_DATABASE_URL` is unset; CI sets it), as
-//! `contracts/db.rs` does for the `Db` port.
+//! `contracts/db/` does for the `Db` port.
 //!
 //! What the server's safety rests on, and so what both must agree on: a
 //! code is spent once, only by its client, redirect URI and challenge, and

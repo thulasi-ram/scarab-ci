@@ -28,10 +28,11 @@ use scarab_engine::{
 use scarab_forge::RegistryError;
 use scarab_project::ProjectError;
 
-/// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
-/// overlays and grants, and the one-snapshot read admission makes.
+/// `impl Db for PostgresDb`: the `Db` port over the pool.
 mod db;
 mod delivery;
+/// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
+/// overlays and grants, and the one-snapshot read admission makes.
 mod environment_governance;
 /// `ForgeConnectionStore`: forge connections, their orgs and bound repos.
 mod forge_connections;

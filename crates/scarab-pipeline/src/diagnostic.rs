@@ -23,7 +23,7 @@ pub enum PipelineError {
     #[error("cel error: {0}")]
     Cel(String),
     /// A launch-parameter coercion / resolution failure (ADR-0043). Carries a
-    /// caller-facing message; composed per-param by [`params::resolve_params`].
+    /// caller-facing message; composed per-param by [`params::resolve_params`](crate::params::resolve_params).
     #[error("{0}")]
     Param(String),
 }

@@ -1350,7 +1350,7 @@ enum PruneVerdict {
 }
 
 /// Mirrors `drive_workspace`'s prune arms EXACTLY (the `outputs:` leg of
-/// `crates/scarab-executor-k8s/src/lib.rs`, the two `match` arms on
+/// `crates/scarab-executor-k8s/src/executor/workspace.rs`, the two `match` arms on
 /// `prune_tree`'s error): `PruneError::Storage` → the transient
 /// `drain_failure` class, with the same `prune outputs: …` prefix;
 /// `MissingPath`/`UnsafePath` → `DriveErr::OutputContract`, with the same
@@ -1730,7 +1730,7 @@ mod tests {
     /// test pins only THIS binary's copy of the literal; it kills a typo in
     /// the duplicated path constant only in tandem with the executor-side
     /// test that pins `/scarab-ctl/egress-done` against `egress_done_marker()`
-    /// (`crates/scarab-executor-k8s/src/lib.rs`). Either literal drifting
+    /// (`crates/scarab-executor-k8s/src/pod/workspace.rs`). Either literal drifting
     /// alone fails its own side's assert; the PAIR is what guarantees a
     /// skew-window hold does not wait forever on a file the CP never touches.
     #[test]

@@ -103,7 +103,7 @@ scarab:
     # --- retention (ADR-0050/0052/0065) ---------------------------------
     # These are SCARAB_* env vars, not chart keys — the chart has no stanza for
     # them, so extraEnv (rendered verbatim into the ConfigMap) is the supported
-    # path. Names checked against crates/scarab-server/src/base/config/mod.rs; an
+    # path. Names checked against crates/scarab-server/src/base/config/; an
     # invented one fails the boot (ADR-0048), it does not warn.
     #
     # Aggressive on purpose. This is a demo box with a 200 GB boot volume and a

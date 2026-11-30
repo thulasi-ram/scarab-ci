@@ -1385,7 +1385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .parse::<std::net::SocketAddr>()
                     .map_err(|e| format!("SCARAB_BROKER_ADDR: {e}"))?
                     .port();
-                // Validated at boot (config.rs); `None` = unset, and the
+                // Validated at boot (base/config/); `None` = unset, and the
                 // runtime then refuses its baseline — loudly, every pass.
                 let broker_peer = config
                     .plugins
