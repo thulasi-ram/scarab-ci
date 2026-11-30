@@ -41,7 +41,7 @@ use super::{GuardCtx, Prepared, Ticket};
 use crate::{authenticate, run_scope, AppState, Caller};
 
 /// One registered (method, path) and how it is governed: the guard's lookup
-/// record. `crate::routes` fills the table, one entry per route it registers.
+/// record. `crate::serve::routes` fills the table, one entry per route it registers.
 #[derive(Debug, Clone)]
 pub struct RouteEntry {
     pub method: Method,
@@ -263,7 +263,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         OrgOf::Query(name) => query_param(name).map(Scope::Org),
         OrgOf::Body(ptr) => body_str(ptr).map(Scope::Org),
         OrgOf::Resource(ptr) => body_str(ptr)
-            .and_then(|r| crate::plugin::endpoint_address::parse_resource(&st.public_url, &r))
+            .and_then(|r| crate::base::endpoint_address::parse_resource(&st.public_url, &r))
             .map(|(org, _, _)| Scope::Org(org)),
         OrgOf::None => None,
     }
@@ -449,7 +449,7 @@ async fn reaches_min_role(st: &AppState, caller: &Caller, op: &Op) -> bool {
 
 /// Replace a `step` path parameter that is a key of a step of the `id` run
 /// with that step's authored id, as the route's handler resolves it
-/// ([`crate::step_path::resolve_step`]). A store error leaves the segment.
+/// ([`crate::base::step_path::resolve_step`]). A store error leaves the segment.
 async fn resolve_step_param(st: &AppState, params: &mut [(String, String)]) {
     let Some(run) = params
         .iter()
@@ -461,7 +461,7 @@ async fn resolve_step_param(st: &AppState, params: &mut [(String, String)]) {
     for (name, value) in params.iter_mut() {
         if name == "step" {
             let run = scarab_engine::RunId(run.clone());
-            if let Ok(step) = crate::step_path::resolve_step(st, &run, value.clone()).await {
+            if let Ok(step) = crate::base::step_path::resolve_step(st, &run, value.clone()).await {
                 *value = step.0;
             }
         }

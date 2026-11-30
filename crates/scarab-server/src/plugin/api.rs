@@ -295,7 +295,7 @@ fn audience_names_an_endpoint_of(
     installation.manifest.extensions.iter().any(|r| {
         r.point == scarab_plugin::PluginExtensionPoint::Endpoint
             && audience
-                == crate::plugin::endpoint_address::canonical_endpoint_url(
+                == crate::base::endpoint_address::canonical_endpoint_url(
                     public_url,
                     &installation.org,
                     &installation.id,
@@ -532,7 +532,7 @@ mod tests {
 
     /// The routes PluginApi serves, as `(METHOD, path)`.
     fn plugin_api_served() -> BTreeSet<(String, &'static str)> {
-        crate::routes::Routes::plugin_api_table()
+        crate::serve::routes::Routes::plugin_api_table()
             .iter()
             .map(|e| (e.method.to_string(), e.path))
             .collect()
@@ -556,7 +556,7 @@ mod tests {
             .collect();
         assert_eq!(served, expected);
 
-        let table = crate::routes::Routes::plugin_api_table();
+        let table = crate::serve::routes::Routes::plugin_api_table();
         for e in &table {
             assert!(
                 matches!(

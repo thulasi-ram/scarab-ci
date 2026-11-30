@@ -1,0 +1,454 @@
+//! Roles: a repo's and an org's role bindings, a member's roles, the import
+//! of bindings from the forge, and the Principal search that names a subject.
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use scarab_identity::Action;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::base::orgs::{note_org, resolve_typed_subject};
+use crate::base::people;
+use crate::{authorize_scoped, parse_role, role_name, ApiError, AppState};
+
+/// `PUT /v1/orgs/{org}/bindings` body — a native grant. `project` absent =
+/// org-scoped (inherits down to every project of the org).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BindingRequest {
+    /// The person: a handle (`github:alice`) or a Principal id (ADR-0080).
+    pub subject: String,
+    /// `viewer` | `member` | `admin` | `owner`.
+    pub role: String,
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct BindingQuery {
+    subject: String,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BindingDto {
+    /// The Principal's id: what a member's URL carries.
+    pub id: String,
+    /// The Principal's handle (`github:alice`): what people read and type.
+    pub handle: String,
+    pub role: String,
+    /// Empty = org-scoped.
+    pub project: String,
+    /// The Principal's display name, when the identity store knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// `false` = created by a forge import and not signed into yet — the
+    /// Members panel's "not signed in yet". Absent when the store does not
+    /// know the subject.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed: Option<bool>,
+    /// Who wrote the binding: `native` (granted in Scarab, which a forge
+    /// re-sync never changes) or `import` (seeded from the forge's
+    /// collaborators, which a re-sync refreshes or removes). Set on the org
+    /// listing; absent on an import's response, which lists what the forge
+    /// gave and not what each row holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// `POST /v1/repos/{org}/{repo}/bindings/import` body: the forge users whose
+/// repo permissions to import as seed bindings.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ImportBindingsRequest {
+    /// Forge logins to import, as a filter over the collaborator list. Empty
+    /// or absent = everyone, which is a re-sync (ADR-0069 §5).
+    #[serde(default)]
+    pub subjects: Vec<String>,
+}
+
+/// List an org's live bindings (org- and project-scoped). Administer.
+#[utoipa::path(get, path = "/v1/orgs/{org}/bindings", summary = "List an org's role bindings", responses((status = 200, body = [BindingDto]), (status = 403, description = "not an org admin")))]
+pub(crate) async fn list_bindings(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<Vec<BindingDto>>, ApiError> {
+    let scope = scarab_identity::Scope::Org(org.clone());
+    authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let bindings = rbac
+        .bindings(&org)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let people = st
+        .people(bindings.iter().map(|(b, _)| b.subject.as_str()))
+        .await;
+    Ok(Json(
+        bindings
+            .into_iter()
+            .map(|(b, origin)| binding_dto(&people, b, Some(origin)))
+            .collect(),
+    ))
+}
+
+/// One binding row as the API returns it, its person looked up in `people`.
+fn binding_dto(
+    people: &people::People,
+    b: scarab_identity::Binding,
+    origin: Option<scarab_identity::BindingOrigin>,
+) -> BindingDto {
+    let person = people.person(&b.subject);
+    BindingDto {
+        claimed: people.get(&b.subject).map(|r| r.claimed_at.is_some()),
+        id: person.id,
+        handle: person.handle,
+        display_name: person.display_name,
+        origin: origin.map(|o| {
+            match o {
+                scarab_identity::BindingOrigin::Native => "native",
+                scarab_identity::BindingOrigin::Import => "import",
+            }
+            .to_string()
+        }),
+        role: role_name(b.role).to_string(),
+        project: match b.scope {
+            scarab_identity::Scope::Org(_) => String::new(),
+            scarab_identity::Scope::Project { name, .. } => name,
+        },
+    }
+}
+
+/// `GET /v1/orgs/{org}/members/{id}`: one person and the roles they hold in
+/// the org. The member page reads this by the Principal's id.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemberDto {
+    pub id: String,
+    pub handle: String,
+    pub display_name: Option<String>,
+    /// `false` = created by a forge import, not signed into yet. Absent
+    /// when no identity store knows them.
+    pub claimed: Option<bool>,
+    /// Their bindings in the org, org scope first, then by repository.
+    pub bindings: Vec<BindingDto>,
+}
+
+/// One member of an org, by Principal id (ADR-0080 §5). Administer. A
+/// Principal with no binding in the org is still returned, with no
+/// bindings, so the page can say so; an id no Principal holds is a 404.
+#[utoipa::path(get, path = "/v1/orgs/{org}/members/{id}", summary = "One member of an org and their roles", params(("org" = String, Path, description = "org"), ("id" = String, Path, description = "the Principal's id")), responses((status = 200, body = MemberDto), (status = 403, description = "not an org admin"), (status = 404, description = "no such Principal")))]
+pub(crate) async fn get_member(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, id)): Path<(String, String)>,
+) -> Result<Json<MemberDto>, ApiError> {
+    let scope = scarab_identity::Scope::Org(org.clone());
+    authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let record = match st.identities.as_ref() {
+        Some(store) => Some(
+            store
+                .principal(&id)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?
+                .ok_or(ApiError::NotFound)?,
+        ),
+        None => None,
+    };
+    let bindings = rbac
+        .bindings(&org)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let people = st.people([id.as_str()]).await;
+    let mut mine: Vec<BindingDto> = bindings
+        .into_iter()
+        .filter(|(b, _)| b.subject == id)
+        .map(|(b, origin)| binding_dto(&people, b, Some(origin)))
+        .collect();
+    mine.sort_by(|a, b| a.project.cmp(&b.project));
+    if record.is_none() && mine.is_empty() {
+        return Err(ApiError::NotFound);
+    }
+    let person = people.person(&id);
+    Ok(Json(MemberDto {
+        id: person.id,
+        handle: person.handle,
+        display_name: person.display_name,
+        claimed: record.map(|r| r.claimed_at.is_some()),
+        bindings: mine,
+    }))
+}
+
+/// Natively grant `subject` a role in the org (or one of its projects).
+/// Native bindings are authoritative — no import ever overwrites them.
+#[utoipa::path(put, path = "/v1/orgs/{org}/bindings", summary = "Natively grant a role", responses((status = 204, description = "granted")))]
+pub(crate) async fn put_binding(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(req): Json<BindingRequest>,
+) -> Result<StatusCode, ApiError> {
+    let org_scope = scarab_identity::Scope::Org(org.clone());
+    authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    if req.subject.is_empty() {
+        return Err(ApiError::BadRequest("subject is required".into()));
+    }
+    let binding = scarab_identity::Binding {
+        subject: resolve_typed_subject(&st, &req.subject).await?,
+        scope: match req.project.filter(|p| !p.is_empty()) {
+            Some(name) => scarab_identity::Scope::Project { org, name },
+            None => org_scope,
+        },
+        role: parse_role(&req.role)?,
+    };
+    note_org(&st, binding.scope.org()).await?;
+    rbac.grant(&binding, scarab_identity::BindingOrigin::Native)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/orgs/{org}/principals?q=` query.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PrincipalQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// One linked identity of a [`PrincipalDto`].
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PrincipalIdentityDto {
+    pub provider: String,
+    /// The person's handle there today (login / email) — display only.
+    pub handle: String,
+}
+
+/// A Principal, as the grant/approver typeahead offers it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PrincipalDto {
+    /// The Principal's id: what a grant or an approver entry
+    /// stores, and what a URL carries.
+    pub id: String,
+    /// What a grant or an approver entry is typed as.
+    pub handle: String,
+    pub display_name: Option<String>,
+    /// `false` = created by a forge import, not signed into yet.
+    pub claimed: bool,
+    pub identities: Vec<PrincipalIdentityDto>,
+}
+
+/// Search Principals for the grant/approver typeahead (ADR-0069 §3). Principals
+/// are install-wide, so this is Administer-gated and capped: an org admin needs
+/// to find someone who holds no role here yet, which no org-scoped list could
+/// contain.
+#[utoipa::path(get, path = "/v1/orgs/{org}/principals", summary = "Search users for a grant or approver entry", params(("q" = String, Query, description = "handle prefix, or a display-name fragment")), responses((status = 200, body = [PrincipalDto]), (status = 403, description = "not an org admin")))]
+pub(crate) async fn search_principals(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<PrincipalQuery>,
+) -> Result<Json<Vec<PrincipalDto>>, ApiError> {
+    let org_scope = scarab_identity::Scope::Org(org);
+    authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
+    let q = q.q.trim();
+    if q.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let found = store
+        .search(q, PRINCIPAL_SEARCH_LIMIT)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(Json(
+        found
+            .into_iter()
+            .map(|m| PrincipalDto {
+                id: m.id,
+                handle: m.handle,
+                display_name: m.display_name,
+                claimed: m.claimed,
+                identities: m
+                    .identities
+                    .into_iter()
+                    .map(|i| PrincipalIdentityDto {
+                        provider: i.provider,
+                        handle: i.handle,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    ))
+}
+
+/// A typeahead shows a handful; more is enumeration, not search.
+const PRINCIPAL_SEARCH_LIMIT: usize = 20;
+
+/// Natively revoke `subject`'s binding at the scope — a durable tombstone a
+/// later forge import cannot resurrect.
+#[utoipa::path(delete, path = "/v1/orgs/{org}/bindings", summary = "Natively revoke a role - a durable tombstone", responses((status = 204, description = "revoked")))]
+pub(crate) async fn delete_binding(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<BindingQuery>,
+) -> Result<StatusCode, ApiError> {
+    let org_scope = scarab_identity::Scope::Org(org.clone());
+    authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
+    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let scope = match q.project.filter(|p| !p.is_empty()) {
+        Some(name) => scarab_identity::Scope::Project { org, name },
+        None => org_scope,
+    };
+    // A handle or an id (ADR-0080 §2); the row is keyed by the id.
+    let subject = resolve_typed_subject(&st, &q.subject).await?;
+    rbac.revoke(&subject, &scope)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Import the repo's forge collaborators as **seed** bindings (ADR-0049,
+/// re-founded on pinned identities by ADR-0069 §5): admin→Admin, write→Member,
+/// read→Viewer, none→skipped.
+///
+/// Each collaborator is resolved by the forge's **immutable** user id through
+/// the login provider that IS this forge (`forge_url` = the connection's
+/// `base_url`). Someone nobody has signed in as yet becomes an unclaimed
+/// Principal holding exactly that identity — so whoever later signs in with
+/// that forge account claims these roles, and a stranger who takes over the
+/// login does not.
+///
+/// With no `subjects` filter this is a **re-sync**: an import row at this
+/// Project for someone the forge no longer lists is deleted. Only on a complete
+/// listing — any failed page fails the call and writes nothing. Native grants
+/// and native revokes are never touched, and authorization keeps reading only
+/// native storage: the forge is consulted here, not on the authz hot path.
+#[utoipa::path(post, path = "/v1/repos/{org}/{repo}/bindings/import", summary = "Seed (and re-sync) bindings from forge collaborators", responses((status = 200, body = [BindingDto]), (status = 409, description = "no login provider is associated with this repo's forge"), (status = 501, description = "the forge adapter cannot list collaborators")))]
+pub(crate) async fn import_bindings(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, repo)): Path<(String, String)>,
+    Json(req): Json<ImportBindingsRequest>,
+) -> Result<Json<Vec<BindingDto>>, ApiError> {
+    let scope = scarab_identity::Scope::Project {
+        org: org.clone(),
+        name: repo.clone(),
+    };
+    authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let rbac = st.rbac.as_ref().ok_or(ApiError::NotFound)?;
+    let identities = st.identities.as_ref().ok_or(ApiError::NotFound)?;
+    let forge = st
+        .forge
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
+    let connections = st
+        .connections
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("no forge connections configured".into()))?;
+    let repo_ref = scarab_forge::RepoRef {
+        owner: org.clone(),
+        name: repo.clone(),
+    };
+
+    // Which forge serves this repo, and which login provider's identities are
+    // accounts on it.
+    let resolved = connections
+        .resolve(&repo_ref)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!("{org}/{repo} is not bound to a forge connection"))
+        })?;
+    let base_url = resolved.connection.base_url.trim_end_matches('/');
+    let provider = st
+        .oauth_providers
+        .iter()
+        .find(|p| p.forge_url() == Some(base_url))
+        .ok_or_else(|| {
+            ApiError::Conflict(format!(
+                "no login provider is associated with the forge at {base_url}, so imported \
+                 roles could never be signed into. Set SCARAB_OAUTH_FORGE_URL (or `forge_url` \
+                 on a SCARAB_OAUTH_PROVIDERS entry) to {base_url} on the provider whose \
+                 accounts are this forge's (ADR-0069)"
+            ))
+        })?;
+
+    let listed = match forge.list_collaborators(&repo_ref).await {
+        Ok(people) => people,
+        Err(scarab_forge::ForgeError::Unsupported(what)) => {
+            return Err(ApiError::NotImplemented(format!(
+                "this forge adapter does not support {what}"
+            )))
+        }
+        Err(e) => return Err(ApiError::BadRequest(format!("forge collaborators: {e}"))),
+    };
+    let filtered = !req.subjects.is_empty();
+    let now = st.clock.now().await.0;
+    let mut seeds: Vec<(String, scarab_identity::Role)> = Vec::new();
+    for c in &listed {
+        if filtered
+            && !req
+                .subjects
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&c.login))
+        {
+            continue;
+        }
+        let role = if c.permissions.admin {
+            scarab_identity::Role::Admin
+        } else if c.permissions.write {
+            scarab_identity::Role::Member
+        } else if c.permissions.read {
+            scarab_identity::Role::Viewer
+        } else {
+            continue; // listed, but no access — nothing to seed
+        };
+        let identity = scarab_identity::ProviderIdentity {
+            provider: provider.provider_id().to_string(),
+            external_id: c.external_id.clone(),
+            handle: c.login.clone(),
+            email: None,
+            email_verified: false,
+            display_name: None,
+        };
+        let principal = identities
+            .pin(
+                &identity,
+                &provider.base_handle_for_forge_account(&identity),
+                provider.placeholder_rule(),
+                now,
+            )
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?
+            .id;
+        match seeds.iter_mut().find(|(s, _)| *s == principal) {
+            Some((_, r)) => *r = (*r).max(role),
+            None => seeds.push((principal, role)),
+        }
+    }
+    // Prune only on an unfiltered, non-empty listing: a filter is not a claim
+    // about everyone else, and an empty list from a forge that always lists at
+    // least the repo's owner is a broken answer, not a mass offboarding.
+    let prune = !filtered && !listed.is_empty();
+    rbac.import_seeds(&scope, provider.provider_id(), &seeds, prune)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let people = st.people(seeds.iter().map(|(s, _)| s.as_str())).await;
+    Ok(Json(
+        seeds
+            .into_iter()
+            .map(|(subject, role)| {
+                binding_dto(
+                    &people,
+                    scarab_identity::Binding {
+                        subject,
+                        scope: scope.clone(),
+                        role,
+                    },
+                    None,
+                )
+            })
+            .collect(),
+    ))
+}

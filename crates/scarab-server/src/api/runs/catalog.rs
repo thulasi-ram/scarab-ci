@@ -1,0 +1,378 @@
+//! What a repo offers to dispatch: its pipelines at a ref, its refs, and one
+//! pipeline's declared inputs.
+
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::Json;
+use scarab_identity::Action;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::launch::admission::{
+    installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
+};
+use crate::launch::dispatch::{read_named_pipeline, DispatchError};
+use crate::launch::origin::{bare_pipeline_name, is_pipeline_file, CONFIG_DIR};
+use crate::{authorize_scoped, ApiError, AppState};
+
+/// Query for the manual-dispatch catalog + interface describe endpoints
+/// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit
+/// SHA, which is echoed back so the form and the eventual dispatch see
+/// byte-identical config. Absent = `HEAD`.
+#[derive(Debug, Deserialize)]
+pub struct PipelineRefQuery {
+    #[serde(default = "default_pipeline_ref")]
+    pub r#ref: String,
+}
+
+fn default_pipeline_ref() -> String {
+    "HEAD".to_string()
+}
+
+/// `GET /v1/repos/{org}/{repo}/pipelines?ref=` body: the manually-dispatchable
+/// catalog at a ref. Lightweight — each entry is an `on:`-only
+/// read, not a full compile. `sha` is the ref resolved to a concrete commit.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PipelineCatalogResponse {
+    /// The ref resolved to a concrete commit — the catalog reflects this exact
+    /// commit, and a subsequent describe/dispatch should pin to it.
+    pub sha: String,
+    /// Every `.scarab/*.{yaml,yml}` at the commit (excluding `.scarab/lib/**`
+    /// and files marked `kind: library`), path-sorted.
+    pub pipelines: Vec<CatalogEntry>,
+}
+
+/// One pipeline in the dispatch catalog: its selection `name` and whether it
+/// opts into `manual` / `api` dispatch (its `on:` includes that trigger).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CatalogEntry {
+    /// The bare selection name (e.g. `deploy`) — what a describe/dispatch call
+    /// passes as `pipeline`.
+    pub name: String,
+    /// This pipeline declares `on: manual` — it appears in the human catalog.
+    pub manual: bool,
+    /// This pipeline declares `on: api` — its programmatic dispatch sibling.
+    pub api: bool,
+    /// Set when this single file failed to parse — the rest of the catalog still
+    /// lists (a broken sibling does not fail the whole listing).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Query for the ref picker (ADR-0046): an optional case-insensitive substring
+/// the ref name must contain. Absent/blank returns every branch and tag.
+#[derive(Debug, Deserialize)]
+pub struct RefsQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+/// `GET /v1/repos/{org}/{repo}/refs?q=` body: the repo's branches and tags for a
+/// searchable ref picker. Scoped to branches + tags — recent commits
+/// and open-PR head-refs are a deliberate follow-up, not part of v1.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefsResponse {
+    /// Branches first, then tags; each group name-sorted.
+    pub refs: Vec<RefDto>,
+    /// The repo's default branch (`main`, `master`, …), which the picker
+    /// starts on. Absent when the forge could not say; the picker then reads
+    /// the catalog at `HEAD`.
+    pub default_branch: Option<String>,
+}
+
+/// One branch or tag: its kind, bare name, and the short SHA of the commit it
+/// points at (a resolved-SHA hint for the picker row). The full SHA is
+/// intentionally omitted — selecting a ref re-resolves it through the pipelines
+/// endpoint, which is the authority on the pinned commit.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefDto {
+    /// `branch` or `tag`.
+    pub kind: String,
+    /// The bare ref name (no `refs/{heads,tags}/` prefix), e.g. `main`, `v0.3.1`.
+    pub name: String,
+    /// The 7-char short SHA of the commit the ref points at.
+    pub short_sha: String,
+}
+
+/// `GET /v1/repos/{org}/{repo}/pipelines/{name}/interface?ref=` body: the
+/// compiled, typed launch-parameter schema for ONE selected pipeline. A pure function of the compiled IR — the same compile path dispatch
+/// rides — so the form and the run validate against byte-identical specs.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PipelineInterfaceResponse {
+    /// The ref resolved to a concrete commit — the interface reflects this exact
+    /// commit; a subsequent dispatch should pin to it.
+    pub sha: String,
+    /// This pipeline opts into `manual` dispatch (`on: manual`).
+    pub manual: bool,
+    /// This pipeline opts into `api` dispatch (`on: api`).
+    pub api: bool,
+    /// The declared typed launch parameters (name, type, required, default,
+    /// options, validate, description) — the compiled `interface.inputs`.
+    #[schema(value_type = Vec<Object>)]
+    pub inputs: Vec<scarab_pipeline::ParamSpec>,
+}
+
+/// The manually-dispatchable catalog at a ref. Resolves `ref` to a
+/// concrete commit (echoed back), enumerates every `.scarab/*.{yaml,yml}` at it
+/// (direct children only — `.scarab/lib/**` is excluded, mirroring webhook
+/// discovery, and so is a file marked `kind: library`), and reports each
+/// pipeline's `manual`/`api` opt-in from a
+/// **lightweight `on:`-only parse** (no `invoke:` pre-fetch, no full compile —
+/// that cost is deferred to the on-selection interface read). A single file that
+/// fails to parse is flagged with an `error` rather than failing the whole list;
+/// an absent `.scarab/` yields an empty catalog, not an error. Read capability.
+#[utoipa::path(
+    get,
+    path = "/v1/repos/{org}/{repo}/pipelines",
+    params(
+        ("org" = String, Path, description = "repo owner"),
+        ("repo" = String, Path, description = "repo name"),
+        ("ref" = Option<String>, Query, description = "ref to read the config at (default HEAD)")
+    ),
+    responses((status = 200, description = "dispatch catalog at the resolved commit", body = PipelineCatalogResponse))
+)]
+pub(crate) async fn list_pipelines(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, repo)): Path<(String, String)>,
+    Query(q): Query<PipelineRefQuery>,
+) -> Result<Json<PipelineCatalogResponse>, ApiError> {
+    let scope = scarab_identity::Scope::Project {
+        org: org.clone(),
+        name: repo.clone(),
+    };
+    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let forge = st
+        .forge
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
+    let repo = scarab_forge::RepoRef {
+        owner: org,
+        name: repo,
+    };
+
+    // Resolve the ref to a concrete commit; the catalog reflects exactly it.
+    let sha = forge
+        .latest_commit(&repo, &q.r#ref)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .sha;
+
+    // Enumerate the pipeline files. An absent `.scarab/` (a forge API miss) is an
+    // empty catalog, not an error — the same tolerance webhook discovery has.
+    let entries = match forge.list_dir_at_ref(&repo, &sha, CONFIG_DIR).await {
+        Ok(e) => e,
+        Err(scarab_forge::ForgeError::Api(_)) => Vec::new(),
+        Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+    };
+    let mut paths: Vec<String> = entries
+        .into_iter()
+        .filter(|p| is_pipeline_file(p))
+        .collect();
+    paths.sort();
+
+    let mut pipelines = Vec::with_capacity(paths.len());
+    for path in paths {
+        let name = bare_pipeline_name(&path);
+        let entry = match forge.read_file_at_ref(&repo, &sha, &path).await {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                // A library is not dispatchable (ADR-0076 §2): leave it out.
+                Ok(yaml) if scarab_pipeline::is_library(&yaml) => continue,
+                // Lightweight: parse only the `on:` block (ADR-0043 §4).
+                Ok(yaml) => match scarab_pipeline::triggers_of(&yaml) {
+                    Ok(triggers) => CatalogEntry {
+                        name,
+                        manual: triggers.0.contains_key("manual"),
+                        api: triggers.0.contains_key("api"),
+                        error: None,
+                    },
+                    Err(e) => CatalogEntry {
+                        name,
+                        manual: false,
+                        api: false,
+                        error: Some(e.to_string()),
+                    },
+                },
+                Err(_) => CatalogEntry {
+                    name,
+                    manual: false,
+                    api: false,
+                    error: Some("config is not valid UTF-8".into()),
+                },
+            },
+            // A file that vanished between list and read → skip it.
+            Err(scarab_forge::ForgeError::Api(_) | scarab_forge::ForgeError::NotFound(_)) => {
+                continue
+            }
+            Err(e) => return Err(ApiError::BadRequest(e.to_string())),
+        };
+        pipelines.push(entry);
+    }
+
+    Ok(Json(PipelineCatalogResponse { sha, pipelines }))
+}
+
+/// `GET /v1/repos/{org}/{repo}/refs?q=` — the repo's branches and tags for a
+/// searchable ref picker, backed by the repo's `ForgeConnection`.
+/// `q`, when set, is a case-insensitive substring the ref name must contain
+/// (applied by the adapter, since neither forge's list API takes a search
+/// param). Branches sort before tags, each group name-ascending, so the picker
+/// order is stable regardless of forge return order. Scoped to branches + tags.
+/// Read capability.
+#[utoipa::path(
+    get,
+    path = "/v1/repos/{org}/{repo}/refs",
+    params(
+        ("org" = String, Path, description = "repo owner"),
+        ("repo" = String, Path, description = "repo name"),
+        ("q" = Option<String>, Query, description = "case-insensitive substring the ref name must contain")
+    ),
+    responses((status = 200, description = "the repo's branches and tags", body = RefsResponse))
+)]
+pub(crate) async fn list_refs(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, repo)): Path<(String, String)>,
+    Query(q): Query<RefsQuery>,
+) -> Result<Json<RefsResponse>, ApiError> {
+    let scope = scarab_identity::Scope::Project {
+        org: org.clone(),
+        name: repo.clone(),
+    };
+    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let forge = st
+        .forge
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
+    let repo = scarab_forge::RepoRef {
+        owner: org,
+        name: repo,
+    };
+
+    let mut refs = forge
+        .list_refs(&repo, q.q.as_deref())
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    // Branches before tags, each group name-sorted — a stable picker order.
+    let rank = |k: &scarab_forge::RefKind| matches!(k, scarab_forge::RefKind::Tag) as u8;
+    refs.sort_by(|a, b| {
+        rank(&a.kind)
+            .cmp(&rank(&b.kind))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let refs = refs
+        .into_iter()
+        .map(|r| RefDto {
+            kind: match r.kind {
+                scarab_forge::RefKind::Branch => "branch",
+                scarab_forge::RefKind::Tag => "tag",
+            }
+            .to_string(),
+            name: r.name,
+            short_sha: r.sha.chars().take(7).collect(),
+        })
+        .collect();
+
+    // Best-effort: a forge that cannot name the default branch still lists
+    // its refs, and the picker falls back to `HEAD`.
+    let default_branch = match forge.default_branch(&repo).await {
+        Ok(branch) => Some(branch),
+        Err(e) => {
+            tracing::warn!(
+                repo = %format!("{}/{}", repo.owner, repo.name),
+                error = %e,
+                "could not read the default branch for the ref picker"
+            );
+            None
+        }
+    };
+
+    Ok(Json(RefsResponse {
+        refs,
+        default_branch,
+    }))
+}
+
+/// The compiled, typed launch-parameter schema for one selected pipeline
+/// — the on-selection describe. Resolves `ref` to a concrete
+/// commit (echoed back), reads the named pipeline there, and **fully compiles**
+/// it (reusing the shared [`prefetch_libs_and_compile`] — this is where the
+/// lib-prefetch cost is justified), returning `interface.inputs` as typed
+/// [`ParamSpec`](scarab_pipeline::ParamSpec)s. The response is a pure function of
+/// the compiled IR — the same path dispatch rides, no parallel parser — so a
+/// compile error surfaces as a structured 4xx (never a 500), identical to
+/// dispatch. Read capability.
+#[utoipa::path(
+    get,
+    path = "/v1/repos/{org}/{repo}/pipelines/{name}/interface",
+    params(
+        ("org" = String, Path, description = "repo owner"),
+        ("repo" = String, Path, description = "repo name"),
+        ("name" = String, Path, description = "pipeline name (bare, e.g. `deploy`)"),
+        ("ref" = Option<String>, Query, description = "ref to read the config at (default HEAD)")
+    ),
+    responses(
+        (status = 200, description = "the compiled typed parameter schema", body = PipelineInterfaceResponse),
+        (status = 404, description = "no pipeline by that name at the ref"),
+        (status = 400, description = "the pipeline failed to compile: each error with its fields", body = CompileErrorResponse)
+    )
+)]
+pub(crate) async fn pipeline_interface(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, repo, name)): Path<(String, String, String)>,
+    Query(q): Query<PipelineRefQuery>,
+) -> Result<Json<PipelineInterfaceResponse>, ApiError> {
+    let scope = scarab_identity::Scope::Project {
+        org: org.clone(),
+        name: repo.clone(),
+    };
+    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let forge = st
+        .forge
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
+    let forge = forge.as_ref();
+    let repo = scarab_forge::RepoRef {
+        owner: org,
+        name: repo,
+    };
+
+    // Resolve the ref → SHA (echoed back), read the named pipeline there, and
+    // fully compile — mapping each failure to a structured 4xx via DispatchError
+    // (the same shape dispatch uses: not-found → 404, compile/forge → 400).
+    let mut resolved: Option<String> = None;
+    let interface = async {
+        let sha = forge
+            .latest_commit(&repo, &q.r#ref)
+            .await
+            .map_err(DispatchError::Forge)?
+            .sha;
+        resolved = Some(sha.clone());
+        let (_, yaml) = read_named_pipeline(forge, &repo, &sha, &name).await?;
+        let installed =
+            installed_libraries(st.libraries.as_deref(), st.plugins.as_deref(), &repo.owner)
+                .await
+                .map_err(DispatchError::Db)?;
+        let ir = prefetch_libs_and_compile(forge, &repo, &sha, &yaml, &installed).await?;
+        Ok::<_, DispatchError>(PipelineInterfaceResponse {
+            sha,
+            manual: ir.triggers.0.contains_key("manual"),
+            api: ir.triggers.0.contains_key("api"),
+            inputs: ir.interface.inputs,
+        })
+    }
+    .await;
+
+    match interface {
+        Ok(i) => Ok(Json(i)),
+        // A compile failure answers with each error's fields (ADR-0076), so
+        // the form can show what is wrong and the fix line by line.
+        Err(DispatchError::Pipeline(text)) => Err(ApiError::Compile(Box::new(
+            CompileErrorResponse::from_text(format!("pipeline: {text}"), resolved),
+        ))),
+        Err(e) => Err(e.into()),
+    }
+}

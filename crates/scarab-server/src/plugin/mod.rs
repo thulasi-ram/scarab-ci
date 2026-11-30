@@ -10,7 +10,6 @@ pub mod broker_proxy;
 pub mod caller;
 /// The endpoint extension point: an outside request forwarded to a Plugin.
 pub mod endpoint;
-pub mod endpoint_address;
 pub mod gates;
 pub mod oauth_server;
 pub mod policy;

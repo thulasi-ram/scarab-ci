@@ -61,7 +61,7 @@ use serde_json::Value;
 use scarab_identity::{PrincipalToken, PrincipalTokenKind};
 use scarab_plugin::{InstallationState, PluginEndpointJsonCheck, PluginExtensionRegistration};
 
-use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
+use crate::base::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::{ApiError, AppState};
 
 /// The largest request body the endpoint takes.

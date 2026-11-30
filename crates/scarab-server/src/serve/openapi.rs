@@ -1,0 +1,798 @@
+//! The OpenAPI document: every path and schema of the public API, the
+//! tag groups, the security schemes and the step-up responses added to it.
+
+use utoipa::OpenApi;
+
+use crate::api;
+use crate::api::auth::identities::{
+    ConfirmIdentityMergeRequest, IdentityMergeDto, IdentityMergedDto, LinkIdentityRequest,
+    LinkIdentityResponse,
+};
+use crate::api::auth::login::AuthProviderDto;
+use crate::api::auth::me::MeResponse;
+use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
+use crate::api::auth::tokens::{
+    ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
+};
+use crate::api::forge::connections::{
+    AssignConnectionOrgRequest, CapabilityRequirementDto, ConnectionDto, ConnectionOrgDto,
+    ConnectionPreflightDto, CreateConnectionRequest, CreatedConnectionDto, GithubAppDto,
+    GrantedPermissionDto, ResyncResultDto,
+};
+use crate::api::forge::repos::{
+    AvailableRepoDto, BindRepoRequest, BindRepoResultDto, OrgRepoDto, OrgReposPageDto,
+    UnlistedConnectionDto,
+};
+use crate::api::runs::browse::{
+    ArtifactDto, ConsumedDto, StepResultDto, WorkspaceEntryDto, WorkspaceListing,
+};
+use crate::api::runs::catalog::{
+    CatalogEntry, PipelineCatalogResponse, PipelineInterfaceResponse, RefDto, RefsResponse,
+};
+use crate::api::runs::create::{
+    CreateRunRequest, CreateRunResponse, DispatchRequest, PipelineDto, StepDto,
+};
+use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto};
+use crate::api::runs::read::{
+    AttemptDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
+    SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
+};
+use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
+use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
+use crate::api::runs::{refused_runs, run_origin};
+use crate::api::secret_match;
+use crate::api::secrets::{
+    OrgSecretMatrix, OrgSecretMatrixRow, PutSecretRequest, SecretListResponse, SecretMatrix,
+    SecretMatrixRow, SilenceCellRequest,
+};
+use crate::api::system::AboutDto;
+use crate::api::{fork_run_approval, policies};
+use crate::base::people;
+use crate::govern::gate_rules::RejectGateRequest;
+use crate::govern::{libraries, org_environments};
+use crate::launch::admission::{CompileErrorDto, CompileErrorResponse};
+use crate::launch::persist::DispatchKind;
+use crate::launch::schedules;
+use crate::plugin;
+use crate::serve::routes::route_table;
+use crate::step_up;
+
+/// The curated operation groups carried by the spec, in sidebar display order.
+///
+/// The doc renderer (`starlight-openapi`) builds a page per operation and groups
+/// them by tag, so an untagged spec renders as a bare overview with no operation
+/// pages at all. Tagging happens here rather than on 53 `#[utoipa::path]`
+/// annotations so the grouping is one curated list a reviewer can read, and a
+/// newly-added route inherits its group from its path instead of silently
+/// landing untagged (`operation_tags_cover_every_operation` asserts that).
+const TAG_GROUPS: &[(&str, &str)] = &[
+    (
+        "Runs",
+        "Launch, read, cancel, rerun and retry Runs; their events, logs, \
+         results, workspace, artifacts and gates.",
+    ),
+    (
+        "Repositories",
+        "The governed repos Scarab knows about, their pipeline catalog, refs, \
+         launch interface and manual dispatch.",
+    ),
+    (
+        "Environments",
+        "Org-level Environments and their governance; per-repo \
+         Environments and their protection rules.",
+    ),
+    (
+        "Plugins",
+        "PluginInstallations: fetch a manifest to review, install \
+         and uninstall, the kill switch, the PluginConnections the \
+         CredentialBroker proxies to, and its journal of what each plugin \
+         asked for.",
+    ),
+    (
+        "Libraries",
+        "Org-installed libraries: fetch a version to review, \
+         install, upgrade and remove, yanks, and the sources trusted with forge \
+         credentials.",
+    ),
+    (
+        "Policies",
+        "Policies: org Policies and Project typed settings with \
+         their version history, the PolicyDecision logs, and the policy test \
+         API.",
+    ),
+    (
+        "Secrets",
+        "Scoped secrets (org / repo / environment) and the effective-status \
+         matrix that resolves them.",
+    ),
+    (
+        "Webhooks",
+        "Forge delivery endpoints. Called by the forge, not by clients; each \
+         verifies its own signature.",
+    ),
+    (
+        "Forge Connections",
+        "The ForgeConnections Scarab authenticates to a forge with, and the \
+         reconciliation that refreshes what they can see.",
+    ),
+    (
+        "Auth & Identity",
+        "Login/session, issued API tokens, the current principal, OIDC \
+         discovery and JWKS, and RBAC role bindings.",
+    ),
+    ("System", "Liveness, readiness and Prometheus metrics."),
+];
+
+/// Which [`TAG_GROUPS`] entry an operation belongs to, decided by its path.
+///
+/// First match wins, so the order is load-bearing: `/…/bindings/import` is
+/// access control rather than a repo operation, and `/…/repos/…/runs` is a Run
+/// listing rather than a repo one. Returns `None` for a path no rule claims —
+/// a test turns that into a build failure rather than an untagged operation.
+fn tag_for_path(path: &str) -> Option<&'static str> {
+    let group = if path.starts_with("/oauth/") || path.contains("/oauth/") {
+        "Auth & Identity"
+    } else if path.starts_with("/webhooks/") {
+        "Webhooks"
+    } else if path.starts_with("/v1/connections") || path.starts_with("/v1/forges/") {
+        "Forge Connections"
+    } else if path.starts_with("/.well-known/")
+        || path.starts_with("/v1/auth/")
+        || path == "/v1/me"
+        || path.starts_with("/v1/me/")
+        || path.starts_with("/v1/step-up/")
+        || path.starts_with("/v1/security/")
+        || path.contains("/security/")
+        || path.contains("/passkeys/")
+        || path.contains("bindings")
+        || path.contains("/principals")
+        || path.contains("/members/")
+        || path.contains("/tokens")
+    {
+        "Auth & Identity"
+    } else if matches!(
+        path,
+        "/healthz" | "/livez" | "/readyz" | "/metrics" | "/v1/about"
+    ) {
+        "System"
+    } else if path.contains("/policies") || path.contains("/policy-") {
+        // Before Runs: `/v1/runs/{id}/policy-decisions` is a Policy read.
+        "Policies"
+    } else if path.contains("/plugins")
+        || path.contains("/plugin-fetch")
+        || path.contains("/plugin-installations")
+        || path == "/v1/orgs/{org}/gates"
+    {
+        "Plugins"
+    } else if path.contains("/libraries") || path.contains("/library-") {
+        "Libraries"
+    } else if path.contains("/environments") || path.contains("/environment-migration-report") {
+        "Environments"
+    } else if path.contains("/secrets") {
+        "Secrets"
+    } else if path.contains("/runs") {
+        "Runs"
+    } else if path.starts_with("/v1/repos") || path == "/v1/orgs/{org}/repos" {
+        "Repositories"
+    } else {
+        return None;
+    };
+    Some(group)
+}
+
+/// Every operation a `PathItem` actually declares. `utoipa` models the methods
+/// as separate `Option` fields rather than a map, so walking them needs this.
+fn path_item_operations(
+    item: &mut utoipa::openapi::path::PathItem,
+) -> impl Iterator<Item = &mut utoipa::openapi::path::Operation> {
+    [
+        &mut item.get,
+        &mut item.put,
+        &mut item.post,
+        &mut item.delete,
+        &mut item.options,
+        &mut item.head,
+        &mut item.patch,
+        &mut item.trace,
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Stamps the curated group onto every operation and declares the groups
+/// top-level, so the canonical `openapi.json` carries its own grouping.
+struct TagGroups;
+
+impl utoipa::Modify for TagGroups {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let mut used = std::collections::HashSet::new();
+        for (path, item) in &mut openapi.paths.paths {
+            let Some(group) = tag_for_path(path) else {
+                continue;
+            };
+            for op in path_item_operations(item) {
+                op.tags = Some(vec![group.to_owned()]);
+            }
+            used.insert(group);
+        }
+        // Declare only the groups actually in use, in TAG_GROUPS order — an
+        // empty group would render as an empty sidebar section.
+        openapi.tags = Some(
+            TAG_GROUPS
+                .iter()
+                .filter(|(name, _)| used.contains(name))
+                .map(|(name, description)| {
+                    utoipa::openapi::tag::TagBuilder::new()
+                        .name(*name)
+                        .description(Some(*description))
+                        .build()
+                })
+                .collect(),
+        );
+    }
+}
+
+/// Is this path reachable **without** a Scarab credential?
+///
+/// Liveness/readiness/metrics are probes; the auth endpoints are how a caller
+/// gets a credential in the first place; a webhook is called by the forge and
+/// authenticates itself by signature, not by anything of ours. Everything else
+/// needs one, and [`SecuritySchemes`] says so per operation rather than only
+/// once at the top — a generated client reads the operation.
+fn is_public_path(path: &str) -> bool {
+    path.starts_with("/webhooks/")
+        || path.starts_with("/.well-known/")
+        || path.starts_with("/oauth/")
+        || path.starts_with("/v1/auth/")
+        || matches!(
+            path,
+            "/healthz" | "/livez" | "/readyz" | "/metrics" | "/openapi.json"
+        )
+}
+
+/// Declares HOW to authenticate to this API — which `openapi.json` did not say
+/// at all before issued API tokens existed, because there was nothing to say:
+/// the only credential was a browser session id.
+struct SecuritySchemes;
+
+impl utoipa::Modify for SecuritySchemes {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{
+            ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme,
+        };
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "apiToken",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .bearer_format("scarab_pat")
+                    .description(Some(
+                        "An issued API token: `Authorization: Bearer scarab_pat_…`. \
+                         Mint one at `POST /v1/orgs/{org}/tokens`; it is scoped to one \
+                         Org or Project, carries a role ceiling, and expires. This is \
+                         what `scarab --token` / `SCARAB_TOKEN` sends.",
+                    ))
+                    .build(),
+            ),
+        );
+        components.add_security_scheme(
+            "sessionCookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "scarab_session",
+                "A browser login session. Set by the OAuth flow, and — \
+                 unlike a Bearer token — it rides ambiently, so every mutation must \
+                 also double-submit the `scarab_csrf` cookie as `x-csrf-token`.",
+            ))),
+        );
+
+        let required = vec![
+            utoipa::openapi::security::SecurityRequirement::new::<&str, [&str; 0], &str>(
+                "apiToken",
+                [],
+            ),
+            utoipa::openapi::security::SecurityRequirement::new::<&str, [&str; 0], &str>(
+                "sessionCookie",
+                [],
+            ),
+        ];
+        for (path, item) in &mut openapi.paths.paths {
+            // An EMPTY list is not the same as saying nothing: it declares the
+            // operation as deliberately unauthenticated, so a reader can tell a
+            // public endpoint from one whose security someone forgot.
+            let security = if is_public_path(path) {
+                Vec::new()
+            } else {
+                required.clone()
+            };
+            for op in path_item_operations(item) {
+                op.security = Some(security.clone());
+            }
+        }
+    }
+}
+
+/// Documents the step-up guard (ADR-0073) on every operation it governs,
+/// from the route table itself — so the spec cannot drift from what the
+/// guard enforces: each crown jewel (and each conditional one) can answer
+/// `403 step_up_required` with a [`step_up::StepUpRefusal`] body, a machine
+/// caller `429` when it has too many requests waiting, and a conditional
+/// Environment write `409` when the state changed under it.
+struct StepUpResponses;
+
+impl utoipa::Modify for StepUpResponses {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use axum::http::Method;
+        use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
+        const STEP_UP: &str = "`step_up_required`: a crown-jewel operation needs a \
+             fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` \
+             or `action`; `enroll` when there is no passkey yet). An API token or a Bearer \
+             session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its \
+             human confirms.";
+        const TOO_MANY: &str = "an API token or Bearer session already has 10 step-up \
+             confirmation requests waiting";
+        const CHANGED: &str = "the governed state changed between this request's read and its \
+             write (reload and retry), or the request conflicts with the current state";
+        let plain = |d: &str| RefOr::T(ResponseBuilder::new().description(d).build());
+        for entry in route_table() {
+            let conditional = matches!(entry.op.class, step_up::Class::Conditional { .. });
+            if !(conditional || matches!(entry.op.class, step_up::Class::CrownJewel(_))) {
+                continue;
+            }
+            let Some(item) = openapi.paths.paths.get_mut(entry.path) else {
+                continue;
+            };
+            let op = match entry.method {
+                Method::POST => item.post.as_mut(),
+                Method::PUT => item.put.as_mut(),
+                Method::DELETE => item.delete.as_mut(),
+                _ => None,
+            };
+            let Some(op) = op else { continue };
+            let refusal = ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name("StepUpRefusal")))
+                .build();
+            let responses = &mut op.responses.responses;
+            match responses.get_mut("403") {
+                Some(RefOr::T(resp)) => {
+                    if !resp.description.contains("step_up_required") {
+                        resp.description = format!("{} — or {STEP_UP}", resp.description);
+                    }
+                    resp.content
+                        .entry("application/json".to_string())
+                        .or_insert(refusal);
+                }
+                Some(RefOr::Ref(_)) => {}
+                None => {
+                    let resp = ResponseBuilder::new()
+                        .description(format!("{STEP_UP} Or the caller's role is insufficient."))
+                        .content("application/json", refusal)
+                        .build();
+                    responses.insert("403".to_string(), RefOr::T(resp));
+                }
+            }
+            responses
+                .entry("429".to_string())
+                .or_insert_with(|| plain(TOO_MANY));
+            if conditional {
+                responses
+                    .entry("409".to_string())
+                    .or_insert_with(|| plain(CHANGED));
+            }
+        }
+    }
+}
+
+/// The generated OpenAPI document. The pipeline request schema is the IR subset.
+#[derive(OpenApi)]
+#[openapi(
+    modifiers(&TagGroups, &SecuritySchemes, &StepUpResponses),
+    paths(
+        api::system::healthz,
+        api::system::livez,
+        api::system::readyz,
+        api::system::metrics,
+        api::system::jwks,
+        api::system::openid_configuration,
+        api::auth::login::login,
+        api::auth::rbac::search_principals,
+        api::auth::login::oauth_login_redirect,
+        api::auth::login::oauth_callback,
+        api::auth::login::auth_providers,
+        api::auth::identities::begin_link_identity,
+        api::auth::identities::identity_merge,
+        api::auth::identities::confirm_identity_merge,
+        api::auth::identities::unlink_identity,
+        api::auth::login::logout,
+        api::auth::me::me,
+        api::system::about,
+        api::auth::tokens::mint_api_token,
+        api::auth::tokens::list_api_tokens,
+        api::auth::tokens::revoke_api_token,
+        plugin::endpoint::plugin_endpoint,
+        plugin::oauth_server::authorization_server_metadata,
+        plugin::oauth_server::protected_resource_metadata,
+        plugin::oauth_server::describe_authorization_request,
+        plugin::oauth_server::consent,
+        plugin::oauth_server::token,
+        plugin::oauth_server::list_connected_apps,
+        plugin::oauth_server::revoke_connected_app,
+        plugin::oauth_server::list_client_metadata_hosts,
+        plugin::oauth_server::put_client_metadata_host,
+        plugin::oauth_server::delete_client_metadata_host,
+        api::auth::tokens::mint_own_api_token,
+        api::auth::tokens::list_own_api_tokens,
+        api::auth::tokens::revoke_own_api_token,
+        api::auth::rbac::list_bindings,
+        api::auth::rbac::get_member,
+        api::auth::rbac::put_binding,
+        api::auth::rbac::delete_binding,
+        api::auth::rbac::import_bindings,
+        api::forge::webhooks::github_webhook,
+        api::forge::webhooks::forgejo_webhook,
+        api::secrets::put_environment,
+        api::secrets::get_environment,
+        api::secrets::list_environments,
+        api::secrets::delete_environment,
+        org_environments::list_org_environments,
+        org_environments::get_org_environment,
+        org_environments::put_org_environment,
+        org_environments::delete_org_environment,
+        org_environments::list_orphaned_secrets,
+        org_environments::duplicate_org_environment,
+        org_environments::get_environment_eligibility,
+        org_environments::put_environment_eligibility,
+        org_environments::get_environment_protection,
+        org_environments::put_environment_protection,
+        org_environments::list_environment_projects,
+        org_environments::get_environment_project_overlay,
+        org_environments::put_environment_project_overlay,
+        org_environments::delete_environment_project_overlay,
+        org_environments::get_environment_project_privilege_grant,
+        org_environments::put_environment_project_privilege_grant,
+        org_environments::delete_environment_project_privilege_grant,
+        libraries::list_libraries,
+        libraries::get_library_installation,
+        libraries::fetch_library,
+        libraries::install_library,
+        libraries::remove_library,
+        libraries::yank_library,
+        libraries::unyank_library,
+        libraries::trust_library_source,
+        libraries::untrust_library_source,
+        libraries::get_yank_impact,
+        run_origin::get_step_origin,
+        run_origin::get_run_manifest,
+        refused_runs::list_refused_runs,
+        schedules::list_schedules,
+        policies::list_org_policies,
+        policies::create_org_policy,
+        policies::get_org_policy,
+        policies::update_org_policy,
+        policies::delete_org_policy,
+        policies::list_org_policy_versions,
+        policies::list_project_policies,
+        policies::create_project_policy,
+        policies::get_project_policy,
+        policies::update_project_policy,
+        policies::delete_project_policy,
+        policies::list_project_policy_versions,
+        policies::policy_test,
+        policies::policy_test_replay,
+        policies::check_org_policy,
+        policies::list_policy_checkpoints,
+        policies::list_org_policy_decisions,
+        policies::org_policy_decision_counts,
+        policies::list_run_policy_decisions,
+        plugin::admin::fetch_plugin_manifest,
+        plugin::admin::list_plugins,
+        plugin::admin::install_plugin,
+        plugin::admin::get_plugin,
+        plugin::admin::get_plugin_by_id,
+        plugin::admin::uninstall_plugin,
+        plugin::admin::kill_plugin,
+        plugin::admin::enable_plugin,
+        plugin::admin::fetch_plugin_upgrade,
+        plugin::admin::upgrade_plugin,
+        plugin::admin::put_plugin_storage,
+        plugin::admin::delete_plugin_storage,
+        plugin::admin::list_plugin_connections,
+        plugin::admin::plugin_broker_journal,
+        plugin::admin::put_plugin_connection,
+        plugin::admin::delete_plugin_connection,
+        api::secrets::secret_matrix,
+        api::secrets::org_secret_matrix,
+        secret_match::org_secret_match,
+        secret_match::get_leak_check_limits,
+        secret_match::put_leak_check_limits,
+        fork_run_approval::get_fork_run_approval,
+        fork_run_approval::put_fork_run_approval,
+        api::secrets::silence_secret_cell,
+        api::secrets::unsilence_secret_cell,
+        api::forge::connections::list_connections,
+        api::forge::connections::create_connection,
+        api::forge::connections::delete_connection,
+        api::forge::connections::assign_connection_org,
+        api::forge::connections::resync_connection,
+        api::forge::connections::connection_preflight,
+        api::forge::connections::github_app_info,
+        api::forge::repos::available_repos,
+        api::forge::repos::org_repos,
+        api::forge::repos::bind_repo,
+        api::forge::repos::register_repo_webhook,
+        api::forge::repos::unbind_repo,
+        api::runs::results::ingest_step_results,
+        api::runs::create::create_run,
+        api::runs::create::dispatch,
+        api::runs::catalog::list_refs,
+        api::runs::catalog::list_pipelines,
+        api::runs::catalog::pipeline_interface,
+        api::runs::read::list_runs,
+        api::forge::repos::list_projects,
+        api::runs::read::list_repo_runs,
+        api::runs::read::get_run,
+        api::runs::read::get_events,
+        api::runs::logs::get_logs,
+        api::runs::logs::get_step_logs,
+        api::runs::logs::get_step_logs_raw,
+        api::runs::logs::get_service_logs_raw,
+        api::runs::logs::get_services,
+        api::runs::logs::get_service_logs,
+        api::runs::attach::attach_step,
+        api::runs::attach::debug_pod_step,
+        api::runs::rerun::rerun_step,
+        api::runs::rerun::retry_step,
+        api::runs::rerun::rerun_plan,
+        api::runs::rerun::pin_run_snapshots,
+        api::runs::rerun::unpin_run_snapshots,
+        api::runs::rerun::cancel_run,
+        api::runs::browse::list_artifacts,
+        api::runs::browse::download_artifact,
+        api::runs::browse::get_step_results,
+        api::runs::browse::get_attempt_consumed,
+        api::runs::browse::list_workspace,
+        api::runs::browse::get_workspace_file,
+        api::runs::gates::approve_gate,
+        api::runs::gates::reject_gate,
+        api::runs::gates::release_gate_external,
+        plugin::gates::list_pending_gates,
+        api::secrets::put_secret,
+        api::secrets::list_secrets,
+        api::secrets::delete_secret,
+        step_up::ceremony::me_security,
+        step_up::ceremony::passkey_registration_options,
+        step_up::ceremony::passkey_registration,
+        step_up::ceremony::remove_passkey,
+        step_up::ceremony::step_up_options,
+        step_up::ceremony::step_up_confirm,
+        step_up::requests::get_request,
+        step_up::requests::request_options,
+        step_up::requests::confirm_request,
+        step_up::events::my_security_events,
+        step_up::events::security_events,
+        step_up::events::org_security_events,
+        step_up::events::org_security_summary,
+        step_up::admin::reset_member_passkeys
+    ),
+    components(schemas(
+        CreateRunRequest,
+        DispatchRequest,
+        DispatchKind,
+        PipelineCatalogResponse,
+        CatalogEntry,
+        RefsResponse,
+        RefDto,
+        PipelineInterfaceResponse,
+        PipelineDto,
+        StepDto,
+        CreateRunResponse,
+        RunListResponse,
+        RunSummaryDto,
+        WaitingGateDto,
+        RunStatusResponse,
+        SnapshotRetentionDto,
+        RerunPlanResponse,
+        PlannedStepDto,
+        PlanReasonDto,
+        ExpiredInputDto,
+        StepStatusDto,
+        GateResolutionDto,
+        GateNoteDto,
+        StepServiceDto,
+        AttemptDto,
+        ServiceStatusDto,
+        StepResultDto,
+        ConsumedDto,
+        ArtifactDto,
+        WorkspaceEntryDto,
+        WorkspaceListing,
+        PutSecretRequest,
+        RejectGateRequest,
+        ExternalGateVerdict,
+        plugin::gates::PluginGateRelease,
+        plugin::gates::PendingGateDto,
+        plugin::gates::PendingGatesPage,
+        SecretListResponse,
+        SecretMatrix,
+        SecretMatrixRow,
+        OrgSecretMatrix,
+        OrgSecretMatrixRow,
+        secret_match::SecretMatchRequest,
+        secret_match::SecretMatchResponse,
+        secret_match::SecretMatch,
+        secret_match::SecretMatchScope,
+        secret_match::SecretMatchConnectionKind,
+        secret_match::SecretMatchSearched,
+        secret_match::SecretMatchRefusal,
+        secret_match::LeakCheckLimitsDto,
+        secret_match::LeakCheckLimitsUpdate,
+        secret_match::LeakCheckCallerRole,
+        fork_run_approval::ForkRunApprovalDto,
+        fork_run_approval::ForkRunApprovalSettingDto,
+        fork_run_approval::ForkRunApprovalUpdate,
+        SilenceCellRequest,
+        ConnectionDto,
+        CreateConnectionRequest,
+        AssignConnectionOrgRequest,
+        ConnectionOrgDto,
+        CreatedConnectionDto,
+        AvailableRepoDto,
+        OrgRepoDto,
+        OrgReposPageDto,
+        UnlistedConnectionDto,
+        BindRepoRequest,
+        BindRepoResultDto,
+        ResyncResultDto,
+        ConnectionPreflightDto,
+        GithubAppDto,
+        CapabilityRequirementDto,
+        GrantedPermissionDto,
+        MeResponse,
+        AboutDto,
+        AuthProviderDto,
+        LinkIdentityRequest,
+        LinkIdentityResponse,
+        IdentityMergeDto,
+        ConfirmIdentityMergeRequest,
+        IdentityMergedDto,
+        PrincipalDto,
+        MemberDto,
+        people::PersonDto,
+        PrincipalIdentityDto,
+        MintTokenRequest,
+        MintOwnTokenRequest,
+        MintedTokenDto,
+        ApiTokenDto,
+        TokenSort,
+        org_environments::OrgEnvironmentDto,
+        org_environments::OrphanedSecretsDto,
+        org_environments::EnvironmentDeleteBlockersDto,
+        org_environments::EnvironmentProjectSecretKeysDto,
+        org_environments::PutOrgEnvironmentRequest,
+        org_environments::DuplicateOrgEnvironmentRequest,
+        org_environments::DuplicateOrgEnvironmentResponse,
+        org_environments::DuplicateCopiedDto,
+        org_environments::DuplicatedSecretsDto,
+        org_environments::DuplicateNotCopiedDto,
+        org_environments::DuplicatePolicyDto,
+        org_environments::EnvironmentEligibilityDto,
+        org_environments::ProjectEnvironmentDto,
+        org_environments::EnvironmentProtectionRulesDto,
+        org_environments::EffectiveProtectionDto,
+        org_environments::ApprovalGateRulesDto,
+        org_environments::MissingGateModeDto,
+        org_environments::EnvironmentProjectPrivilegeGrantDto,
+        org_environments::ImageGrantDto,
+        org_environments::PutEnvironmentProtectionRequest,
+        org_environments::PutApprovalGateRules,
+        GateApprovalDto,
+        org_environments::PutEnvironmentProjectOverlayRequest,
+        org_environments::EnvironmentProjectOverlayDto,
+        org_environments::PutEnvironmentProjectPrivilegeGrantRequest,
+        org_environments::EnvironmentProjectDto,
+        libraries::OrgLibrariesDto,
+        libraries::LibraryInstallationDto,
+        libraries::LibraryYankDto,
+        libraries::FetchLibraryRequest,
+        libraries::FetchedLibraryDto,
+        libraries::InstalledVersionDto,
+        libraries::InstallLibraryRequest,
+        libraries::YankLibraryRequest,
+        libraries::YankImpactDto,
+        CompileErrorDto,
+        CompileErrorResponse,
+        refused_runs::RefusedRunDto,
+        refused_runs::RefusedRunListResponse,
+        schedules::ScheduleDto,
+        schedules::ScheduleFireDto,
+        schedules::ScheduleListResponse,
+        libraries::YankImpactRunDto,
+        run_origin::OriginLinkDto,
+        run_origin::RunYankDto,
+        run_origin::RunEnvironmentDto,
+        run_origin::GateOutputDto,
+        run_origin::PluginGateViewDto,
+        run_origin::BoundInputDto,
+        run_origin::RenderedSpecDto,
+        run_origin::StepOriginDto,
+        run_origin::InvokedDto,
+        WaitingForDto,
+        run_origin::RunManifestDto,
+        libraries::TrustedSourceDto,
+        libraries::TrustGrantDto,
+        libraries::TrustSourceRequest,
+        policies::PolicyDto,
+        policies::PolicyVersionDto,
+        policies::CreatePolicyRequest,
+        policies::UpdatePolicyRequest,
+        policies::PolicyDecisionRecordDto,
+        policies::PolicyDecisionPageDto,
+        policies::PolicyTestRequest,
+        policies::PolicyTestPipeline,
+        policies::PolicyTestTrigger,
+        policies::PolicyTestResponse,
+        policies::PolicyReadsDto,
+        policies::PolicyTestCompiledDto,
+        policies::RuleReadsDto,
+        policies::PolicyCheckRequest,
+        policies::PolicyCheckResponse,
+        policies::PolicyDiagnosticDto,
+        policies::PolicyCheckpointDto,
+        policies::PolicyReplayRequest,
+        policies::PolicyReplayResponse,
+        policies::ReplayChangeDto,
+        policies::PolicyDecisionCountsDto,
+        policies::PolicyCountsDto,
+        plugin::admin::PluginCapabilityDto,
+        plugin::admin::RequestRuleDto,
+        plugin::admin::ConnectionSlotDto,
+        plugin::admin::PluginManifestDto,
+        plugin::admin::GateDefinitionDto,
+        plugin::admin::GateFieldDto,
+        plugin::admin::FetchPluginManifestRequest,
+        plugin::admin::FetchedPluginManifestDto,
+        plugin::admin::InstalledPluginManifestDto,
+        plugin::admin::FetchPluginUpgradeRequest,
+        plugin::admin::ManifestDiffGroupDto,
+        plugin::admin::ManifestDiffDto,
+        plugin::admin::FetchedPluginUpgradeDto,
+        plugin::admin::UpgradePluginRequest,
+        plugin::admin::InstallationStateDto,
+        plugin::admin::RuntimeStatusDto,
+        plugin::admin::PluginInstallationDto,
+        plugin::admin::PluginStorageDto,
+        plugin::admin::PluginStorageRequest,
+        plugin::admin::InstallPluginRequest,
+        plugin::admin::UninstalledPluginDto,
+        plugin::admin::PluginConnectionDto,
+        plugin::admin::PutPluginConnectionRequest,
+        plugin::admin::BrokerJournalPhaseDto,
+        plugin::admin::BrokerJournalEntryDto,
+        plugin::admin::BrokerJournalPage,
+        step_up::OpSummary,
+        step_up::StepUpRefusal,
+        step_up::WebauthnChallengeDto,
+        step_up::ceremony::PasskeyDto,
+        step_up::ceremony::MeSecurityResponse,
+        step_up::ceremony::PasskeyRegistrationOptionsRequest,
+        step_up::ceremony::PasskeyRegistrationRequest,
+        step_up::ceremony::StepUpConfirmRequest,
+        step_up::ceremony::StepUpConfirmResponse,
+        step_up::requests::StepUpRequestDto,
+        step_up::requests::StepUpRequestResultDto,
+        step_up::events::SecurityEventDto,
+        step_up::events::SecurityEventsResponse,
+        step_up::events::OrgSecuritySummary,
+        step_up::admin::PasskeyResetDto
+    ))
+)]
+pub struct ApiDoc;
+
+/// The generated OpenAPI document as pretty JSON — the stable artifact clients
+/// generate from and CI diffs against (ADR-0012, 0028). This is the exact
+/// document served at `/openapi.json`.
+pub fn openapi_json() -> String {
+    ApiDoc::openapi()
+        .to_pretty_json()
+        .expect("OpenAPI document serializes")
+}

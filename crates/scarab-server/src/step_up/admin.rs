@@ -389,7 +389,7 @@ pub async fn grant_role(
             ))
         }
     };
-    if let Some(problem) = crate::org_name_problem(org) {
+    if let Some(problem) = crate::base::orgs::org_name_problem(org) {
         return Err(problem);
     }
     let version = db

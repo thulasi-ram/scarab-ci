@@ -1,0 +1,539 @@
+//! Browsing what a Run produced: artifacts, Step results, what an attempt
+//! consumed, and the files of a Step's Workspace Snapshot.
+
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use scarab_engine::{AttemptId, RunId, StepId};
+use scarab_identity::Action;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use utoipa::ToSchema;
+
+use crate::{authorize_scoped, run_scope, ApiError, AppState};
+
+/// One artifact **version** in a run's list (immutable per attempt).
+/// `step`/`attempt` are the publishing provenance (empty strings on rows
+/// written before attempts were recorded); `succeeded` is that attempt's verdict;
+/// `of_record` marks the version the bare name-addressed download resolves
+/// to — the latest successful version of that name.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ArtifactDto {
+    pub name: String,
+    pub size: u64,
+    pub content_type: String,
+    pub step: String,
+    pub attempt: String,
+    pub succeeded: bool,
+    pub of_record: bool,
+}
+
+/// The of-record version per name (ADR-0056): the latest **successful**
+/// version — a consumer fetching by bare name must never silently receive a
+/// failed attempt's partial file. `artifacts_of_run` returns rows
+/// name-then-created_at ordered, so the last successful row per name wins.
+fn of_record_index(
+    artifacts: &[scarab_engine::ArtifactRecord],
+) -> std::collections::HashMap<String, usize> {
+    let mut idx = std::collections::HashMap::new();
+    for (i, a) in artifacts.iter().enumerate() {
+        if a.succeeded {
+            idx.insert(a.meta.name.clone(), i);
+        }
+    }
+    idx
+}
+
+/// List a run's artifact versions. Read at the run's tenant.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/artifacts",
+    params(("id" = String, Path, description = "run id")),
+    responses((status = 200, body = [ArtifactDto]), (status = 404, description = "no such run"))
+)]
+pub(crate) async fn list_artifacts(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ArtifactDto>>, ApiError> {
+    let run = RunId(id);
+    let scope = run_scope(&st, &run).await;
+    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    if st.db.run_status(&run).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let artifacts = st.db.artifacts_of_run(&run).await?;
+    let of_record = of_record_index(&artifacts);
+    Ok(Json(
+        artifacts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| ArtifactDto {
+                name: a.meta.name.clone(),
+                size: a.meta.size,
+                content_type: a.meta.content_type.clone(),
+                step: a.step.0.clone(),
+                attempt: a.attempt.0.clone(),
+                succeeded: a.succeeded,
+                of_record: of_record.get(&a.meta.name) == Some(&i),
+            })
+            .collect(),
+    ))
+}
+
+/// Version selector for an artifact download (ADR-0056): omitted → the
+/// of-record resolution (latest successful version); `step`+`attempt` → that
+/// exact version (how a Take view reads a shadowed or failed-attempt file).
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ArtifactVersionQuery {
+    pub step: Option<String>,
+    pub attempt: Option<String>,
+}
+
+/// Download one artifact's bytes. Streams through the server (a
+/// presigned-URL fast path can replace this when the store backend supports
+/// signing). Read at the run's tenant; immutable content. The bare name
+/// resolves to the latest SUCCESSFUL version; `?step=&attempt=`
+/// pins an exact version.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/artifacts/{name}",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("name" = String, Path, description = "artifact name (may contain slashes)"),
+        ArtifactVersionQuery
+    ),
+    responses((status = 200, description = "the artifact bytes"), (status = 404, description = "no such artifact"))
+)]
+pub(crate) async fn download_artifact(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+    Query(version): Query<ArtifactVersionQuery>,
+) -> Result<Response, ApiError> {
+    let run = RunId(id);
+    let scope = run_scope(&st, &run).await;
+    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let store = st.artifact_store.as_ref().ok_or(ApiError::NotFound)?;
+    let artifacts = st.db.artifacts_of_run(&run).await?;
+    let artifact = match (&version.step, &version.attempt) {
+        (Some(step), Some(attempt)) => artifacts
+            .iter()
+            .find(|a| a.meta.name == name && a.step.0 == *step && a.attempt.0 == *attempt),
+        _ => of_record_index(&artifacts)
+            .get(&name)
+            .map(|&i| &artifacts[i]),
+    }
+    .ok_or(ApiError::NotFound)?;
+    let bytes = store
+        .get(&artifact.meta.object_key)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    let content_type = artifact.meta.content_type.clone();
+    let mut resp = bytes.into_response();
+    if let Ok(v) = axum::http::HeaderValue::from_str(&content_type) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_TYPE, v);
+    }
+    Ok(resp)
+}
+
+/// One named result a step published — the `${{ outputs.<step>.<name> }}`
+/// values, exposed read-only for the run detail Inspector. `type_name` is a
+/// coarse JSON kind (string/number/bool/object/array/null) so the UI can badge it
+/// without re-deriving.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StepResultDto {
+    pub name: String,
+    #[schema(value_type = Object)]
+    pub value: serde_json::Value,
+    pub type_name: String,
+}
+
+/// The coarse JSON kind of a result value, for the UI badge.
+fn json_type_name(v: &serde_json::Value) -> &'static str {
+    match v {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "bool",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// The `?attempt=` selector shared by the attempt-scoped evidence reads
+/// (ADR-0056): omitted → the step's latest evidence; present → that attempt's
+/// immutable copy.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AttemptQuery {
+    pub attempt: Option<String>,
+}
+
+/// A step's named results. The read side of the results-ingest
+/// write path (`POST …/steps/{step}/results`): the Inspector's Results tab,
+/// and the source the Outputs view derives from. Bare = latest evidence;
+/// `?attempt=` = that attempt's immutable copy. Read at the run's
+/// tenant.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/steps/{step}/results",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded"),
+        AttemptQuery
+    ),
+    responses((status = 200, body = [StepResultDto]), (status = 404, description = "no such run or step"))
+)]
+pub(crate) async fn get_step_results(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    Query(q): Query<AttemptQuery>,
+) -> Result<Json<Vec<StepResultDto>>, ApiError> {
+    let run = RunId(id);
+    let scope = run_scope(&st, &run).await;
+    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    if st.db.run_status(&run).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let step = StepId(step);
+    // A `{step}` that names no step of the run (an unknown key, another
+    // run's key, an unknown id) is a 404, not an empty list.
+    if st.db.step_key(&run, &step).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    // `?attempt=` scopes to one attempt's immutable evidence (ADR-0056) — how
+    // a Take view reads a superseded attempt; bare reads the latest evidence.
+    let results = match q.attempt {
+        Some(a) => st.db.attempt_results(&run, &step, &AttemptId(a)).await?,
+        None => st.db.step_results(&run, &step).await?,
+    };
+    Ok(Json(
+        results
+            .into_iter()
+            .map(|(name, value)| StepResultDto {
+                type_name: json_type_name(&value).to_string(),
+                name,
+                value,
+            })
+            .collect(),
+    ))
+}
+
+/// What an attempt consumed: the map `upstream step id → attempt
+/// id` stamped at its launch — the durable answer to "which generation of
+/// `build` did `test` actually build on?" after a mid-run restart leaves the
+/// run a patchwork of attempt generations. `attempt` names the attempt the
+/// map belongs to; empty map = nothing recorded (no upstream evidence, or a
+/// attempt from before consumption was recorded).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConsumedDto {
+    pub attempt: String,
+    pub consumed: std::collections::BTreeMap<String, String>,
+}
+
+/// An attempt's consumption map. Bare = the attempt behind the
+/// step's current evidence; `?attempt=` = that attempt. Read at the run's
+/// tenant. Fetched lazily by the step pane's Outputs tab — deliberately NOT
+/// part of the polled run-status DTO.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/steps/{step}/consumed",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded"),
+        AttemptQuery
+    ),
+    responses((status = 200, body = ConsumedDto), (status = 404, description = "no such run or no attempt"))
+)]
+pub(crate) async fn get_attempt_consumed(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    Query(q): Query<AttemptQuery>,
+) -> Result<Json<ConsumedDto>, ApiError> {
+    let run = RunId(id);
+    let scope = run_scope(&st, &run).await;
+    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    if st.db.run_status(&run).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let step = StepId(step);
+    let attempt = match q.attempt {
+        Some(a) => AttemptId(a),
+        None => st
+            .db
+            .step_evidence_attempt(&run, &step)
+            .await?
+            .ok_or(ApiError::NotFound)?,
+    };
+    let consumed = st.db.attempt_consumed(&run, &step, &attempt).await?;
+    Ok(Json(ConsumedDto {
+        attempt: attempt.0,
+        consumed,
+    }))
+}
+
+/// One entry in a workspace directory listing — the merkle-tree children under a
+/// step's output snapshot.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkspaceEntryDto {
+    pub name: String,
+    /// `"dir"` (a sub-tree), `"file"` (a blob), or `"symlink"` (a blob whose
+    /// content is the link target path, marked by the symlink file-type bits in
+    /// the entry mode — the CAS keeps git's representation).
+    pub kind: String,
+    /// The link target path — present only when `kind` is `"symlink"`. The
+    /// target is reported verbatim from the snapshot; it may point outside the
+    /// snapshot or at nothing (a dangling link).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// A directory listing within a step's output workspace snapshot.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkspaceListing {
+    /// The path listed (empty string = snapshot root).
+    pub path: String,
+    /// `false` when the step produced no snapshot (e.g. a still-running step, a
+    /// gate, or the local executor which doesn't snapshot). `entries` is empty.
+    pub available: bool,
+    pub entries: Vec<WorkspaceEntryDto>,
+}
+
+/// The `?path=` sub-path within a step's workspace snapshot (default = root),
+/// plus the `?attempt=` evidence selector (ADR-0056).
+#[derive(Debug, Deserialize)]
+pub(crate) struct WorkspacePathQuery {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    attempt: Option<String>,
+}
+
+/// Split a browse path into clean, non-empty segments — rejecting any `.`/`..`
+/// so a listing/fetch can never escape the snapshot root.
+fn workspace_segments(path: &str) -> Result<Vec<String>, ApiError> {
+    let mut segs = Vec::new();
+    for part in path.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err(ApiError::NotFound);
+        }
+        segs.push(part.to_string());
+    }
+    Ok(segs)
+}
+
+/// Walk `segments` down from `root`, returning the [`scarab_storage::TreeTarget`]
+/// they name (a sub-tree or a blob) plus whether the final entry is a symlink
+/// (a blob whose content is the link target path, ADR-0061 s7 — `false` for the
+/// root itself), or `NotFound` if any segment is missing.
+async fn workspace_walk(
+    cas: &Arc<dyn scarab_storage::Cas>,
+    root: scarab_storage::TreeHash,
+    segments: &[String],
+) -> Result<(scarab_storage::TreeTarget, bool), ApiError> {
+    use scarab_storage::TreeTarget;
+    let mut cursor = TreeTarget::Tree(root);
+    let mut symlink = false;
+    for seg in segments {
+        let tree = match cursor {
+            TreeTarget::Tree(h) => h,
+            // A path component descends into a file — no such directory. A
+            // symlink is a blob too, so a path THROUGH one is refused rather
+            // than resolved (the snapshot walk never follows links).
+            TreeTarget::Blob(_) => return Err(ApiError::NotFound),
+        };
+        let entries = cas
+            .tree_entries(&tree)
+            .await
+            .map_err(|_| ApiError::NotFound)?;
+        let entry = entries
+            .into_iter()
+            .find(|e| &e.name == seg)
+            .ok_or(ApiError::NotFound)?;
+        symlink = entry.is_symlink();
+        cursor = entry.target;
+    }
+    Ok((cursor, symlink))
+}
+
+/// Read a step's output snapshot root hash, or `None` if it produced none.
+/// With `attempt`, reads that attempt's immutable root (ADR-0056) instead of
+/// the latest evidence.
+async fn step_snapshot_root(
+    st: &AppState,
+    run: &RunId,
+    step: &StepId,
+    attempt: Option<&str>,
+) -> Result<Option<scarab_storage::TreeHash>, ApiError> {
+    let root = match attempt {
+        Some(a) => {
+            st.db
+                .attempt_output(run, step, &AttemptId(a.to_string()))
+                .await?
+        }
+        None => st.db.step_output(run, step).await?,
+    };
+    Ok(root.map(scarab_storage::TreeHash))
+}
+
+/// List a directory inside a step's output workspace snapshot. The
+/// live Pod workspace is gone once the step ends (`restartPolicy: Never`); what
+/// survives is the content-addressed snapshot, walked read-only here. Read at
+/// the run's tenant.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/steps/{step}/workspace",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded"),
+        ("path" = Option<String>, Query, description = "sub-path within the snapshot (default = root)"),
+        ("attempt" = Option<String>, Query, description = "attempt id — that attempt's immutable snapshot instead of the latest")
+    ),
+    responses((status = 200, body = WorkspaceListing), (status = 404, description = "no such run/path or browse disabled"))
+)]
+pub(crate) async fn list_workspace(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    Query(q): Query<WorkspacePathQuery>,
+) -> Result<Json<WorkspaceListing>, ApiError> {
+    use scarab_storage::TreeTarget;
+    let run = RunId(id);
+    let scope = run_scope(&st, &run).await;
+    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let cas = st.workspace_cas.as_ref().ok_or(ApiError::NotFound)?;
+    if st.db.run_status(&run).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let path = q.path.unwrap_or_default();
+    let segments = workspace_segments(&path)?;
+    let root = match step_snapshot_root(&st, &run, &StepId(step), q.attempt.as_deref()).await? {
+        Some(r) => r,
+        // No snapshot yet — a running step, a gate, or a non-snapshotting
+        // backend. Report unavailable rather than 404 so the UI can explain.
+        None => {
+            return Ok(Json(WorkspaceListing {
+                path,
+                available: false,
+                entries: Vec::new(),
+            }))
+        }
+    };
+    let tree = match workspace_walk(cas, root, &segments).await?.0 {
+        TreeTarget::Tree(h) => h,
+        // The path names a file, not a directory.
+        TreeTarget::Blob(_) => return Err(ApiError::NotFound),
+    };
+    let mut entries: Vec<WorkspaceEntryDto> = Vec::new();
+    for e in cas
+        .tree_entries(&tree)
+        .await
+        .map_err(|_| ApiError::NotFound)?
+    {
+        // A symlink is a blob whose CONTENT is the link target path, marked by
+        // the mode file-type bits (ADR-0061 s7, git-bug 1344d1d) — name it for
+        // what the filesystem it represents held, never as a plain file. The
+        // target blob is a path (tiny), so resolve it inline for the listing.
+        let (kind, target) = match (&e.target, e.is_symlink()) {
+            (TreeTarget::Tree(_), _) => ("dir", None),
+            (TreeTarget::Blob(h), true) => {
+                let target = cas
+                    .get_blob(h)
+                    .await
+                    .ok()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                ("symlink", target)
+            }
+            (TreeTarget::Blob(_), false) => ("file", None),
+        };
+        entries.push(WorkspaceEntryDto {
+            name: e.name,
+            kind: kind.to_string(),
+            target,
+        });
+    }
+    // Directories first, then lexicographic — a conventional file listing
+    // (symlinks group with files).
+    entries.sort_by(|a, b| (a.kind != "dir", &a.name).cmp(&(b.kind != "dir", &b.name)));
+    Ok(Json(WorkspaceListing {
+        path,
+        available: true,
+        entries,
+    }))
+}
+
+/// Stream one file's bytes from a step's output workspace snapshot.
+/// Read at the run's tenant; immutable content.
+#[utoipa::path(
+    get,
+    path = "/v1/runs/{id}/steps/{step}/workspace/file",
+    params(
+        ("id" = String, Path, description = "run id"),
+        ("step" = String, Path, description = "a step key (preferred) or the authored step id, percent-encoded"),
+        ("path" = String, Query, description = "file path within the snapshot"),
+        ("attempt" = Option<String>, Query, description = "attempt id — that attempt's immutable snapshot instead of the latest")
+    ),
+    responses(
+        (status = 200, description = "the file bytes. For a symlink the body is the link \
+            TARGET PATH (that is all the snapshot stores for it), flagged by the \
+            `X-Scarab-Symlink: 1` response header — it is never the target's content"),
+        (status = 404, description = "no such file or browse disabled")
+    )
+)]
+pub(crate) async fn get_workspace_file(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    Query(q): Query<WorkspacePathQuery>,
+) -> Result<Response, ApiError> {
+    use scarab_storage::TreeTarget;
+    let run = RunId(id);
+    let scope = run_scope(&st, &run).await;
+    authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
+    let cas = st.workspace_cas.as_ref().ok_or(ApiError::NotFound)?;
+    let path = q.path.unwrap_or_default();
+    let segments = workspace_segments(&path)?;
+    if segments.is_empty() {
+        return Err(ApiError::NotFound);
+    }
+    let root = step_snapshot_root(&st, &run, &StepId(step), q.attempt.as_deref())
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let (blob, symlink) = match workspace_walk(cas, root, &segments).await? {
+        (TreeTarget::Blob(h), symlink) => (h, symlink),
+        (TreeTarget::Tree(_), _) => return Err(ApiError::NotFound),
+    };
+    let bytes = cas.get_blob(&blob).await.map_err(|_| ApiError::NotFound)?;
+    // Serve text inline where it looks like UTF-8 (logs, source, configs); fall
+    // back to octet-stream so a binary triggers a download rather than mojibake.
+    let content_type = if std::str::from_utf8(&bytes).is_ok() {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    let mut resp = bytes.into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(content_type),
+    );
+    // A symlink's blob is the link TARGET PATH, not the target's content
+    // (ADR-0061 s7). Streaming it is honest — that IS everything the snapshot
+    // stores for the entry — but only with the flag that says so, so a client
+    // never presents a path as if it were file contents (git-bug 1344d1d).
+    if symlink {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-scarab-symlink"),
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    Ok(resp)
+}

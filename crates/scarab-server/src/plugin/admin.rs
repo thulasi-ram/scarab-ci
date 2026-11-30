@@ -3,7 +3,7 @@
 //! kill switch.
 //!
 //! What a plugin itself calls lives on the CredentialBroker's own listener
-//! ([`crate::broker`]), never here: this module is the public API.
+//! ([`crate::serve::broker`]), never here: this module is the public API.
 //!
 //! Slice d3 adds **PluginConnections** (ADR-0072 §5): per manifest connection
 //! slot, an admin binds the one destination (`base_url`) and credential the
@@ -51,11 +51,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::library_fetch::LibrarySource;
+use crate::base::library_fetch::LibrarySource;
+use crate::base::orgs::rbac_scope;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, rbac_scope, ApiError, AppState};
+use crate::{authorize_scoped, ApiError, AppState};
 
 /// Check a manifest's endpoint registrations against this server
 /// (ADR-0086 §4): every ApiOperation an endpoint operation `may` use exists
@@ -975,7 +976,7 @@ async fn read_manifest(
     connection: Option<&str>,
 ) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
-    let content = crate::libraries::read_source(st, org, &src, connection).await?;
+    let content = crate::govern::libraries::read_source(st, org, &src, connection).await?;
     let manifest: PluginManifest = if src.path.ends_with(".json") {
         serde_json::from_str(&content).map_err(|e| e.to_string())
     } else {
@@ -1012,7 +1013,7 @@ pub(crate) async fn fetch_plugin_manifest(
     Json(body): Json<FetchPluginManifestRequest>,
 ) -> Result<Json<FetchedPluginManifestDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
-    crate::refuse_reserved_org(&org, "have a plugin installed")?;
+    crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
     let store = store(&st)?;
     let (src, content, manifest) =
         read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
@@ -1093,7 +1094,7 @@ pub(crate) async fn install_plugin(
     Json(body): Json<InstallPluginRequest>,
 ) -> Result<(StatusCode, Json<PluginInstallationDto>), ApiError> {
     let approved_by = org_admin(&st, &headers, &org).await?;
-    crate::refuse_reserved_org(&org, "have a plugin installed")?;
+    crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
     let store = store(&st)?;
     if !st.plugin_policy.enabled {
         return Err(ApiError::Conflict(
@@ -1129,7 +1130,7 @@ pub(crate) async fn install_plugin(
         .as_ref()
         .map(PluginStorageRequest::validated)
         .transpose()?;
-    crate::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(&st, &org).await?;
     let now = st.clock.now().await.0;
     let mut installation = PluginInstallation {
         id: mint_installation_id(),
@@ -1817,7 +1818,7 @@ async fn credential_keys(st: &AppState) -> Result<std::collections::BTreeSet<Str
         Some(secrets) => Ok(secrets
             .list_scoped(&plugin_connection_secret_scope())
             .await
-            .map_err(crate::secret_err)?
+            .map_err(crate::base::orgs::secret_err)?
             .into_iter()
             .collect()),
         None => Ok(Default::default()),
@@ -1878,7 +1879,7 @@ pub(crate) async fn list_plugin_connections(
         .map(|slot| connection_dto(slot, bound.iter().find(|c| c.slot == slot.name), &keys))
         .collect();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dtos).await,
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
     ))
 }
 
@@ -1944,7 +1945,7 @@ pub(crate) async fn put_plugin_connection(
             },
         )
         .await
-        .map_err(crate::secret_err)?;
+        .map_err(crate::base::orgs::secret_err)?;
     let connection = PluginConnection {
         installation_id: installation.id.clone(),
         slot: slot.name.clone(),
@@ -1978,15 +1979,15 @@ pub(crate) async fn put_plugin_connection(
     let keys = credential_keys(&st).await?;
     let dto = connection_dto(&slot, Some(&connection), &keys);
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
-impl crate::people::ShowsPeople for PluginConnectionDto {
+impl crate::base::people::ShowsPeople for PluginConnectionDto {
     fn refs(&self) -> Vec<&str> {
         self.updated_by.as_deref().into_iter().collect()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         if let Some(by) = &mut self.updated_by {
             people.show_one(by);
         }

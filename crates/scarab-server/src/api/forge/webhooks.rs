@@ -1,0 +1,857 @@
+//! Webhook deliveries from GitHub and Forgejo: one delivery at a time per
+//! slot, each tried once, turned into Runs by the launch path.
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use scarab_engine::{DbError, Timestamp};
+
+use crate::api::forge::connections::delivery_assign_refusal;
+use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL_REF};
+use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
+use crate::launch::schedules;
+use crate::launch::trigger::{trigger_runs_from_files, DeliveryHead, DeliveryRun, TriggerOutcome};
+use crate::{header_str, ApiError, AppState};
+
+/// A verified delivery must carry its id when a registry is wired: without
+/// one it could not be deduplicated. GitHub sends `X-GitHub-Delivery` and
+/// Forgejo `X-Forgejo-Delivery` / `X-Gitea-Delivery` on every delivery, so
+/// only a hand-made request lacks it. With no registry (dev) nothing is
+/// deduplicated and no id is needed.
+fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError> {
+    if st.connections.is_some() && delivery_id.is_empty() {
+        return Err(ApiError::BadRequest("missing delivery id".into()));
+    }
+    Ok(())
+}
+
+/// A turn for one delivery ([`DeliverySlots`]), taken before its id is
+/// recorded. Waits at most [`WEBHOOK_DELIVERY_SLOT_WAIT`], then answers 503
+/// with nothing recorded, so the forge's redelivery is processed. A sender
+/// that goes away while this waits has recorded nothing either.
+async fn delivery_slot(st: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    let slots = &st.delivery_slots;
+    match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) | Err(_) => Err(ApiError::Unavailable(
+            "too many webhook deliveries are running; redeliver later".into(),
+        )),
+    }
+}
+
+/// The answer to a delivery whose id was already recorded.
+fn duplicate_delivery() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ignored": "duplicate delivery" })),
+    )
+}
+
+/// A try that read nothing because the forge could not be read: the
+/// delivery stays unfinished, so the forge's redelivery is processed, and
+/// the answer is 502.
+fn refuse_unread_delivery(
+    forge: scarab_forge::ForgeKind,
+    delivery_id: &str,
+    why: &str,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    tracing::warn!(
+        forge = forge.as_str(),
+        delivery = %delivery_id,
+        reason = %why,
+        "webhook delivery decided nothing: the forge could not be read"
+    );
+    Err(ApiError::BadGateway(
+        "the forge could not be read; redeliver".into(),
+    ))
+}
+
+/// One try of a webhook delivery (ADR-0083 §7), as the store began it.
+pub(crate) struct DeliveryTryState {
+    forge: scarab_forge::ForgeKind,
+    id: String,
+    /// This try inserted the delivery row.
+    first: bool,
+    /// When the delivery arrived (unix ms, the store's clock).
+    at: i64,
+    /// What an earlier try pinned.
+    pins: Option<scarab_forge::DeliveryPins>,
+    /// This try's lease token: only it ends the try.
+    token: String,
+}
+
+/// How a try of a webhook delivery starts.
+enum TryStart {
+    /// Process it; `None` with no registry wired (dev), where nothing is
+    /// deduplicated.
+    Run(Option<DeliveryTryState>),
+    /// The delivery is finished: a replay.
+    Duplicate,
+}
+
+/// The replay guard and try lease (ADR-0046, ADR-0083 §7): begin a try of
+/// `delivery_id`. A finished delivery is a duplicate; one another try holds
+/// is answered 409 on any replica, before any forge read. With no registry
+/// wired (dev) nothing is deduplicated. With one wired, an empty id was
+/// refused before this ([`require_delivery_id`]).
+async fn start_delivery_try(
+    st: &AppState,
+    forge: scarab_forge::ForgeKind,
+    delivery_id: &str,
+) -> Result<TryStart, ApiError> {
+    let (Some(connections), false) = (st.connections.as_ref(), delivery_id.is_empty()) else {
+        return Ok(TryStart::Run(None));
+    };
+    let begun = connections
+        .begin_delivery_try(
+            forge,
+            delivery_id,
+            scarab_engine::UNFINISHED_CREATION_BOUND_MS,
+        )
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
+    let (first, at, pins, token) = match begun {
+        scarab_forge::DeliveryTry::Finished => return Ok(TryStart::Duplicate),
+        scarab_forge::DeliveryTry::Held => return Err(delivery_held()),
+        scarab_forge::DeliveryTry::First { at, token } => (true, at, None, token),
+        scarab_forge::DeliveryTry::Again { at, pins, token } => (false, at, pins, token),
+    };
+    Ok(TryStart::Run(Some(DeliveryTryState {
+        forge,
+        id: delivery_id.to_string(),
+        first,
+        at,
+        pins,
+        token,
+    })))
+}
+
+/// The answer to a delivery another try is processing (ADR-0083 §7).
+fn delivery_held() -> ApiError {
+    ApiError::Conflict("this delivery is being processed by another try; redeliver later".into())
+}
+
+/// End a try begun with [`start_delivery_try`]: clear its lease, and mark
+/// the delivery finished when every Pipeline is decided. A failure is
+/// logged: the lease then lapses on its own, and the delivery stays as it
+/// was.
+async fn end_delivery_try(st: &AppState, try_: Option<&DeliveryTryState>, finished: bool) {
+    let (Some(t), Some(connections)) = (try_, st.connections.as_ref()) else {
+        return;
+    };
+    if let Err(e) = connections
+        .end_delivery_try(t.forge, &t.id, &t.token, finished)
+        .await
+    {
+        tracing::warn!(
+            forge = t.forge.as_str(),
+            delivery = %t.id,
+            error = %e,
+            "ending a webhook delivery's try failed; its lease lapses on its own"
+        );
+    }
+}
+
+/// What a delivery is pinned to on its first try (ADR-0083 §1, §5): the
+/// commit `.scarab/` is read at — the event's commit, or for a comment `HEAD`
+/// and for a tag or release the tag, resolved once — and, for a push, a pull
+/// request or a comment on a pull request, the ref or pull request and its
+/// commit then.
+///
+/// `None` when a comment's, tag's or release's commit cannot be resolved:
+/// this try reads `.scarab/` at the symbolic ref, as 0.7.1 did, nothing is
+/// pinned, and the next try resolves again. A pull request whose head cannot
+/// be read is pinned with no head: the comment then runs on a later try as a
+/// comment not on a pull request does. A comment on a pull request that a
+/// later try (`first` false) pins gets no head either: the pull request's
+/// head then is not the one the comment arrived at.
+async fn resolve_delivery_pins(
+    forge: &dyn scarab_forge::ForgePort,
+    event: &scarab_forge::Event,
+    first: bool,
+) -> Option<scarab_forge::DeliveryPins> {
+    use scarab_forge::Event;
+    let repo = event.repo()?;
+    let scope_key = |scope: scarab_engine::HeadScope| Some(scope.key(&repo.owner, &repo.name));
+    let resolve = |r: String| async move {
+        match forge_read_retried(|| forge.latest_commit(repo, &r)).await {
+            Ok(c) => Some(c.sha),
+            Err(e) => {
+                tracing::warn!(
+                    git_ref = %r,
+                    error = %e,
+                    "the delivery's commit could not be resolved; reading .scarab/ at the ref"
+                );
+                None
+            }
+        }
+    };
+    let unpinned = |config_sha: String| scarab_forge::DeliveryPins {
+        config_sha,
+        head_scope: None,
+        head_sha: None,
+    };
+    Some(match event {
+        Event::Push { r#ref, after, .. } => scarab_forge::DeliveryPins {
+            config_sha: after.clone(),
+            head_scope: scope_key(scarab_engine::HeadScope::Ref(r#ref.clone())),
+            head_sha: Some(after.clone()),
+        },
+        Event::PullRequest { number, head, .. } => scarab_forge::DeliveryPins {
+            config_sha: head.clone(),
+            head_scope: scope_key(scarab_engine::HeadScope::PullRequest(*number as i64)),
+            head_sha: Some(head.clone()),
+        },
+        Event::Comment {
+            issue,
+            pull_request,
+            ..
+        } => {
+            let config_sha = resolve(config_ref(event)).await?;
+            if !*pull_request || !first {
+                return Some(unpinned(config_sha));
+            }
+            match forge_read_retried(|| forge.pull_request_head(repo, *issue)).await {
+                Ok(head) => scarab_forge::DeliveryPins {
+                    config_sha,
+                    head_scope: scope_key(scarab_engine::HeadScope::PullRequest(*issue as i64)),
+                    head_sha: Some(head),
+                },
+                Err(e) => {
+                    tracing::warn!(
+                        pull_request = issue,
+                        error = %e,
+                        "the pull request's head could not be read; the comment is pinned \
+                         with no head"
+                    );
+                    unpinned(config_sha)
+                }
+            }
+        }
+        Event::Tag { .. } | Event::Release { .. } => unpinned(resolve(config_ref(event)).await?),
+        _ => unpinned(config_ref(event)),
+    })
+}
+
+/// The head a later try of a delivery checks (ADR-0083 §5), from what its
+/// first try pinned: a push's ref, a pull request, or the pull request a
+/// comment is on. `None` for a tag, a release and a comment not on a pull
+/// request, which always run.
+fn delivery_head(
+    event: &scarab_forge::Event,
+    pins: &scarab_forge::DeliveryPins,
+) -> Option<DeliveryHead> {
+    use scarab_forge::Event;
+    let sha = pins.head_sha.clone()?;
+    pins.head_scope.as_ref()?;
+    match event {
+        Event::Push { r#ref, .. } => Some(DeliveryHead {
+            scope: scarab_engine::HeadScope::Ref(r#ref.clone()),
+            sha,
+            name: format!("`{ref}`", ref = r#ref),
+        }),
+        Event::PullRequest { number, .. } => Some(DeliveryHead {
+            scope: scarab_engine::HeadScope::PullRequest(*number as i64),
+            sha,
+            name: format!("pull request #{number}"),
+        }),
+        Event::Comment {
+            issue,
+            pull_request: true,
+            ..
+        } => Some(DeliveryHead {
+            scope: scarab_engine::HeadScope::PullRequest(*issue as i64),
+            sha,
+            name: format!("pull request #{issue}"),
+        }),
+        _ => None,
+    }
+}
+
+/// The shared tail of every webhook ingest: read in-repo `.scarab` config at
+/// the commit the delivery is pinned to, compile, and start Runs if a
+/// pipeline's `on:` matches (ADR-0010). Without a forge wired we can only
+/// acknowledge the delivery.
+///
+/// With a try (`try_`), what each Pipeline file decided is recorded once
+/// per delivery (ADR-0083), and the second value says whether every
+/// Pipeline is decided, so the delivery is finished:
+///
+/// * the forge could not be read and nothing was decided: 502;
+/// * some decided and a file left undecided (unreadable, a store or
+///   admission error): 502, the body naming what ran, what did not and
+///   what is undecided;
+/// * a Pipeline whose Run another try is still creating: 409;
+/// * every Pipeline decided by earlier tries: 200 `duplicate delivery`.
+async fn ingest_event(
+    st: &AppState,
+    event: scarab_forge::Event,
+    kind: scarab_forge::ForgeKind,
+    try_: Option<&DeliveryTryState>,
+) -> (
+    Result<(StatusCode, Json<serde_json::Value>), ApiError>,
+    bool,
+) {
+    let delivery_id = try_.map_or("", |t| t.id.as_str());
+    let Some(forge) = st.forge.as_ref() else {
+        return (
+            Ok((
+                StatusCode::OK,
+                Json(serde_json::json!({ "ignored": "no forge configured" })),
+            )),
+            true,
+        );
+    };
+    // A repo the forge covers but no admin has enabled has no Project, and a
+    // bound one the connection no longer reaches cannot be read: their events
+    // are acknowledged and dropped, before any forge read. A 2xx, so
+    // the forge does not retry a delivery that will never be acted on (a
+    // GitHub App delivers every covered repo's events, enabled or not).
+    let mut connection_id = None;
+    if let (Some(connections), Some(repo)) = (st.connections.as_ref(), event.repo()) {
+        let bound = match connections.resolve(repo).await {
+            Ok(bound) => bound,
+            Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
+        };
+        match bound {
+            None => {
+                return (
+                    Ok((
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ignored": "repository not enabled" })),
+                    )),
+                    true,
+                )
+            }
+            // The connection no longer reaches it (the App's installation
+            // stopped covering it): no forge read could succeed.
+            Some(r) if r.unreachable_since.is_some() => {
+                return (
+                    Ok((
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ignored": "repository unreachable" })),
+                    )),
+                    true,
+                )
+            }
+            Some(r) => connection_id = Some(r.connection.id),
+        }
+    }
+    let no_match = || {
+        Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({ "ignored": "no matching pipeline" })),
+        ))
+    };
+    if matches!(event, scarab_forge::Event::Cron { .. }) {
+        return (no_match(), true);
+    }
+    // ADR-0083 §1: every try reads `.scarab/` at the commit the first try
+    // resolved, and a later try checks the head the first try saw (§5).
+    let mut delivery = None;
+    if let (Some(t), Some(connection_id), Some(connections)) =
+        (try_, connection_id, st.connections.as_ref())
+    {
+        let pins = match &t.pins {
+            Some(pins) => Some(pins.clone()),
+            None => match resolve_delivery_pins(forge.as_ref(), &event, t.first).await {
+                Some(resolved) => match connections.pin_delivery(t.forge, &t.id, &resolved).await {
+                    Ok(pins) => Some(pins),
+                    Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
+                },
+                // Not pinned: this try reads at the symbolic ref.
+                None => None,
+            },
+        };
+        delivery = Some(DeliveryRun {
+            connection_id,
+            delivery_id: t.id.clone(),
+            forge: t.forge,
+            first: t.first,
+            at: Timestamp(t.at),
+            head: pins.as_ref().and_then(|p| delivery_head(&event, p)),
+            read_sha: pins.as_ref().map(|p| p.config_sha.clone()),
+            read_ref: pins.map_or_else(|| config_ref(&event), |p| p.config_sha),
+            unread: Vec::new(),
+        });
+    }
+    let read_ref = delivery
+        .as_ref()
+        .map_or_else(|| config_ref(&event), |d| d.read_ref.clone());
+    let read = match read_event_pipelines(forge.as_ref(), &event, &read_ref).await {
+        Ok(read) => read,
+        Err(TriggerError::Forge(e)) => {
+            return (
+                refuse_unread_delivery(kind, delivery_id, &e.to_string()),
+                false,
+            )
+        }
+        Err(TriggerError::Db(e)) => return (Err(ApiError::Db(e)), false),
+        // A file that is not UTF-8 stays so on every try.
+        Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
+    };
+    let complete = read.complete;
+    let files = read.files;
+    if let Some(d) = delivery.as_mut() {
+        d.unread = read.unread;
+    }
+    // On the webhook path a file that could not be read is listed as
+    // undecided; only a listing that failed leaves the answer without one.
+    let answer_complete = match &delivery {
+        Some(_) => read.listed,
+        None => complete,
+    };
+    // A push to the live default branch rewrites the cron schedule index
+    // (git-bug 5d5fc8a) from the files this delivery read anyway, when
+    // every read succeeded.
+    if let (Some(store), true) = (st.schedules.as_ref(), complete) {
+        schedules::index_push(
+            forge.as_ref(),
+            store.as_ref(),
+            st.clock.as_ref(),
+            &event,
+            &files,
+        )
+        .await;
+    }
+    let triggered = trigger_runs_from_files(
+        forge.as_ref(),
+        st.db.as_ref(),
+        st.clock.as_ref(),
+        st.admission_ports(),
+        &event,
+        &files,
+        complete,
+        delivery.as_ref(),
+    )
+    .await;
+    let outcome = match triggered {
+        Ok(outcome) => outcome,
+        // Without a try (dev): an `invoke:` library the forge could not
+        // read, before anything was recorded.
+        Err(TriggerError::Forge(e)) => {
+            return (
+                refuse_unread_delivery(kind, delivery_id, &e.to_string()),
+                false,
+            )
+        }
+        Err(TriggerError::Db(e)) => return (Err(ApiError::Db(e)), false),
+        Err(e @ TriggerError::Pipeline(_)) if !complete => {
+            return (
+                Err(ApiError::BadRequest(format!(
+                    "{e}; another Pipeline file could not be read from the forge"
+                ))),
+                false,
+            )
+        }
+        Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
+    };
+    delivery_answer(&event, kind, delivery_id, answer_complete, outcome)
+}
+
+/// The answer to a webhook delivery from what its try decided
+/// ([`ingest_event`]), and whether the delivery is finished.
+fn delivery_answer(
+    event: &scarab_forge::Event,
+    kind: scarab_forge::ForgeKind,
+    delivery_id: &str,
+    complete: bool,
+    outcome: TriggerOutcome,
+) -> (
+    Result<(StatusCode, Json<serde_json::Value>), ApiError>,
+    bool,
+) {
+    let undecided = !outcome.undecided.is_empty() || !complete;
+    let run_ids: Vec<&str> = outcome.runs.iter().map(|r| r.0.as_str()).collect();
+    let mut body = serde_json::json!({
+        "run_ids": run_ids,
+        "trigger": event.trigger_kind(),
+    });
+    if !outcome.refused.is_empty() {
+        body["refused"] = serde_json::json!(outcome.refused);
+    }
+    if !outcome.earlier.is_empty() {
+        body["earlier"] = serde_json::json!(outcome.earlier);
+    }
+    // A Run another try is still creating (ADR-0083 §4): the other
+    // Pipelines are decided; this one waits for that try or for the bound.
+    if outcome.busy {
+        tracing::warn!(
+            forge = kind.as_str(),
+            delivery = %delivery_id,
+            "webhook delivery left a Pipeline to another try that is still creating its Run"
+        );
+        return (Err(delivery_held()), false);
+    }
+    if undecided {
+        tracing::warn!(
+            forge = kind.as_str(),
+            delivery = %delivery_id,
+            undecided = ?outcome.undecided,
+            "webhook delivery left Pipelines undecided; a redelivery decides them"
+        );
+        let nothing = outcome.runs.is_empty()
+            && outcome.refused.is_empty()
+            && outcome.earlier.is_empty()
+            && outcome.compile_error.is_none();
+        if nothing && outcome.undecided.is_empty() {
+            return (
+                refuse_unread_delivery(kind, delivery_id, "a Pipeline file could not be read"),
+                false,
+            );
+        }
+        body["undecided"] = serde_json::json!(outcome.undecided);
+        body["incomplete"] = serde_json::json!(true);
+        body["error"] = serde_json::json!(match &outcome.compile_error {
+            Some(text) =>
+                format!("pipeline: {text}; another Pipeline file could not be decided; redeliver"),
+            None => "a Pipeline file could not be decided; redeliver".to_string(),
+        });
+        return (Ok((StatusCode::BAD_GATEWAY, Json(body))), false);
+    }
+    // ADR-0009: a file that does not compile stopped the delivery.
+    if let Some(text) = outcome.compile_error {
+        return (Err(ApiError::BadRequest(format!("pipeline: {text}"))), true);
+    }
+    // ADR-0071 §2: every deploy pipeline the Environment refused is named
+    // in the body as `refused: [{pipeline, environment, reason}]` — beside
+    // the runs that did start, or alone (200: nothing was accepted, but
+    // "no matching pipeline" would misdescribe a pipeline that matched
+    // and was refused).
+    if !outcome.runs.is_empty() {
+        return (Ok((StatusCode::ACCEPTED, Json(body))), true);
+    }
+    if !outcome.refused.is_empty() {
+        body.as_object_mut().map(|b| b.remove("run_ids"));
+        return (Ok((StatusCode::OK, Json(body))), true);
+    }
+    // Every Pipeline decided by earlier tries (ADR-0083 §7).
+    if outcome.not_run.is_empty() && !outcome.earlier.is_empty() {
+        return (Ok(duplicate_delivery()), true);
+    }
+    let mut body = serde_json::json!({ "ignored": "no matching pipeline" });
+    if !outcome.earlier.is_empty() {
+        body["earlier"] = serde_json::json!(outcome.earlier);
+    }
+    (Ok((StatusCode::OK, Json(body))), true)
+}
+
+/// Apply an installation delivery to the registry: installing the App
+/// registers its connection, serving the Org of the installation's account
+/// (git-bug 19b0a45).
+///
+/// Enabling a repository is opt-in. The delivery binds none of the repos it
+/// adds: they are available, listed on the org's repositories page, and an
+/// admin enables the ones Scarab should build (`POST
+/// /v1/connections/{id}/repos`). So a repo an admin disabled stays disabled
+/// whatever the forge sends next.
+///
+/// Nothing is unbound either. A bound repo the installation stops covering,
+/// or every bound repo when the App is uninstalled or suspended, is marked
+/// unreachable and keeps its Project (Environments, secrets, grants); its
+/// events are ignored and no forge call is made for it. The mark clears when
+/// a delivery covers the repo again (or a re-sync lists it). Only an admin's
+/// unbind removes the Project.
+///
+/// The connection `github-install-<id>` records its installation id, the
+/// account's login (display only, refreshed on every delivery) and the
+/// account's immutable id, so once it serves an Org its tokens are minted
+/// from that installation only. A connection that already serves an Org
+/// keeps it. An unassigned one takes the account's Org only when
+/// [`delivery_assign_refusal`] finds nothing against it: every repo already
+/// bound through it is the account's, and the Org is new or is already
+/// served by a GitHub connection of the same account id. Otherwise it is
+/// registered (or stays) **unassigned**, binds none of the delivery's
+/// repos, and waits for a global admin to assign it
+/// (`PUT /v1/connections/{id}/org`).
+async fn register_installation(
+    st: &AppState,
+    connections: &dyn scarab_forge::ForgeConnectionStore,
+    sync: &scarab_forge_github::InstallationSync,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let registry = |e: scarab_forge::RegistryError| ApiError::Db(DbError::Other(e.to_string()));
+    let account = sync.account.trim();
+    if account.is_empty() {
+        return Err(ApiError::BadRequest(
+            "installation delivery carries no account login, so it has no org".into(),
+        ));
+    }
+    let conn_id = format!("github-install-{}", sync.installation_id);
+    let existing = connections
+        .get_connection(&conn_id)
+        .await
+        .map_err(registry)?;
+    let mut org = match &existing {
+        Some(conn) => {
+            connections
+                .set_connection_account(&conn_id, sync.account_id, account)
+                .await
+                .map_err(registry)?;
+            conn.org.clone()
+        }
+        None => {
+            connections
+                .put_connection(&scarab_forge::ForgeConnection {
+                    id: conn_id.clone(),
+                    kind: scarab_forge::ForgeKind::GitHub,
+                    base_url: GITHUB_API_BASE.into(),
+                    // The App credential is shared across installations; the
+                    // composition root registers it under this handle.
+                    credential_ref: GITHUB_APP_CREDENTIAL_REF.into(),
+                    org: None,
+                    installation_id: Some(sync.installation_id),
+                    account_id: sync.account_id,
+                    account_login: Some(account.to_string()),
+                })
+                .await
+                .map_err(registry)?;
+            None
+        }
+    };
+    if org.is_none() {
+        let account_id = sync.account_id;
+        let outcome = match org_name_problem(account) {
+            Some(problem) => Err(problem),
+            None => connections
+                .assign_connection_org(&conn_id, account, &|view| {
+                    delivery_assign_refusal(view, account, account_id)
+                })
+                .await
+                .map_err(registry)?,
+        };
+        match outcome {
+            Ok(assigned) => org = assigned.org,
+            Err(reason) => tracing::warn!(
+                connection = %conn_id,
+                account = %account,
+                reason = %reason,
+                "GitHub installation left unassigned; a global admin assigns it"
+            ),
+        }
+    }
+    // Nothing is bound or unbound here. The added repos that are not bound
+    // are available and wait for an admin to enable them; bound repos the
+    // installation stops (or starts again) covering are marked unreachable
+    // (or reachable again).
+    let now = st.clock.now().await.0;
+    let reach = scarab_forge_github::apply_installation_reach(connections, &conn_id, sync, now)
+        .await
+        .map_err(registry)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "registered": {
+                "available": sync.added.len(),
+                "unreachable": reach.marked,
+                "reachable_again": reach.cleared,
+                "org": org,
+            },
+        })),
+    ))
+}
+
+/// Inbound GitHub webhook ingest (ADR-0010, 0032, 0046): verify the HMAC
+/// signature with the GitHub secret, guard against replays by delivery id,
+/// register installation events' connections in the ForgeConnection registry
+/// (their repos are only made available, see [`register_installation`]),
+/// normalize the payload to a canonical [`Event`](scarab_forge::Event), and
+/// durably create the triggered Runs. Unverified deliveries are rejected;
+/// administrative events (e.g. `ping`) and events of a repo that is not
+/// enabled are acknowledged and ignored.
+#[utoipa::path(post, path = "/webhooks/github", summary = "GitHub webhook ingest (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
+pub(crate) async fn github_webhook(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    // Verify HMAC-SHA256 over the raw body (ADR-0032). No secret configured =>
+    // the endpoint is closed.
+    let secret = st
+        .github_webhook_secret
+        .as_deref()
+        .ok_or(ApiError::Unauthorized)?;
+    let sig = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok());
+    scarab_forge_github::verify_signature(secret, body.as_ref(), sig)
+        .map_err(|_| ApiError::Unauthorized)?;
+
+    let payload: serde_json::Value = serde_json::from_slice(body.as_ref())
+        .map_err(|e| ApiError::BadRequest(format!("invalid JSON: {e}")))?;
+    let delivery = scarab_forge::WebhookDelivery {
+        id: header_str(&headers, "x-github-delivery"),
+        event: header_str(&headers, "x-github-event"),
+        signature: sig.map(str::to_string),
+        payload,
+    };
+
+    require_delivery_id(&st, &delivery.id)?;
+    let slot = delivery_slot(&st).await?;
+    finish_delivery(slot, async move {
+        let kind = scarab_forge::ForgeKind::GitHub;
+        // Replay guard and try lease — only verified deliveries are
+        // recorded (ADR-0046, ADR-0083 §7).
+        let try_ = match start_delivery_try(&st, kind, &delivery.id).await? {
+            TryStart::Duplicate => return Ok(duplicate_delivery()),
+            TryStart::Run(t) => t,
+        };
+        let (answer, finished) = github_delivery(&st, &delivery, try_.as_ref()).await;
+        end_delivery_try(&st, try_.as_ref(), finished).await;
+        answer
+    })
+    .await
+}
+
+/// A verified GitHub delivery's work, and whether the delivery is finished
+/// ([`ingest_event`]).
+async fn github_delivery(
+    st: &AppState,
+    delivery: &scarab_forge::WebhookDelivery,
+    try_: Option<&DeliveryTryState>,
+) -> (
+    Result<(StatusCode, Json<serde_json::Value>), ApiError>,
+    bool,
+) {
+    let kind = scarab_forge::ForgeKind::GitHub;
+    // Installation lifecycle → the connection's registration (ADR-0046).
+    if let Some(sync) = scarab_forge_github::installation_sync(delivery) {
+        let answer = match st.connections.as_ref() {
+            Some(connections) => register_installation(st, connections.as_ref(), &sync).await,
+            None => Ok((
+                StatusCode::OK,
+                Json(serde_json::json!({ "ignored": "no registry configured" })),
+            )),
+        };
+        let finished = answer.is_ok();
+        return (answer, finished);
+    }
+    let event = match scarab_forge_github::normalize(delivery) {
+        Ok(e) => e,
+        // Acknowledge-and-ignore events we don't act on (ping, unsupported).
+        Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => {
+            return (
+                Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
+                true,
+            );
+        }
+        // A supported event that starts nothing (a closed pull request, ...).
+        Err(scarab_forge::ForgeError::Ignored(why)) => {
+            return (
+                Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": why })))),
+                true,
+            );
+        }
+        Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
+    };
+    ingest_event(st, event, kind, try_).await
+}
+
+/// Do a verified delivery's work in its own task and wait for it (ADR-0081
+/// §7, git-bug 23e3a09). The work begins its try first
+/// ([`start_delivery_try`]); while the try holds the delivery a redelivery
+/// is answered 409, and once the delivery is finished it is answered
+/// "duplicate delivery" (ADR-0083 §7). A forge that stops
+/// waiting (GitHub after 10 seconds, Forgejo after its `DELIVER_TIMEOUT`)
+/// closes the connection, and the HTTP server then drops the handler; in a
+/// task of its own the work goes on, records the id, reads the Pipeline
+/// files, asks for the changed files and creates the Runs, and only the wait
+/// is dropped. Nothing is recorded before the task is spawned, so a handler
+/// dropped earlier leaves nothing for a redelivery to trip on.
+///
+/// Two bounds keep the tasks in check. The task holds `slot`, one of
+/// [`WEBHOOK_DELIVERY_SLOTS`] permits, until it ends: at most that many
+/// deliveries run at once, and a delivery that cannot get a permit in
+/// [`WEBHOOK_DELIVERY_SLOT_WAIT`] is answered 503 with nothing recorded
+/// ([`delivery_slot`]). On shutdown, [`drain_webhook_deliveries`] waits a
+/// bounded time for every permit, so the running deliveries finish.
+async fn finish_delivery(
+    slot: tokio::sync::OwnedSemaphorePermit,
+    work: impl std::future::Future<Output = Result<(StatusCode, Json<serde_json::Value>), ApiError>>
+        + Send
+        + 'static,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let task = tokio::spawn(async move {
+        let answer = work.await;
+        drop(slot);
+        answer
+    });
+    match task.await {
+        Ok(answer) => answer,
+        Err(e) => Err(ApiError::Internal(format!(
+            "the delivery's task stopped: {e}"
+        ))),
+    }
+}
+
+/// Inbound Forgejo webhook ingest (ADR-0046): the second per-forge endpoint,
+/// bound to the Forgejo adapter's verification (plain-hex
+/// `X-Forgejo/Gitea-Signature`) and its own secret — no payload sniffing on a
+/// shared endpoint. Same replay guard, same canonical vocabulary downstream.
+#[utoipa::path(post, path = "/webhooks/forgejo", summary = "Forgejo webhook ingest (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
+pub(crate) async fn forgejo_webhook(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let secret = st
+        .forgejo_webhook_secret
+        .as_deref()
+        .ok_or(ApiError::Unauthorized)?;
+    let sig = headers
+        .get("x-forgejo-signature")
+        .or_else(|| headers.get("x-gitea-signature"))
+        .and_then(|v| v.to_str().ok());
+    scarab_forge_forgejo::verify_signature(secret, body.as_ref(), sig)
+        .map_err(|_| ApiError::Unauthorized)?;
+
+    let payload: serde_json::Value = serde_json::from_slice(body.as_ref())
+        .map_err(|e| ApiError::BadRequest(format!("invalid JSON: {e}")))?;
+    let event_header = {
+        let forgejo = header_str(&headers, "x-forgejo-event");
+        if forgejo.is_empty() {
+            header_str(&headers, "x-gitea-event")
+        } else {
+            forgejo
+        }
+    };
+    let delivery_id = {
+        let forgejo = header_str(&headers, "x-forgejo-delivery");
+        if forgejo.is_empty() {
+            header_str(&headers, "x-gitea-delivery")
+        } else {
+            forgejo
+        }
+    };
+    let delivery = scarab_forge::WebhookDelivery {
+        id: delivery_id,
+        event: event_header,
+        signature: sig.map(str::to_string),
+        payload,
+    };
+
+    require_delivery_id(&st, &delivery.id)?;
+    let slot = delivery_slot(&st).await?;
+    finish_delivery(slot, async move {
+        let kind = scarab_forge::ForgeKind::Forgejo;
+        let try_ = match start_delivery_try(&st, kind, &delivery.id).await? {
+            TryStart::Duplicate => return Ok(duplicate_delivery()),
+            TryStart::Run(t) => t,
+        };
+        let (answer, finished) = match scarab_forge_forgejo::normalize(&delivery) {
+            Ok(event) => ingest_event(&st, event, kind, try_.as_ref()).await,
+            Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => (
+                Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
+                true,
+            ),
+            Err(scarab_forge::ForgeError::Ignored(why)) => (
+                Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": why })))),
+                true,
+            ),
+            Err(e) => (Err(ApiError::BadRequest(e.to_string())), true),
+        };
+        end_delivery_try(&st, try_.as_ref(), finished).await;
+        answer
+    })
+    .await
+}

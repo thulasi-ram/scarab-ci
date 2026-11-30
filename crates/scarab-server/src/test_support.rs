@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use crate::library_fetch::{AnonymousFetcher, FetchError, LibrarySource};
+use crate::base::library_fetch::{AnonymousFetcher, FetchError, LibrarySource};
 
 /// An [`AnonymousFetcher`] that answers from a map of URL to file and
 /// records every URL asked. An unknown URL fails as a refused connection.

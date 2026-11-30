@@ -933,7 +933,7 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 /// Builds the router a confirmed request is replayed through. The main
-/// router carries it as an extension ([`crate::router`]), so a confirmation
+/// router carries it as an extension ([`crate::serve::router::router`]), so a confirmation
 /// replays through the router that served it.
 #[derive(Clone, Copy)]
 pub struct ReplayRouter(pub fn(AppState) -> axum::Router);

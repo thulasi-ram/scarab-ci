@@ -944,7 +944,7 @@ fn the_break_glass_is_not_reachable_over_http() {
         .all(|r| !r.op.id.contains("break_glass") && !r.path.contains("admin")));
 }
 
-/// (b) No route is registered anywhere but `src/routes.rs` (the broker and
+/// (b) No route is registered anywhere but `src/serve/routes.rs` (the broker and
 /// the workspace service are separate listeners with their own routers and
 /// never pass through the guard).
 #[test]
@@ -967,7 +967,10 @@ fn no_route_is_registered_outside_routes_rs() {
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
-            if matches!(rel.as_str(), "routes.rs" | "broker.rs" | "workspaced.rs") {
+            if matches!(
+                rel.as_str(),
+                "serve/routes.rs" | "serve/broker.rs" | "depot/workspaced.rs"
+            ) {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
@@ -981,7 +984,7 @@ fn no_route_is_registered_outside_routes_rs() {
     }
     assert!(
         offenders.is_empty(),
-        "routes registered outside src/routes.rs (they would skip the step-up classification): {offenders:?}"
+        "routes registered outside src/serve/routes.rs (they would skip the step-up classification): {offenders:?}"
     );
 }
 
