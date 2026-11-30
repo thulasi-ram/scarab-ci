@@ -1,0 +1,1228 @@
+//! The identity stores: login sessions, role bindings, Principals and their
+//! identities, and issued API tokens.
+
+use crate::{identity_err, role_from_str, role_str, scope_cols, PostgresDb};
+use async_trait::async_trait;
+use sqlx::Row;
+
+// ---------------------------------------------------------------------------
+// SessionStore (ADR-0049 C1): server-side login sessions in Postgres.
+//
+// Keyed by `session_id_hash(id)`, never the id; `csrf` holds the CSRF token's
+// hash (migration 0064, git-bug 51d6bcb). A row read from the table rides no
+// session.
+// ---------------------------------------------------------------------------
+
+#[async_trait]
+impl scarab_identity::SessionStore for PostgresDb {
+    async fn put(
+        &self,
+        session: &scarab_identity::Session,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let principal = serde_json::to_value(&session.principal)
+            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        sqlx::query(
+            "INSERT INTO sessions (id, principal, csrf, expires_at, created_at, login_kind)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (id) DO UPDATE SET
+                 principal = EXCLUDED.principal,
+                 csrf = EXCLUDED.csrf,
+                 expires_at = EXCLUDED.expires_at,
+                 created_at = EXCLUDED.created_at,
+                 login_kind = EXCLUDED.login_kind",
+        )
+        .bind(scarab_identity::session_id_hash(&session.id))
+        .bind(&principal)
+        .bind(&session.csrf_hash)
+        .bind(session.expires_at)
+        .bind(session.created_at)
+        .bind(session.login_kind.as_str())
+        .execute(self.pool())
+        .await
+        .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_identity::Session>, scarab_identity::IdentityError> {
+        let row = sqlx::query(
+            "SELECT principal, csrf, expires_at, created_at, login_kind FROM sessions WHERE id = $1",
+        )
+        .bind(scarab_identity::session_id_hash(id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        let Some(row) = row else { return Ok(None) };
+        let principal: scarab_identity::Principal =
+            serde_json::from_value(row.get::<serde_json::Value, _>("principal"))
+                .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        Ok(Some(scarab_identity::Session {
+            id: id.to_string(),
+            principal,
+            csrf_hash: row.get::<String, _>("csrf"),
+            expires_at: row.get::<i64, _>("expires_at"),
+            created_at: row.get::<i64, _>("created_at"),
+            login_kind: scarab_identity::LoginKind::from_stored(
+                &row.get::<String, _>("login_kind"),
+            ),
+        }))
+    }
+
+    async fn delete(&self, id: &str) -> Result<(), scarab_identity::IdentityError> {
+        sqlx::query("DELETE FROM sessions WHERE id = $1")
+            .bind(scarab_identity::session_id_hash(id))
+            .execute(self.pool())
+            .await
+            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RbacStore (ADR-0049 C2): role bindings in Postgres. project='' encodes an
+// org-scoped binding; role NULL is a native revoke tombstone.
+// ---------------------------------------------------------------------------
+
+#[async_trait]
+impl scarab_identity::RbacStore for PostgresDb {
+    async fn grant(
+        &self,
+        binding: &scarab_identity::Binding,
+        origin: scarab_identity::BindingOrigin,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let (org, project) = scope_cols(&binding.scope);
+        match origin {
+            // Native is authoritative: unconditional upsert (also clears a
+            // tombstone by writing a real role over it).
+            scarab_identity::BindingOrigin::Native => {
+                sqlx::query(
+                    "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+                     VALUES ($1, $2, $3, $4, 'native')
+                     ON CONFLICT (subject, org, project)
+                     DO UPDATE SET role = EXCLUDED.role, origin = 'native'",
+                )
+                .bind(&binding.subject)
+                .bind(org)
+                .bind(project)
+                .bind(role_str(binding.role))
+                .execute(self.pool())
+                .await
+                .map_err(identity_err)?;
+            }
+            // An import only seeds/refreshes rows it owns — a native grant or
+            // a native revoke tombstone is NEVER clobbered by a re-sync.
+            scarab_identity::BindingOrigin::Import => {
+                sqlx::query(
+                    "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+                     VALUES ($1, $2, $3, $4, 'import')
+                     ON CONFLICT (subject, org, project)
+                     DO UPDATE SET role = EXCLUDED.role
+                     WHERE rbac_bindings.origin = 'import'",
+                )
+                .bind(&binding.subject)
+                .bind(org)
+                .bind(project)
+                .bind(role_str(binding.role))
+                .execute(self.pool())
+                .await
+                .map_err(identity_err)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn revoke(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let (org, project) = scope_cols(scope);
+        sqlx::query(
+            "INSERT INTO rbac_bindings (subject, org, project, role, origin)
+             VALUES ($1, $2, $3, NULL, 'native')
+             ON CONFLICT (subject, org, project)
+             DO UPDATE SET role = NULL, origin = 'native'",
+        )
+        .bind(subject)
+        .bind(org)
+        .bind(project)
+        .execute(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(())
+    }
+
+    async fn role_of(
+        &self,
+        subject: &str,
+        scope: &scarab_identity::Scope,
+    ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
+        let (org, project) = scope_cols(scope);
+        // Exact scope + the enclosing org (Org role inherits down, ADR-0049);
+        // tombstones (role NULL) grant nothing.
+        let rows = sqlx::query(
+            "SELECT role FROM rbac_bindings
+             WHERE subject = $1 AND org = $2 AND (project = $3 OR project = '')
+               AND role IS NOT NULL",
+        )
+        .bind(subject)
+        .bind(org)
+        .bind(project)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| role_from_str(&r.get::<String, _>("role")))
+            .max())
+    }
+
+    async fn max_role(
+        &self,
+        subject: &str,
+    ) -> Result<Option<scarab_identity::Role>, scarab_identity::IdentityError> {
+        // Every scope, tombstones excluded. The max is taken here, on the
+        // typed role, not in SQL: the column is text and its order is not
+        // the role order. An unreadable role grants nothing.
+        let rows =
+            sqlx::query("SELECT role FROM rbac_bindings WHERE subject = $1 AND role IS NOT NULL")
+                .bind(subject)
+                .fetch_all(self.pool())
+                .await
+                .map_err(identity_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| role_from_str(&r.get::<String, _>("role")))
+            .max())
+    }
+
+    async fn bindings(
+        &self,
+        org: &str,
+    ) -> Result<
+        Vec<(scarab_identity::Binding, scarab_identity::BindingOrigin)>,
+        scarab_identity::IdentityError,
+    > {
+        let rows = sqlx::query(
+            "SELECT subject, project, role, origin FROM rbac_bindings
+             WHERE org = $1 AND role IS NOT NULL
+             ORDER BY subject, project",
+        )
+        .bind(org)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let role = role_from_str(&r.get::<String, _>("role"))?;
+                let project = r.get::<String, _>("project");
+                let scope = if project.is_empty() {
+                    scarab_identity::Scope::Org(org.to_string())
+                } else {
+                    scarab_identity::Scope::Project {
+                        org: org.to_string(),
+                        name: project,
+                    }
+                };
+                let origin = match r.get::<String, _>("origin").as_str() {
+                    "import" => scarab_identity::BindingOrigin::Import,
+                    _ => scarab_identity::BindingOrigin::Native,
+                };
+                Some((
+                    scarab_identity::Binding {
+                        subject: r.get::<String, _>("subject"),
+                        scope,
+                        role,
+                    },
+                    origin,
+                ))
+            })
+            .collect())
+    }
+
+    async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, scarab_identity::IdentityError> {
+        // Tombstones (role NULL) are no membership.
+        sqlx::query_scalar(
+            "SELECT DISTINCT org FROM rbac_bindings
+             WHERE subject = $1 AND role IS NOT NULL ORDER BY org",
+        )
+        .bind(subject)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)
+    }
+
+    async fn import_seeds(
+        &self,
+        scope: &scarab_identity::Scope,
+        via: &str,
+        seeds: &[(String, scarab_identity::Role)],
+        prune: bool,
+    ) -> Result<u64, scarab_identity::IdentityError> {
+        let (org, project) = scope_cols(scope);
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        for (subject, role) in seeds {
+            // `origin = 'import'` guard: a native grant or tombstone is never
+            // touched, exactly as `grant(.., Import)`.
+            sqlx::query(
+                "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
+                 VALUES ($1, $2, $3, $4, 'import', $5)
+                 ON CONFLICT (subject, org, project)
+                 DO UPDATE SET role = EXCLUDED.role, imported_via = EXCLUDED.imported_via
+                 WHERE rbac_bindings.origin = 'import'",
+            )
+            .bind(subject)
+            .bind(org)
+            .bind(project)
+            .bind(role_str(*role))
+            .bind(via)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+        }
+        let mut pruned = 0;
+        if prune {
+            let keep: Vec<&str> = seeds.iter().map(|(s, _)| s.as_str()).collect();
+            pruned = sqlx::query(
+                "DELETE FROM rbac_bindings
+                 WHERE org = $1 AND project = $2 AND origin = 'import'
+                   AND (imported_via = $3 OR imported_via IS NULL)
+                   AND NOT (subject = ANY($4))",
+            )
+            .bind(org)
+            .bind(project)
+            .bind(via)
+            .bind(&keep)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?
+            .rows_affected();
+        }
+        tx.commit().await.map_err(identity_err)?;
+        Ok(pruned)
+    }
+
+    async fn drop_imports(
+        &self,
+        subject: &str,
+        via: &str,
+    ) -> Result<u64, scarab_identity::IdentityError> {
+        Ok(sqlx::query(
+            "DELETE FROM rbac_bindings
+             WHERE subject = $1 AND origin = 'import' AND imported_via = $2",
+        )
+        .bind(subject)
+        .bind(via)
+        .execute(self.pool())
+        .await
+        .map_err(identity_err)?
+        .rows_affected())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ApiTokenStore (ADR-0049 amendment): issued API tokens in Postgres. The row
+// holds the SHA-256 of the plaintext and never the plaintext; project=''
+// encodes an org-scoped token, exactly as it does for a binding.
+// ---------------------------------------------------------------------------
+
+fn api_token_from_row(r: &sqlx::postgres::PgRow) -> Option<scarab_identity::ApiToken> {
+    let project = r.get::<String, _>("scope_project");
+    let org = r.get::<String, _>("scope_org");
+    let scope = if project.is_empty() {
+        scarab_identity::Scope::Org(org)
+    } else {
+        scarab_identity::Scope::Project { org, name: project }
+    };
+    Some(scarab_identity::ApiToken {
+        id: r.get::<String, _>("id"),
+        name: r.get::<String, _>("name"),
+        owner_subject: r.get::<String, _>("owner_subject"),
+        scope,
+        // An unreadable role fails CLOSED: the row is dropped rather than
+        // defaulted, so a future role this binary does not know cannot be
+        // silently downgraded into one it does.
+        role: role_from_str(&r.get::<String, _>("role"))?,
+        expires_at: r.get::<i64, _>("expires_at"),
+        created_by: r.get::<String, _>("created_by"),
+        created_at: r.get::<i64, _>("created_at"),
+        last_used_at: r.get::<Option<i64>, _>("last_used_at"),
+        // BIGINT, never negative: it only ever grows by `touch`'s `uses`.
+        use_count: u64::try_from(r.get::<i64, _>("use_count")).unwrap_or(0),
+        revoked_at: r.get::<Option<i64>, _>("revoked_at"),
+        // An unknown kind fails CLOSED like an unknown role: the row is
+        // dropped, so the token authenticates nothing.
+        kind: scarab_identity::PrincipalTokenKind::parse(&r.get::<String, _>("kind"))?,
+        operations: r.get::<Option<Vec<String>>, _>("operations"),
+        audience: r.get::<Option<String>, _>("audience"),
+        oauth_client: r.get::<Option<String>, _>("oauth_client"),
+    })
+}
+
+/// How many `~N` suffixes a mint will try before giving up. A real deployment
+/// needs a handful; this bound only stops a pathological loop.
+const MAX_PRINCIPAL_SUFFIX: u32 = 10_000;
+
+/// The columns [`principal_from_row`] reads.
+const PRINCIPAL_COLS: &str = "id, handle, display_name, created_at, claimed_at, merged_into";
+
+fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRecord {
+    scarab_identity::PrincipalRecord {
+        id: r.get("id"),
+        handle: r.get("handle"),
+        display_name: r.get("display_name"),
+        created_at: r.get("created_at"),
+        claimed_at: r.get("claimed_at"),
+        merged_into: r.get("merged_into"),
+    }
+}
+
+/// Fold Principal `from` into `into` inside `tx` (ADR-0069 §6). Everything
+/// that NAMES `from` and would otherwise strand its authority moves:
+///
+/// - **bindings**, scope by scope: `into`'s own native row (grant or revoke)
+///   stays; else `from`'s native row moves, tombstones included; between two
+///   import rows the higher role wins. Native always beats import, whatever
+///   the rank — a deliberate native downgrade is never undone by a merge;
+/// - **approver entries** in every environment of every org;
+/// - **API tokens** (`owner_subject`), so they stay capped by `into`'s roles;
+/// - **passkeys** of `from` are deleted, not moved (ADR-0079 §3): a passkey
+///   is registered for one Principal. Their ids are returned so the caller
+///   can record each removal;
+/// - **sessions** of `from` are deleted;
+/// - `from` itself is marked `merged_into` and kept, so its id is never minted
+///   again. History (event `by`, `approved_by`) is not rewritten.
+async fn merge_principal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    from: &str,
+    into: &str,
+) -> Result<Vec<String>, scarab_identity::IdentityError> {
+    let rows = sqlx::query(
+        "SELECT org, project, role, origin, imported_via FROM rbac_bindings
+         WHERE subject = $1 FOR UPDATE",
+    )
+    .bind(from)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    for r in rows {
+        let org: String = r.get("org");
+        let project: String = r.get("project");
+        let role: Option<String> = r.get("role");
+        let origin: String = r.get("origin");
+        let via: Option<String> = r.get("imported_via");
+        let theirs = sqlx::query(
+            "SELECT role, origin FROM rbac_bindings
+             WHERE subject = $1 AND org = $2 AND project = $3 FOR UPDATE",
+        )
+        .bind(into)
+        .bind(&org)
+        .bind(&project)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(identity_err)?;
+        let keep_from = match theirs {
+            None => true,
+            Some(t) => {
+                let t_origin: String = t.get("origin");
+                let t_role: Option<String> = t.get("role");
+                if t_origin == "native" {
+                    false
+                } else if origin == "native" {
+                    true
+                } else {
+                    // Two import rows: the higher role wins.
+                    let rank = |r: &Option<String>| r.as_deref().and_then(role_from_str);
+                    rank(&role) > rank(&t_role)
+                }
+            }
+        };
+        if keep_from {
+            sqlx::query(
+                "DELETE FROM rbac_bindings WHERE subject = $1 AND org = $2 AND project = $3",
+            )
+            .bind(into)
+            .bind(&org)
+            .bind(&project)
+            .execute(&mut **tx)
+            .await
+            .map_err(identity_err)?;
+            sqlx::query(
+                "INSERT INTO rbac_bindings (subject, org, project, role, origin, imported_via)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(into)
+            .bind(&org)
+            .bind(&project)
+            .bind(&role)
+            .bind(&origin)
+            .bind(&via)
+            .execute(&mut **tx)
+            .await
+            .map_err(identity_err)?;
+        }
+        sqlx::query("DELETE FROM rbac_bindings WHERE subject = $1 AND org = $2 AND project = $3")
+            .bind(from)
+            .bind(&org)
+            .bind(&project)
+            .execute(&mut **tx)
+            .await
+            .map_err(identity_err)?;
+    }
+
+    // Approver lists name Principals by exact id (ADR-0069 §3), so a folded id
+    // is rewritten wherever admission reads approvers — the org Environment
+    // baselines and the Project overlays (ADR-0071 §1, §3) — order kept, the
+    // survivor not listed twice.
+    for table in ["org_environments", "environment_project_overlays"] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET approvers = (
+                 SELECT COALESCE(array_agg(a ORDER BY first_seen), '{{}}')
+                 FROM (SELECT a, min(i) AS first_seen
+                       FROM unnest(array_replace(approvers, $1, $2)) WITH ORDINALITY u(a, i)
+                       GROUP BY a) folded)
+             WHERE $1 = ANY(approvers)"
+        ))
+        .bind(from)
+        .bind(into)
+        .execute(&mut **tx)
+        .await
+        .map_err(identity_err)?;
+    }
+    // A passkey is registered for one Principal and never moves (ADR-0079
+    // §3): `from`'s are deleted with it. The ids are the rows this DELETE
+    // removed, so a passkey enrolled for `from` while the link ran is
+    // either removed and counted, or left on a Principal nobody signs in as.
+    let mut removed_passkeys: Vec<String> =
+        sqlx::query_scalar("DELETE FROM passkeys WHERE principal_id = $1 RETURNING id")
+            .bind(from)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(identity_err)?;
+    removed_passkeys.sort();
+    sqlx::query("UPDATE api_tokens SET owner_subject = $2 WHERE owner_subject = $1")
+        .bind(from)
+        .bind(into)
+        .execute(&mut **tx)
+        .await
+        .map_err(identity_err)?;
+    sqlx::query("DELETE FROM sessions WHERE principal->>'subject' = $1")
+        .bind(from)
+        .execute(&mut **tx)
+        .await
+        .map_err(identity_err)?;
+    sqlx::query("UPDATE principals SET merged_into = $2 WHERE id = $1 OR merged_into = $1")
+        .bind(from)
+        .bind(into)
+        .execute(&mut **tx)
+        .await
+        .map_err(identity_err)?;
+    Ok(removed_passkeys)
+}
+
+impl PostgresDb {
+    /// The identity's Principal, or a freshly minted one (a new random id)
+    /// under the first free `~N` of `base_handle`, compared ignoring case
+    /// (ADR-0069 §2, ADR-0080 §1). `claim` = a sign-in: refresh the contact
+    /// details and stamp `claimed_at`. Otherwise an import: refresh the
+    /// handle only, and mint unclaimed.
+    async fn pin_or_mint(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+        claim: bool,
+    ) -> Result<scarab_identity::PrincipalRecord, scarab_identity::IdentityError> {
+        // Two passes at most: if a racing sign-in pins the same identity
+        // between our lookup and our insert, our mint rolls back and the
+        // second lookup finds theirs. Converging on ONE Principal is the point.
+        for _ in 0..2 {
+            let pinned: Option<String> = sqlx::query_scalar(
+                "SELECT principal_id FROM principal_identities
+                 WHERE provider = $1 AND external_id = $2",
+            )
+            .bind(&identity.provider)
+            .bind(&identity.external_id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(identity_err)?;
+            if let Some(id) = pinned {
+                if !claim {
+                    sqlx::query(
+                        "UPDATE principal_identities SET handle = $3
+                         WHERE provider = $1 AND external_id = $2",
+                    )
+                    .bind(&identity.provider)
+                    .bind(&identity.external_id)
+                    .bind(&identity.handle)
+                    .execute(self.pool())
+                    .await
+                    .map_err(identity_err)?;
+                } else {
+                    sqlx::query(
+                        "UPDATE principal_identities
+                         SET handle = $3, email = $4, email_verified = $5, last_login_at = $6
+                         WHERE provider = $1 AND external_id = $2",
+                    )
+                    .bind(&identity.provider)
+                    .bind(&identity.external_id)
+                    .bind(&identity.handle)
+                    .bind(&identity.email)
+                    .bind(identity.email_verified)
+                    .bind(now_ms)
+                    .execute(self.pool())
+                    .await
+                    .map_err(identity_err)?;
+                    sqlx::query(
+                        "UPDATE principals
+                         SET display_name = COALESCE($2, display_name),
+                             claimed_at = COALESCE(claimed_at, $3)
+                         WHERE id = $1",
+                    )
+                    .bind(&id)
+                    .bind(&identity.display_name)
+                    .bind(now_ms)
+                    .execute(self.pool())
+                    .await
+                    .map_err(identity_err)?;
+                }
+                return self.principal_required(&id).await;
+            }
+
+            let mut tx = self.pool().begin().await.map_err(identity_err)?;
+            // A legacy placeholder (migration 0093) whose handle is exactly
+            // this one: adopted, never minted around, so a pre-0052 grant
+            // reaches the person the pre-0052 server would have given it to.
+            let mut minted: Option<String> = None;
+            if placeholder == scarab_identity::Placeholder::AdoptExact {
+                minted = sqlx::query_scalar(
+                    "UPDATE principals
+                     SET legacy_placeholder = FALSE,
+                         display_name = COALESCE($2, display_name),
+                         claimed_at = $3
+                     WHERE id = (SELECT id FROM principals
+                                 WHERE handle = $1 AND legacy_placeholder
+                                   AND claimed_at IS NULL AND merged_into IS NULL
+                                 FOR UPDATE)
+                     RETURNING id",
+                )
+                .bind(base_handle)
+                .bind(&identity.display_name)
+                .bind(claim.then_some(now_ms))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(identity_err)?;
+            }
+            // Never seen: mint. The unique indexes (the handle, and the
+            // handle ignoring case) are the existence check — insert and, on
+            // conflict, take the next suffix. No check-then-act.
+            if minted.is_none() {
+                for n in 1..=MAX_PRINCIPAL_SUFFIX {
+                    let handle = scarab_identity::handle_candidate(base_handle, n);
+                    let id: Option<String> = sqlx::query_scalar(
+                        "INSERT INTO principals (handle, display_name, created_at, claimed_at)
+                         VALUES ($1, $2, $3, $4)
+                         ON CONFLICT DO NOTHING
+                         RETURNING id",
+                    )
+                    .bind(&handle)
+                    .bind(&identity.display_name)
+                    .bind(now_ms)
+                    .bind(claim.then_some(now_ms))
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(identity_err)?;
+                    if id.is_some() {
+                        minted = id;
+                        break;
+                    }
+                }
+            }
+            let id = minted.ok_or_else(|| {
+                scarab_identity::IdentityError::Issuance(format!(
+                    "no free principal handle for `{base_handle}`"
+                ))
+            })?;
+            let pinned_now = sqlx::query(
+                "INSERT INTO principal_identities
+                     (provider, external_id, principal_id, handle, email, email_verified,
+                      linked_at, last_login_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 ON CONFLICT (provider, external_id) DO NOTHING",
+            )
+            .bind(&identity.provider)
+            .bind(&identity.external_id)
+            .bind(&id)
+            .bind(&identity.handle)
+            .bind(&identity.email)
+            .bind(identity.email_verified)
+            .bind(now_ms)
+            .bind(claim.then_some(now_ms))
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?
+            .rows_affected();
+            if pinned_now == 1 {
+                tx.commit().await.map_err(identity_err)?;
+                return self.principal_required(&id).await;
+            }
+            // Lost the race: drop our unseen mint and resolve theirs.
+            tx.rollback().await.map_err(identity_err)?;
+        }
+        Err(scarab_identity::IdentityError::Issuance(format!(
+            "identity {}:{} could not be pinned",
+            identity.provider, identity.external_id
+        )))
+    }
+
+    async fn principal_required(
+        &self,
+        id: &str,
+    ) -> Result<scarab_identity::PrincipalRecord, scarab_identity::IdentityError> {
+        scarab_identity::IdentityStore::principal(self, id)
+            .await?
+            .ok_or_else(|| {
+                scarab_identity::IdentityError::Issuance(format!("principal `{id}` vanished"))
+            })
+    }
+
+    /// The handle of Principal `id`, or `id` itself when it names nobody.
+    async fn handle_of(&self, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: &str) -> String {
+        sqlx::query_scalar::<_, String>("SELECT handle FROM principals WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// The handles that equal another ignoring case (ADR-0080 §6), grouped:
+    /// each inner list is one group, oldest first. Logged at boot so an
+    /// operator can see them; nothing merges them automatically.
+    pub async fn case_duplicate_handles(
+        &self,
+    ) -> Result<Vec<Vec<String>>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(
+            "SELECT array_agg(handle ORDER BY created_at, handle) AS handles
+             FROM principals
+             GROUP BY lower(handle)
+             HAVING count(*) > 1
+             ORDER BY lower(handle)",
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| r.get::<Vec<String>, _>("handles"))
+            .collect())
+    }
+}
+
+#[async_trait]
+impl scarab_identity::IdentityStore for PostgresDb {
+    async fn pinned(
+        &self,
+        provider: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, scarab_identity::IdentityError> {
+        sqlx::query_scalar(
+            "SELECT principal_id FROM principal_identities
+             WHERE provider = $1 AND external_id = $2",
+        )
+        .bind(provider)
+        .bind(external_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)
+    }
+
+    async fn sign_in(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+    ) -> Result<scarab_identity::PrincipalRecord, scarab_identity::IdentityError> {
+        self.pin_or_mint(identity, base_handle, placeholder, now_ms, true)
+            .await
+    }
+
+    async fn pin(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+    ) -> Result<scarab_identity::PrincipalRecord, scarab_identity::IdentityError> {
+        self.pin_or_mint(identity, base_handle, placeholder, now_ms, false)
+            .await
+    }
+
+    async fn link(
+        &self,
+        principal: &str,
+        identity: &scarab_identity::ProviderIdentity,
+        now_ms: i64,
+        folded: &scarab_identity::FoldedPasskey,
+    ) -> Result<scarab_identity::LinkOutcome, scarab_identity::IdentityError> {
+        let conflict = |m: String| scarab_identity::IdentityError::Conflict(m);
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        // Lock the identity row (if any) so a racing sign-in or link of the
+        // same account serializes behind this decision.
+        let holder: Option<String> = sqlx::query_scalar(
+            "SELECT principal_id FROM principal_identities
+             WHERE provider = $1 AND external_id = $2 FOR UPDATE",
+        )
+        .bind(&identity.provider)
+        .bind(&identity.external_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        if holder.as_deref() == Some(principal) {
+            return Ok(scarab_identity::LinkOutcome::AlreadyLinked);
+        }
+        let mine: Option<String> = sqlx::query_scalar(
+            "SELECT handle FROM principal_identities WHERE principal_id = $1 AND provider = $2",
+        )
+        .bind(principal)
+        .bind(&identity.provider)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        if let Some(handle) = mine {
+            return Err(conflict(format!(
+                "you already have a {} account linked (`{handle}`) — unlink it first",
+                identity.provider
+            )));
+        }
+        let outcome = match holder {
+            None => {
+                sqlx::query(
+                    "INSERT INTO principal_identities
+                         (provider, external_id, principal_id, handle, email, email_verified,
+                          linked_at, last_login_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
+                )
+                .bind(&identity.provider)
+                .bind(&identity.external_id)
+                .bind(principal)
+                .bind(&identity.handle)
+                .bind(&identity.email)
+                .bind(identity.email_verified)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(identity_err)?;
+                scarab_identity::LinkOutcome::Attached
+            }
+            Some(from) => {
+                let held: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM principal_identities WHERE principal_id = $1",
+                )
+                .bind(&from)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(identity_err)?;
+                let from_handle = self.handle_of(&mut tx, &from).await;
+                if held > 1 {
+                    return Err(conflict(format!(
+                        "that {} account belongs to `{from_handle}`, which also signs in \
+                         another way — proving this one account does not prove you are \
+                         `{from_handle}`, so merging the two needs an admin",
+                        identity.provider
+                    )));
+                }
+                // ADR-0079 §2: folding in a Principal that holds any passkey
+                // (a flagged one too) needs an assertion from one of them.
+                // A row lock does not hold back an INSERT, so a passkey
+                // enrolled for `from` after this read is caught below, where
+                // the merge's DELETE sees it.
+                let held_passkeys: Vec<String> = sqlx::query_scalar(
+                    "SELECT id FROM passkeys WHERE principal_id = $1 FOR UPDATE",
+                )
+                .bind(&from)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(identity_err)?;
+                let proven = match folded {
+                    scarab_identity::FoldedPasskey::Proven(id) => held_passkeys.contains(id),
+                    scarab_identity::FoldedPasskey::Unproven => false,
+                };
+                if !held_passkeys.is_empty() && !proven {
+                    tx.rollback().await.map_err(identity_err)?;
+                    return Ok(scarab_identity::LinkOutcome::NeedsFoldedPasskey {
+                        from,
+                        from_handle,
+                    });
+                }
+                let removed_passkeys = merge_principal(&mut tx, &from, principal).await?;
+                // The DELETE removed a passkey the check did not see (enrolled
+                // in between): the decision above was made without it, so
+                // nothing changes (git-bug 1a81c63).
+                if removed_passkeys
+                    .iter()
+                    .any(|id| !held_passkeys.contains(id))
+                {
+                    tx.rollback().await.map_err(identity_err)?;
+                    return Ok(scarab_identity::LinkOutcome::NeedsFoldedPasskey {
+                        from,
+                        from_handle,
+                    });
+                }
+                sqlx::query(
+                    "UPDATE principal_identities
+                     SET principal_id = $3, handle = $4, email = $5, email_verified = $6,
+                         last_login_at = $7
+                     WHERE provider = $1 AND external_id = $2",
+                )
+                .bind(&identity.provider)
+                .bind(&identity.external_id)
+                .bind(principal)
+                .bind(&identity.handle)
+                .bind(&identity.email)
+                .bind(identity.email_verified)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(identity_err)?;
+                scarab_identity::LinkOutcome::Merged {
+                    from,
+                    from_handle,
+                    removed_passkeys,
+                }
+            }
+        };
+        tx.commit().await.map_err(identity_err)?;
+        Ok(outcome)
+    }
+
+    async fn unlink(
+        &self,
+        principal: &str,
+        provider: &str,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let providers: Vec<String> = sqlx::query_scalar(
+            "SELECT provider FROM principal_identities WHERE principal_id = $1 FOR UPDATE",
+        )
+        .bind(principal)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        if !providers.iter().any(|p| p == provider) {
+            return Err(scarab_identity::IdentityError::Conflict(format!(
+                "no {provider} account is linked"
+            )));
+        }
+        if providers.len() == 1 {
+            return Err(scarab_identity::IdentityError::Conflict(format!(
+                "{provider} is your only way to sign in — link another account first"
+            )));
+        }
+        sqlx::query("DELETE FROM principal_identities WHERE principal_id = $1 AND provider = $2")
+            .bind(principal)
+            .bind(provider)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)?;
+        Ok(())
+    }
+
+    async fn aliases_of(
+        &self,
+        id: &str,
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(&format!(
+            "WITH RECURSIVE folded(id) AS (
+                 SELECT id FROM principals WHERE merged_into = $1
+                 UNION
+                 SELECT p.id FROM principals p JOIN folded f ON p.merged_into = f.id
+             )
+             SELECT {PRINCIPAL_COLS} FROM principals WHERE id IN (SELECT id FROM folded)
+             ORDER BY handle"
+        ))
+        .bind(id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows.iter().map(principal_from_row).collect())
+    }
+
+    async fn principal(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_identity::PrincipalRecord>, scarab_identity::IdentityError> {
+        let row = sqlx::query(&format!(
+            "SELECT {PRINCIPAL_COLS} FROM principals WHERE id = $1"
+        ))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(row.as_ref().map(principal_from_row))
+    }
+
+    async fn by_handle(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, scarab_identity::IdentityError> {
+        let exact = sqlx::query(&format!(
+            "SELECT {PRINCIPAL_COLS} FROM principals WHERE handle = $1"
+        ))
+        .bind(handle)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?;
+        if let Some(r) = exact {
+            return Ok(vec![principal_from_row(&r)]);
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT {PRINCIPAL_COLS} FROM principals WHERE lower(handle) = lower($1)
+             ORDER BY handle"
+        ))
+        .bind(handle)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows.iter().map(principal_from_row).collect())
+    }
+
+    async fn lookup_many(
+        &self,
+        refs: &[String],
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, scarab_identity::IdentityError> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT {PRINCIPAL_COLS} FROM principals WHERE id = ANY($1) OR handle = ANY($1)"
+        ))
+        .bind(refs)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows.iter().map(principal_from_row).collect())
+    }
+
+    async fn identities_of(
+        &self,
+        id: &str,
+    ) -> Result<Vec<scarab_identity::ProviderIdentity>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(
+            "SELECT i.provider, i.external_id, i.handle, i.email, i.email_verified,
+                    p.display_name
+             FROM principal_identities i JOIN principals p ON p.id = i.principal_id
+             WHERE i.principal_id = $1
+             ORDER BY i.provider",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| scarab_identity::ProviderIdentity {
+                provider: r.get("provider"),
+                external_id: r.get("external_id"),
+                handle: r.get("handle"),
+                email: r.get("email"),
+                email_verified: r.get("email_verified"),
+                display_name: r.get("display_name"),
+            })
+            .collect())
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<scarab_identity::PrincipalMatch>, scarab_identity::IdentityError> {
+        let q = scarab_identity::like_literal(query);
+        let rows = sqlx::query(
+            "SELECT p.id, p.handle, p.display_name, p.claimed_at FROM principals p
+             WHERE p.merged_into IS NULL
+               AND (p.handle ILIKE $1 || '%'
+                    OR p.display_name ILIKE '%' || $1 || '%'
+                    OR EXISTS (SELECT 1 FROM principal_identities i
+                               WHERE i.principal_id = p.id AND i.handle ILIKE $1 || '%'))
+             ORDER BY p.handle
+             LIMIT $2",
+        )
+        .bind(&q)
+        .bind(limit as i64)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id: String = r.get("id");
+            out.push(scarab_identity::PrincipalMatch {
+                identities: self.identities_of(&id).await?,
+                handle: r.get("handle"),
+                display_name: r.get("display_name"),
+                claimed: r.get::<Option<i64>, _>("claimed_at").is_some(),
+                id,
+            });
+        }
+        Ok(out)
+    }
+}
+
+const API_TOKEN_COLS: &str = "id, name, owner_subject, scope_org, scope_project, role, \
+                              expires_at, created_by, created_at, last_used_at, use_count, \
+                              revoked_at, kind, operations, audience, oauth_client";
+
+#[async_trait]
+impl scarab_identity::ApiTokenStore for PostgresDb {
+    async fn put(
+        &self,
+        token: &scarab_identity::ApiToken,
+        hash: &str,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let (org, project) = scope_cols(&token.scope);
+        // No upsert: a token id is minted fresh and a hash is unique by
+        // construction, so a conflict here means a CSPRNG collision or a bug —
+        // either way the right answer is to fail, not to overwrite a live
+        // credential's row with a different one.
+        sqlx::query(
+            "INSERT INTO api_tokens
+                 (id, token_hash, name, owner_subject, scope_org, scope_project,
+                  role, expires_at, created_by, created_at,
+                  kind, operations, audience, oauth_client)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
+        .bind(&token.id)
+        .bind(hash)
+        .bind(&token.name)
+        .bind(&token.owner_subject)
+        .bind(org)
+        .bind(project)
+        .bind(role_str(token.role))
+        .bind(token.expires_at)
+        .bind(&token.created_by)
+        .bind(token.created_at)
+        .bind(token.kind.as_str())
+        .bind(&token.operations)
+        .bind(&token.audience)
+        .bind(&token.oauth_client)
+        .execute(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(())
+    }
+
+    async fn by_hash(
+        &self,
+        plain_hash: &str,
+        restricted_hash: &str,
+    ) -> Result<Option<scarab_identity::ApiToken>, scarab_identity::IdentityError> {
+        // A row matches only under the hash its restrictions call for
+        // (ADR-0086 §6): a restricted row is stored under the `r1:` hash, so a
+        // server built before restrictions, which looks up the plain hash,
+        // never finds it.
+        let row = sqlx::query(&format!(
+            "SELECT {API_TOKEN_COLS} FROM api_tokens
+              WHERE (token_hash = $1 AND operations IS NULL AND kind = 'issued'
+                     AND audience IS NULL)
+                 OR (token_hash = $2 AND (operations IS NOT NULL OR kind <> 'issued'
+                     OR audience IS NOT NULL))"
+        ))
+        .bind(plain_hash)
+        .bind(restricted_hash)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(row.as_ref().and_then(api_token_from_row))
+    }
+
+    async fn by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_identity::ApiToken>, scarab_identity::IdentityError> {
+        let row = sqlx::query(&format!(
+            "SELECT {API_TOKEN_COLS} FROM api_tokens WHERE id = $1"
+        ))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(row.as_ref().and_then(api_token_from_row))
+    }
+
+    async fn list(
+        &self,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::ApiToken>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(&format!(
+            "SELECT {API_TOKEN_COLS} FROM api_tokens WHERE scope_org = $1 \
+             ORDER BY created_at DESC, id"
+        ))
+        .bind(org)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows.iter().filter_map(api_token_from_row).collect())
+    }
+
+    async fn list_owned(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<scarab_identity::ApiToken>, scarab_identity::IdentityError> {
+        // `api_tokens_owner_idx` serves this.
+        let rows = sqlx::query(&format!(
+            "SELECT {API_TOKEN_COLS} FROM api_tokens WHERE owner_subject = $1 \
+             ORDER BY created_at DESC, id"
+        ))
+        .bind(owner)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows.iter().filter_map(api_token_from_row).collect())
+    }
+
+    async fn revoke(&self, id: &str, now_ms: i64) -> Result<bool, scarab_identity::IdentityError> {
+        // `revoked_at IS NULL` makes this idempotent AND honest: a second
+        // revoke reports false rather than moving the stamp, so the record of
+        // when the credential actually died is never rewritten.
+        let done = sqlx::query(
+            "UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .bind(now_ms)
+        .execute(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn touch(
+        &self,
+        id: &str,
+        now_ms: i64,
+        uses: u64,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        // Monotonic: two in-flight requests cannot make last_used_at go
+        // backwards, which would misreport a token as staler than it is. The
+        // count is added in the same statement, so a late batch still counts.
+        sqlx::query(
+            "UPDATE api_tokens
+                SET last_used_at = GREATEST(COALESCE(last_used_at, $2), $2),
+                    use_count = use_count + $3
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(now_ms)
+        .bind(i64::try_from(uses).unwrap_or(i64::MAX))
+        .execute(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(())
+    }
+}
