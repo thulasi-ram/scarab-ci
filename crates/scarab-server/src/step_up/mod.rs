@@ -19,24 +19,25 @@ pub mod events;
 pub mod guard;
 pub mod ops;
 pub mod requests;
+mod service;
 
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use utoipa::ToSchema;
 
 use scarab_identity::{
-    security_event_kind as kind, ChallengePurpose, ChallengeStore, OrgSecurityEventLog, Passkey,
-    PasskeyStore, SecurityEvent, StepUpStore, WebauthnChallenge, WEBAUTHN_CHALLENGE_TTL_MS,
+    security_event_kind as kind, ChallengePurpose, Passkey, PasskeyStore, SecurityEvent,
+    WebauthnChallenge,
 };
-use scarab_secrets::Sealer;
-use scarab_webauthn::{CredentialDescriptor, RelyingParty};
+use scarab_webauthn::CredentialDescriptor;
+
+pub(crate) use service::PasskeyStanding;
+pub use service::StepUpService;
 
 pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, StepUpMachineUse};
 
@@ -79,21 +80,6 @@ impl StepUpPolicy {
             StepUpPolicy::Off => None,
         }
     }
-}
-
-/// Everything enforcement needs: the step-up stores, the KEK sealer (and the
-/// digest key derived from it) and the relying party.
-pub struct StepUpService {
-    pub passkeys: Arc<dyn PasskeyStore>,
-    pub challenges: Arc<dyn ChallengeStore>,
-    pub confirmations: Arc<dyn StepUpStore>,
-    pub events: Arc<dyn OrgSecurityEventLog>,
-    /// Seals a StepUpConfirmationRequest's body at rest (ADR-0073 C5).
-    pub sealer: Arc<dyn Sealer>,
-    digest_key: [u8; 32],
-    link_key: [u8; 32],
-    rp: RelyingParty,
-    refusals: StepUpRefusalLimiter,
 }
 
 /// How long one refusal-coalescing window lasts.
@@ -332,144 +318,6 @@ impl StepUpRefusalLimiter {
             .or_insert_with(|| StepUpRefusalBucket::new(now))
             .admit(now, event, &mut out);
         out
-    }
-}
-
-impl StepUpService {
-    pub fn new(
-        passkeys: Arc<dyn PasskeyStore>,
-        challenges: Arc<dyn ChallengeStore>,
-        confirmations: Arc<dyn StepUpStore>,
-        events: Arc<dyn OrgSecurityEventLog>,
-        sealer: Arc<dyn Sealer>,
-        rp: RelyingParty,
-    ) -> Self {
-        let digest_key = sealer.derive_key(DIGEST_KEY_LABEL);
-        let link_key = sealer.derive_key(LINK_KEY_LABEL);
-        Self {
-            passkeys,
-            challenges,
-            confirmations,
-            events,
-            sealer,
-            digest_key,
-            link_key,
-            rp,
-            refusals: StepUpRefusalLimiter::default(),
-        }
-    }
-
-    pub fn rp(&self) -> &RelyingParty {
-        &self.rp
-    }
-
-    /// `HMAC-SHA256(K_digest, canonical)`: what an action confirmation is
-    /// bound to.
-    pub fn digest(&self, canonical: &[u8]) -> [u8; 32] {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.digest_key)
-            .expect("HMAC accepts any key length");
-        mac.update(canonical);
-        mac.finalize().into_bytes().into()
-    }
-
-    /// The link component of an identity-link flow's state cookie: hex
-    /// `HMAC-SHA256(K_link, len‖state ‖ len‖session_hash ‖ len‖provider ‖
-    /// len‖expires_at)` (u32 big-endian lengths; `expires_at` in decimal
-    /// Unix ms). Bound to the server key, the flow's `state`, the session,
-    /// the provider the guarded POST was asked for and the flow's expiry, so
-    /// it can be minted only by the guarded link POST, cannot be moved to
-    /// another flow, session or provider, and dies with its step-up.
-    pub(crate) fn link_binding(
-        &self,
-        state: &str,
-        session_hash: &str,
-        provider: &str,
-        expires_at: i64,
-    ) -> String {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.link_key)
-            .expect("HMAC accepts any key length");
-        let expires_at = expires_at.to_string();
-        for part in [state, session_hash, provider, expires_at.as_str()] {
-            mac.update(&(part.len() as u32).to_be_bytes());
-            mac.update(part.as_bytes());
-        }
-        mac.finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
-
-    /// The principal's passkeys that may still be used (not flagged as
-    /// suspected clones).
-    pub(crate) async fn usable_passkeys(&self, principal: &str) -> Result<Vec<Passkey>, ApiError> {
-        Ok(self
-            .passkeys
-            .list(principal)
-            .await
-            .map_err(store_err)?
-            .into_iter()
-            .filter(|p| p.clone_suspected_at.is_none())
-            .collect())
-    }
-
-    /// Mint and store a challenge (TTL 2 minutes, single use, bound to
-    /// `(principal, session_hash, purpose)`). Returns the row and the
-    /// challenge actually sent to the authenticator:
-    /// `action_challenge(nonce, digest)`, so a signature over it commits to
-    /// the action.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn mint_challenge(
-        &self,
-        principal: &str,
-        session_hash: &str,
-        purpose: ChallengePurpose,
-        digest: Option<[u8; 32]>,
-        request_id: Option<String>,
-        label: Option<String>,
-        summary: Option<serde_json::Value>,
-        now: i64,
-    ) -> Result<(WebauthnChallenge, [u8; 32]), ApiError> {
-        let nonce: [u8; 32] = random_bytes();
-        let row = WebauthnChallenge {
-            id: random_id(),
-            principal: principal.to_string(),
-            session_hash: session_hash.to_string(),
-            purpose,
-            nonce: nonce.to_vec(),
-            action_digest: digest.map(|d| d.to_vec()),
-            request_id,
-            label,
-            summary,
-            created_at: now,
-            expires_at: now + WEBAUTHN_CHALLENGE_TTL_MS,
-            consumed_at: None,
-        };
-        self.challenges.put(&row).await.map_err(store_err)?;
-        Ok((
-            row,
-            scarab_webauthn::action_challenge(&nonce, digest.as_ref()),
-        ))
-    }
-
-    /// Append a `step_up.refused` event, best-effort and rate-limited per
-    /// refusal key ([`refusal_key`]: org, subject, caller, operation,
-    /// `detail.reason`, `detail.probed_by`) — so one caller
-    /// hammering one refusal cannot grow the append-only log, while every
-    /// distinct refusal is still on it: at most [`REFUSALS_PER_WINDOW`]
-    /// per [`REFUSAL_WINDOW_MS`]; the next one recorded after a suppression
-    /// carries how many were dropped (`detail.suppressed_before`).
-    pub(crate) async fn record_refusal(&self, event: SecurityEvent) {
-        for event in self.refusals.admit(event) {
-            self.record(event).await;
-        }
-    }
-
-    /// Append an event, best-effort: a failure is logged, never fatal.
-    pub(crate) async fn record(&self, event: SecurityEvent) {
-        if let Err(e) = self.events.append(&event).await {
-            tracing::error!(error = %e, kind = %event.kind, "OrgSecurityEventLog append failed");
-        }
     }
 }
 
@@ -1038,17 +886,11 @@ pub(crate) async fn require(
         .expect("a browser session has session facts");
     let subject = caller.principal.subject.as_str();
 
-    let passkeys = svc.usable_passkeys(subject).await?;
-    if passkeys.is_empty() {
+    let passkeys = match svc.passkey_standing(subject).await? {
+        PasskeyStanding::Usable { usable, .. } => usable,
         // Flagged passkeys need an Owner reset, not a new first enrollment
         // (git-bug 7c6338f).
-        if !svc
-            .passkeys
-            .list(subject)
-            .await
-            .map_err(store_err)?
-            .is_empty()
-        {
+        PasskeyStanding::AllFlagged(_) => {
             return refuse(
                 st,
                 op,
@@ -1058,11 +900,13 @@ pub(crate) async fn require(
             )
             .await;
         }
-        let mut r = refusal(MSG_ENROLL, "enroll");
-        r.enroll_url = Some(ENROLL_URL.to_string());
-        r.fresh_login_until = session.fresh_login_until.filter(|t| *t > now);
-        return refuse(st, op, p, r, "no passkey").await;
-    }
+        PasskeyStanding::Never => {
+            let mut r = refusal(MSG_ENROLL, "enroll");
+            r.enroll_url = Some(ENROLL_URL.to_string());
+            r.fresh_login_until = session.fresh_login_until.filter(|t| *t > now);
+            return refuse(st, op, p, r, "no passkey").await;
+        }
+    };
 
     match mode {
         Mode::Window => {
@@ -1115,7 +959,7 @@ pub(crate) async fn require(
     let mut r = refusal(MSG_CONFIRM, mode.as_str());
     r.challenge = Some(WebauthnChallengeDto {
         id: row.id.clone(),
-        public_key: scarab_webauthn::request_options(&svc.rp, &sent, &descriptors(&passkeys)),
+        public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     });
     refuse(st, op, p, r, "not confirmed").await

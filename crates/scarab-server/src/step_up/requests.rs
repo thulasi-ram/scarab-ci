@@ -57,8 +57,8 @@ use super::ceremony::{
     browser_session, challenge_invalid, consume, service, verify_assertion, StepUpConfirmRequest,
 };
 use super::{
-    descriptors, event, random_id, store_err, Op, OpSummary, OrgOf, Prepared, StepUpMachineUse,
-    StepUpRefusal, StepUpService, WebauthnChallengeDto,
+    event, random_id, store_err, Op, OpSummary, OrgOf, Prepared, StepUpMachineUse, StepUpRefusal,
+    StepUpService, WebauthnChallengeDto,
 };
 use crate::{authenticate, ApiError, AppState, AuthVia, Caller, SessionFacts};
 
@@ -760,7 +760,7 @@ pub(crate) async fn request_options(
         .await?;
     Ok(Json(WebauthnChallengeDto {
         id: row.id,
-        public_key: scarab_webauthn::request_options(svc.rp(), &sent, &descriptors(&passkeys)),
+        public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     }))
 }

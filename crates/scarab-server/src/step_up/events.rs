@@ -253,13 +253,11 @@ async fn page(
         }
     }
     let mut events = svc
-        .events
-        .list(&SecurityEventFilter {
+        .events(&SecurityEventFilter {
             limit: limit + 1,
             ..filter
         })
-        .await
-        .map_err(store_err)?;
+        .await?;
     let more = events.len() > limit as usize;
     events.truncate(limit as usize);
     let next_before = more.then(|| events.last().map(|e| e.seq)).flatten();
@@ -516,20 +514,16 @@ pub(crate) async fn org_security_summary(
         }));
     };
     let list: Vec<String> = admins.into_iter().collect();
-    let admins_without_passkey = super::admins_without_passkey(svc.passkeys.as_ref(), &list)
-        .await
-        .map_err(store_err)?;
+    let admins_without_passkey = svc.admins_without_passkey(&list).await?;
     let now = st.clock.now().await.0;
     let recent_refusals = svc
-        .events
-        .list(&SecurityEventFilter {
+        .events(&SecurityEventFilter {
             org: Some(org.clone()),
             kinds: vec![kind::STEP_UP_REFUSED.to_string()],
             limit: RECENT_REFUSALS,
             ..Default::default()
         })
-        .await
-        .map_err(store_err)?
+        .await?
         .into_iter()
         .filter(|e| e.at >= now - RECENT_REFUSALS_WINDOW_MS)
         .map(SecurityEventDto::from)
@@ -551,11 +545,7 @@ pub(crate) async fn org_security_summary(
             ..e
         })
         .collect();
-    let pending_requests = svc
-        .confirmations
-        .pending_in_org(&org, now)
-        .await
-        .map_err(store_err)?;
+    let pending_requests = svc.pending_requests_in(&org, now).await?;
     Ok(Json(OrgSecuritySummary {
         enforced: true,
         caller_role: role.map(role_name),

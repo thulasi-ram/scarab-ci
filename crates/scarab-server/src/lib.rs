@@ -540,7 +540,7 @@ impl AppState {
     /// a passkey StepUpConfirmation, and the passkey ceremony endpoints are
     /// live.
     pub fn with_step_up(mut self, service: step_up::StepUpService) -> Self {
-        self.security_events = Some(service.events.clone());
+        self.security_events = Some(service.event_log());
         self.step_up = step_up::StepUpPolicy::Enforce(Arc::new(service));
         self
     }
@@ -11823,10 +11823,8 @@ async fn pending_merge(
     let (caller, facts) = step_up::ceremony::browser_session(st, headers, Action::Read).await?;
     let now = st.clock.now().await.0;
     let row = svc
-        .challenges
-        .peek(id, &facts.id_hash, now)
-        .await
-        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
+        .peek_challenge(id, &facts.id_hash, now)
+        .await?
         .filter(|r| {
             r.purpose == scarab_identity::ChallengePurpose::Merge
                 && r.principal == caller.principal.subject
@@ -11869,11 +11867,7 @@ async fn identity_merge(
         provider: pending.identity.provider,
         handle: pending.identity.handle,
         passkeys: passkeys.len(),
-        public_key: scarab_webauthn::request_options(
-            svc.rp(),
-            &sent,
-            &step_up::descriptors(&passkeys),
-        ),
+        public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     }))
 }

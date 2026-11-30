@@ -37,7 +37,8 @@ use scarab_webauthn::{
 
 use super::{
     descriptors, event, random_bytes, random_id, sent_challenge, store_err, GuardCtx,
-    StepUpChallengeContext, StepUpService, WebauthnChallengeDto, MSG_FLAGGED_RESET,
+    PasskeyStanding, StepUpChallengeContext, StepUpService, WebauthnChallengeDto,
+    MSG_FLAGGED_RESET,
 };
 use crate::{authenticate, ApiError, AppState, Caller, SessionFacts};
 
@@ -291,26 +292,22 @@ pub(crate) async fn me_security(
             fresh_login_url,
         }));
     };
-    let passkeys = svc.passkeys.list(&subject).await.map_err(store_err)?;
-    let usable_passkey_count = passkeys
-        .iter()
-        .filter(|p| p.clone_suspected_at.is_none())
-        .count() as u64;
+    let standing = svc.passkey_standing(&subject).await?;
+    let passkeys = standing.all();
+    let usable_passkey_count = standing.usable().len() as u64;
     let has_passkey = usable_passkey_count > 0;
     // A first passkey may be enrolled only by one who never had one: a
     // flagged passkey needs an Owner reset first (git-bug 7c6338f).
-    let never_enrolled = passkeys.is_empty();
+    let never_enrolled = matches!(standing, PasskeyStanding::Never);
     // An API token is a narrowing of its owner (one scope, a ceiling): it
     // learns whether its human can confirm (the CLI's `security setup`
     // polls that), never the passkeys themselves (git-bug fe777ed). A
     // session presented as Bearer is the human's own and sees all.
     let passkeys_hidden = caller.grant.is_some();
     let window_expires_at = match caller.session.as_ref() {
-        Some(s) if caller.is_browser_session() => svc
-            .confirmations
-            .window_expiry(&s.id_hash, &subject, now)
-            .await
-            .map_err(store_err)?,
+        Some(s) if caller.is_browser_session() => {
+            svc.window_expires_at(&s.id_hash, &subject, now).await?
+        }
         _ => None,
     };
     Ok(Json(MeSecurityResponse {
@@ -364,8 +361,9 @@ pub(crate) async fn passkey_registration_options(
             "a passkey label is at most {MAX_LABEL_LEN} printable characters"
         )));
     }
-    let all = svc.passkeys.list(subject).await.map_err(store_err)?;
-    if !all.is_empty() && all.iter().all(|p| p.clone_suspected_at.is_some()) {
+    let standing = svc.passkey_standing(subject).await?;
+    let all = standing.all();
+    if matches!(standing, PasskeyStanding::AllFlagged(_)) {
         // Every passkey is flagged as a suspected clone (git-bug 7c6338f):
         // only an Owner reset clears them. Otherwise a fresh forge login —
         // which a thief holding the forge account can produce — would
@@ -445,7 +443,7 @@ pub(crate) async fn passkey_registration_options(
             subject,
             &display,
             &sent,
-            &descriptors(&all),
+            &descriptors(all),
         ),
         expires_at: row.expires_at,
     }))
@@ -667,7 +665,7 @@ pub(crate) async fn step_up_options(
         .await?;
     Ok(Json(WebauthnChallengeDto {
         id: row.id,
-        public_key: scarab_webauthn::request_options(svc.rp(), &sent, &descriptors(&passkeys)),
+        public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     }))
 }
