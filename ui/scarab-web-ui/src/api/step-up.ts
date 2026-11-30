@@ -10,8 +10,8 @@
 //
 // This module is the part of that which is logic, not DOM: parsing the
 // refusal, the retry loop, and sharing one ceremony among concurrent refusals.
-// It lives in the API layer beside the client (api/client.ts), which wires it
-// into every request; the dialog (components/StepUpDialog.tsx) sits above it.
+// It lives in the API layer beside the client: api/http.ts wires it into every
+// request, and the dialog (components/StepUpDialog.tsx) sits above it.
 import { createSignal } from "solid-js";
 import type { components } from "./schema";
 

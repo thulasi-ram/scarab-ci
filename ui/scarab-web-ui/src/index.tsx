@@ -16,7 +16,7 @@ import "./styles.css";
 // with no server — quick UI eyeballing + the docs screenshots. Install BEFORE
 // importing App: the api client (openapi-fetch) binds globalThis.fetch when
 // its module is first evaluated, so the fetch/EventSource patch must be in
-// place before App (→ src/api/client.ts) loads. The dynamic imports also keep
+// place before App (→ src/api/http.ts) loads. The dynamic imports also keep
 // src/mock.ts out of the production bundle when the flag is unset.
 //
 // Wrapped in an async IIFE (not top-level `await`) so the build target stays
