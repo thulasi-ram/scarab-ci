@@ -9,6 +9,7 @@
 //! Real admission, scheduler and launch decorator; in-memory Db, forge,
 //! executor and stores. No network.
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use scarab_engine::ports::{ExecHandle, ExecState};
@@ -736,13 +737,16 @@ async fn prod(allowed_refs: &[&str], approvers: &[&str]) -> InMemoryEnvironmentG
         "prod",
         EnvironmentProjectEligibility::AllProjects,
     );
-    g.put_environment_protection(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: approvers.iter().map(|a| a.to_string()).collect(),
-            allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
-            ..Default::default()
+    g.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: approvers.iter().map(|a| a.to_string()).collect(),
+                allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
+                ..Default::default()
+            },
+            expected: None,
         },
         "amy",
         1,

@@ -12,6 +12,7 @@
 
 mod common;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -303,12 +304,15 @@ async fn linking_proves_and_merges_an_imported_account_without_email() {
         },
     )
     .await;
-    pg.put_environment_protection(
-        "acme",
-        "prod",
-        &scarab_project::EnvironmentProtectionRules {
-            approvers: vec![ada_gh.clone(), "bob".into()],
-            ..Default::default()
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &scarab_project::EnvironmentProtectionRules {
+                approvers: vec![ada_gh.clone(), "bob".into()],
+                ..Default::default()
+            },
+            expected: None,
         },
         "amy",
         0,

@@ -9,6 +9,7 @@
 //!
 //! Hermetic — in-memory governance, Db and forge.
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -617,10 +618,13 @@ async fn approve_gate_refuses_to_release_once_the_project_is_ineligible() {
     let governance = Arc::new(prod_for_everyone());
     let (app, db, run) = deploy_suspended_at_gate(governance.clone()).await;
     governance
-        .put_environment_eligibility(
-            "acme",
-            "prod",
-            &EnvironmentProjectEligibility::Projects(vec!["checkout".into()]),
+        .change_environment_governance(
+            EnvironmentGovernanceChange::Eligibility {
+                org: "acme",
+                environment: "prod",
+                eligibility: &EnvironmentProjectEligibility::Projects(vec!["checkout".into()]),
+                expected: None,
+            },
             "amy",
             2_000,
         )
@@ -926,7 +930,14 @@ async fn a_revoked_projects_privileged_step_without_secrets_fails_config() {
         (prod_for_everyone(), true),
     ] {
         governance
-            .put_environment_project_privilege_grant(&privileged_grant(), "amy", 1)
+            .change_environment_governance(
+                EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                    grant: &privileged_grant(),
+                    expected: None,
+                },
+                "amy",
+                1,
+            )
             .await
             .unwrap();
         let db = Arc::new(InMemoryDb::new());
@@ -1176,7 +1187,14 @@ async fn a_privileged_step_is_refused_at_launch_once_its_grant_is_withdrawn() {
 
     let governance = prod_for_everyone();
     governance
-        .put_environment_project_privilege_grant(&privileged_grant(), "amy", 1)
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &privileged_grant(),
+                expected: None,
+            },
+            "amy",
+            1,
+        )
         .await
         .unwrap();
     let (result, launched) = launch_with(governance, true, &spec).await;
@@ -1189,7 +1207,14 @@ async fn a_privileged_step_is_refused_at_launch_once_its_grant_is_withdrawn() {
         ..privileged_grant()
     };
     governance
-        .put_environment_project_privilege_grant(&narrowed, "amy", 2)
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &narrowed,
+                expected: None,
+            },
+            "amy",
+            2,
+        )
         .await
         .unwrap();
     let (result, launched) = launch_with(governance, true, &spec).await;
@@ -1218,7 +1243,14 @@ async fn a_k8s_overlay_step_is_refused_at_launch_once_overlays_are_no_longer_per
             ..privileged_grant()
         };
         governance
-            .put_environment_project_privilege_grant(&grant, "amy", 1)
+            .change_environment_governance(
+                EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                    grant: &grant,
+                    expected: None,
+                },
+                "amy",
+                1,
+            )
             .await
             .unwrap();
         let (result, launched) = launch_with(governance, true, &spec).await;
@@ -1294,7 +1326,14 @@ async fn a_fork_pull_requests_k8s_overlay_is_refused_at_run_creation() {
         ..privileged_grant()
     };
     governance
-        .put_environment_project_privilege_grant(&grant, "amy", 1)
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &grant,
+                expected: None,
+            },
+            "amy",
+            1,
+        )
         .await
         .unwrap();
     // `feature` is a branch at the pull request's head, so the forge confirms

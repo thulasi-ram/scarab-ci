@@ -14,6 +14,9 @@ use scarab_project::{
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
     ImageGrant, MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore,
 };
+use scarab_project::{
+    EnvironmentGovernanceChange, NewOrgEnvironmentName, OrgEnvironmentDisplayName,
+};
 use scarab_testkit::InMemoryEnvironmentGovernance;
 
 fn environment(name: &str) -> OrgEnvironment {
@@ -33,47 +36,59 @@ fn environment(name: &str) -> OrgEnvironment {
 /// `prod` with a strict baseline, two eligible patterns, an overlay for
 /// `web` and grants for `web` and `api`.
 async fn seed(s: &dyn EnvironmentGovernanceStore) {
-    s.put_environment_protection(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into(), "bob".into()],
-            allowed_refs: vec!["refs/heads/main".into()],
-            wait_timer_s: 30,
-            require_reason: true,
-            approval_gate: ApprovalGateRules {
-                missing_gate: MissingGateMode::Refuse,
-                added_gate_expiry_s: Some(3600),
-                required_approvals: Some(1),
-                max_approval_age_s: 600,
+    s.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into(), "bob".into()],
+                allowed_refs: vec!["refs/heads/main".into()],
+                wait_timer_s: 30,
+                require_reason: true,
+                approval_gate: ApprovalGateRules {
+                    missing_gate: MissingGateMode::Refuse,
+                    added_gate_expiry_s: Some(3600),
+                    required_approvals: Some(1),
+                    max_approval_age_s: 600,
+                },
             },
+            expected: None,
         },
         "seed",
         2,
     )
     .await
     .unwrap();
-    s.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+    s.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec![
+                "api".into(),
+                "web*".into(),
+            ]),
+            expected: None,
+        },
         "seed",
         3,
     )
     .await
     .unwrap();
-    s.put_environment_project_overlay(
-        &EnvironmentProjectOverlay {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "web".into(),
-            rules: EnvironmentProtectionRules {
-                approvers: vec!["carol".into()],
-                allowed_refs: vec!["refs/tags/*".into()],
-                wait_timer_s: 60,
-                require_reason: false,
-                approval_gate: ApprovalGateRules::default(),
+    s.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: EnvironmentProtectionRules {
+                    approvers: vec!["carol".into()],
+                    allowed_refs: vec!["refs/tags/*".into()],
+                    wait_timer_s: 60,
+                    require_reason: false,
+                    approval_gate: ApprovalGateRules::default(),
+                },
             },
+            expected: None,
         },
         "seed",
         4,
@@ -81,17 +96,20 @@ async fn seed(s: &dyn EnvironmentGovernanceStore) {
     .await
     .unwrap();
     for (project, permit) in [("web", true), ("api", false)] {
-        s.put_environment_project_privilege_grant(
-            &EnvironmentProjectPrivilegeGrant {
-                org: "acme".into(),
-                environment: "prod".into(),
-                project: project.into(),
-                privileged_images: vec![ImageGrant {
-                    image_digest: format!("sha256:{}", "a".repeat(64)),
-                    privileged: true,
-                    capabilities: vec!["NET_ADMIN".into()],
-                }],
-                permit_k8s_overlay: permit,
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &EnvironmentProjectPrivilegeGrant {
+                    org: "acme".into(),
+                    environment: "prod".into(),
+                    project: project.into(),
+                    privileged_images: vec![ImageGrant {
+                        image_digest: format!("sha256:{}", "a".repeat(64)),
+                        privileged: true,
+                        capabilities: vec!["NET_ADMIN".into()],
+                    }],
+                    permit_k8s_overlay: permit,
+                },
+                expected: None,
             },
             "seed",
             5,
@@ -99,6 +117,10 @@ async fn seed(s: &dyn EnvironmentGovernanceStore) {
         .await
         .unwrap();
     }
+}
+
+fn new_name(name: &str) -> NewOrgEnvironmentName {
+    NewOrgEnvironmentName::parse(name).unwrap()
 }
 
 async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGovernanceStore) {
@@ -110,8 +132,11 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
         .duplicate_environment(
             "acme",
             "prod",
-            "prod-eu",
-            Some("Production (EU)"),
+            &new_name("prod-eu"),
+            Some(
+                &OrgEnvironmentDisplayName::for_duplicate(Some("Production (EU)"), &before)
+                    .unwrap(),
+            ),
             "amy",
             99,
         )
@@ -183,15 +208,18 @@ async fn duplicate_copies_everything_and_leaves_the_source(s: &dyn EnvironmentGo
 
 async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGovernanceStore) {
     seed(s).await;
-    s.duplicate_environment("acme", "prod", "staging", None, "amy", 10)
+    s.duplicate_environment("acme", "prod", &new_name("staging"), None, "amy", 10)
         .await
         .unwrap();
     // Make the existing target differ from the source, so a copy over it
     // would show.
-    s.put_environment_eligibility(
-        "acme",
-        "staging",
-        &EnvironmentProjectEligibility::AllProjects,
+    s.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "staging",
+            eligibility: &EnvironmentProjectEligibility::AllProjects,
+            expected: None,
+        },
         "amy",
         11,
     )
@@ -203,8 +231,17 @@ async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGov
     let staging = s.org_environment("acme", "staging").await.unwrap();
     let staging_projects = s.environment_projects("acme", "staging").await.unwrap();
 
+    let prod = s.org_environment("acme", "prod").await.unwrap().unwrap();
+    let other = OrgEnvironmentDisplayName::for_duplicate(Some("Other"), &prod).unwrap();
     let taken = s
-        .duplicate_environment("acme", "prod", "staging", Some("Other"), "amy", 12)
+        .duplicate_environment(
+            "acme",
+            "prod",
+            &new_name("staging"),
+            Some(&other),
+            "amy",
+            12,
+        )
         .await;
     assert!(
         matches!(taken, Err(OrgEnvironmentError::Conflict(_))),
@@ -217,7 +254,7 @@ async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGov
     );
 
     let missing = s
-        .duplicate_environment("acme", "nope", "fresh", None, "amy", 13)
+        .duplicate_environment("acme", "nope", &new_name("fresh"), None, "amy", 13)
         .await;
     assert!(
         matches!(missing, Err(OrgEnvironmentError::NotFound { .. })),
@@ -225,9 +262,8 @@ async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGov
     );
     assert_eq!(s.org_environment("acme", "fresh").await.unwrap(), None);
 
-    let invalid = s
-        .duplicate_environment("acme", "prod", "..", None, "amy", 14)
-        .await;
+    // A name the rules refuse never reaches the store: it does not parse.
+    let invalid = NewOrgEnvironmentName::parse("..");
     assert!(
         matches!(invalid, Err(OrgEnvironmentError::Invalid(_))),
         "{invalid:?}"

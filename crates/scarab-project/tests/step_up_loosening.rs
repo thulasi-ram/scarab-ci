@@ -5,10 +5,99 @@
 
 use proptest::prelude::*;
 use scarab_project::{
-    eligibility_loosenings, glob_subsumes, overlay_loosenings, privilege_grant_loosenings,
-    protection_loosenings, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, Loosening,
+    glob_subsumes, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
+    ImageGrant, Loosening,
 };
+
+// Each rule, as the loosenings of the change that replaces `old` with `new`.
+
+fn protection_loosenings(
+    old: &EnvironmentProtectionRules,
+    new: &EnvironmentProtectionRules,
+) -> Vec<Loosening> {
+    EnvironmentGovernanceChange::Baseline {
+        org: "acme",
+        environment: "prod",
+        rules: new,
+        expected: Some(old),
+    }
+    .loosenings()
+}
+
+fn overlay_loosenings(
+    old: Option<&EnvironmentProjectOverlay>,
+    new: &EnvironmentProjectOverlay,
+) -> Vec<Loosening> {
+    EnvironmentGovernanceChange::ProjectOverlay {
+        overlay: new,
+        expected: Some(old),
+    }
+    .loosenings()
+}
+
+fn eligibility_loosenings(
+    old: &EnvironmentProjectEligibility,
+    new: &EnvironmentProjectEligibility,
+) -> Vec<Loosening> {
+    EnvironmentGovernanceChange::Eligibility {
+        org: "acme",
+        environment: "prod",
+        eligibility: new,
+        expected: Some(old),
+    }
+    .loosenings()
+}
+
+fn privilege_grant_loosenings(
+    old: Option<&EnvironmentProjectPrivilegeGrant>,
+    new: &EnvironmentProjectPrivilegeGrant,
+) -> Vec<Loosening> {
+    EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+        grant: new,
+        expected: Some(old),
+    }
+    .loosenings()
+}
+
+/// A change that expects nothing was judged against nothing: it counts as a
+/// loosening, whatever it writes.
+#[test]
+fn a_change_that_expects_nothing_counts_as_a_loosening() {
+    let strict = rules(&["amy"], &["main"]);
+    assert!(!EnvironmentGovernanceChange::Baseline {
+        org: "acme",
+        environment: "prod",
+        rules: &strict,
+        expected: None,
+    }
+    .loosenings()
+    .is_empty());
+    assert!(!EnvironmentGovernanceChange::ProjectOverlay {
+        overlay: &overlay(strict.clone()),
+        expected: None,
+    }
+    .loosenings()
+    .is_empty());
+}
+
+/// Approvers are named as `shown` gives them, in the words and in the
+/// judgement.
+#[test]
+fn loosenings_name_approvers_as_they_are_shown() {
+    let change = EnvironmentGovernanceChange::Baseline {
+        org: "acme",
+        environment: "prod",
+        rules: &rules(&["u-1"], &[]),
+        expected: Some(&rules(&["u-1", "u-2"], &[])),
+    };
+    let handles = |ids: &[String]| ids.iter().map(|id| format!("github:{id}")).collect();
+    assert_eq!(
+        whats(change.loosenings_naming_approvers(handles)),
+        vec!["removes approver `github:u-2`"]
+    );
+    assert_eq!(whats(change.loosenings()), vec!["removes approver `u-2`"]);
+}
 
 fn rules(approvers: &[&str], refs: &[&str]) -> EnvironmentProtectionRules {
     EnvironmentProtectionRules {

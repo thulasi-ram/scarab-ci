@@ -27,15 +27,11 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_project::{
-    duplicate_display_name, normalize_display_name, refuse_reserved_org_environment_name,
-    validate_org_environment_display_name, validate_org_environment_name,
-};
-use scarab_project::{
-    eligibility_loosenings, overlay_loosenings, privilege_grant_loosenings, protection_loosenings,
-    DeployGovernance, EffectiveProtection, EnvironmentGovernanceStore, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
-    EnvironmentProjectRecord, EnvironmentProtectionRules, ImageGrant, Loosening, MissingGateMode,
-    OrgEnvironment, OrgEnvironmentError, WritePrecondition,
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentGovernanceChange,
+    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
+    EnvironmentProtectionRules, ImageGrant, Loosening, MissingGateMode, NewOrgEnvironmentName,
+    OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError, WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -325,7 +321,7 @@ pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
         OrgEnvironmentError::NotFound { .. } => ApiError::NotFound,
         // ADR-0071 §3, §8: a Project's overlay or grant pins the Environment.
         in_use @ OrgEnvironmentError::InUse(_) => ApiError::Conflict(in_use.to_string()),
-        // ADR-0073 §3: an `…_expecting` write lost to a concurrent change.
+        // ADR-0073 §3: a governance change lost to a concurrent one.
         OrgEnvironmentError::Conflict(m) => ApiError::Conflict(m),
         OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
         OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
@@ -506,7 +502,7 @@ pub(crate) async fn put_org_environment(
     environment.validate().map_err(org_environment_api_error)?;
     // A reserved name may not be created; an Environment that already has
     // it (created before the rule) can still be written.
-    if let Err(reserved) = refuse_reserved_org_environment_name(&environment.name) {
+    if let Err(reserved) = NewOrgEnvironmentName::parse(&environment.name) {
         let exists = store
             .get_org_environment(&environment.org, &environment.name)
             .await
@@ -1215,15 +1211,11 @@ async fn duplicate_org_environment_holding(
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = governance_store(&st)?;
-    let new_name = body.name;
-    validate_org_environment_name(&new_name).map_err(org_environment_api_error)?;
-    refuse_reserved_org_environment_name(&new_name).map_err(org_environment_api_error)?;
+    let new_name = NewOrgEnvironmentName::parse(&body.name).map_err(org_environment_api_error)?;
     let source = stored_environment(store, &org, &env).await?;
-    let display_name = match normalize_display_name(body.display_name.as_deref()) {
-        Some(d) => d,
-        None => duplicate_display_name(&source),
-    };
-    validate_org_environment_display_name(&display_name).map_err(org_environment_api_error)?;
+    let display_name =
+        OrgEnvironmentDisplayName::for_duplicate(body.display_name.as_deref(), &source)
+            .map_err(org_environment_api_error)?;
     // Held to the end of this function: from the checks below through the
     // secret writes, the Environment's transaction and any cleanup. The
     // caller releases it before answering. A second
@@ -1503,24 +1495,14 @@ pub(crate) async fn put_environment_eligibility(
     eligibility.validate().map_err(org_environment_api_error)?;
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
-    step_up_unless_tightening(
-        &st,
-        &guard,
-        eligibility_loosenings(&current.eligibility, &eligibility),
-    )
-    .await?;
-    let now = st.clock.now().await.0;
-    let stored = store
-        .put_environment_eligibility_expecting(
-            &org,
-            &env,
-            &eligibility,
-            Some(&current.eligibility),
-            &principal.subject,
-            now,
-        )
-        .await
-        .map_err(org_environment_api_error)?;
+    let change = EnvironmentGovernanceChange::Eligibility {
+        org: &org,
+        environment: &env,
+        eligibility: &eligibility,
+        expected: Some(&current.eligibility),
+    };
+    step_up_unless_tightening(&st, &guard, change.loosenings()).await?;
+    let stored = changed_environment(&st, store, change, &principal.subject).await?;
     Ok(Json((&stored.eligibility).into()))
 }
 
@@ -1569,6 +1551,27 @@ async fn step_up_unless_tightening(
     guard
         .require(st, loosenings.into_iter().map(|l| l.what).collect())
         .await
+}
+
+/// Make a baseline or eligibility `change` now, as `updated_by`, and answer
+/// the Environment as stored.
+async fn changed_environment(
+    st: &AppState,
+    store: &dyn EnvironmentGovernanceStore,
+    change: EnvironmentGovernanceChange<'_>,
+    updated_by: &str,
+) -> Result<OrgEnvironment, ApiError> {
+    let now = st.clock.now().await.0;
+    store
+        .change_environment_governance(change, updated_by, now)
+        .await
+        .map_err(org_environment_api_error)?
+        .ok_or_else(|| {
+            ApiError::Db(DbError::Other(
+                "the governance store answered an Environment change without the Environment"
+                    .into(),
+            ))
+        })
 }
 
 /// A baseline (`…/protection`) body: the four rules and the approval gate
@@ -1753,19 +1756,6 @@ async fn checked_rules_with_gate(
     })
 }
 
-/// `rules` with its approvers shown by handle: what a loosening is judged
-/// over, so its words name people as they are typed. Handles are unique, so
-/// the judgement is the same as over ids.
-fn readable_rules(
-    people: &crate::people::People,
-    rules: &EnvironmentProtectionRules,
-) -> EnvironmentProtectionRules {
-    EnvironmentProtectionRules {
-        approvers: people.handles(&rules.approvers),
-        ..rules.clone()
-    }
-}
-
 /// A wait timer is a minimum wait on the Environment approval gate
 /// (ADR-0078 §4), so it needs approvers: refuse a non-zero one where the
 /// effective approvers (`approvers`) are empty. Stored data from before this
@@ -1880,27 +1870,19 @@ pub(crate) async fn put_environment_protection(
                 .map(String::as_str),
         )
         .await;
+    let change = EnvironmentGovernanceChange::Baseline {
+        org: &org,
+        environment: &env,
+        rules: &rules,
+        expected: Some(&current.protection),
+    };
     step_up_unless_tightening(
         &st,
         &guard,
-        protection_loosenings(
-            &readable_rules(&people, &current.protection),
-            &readable_rules(&people, &rules),
-        ),
+        change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
     )
     .await?;
-    let now = st.clock.now().await.0;
-    let stored = store
-        .put_environment_protection_expecting(
-            &org,
-            &env,
-            &rules,
-            Some(&current.protection),
-            &principal.subject,
-            now,
-        )
-        .await
-        .map_err(org_environment_api_error)?;
+    let stored = changed_environment(&st, store, change, &principal.subject).await?;
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok(Json(
         crate::people::shown(st.identities.as_deref(), dto).await,
@@ -2061,27 +2043,19 @@ pub(crate) async fn put_environment_project_overlay(
                 .map(String::as_str),
         )
         .await;
-    let readable = |o: &EnvironmentProjectOverlay| EnvironmentProjectOverlay {
-        rules: readable_rules(&people, &o.rules),
-        ..o.clone()
+    let change = EnvironmentGovernanceChange::ProjectOverlay {
+        overlay: &overlay,
+        expected: Some(governance.overlay.as_ref()),
     };
     step_up_unless_tightening(
         &st,
         &guard,
-        overlay_loosenings(
-            governance.overlay.as_ref().map(readable).as_ref(),
-            &readable(&overlay),
-        ),
+        change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
     )
     .await?;
     let now = st.clock.now().await.0;
     store
-        .put_environment_project_overlay_expecting(
-            &overlay,
-            Some(governance.overlay.as_ref()),
-            &principal.subject,
-            now,
-        )
+        .change_environment_governance(change, &principal.subject, now)
         .await
         .map_err(org_environment_api_error)?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
@@ -2233,20 +2207,14 @@ pub(crate) async fn put_environment_project_privilege_grant(
         privileged_images,
         permit_k8s_overlay: body.permit_k8s_overlay,
     };
-    step_up_unless_tightening(
-        &st,
-        &guard,
-        privilege_grant_loosenings(old.as_ref(), &grant),
-    )
-    .await?;
+    let change = EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+        grant: &grant,
+        expected: Some(old.as_ref()),
+    };
+    step_up_unless_tightening(&st, &guard, change.loosenings()).await?;
     let now = st.clock.now().await.0;
     store
-        .put_environment_project_privilege_grant_expecting(
-            &grant,
-            Some(old.as_ref()),
-            &principal.subject,
-            now,
-        )
+        .change_environment_governance(change, &principal.subject, now)
         .await
         .map_err(org_environment_api_error)?;
     Ok(Json((&grant).into()))

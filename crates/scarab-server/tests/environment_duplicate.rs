@@ -10,6 +10,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -166,61 +167,76 @@ async fn fixture(
     })
     .await
     .unwrap();
-    pg.put_environment_protection(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into()],
-            allowed_refs: vec!["refs/heads/main".into()],
-            wait_timer_s: 30,
-            require_reason: true,
-            approval_gate: ApprovalGateRules {
-                missing_gate: MissingGateMode::Refuse,
-                added_gate_expiry_s: Some(3600),
-                required_approvals: Some(1),
-                max_approval_age_s: 600,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into()],
+                allowed_refs: vec!["refs/heads/main".into()],
+                wait_timer_s: 30,
+                require_reason: true,
+                approval_gate: ApprovalGateRules {
+                    missing_gate: MissingGateMode::Refuse,
+                    added_gate_expiry_s: Some(3600),
+                    required_approvals: Some(1),
+                    max_approval_age_s: 600,
+                },
             },
+            expected: None,
         },
         "seed",
         2,
     )
     .await
     .unwrap();
-    pg.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec![
+                "api".into(),
+                "web*".into(),
+            ]),
+            expected: None,
+        },
         "seed",
         3,
     )
     .await
     .unwrap();
-    pg.put_environment_project_overlay(
-        &EnvironmentProjectOverlay {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "web".into(),
-            rules: EnvironmentProtectionRules {
-                approvers: vec!["bob".into()],
-                ..Default::default()
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: EnvironmentProtectionRules {
+                    approvers: vec!["bob".into()],
+                    ..Default::default()
+                },
             },
+            expected: None,
         },
         "seed",
         4,
     )
     .await
     .unwrap();
-    pg.put_environment_project_privilege_grant(
-        &EnvironmentProjectPrivilegeGrant {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "api".into(),
-            privileged_images: vec![ImageGrant {
-                image_digest: format!("sha256:{}", "a".repeat(64)),
-                privileged: true,
-                capabilities: vec![],
-            }],
-            permit_k8s_overlay: true,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &EnvironmentProjectPrivilegeGrant {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "api".into(),
+                privileged_images: vec![ImageGrant {
+                    image_digest: format!("sha256:{}", "a".repeat(64)),
+                    privileged: true,
+                    capabilities: vec![],
+                }],
+                permit_k8s_overlay: true,
+            },
+            expected: None,
         },
         "seed",
         5,

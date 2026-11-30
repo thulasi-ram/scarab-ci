@@ -9,6 +9,7 @@ mod common;
 
 use common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     EnvironmentCascadeDeletion, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
@@ -61,23 +62,43 @@ fn grant(environment: &str, project: &str) -> EnvironmentProjectPrivilegeGrant {
 /// for `web`.
 async fn seed(s: &dyn EnvironmentGovernanceStore) {
     for env in ["prod", "staging"] {
-        s.put_environment_eligibility(
-            "acme",
-            env,
-            &EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::Eligibility {
+                org: "acme",
+                environment: env,
+                eligibility: &EnvironmentProjectEligibility::Projects(vec![
+                    "api".into(),
+                    "web*".into(),
+                ]),
+                expected: None,
+            },
             "seed",
             2,
         )
         .await
         .unwrap();
-        s.put_environment_project_overlay(&overlay(env, "web"), "seed", 3)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &overlay(env, "web"),
+                expected: None,
+            },
+            "seed",
+            3,
+        )
+        .await
+        .unwrap();
     }
     for project in ["web", "api"] {
-        s.put_environment_project_privilege_grant(&grant("prod", project), "seed", 4)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &grant("prod", project),
+                expected: None,
+            },
+            "seed",
+            4,
+        )
+        .await
+        .unwrap();
     }
 }
 

@@ -6,6 +6,7 @@
 //! always runs. Redaction of the injected values is covered by
 //! `secrets_redaction.rs` (the decorator calls the same `resolve_step_secrets`).
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -783,12 +784,15 @@ steps:
             ),
         );
         governance
-            .put_environment_protection(
-                "acme",
-                "prod",
-                &EnvironmentProtectionRules {
-                    approvers: approvers.clone(),
-                    ..Default::default()
+            .change_environment_governance(
+                EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &EnvironmentProtectionRules {
+                        approvers: approvers.clone(),
+                        ..Default::default()
+                    },
+                    expected: None,
                 },
                 "seed",
                 0,

@@ -12,6 +12,7 @@ mod common;
 
 use common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition};
 
 fn org_environment(org: &str, name: &str, at: i64) -> OrgEnvironment {
@@ -132,10 +133,10 @@ async fn two_orgs_with_the_same_name_are_independent() {
     tdb.cleanup().await;
 }
 
-/// ADR-0073 §3: every loosenable governance write has an `…_expecting` form
-/// that writes only if what is stored is still what the caller judged the
-/// write against — otherwise `Conflict`, and nothing changes. `None` stays
-/// the unconditional write.
+/// ADR-0073 §3: a governance change that expects a stored value writes only
+/// if what is stored is still what the caller judged the write against;
+/// otherwise `Conflict`, and nothing changes. `None` stays the
+/// unconditional write.
 #[tokio::test]
 async fn an_expecting_write_refuses_when_the_stored_value_moved() {
     use scarab_project::{
@@ -174,31 +175,44 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         },
     };
     let permissive = EnvironmentProtectionRules::default();
-    db.put_environment_protection_expecting("acme", "prod", &strict, Some(&permissive), "amy", 4)
-        .await
-        .unwrap();
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &strict,
+            expected: Some(&permissive),
+        },
+        "amy",
+        4,
+    )
+    .await
+    .unwrap();
     // An expectation that differs from what is stored in an approval gate
     // setting alone is a conflict too: a step-up judged against it would
     // be judged against the wrong rules.
     let mut stale = strict.clone();
     stale.approval_gate.max_approval_age_s = 60;
     conflict(
-        db.put_environment_protection_expecting(
-            "acme",
-            "prod",
-            &permissive,
-            Some(&stale),
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &permissive,
+                expected: Some(&stale),
+            },
             "amy",
             5,
         )
         .await,
     );
     conflict(
-        db.put_environment_protection_expecting(
-            "acme",
-            "prod",
-            &permissive,
-            Some(&permissive),
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &permissive,
+                expected: Some(&permissive),
+            },
             "amy",
             5,
         )
@@ -214,42 +228,57 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         "nothing changed"
     );
     assert!(matches!(
-        db.put_environment_protection_expecting("acme", "nope", &strict, Some(&strict), "amy", 5)
-            .await,
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "nope",
+                rules: &strict,
+                expected: Some(&strict)
+            },
+            "amy",
+            5
+        )
+        .await,
         Err(OrgEnvironmentError::NotFound { .. })
     ));
 
     // Eligibility, compared as a set.
     let two = EnvironmentProjectEligibility::Projects(vec!["web".into(), "api".into()]);
-    db.put_environment_eligibility_expecting(
-        "acme",
-        "prod",
-        &two,
-        Some(&EnvironmentProjectEligibility::Projects(vec![])),
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &two,
+            expected: Some(&EnvironmentProjectEligibility::Projects(vec![])),
+        },
         "amy",
         6,
     )
     .await
     .unwrap();
     conflict(
-        db.put_environment_eligibility_expecting(
-            "acme",
-            "prod",
-            &EnvironmentProjectEligibility::AllProjects,
-            Some(&EnvironmentProjectEligibility::Projects(vec!["web".into()])),
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::Eligibility {
+                org: "acme",
+                environment: "prod",
+                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                expected: Some(&EnvironmentProjectEligibility::Projects(vec!["web".into()])),
+            },
             "amy",
             7,
         )
         .await,
     );
-    db.put_environment_eligibility_expecting(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
-        Some(&EnvironmentProjectEligibility::Projects(vec![
-            "api".into(),
-            "web".into(),
-        ])),
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            expected: Some(&EnvironmentProjectEligibility::Projects(vec![
+                "api".into(),
+                "web".into(),
+            ])),
+        },
         "amy",
         8,
     )
@@ -264,24 +293,52 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         project: "web".into(),
         rules: strict.clone(),
     };
-    db.put_environment_project_overlay_expecting(&overlay, Some(None), "amy", 9)
-        .await
-        .unwrap();
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &overlay,
+            expected: Some(None),
+        },
+        "amy",
+        9,
+    )
+    .await
+    .unwrap();
     conflict(
-        db.put_environment_project_overlay_expecting(&overlay, Some(None), "amy", 10)
-            .await,
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &overlay,
+                expected: Some(None),
+            },
+            "amy",
+            10,
+        )
+        .await,
     );
     let looser = EnvironmentProjectOverlay {
         rules: permissive.clone(),
         ..overlay.clone()
     };
     conflict(
-        db.put_environment_project_overlay_expecting(&looser, Some(Some(&looser)), "amy", 11)
-            .await,
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &looser,
+                expected: Some(Some(&looser)),
+            },
+            "amy",
+            11,
+        )
+        .await,
     );
-    db.put_environment_project_overlay_expecting(&looser, Some(Some(&overlay)), "amy", 12)
-        .await
-        .unwrap();
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &looser,
+            expected: Some(Some(&overlay)),
+        },
+        "amy",
+        12,
+    )
+    .await
+    .unwrap();
     let g = db
         .deploy_governance("acme", "web", "prod")
         .await
@@ -301,42 +358,81 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         }],
         permit_k8s_overlay: false,
     };
-    db.put_environment_project_privilege_grant_expecting(&grant, Some(None), "amy", 13)
-        .await
-        .unwrap();
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &grant,
+            expected: Some(None),
+        },
+        "amy",
+        13,
+    )
+    .await
+    .unwrap();
     conflict(
-        db.put_environment_project_privilege_grant_expecting(&grant, Some(None), "amy", 14)
-            .await,
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &grant,
+                expected: Some(None),
+            },
+            "amy",
+            14,
+        )
+        .await,
     );
     let wider = EnvironmentProjectPrivilegeGrant {
         permit_k8s_overlay: true,
         ..grant.clone()
     };
     conflict(
-        db.put_environment_project_privilege_grant_expecting(&wider, Some(Some(&wider)), "amy", 15)
-            .await,
-    );
-    db.put_environment_project_privilege_grant_expecting(&wider, Some(Some(&grant)), "amy", 16)
-        .await
-        .unwrap();
-    assert!(matches!(
-        db.put_environment_project_privilege_grant_expecting(
-            &EnvironmentProjectPrivilegeGrant {
-                environment: "nope".into(),
-                ..wider.clone()
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &wider,
+                expected: Some(Some(&wider)),
             },
-            Some(Some(&wider)),
             "amy",
-            17,
+            15,
+        )
+        .await,
+    );
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &wider,
+            expected: Some(Some(&grant)),
+        },
+        "amy",
+        16,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        db.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &EnvironmentProjectPrivilegeGrant {
+                    environment: "nope".into(),
+                    ..wider.clone()
+                },
+                expected: Some(Some(&wider))
+            },
+            "amy",
+            17
         )
         .await,
         Err(OrgEnvironmentError::NotFound { .. })
     ));
 
     // `None` is the unconditional write it always was.
-    db.put_environment_protection_expecting("acme", "prod", &permissive, None, "amy", 18)
-        .await
-        .unwrap();
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &permissive,
+            expected: None,
+        },
+        "amy",
+        18,
+    )
+    .await
+    .unwrap();
 
     tdb.cleanup().await;
 }
@@ -416,10 +512,13 @@ async fn an_overlay_insert_waits_for_an_eligibility_withdrawal_and_is_refused() 
     db.put_org_environment(&org_environment("acme", "prod", 1_000))
         .await
         .unwrap();
-    db.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+    db.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            expected: None,
+        },
         "amy",
         1_000,
     )
@@ -451,8 +550,15 @@ async fn an_overlay_insert_waits_for_an_eligibility_withdrawal_and_is_refused() 
                 project: "web".into(),
                 rules: Default::default(),
             };
-            db.put_environment_project_overlay_expecting(&overlay, Some(None), "bob", 2_000)
-                .await
+            db.change_environment_governance(
+                EnvironmentGovernanceChange::ProjectOverlay {
+                    overlay: &overlay,
+                    expected: Some(None),
+                },
+                "bob",
+                2_000,
+            )
+            .await
         }
     });
     // Wait until the insert's eligibility check is blocked on tx1's row lock.

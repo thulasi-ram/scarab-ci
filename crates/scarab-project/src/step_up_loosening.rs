@@ -1,15 +1,16 @@
 //! Which Environment governance edits **loosen** it (ADR-0073 §3): the rules
 //! that decide whether a conditional crown-jewel write needs a step-up.
 //!
-//! Each function compares what is stored with what is about to be written and
-//! returns one [`Loosening`] per way the write widens what may deploy, who
-//! must agree, or what a step may do; empty means the write tightens or
-//! changes nothing that matters. They are **fail-closed**: when in doubt a
-//! change counts as a loosening, because a false positive costs one passkey
-//! tap and a false negative is the hole step-up exists to close.
+//! [`EnvironmentGovernanceChange::loosenings`] compares what the change
+//! expects to be stored with what it is about to write and returns one
+//! [`Loosening`] per way the write widens what may deploy, who must agree,
+//! or what a step may do; empty means the write tightens or changes nothing
+//! that matters. The rules are **fail-closed**: when in doubt a change counts
+//! as a loosening, because a false positive costs one passkey tap and a
+//! false negative is the hole step-up exists to close.
 
 use crate::{
-    glob_match, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
+    glob_match, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
     EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
 };
 
@@ -23,6 +24,63 @@ pub struct Loosening {
 impl Loosening {
     fn new(what: impl Into<String>) -> Self {
         Self { what: what.into() }
+    }
+}
+
+impl EnvironmentGovernanceChange<'_> {
+    /// How the change loosens what it expects to replace, naming each
+    /// approver by its stored id. See
+    /// [`loosenings_naming_approvers`](Self::loosenings_naming_approvers).
+    pub fn loosenings(&self) -> Vec<Loosening> {
+        self.loosenings_naming_approvers(<[String]>::to_vec)
+    }
+
+    /// How the change loosens what it expects to replace: one [`Loosening`]
+    /// per way, empty when it tightens or changes nothing that matters.
+    ///
+    /// `shown` turns a list of approvers into what a person reads for each
+    /// (their handles), in the same order, so the words name people as they
+    /// are typed. It must keep distinct approvers distinct, or the judgement
+    /// differs from the one over ids.
+    ///
+    /// A change that expects nothing was judged against nothing, so it
+    /// counts as a loosening.
+    pub fn loosenings_naming_approvers(
+        &self,
+        shown: impl Fn(&[String]) -> Vec<String>,
+    ) -> Vec<Loosening> {
+        let readable = |rules: &EnvironmentProtectionRules| EnvironmentProtectionRules {
+            approvers: shown(&rules.approvers),
+            ..rules.clone()
+        };
+        let unread = || vec![Loosening::new("replaces what is stored without reading it")];
+        match *self {
+            Self::Baseline {
+                rules, expected, ..
+            } => match expected {
+                Some(old) => protection_loosenings(&readable(old), &readable(rules)),
+                None => unread(),
+            },
+            Self::Eligibility {
+                eligibility,
+                expected,
+                ..
+            } => match expected {
+                Some(old) => eligibility_loosenings(old, eligibility),
+                None => unread(),
+            },
+            Self::ProjectOverlay { overlay, expected } => match expected {
+                Some(old) => overlay_loosenings(
+                    old.map(|o| readable(&o.rules)).as_ref(),
+                    &readable(&overlay.rules),
+                ),
+                None => unread(),
+            },
+            Self::ProjectPrivilegeGrant { grant, expected } => match expected {
+                Some(old) => privilege_grant_loosenings(old, grant),
+                None => unread(),
+            },
+        }
     }
 }
 
@@ -58,7 +116,7 @@ fn covered(old: &[String], pattern: &str) -> bool {
 ///   gate the Environment adds. Switching between adding a gate and
 ///   refusing the Run is never one: both keep the authority behind an
 ///   approval.
-pub fn protection_loosenings(
+fn protection_loosenings(
     old: &EnvironmentProtectionRules,
     new: &EnvironmentProtectionRules,
 ) -> Vec<Loosening> {
@@ -141,19 +199,18 @@ fn approval_gate_loosenings(
 
 /// E1 for one Project's overlay: the protection rules as above (no overlay
 /// yet reads as the permissive default, so creating one never loosens).
-pub fn overlay_loosenings(
-    old: Option<&EnvironmentProjectOverlay>,
-    new: &EnvironmentProjectOverlay,
+fn overlay_loosenings(
+    old: Option<&EnvironmentProtectionRules>,
+    new: &EnvironmentProtectionRules,
 ) -> Vec<Loosening> {
     let default_rules = EnvironmentProtectionRules::default();
-    let old_rules = old.map_or(&default_rules, |o| &o.rules);
-    protection_loosenings(old_rules, &new.rules)
+    protection_loosenings(old.unwrap_or(&default_rules), new)
 }
 
 /// E2 — how replacing eligibility `old` with `new` loosens it: opening it to
 /// every Project, or a new pattern no old one covers. From every Project,
 /// nothing can loosen.
-pub fn eligibility_loosenings(
+fn eligibility_loosenings(
     old: &EnvironmentProjectEligibility,
     new: &EnvironmentProjectEligibility,
 ) -> Vec<Loosening> {
@@ -177,7 +234,7 @@ pub fn eligibility_loosenings(
 /// whitelist without the overlay permission) with `new` loosens it: a digest
 /// not granted before, `privileged` switched on or a capability added for a
 /// digest that was, or the raw `k8s_overlay` permission switched on.
-pub fn privilege_grant_loosenings(
+fn privilege_grant_loosenings(
     old: Option<&EnvironmentProjectPrivilegeGrant>,
     new: &EnvironmentProjectPrivilegeGrant,
 ) -> Vec<Loosening> {

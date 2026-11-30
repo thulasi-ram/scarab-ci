@@ -24,6 +24,7 @@ mod common;
 
 use common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
+use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
@@ -610,10 +611,13 @@ async fn a_fresh_database_migrates_and_governance_writes_need_an_environment() {
         .unwrap()
         .is_none());
     let err = db
-        .put_environment_eligibility(
-            "acme",
-            "prod",
-            &EnvironmentProjectEligibility::AllProjects,
+        .change_environment_governance(
+            EnvironmentGovernanceChange::Eligibility {
+                org: "acme",
+                environment: "prod",
+                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                expected: None,
+            },
             "amy",
             1,
         )

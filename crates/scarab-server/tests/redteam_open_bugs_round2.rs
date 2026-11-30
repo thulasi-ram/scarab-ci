@@ -16,6 +16,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -185,10 +186,13 @@ impl World {
         })
         .await
         .unwrap();
-        pg.put_environment_eligibility(
-            ORG,
-            ENV,
-            &EnvironmentProjectEligibility::AllProjects,
+        pg.change_environment_governance(
+            EnvironmentGovernanceChange::Eligibility {
+                org: ORG,
+                environment: ENV,
+                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                expected: None,
+            },
             "amy",
             1,
         )
