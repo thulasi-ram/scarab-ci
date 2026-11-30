@@ -5,7 +5,7 @@ use super::{
     per_step_libs,
 };
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS};
-use crate::compile::{check_installed_library, compile_with_libraries, Libraries};
+use crate::compile::{check_installed_library, compile_with_libraries, lists_instances, Libraries};
 use crate::ir::{PipelineIr, IR_VERSION, IR_VERSION_INSTANCES, IR_VERSION_SCOPED};
 use crate::render;
 use crate::render::{Facts, Results, Templates};

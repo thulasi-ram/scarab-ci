@@ -7,8 +7,8 @@ pub(crate) mod lint;
 
 use crate::ir::{
     retired_build, scarab_sets_env, templated_env_name_ok, upstream_follows, PipelineIr,
-    RetiredBuild, CONCURRENCY_POLICIES, FORK_PR_ENV, GATE_KINDS, IR_VERSION_MAX,
-    SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
+    RetiredBuild, CONCURRENCY_POLICIES, FORK_PR_ENV, GATE_KINDS, IR_VERSION_MAX, RETIRED_CLONE,
+    RETIRED_DEPLOYMENTS, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
 use crate::step::{
     validate_service_uid, PlacementProfiles, StepSpec, When, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS,

@@ -1,7 +1,7 @@
 //! Reads of step results, and per-compile bounds.
 
 use super::{compile, compile_with, errors, errors_with, libs};
-use crate::compile::limits::MAX_SOURCE_BYTES;
+use crate::compile::limits::{MAX_INVOKE_EXPANSIONS, MAX_SOURCE_BYTES};
 use crate::compile::{compile_yaml, MAX_LIBRARY_SOURCE_BYTES};
 use std::collections::BTreeMap;
 

@@ -14,7 +14,7 @@ use crate::compile::limits::{
     MAX_SOURCE_BYTES,
 };
 use crate::compile::matrix::resolve_matrix_inputs;
-use crate::ir::PipelineKind;
+use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
 use crate::scope::{Guard, Scope, ScopeInputs};
 use crate::step::{Needs, OriginEntry, OriginKind, PlacementProfiles, StepSpec, When};
 use crate::validate::interface::validate_interface;

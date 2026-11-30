@@ -1,6 +1,7 @@
 //! Static matrix expansion (ADR-0023): matrix inputs and the concrete steps a
 //! matrixed step becomes.
 
+use crate::cel;
 use crate::compile::bind::Level;
 use crate::compile::limits::{
     ir_too_large, json_len, too_many_steps, MAX_COMPILED_IR_BYTES, MAX_COMPILED_STEPS,

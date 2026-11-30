@@ -2,10 +2,10 @@
 //! other steps' outputs.
 
 use crate::cel;
-use crate::ir::{scarab_sets_env, PipelineIr};
+use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, ScopeInputs};
 use crate::step::{
-    is_env_var_name, is_secret_file_name, CacheSpec, StepSpec, RESERVED_SECRET_FILES,
+    is_env_var_name, is_secret_file_name, CacheSpec, StepSpec, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 use crate::validate::interface::interpolatable_strings;
 use std::collections::{BTreeMap, BTreeSet};

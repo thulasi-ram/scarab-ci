@@ -5,7 +5,7 @@ use crate::diagnostic::PipelineError;
 use crate::ir::{upstream_follows, PipelineIr};
 use crate::scope::ScopeInputs;
 use crate::step::{StepSpec, When};
-use crate::{cel, render};
+use crate::{cel, event, render};
 use std::collections::BTreeMap;
 
 /// Does this pipeline fire for an event of `kind` in the given `ctx`?
