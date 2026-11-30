@@ -359,7 +359,7 @@ pub enum C1 {
 /// with it, so it always hits the home. Not exercised: no seed success, no
 /// probe Run, no home (one Depot replica), a fault on the home, a fetcher
 /// log that could not be read, or no probe Pod seen.
-pub fn c1(p: &CacheProbe, faults: &[crate::scenario::Fault]) -> C1 {
+pub fn c1(p: &CacheProbe, faults: &[crate::fault::Fault]) -> C1 {
     let not = |why: String| C1::NotExercised(why);
     if let Some(why) = &p.skipped {
         return not(format!("the probe did not run to the end: {why}"));
@@ -810,8 +810,8 @@ scarab-wsfetch: cache restore skipped (source wins) dir=deps — the workspace a
         }
     }
 
-    fn fault(action: &str, pod: &str) -> crate::scenario::Fault {
-        crate::scenario::Fault {
+    fn fault(action: &str, pod: &str) -> crate::fault::Fault {
+        crate::fault::Fault {
             action: action.into(),
             pod: pod.into(),
             ..Default::default()

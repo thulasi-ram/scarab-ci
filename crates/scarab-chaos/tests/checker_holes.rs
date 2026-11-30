@@ -3,8 +3,11 @@
 //! scenario lost data, dead-lettered or tested nothing). Pure: no cluster.
 
 use scarab_chaos::check::*;
+use scarab_chaos::fault::{Fault, Landing, LeaseObservation, NodeSignal, Trigger};
+use scarab_chaos::finding::{Finding, Severity};
 use scarab_chaos::pods::{ContainerView, PodRecord, PodView, STEP_CONTAINER};
-use scarab_chaos::scenario::{Fault, Kind, Landing, LeaseObservation, NodeSignal, Trigger};
+use scarab_chaos::rows::{AttemptRow, EventRow, RunRow, SnapshotCheck, StepRow};
+use scarab_chaos::scenario::Kind;
 
 fn ev(seq: i64, payload: serde_json::Value) -> EventRow {
     EventRow {

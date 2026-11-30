@@ -118,7 +118,7 @@ fn var(k: &str) -> Result<String, String> {
 }
 
 struct Conn {
-    stack: nemesis::Stack,
+    stack: env::Stack,
     bucket: object_store::aws::AmazonS3,
 }
 
@@ -132,7 +132,7 @@ async fn connect() -> Result<Conn, String> {
         &var("SCARAB_CHAOS_S3_SECRET_KEY")?,
     )?;
     Ok(Conn {
-        stack: nemesis::Stack {
+        stack: env::Stack {
             api: env::Api::new(&var("SCARAB_CHAOS_API")?)?,
             kube,
             namespace: std::env::var("SCARAB_CHAOS_NAMESPACE").unwrap_or_else(|_| "scarab".into()),
@@ -252,7 +252,7 @@ async fn check_dir(conn: &Conn, file: &Path) -> Result<check::Outcome, String> {
         let fails = v
             .findings
             .iter()
-            .filter(|f| &f.invariant == inv && f.severity == check::Severity::Fail)
+            .filter(|f| &f.invariant == inv && f.severity == scarab_chaos::finding::Severity::Fail)
             .count();
         let state = match (fails, *n, inv.as_str()) {
             (0, 0, "I1b") => "not exercised (no retry in this scenario; not counted)".to_string(),

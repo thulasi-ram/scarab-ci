@@ -28,13 +28,13 @@ use std::time::Duration;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api as KubeApi, ListParams, LogParams};
 
-use crate::nemesis::{fence_pack_rows, log, Stack};
+use crate::env::{fence_pack_rows, log, Stack};
+use crate::fault::{
+    ClaimObservation, Fault, LeaseObservation, NodeSignal, TailObservation, Trigger,
+};
 use crate::node::{ContGuard, Node};
 use crate::pods::{PodView, Views};
-use crate::scenario::{
-    ClaimObservation, Fault, LeaseObservation, NodeSignal, Plan, TailObservation, Trigger,
-    LEASE_TTL_SECS,
-};
+use crate::scenario::{Plan, LEASE_TTL_SECS};
 use crate::time::now_ms;
 
 /// The server container in the release's Deployment (`deploy/helm`).

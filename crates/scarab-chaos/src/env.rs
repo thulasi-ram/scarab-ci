@@ -375,3 +375,37 @@ pub async fn non_terminal_runs(pg: &sqlx::PgPool) -> Result<Vec<(String, String)
 }
 
 pub const TERMINAL_RUN_STATUSES: &[&str] = &["succeeded", "failed", "cancelled", "dead_lettered"];
+
+/// The stack a scenario runs against: its API, cluster, namespaces and
+/// database.
+pub struct Stack {
+    pub api: Api,
+    pub kube: kube::Client,
+    /// The release namespace: the servers, the Depot, Postgres, MinIO.
+    pub namespace: String,
+    /// The namespace the executor launches step Pods into (the server's
+    /// `SCARAB_NAMESPACE`; the chart's default is `<release namespace>-steps`).
+    pub step_namespace: String,
+    /// The release name: Depot Pods are `<release>-workspace-<n>`.
+    pub release: String,
+    pub pg: sqlx::PgPool,
+}
+
+/// `depot_packs` rows staged for the drain fence of (run, step, attempt).
+pub(crate) async fn fence_pack_rows(
+    pg: &sqlx::PgPool,
+    run: &str,
+    step: &str,
+    attempt: &str,
+) -> Option<i64> {
+    let fence = scarab_workspace_client::drain_fence_key(run, step, attempt);
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM depot_packs WHERE fence_key = $1")
+        .bind(fence)
+        .fetch_one(pg)
+        .await
+        .ok()
+}
+
+pub fn log(msg: &str) {
+    eprintln!("scarab-chaos [{}]: {msg}", crate::time::now_ms());
+}
