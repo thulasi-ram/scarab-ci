@@ -969,7 +969,7 @@ fn no_route_is_registered_outside_routes_rs() {
                 .into_owned();
             if matches!(
                 rel.as_str(),
-                "serve/routes.rs" | "serve/broker.rs" | "depot/workspaced.rs"
+                "serve/routes.rs" | "serve/broker.rs" | "depot/workspaced/mod.rs"
             ) {
                 continue;
             }

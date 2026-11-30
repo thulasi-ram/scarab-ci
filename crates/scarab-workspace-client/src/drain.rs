@@ -35,7 +35,7 @@ pub fn drain_fence_key(run: &str, step: &str, attempt: &str) -> String {
 /// (stage-1 drain: `POST /v1/drains` / `GET /v1/drains/{fence_key}`).
 ///
 /// Field names are the wire contract, shared with `scarab-server`'s
-/// `workspaced.rs` handlers — renaming one here forks the rendezvous.
+/// `workspaced` handlers — renaming one here forks the rendezvous.
 ///
 /// - `root` is the full ingested snapshot; `pruned_root` is present only when
 ///   `outputs:` narrowed the publish. The **effective published root** is

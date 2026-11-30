@@ -1,0 +1,763 @@
+//! The pack: the one-pass durable write (ADR-0067 parts 4-10). A fence's
+//! writes are appended to its open pack, sealed to the cold store and
+//! recorded in Postgres; reads find a member through its pack row.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, PoisonError};
+
+use axum::http::HeaderMap;
+use serde::Serialize;
+
+use scarab_executor_k8s::workspace_token::Fence;
+use scarab_storage::{
+    tagged_address, BlobHash, Cas, HashAlgo, ObjectStore, StorageError, TreeEntry, TreeHash,
+};
+use scarab_storage_s3::pack::{FinishedPack, PackMember, PackMemberKind, PackWriter};
+use scarab_storage_s3::S3Storage;
+
+use crate::depot::workspaced::{fence_key, hash_hex};
+use crate::depot::workspaced::{
+    now_ms, WorkspaceState, WsError, DURABILITY_HEADER, PACK_SIZE_CAP_BYTES,
+};
+use crate::depot::workspaced::{touch_warm_read, warm_tree_path};
+
+// ---------------------------------------------------------------------------
+// The pack: the one-pass durable write (ADR-0067 parts 4–10)
+// ---------------------------------------------------------------------------
+
+/// A PUT's declared durability (ADR-0067 part 6), off [`DURABILITY_HEADER`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Durability {
+    /// Streamed into the posting fence's pack as it arrives — durable at the
+    /// drain, no second pass.
+    Durable,
+    /// Warm only: the build-scratch remainder, unpromised and evictable, kept
+    /// for the post-hoc "what did this build actually produce" view.
+    CacheOnly,
+}
+
+/// Resolve a PUT's effective durability from its label and its token's fence.
+///
+/// The matrix (ADR-0067 part 6 + OQ1 compat):
+/// - fenced, absent → **durable** (an old `scarab-wsfetch` sends no label;
+///   demoting it would silently unback its whole drain);
+/// - fenced, labelled → as labelled;
+/// - fenceless, absent → **cache-only** (an old control-plane binary's warm
+///   leg; nothing fenceless can ever become durable here — there is no pack);
+/// - fenceless, `durable` → **400**: refused at the door rather than accepted
+///   warm-only under a promise nothing keeps — a durable PUT is kept by the
+///   posting fence's pack, and a fenceless PUT has none;
+/// - unknown value → 400, fail-closed — a typo'd label must not silently pick
+///   either promise.
+pub(super) fn durability_of(
+    headers: &HeaderMap,
+    fence: Option<&Fence>,
+) -> Result<Durability, WsError> {
+    match headers.get(DURABILITY_HEADER) {
+        None => Ok(if fence.is_some() {
+            Durability::Durable
+        } else {
+            Durability::CacheOnly
+        }),
+        Some(v) => match v.to_str() {
+            Ok("durable") if fence.is_none() => Err(WsError::BadRequest(
+                "a durable-labelled PUT requires a fence claim: durability is kept by the \
+                 posting fence's pack (ADR-0067 part 4) and a fenceless PUT has no pack — \
+                 label it cache-only, or send it under a fenced token"
+                    .to_string(),
+            )),
+            Ok("durable") => Ok(Durability::Durable),
+            Ok("cache-only") => Ok(Durability::CacheOnly),
+            _ => Err(WsError::BadRequest(format!(
+                "unknown {DURABILITY_HEADER} value — expected `durable` or `cache-only`"
+            ))),
+        },
+    }
+}
+
+/// One fence's drain-in-progress: its open pack, the packs already sealed,
+/// and the addresses packed so far (a client retry re-PUTs idempotently and
+/// must not file the same bytes twice).
+///
+/// Lives from the fence's first durable PUT until its drain record commits
+/// (`post_drain` removes the session only after the index transaction). A
+/// 422'd or error-record drain leaves the session in place on purpose: the
+/// retried drain appends what is still missing and seals then.
+pub(super) struct PackSession {
+    fence_key: String,
+    /// The control plane's Postgres — where a sealed pack's rows are staged
+    /// the moment its multipart upload completes (git-bug afb13c2): rows with
+    /// `committed = FALSE`, per-pack bytes-before-pointers, so another
+    /// replica's drain POST can see this replica's sealed bytes mid-drain.
+    db: sqlx::PgPool,
+    /// Unique per in-memory session (R2). The sequence alone restarts at 1
+    /// with every session, so two sessions for one fence — concurrent
+    /// duplicate POSTs on two replicas, or a restart-recreated session — would
+    /// complete multipart uploads at the SAME key: the last completer
+    /// overwrites the pack while the other's `(offset, len)` member rows
+    /// survive and range into the wrong bytes. A session-unique component
+    /// makes every body-pack key write-once. `commit.pack` deliberately stays
+    /// un-suffixed: it is a whole self-describing document, last-full-doc-wins.
+    session: String,
+    next_seq: u32,
+    pub(super) open: Option<PackWriter>,
+    pub(super) sealed: Vec<FinishedPack>,
+    pub(super) packed: HashSet<String>,
+    /// Unix milliseconds of the last append — what the abandoned-session
+    /// sweep compares against [`FENCE_RESIDUE_TTL_SECS`] (a session that old
+    /// belongs to a fence no live token can extend) and what the linger
+    /// ticker compares against [`PACK_IDLE_LINGER`]. Milliseconds because the
+    /// linger is seconds-scale and injectable smaller in tests.
+    pub(super) last_touched_ms: i64,
+    /// Tombstone (git-bug 022aec8): set — under this session's own lock — by
+    /// the abandoned-session sweep before it removes the map entry, so a
+    /// racer that cloned the `Arc` earlier and appends AFTER the abort gets a
+    /// loud error instead of filing bytes into a ghost session no drain will
+    /// ever seal.
+    pub(super) aborted: bool,
+}
+
+impl PackSession {
+    /// Abort the pack being written, if one is open: its multipart upload
+    /// is dropped and nothing of it is staged.
+    pub(super) async fn abort_open_pack(&mut self) {
+        if let Some(writer) = self.open.take() {
+            writer.abort().await;
+        }
+    }
+
+    fn new(fence_key: String, db: sqlx::PgPool) -> Self {
+        Self {
+            fence_key,
+            db,
+            session: uuid::Uuid::new_v4().simple().to_string(),
+            next_seq: 1,
+            open: None,
+            sealed: Vec::new(),
+            packed: HashSet::new(),
+            last_touched_ms: now_ms(),
+            aborted: false,
+        }
+    }
+
+    /// `packs/<fence_key>/<session>-<seq>.pack` — drain-aligned keys
+    /// (ADR-0067 part 7): a pack never shares a fence, so retention that
+    /// expires the fence expires whole packs. The session component keeps
+    /// two sessions of one fence from ever completing at the same key (R2 —
+    /// see [`PackSession::session`]).
+    fn next_key(&mut self) -> String {
+        let key = format!(
+            "packs/{}/{}-{:06}.pack",
+            self.fence_key, self.session, self.next_seq
+        );
+        self.next_seq += 1;
+        key
+    }
+
+    /// Append one verified member, rolling at [`PACK_SIZE_CAP_BYTES`]. An
+    /// oversized member gets its own single-member pack, sealed immediately —
+    /// no loose-durable side channel, so the footers stay the whole story.
+    ///
+    /// On any storage failure the open writer is discarded whole and its
+    /// members are forgotten from `packed`, so the client's retried PUTs
+    /// re-append them into a fresh pack rather than being deduped into loss.
+    async fn append(
+        &mut self,
+        cold: &S3Storage,
+        kind: PackMemberKind,
+        tagged: String,
+        data: &[u8],
+    ) -> Result<(), StorageError> {
+        if self.aborted {
+            return Err(StorageError::Backend(format!(
+                "pack session for fence {} was aborted by the residue sweep — the fence \
+                 outlived every token that could seal it, so this write can never become \
+                 durable (git-bug 022aec8)",
+                self.fence_key
+            )));
+        }
+        self.last_touched_ms = now_ms();
+        if self.packed.contains(&tagged) {
+            return Ok(());
+        }
+        let len = data.len() as u64;
+        let oversized = len > PACK_SIZE_CAP_BYTES;
+        if oversized
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|w| w.body_bytes() + len > PACK_SIZE_CAP_BYTES)
+        {
+            self.seal_open().await?;
+        }
+        if self.open.is_none() {
+            let key = self.next_key();
+            self.open = Some(cold.open_pack(&key).await?);
+        }
+        let writer = self.open.as_mut().expect("opened above");
+        if let Err(e) = writer.append(kind, tagged.clone(), data).await {
+            self.discard_open();
+            return Err(e);
+        }
+        self.packed.insert(tagged);
+        if oversized {
+            self.seal_open().await?;
+        }
+        Ok(())
+    }
+
+    /// Complete the open pack's multipart upload — the atomic publish. On
+    /// failure the writer's members leave `packed` (see [`Self::append`]).
+    ///
+    /// A sealed pack's index rows are STAGED right here (git-bug afb13c2):
+    /// one small transaction, `committed = FALSE`, strictly after the
+    /// multipart completes — per-pack bytes-before-pointers. Staged rows are
+    /// what lets a drain whose PUTs scattered across replicas find every
+    /// sealed byte at POST time; the record transaction flips them committed.
+    /// A staging failure does NOT fail the seal: the pack stays in `sealed`
+    /// (the fence's own POST re-inserts it, `ON CONFLICT DO NOTHING`), and
+    /// its members leave `packed` so a retried PUT re-packs them — the path
+    /// a cross-replica POST needs when this replica's rows never landed.
+    pub(super) async fn seal_open(&mut self) -> Result<(), StorageError> {
+        if self.aborted {
+            return Err(StorageError::Backend(format!(
+                "pack session for fence {} was aborted by the residue sweep — nothing may \
+                 seal it (git-bug 022aec8)",
+                self.fence_key
+            )));
+        }
+        let Some(writer) = self.open.take() else {
+            return Ok(());
+        };
+        let addresses: Vec<String> = writer.members().iter().map(|m| m.address.clone()).collect();
+        match writer.finish().await {
+            Ok(finished) => {
+                if let Err(e) = stage_pack_rows(&self.db, &self.fence_key, &finished).await {
+                    tracing::warn!(
+                        fence_key = %self.fence_key,
+                        pack_key = %finished.key,
+                        error = %e,
+                        "staging a sealed pack's index rows failed — the pack is durable \
+                         in the bucket and stays in this session (its own POST will \
+                         re-insert the rows); its members will re-pack if re-PUT"
+                    );
+                    for address in &addresses {
+                        self.packed.remove(address);
+                    }
+                }
+                self.sealed.push(finished);
+                Ok(())
+            }
+            Err(e) => {
+                for address in addresses {
+                    self.packed.remove(&address);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Drop the open writer and forget its members, so retried PUTs re-pack
+    /// them. The abandoned multipart upload publishes nothing.
+    fn discard_open(&mut self) {
+        if let Some(writer) = self.open.take() {
+            for member in writer.members() {
+                self.packed.remove(&member.address);
+            }
+            // Spawned, not dropped (git-bug ad79c90): a dropped writer never
+            // sends the AbortMultipartUpload, and on real S3 the staged parts
+            // bill until a bucket lifecycle rule collects them. Spawned, not
+            // awaited: this is an error path already holding the session
+            // lock, and abort is best-effort reclamation either way — an
+            // incomplete upload publishes nothing. Deliberately NOTHING more
+            // aggressive than the error paths and shutdown: an in-process
+            // abort sweep could kill a live scattered drain's tail; crashes
+            // and leaks stay the deployment lifecycle rule's job (see the
+            // chart's `scarab.s3` comment).
+            tokio::spawn(writer.abort());
+        }
+    }
+}
+
+/// This fence's pack session, created on first use. The map guard is sync and
+/// dropped before anything awaits.
+pub(super) fn pack_session(
+    state: &WorkspaceState,
+    fence_key: &str,
+) -> Arc<tokio::sync::Mutex<PackSession>> {
+    let mut map = state.packs.lock().unwrap_or_else(PoisonError::into_inner);
+    map.entry(fence_key.to_string())
+        .or_insert_with(|| {
+            Arc::new(tokio::sync::Mutex::new(PackSession::new(
+                fence_key.to_string(),
+                state.db.clone(),
+            )))
+        })
+        .clone()
+}
+
+/// Stream one verified durable member into the posting fence's pack (ADR-0067
+/// part 5: the Depot streams; the pod never holds a storage credential). A
+/// failure fails the PUT — the client's re-PUT is idempotent, and a durable
+/// PUT the pack silently missed would be a `/have`-shaped lie later.
+pub(super) async fn pack_append(
+    state: &WorkspaceState,
+    fence: &Fence,
+    kind: PackMemberKind,
+    hex: &str,
+    data: &[u8],
+) -> Result<(), WsError> {
+    let key = fence_key(fence);
+    let session = pack_session(state, &key);
+    let mut session = session.lock().await;
+    session
+        .append(
+            &state.cold,
+            kind,
+            tagged_address(HashAlgo::Sha256, hex),
+            data,
+        )
+        .await
+        .map_err(|e| {
+            WsError::Backend(format!(
+                "streaming {kind} {hex} into pack for fence {key} failed: {e}",
+                kind = kind.as_str()
+            ))
+        })
+}
+
+/// The commit pack's body (ADR-0067 part 8): the fence, the published root,
+/// the sibling list, and every sibling's index — written LAST, as one atomic
+/// PUT at `packs/<fence_key>/commit.pack`. It is both the receipt ("did this
+/// drain finish" = does this object exist) and the ledger's durable half
+/// ("what did this fence write durable" = the indexes in here) — properties
+/// of the object store, answerable by any replica, rebuildable by nothing
+/// but a GET.
+#[derive(Serialize)]
+struct CommitPackDoc<'a> {
+    version: u32,
+    run: &'a str,
+    step: &'a str,
+    attempt: &'a str,
+    fence_key: &'a str,
+    /// Tagged (ADR-0067 part 12), like every address in a footer or index row.
+    root: String,
+    /// The effective published root: `pruned_root` when the drain pruned.
+    published_root: String,
+    packs: Vec<CommitPackEntry>,
+}
+
+#[derive(Serialize)]
+struct CommitPackEntry {
+    key: String,
+    bytes: u64,
+    members: Vec<PackMember>,
+}
+
+/// Seal this fence's packs and write its commit pack, in the only safe order:
+/// body packs complete (atomic, each), then the commit pack (one PUT, atomic,
+/// LAST — reachability begins here, ADR-0067 parts 4 and 8). Returns this
+/// session's sealed body packs and the commit pack's `(key, bytes)` for the
+/// index transaction that follows; `(empty, None)` when NOTHING durable exists
+/// for the fence anywhere (a cache-only-everything drain, or a client that
+/// never labelled).
+///
+/// The commit pack's sibling list is built from **the fence's staged index
+/// rows ∪ this session's seals** (git-bug afb13c2) — the union across
+/// replicas: a scattered drain seals packs on several replicas, each staging
+/// its rows at seal time, and the one replica that receives the POST must
+/// write a receipt naming all of them. Rows, deliberately NOT a bucket
+/// prefix list: the prefix also holds sealed-but-abandoned orphans whose
+/// members were re-PUT into later packs, and the receipt must not claim
+/// those (bucket listing stays additive part-11 rebuild material only).
+///
+/// `root`/`published_root` are the receipt's coordinates: the drain's record
+/// roots on the drain path.
+///
+/// On failure the session survives with what it managed to seal, minus the
+/// members of any pack that failed mid-flight (see [`PackSession::seal_open`])
+/// — the re-driven drain re-PUTs those and this seals again, idempotently.
+pub(super) async fn seal_fence_packs(
+    state: &WorkspaceState,
+    fence: &Fence,
+    root: &str,
+    published_root: &str,
+) -> Result<(Vec<FinishedPack>, Option<(String, u64)>), WsError> {
+    let key = fence_key(fence);
+    let session = {
+        let map = state.packs.lock().unwrap_or_else(PoisonError::into_inner);
+        map.get(&key).cloned()
+    };
+    let sealed = match session {
+        Some(session) => {
+            let mut session = session.lock().await;
+            session.seal_open().await.map_err(|e| {
+                WsError::Backend(format!("sealing the open pack for fence {key} failed: {e}"))
+            })?;
+            session.sealed.clone()
+        }
+        // No session here does not mean nothing durable: another replica (or
+        // this one before a restart) may have staged rows already.
+        None => Vec::new(),
+    };
+
+    // The union, keyed by pack key: staged rows first, then this session's
+    // seals — the backstop for a seal whose row staging failed.
+    let mut packs: BTreeMap<String, CommitPackEntry> = staged_body_packs(&state.db, &key).await?;
+    for p in &sealed {
+        packs
+            .entry(p.key.clone())
+            .or_insert_with(|| CommitPackEntry {
+                key: p.key.clone(),
+                bytes: p.bytes,
+                members: p.members.clone(),
+            });
+    }
+    if packs.is_empty() {
+        return Ok((sealed, None));
+    }
+
+    let doc = CommitPackDoc {
+        version: PACK_RECORD_VERSION,
+        run: &fence.run,
+        step: &fence.step,
+        attempt: &fence.attempt,
+        fence_key: &key,
+        root: tagged_address(HashAlgo::Sha256, root),
+        published_root: tagged_address(HashAlgo::Sha256, published_root),
+        packs: packs.into_values().collect(),
+    };
+    let bytes = serde_json::to_vec(&doc)
+        .map_err(|e| WsError::Backend(format!("serialising the commit pack: {e}")))?;
+    let commit_key = format!("packs/{key}/commit.pack");
+    let commit_bytes = bytes.len() as u64;
+    state.cold.put(&commit_key, bytes).await.map_err(|e| {
+        WsError::Backend(format!("writing the commit pack {commit_key} failed: {e}"))
+    })?;
+    Ok((sealed, Some((commit_key, commit_bytes))))
+}
+
+/// The commit pack's format version. Distinct constant from
+/// [`DRAIN_RECORD_VERSION`] because the two documents evolve independently.
+const PACK_RECORD_VERSION: u32 = 1;
+
+/// Every body pack the index holds for one fence — staged or committed, any
+/// replica — grouped back into commit-pack entries. The read behind
+/// [`seal_fence_packs`]'s union; a query failure is the usual retryable 500
+/// ([`pack_rows_error`]), never an empty answer (an empty answer would write
+/// a receipt that disowns sealed bytes).
+async fn staged_body_packs(
+    db: &sqlx::PgPool,
+    fence_key: &str,
+) -> Result<BTreeMap<String, CommitPackEntry>, WsError> {
+    let rows: Vec<(String, i64, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT p.pack_key, p.bytes, m.address, m.kind, m.byte_offset, m.byte_len \
+         FROM depot_packs p JOIN depot_pack_members m ON m.pack_key = p.pack_key \
+         WHERE p.fence_key = $1 AND p.kind = 'body' \
+         ORDER BY p.pack_key, m.byte_offset",
+    )
+    .bind(fence_key)
+    .fetch_all(db)
+    .await
+    .map_err(|e| pack_rows_error("read the fence's staged packs", e))?;
+    let mut packs: BTreeMap<String, CommitPackEntry> = BTreeMap::new();
+    for (pack_key, bytes, address, kind, offset, len) in rows {
+        let kind = match kind.as_str() {
+            "blob" => PackMemberKind::Blob,
+            "tree" => PackMemberKind::Tree,
+            other => {
+                return Err(WsError::Backend(format!(
+                    "pack member row {address} in {pack_key} has an unknown kind {other:?}"
+                )))
+            }
+        };
+        packs
+            .entry(pack_key.clone())
+            .or_insert_with(|| CommitPackEntry {
+                key: pack_key,
+                bytes: u64::try_from(bytes).unwrap_or(0),
+                members: Vec::new(),
+            })
+            .members
+            .push(PackMember {
+                address,
+                kind,
+                offset: u64::try_from(offset).unwrap_or(0),
+                len: u64::try_from(len).unwrap_or(0),
+            });
+    }
+    Ok(packs)
+}
+
+/// Stage ONE sealed pack's index rows — `committed = FALSE` — in a small
+/// transaction of its own, right after the pack's multipart upload completed
+/// (git-bug afb13c2): per-pack bytes-before-pointers. Visible only to the
+/// staging fence until its record transaction flips the rows (see
+/// [`durable_present_of`]); `ON CONFLICT DO NOTHING` keeps the POST-time
+/// re-insert of the same pack idempotent.
+async fn stage_pack_rows(
+    db: &sqlx::PgPool,
+    fence_key: &str,
+    pack: &FinishedPack,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    insert_one_body_pack(&mut tx, fence_key, pack).await?;
+    tx.commit().await
+}
+
+/// One body pack's `depot_packs` + `depot_pack_members` rows, into an open
+/// transaction — shared by seal-time staging ([`stage_pack_rows`]) and the
+/// record transaction's backstop re-insert ([`insert_pack_rows`]).
+///
+/// `created_at` is stamped by **Postgres**, not by this process's clock, and
+/// that is load-bearing: the expiry pass classifies a fence *pre-epoch* by
+/// `created_at < depot_borrow_tracking_epoch.epoch` — a STRICT second-grain
+/// comparison against a value migration 0048 stamped from Postgres `now()`.
+/// Stamping rows from the host clock let a pack staged moments after that
+/// migration land a second BELOW the epoch whenever Postgres runs
+/// fractionally ahead (a VM-hosted database does), silently parking the fence
+/// behind the pre-epoch reachability floor. One clock authority — the same
+/// rule `depot_expiry`'s pass already states for its own reads.
+async fn insert_one_body_pack(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    fence_key: &str,
+    pack: &FinishedPack,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO depot_packs (pack_key, fence_key, kind, created_at, bytes) \
+         VALUES ($1, $2, 'body', EXTRACT(EPOCH FROM now())::bigint, $3) \
+         ON CONFLICT (pack_key) DO NOTHING",
+    )
+    .bind(&pack.key)
+    .bind(fence_key)
+    .bind(i64::try_from(pack.bytes).unwrap_or(i64::MAX))
+    .execute(&mut **tx)
+    .await?;
+    let mut addresses = Vec::with_capacity(pack.members.len());
+    let mut kinds = Vec::with_capacity(pack.members.len());
+    let mut offsets = Vec::with_capacity(pack.members.len());
+    let mut lens = Vec::with_capacity(pack.members.len());
+    for m in &pack.members {
+        addresses.push(m.address.clone());
+        kinds.push(m.kind.as_str().to_string());
+        offsets.push(i64::try_from(m.offset).unwrap_or(i64::MAX));
+        lens.push(i64::try_from(m.len).unwrap_or(i64::MAX));
+    }
+    sqlx::query(
+        "INSERT INTO depot_pack_members (address, kind, pack_key, byte_offset, byte_len) \
+         SELECT a, k, $1, o, l FROM UNNEST($2::text[], $3::text[], $4::bigint[], $5::bigint[]) \
+         AS t(a, k, o, l) ON CONFLICT (address, pack_key) DO NOTHING",
+    )
+    .bind(&pack.key)
+    .bind(&addresses)
+    .bind(&kinds)
+    .bind(&offsets)
+    .bind(&lens)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Insert one sealed drain's pack rows + member rows into an open index
+/// transaction — the POINTERS half of ADR-0067 part 10, shared by the drain
+/// path, whose transaction also carries the drain record.
+///
+/// Also the **commit flip** (git-bug afb13c2): every `depot_packs` row of this
+/// fence — inserted here, or staged earlier at seal time, on this replica or
+/// another — turns `committed = TRUE` inside the same transaction, atomically
+/// with the record that makes the drain real. Until this runs, staged rows
+/// are visible only to their own fence (see [`durable_present_of`]).
+pub(super) async fn insert_pack_rows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    fence_key: &str,
+    sealed: &[FinishedPack],
+    commit: &Option<(String, u64)>,
+) -> Result<(), WsError> {
+    for pack in sealed {
+        insert_one_body_pack(tx, fence_key, pack)
+            .await
+            .map_err(|e| pack_rows_error("insert pack rows", e))?;
+    }
+    if let Some((commit_key, commit_bytes)) = commit {
+        // `created_at` from Postgres, same as the body rows — see
+        // [`insert_one_body_pack`] on why the clock authority matters.
+        sqlx::query(
+            "INSERT INTO depot_packs (pack_key, fence_key, kind, created_at, bytes) \
+             VALUES ($1, $2, 'commit', EXTRACT(EPOCH FROM now())::bigint, $3) \
+             ON CONFLICT (pack_key) DO NOTHING",
+        )
+        .bind(commit_key)
+        .bind(fence_key)
+        .bind(i64::try_from(*commit_bytes).unwrap_or(i64::MAX))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| pack_rows_error("insert commit pack row", e))?;
+    }
+    sqlx::query("UPDATE depot_packs SET committed = TRUE WHERE fence_key = $1 AND NOT committed")
+        .bind(fence_key)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| pack_rows_error("commit the fence's pack rows", e))?;
+    Ok(())
+}
+
+/// A query against the pack index (`depot_packs`, `depot_pack_members`)
+/// failed. A 500 the caller retries — never a miss: a durable-only object
+/// must not read as absent because the database blinked (the absent verdict
+/// is what tells a client to skip an upload, the one unrecoverable direction).
+pub(super) fn pack_rows_error(op: &str, e: sqlx::Error) -> WsError {
+    tracing::warn!(
+        op,
+        error = %e,
+        "workspace service: a pack-index query FAILED — the control plane's Postgres is \
+         unreachable or the schema is behind this binary (the Depot never migrates; \
+         deploy the control plane first — ADR-0067 parts 2 and 11)"
+    );
+    WsError::Backend(format!("pack index ({op}): {e}"))
+}
+
+/// The pack index row for one address, if any: `(pack_key, offset, len)`.
+/// One address may sit in several packs (two drains publishing a shared
+/// blob); any row serves.
+async fn pack_member_of(
+    state: &WorkspaceState,
+    kind: PackMemberKind,
+    hex: &str,
+) -> Result<Option<(String, i64, i64)>, WsError> {
+    sqlx::query_as(
+        "SELECT pack_key, byte_offset, byte_len FROM depot_pack_members \
+         WHERE address = $1 AND kind = $2 LIMIT 1",
+    )
+    .bind(tagged_address(HashAlgo::Sha256, hex))
+    .bind(kind.as_str())
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| pack_rows_error("member lookup", e))
+}
+
+/// Read one member out of its pack by ranged read, verify it against its
+/// address, and backfill warm so the next read is local. `Ok(None)` = the
+/// index has no row **or** the bucket no longer has the pack — the bucket
+/// wins over the index (ADR-0067 part 11), so a stale row falls through to
+/// the loose object rather than manufacturing a 404.
+async fn read_packed(
+    state: &WorkspaceState,
+    kind: PackMemberKind,
+    hex: &str,
+) -> Result<Option<Vec<u8>>, WsError> {
+    let Some((pack_key, offset, len)) = pack_member_of(state, kind, hex).await? else {
+        return Ok(None);
+    };
+    let (offset, len) = (
+        u64::try_from(offset).map_err(|_| {
+            WsError::Backend(format!(
+                "pack row for {hex} has a negative offset ({offset})"
+            ))
+        })?,
+        u64::try_from(len).map_err(|_| {
+            WsError::Backend(format!("pack row for {hex} has a negative length ({len})"))
+        })?,
+    );
+    let bytes = match state.cold.get_range(&pack_key, offset, len).await {
+        Ok(bytes) => bytes,
+        Err(StorageError::NotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if hash_hex(&bytes) != hex {
+        return Err(WsError::Backend(format!(
+            "pack member at {pack_key}[{offset}..+{len}] does not hash to {hex} — the index \
+             and the pack disagree; refusing to serve corruption"
+        )));
+    }
+    let prefix = match kind {
+        PackMemberKind::Blob => "blobs",
+        PackMemberKind::Tree => "trees",
+    };
+    if let Err(e) = state
+        .warm
+        .put(&format!("{prefix}/{hex}"), bytes.clone())
+        .await
+    {
+        // Backfill is an optimisation; a full or briefly-broken warm volume
+        // must not fail a read the pack just answered correctly.
+        tracing::warn!(hex, error = %e, "warm backfill from a pack failed (read still served)");
+    }
+    Ok(Some(bytes))
+}
+
+/// A blob on warm miss: the pack index first, the loose object second — the
+/// dual-read migration (ADR-0067 consequences). A pack-index outage must not
+/// convert a durable blob into a 404: the loose read is still tried, and only
+/// a loose miss surfaces the index error (500, retryable).
+pub(super) async fn blob_via_pack_then_loose(
+    state: &WorkspaceState,
+    hex: &str,
+) -> Result<Vec<u8>, WsError> {
+    match read_packed(state, PackMemberKind::Blob, hex).await {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Ok(state.cas.get_blob(&BlobHash(hex.to_string())).await?),
+        Err(index_err) => match state.cas.get_blob(&BlobHash(hex.to_string())).await {
+            Ok(bytes) => Ok(bytes),
+            Err(StorageError::NotFound) => Err(index_err),
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+/// [`blob_via_pack_then_loose`] for a tree's verbatim bytes. The loose leg is
+/// the tiered raw read (`trees/<hex>`), which backfills warm on the way past.
+pub(super) async fn tree_bytes_via_pack_then_loose(
+    state: &WorkspaceState,
+    hex: &str,
+) -> Result<Vec<u8>, WsError> {
+    match read_packed(state, PackMemberKind::Tree, hex).await {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Ok(state.objects.get(&format!("trees/{hex}")).await?),
+        Err(index_err) => match state.objects.get(&format!("trees/{hex}")).await {
+            Ok(bytes) => Ok(bytes),
+            Err(StorageError::NotFound) => Err(index_err),
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+/// A blob's size on warm miss, cheapest answer first: the pack index's
+/// `byte_len` costs no read at all (ADR-0067 part 9 — the index triples as
+/// the size index; the loose cold arm has always been a full download), then
+/// the loose read. Index outage handled as everywhere else: loose still
+/// tried, only a loose miss surfaces the index error.
+pub(super) async fn blob_size_via_pack_then_loose(
+    state: &WorkspaceState,
+    hex: &str,
+) -> Result<u64, WsError> {
+    match pack_member_of(state, PackMemberKind::Blob, hex).await {
+        Ok(Some((_, _, len))) => u64::try_from(len).map_err(|_| {
+            WsError::Backend(format!("pack row for {hex} has a negative length ({len})"))
+        }),
+        Ok(None) => Ok(state.cas.get_blob(&BlobHash(hex.to_string())).await?.len() as u64),
+        Err(index_err) => match state.cas.get_blob(&BlobHash(hex.to_string())).await {
+            Ok(bytes) => Ok(bytes.len() as u64),
+            Err(StorageError::NotFound) => Err(index_err),
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+/// One tree's parsed entries, whichever tier or pack holds it — the `/flat`
+/// walk's read, so a snapshot that is durable-only (fresh replica, empty
+/// warm) still flattens.
+pub(super) async fn tree_entries_anywhere(
+    state: &WorkspaceState,
+    tree: &TreeHash,
+) -> Result<Vec<TreeEntry>, WsError> {
+    let bytes = match state.warm.get(&format!("trees/{}", tree.0)).await {
+        Ok(bytes) => {
+            touch_warm_read(warm_tree_path(state, &tree.0), None);
+            bytes
+        }
+        Err(StorageError::NotFound) => tree_bytes_via_pack_then_loose(state, &tree.0).await?,
+        Err(e) => return Err(e.into()),
+    };
+    serde_json::from_slice(&bytes)
+        .map_err(|e| WsError::Backend(format!("tree {} does not parse: {e}", tree.0)))
+}
