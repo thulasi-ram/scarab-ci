@@ -168,6 +168,14 @@ fn route_list(routes: Routes) -> Routes {
         list_api_tokens, list_own_api_tokens, mint_api_token, mint_own_api_token, revoke_api_token,
         revoke_own_api_token,
     };
+    use crate::api::forge::connections::{
+        assign_connection_org, connection_preflight, create_connection, delete_connection,
+        github_app_info, list_connections, resync_connection,
+    };
+    use crate::api::forge::repos::{
+        available_repos, bind_repo, list_projects, org_repos, register_repo_webhook, unbind_repo,
+    };
+    use crate::api::forge::webhooks::{forgejo_webhook, github_webhook};
     use crate::api::runs::attach::{attach_step, debug_pod_step};
     use crate::api::runs::browse::{
         download_artifact, get_attempt_consumed, get_step_results, get_workspace_file,

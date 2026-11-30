@@ -13,6 +13,7 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::forge::repos::default_true;
 use crate::api::runs::rerun::rerun_outcome;
 use crate::base::people;
 use crate::base::policy_checkpoints;
@@ -21,7 +22,7 @@ use crate::govern::gate_rules::{
 };
 use crate::plugin;
 use crate::{
-    approval_handles, authorize_scoped_caller, current_gate_approvers, default_true,
+    approval_handles, authorize_scoped_caller, current_gate_approvers,
     is_environment_approval_gate, run_scope, ApiError, AppState,
 };
 
