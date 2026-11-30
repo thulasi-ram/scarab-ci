@@ -279,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // binary — one image, so server↔service version skew is structurally
     // impossible under one Helm release — but NOT the durable core. Since
     // ADR-0067 part 2 it DOES connect to the same Postgres (for derived,
-    // rebuildable rows: drain records, write ledgers — `workspaced::run`
+    // rebuildable rows: drain records, write ledgers — `workspaced::serve`
     // builds its own pool), but it NEVER migrates: the control plane owns
     // every table's DDL, so a Depot rolled ahead of the control plane cannot
     // half-migrate anything. That deployment-ordering property is what the
@@ -294,7 +294,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // below it to make the role a branch: a branch is something a future edit
     // can fall through.
     if matches!(config.role, Role::Workspace) {
-        return scarab_server::workspaced::run(&config).await;
+        return scarab_server::workspaced::serve(&config).await;
     }
 
     // The config gate guarantees the URL for every role (ADR-0048/ADR-0067),

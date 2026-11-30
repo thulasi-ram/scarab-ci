@@ -383,7 +383,7 @@ struct WorkspaceState {
     /// The control plane's Postgres (ADR-0067 part 2) — for the fence rows
     /// (`depot_drain_records`, `depot_fence_writes`) and the pack index
     /// (`depot_packs`, `depot_pack_members`), all derived and rebuildable,
-    /// all shared across replicas. Connected **lazily** ([`run`]) so a
+    /// all shared across replicas. Connected **lazily** ([`serve`]) so a
     /// database outage degrades exactly the fence-keyed routes — and turns
     /// durable-only reads into retryable 500s, never 404s — while the
     /// warm-served content path keeps answering; this role NEVER migrates.
@@ -404,7 +404,7 @@ struct WorkspaceState {
 
 /// Serve the workspace service. Called from the composition root **before** it
 /// touches Postgres, and it never returns to it.
-pub async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     debug_assert!(matches!(config.role, Role::Workspace));
     let ws = config.workspace.as_ref().ok_or_else(|| {
         // Unreachable: the config gate refuses `--role workspace` without a
@@ -552,7 +552,7 @@ async fn boot_probe_cold(cold: &S3Storage) -> Result<(), String> {
 /// something else.
 ///
 /// `db` (ADR-0067 part 2) is the pool holding the fence rows — drain records
-/// and write ledgers. A parameter for the same reason `cold` is: [`run`] builds
+/// and write ledgers. A parameter for the same reason `cold` is: [`serve`] builds
 /// it from the validated config (lazily), and the acceptance tests hand in a
 /// pool over a real, migrated throwaway database — two routers over two warm
 /// tempdirs sharing one pool IS the replicaCount > 1 test.
@@ -591,7 +591,7 @@ pub fn router_with_pack_linger(
     .map(|(router, _)| router)
 }
 
-/// [`router_with_pack_linger`], also handing back the state — for [`run`],
+/// [`router_with_pack_linger`], also handing back the state — for [`serve`],
 /// whose graceful-shutdown path aborts every open pack writer (git-bug
 /// ad79c90: a dropped multipart upload never sends its abort, and on real S3
 /// the staged parts bill until the bucket lifecycle rule collects them).
@@ -753,7 +753,7 @@ fn open_state(
         warm_used_bytes: Arc::new(AtomicU64::new(0)),
         db,
         packs: Arc::new(Mutex::new(BTreeMap::new())),
-        // The rollout default (ticket 52ef3aa). `run` overrides it from
+        // The rollout default (ticket 52ef3aa). `serve` overrides it from
         // `SCARAB_DEPOT_BLOB_AUTHZ` via `router_and_state`; tests flip it
         // through `set_mode`.
         blob_allow: Arc::new(BlobAllowlist::new(BlobAuthzMode::Log)),
@@ -10055,7 +10055,7 @@ mod tests {
         );
     }
 
-    /// [`run`] itself fails closed: a cold store that cannot take a write never
+    /// [`serve`] itself fails closed: a cold store that cannot take a write never
     /// serves (ADR-0067 part 1 — replacing the old behaviour where any
     /// configured store, writable or not, was taken on faith and the first
     /// drain discovered the truth).
@@ -10131,7 +10131,7 @@ mod tests {
             oauth_server: None,
         };
 
-        let err = run(&config)
+        let err = serve(&config)
             .await
             .expect_err("a cold store that cannot take a write must refuse boot");
         // Restore the mode so the TempDir can clean itself up.
