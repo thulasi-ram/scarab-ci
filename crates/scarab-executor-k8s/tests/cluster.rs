@@ -269,7 +269,7 @@ fn tier_var(name: &str) -> String {
 ///
 /// So: once the tier is opted in ([`enter_tier`]), absent workspace configuration
 /// **panics**. Mirrors `SCARAB_TEST_REQUIRE_PG` in
-/// `crates/scarab-server/tests/common/mod.rs` — with one deliberate difference:
+/// `crates/scarab-server/tests/server/common/mod.rs` — with one deliberate difference:
 /// there is no second opt-out var, because a second var is how this failed the
 /// first time.
 struct WorkspaceFixture {

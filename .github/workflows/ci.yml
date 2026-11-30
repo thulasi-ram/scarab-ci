@@ -322,7 +322,7 @@ jobs:
       - name: Fail on unformatted Rust
         run: cargo fmt --all -- --check
       # Full-route coverage is asserted by the test suite
-      # (step_up_routes.rs::route_table_equals_the_openapi_spec); this job gates DRIFT:
+      # (crates/scarab-server/tests/server/auth/step_up/routes.rs::route_table_equals_the_openapi_spec); this job gates DRIFT:
       # the committed openapi.json must equal the generated one.
       - name: Regenerate the spec
         run: cargo run -p scarab-server -- --emit-openapi openapi.json

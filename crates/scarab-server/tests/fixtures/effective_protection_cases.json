@@ -1,5 +1,5 @@
 {
-  "about": "How the server merges an Environment's baseline with one Project's overlay into the effective rules (scarab_project::effective_protection, served as EffectiveProtectionDto). Read by crates/scarab-server/tests/effective_protection_cases.rs, which checks the server's merge gives each `effective`, and by ui/scarab-web-ui/src/mock.test.ts, which checks the UI mock's copy of the merge gives the same. `baseline` is in the shape GET returns `protection`; `overlay` in the shape of an overlay, or null for none.",
+  "about": "How the server merges an Environment's baseline with one Project's overlay into the effective rules (scarab_project::effective_protection, served as EffectiveProtectionDto). Read by crates/scarab-server/tests/server/environments/effective_protection_cases.rs, which checks the server's merge gives each `effective`, and by ui/scarab-web-ui/src/mock.test.ts, which checks the UI mock's copy of the merge gives the same. `baseline` is in the shape GET returns `protection`; `overlay` in the shape of an overlay, or null for none.",
   "cases": [
     {
       "name": "a permissive baseline and no overlay",

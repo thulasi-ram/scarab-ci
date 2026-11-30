@@ -1,6 +1,6 @@
 //! LIVE Forgejo onboarding, end to end (git-bug 3863d5e).
 //!
-//! `scarab-server/tests/connections.rs::onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run`
+//! `scarab-server/tests/server/forge/connections.rs::onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run`
 //! makes exactly this claim against a `FakeForge` — a fake built from what we
 //! *believe* Forgejo does. One of those beliefs (a hook created without
 //! `config.secret`) was wrong and shipped. This is the same claim, driven against

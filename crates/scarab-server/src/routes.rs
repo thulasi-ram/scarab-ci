@@ -12,7 +12,7 @@
 //! (fail-closed).
 //!
 //! There is deliberately no `.any(...)`, no `.route(...)` escape hatch and no
-//! nesting: `tests/step_up_routes.rs` scans the sources for `.route(` outside
+//! nesting: `tests/server/auth/step_up/routes.rs` scans the sources for `.route(` outside
 //! this file.
 
 use std::sync::OnceLock;

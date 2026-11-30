@@ -266,7 +266,7 @@ cd ui/scarab-web-ui && npm run gen && npm run typecheck
 ```
 
 Full-route coverage is enforced by the test
-`route_table_equals_the_openapi_spec` (`crates/scarab-server/tests/step_up_routes.rs`):
+`route_table_equals_the_openapi_spec` (`crates/scarab-server/tests/server/auth/step_up/routes.rs`):
 a registered route missing from the spec (no `#[utoipa::path]` annotation),
 or a spec operation with no route, fails the suite.
 
