@@ -44,6 +44,9 @@ use crate::govern::gate_rules::{
     library_yanked_message, not_eligible_message, policy_denied_message, refuse_yanked_step,
     sandbox_message, unknown_environment_message, RejectGateRequest,
 };
+pub use api::runs::run_origin;
+use api::runs::{refused_runs, run_gate_view};
+pub use api::{fork_run_approval, policies, secret_match};
 use base::policy_checkpoints;
 pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
@@ -54,6 +57,7 @@ pub use exec::{
     forge_token, infra_observer, log_ledger, log_tail, retention, secret_executor, step_pods,
 };
 pub use govern::{libraries, org_environments};
+pub use launch::{followups, schedules};
 pub use logs::log_stream;
 pub use scarab_forge::is_reserved_org;
 use serve::routes;
@@ -110,31 +114,21 @@ use scarab_engine::{
 };
 use scarab_identity::{Action, Principal, Session};
 
+pub mod api;
 pub mod base;
 pub mod depot;
 pub mod exec;
-pub mod followups;
 pub mod govern;
+pub mod launch;
 pub mod logs;
 /// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
 /// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
 pub mod plugin;
-/// ADR-0075: the Policy API — org Policies, Project typed settings, the
-/// decision logs and the policy test API.
-pub mod policies;
-mod refused_runs;
-/// Slice b, criterion 5: the Run page's gate resolution per step.
-mod run_gate_view;
-pub mod run_origin;
-pub mod schedules;
 pub mod serve;
 #[doc(hidden)]
 pub mod test_support;
 pub use serve::routes::route_table;
 pub use step_up::guard::RouteEntry;
-/// An org's Fork Run approval setting (ADR-0086 §9).
-pub mod fork_run_approval;
-pub mod secret_match;
 pub mod step_up;
 
 pub use exec::infra_observer::{live_fences, InfraObserver};

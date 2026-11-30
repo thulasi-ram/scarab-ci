@@ -1,0 +1,11 @@
+//! The handlers of the public API, grouped by area. `serve::routes` registers
+//! them; nothing below this layer calls them.
+
+/// An org's Fork Run approval setting (ADR-0086 §9).
+pub mod fork_run_approval;
+/// ADR-0075: the Policy API — org Policies, Project typed settings, the
+/// decision logs and the policy test API.
+pub mod policies;
+/// Runs: create, read, logs, rerun, gates, results and the Run page views.
+pub mod runs;
+pub mod secret_match;

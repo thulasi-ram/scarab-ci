@@ -22,11 +22,12 @@ use axum::http::Method;
 use axum::routing::MethodRouter;
 use axum::Router;
 
+use crate::api::policies as pol;
 use crate::govern::libraries as lib;
 use crate::govern::org_environments as oe;
 use crate::step_up::guard::RouteEntry;
 use crate::step_up::ops::{self, Op};
-use crate::{policies as pol, AppState};
+use crate::AppState;
 
 /// The router under construction plus its classification table, built in
 /// lockstep so neither can have an entry the other lacks.
@@ -302,24 +303,24 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/orgs/{org}/security/leak-checks",
             &ops::SECURITY_READ,
-            crate::secret_match::get_leak_check_limits,
+            crate::api::secret_match::get_leak_check_limits,
         )
         .put(
             "/v1/orgs/{org}/security/leak-checks",
             &ops::LEAK_CHECK_LIMITS_PUT,
-            crate::secret_match::put_leak_check_limits,
+            crate::api::secret_match::put_leak_check_limits,
         )
         // An org's Fork Run approval setting (ADR-0086 §9): members read
         // it, admins change it from a browser.
         .get(
             "/v1/orgs/{org}/security/fork-run-approval",
             &ops::SETTINGS_READ,
-            crate::fork_run_approval::get_fork_run_approval,
+            crate::api::fork_run_approval::get_fork_run_approval,
         )
         .put(
             "/v1/orgs/{org}/security/fork-run-approval",
             &ops::FORK_RUN_APPROVAL_PUT,
-            crate::fork_run_approval::put_fork_run_approval,
+            crate::api::fork_run_approval::put_fork_run_approval,
         )
         .post(
             "/v1/orgs/{org}/members/{id}/passkeys/reset",
@@ -380,7 +381,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/repos/{org}/{repo}/schedules",
             &ops::REPO_READ,
-            crate::schedules::list_schedules,
+            crate::launch::schedules::list_schedules,
         )
         .post("/v1/runs", &ops::RUN_CREATE, create_run)
         .get("/v1/runs", &ops::RUN_READ, list_runs)
@@ -556,7 +557,7 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/secrets/match",
             &ops::SECRET_MATCH,
-            crate::secret_match::org_secret_match,
+            crate::api::secret_match::org_secret_match,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}",

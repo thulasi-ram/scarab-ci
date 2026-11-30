@@ -1,0 +1,6 @@
+//! Starting a Run: reading the pipeline, admission, persisting the Run, and
+//! the triggers that start one (a forge event, a dispatch, a schedule, an
+//! upstream Run).
+
+pub mod followups;
+pub mod schedules;
