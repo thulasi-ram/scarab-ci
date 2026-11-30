@@ -2,7 +2,7 @@
 //! onto the Pod Scarab built, and refusing a layer that would change what
 //! Scarab owns.
 
-use crate::author_overlay::{author_overlay_refusals, AuthorOverlayConfig};
+use crate::author_overlay::{self, author_overlay_refusals, AuthorOverlayConfig};
 use crate::names::{
     RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
     WORKSPACE_INIT_CONTAINER,

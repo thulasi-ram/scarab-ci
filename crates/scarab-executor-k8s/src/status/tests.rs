@@ -7,7 +7,6 @@ use crate::names::{
     WORKSPACE_INIT_CONTAINER,
 };
 use crate::status::settle::{results_settled_state, settled_state};
-use crate::test_support::NOW;
 use k8s_openapi::api::core::v1::Pod;
 use scarab_engine::ports::{ExecState, FailureClass};
 

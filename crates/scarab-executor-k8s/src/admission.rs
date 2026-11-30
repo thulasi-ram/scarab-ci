@@ -145,7 +145,6 @@ mod tests {
     use crate::executor::K8sExecutor;
     use crate::test_support::{busybox, step_with_attempt};
     use scarab_engine::{ExecError, Executor};
-    use std::sync::Arc;
 
     // The API server's text for a Pod Security denial (the pod-security
     // admission plugin's `violates PodSecurity %q: %s`, prefixed with the

@@ -362,7 +362,7 @@ mod tests {
     use crate::resources::helper_resource_requirements;
     use crate::test_support::{busybox, sample_fetch, step_with_attempt};
     use crate::workspace_token;
-    use k8s_openapi::api::core::v1::{Container, Pod, ServiceSpec};
+    use k8s_openapi::api::core::v1::{Container, Pod};
     use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
     use scarab_engine::StepSpec;
 

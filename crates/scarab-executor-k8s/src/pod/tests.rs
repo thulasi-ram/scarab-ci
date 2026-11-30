@@ -14,7 +14,7 @@ use crate::pod::workspace::{
     WORKSPACE_VOLUME,
 };
 use crate::resources::step_container_resources;
-use crate::test_support::{busybox, pod_for, sample_fetch, sandbox_config, step_with_attempt};
+use crate::test_support::{busybox, sample_fetch, sandbox_config, step_with_attempt};
 use crate::{cache_home, workspace_token};
 use k8s_openapi::api::core::v1::{Container, EnvVar, ResourceRequirements, VolumeMount};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;

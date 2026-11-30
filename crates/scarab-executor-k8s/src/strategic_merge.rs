@@ -2,7 +2,6 @@
 //! merge by their key (containers by name, env by name) and other values
 //! replace.
 
-use k8s_openapi::api::core::v1::{Container, Pod, PodSpec};
 
 /// Where in a Pod a [`strategic_merge`] is working; it decides how a list merges.
 #[derive(Clone, Copy)]

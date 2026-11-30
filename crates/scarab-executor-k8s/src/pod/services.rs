@@ -360,7 +360,6 @@ mod tests {
     use super::{build_network_policy, build_service, build_service_pod, service_resource_name};
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
-    use k8s_openapi::api::core::v1::ServiceSpec;
     use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 
     // ADR-0058: a declared sidecar service is injected as a native sidecar

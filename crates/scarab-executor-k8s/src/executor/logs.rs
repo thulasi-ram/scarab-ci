@@ -207,10 +207,10 @@ fn follow_params(container: &str, from: LogFrom) -> LogParams {
 mod tests {
     use super::{container_log_state, follow_params, has_node};
     use crate::executor::K8sExecutor;
-    use crate::names::{pod_name, STEP_CONTAINER};
+    use crate::names::{pod_name, STEP_CONTAINER, VALUE_LEDGER_LABEL};
     use crate::test_support::step_with_attempt;
     use k8s_openapi::api::core::v1::Pod;
-    use scarab_engine::ports::{LogChunks, LogFrom, LogSourceState};
+    use scarab_engine::ports::{LogFrom, LogSourceState};
     use scarab_engine::{ExecError, Executor};
 
     /// git-bug 1dee2f3: a Pod waiting for a node has no `nodeName`; the log

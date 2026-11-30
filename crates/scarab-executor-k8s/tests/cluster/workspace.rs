@@ -2,7 +2,7 @@
 //! through the CAS, declared outputs, missing inputs, and debug Pods.
 
 use crate::support::{
-    busybox_spec, enter_tier, kube_client, poll_to_terminal, step_run_of, unique_run,
+    busybox_spec, enter_tier, kube_client, poll_to_terminal, step, step_run_of, unique_run,
     workspace_fixture,
 };
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
