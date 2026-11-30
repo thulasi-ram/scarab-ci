@@ -9,12 +9,13 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::runs::results::refuse_nul_reason;
 use crate::base::run_facts::run_status_name;
 use crate::launch::dispatch::dispatch_run_via;
 use crate::launch::governance::{admit_k8s_overlay, admit_step_grants, placement_profile_refusals};
 use crate::launch::origin::new_run_id;
 use crate::launch::persist::{end_run_creation, DispatchKind};
-use crate::{authorize_scoped_caller, refuse_nul_reason, ApiError, AppState};
+use crate::{authorize_scoped_caller, ApiError, AppState};
 
 /// `POST /v1/runs` body: an inline pipeline to run immediately, plus any launch
 /// parameters declared by the pipeline's `interface`.

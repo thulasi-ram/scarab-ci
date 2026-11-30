@@ -161,6 +161,7 @@ fn route_list(routes: Routes) -> Routes {
     };
     use crate::api::runs::catalog::{list_pipelines, list_refs, pipeline_interface};
     use crate::api::runs::create::{create_run, dispatch};
+    use crate::api::runs::gates::{approve_gate, reject_gate, release_gate_external};
     use crate::api::runs::logs::{
         get_logs, get_service_logs, get_service_logs_raw, get_services, get_step_logs,
         get_step_logs_raw,
@@ -169,6 +170,7 @@ fn route_list(routes: Routes) -> Routes {
     use crate::api::runs::rerun::{
         cancel_run, pin_run_snapshots, rerun_plan, rerun_step, retry_step, unpin_run_snapshots,
     };
+    use crate::api::runs::results::ingest_step_results;
     use crate::step_up::ceremony;
     use crate::*;
     routes
