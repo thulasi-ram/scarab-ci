@@ -24,7 +24,22 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{cel, ParamSpec, ParamType, ValueSource};
+use crate::cel;
+use crate::params::{ParamSpec, ParamType};
+
+/// Where a value that a template reads comes from (ADR-0076), for the checks
+/// that treat a value from outside differently from the Pipeline's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueSource {
+    /// Written in the Pipeline or a library file: a literal, a `matrix`
+    /// coordinate, a literal `with:` value or an input's default.
+    Pipeline,
+    /// From outside those files: a Run's launch parameters, which whoever
+    /// dispatches the Run supplies, a Step's results, a trigger event's
+    /// fields, and a library input whose caller's `with:` template reads any
+    /// of these, however many callers out.
+    Outside,
+}
 
 /// The names a Step's templates read, and where each value comes from.
 ///

@@ -1,4 +1,5 @@
-//! Launch-parameter coercion + resolution (ADR-0043).
+//! A pipeline's interface (its typed inputs and its outputs) and
+//! launch-parameter coercion + resolution (ADR-0043).
 //!
 //! A pipeline's [`Interface::inputs`](crate::Interface) declares typed launch
 //! parameters ([`ParamSpec`]). A caller supplies raw values (a launch `params`
@@ -14,7 +15,247 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{cel, Interface, ParamSpec, ParamType, PipelineError};
+use serde::{Deserialize, Serialize};
+
+use crate::cel;
+use crate::diagnostic::PipelineError;
+
+/// A pipeline's reuse / launch interface (ADR-0038, ADR-0043) — its explicit
+/// contract with an `invoke:` caller *and* with a launch (`POST /v1/runs`,
+/// manual dispatch). `inputs` are the **typed launch parameters** the caller
+/// supplies (via `with:` for an invoke, or a launch `params` map); `outputs` are
+/// the names the pipeline exposes, each of which must be one of its step ids.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interface {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ParamSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<OutputSpec>,
+}
+
+impl Interface {
+    pub fn is_empty(&self) -> bool {
+        self.inputs.is_empty() && self.outputs.is_empty()
+    }
+
+    /// The declared output names, in order.
+    pub fn output_names(&self) -> Vec<String> {
+        self.outputs.iter().map(|o| o.name.clone()).collect()
+    }
+}
+
+/// One output an [`Interface`] declares (ADR-0076 §7). A library names one of
+/// its Step ids, whose results a caller reads; a plugin gate names a value
+/// its plugin returns when it releases the gate, of the declared `type`. A
+/// bare string is `{ name, type: string }`, and is written back as one, so a
+/// library's interface reads as it always did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSpec {
+    pub name: String,
+    /// The type a plugin gate's value must have: `string`, `boolean` or
+    /// `number`. Only a plugin gate's outputs are typed; a library output
+    /// is a Step's results and is always `string`.
+    pub r#type: ParamType,
+    pub description: Option<String>,
+}
+
+impl OutputSpec {
+    /// A `string` output named `name`.
+    pub fn named(name: impl Into<String>) -> Self {
+        OutputSpec {
+            name: name.into(),
+            r#type: ParamType::String,
+            description: None,
+        }
+    }
+}
+
+impl Serialize for OutputSpec {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        if self.r#type == ParamType::String && self.description.is_none() {
+            return serializer.serialize_str(&self.name);
+        }
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("type", &self.r#type)?;
+        if let Some(d) = &self.description {
+            map.serialize_entry("description", d)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for OutputSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            name: String,
+            #[serde(rename = "type", default)]
+            r#type: ParamType,
+            #[serde(default)]
+            description: Option<String>,
+        }
+        /// Dispatched on the shape, like [`ParamSpec`], so a misspelled key
+        /// is named in the error.
+        struct FormVisitor;
+        impl<'de> serde::de::Visitor<'de> for FormVisitor {
+            type Value = OutputSpec;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an output name, or an output map with a `name`")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<OutputSpec, E> {
+                Ok(OutputSpec::named(v))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<OutputSpec, A::Error> {
+                let f = Full::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(OutputSpec {
+                    name: f.name,
+                    r#type: f.r#type,
+                    description: f.description,
+                })
+            }
+        }
+        deserializer.deserialize_any(FormVisitor)
+    }
+}
+
+/// The declared type of a launch parameter (ADR-0043) — a **closed vocabulary**
+/// so a supplied value can be coerced to a known shape and validated
+/// fail-closed. Serialized lowercase (`string`, `boolean`, `number`, `choice`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamType {
+    /// A free-form string (the default, and what a bare-string input becomes).
+    #[default]
+    String,
+    /// A boolean; `"true"`/`"false"`/`"yes"`/`"no"` string forms coerce.
+    Boolean,
+    /// A JSON number; numeric string forms coerce.
+    Number,
+    /// A string constrained to one of a fixed `options` list.
+    Choice,
+}
+
+/// A single typed launch parameter (ADR-0043). Backward compatible with the
+/// bare-name inputs of ADR-0038: a YAML/JSON **string** deserializes to
+/// `ParamSpec { name, type: string, required: true, .. }`, while a **map**
+/// deserializes to the full form. Serialization always emits the map form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParamSpec {
+    /// The parameter name — must be env-safe (`SCARAB_PARAM_<NAME>`).
+    pub name: String,
+    /// The declared type. Defaults to [`ParamType::String`].
+    #[serde(rename = "type")]
+    pub r#type: ParamType,
+    /// Whether the caller must supply a value. Defaults to `true`. An optional
+    /// param (`required: false`) **must** carry a `default` — this makes the
+    /// resolved parameter set *total* (ADR-0043).
+    pub required: bool,
+    /// A default value, used when an optional param is not supplied. Mandatory
+    /// for `required: false`; nonsensical (and rejected) for `required: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+    /// For `type: choice`, the allowed values (non-empty). A supplied value must
+    /// be a string in this list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    /// An optional CEL predicate over the resolved value (bound as `value`),
+    /// evaluated at resolve time; `false`/non-bool fails the launch fail-closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validate: Option<String>,
+    /// Human-facing description (for a later describe/catalog surface).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ParamSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        /// The full map form; every field defaulted so a partial map fills in.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            name: String,
+            #[serde(rename = "type", default)]
+            r#type: ParamType,
+            #[serde(default = "default_true")]
+            required: bool,
+            #[serde(default)]
+            default: Option<serde_json::Value>,
+            #[serde(default)]
+            options: Option<Vec<String>>,
+            #[serde(default)]
+            validate: Option<String>,
+            #[serde(default)]
+            description: Option<String>,
+        }
+
+        /// Dispatched on the input's SHAPE rather than by `#[serde(untagged)]`,
+        /// which is what the bare-string/map choice actually is. Untagged tries
+        /// both arms and, on failure, reports only "data did not match any
+        /// variant" — swallowing the `deny_unknown_fields` message that names
+        /// the misspelled key, which is the whole point of denying. A string is
+        /// a string and a map is a map; there is nothing to guess.
+        struct FormVisitor;
+        impl<'de> serde::de::Visitor<'de> for FormVisitor {
+            type Value = ParamSpec;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a parameter name, or a parameter map with a `name`")
+            }
+            /// Backward-compat with ADR-0038's bare-name inputs.
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ParamSpec, E> {
+                Ok(ParamSpec {
+                    name: v.to_string(),
+                    r#type: ParamType::String,
+                    required: true,
+                    default: None,
+                    options: None,
+                    validate: None,
+                    description: None,
+                })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<ParamSpec, A::Error> {
+                let f = Full::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(ParamSpec {
+                    name: f.name,
+                    r#type: f.r#type,
+                    required: f.required,
+                    default: f.default,
+                    options: f.options,
+                    validate: f.validate,
+                    description: f.description,
+                })
+            }
+        }
+        deserializer.deserialize_any(FormVisitor)
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Is `s` a valid identifier (`[A-Za-z_][A-Za-z0-9_]*`)? Used to keep declared
+/// input names env-var-safe.
+pub(crate) fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 
 fn param_err(msg: impl Into<String>) -> PipelineError {
     PipelineError::Param(msg.into())
@@ -180,7 +421,7 @@ pub fn stringify(v: &serde_json::Value) -> String {
 pub fn validate_param_specs(specs: &[ParamSpec], label: &str, diagnostics: &mut Vec<String>) {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for p in specs {
-        if !crate::is_identifier(&p.name) {
+        if !is_identifier(&p.name) {
             diagnostics.push(format!(
                 "{label}: parameter `{}` is not a valid identifier (must be env-safe)",
                 p.name

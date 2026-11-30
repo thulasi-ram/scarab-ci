@@ -1,4 +1,5 @@
-//! The parts of a compile error a reader acts on, read back from its text.
+//! The error a compile returns ([`PipelineError`]), and the parts of a
+//! compile error a reader acts on, read back from its text.
 //!
 //! The compiler reports each problem as one line of text (see
 //! [`PipelineError::Validation`](crate::PipelineError::Validation)). The
@@ -11,6 +12,21 @@
 //! [`DiagnosticKind::Other`] with only its message, and possibly its Step.
 
 use serde::Serialize;
+
+/// Errors from compilation / validation.
+#[derive(Debug, thiserror::Error)]
+pub enum PipelineError {
+    #[error("yaml parse error: {0}")]
+    Parse(String),
+    #[error("pipeline validation failed:\n  - {}", .0.join("\n  - "))]
+    Validation(Vec<String>),
+    #[error("cel error: {0}")]
+    Cel(String),
+    /// A launch-parameter coercion / resolution failure (ADR-0043). Carries a
+    /// caller-facing message; composed per-param by [`params::resolve_params`].
+    #[error("{0}")]
+    Param(String),
+}
 
 /// Which check wrote a compile error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

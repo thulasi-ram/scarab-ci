@@ -1,0 +1,304 @@
+//! Checking a library's interface and the `with:` values a caller passes it.
+
+use crate::ir::PipelineIr;
+use crate::params::{ParamSpec, ParamType};
+use crate::step::{matrix_input_name, MatrixDimension, ReadyProbe, StepSpec};
+use crate::{cel, params};
+use std::collections::BTreeSet;
+
+/// Validate an invoke step against its library's reuse [`Interface`] (ADR-0038):
+/// every required input present, no unknown extras, every exposed output naming a
+/// real library step, and no sibling referencing an output the library does not
+/// expose. Reports every problem it finds (does not short-circuit).
+pub(crate) fn validate_interface(
+    step: &StepSpec,
+    key: &str,
+    lib: &PipelineIr,
+    siblings: &[StepSpec],
+    diagnostics: &mut Vec<String>,
+) {
+    let iface = &lib.interface;
+
+    // Declared param specs must be well-formed (env-safe names, sensible
+    // required/default/choice, a parsable `validate:`) — ADR-0043 §2.
+    params::validate_param_specs(&iface.inputs, &format!("library `{key}`"), diagnostics);
+    // A default is a plain value. Only the caller's `with:` holds a template
+    // the compiler renders; a `${{` in a default would reach the Step as
+    // text, which is never what its author meant.
+    for p in &iface.inputs {
+        if p.default
+            .as_ref()
+            .is_some_and(|d| d.to_string().contains("${{"))
+        {
+            diagnostics.push(format!(
+                "library `{key}`: input `{}` has a default holding `${{{{ … }}}}`; a default \
+                 is a plain value, and only the caller's `with:` may hold an expression",
+                p.name
+            ));
+        }
+    }
+
+    // An input that reaches a Step with `forge_token`, `registry_auth` or a
+    // `security.sandbox` must be a value the library can check (ADR-0076 §2,
+    // ADR-0018 amendment of 2026-11-12): a free string would let the caller
+    // write into a Step that holds a credential or runs with seccomp off.
+    for (name, lib_step, what) in guarded_input_reads(lib) {
+        let Some(p) = iface.inputs.iter().find(|p| p.name == name) else {
+            continue; // an undeclared input is reported where it is read
+        };
+        if p.r#type == ParamType::String && p.validate.is_none() {
+            diagnostics.push(format!(
+                "library `{key}`: input `{name}` reaches step `{lib_step}`, which has \
+                 {what}; declare it as a `boolean`, a `number`, a `choice`, or a \
+                 `string` with a `validate:` rule"
+            ));
+        }
+    }
+
+    check_with(
+        step,
+        &format!("library `{key}`"),
+        &iface.inputs,
+        diagnostics,
+    );
+    // Each exposed output must name a real library step.
+    let lib_ids: BTreeSet<&str> = lib.steps.iter().map(|s| s.id.as_str()).collect();
+    for out in &iface.outputs {
+        let name = &out.name;
+        // A library output is a Step's results: nothing checks a type on
+        // it, so declaring one would promise what is not kept.
+        if out.r#type != ParamType::String {
+            diagnostics.push(format!(
+                "step `{}`: library `{key}` declares output `{name}` as `{}`; a library \
+                 output names a Step and is not typed (only a plugin gate's outputs are)",
+                step.id,
+                serde_json::to_value(out.r#type)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default()
+            ));
+        }
+        if !lib_ids.contains(name.as_str()) {
+            diagnostics.push(format!(
+                "step `{}`: library `{key}` exposes output `{name}` but has no step `{name}`",
+                step.id
+            ));
+        }
+    }
+    // Output references (ADR-0041): a sibling reads an exposed output as
+    // `${{ outputs.<invoke-id>.<name> }}`. Validate each reference — undeclared
+    // output, referencing without `needs`, or referencing a matrixed invoke
+    // (ambiguous per-coordinate) — at compile.
+    let exposed: BTreeSet<&str> = iface.outputs.iter().map(|o| o.name.as_str()).collect();
+    let matrixed = step.matrix.is_some();
+    for t in siblings {
+        if t.id == step.id {
+            continue;
+        }
+        for text in interpolatable_strings(t) {
+            for i in cel::scan_interpolations(text).0 {
+                let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+                    continue;
+                };
+                let fields = reads
+                    .into_iter()
+                    .filter(|r| r.var == "outputs" && r.first.as_deref() == Some(step.id.as_str()))
+                    .filter_map(|r| r.second);
+                for field in fields {
+                    if matrixed {
+                        diagnostics.push(format!(
+                            "step `{}`: references output `outputs.{}.{field}` of a matrixed invoke — per-coordinate output references are not supported (ADR-0041)",
+                            t.id, step.id
+                        ));
+                    } else if !exposed.contains(field.as_str()) {
+                        diagnostics.push(format!(
+                            "step `{}`: references undeclared output `outputs.{}.{field}` (library `{key}` exposes: [{}])",
+                            t.id,
+                            step.id,
+                            iface.output_names().join(", ")
+                        ));
+                    } else if !t.needs.0.contains(&step.id) {
+                        // The value is only guaranteed to exist at launch if `t`
+                        // depends on the invoke (ADR-0041 §4).
+                        diagnostics.push(format!(
+                            "step `{}`: reads `outputs.{}.{field}` but does not `needs: [{}]`",
+                            t.id, step.id, step.id
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Check an invoke step's `with:` against the inputs its target declares
+/// (`what` names the target in messages): every required input present, a
+/// literal that converts to its type, and no unknown extras.
+pub(crate) fn check_with(
+    step: &StepSpec,
+    what: &str,
+    inputs: &[ParamSpec],
+    diagnostics: &mut Vec<String>,
+) {
+    // Every required input must be supplied; a literal value must coerce to
+    // the declared type (and be a valid choice / pass `validate:`); no unknown
+    // extras. A template is converted and checked when a Step launches.
+    // Optional inputs (a `default`) may be omitted — the default is bound.
+    for p in inputs {
+        match step.with.get(&p.name) {
+            None => {
+                if p.required {
+                    diagnostics.push(format!(
+                        "step `{}`: missing required input `{}` for {what}",
+                        step.id, p.name
+                    ));
+                }
+            }
+            Some(raw) if raw.contains("${{") => {}
+            Some(raw) => {
+                // `with:` values are authored as strings; coerce to the type.
+                let supplied = serde_json::Value::String(raw.clone());
+                if let Err(e) = params::resolve_one(p, &supplied) {
+                    diagnostics.push(format!(
+                        "step `{}`: input `{}` for {what}: {e}",
+                        step.id, p.name
+                    ));
+                }
+            }
+        }
+    }
+    for k in step.with.keys() {
+        if !inputs.iter().any(|p| &p.name == k) {
+            diagnostics.push(format!(
+                "step `{}`: unknown input `{k}` ({what} declares inputs: [{}])",
+                step.id,
+                inputs
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+}
+
+/// What a Step holds that its inputs must be checked for: `forge_token`,
+/// a `security.sandbox` or `registry_auth`, named as a message names it;
+/// `None` for a Step with none of them.
+fn guarded_by(step: &StepSpec) -> Option<&'static str> {
+    if step.forge_token.is_some() {
+        Some("`forge_token`")
+    } else if step.sandbox().is_some() {
+        Some("`security.sandbox`")
+    } else if step.registry_auth {
+        Some("`registry_auth`")
+    } else {
+        None
+    }
+}
+
+/// Each `(input, step, what)` where a library Step with `forge_token`, a
+/// sandbox or `registry_auth` ([`guarded_by`], named by `what`) reads
+/// `inputs.<input>` in its image, command or env, or takes a matrix
+/// dimension's values from it, once per pair. A read of `inputs` whole
+/// counts as a read of every input.
+fn guarded_input_reads(lib: &PipelineIr) -> BTreeSet<(String, String, &'static str)> {
+    let mut out = BTreeSet::new();
+    for step in &lib.steps {
+        let Some(what) = guarded_by(step) else {
+            continue;
+        };
+        // A matrix dimension's values from an input are the Step's
+        // `matrix`, which its templates read.
+        for dim in step.matrix.iter().flat_map(|m| m.dimensions.values()) {
+            if let Some(name) = match dim {
+                MatrixDimension::Input(text) => matrix_input_name(text),
+                MatrixDimension::Values(_) => None,
+            } {
+                out.insert((name, step.id.clone(), what));
+            }
+        }
+        let mut texts: Vec<&str> = vec![step.image.as_str()];
+        texts.extend(step.command.iter().map(String::as_str));
+        texts.extend(step.env.iter().map(|(_, v)| v.as_str()));
+        for text in texts {
+            for i in cel::scan_interpolations(text).0 {
+                let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+                    continue;
+                };
+                for r in reads.into_iter().filter(|r| r.var == "inputs") {
+                    match r.first {
+                        Some(name) => {
+                            out.insert((name, step.id.clone(), what));
+                        }
+                        None => {
+                            for p in &lib.interface.inputs {
+                                out.insert((p.name.clone(), step.id.clone(), what));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The step strings that may carry `${{ … }}` interpolations (image, command,
+/// env values, and an invoke step's `with:` values, which its library's Steps
+/// render) — the surfaces scanned for invoke-output references.
+pub(crate) fn interpolatable_strings(step: &StepSpec) -> Vec<&str> {
+    let mut out: Vec<&str> = vec![step.image.as_str()];
+    out.extend(step.command.iter().map(String::as_str));
+    out.extend(step.env.iter().map(|(_, v)| v.as_str()));
+    out.extend(step.with.values().map(String::as_str));
+    out
+}
+
+/// Is `s` an RFC-1123 DNS label (lowercase alnum + interior `-`, ≤63 chars)? A
+/// shared service's name is used verbatim as a k8s Service name / cluster DNS
+/// hostname (ADR-0058), so it must be a valid label.
+pub(crate) fn is_dns_label(s: &str) -> bool {
+    if s.is_empty() || s.len() > 63 {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    s.chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Validate a service `ready:` probe (ADR-0058), shared by the per-Step sidecar
+/// and pipeline-level shared-service paths. `ctx` is the diagnostic prefix (e.g.
+/// `` step `test` `` or `` service `db` ``). Absent probe = nothing to check.
+pub(crate) fn validate_ready_probe(
+    ready: &Option<ReadyProbe>,
+    ctx: &str,
+    diagnostics: &mut Vec<String>,
+) {
+    let Some(ready) = ready else { return };
+    // Exactly one of tcp/exec/http (a probe with none set is meaningless; more
+    // than one is ambiguous).
+    if ready.forms_set() != 1 {
+        diagnostics.push(format!(
+            "{ctx}: a service `ready` probe must set exactly one of `tcp`/`exec`/`http`"
+        ));
+    }
+    if ready.tcp == Some(0) {
+        diagnostics.push(format!(
+            "{ctx}: a service `ready.tcp` port must be greater than zero"
+        ));
+    }
+    if ready.http.as_ref().is_some_and(|h| h.port == 0) {
+        diagnostics.push(format!(
+            "{ctx}: a service `ready.http.port` must be greater than zero"
+        ));
+    }
+}
+
+/// The characters a matrix value taken from an input may not hold: each
+/// would break the Step's id (`<step>[<dim>=<value>]`) or a coordinate key
+/// of `placement_profiles`. A `/` is allowed (`linux/amd64`).
+pub(crate) const MATRIX_INPUT_VALUE_FORBIDDEN: [char; 4] = ['[', ']', ',', '='];

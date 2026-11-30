@@ -1,0 +1,565 @@
+//! The pipeline IR (ADR-0009): the validated, versioned form a Pipeline file
+//! compiles to ([`PipelineIr`]), its triggers and concurrency, and the rules
+//! about its values that the compiler and the launch path share (library
+//! names, step ids in URLs, the env names Scarab sets).
+
+use crate::params::Interface;
+use crate::step::{is_false, OriginEntry, OriginKind, Resources, SharedServiceSpec, StepSpec};
+use serde::{Deserialize, Serialize};
+
+/// Current schema version emitted by the compiler. Runs are self-describing
+/// (ADR-0022): the IR carries this so an engine can reason about older Runs.
+///
+/// Bumped to `2` for ADR-0043: `interface.inputs` grew from a list of bare
+/// parameter names into a list of typed [`ParamSpec`]s. Old IRs (`ir_version:
+/// 1`, bare-string inputs) still load — the custom [`ParamSpec`] deserialize
+/// accepts a bare string as `{ name, type: string, required: true }`.
+pub const IR_VERSION: u32 = 2;
+
+/// The IR version of a Pipeline with a Step that has a [`Scope`] (ADR-0076):
+/// a Step inlined from a library, whose `inputs` are its own bindings and not
+/// the Run's launch parameters. Recorded on the Run (`runs.ir_version`).
+pub const IR_VERSION_SCOPED: u32 = 3;
+
+/// The IR version of a Pipeline whose Steps need a renderer that has
+/// [`OutputSource::Instances`] (a library Step reading every instance of a
+/// matrix Step of its library as a list) or the CEL `join` function. A
+/// server that predates it would refuse the scope, or fail the template, at
+/// launch; it refuses the Run's Steps by their version instead.
+pub const IR_VERSION_INSTANCES: u32 = 4;
+
+/// The highest IR version this build understands. A Run stored with a higher
+/// one was compiled by a newer server, whose Steps may render in a way this
+/// one does not know: the engine refuses to launch them
+/// (`scarab_engine::render::render_launch_spec`), and the compiler refuses a
+/// Pipeline that declares one.
+pub const IR_VERSION_MAX: u32 = IR_VERSION_INSTANCES;
+
+fn default_ir_version() -> u32 {
+    IR_VERSION
+}
+
+/// The compiled, versioned intermediate representation of a pipeline.
+///
+/// Post-compile invariant: every [`StepSpec::matrix`] is `None` (all matrices
+/// have been expanded) and step ids are unique.
+// Note: no `Eq` — a [`ParamSpec::default`] may hold an arbitrary
+// `serde_json::Value` (which is `PartialEq` but not `Eq`), so the whole IR is
+// only `PartialEq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineIr {
+    /// Schema version of the IR, for forward/backward compatibility.
+    #[serde(default = "default_ir_version")]
+    pub ir_version: u32,
+    /// `kind: library` marks a file as a library (ADR-0076 §2): it is only
+    /// ever inlined by an `invoke:`, has no `on:` triggers, and cannot run as
+    /// a Pipeline. Absent means a Pipeline. A compiled IR never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PipelineKind>,
+    /// Optional human display name (`name:`) — what the UI shows for the run's
+    /// pipeline. Absent means the caller falls back to the `.scarab/<file>` bare
+    /// name (so `ci.yaml` reads as `ci`). Overriding it lets a workflow present a
+    /// friendlier label without renaming the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The events that start this pipeline (`on:`), keyed by trigger kind. Empty
+    /// means "no automatic triggers" (API/manual only). Matched against a
+    /// normalized forge event via [`matches_trigger`] (ADR-0009, 0010).
+    #[serde(default, rename = "on", skip_serializing_if = "Triggers::is_empty")]
+    pub triggers: Triggers,
+    /// Optional concurrency group: serializes this run against others in the same
+    /// group under a [`Concurrency::policy`] (ADR-0011, 0032). Absent means the
+    /// run is unconstrained. The engine wiring is `Db::set_run_concurrency`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<Concurrency>,
+    /// The Environment that governs this pipeline's runs, if any (ADR-0024,
+    /// 0032, 0074 §2): its runs are checked against the Environment's protection
+    /// rules at admission, get its scoped secrets, and opt out of newest-wins
+    /// auto-cancel. Naming an Environment does not mark a run as a deploy; see
+    /// [`PipelineIr::deploy`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    /// `deploy: true` marks this pipeline's runs as **deploy Runs** (ADR-0074
+    /// §2) — what the Runs list's deploy filter selects. Independent of
+    /// `environment:`: an Environment-governed run may be a smoke test or a
+    /// backup, and only the author knows which runs deploy. A Step can carry
+    /// the mark instead ([`StepSpec::deploy`]); see [`PipelineIr::is_deploy`].
+    /// Besides the filter, it changes one thing: a deploy run opts out of
+    /// newest-wins auto-cancel, as an Environment-governed run does, so a newer
+    /// push never cancels a deploy half-way. No admission or secrets.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deploy: bool,
+    /// The operator [`RetentionProfile`] this pipeline's runs age under
+    /// (ADR-0065 s2) — a NAME only, resolved against the operator registry at
+    /// sweep time (so an operator retune applies retroactively, which is the
+    /// point). Absent = the registry's `default` profile, else the flat env
+    /// TTLs. Rides into `runs.ir` untouched; the author never defines values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_profile: Option<String>,
+    /// The reuse **interface** of a Library pipeline (ADR-0038): the parameter
+    /// names it requires and the output names it exposes to an `invoke:` caller.
+    /// Only meaningful when this pipeline is invoked (it is authoring metadata for
+    /// a `.scarab/lib/**` module); irrelevant on a top-level triggered pipeline.
+    /// Distinct from the per-step workspace `inputs:`/`outputs:` (ADR-0007, 0035).
+    #[serde(default, skip_serializing_if = "Interface::is_empty")]
+    pub interface: Interface,
+    /// Opt-in run budget in seconds: the run fails once its
+    /// **active** time (gate-suspended time excluded) exceeds this. No default
+    /// — a run suspended for weeks on a gate is the core feature, not a hang; forward
+    /// progress rests on step timeouts and gate expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u32>,
+    /// Pipeline-level **shared services** (ADR-0058): Run-scoped standalone
+    /// service instances a Step opts into with [`uses:`](StepSpec::uses). Unlike
+    /// a per-Step [sidecar](StepSpec::services), a shared service is a standalone
+    /// Pod with a cluster DNS name (`<name>:<port>`), born eagerly at Run start
+    /// and torn down at the Run/Take terminal (namespace-per-run teardown, not a
+    /// refcount) — a fresh instance per Take. It is **not** a `needs`-able DAG
+    /// node and is explicitly *unfenced* external state (the double-effect
+    /// contract is the author's, ADR-0021). Empty = no shared services.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SharedServiceSpec>,
+    pub steps: Vec<StepSpec>,
+}
+
+impl PipelineIr {
+    /// Is a Run of this pipeline a **deploy Run** (ADR-0074 §2)? Yes when the
+    /// pipeline is marked `deploy: true` or any of its Steps is. Static: read
+    /// from the IR when the Run is created.
+    pub fn is_deploy(&self) -> bool {
+        self.deploy || self.steps.iter().any(|s| s.deploy)
+    }
+
+    /// The ids of the Steps marked `deploy: true`, in IR order — empty when
+    /// only the pipeline is marked.
+    pub fn deploy_steps(&self) -> Vec<String> {
+        self.steps
+            .iter()
+            .filter(|s| s.deploy)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+}
+
+/// The `kind:` of an authored file (ADR-0076 §2). `library` is the only value;
+/// a file without `kind:` is a Pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineKind {
+    /// A file only an `invoke:` can use.
+    Library,
+}
+
+/// A pipeline's `concurrency:` block (ADR-0011, 0032). The `group` is a (possibly
+/// `${{ … }}`-interpolated) key; runs sharing a resolved group contend for its
+/// single slot, admitted per `policy`. Kept as strings so this pure crate stays
+/// independent of the engine's `ConcurrencyPolicy` — the server maps `policy` via
+/// `ConcurrencyPolicy::from_wire` at the wiring boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Concurrency {
+    pub group: String,
+    /// `queue` (wait for the slot, the safe default) or `cancel-in-progress`
+    /// (cancel the current holder). Validated at submit time.
+    #[serde(default = "default_policy")]
+    pub policy: String,
+}
+
+fn default_policy() -> String {
+    "queue".to_string()
+}
+
+/// The concurrency policies the engine understands (mirrors the wire tokens of
+/// `scarab_engine::ConcurrencyPolicy`; duplicated here to keep the crate pure).
+pub(crate) const CONCURRENCY_POLICIES: [&str; 2] = ["queue", "cancel-in-progress"];
+
+/// The gate kinds a `gate:` step may declare (ADR-0008, 0032): `manual`
+/// (approval), `timer` (wait a duration), `external` (release via API/webhook),
+/// and gates can fail with a reason (ADR-0070 §9). `deployment` was a fourth
+/// kind until ADR-0074 removed the Deployment record; the check refuses it
+/// with [`RETIRED_DEPLOYMENTS`].
+///
+/// `plugin` (ADR-0076 §7) is released by a plugin installation and comes only
+/// from `invoke: plugin:<installation>/<gate>`.
+pub(crate) const GATE_KINDS: [&str; 4] = ["manual", "timer", "external", "plugin"];
+
+/// The Pipeline check's answer to a `clone:` Step, removed by ADR-0076 §9:
+/// it names the library that replaces it.
+pub const RETIRED_CLONE: &str = "the `clone` Step kind was removed (ADR-0076 §9); check out \
+    the repository with `invoke: lib:scarab-ci::source::clone`, and set `depth`, `submodules` and \
+    `lfs` under `with:`";
+
+/// The docs section an org admin follows to install the build library.
+pub const BUILD_LIBRARY_DOCS: &str =
+    "https://thulasi-ram.github.io/scarab-ci/usage/libraries/#install-scarabs-build-library";
+
+/// What a `build:` Step, a kind the ADR-0018 amendment of 2026-11-12
+/// removed, was written with: the fields [`retired_build`] carries into the
+/// replacement it suggests. The Pipeline check fills it from the authored
+/// Step; a launch of a stored Step fills it from what was stored.
+#[derive(Debug, Clone, Default)]
+pub struct RetiredBuild<'a> {
+    /// The Step's id as written (a matrix coordinate removed).
+    pub id: &'a str,
+    /// The `build:` mapping, as written or stored (`image`, `context`,
+    /// `dockerfile`, `push`); other keys are left out.
+    pub build: Option<&'a serde_json::Value>,
+    pub needs: &'a [String],
+    pub when: Option<&'a str>,
+    pub timeout: Option<u32>,
+    pub resources: Option<&'a Resources>,
+    pub placement_profiles: &'a [String],
+}
+
+/// The answer to a `build:` Step, at the Pipeline check and when a Step
+/// stored as one would launch: the replacement invoke, written from the
+/// Step's own fields (a `${{ … }}` in them kept as written), and what an org
+/// admin does first. The same text in both places. The replacement is
+/// indented four spaces, so a reader that splits a compile error's list
+/// (`\n  - `, see [`diagnostic::diagnostics`]) keeps it in one diagnostic.
+pub fn retired_build(step: &RetiredBuild<'_>) -> String {
+    use std::fmt::Write as _;
+    // A value as YAML: a plain word stays plain, anything else is a JSON
+    // string, which YAML reads as a double-quoted scalar.
+    fn scalar(v: &str) -> String {
+        let plain = !v.is_empty()
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+            && !matches!(v, "true" | "false" | "null" | "yes" | "no" | "on" | "off")
+            && v.parse::<f64>().is_err();
+        if plain {
+            v.to_string()
+        } else {
+            serde_json::to_string(v).unwrap_or_default()
+        }
+    }
+    fn list(items: &[String]) -> String {
+        let items: Vec<String> = items.iter().map(|i| scalar(i)).collect();
+        format!("[{}]", items.join(", "))
+    }
+    let mut with = Vec::new();
+    let field = |key: &str| step.build.and_then(|b| b.get(key));
+    match field("image") {
+        Some(serde_json::Value::String(v)) if !v.is_empty() => {
+            with.push(format!("image: {}", scalar(v)))
+        }
+        _ => with.push("image: <the image to build>".to_string()),
+    }
+    for key in ["context", "dockerfile"] {
+        if let Some(serde_json::Value::String(v)) = field(key) {
+            if !v.is_empty() {
+                with.push(format!("{key}: {}", scalar(v)));
+            }
+        }
+    }
+    match field("push") {
+        Some(serde_json::Value::Bool(true)) => with.push("push: true".to_string()),
+        Some(serde_json::Value::String(v)) if !v.is_empty() && v != "false" => {
+            with.push(format!("push: {}", scalar(v)))
+        }
+        _ => {}
+    }
+    let mut out = format!(
+        "step `{}`: the `build` step kind was removed; replace the step with:\n    - id: {}\n",
+        step.id,
+        scalar(step.id)
+    );
+    if !step.needs.is_empty() {
+        let _ = writeln!(out, "      needs: {}", list(step.needs));
+    }
+    if let Some(when) = step.when {
+        let _ = writeln!(
+            out,
+            "      when: {}",
+            serde_json::to_string(when).unwrap_or_default()
+        );
+    }
+    if let Some(timeout) = step.timeout {
+        let _ = writeln!(out, "      timeout: {timeout}");
+    }
+    if let Some(r) = step.resources {
+        let fields: Vec<String> = [("cpu_millis", r.cpu_millis), ("memory_mib", r.memory_mib)]
+            .into_iter()
+            .filter_map(|(k, v)| v.map(|v| format!("{k}: {v}")))
+            .collect();
+        if !fields.is_empty() {
+            let _ = writeln!(out, "      resources: {{ {} }}", fields.join(", "));
+        }
+    }
+    if !step.placement_profiles.is_empty() {
+        let _ = writeln!(
+            out,
+            "      placement_profiles: {}",
+            list(step.placement_profiles)
+        );
+    }
+    let _ = writeln!(out, "      invoke: lib:scarab-ci::image::build");
+    let _ = writeln!(out, "      with: {{ {} }}", with.join(", "));
+    let _ = write!(
+        out,
+        "The old step's `env`, `retry` and `artifacts` are not carried over: an invoke step \
+         does not take them. The library cannot pull a private base image yet.\n\
+         An org admin must first install lib:scarab-ci::image::build and trust it for the build \
+         sandbox, and with the registry credential to push: see {BUILD_LIBRARY_DOCS}"
+    );
+    out
+}
+
+/// The Pipeline check's answer to `deployment_requests` and `gate: deployment`,
+/// both removed by ADR-0074: it names what replaces them.
+pub const RETIRED_DEPLOYMENTS: &str = "deployments are no longer recorded by Scarab \
+    (ADR-0074); mark the step `deploy: true` and wait for your CD tool in a step (for \
+    example `argocd app wait`)";
+
+/// The env Scarab sets on a sandboxed or `registry_auth` Step at each launch
+/// (ADR-0018, amendment of 2026-11-12): `true` for a fork pull request, or a
+/// Run locked out of its Environment's secrets, else `false`, read from the
+/// Run's stored lock and its recorded trigger. The build library's build
+/// Step stops exporting its cache, and its push Step stops pushing, when it
+/// is `true`. No Step may set it.
+pub const FORK_PR_ENV: &str = "SCARAB_FORK_PR";
+
+/// `id` as one URL path segment: every byte but RFC 3986's unreserved
+/// characters (`A-Z a-z 0-9 - . _ ~`) is percent-encoded. A Step id can hold
+/// `/` (an invoked library's Steps are `{invoke id}/{id}`) and a matrix
+/// Step's id holds `[`, `]`, `,` and `=` (`base[k=v,…]`), so a URL that
+/// carries one raw gains path segments and matches no route. Every URL that
+/// carries a Step id, a service name or another id puts it through this; the
+/// server's `Path` extractor decodes it back.
+pub fn url_path_segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for b in id.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod url_path_segment_tests {
+    use super::url_path_segment;
+
+    #[test]
+    fn a_step_id_is_one_path_segment() {
+        assert_eq!(url_path_segment("build"), "build");
+        assert_eq!(url_path_segment("amd64/image"), "amd64%2Fimage");
+        assert_eq!(
+            url_path_segment("test[os=linux,arch=arm64]"),
+            "test%5Bos%3Dlinux%2Carch%3Darm64%5D"
+        );
+        assert_eq!(url_path_segment("a b%"), "a%20b%25");
+        assert_eq!(url_path_segment("é"), "%C3%A9");
+    }
+}
+
+/// The env names Scarab itself sets in a Step's Pod or process: the
+/// executors' fence, results, artifacts, OIDC and workspace variables, and
+/// one `SCARAB_PARAM_<NAME>` per input (ADR-0008). A Step's own `env:`
+/// entry under one of these names would be overwritten or would overwrite
+/// Scarab's, so a templated value may not use one on a `forge_token` Step.
+/// `scarab-executor-k8s` checks that every `SCARAB_*` name it sets is here.
+pub const SCARAB_SET_ENV: [&str; 11] = [
+    FORK_PR_ENV,
+    "SCARAB_RUN",
+    "SCARAB_STEP",
+    "SCARAB_ATTEMPT",
+    "SCARAB_RESULTS",
+    "SCARAB_RESULTS_URL",
+    "SCARAB_RESULTS_TOKEN",
+    "SCARAB_ARTIFACTS",
+    "SCARAB_OIDC_TOKEN_FILE",
+    "SCARAB_CACHE_ROOTS",
+    "SCARAB_SECRETS",
+];
+
+/// Prefixes of env names Scarab sets: `SCARAB_PARAM_<NAME>` per input, and
+/// the workspace fetcher's `SCARAB_WORKSPACE_*` and `SCARAB_SNAPSHOT_*`.
+pub const SCARAB_SET_ENV_PREFIXES: [&str; 3] =
+    ["SCARAB_PARAM_", "SCARAB_WORKSPACE_", "SCARAB_SNAPSHOT_"];
+
+/// Whether Scarab sets the env name `name` itself ([`SCARAB_SET_ENV`],
+/// [`SCARAB_SET_ENV_PREFIXES`]).
+pub fn scarab_sets_env(name: &str) -> bool {
+    SCARAB_SET_ENV.contains(&name) || SCARAB_SET_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Whether `name` is one a `forge_token` Step may give a templated value:
+/// `SCARAB_` followed by upper-case letters, digits and `_`. No program
+/// other than the Step's own reads a name in that space, so the value
+/// stays data; `PATH`, `LD_PRELOAD`, `GIT_SSH_COMMAND` and the like make
+/// their value code.
+pub(crate) fn templated_env_name_ok(name: &str) -> bool {
+    name.strip_prefix("SCARAB_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+/// A pipeline's `on:` block: trigger kind (e.g. `push`, `pull_request`) → filter.
+/// Kinds are the canonical vocabulary of `scarab_forge::TriggerKind`, kept as
+/// strings so this pure crate need not depend on the forge domain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Triggers(pub std::collections::BTreeMap<String, TriggerFilter>);
+
+impl Triggers {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// A filter narrowing when a trigger kind fires: an optional CEL predicate over
+/// the event context (`when:`). Absent `when` means the kind always matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// `on: cron:` only: when the Pipeline fires, as [`cron`] expressions in
+    /// UTC. Written as one string or a list; required on `cron` and refused on
+    /// every other kind by [`validate`]. A cron Run builds the default
+    /// branch's head (git-bug 5d5fc8a).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "one_or_many"
+    )]
+    pub schedule: Vec<String>,
+    /// `on: upstream:` only: the pipeline in this repository whose finished
+    /// Runs start this one, by its name (its `name:`, else its file name
+    /// without `.scarab/` and the extension). Required on `upstream` and
+    /// refused on every other kind by [`validate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
+    /// `on: upstream:` only: which endings of the upstream Run start this
+    /// one, [`UPSTREAM_STATUSES`]. One string or a list; empty means
+    /// `succeeded`.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "one_or_many"
+    )]
+    pub status: Vec<String>,
+}
+
+/// The upstream endings an `on: upstream:` may name in `status:`.
+pub const UPSTREAM_STATUSES: [&str; 2] = ["succeeded", "failed"];
+
+/// The longest chain of `on: upstream:` Runs: a Run whose chain of upstream
+/// pipelines is this long starts no follow-up.
+pub const MAX_UPSTREAM_CHAIN: usize = 8;
+
+/// The pipeline an `on: upstream:` filter follows and the endings it takes
+/// (`succeeded` when it names none).
+pub fn upstream_follows(filter: &TriggerFilter) -> Option<(&str, Vec<&str>)> {
+    let pipeline = filter.pipeline.as_deref()?.trim();
+    if pipeline.is_empty() {
+        return None;
+    }
+    let statuses = if filter.status.is_empty() {
+        vec!["succeeded"]
+    } else {
+        filter.status.iter().map(|s| s.trim()).collect()
+    };
+    Some((pipeline, statuses))
+}
+
+/// A YAML value that is one string or a list of strings.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
+}
+
+/// The `on: cron:` schedules a Pipeline declares, as written. Empty when it
+/// has no `cron` trigger.
+pub fn cron_schedules(ir: &PipelineIr) -> &[String] {
+    ir.triggers
+        .0
+        .get("cron")
+        .map(|f| f.schedule.as_slice())
+        .unwrap_or_default()
+}
+
+/// The longest library name, in bytes.
+pub const LIBRARY_NAME_MAX: usize = 255;
+
+/// The library name rule, as messages state it.
+pub const LIBRARY_NAME_RULE: &str = "a library name is parts of letters, digits, `.`, `_` and \
+    `-`, joined by `::` or `/`, each part starting with a letter, digit or `_`, at most 255 \
+    bytes in all";
+
+/// Why `name` is not a library name, or `None` when it is one. The one rule
+/// for the name in `invoke: lib:<name>` and for the name an org installs a
+/// library under: 1 to [`LIBRARY_NAME_MAX`] ASCII bytes, split into parts on
+/// `::` and `/`, every part non-empty and matching
+/// `[A-Za-z0-9_][A-Za-z0-9._-]*`. So no leading or trailing separator, no
+/// empty part, no lone `:`, and no whitespace, quotes or other punctuation.
+/// Case-sensitive; a name is stored as written.
+pub fn library_name_error(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some(format!("the name is empty; {LIBRARY_NAME_RULE}"));
+    }
+    if name.len() > LIBRARY_NAME_MAX {
+        return Some(format!(
+            "the name is {} bytes, longer than {LIBRARY_NAME_MAX}",
+            name.len()
+        ));
+    }
+    if library_name_parts(name).all(library_name_part_ok) {
+        None
+    } else {
+        Some(LIBRARY_NAME_RULE.to_string())
+    }
+}
+
+/// The parts of a library name, split on `/` and `::`. A lone `:` stays in
+/// its part, where [`library_name_error`] refuses it.
+fn library_name_parts(name: &str) -> impl Iterator<Item = &str> {
+    name.split('/').flat_map(|p| p.split("::"))
+}
+
+fn library_name_part_ok(part: &str) -> bool {
+    let mut bytes = part.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The last part of a library name, after its last `::` or `/`: `clone` for
+/// `scarab-ci::source::clone`.
+pub fn library_name_last_part(name: &str) -> &str {
+    let after_slash = name.rsplit('/').next().unwrap_or(name);
+    after_slash.rsplit("::").next().unwrap_or(after_slash)
+}
+
+/// What the server puts between a step id and a sidecar's index to name the
+/// sidecar's log stream (`<step>::service-<i>`), and splits on to find the
+/// step again. A compiled step id may not contain it: the stream of a step
+/// `t[v=1]::service-0]` (a matrix value `1]::service-0`) would be read as a
+/// sidecar of step `t[v=1]` and redacted with that step's values.
+pub const SIDECAR_LOG_SEPARATOR: &str = "::service-";
+
+/// Whether an invoke link is the clone library (ADR-0076 §9): an installed
+/// library whose name's last part is `clone`
+/// (`lib:scarab-ci::source::clone`, or a mirror's). The missing-checkout lint reads it. A name proves nothing about
+/// where a library came from; this is a warning, and which Steps may hold a
+/// forge credential is decided at Run creation from the installation's
+/// content and source, never from its name.
+pub fn is_clone_library(link: &OriginEntry) -> bool {
+    link.kind == OriginKind::Library && library_name_last_part(&link.name) == "clone"
+}

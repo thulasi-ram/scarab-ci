@@ -1,0 +1,409 @@
+//! Checks of single step blocks: cache, secrets, results and the reads of
+//! other steps' outputs.
+
+use crate::cel;
+use crate::ir::{scarab_sets_env, PipelineIr};
+use crate::scope::{BoundValue, OutputSource, ScopeInputs};
+use crate::step::{
+    is_env_var_name, is_secret_file_name, CacheSpec, StepSpec, RESERVED_SECRET_FILES,
+};
+use crate::validate::interface::interpolatable_strings;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// `id` split at its last `/` outside a matrix leg's `[…]`: an inlined
+/// Step's invoke prefix and its own id (`app/build[arch=linux/amd64]` is
+/// `app` and `build[arch=linux/amd64]`). `None` when there is no such `/`.
+pub(crate) fn split_invoke_prefix(id: &str) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let mut at = None;
+    for (i, c) in id.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => at = Some(i),
+            _ => {}
+        }
+    }
+    at.map(|i| (&id[..i], &id[i + 1..]))
+}
+
+/// Validate one step's [`CacheSpec`] (ADR-0065 s1). All diagnostics are
+/// author-fixable submit-time errors; nothing here is enforced at runtime
+/// except the fetcher's source-wins backstop (which this validation exists to
+/// make unreachable).
+pub(crate) fn validate_cache(
+    step_id: &str,
+    cache: &CacheSpec,
+    outputs: Option<&[String]>,
+    diagnostics: &mut Vec<String>,
+) {
+    if cache.dirs.is_empty() {
+        diagnostics.push(format!(
+            "step `{step_id}`: `cache.dirs` must list at least one directory"
+        ));
+    }
+    if cache.key.is_empty() {
+        diagnostics.push(format!(
+            "step `{step_id}`: `cache.key` must list at least one key file \
+             (typically a lockfile) — a keyless cache would never invalidate"
+        ));
+    }
+    for dir in &cache.dirs {
+        let d = dir.trim_end_matches('/');
+        // `=` and `,` are the separators of the `SCARAB_CACHE_ROOTS`
+        // `dir=root,dir=root` env the fetcher parses; a dir name carrying
+        // either would be unparseable on the other side.
+        if d.contains('=') || d.contains(',') {
+            diagnostics.push(format!(
+                "step `{step_id}`: cache dir `{dir}` must not contain `=` or `,`"
+            ));
+            continue;
+        }
+        if d.is_empty() || dir.starts_with('/') {
+            diagnostics.push(format!(
+                "step `{step_id}`: cache dir `{dir}` must be workspace-relative \
+                 (no leading `/`, non-empty)"
+            ));
+            continue;
+        }
+        // `.` would make the whole workspace a cache dir (clobbering the
+        // clone, which lands at the workspace root); `..` escapes it; `.git*`
+        // components would clobber source control state on restore.
+        if d.split('/')
+            .any(|c| c.is_empty() || c == "." || c == ".." || c.starts_with(".git"))
+        {
+            diagnostics.push(format!(
+                "step `{step_id}`: cache dir `{dir}` must not contain empty, \
+                 `.`, `..`, or `.git*` path components"
+            ));
+        }
+    }
+    // Mutual prefix-overlap among cache dirs: restoring `a` and `a/b`
+    // double-writes the same tree region in an order nothing defines.
+    for (i, a) in cache.dirs.iter().enumerate() {
+        for b in cache.dirs.iter().skip(i + 1) {
+            if paths_overlap(a, b) {
+                diagnostics.push(format!(
+                    "step `{step_id}`: cache dirs `{a}` and `{b}` overlap — \
+                     one contains the other"
+                ));
+            }
+        }
+    }
+    // outputs ∩ cache.dirs (binding amendment #4): a path that is both
+    // published downstream and cache-labelled scratch is a self-contradictory
+    // label plan; refuse it at submit rather than resolving it silently.
+    if let Some(outputs) = outputs {
+        for out in outputs {
+            for dir in &cache.dirs {
+                if paths_overlap(out, dir) {
+                    diagnostics.push(format!(
+                        "step `{step_id}`: output `{out}` overlaps cache dir \
+                         `{dir}` — a cached directory is scratch and cannot \
+                         also be published (drop it from `outputs:` or from \
+                         `cache.dirs`)"
+                    ));
+                }
+            }
+        }
+    }
+    for path in &cache.key {
+        if path.is_empty() || path.starts_with('/') || path.split('/').any(|c| c == "..") {
+            diagnostics.push(format!(
+                "step `{step_id}`: cache key file `{path}` must be \
+                 workspace-relative (no leading `/`, no `..`)"
+            ));
+        }
+    }
+}
+
+/// Do two workspace-relative paths name overlapping tree regions? True when
+/// one's components are a prefix of the other's, where a component containing
+/// `*` (outputs may be globs) conservatively matches anything.
+fn paths_overlap(a: &str, b: &str) -> bool {
+    let ac: Vec<&str> = a.trim_end_matches('/').split('/').collect();
+    let bc: Vec<&str> = b.trim_end_matches('/').split('/').collect();
+    ac.iter()
+        .zip(bc.iter())
+        .all(|(x, y)| x == y || x.contains('*') || y.contains('*'))
+}
+
+/// A Step's `secrets:` (ADR-0014): each name is a file in [`SECRETS_DIR`],
+/// so it must be a valid file name and Secret key, must not be one Scarab
+/// writes there itself, and is listed once. An `env: true` entry must also
+/// be an environment variable name that neither Scarab nor the Step's own
+/// `env:` sets.
+pub(crate) fn validate_secrets(step: &StepSpec, diagnostics: &mut Vec<String>) {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for secret in &step.secrets {
+        let name = secret.name.as_str();
+        if !seen.insert(name) {
+            diagnostics.push(format!(
+                "step `{}`: secret `{name}` is listed more than once",
+                step.id
+            ));
+            continue;
+        }
+        if !is_secret_file_name(name) {
+            diagnostics.push(format!(
+                "step `{}`: secret `{name}` cannot be a file name: a secret is mounted as \
+                 {SECRETS_DIR}/<name>, so its name uses letters, digits, `-`, `_` and `.`, \
+                 does not start with `.`, and is at most 253 characters",
+                step.id
+            ));
+            continue;
+        }
+        if RESERVED_SECRET_FILES.contains(&name) {
+            diagnostics.push(format!(
+                "step `{}`: secret `{name}` would replace {SECRETS_DIR}/{name}, which Scarab \
+                 writes for the step's forge credential; rename the secret",
+                step.id
+            ));
+            continue;
+        }
+        if !secret.env {
+            continue;
+        }
+        if !is_env_var_name(name) {
+            diagnostics.push(format!(
+                "step `{}`: secret `{name}` has `env: true`, but `{name}` is not an \
+                 environment variable name (letters, digits and `_`, not starting with a \
+                 digit); read it from {SECRETS_DIR}/{name} instead",
+                step.id
+            ));
+        } else if scarab_sets_env(name) {
+            diagnostics.push(format!(
+                "step `{}`: secret `{name}` has `env: true`, but Scarab sets `{name}` itself",
+                step.id
+            ));
+        } else if step.env.iter().any(|(k, _)| k == name) {
+            diagnostics.push(format!(
+                "step `{}`: secret `{name}` has `env: true`, and `env:` also sets `{name}`; \
+                 keep one",
+                step.id
+            ));
+        }
+    }
+}
+
+/// Whether `text` reads the shell variable `name` as `$name` or `${name…`.
+pub(crate) fn mentions_shell_var(text: &str, name: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(at) = text[from..].find('$') {
+        let mut i = from + at + 1;
+        if bytes.get(i) == Some(&b'{') {
+            i += 1;
+        }
+        let end = i + name.len();
+        if text.get(i..end) == Some(name) && !bytes.get(end).copied().is_some_and(is_ident) {
+            return true;
+        }
+        from = from + at + 1;
+    }
+    false
+}
+
+/// Each Step whose `command` reads `$NAME` or `${NAME}` for a secret it
+/// lists without `env: true` (ADR-0014): that secret is a file only, so the
+/// variable is empty when the Step runs. A warning, not an error: the text
+/// may be a different variable of the same name that the Step sets itself.
+pub fn secret_env_warnings(ir: &PipelineIr) -> Vec<String> {
+    let mut out = Vec::new();
+    for step in &ir.steps {
+        for secret in step.secrets.iter().filter(|s| !s.env) {
+            let name = secret.name.as_str();
+            if !is_env_var_name(name) {
+                continue;
+            }
+            let Some(at) = step
+                .command
+                .iter()
+                .position(|c| mentions_shell_var(c, name))
+            else {
+                continue;
+            };
+            out.push(format!(
+                "step `{}`: `command[{at}]` reads `${name}`, but secret `{name}` is a file, not \
+                 an environment variable; read {SECRETS_DIR}/{name}, or list the secret as \
+                 `{{ name: {name}, env: true }}`",
+                step.id
+            ));
+        }
+    }
+    out
+}
+
+/// A Step's declared `results:` (ADR-0070 §7, kept by ADR-0074 §3), checked
+/// at pipeline check:
+///
+/// - result names are non-empty, unique, and a plain file stem (no `/`, no
+///   whitespace): each is `/scarab/results/<name>.json`;
+/// - a gate writes no results;
+/// - the fields ADR-0074 removed (`deployment_requests`, a gate's
+///   `deployment:` reference) are refused with [`RETIRED_DEPLOYMENTS`].
+pub(crate) fn validate_results(step: &StepSpec, diagnostics: &mut Vec<String>) {
+    let mut declared = BTreeSet::new();
+    for name in &step.results {
+        if name.trim().is_empty() || name.contains('/') || name.chars().any(char::is_whitespace) {
+            diagnostics.push(format!(
+                "step `{}`: result name `{name}` must be a non-empty file stem (no `/`, no \
+                 whitespace) — it is `/scarab/results/<name>.json`",
+                step.id
+            ));
+        }
+        if !declared.insert(name.as_str()) {
+            diagnostics.push(format!(
+                "step `{}`: result `{name}` is declared twice",
+                step.id
+            ));
+        }
+    }
+    if step.is_gate() && !step.results.is_empty() {
+        diagnostics.push(format!(
+            "step `{}`: a gate step launches nothing — it must not declare `results`",
+            step.id
+        ));
+    }
+    if step.deployment_requests.is_some() {
+        diagnostics.push(format!(
+            "step `{}`: `deployment_requests`: {RETIRED_DEPLOYMENTS}",
+            step.id
+        ));
+    }
+    // `gate: deployment` reports once, from the gate-kind check; a stray
+    // `deployment:` on any other step reports here.
+    if step.deployment.is_some() && step.gate.as_deref() != Some("deployment") {
+        diagnostics.push(format!(
+            "step `{}`: `deployment`: {RETIRED_DEPLOYMENTS}",
+            step.id
+        ));
+    }
+}
+
+/// Every `${{ outputs.<step>.<name> }}` read names a Step among the
+/// reader's own `needs` (the only results a Step reads at launch, git-bug
+/// 4c2d1f6), and a read of a Step that declares `results:` must name a
+/// declared result (ADR-0070 §7, kept by ADR-0074 §3), so a typo fails the
+/// Pipeline check instead of the reading Step at launch. A Step that
+/// declares nothing keeps the open ADR-0041 map: any name it publishes. A read names a Step through the reader's scope (ADR-0076): a
+/// library Step's `outputs.b` is its own library's `b`, never a Step of the
+/// same name elsewhere.
+pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
+    // A plugin gate's results are its declared outputs (ADR-0076 §7), even
+    // when it declares none.
+    let declared: BTreeMap<&str, Vec<String>> = ir
+        .steps
+        .iter()
+        .filter_map(|s| match &s.plugin_gate {
+            Some(g) => Some((
+                s.id.as_str(),
+                g.outputs.iter().map(|o| o.name.clone()).collect(),
+            )),
+            None => (!s.results.is_empty()).then(|| (s.id.as_str(), s.results.clone())),
+        })
+        .collect();
+    // `with:` templates already checked, by the invoke Step that wrote them:
+    // every Step a library inlines carries its invocation's bindings.
+    let mut bindings_seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for t in &ir.steps {
+        // The templates written on `t`, with the `outputs` view they read
+        // through (`None`: Step ids as written) and the Step a diagnostic
+        // names.
+        let mut written: Vec<(&str, Option<&BTreeMap<String, OutputSource>>, &str)> =
+            interpolatable_strings(t)
+                .into_iter()
+                .map(|text| (text, t.scope.as_ref().map(|s| &s.outputs), t.id.as_str()))
+                .collect();
+        // An invoke's `with:` templates are kept as input bindings and render
+        // in the invoke Step's scope: when a plugin gate is reached, and when
+        // a library Step launches. A diagnostic names the invoke Step: the
+        // gate itself, or the prefix of the library Step's id.
+        if let Some(scope) = &t.scope {
+            if let (ScopeInputs::Bound(bindings), Some(caller)) = (&scope.inputs, &scope.caller) {
+                let invoke = match &t.plugin_gate {
+                    Some(_) => t.id.as_str(),
+                    None => split_invoke_prefix(&t.id).map_or(t.id.as_str(), |(p, _)| p),
+                };
+                for b in bindings.values() {
+                    if let BoundValue::Template(text) = &b.value {
+                        if bindings_seen.insert((invoke, text.as_str())) {
+                            written.push((text.as_str(), Some(&caller.outputs), invoke));
+                        }
+                    }
+                }
+            }
+        }
+        for (text, view, reader) in written {
+            for i in cel::scan_interpolations(text).0 {
+                let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+                    continue;
+                };
+                for r in reads.into_iter().filter(|r| r.var == "outputs") {
+                    let (Some(name), Some(field)) = (r.first, r.second) else {
+                        continue;
+                    };
+                    let step = match view {
+                        None => {
+                            // Ids as written: the read must name a Step of
+                            // this Pipeline among the reader's own `needs`,
+                            // the only results a Step can read at launch
+                            // (git-bug 4c2d1f6). A matrixed Step is named by
+                            // its authored id; its instances are `id[…]`.
+                            let is = |id: &str| {
+                                id == name
+                                    || id
+                                        .strip_prefix(name.as_str())
+                                        .is_some_and(|r| r.starts_with('['))
+                            };
+                            if !ir.steps.iter().any(|s| is(&s.id)) {
+                                diagnostics.push(format!(
+                                    "step `{reader}`: reads `outputs.{name}.{field}`, which is \
+                                     not a Step of this Pipeline"
+                                ));
+                                continue;
+                            }
+                            if !t.needs.0.iter().any(|n| is(n)) {
+                                diagnostics.push(format!(
+                                    "step `{reader}`: reads `outputs.{name}.{field}` but does \
+                                     not `needs: [{name}]`"
+                                ));
+                                continue;
+                            }
+                            name.clone()
+                        }
+                        Some(outputs) => match outputs.get(&name) {
+                            Some(OutputSource::Step(id)) => id.clone(),
+                            Some(OutputSource::Invoke(exposed)) => match exposed.get(&field) {
+                                Some(id) => id.clone(),
+                                None => continue,
+                            },
+                            // A list has no fields: each entry's results
+                            // are under `results`.
+                            Some(OutputSource::Instances(_)) => {
+                                diagnostics.push(format!(
+                                    "step `{reader}`: reads `outputs.{name}.{field}`, but \
+                                     `{name}` is a matrix Step, so `outputs.{name}` is a list \
+                                     of its instances, each `{{matrix, results}}`; read \
+                                     `outputs.{name}.map(i, i.results.{field})`"
+                                ));
+                                continue;
+                            }
+                            None => continue,
+                        },
+                    };
+                    if let Some(results) = declared.get(step.as_str()) {
+                        if !results.contains(&field) {
+                            diagnostics.push(format!(
+                                "step `{reader}`: reads `outputs.{name}.{field}`, which step \
+                                 `{step}` does not declare (it declares results: [{}])",
+                                results.join(", ")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
