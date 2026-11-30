@@ -363,7 +363,6 @@ impl PostgresDb {
     }
 }
 
-
 /// A [`Lease`] from a `leases` row (owner, expires_at, term).
 fn lease_of(r: &sqlx::postgres::PgRow) -> Lease {
     Lease {

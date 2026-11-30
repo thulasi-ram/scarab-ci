@@ -229,10 +229,7 @@ pub(super) async fn get_flat(
 
 /// Breadth-first so parents land in `dirs` before their children — a consumer
 /// can `mkdir` straight down the list.
-async fn flatten(
-    state: &WorkspaceState,
-    root: &TreeHash,
-) -> Result<FlatManifest, WsError> {
+async fn flatten(state: &WorkspaceState, root: &TreeHash) -> Result<FlatManifest, WsError> {
     let mut entries: Vec<FlatEntry> = Vec::new();
     let mut dirs: Vec<FlatDir> = Vec::new();
     // (tree, path-prefix). The root itself is not listed in `dirs`: nothing

@@ -140,10 +140,7 @@ impl Redelivery {
 }
 
 /// Send `request` and read the answer.
-async fn send(
-    app: &axum::Router,
-    request: Request<Body>,
-) -> (StatusCode, serde_json::Value) {
+async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, serde_json::Value) {
     let resp = app.clone().oneshot(request).await.unwrap();
     let status = resp.status();
     (status, json_of(resp).await)
