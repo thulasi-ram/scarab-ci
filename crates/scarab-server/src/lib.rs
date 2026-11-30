@@ -275,7 +275,7 @@ pub struct AppState {
     pub plugin_api_tokens: Option<Arc<dyn scarab_plugin::PluginTokenVerifier>>,
     /// Whether installs are on, the plugin namespace and the dev tag knob.
     /// Off by default.
-    pub plugin_policy: Arc<plugin::admin::PluginPolicy>,
+    pub plugin_policy: Arc<plugin::policy::PluginPolicy>,
     /// "Intentionally unset" markers for the secret coverage matrix (ADR-0037 D).
     /// Advisory annotations only — `None` disables marking, and the matrix simply
     /// reports nothing silenced. Never consulted on a run path.
@@ -479,7 +479,7 @@ impl AppState {
             oauth_refresh_key: None,
             plugin_tokens: None,
             plugin_api_tokens: None,
-            plugin_policy: Arc::new(plugin::admin::PluginPolicy::off()),
+            plugin_policy: Arc::new(plugin::policy::PluginPolicy::off()),
             secret_coverage: None,
             oidc: None,
             gate_token_secret: None,
@@ -698,7 +698,7 @@ impl AppState {
     pub fn with_plugins(
         mut self,
         plugins: Arc<dyn scarab_plugin::PluginStore>,
-        policy: plugin::admin::PluginPolicy,
+        policy: plugin::policy::PluginPolicy,
     ) -> Self {
         self.plugins = Some(plugins);
         self.plugin_policy = Arc::new(policy);
@@ -15563,7 +15563,7 @@ pub const GITHUB_APP_CREDENTIAL_REF: &str = "github-app";
 
 /// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
 /// credential scopes live there — [`FORGE_CREDENTIALS_ORG`] and
-/// [`plugin::admin::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
+/// [`plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
 /// one (it would inherit those secrets; the registry's `bind_repo` refuses it
 /// on every path), no plugin is installed into one, and `/v1/secrets`
 /// reaches only `_forge` among them (git-bug 97223c7).

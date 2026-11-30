@@ -21,7 +21,7 @@
 //! 3. reads the installation by its id: it must be of this org and register
 //!    the endpoint (else 404), and be enabled, not held by the runtime, and
 //!    of a publisher the operator lists now
-//!    ([`crate::plugin::admin::check_trusted_service`]); a killed, held or
+//!    ([`crate::plugin::policy::check_trusted_service`]); a killed, held or
 //!    delisted installation answers 503, since it may run again;
 //! 4. counts the request against the caller's and the installation's limits
 //!    ([`PluginEndpointLimits`]), held until the request ends;
@@ -59,11 +59,9 @@ use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Vis
 use serde_json::Value;
 
 use scarab_identity::{PrincipalToken, PrincipalTokenKind};
-use scarab_plugin::{
-    InstallationState, PluginEndpointJsonCheck, PluginExtensionPoint, PluginExtensionRegistration,
-    PluginInstallation,
-};
+use scarab_plugin::{InstallationState, PluginEndpointJsonCheck, PluginExtensionRegistration};
 
+use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::{ApiError, AppState};
 
 /// The largest request body the endpoint takes.
@@ -86,20 +84,6 @@ pub const CALLER_CONCURRENT_REQUESTS: u32 = 4;
 pub const INSTALLATION_REQUESTS_PER_MINUTE: u32 = 600;
 pub const INSTALLATION_CONCURRENT_REQUESTS: u32 = 16;
 
-/// The endpoint's canonical URL: what an `oauth` token's audience must equal,
-/// byte for byte, and what OAuth's `resource` names.
-pub fn canonical_endpoint_url(
-    public_url: &str,
-    org: &str,
-    installation_id: &str,
-    path: &str,
-) -> String {
-    format!(
-        "{}/v1/orgs/{org}/plugin-installations/{installation_id}/endpoints/{path}",
-        public_url.trim_end_matches('/')
-    )
-}
-
 /// The URL of the endpoint's protected resource metadata (RFC 9728): the
 /// well-known prefix inserted before the endpoint's path.
 pub fn protected_resource_metadata_url(
@@ -113,19 +97,6 @@ pub fn protected_resource_metadata_url(
          {installation_id}/endpoints/{path}",
         public_url.trim_end_matches('/')
     )
-}
-
-/// The registration of `installation` for endpoint `path`, if it registers
-/// one.
-pub fn endpoint_registration<'i>(
-    installation: &'i PluginInstallation,
-    path: &str,
-) -> Option<&'i PluginExtensionRegistration> {
-    installation
-        .manifest
-        .extensions
-        .iter()
-        .find(|r| r.point == PluginExtensionPoint::Endpoint && r.path == path)
 }
 
 // ---------------------------------------------------------------------------
@@ -626,7 +597,7 @@ pub(crate) async fn plugin_endpoint(
     let installation = match plugins.installation_by_id(&id).await {
         Ok(Some(i)) if i.org == org => i,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(e) => return crate::plugin::admin::plugin_store_api_error(e).into_response(),
+        Err(e) => return crate::plugin::store::plugin_store_api_error(e).into_response(),
     };
     let Some(registration) = endpoint_registration(&installation, &endpoint_path) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -649,7 +620,7 @@ pub(crate) async fn plugin_endpoint(
             ),
         );
     }
-    if crate::plugin::admin::check_trusted_service(
+    if crate::plugin::policy::check_trusted_service(
         &st.plugin_policy,
         &installation.manifest,
         &installation.image,

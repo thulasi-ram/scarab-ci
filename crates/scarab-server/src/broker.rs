@@ -47,9 +47,9 @@ use scarab_plugin::{
     PluginStoreError, PluginTokenVerifier, TokenRejected, VerifiedServiceAccount,
 };
 
-use crate::plugin::admin::plugin_store_api_error;
 use crate::plugin::broker_proxy;
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+use crate::plugin::store::plugin_store_api_error;
 use crate::{ApiError, AppState};
 
 /// The broker's request body cap. The read proxy forwards reads only, so a

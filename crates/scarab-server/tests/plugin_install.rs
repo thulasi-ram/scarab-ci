@@ -29,7 +29,7 @@ use scarab_plugin::{
     InstallationState, PluginStore, PluginTokenVerifier, RuntimeStatus, TokenRejected,
     VerifiedServiceAccount,
 };
-use scarab_server::plugin::admin::PluginPolicy;
+use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::{
     argocd_fetcher, argocd_install_body, manifest_sha256, StaticFetcher, ARGOCD_MANIFEST,
     ARGOCD_MANIFEST_SOURCE,

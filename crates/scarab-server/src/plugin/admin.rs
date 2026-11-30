@@ -53,53 +53,10 @@ use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::library_fetch::LibrarySource;
+use crate::plugin::policy::check_trusted_service;
+use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
 use crate::step_up::GuardCtx;
 use crate::{authorize_scoped, rbac_scope, ApiError, AppState};
-
-/// The reserved secret-scope org PluginConnection credentials live under
-/// (ADR-0072 §5), beside forge credentials' `_forge`: a connection row holds
-/// only its key there (`pc-<uuid>`), and the broker reads the bytes at use.
-pub const PLUGIN_CONNECTION_CREDENTIALS_ORG: &str = "_plugin_connections";
-
-/// [`PLUGIN_CONNECTION_CREDENTIALS_ORG`] as a secret scope.
-pub fn plugin_connection_secret_scope() -> scarab_secrets::SecretScope {
-    scarab_secrets::SecretScope::Org {
-        org: PLUGIN_CONNECTION_CREDENTIALS_ORG.to_string(),
-    }
-}
-
-/// The plugin runtime's policy as the API enforces it (from
-/// [`crate::config::PluginsConfig`]).
-#[derive(Debug, Clone)]
-pub struct PluginPolicy {
-    /// `SCARAB_PLUGINS=on`. Off, installs are refused; the registry, kill
-    /// switch and read views still work.
-    pub enabled: bool,
-    /// The namespace a broker caller's ServiceAccount must be in.
-    pub namespace: String,
-    /// Dev only: any install may name `<repository>:<tag>` instead of a
-    /// digest.
-    pub dev_allow_tag: bool,
-    /// The image repositories a `trusted_service` Plugin may run from
-    /// (ADR-0086 §8), as [`scarab_plugin::trusted_publisher`] normalises them. Empty: none.
-    pub trusted_publishers: Vec<String>,
-}
-
-impl PluginPolicy {
-    pub fn from_config(c: &crate::config::PluginsConfig) -> Self {
-        Self {
-            enabled: c.enabled,
-            namespace: c.namespace.clone(),
-            dev_allow_tag: c.dev_allow_tag,
-            trusted_publishers: c.trusted_publishers.clone(),
-        }
-    }
-
-    /// Plugins off, every default — a hand-built [`AppState`]'s policy.
-    pub fn off() -> Self {
-        Self::from_config(&crate::config::PluginsConfig::off())
-    }
-}
 
 /// `image` must be `<repository>@sha256:<64 lowercase hex>`, for any
 /// repository: a digest is what an admin approves (ADR-0072 §10), and a tag
@@ -165,46 +122,6 @@ fn check_endpoint_operations(manifest: &PluginManifest) -> Result<(), String> {
     Ok(())
 }
 
-/// May `image` run as a `trusted_service` Plugin with `manifest` (ADR-0086
-/// §8)? Only when the manifest has an endpoint registration does this ask
-/// anything: then the image must be pinned by digest (a tag under the dev
-/// knob, in dev only) and its repository must be one the operator lists in
-/// `plugins.trustedPublishers`. No publisher is trusted by default, Scarab's
-/// own included.
-///
-/// `policy` is the server's live one, so a publisher the operator delists
-/// is refused at once. Install, upgrade and enable call this, PluginApi on
-/// every call, and the endpoint that forwards outside requests (step 7) must
-/// call it before forwarding. It does not stop a running Pod: the runtime
-/// keeps it until an admin kills or uninstalls it.
-pub(crate) fn check_trusted_service(
-    policy: &PluginPolicy,
-    manifest: &PluginManifest,
-    image: &str,
-) -> Result<(), ApiError> {
-    if manifest.trust_tier().is_none() {
-        return Ok(());
-    }
-    if !image.contains("@sha256:") && !policy.dev_allow_tag {
-        return Err(ApiError::BadRequest(format!(
-            "image `{image}` is not pinned by digest; a plugin with an endpoint runs as \
-             `trusted_service` and only from a digest"
-        )));
-    }
-    let repository = image_repository(image);
-    let trusted = scarab_plugin::trusted_publisher(repository)
-        .is_some_and(|r| policy.trusted_publishers.iter().any(|t| *t == r));
-    if !trusted {
-        return Err(ApiError::Denied(format!(
-            "plugin `{}` registers an endpoint, so it runs as `trusted_service`, and the \
-             operator has not listed its image repository `{repository}` in \
-             plugins.trustedPublishers (SCARAB_PLUGIN_TRUSTED_PUBLISHERS)",
-            manifest.plugin
-        )));
-    }
-    Ok(())
-}
-
 /// A server-minted installation id: 10 random lowercase hex characters. It
 /// names the ServiceAccount, so it is unguessable and never reused.
 fn mint_installation_id() -> String {
@@ -250,24 +167,6 @@ pub(crate) async fn gates_for_compile(
         }
     }
     Ok(out)
-}
-
-/// A [`PluginStoreError`] as the API answers it.
-pub(crate) fn plugin_store_api_error(e: PluginStoreError) -> ApiError {
-    match e {
-        PluginStoreError::Invalid(m) => ApiError::BadRequest(m),
-        e @ (PluginStoreError::NameTaken(_)
-        | PluginStoreError::NameRetired(_)
-        | PluginStoreError::Changed(_)) => ApiError::Conflict(e.to_string()),
-        PluginStoreError::NotFound => ApiError::NotFound,
-        e @ PluginStoreError::Killed => ApiError::Denied(e.to_string()),
-        // Busy reaches here only from the public API's own pool; the broker
-        // answers it 503 itself.
-        e
-        @ (PluginStoreError::IdTaken | PluginStoreError::Busy(_) | PluginStoreError::Store(_)) => {
-            ApiError::Db(DbError::Other(e.to_string()))
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2304,61 +2203,5 @@ mod tests {
         for _ in 0..32 {
             assert!(scarab_plugin::is_installation_id(&mint_installation_id()));
         }
-    }
-
-    /// A plugin with an endpoint runs only by digest and only from a
-    /// repository the operator lists whole; a plugin without one is not
-    /// asked.
-    #[test]
-    fn a_trusted_service_plugin_runs_only_from_a_listed_publisher() {
-        let plain: PluginManifest =
-            serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
-        let mut endpoint = plain.clone();
-        endpoint.extensions = vec![serde_json::from_value(serde_json::json!({
-            "point": "endpoint",
-            "path": "mcp",
-            "operations": {
-                "tools_list": {
-                    "match": { "method": "POST", "json": { "/method": "tools/list" } },
-                    "may": []
-                }
-            }
-        }))
-        .unwrap()];
-        let policy = |publishers: &[&str], dev_allow_tag: bool| PluginPolicy {
-            enabled: true,
-            namespace: "scarab-plugins".into(),
-            dev_allow_tag,
-            trusted_publishers: publishers.iter().map(|p| p.to_string()).collect(),
-        };
-        let digest = format!("ghcr.io/acme/mcp@sha256:{}", "a".repeat(64));
-        let listed = policy(&["ghcr.io/acme/mcp"], false);
-
-        assert!(check_trusted_service(&policy(&[], false), &plain, &digest).is_ok());
-        assert!(check_trusted_service(&listed, &endpoint, &digest).is_ok());
-        for (why, publishers) in [
-            ("nothing listed", vec![]),
-            ("another repository", vec!["ghcr.io/acme/other"]),
-            ("a namespace is not a repository", vec!["ghcr.io/acme"]),
-            ("another registry", vec!["docker.io/acme/mcp"]),
-        ] {
-            assert!(
-                matches!(
-                    check_trusted_service(&policy(&publishers, false), &endpoint, &digest),
-                    Err(ApiError::Denied(_))
-                ),
-                "{why}"
-            );
-        }
-        assert!(matches!(
-            check_trusted_service(&listed, &endpoint, "ghcr.io/acme/mcp:v1"),
-            Err(ApiError::BadRequest(_))
-        ));
-        assert!(check_trusted_service(
-            &policy(&["ghcr.io/acme/mcp"], true),
-            &endpoint,
-            "ghcr.io/acme/mcp:v1"
-        )
-        .is_ok());
     }
 }

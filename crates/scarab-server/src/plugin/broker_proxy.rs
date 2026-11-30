@@ -77,8 +77,8 @@ use scarab_plugin::{
     ReadRequestRefusal,
 };
 
-use crate::plugin::admin::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+use crate::plugin::store::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
 use crate::AppState;
 
 /// How often an open response stream re-reads the kill switch and its

@@ -112,7 +112,7 @@ pub(crate) async fn api_token_installation(
     let installation = store
         .installation_by_id(id)
         .await
-        .map_err(crate::plugin::admin::plugin_store_api_error)?
+        .map_err(crate::plugin::store::plugin_store_api_error)?
         .ok_or(ApiError::Unauthorized)?;
     if installation.state == InstallationState::Killed {
         return Err(ApiError::Denied(format!(

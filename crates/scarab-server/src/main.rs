@@ -1078,7 +1078,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // installs are accepted.
         .with_plugins(
             pg.clone(),
-            scarab_server::plugin::admin::PluginPolicy::from_config(&config.plugins),
+            scarab_server::plugin::policy::PluginPolicy::from_config(&config.plugins),
         )
         // DelegatedCallerHandles (ADR-0086 §3): minted on the main pool for
         // the requests an endpoint forwards; the broker reads them on its own.

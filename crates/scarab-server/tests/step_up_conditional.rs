@@ -1343,7 +1343,7 @@ async fn moving_plugin_storage_needs_a_step_up_and_adding_or_removing_does_not()
     let h = harness_with(move |st| {
         st.with_plugins(
             plugins,
-            scarab_server::plugin::admin::PluginPolicy {
+            scarab_server::plugin::policy::PluginPolicy {
                 enabled: true,
                 namespace: "scarab-plugins".into(),
                 dev_allow_tag: false,
@@ -1482,7 +1482,7 @@ async fn upgrades() -> Option<Upgrades> {
     let h = harness_with(move |st| {
         st.with_plugins(
             plugins,
-            scarab_server::plugin::admin::PluginPolicy {
+            scarab_server::plugin::policy::PluginPolicy {
                 enabled: true,
                 namespace: "scarab-plugins".into(),
                 dev_allow_tag: false,
@@ -1668,7 +1668,7 @@ async fn moving_a_plugin_to_another_image_repository_needs_a_step_up() {
     let h = harness_with(move |st| {
         st.with_plugins(
             plugins,
-            scarab_server::plugin::admin::PluginPolicy {
+            scarab_server::plugin::policy::PluginPolicy {
                 enabled: true,
                 namespace: "scarab-plugins".into(),
                 dev_allow_tag: false,
