@@ -594,7 +594,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/orgs/{org}/secrets/orphaned",
             &ops::SECRET_NAMES_READ,
-            oe::list_orphaned_secrets,
+            oe::delete::list_orphaned_secrets,
         )
         .get(
             "/v1/orgs/{org}/secrets/matrix",
@@ -619,67 +619,67 @@ fn route_list(routes: Routes) -> Routes {
         .delete(
             "/v1/orgs/{org}/environments/{env}",
             &ops::ENVIRONMENT_DELETE,
-            oe::delete_org_environment,
+            oe::delete::delete_org_environment,
         )
         .post(
             "/v1/orgs/{org}/environments/{env}/duplicate",
             &ops::ENVIRONMENT_DUPLICATE,
-            oe::duplicate_org_environment,
+            oe::duplicate::duplicate_org_environment,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}/eligibility",
             &ops::ELIGIBILITY_PUT,
-            oe::put_environment_eligibility,
+            oe::governance::put_environment_eligibility,
         )
         .get(
             "/v1/orgs/{org}/environments/{env}/eligibility",
             &ops::SETTINGS_READ,
-            oe::get_environment_eligibility,
+            oe::governance::get_environment_eligibility,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}/protection",
             &ops::PROTECTION_PUT,
-            oe::put_environment_protection,
+            oe::governance::put_environment_protection,
         )
         .get(
             "/v1/orgs/{org}/environments/{env}/protection",
             &ops::SETTINGS_READ,
-            oe::get_environment_protection,
+            oe::governance::get_environment_protection,
         )
         .get(
             "/v1/orgs/{org}/environments/{env}/projects",
             &ops::SETTINGS_READ,
-            oe::list_environment_projects,
+            oe::governance::list_environment_projects,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}/projects/{project}/overlay",
             &ops::OVERLAY_PUT,
-            oe::put_environment_project_overlay,
+            oe::governance::put_environment_project_overlay,
         )
         .get(
             "/v1/orgs/{org}/environments/{env}/projects/{project}/overlay",
             &ops::SETTINGS_READ,
-            oe::get_environment_project_overlay,
+            oe::governance::get_environment_project_overlay,
         )
         .delete(
             "/v1/orgs/{org}/environments/{env}/projects/{project}/overlay",
             &ops::OVERLAY_DELETE,
-            oe::delete_environment_project_overlay,
+            oe::governance::delete_environment_project_overlay,
         )
         .put(
             "/v1/orgs/{org}/environments/{env}/projects/{project}/privilege-grant",
             &ops::PRIVILEGE_GRANT_PUT,
-            oe::put_environment_project_privilege_grant,
+            oe::governance::put_environment_project_privilege_grant,
         )
         .get(
             "/v1/orgs/{org}/environments/{env}/projects/{project}/privilege-grant",
             &ops::SETTINGS_READ,
-            oe::get_environment_project_privilege_grant,
+            oe::governance::get_environment_project_privilege_grant,
         )
         .delete(
             "/v1/orgs/{org}/environments/{env}/projects/{project}/privilege-grant",
             &ops::PRIVILEGE_GRANT_DELETE,
-            oe::delete_environment_project_privilege_grant,
+            oe::governance::delete_environment_project_privilege_grant,
         )
         // ADR-0075: org Policies, Project typed settings, decisions, the test API.
         .get(
