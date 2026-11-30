@@ -1,0 +1,21 @@
+# Findings deslop-please reports in the web UI that we keep on purpose.
+# `just check slop` reads this file when it runs from ui/scarab-web-ui: a
+# finding listed here does not fail, a new one does. Each entry says why it
+# stays. Remove an entry when its finding is fixed.
+
+# The generated OpenAPI types. `npm run gen` writes it from openapi.json and
+# no one edits it by hand, so its length follows the server's API.
+long-file src/api/schema.ts
+
+# The HTTP client: each exported function is one server endpoint, so the
+# directory shows nearly all of its functions by design. The helpers the
+# endpoint files share (send, csrfToken, errorText, stepPath) are not
+# re-exported to the app. Same reason as the Rust port crates in the root
+# allow-list.
+shallow-module scarab-ui/src/api
+
+# Wide directories the owner accepts: the app's modules, its components and
+# its pages.
+wide-directory src/
+wide-directory src/components/
+wide-directory src/routes/
