@@ -40,6 +40,7 @@ use scarab_secrets::Sealer;
 use scarab_storage::ObjectStore;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::config::AUTOMATA_BUDGET_BYTES;
 use crate::redact::{Core, Sam, Trie};
 
 /// Errors from the log pipeline's reads.
@@ -120,10 +121,6 @@ pub(crate) struct Built<T> {
     value: Arc<T>,
     _budget: OwnedSemaphorePermit,
 }
-
-/// The default process budget for built automata: 128 MiB, a quarter of the
-/// chart's default server memory limit (512Mi).
-pub const AUTOMATA_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// How many value sets the process builds automata for at once.
 pub const CONCURRENT_BUILDS: usize = 2;

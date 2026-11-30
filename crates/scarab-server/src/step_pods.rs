@@ -41,9 +41,6 @@ pub const MAX_PAGES: u32 = 20;
 /// this clears a backlog of a few hundred in a few passes.
 pub const DELETE_CAP: usize = 200;
 
-/// The default grace period, in minutes.
-pub const DEFAULT_GRACE_MINUTES: u32 = 60;
-
 const MANAGED_BY: &str = "app.kubernetes.io/managed-by";
 const RUN_LABEL: &str = "scarab.io/run";
 const DEBUG_LABEL: &str = "scarab.io/debug";

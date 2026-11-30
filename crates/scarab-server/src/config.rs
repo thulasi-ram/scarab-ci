@@ -476,6 +476,45 @@ fn helper_axis(raw: Option<String>, default: Option<u32>) -> Result<Option<u32>,
     }
 }
 
+// Defaults and limits of settings read below. Config owns them; the
+// modules that use a setting read them from here.
+
+/// How long a finished Run's leftover step Pods are kept before the
+/// retention sweep deletes them, unless `SCARAB_RETENTION_STEP_POD_MINUTES`
+/// says otherwise.
+pub const DEFAULT_GRACE_MINUTES: u32 = 60;
+
+/// The default process budget for built log-redaction automata
+/// (`SCARAB_LOG_AUTOMATA_BUDGET_MIB`): 128 MiB, a quarter of the
+/// chart's default server memory limit (512Mi).
+pub const AUTOMATA_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+
+/// How long a driver cycle may go without progress before it is cut off
+/// (git-bug afa9f07), unless `SCARAB_DRIVER_STALL_CUTOFF_SECS` says
+/// otherwise. Progress is the scheduler asking for its lease (it does for
+/// each Run's leader legs) or the cycle entering its next part, so a slow
+/// cycle over many Runs is never cut; one stuck on a call that never
+/// returns is.
+pub const STALL_CUTOFF: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a replica's driver may go without progress before `/livez`
+/// fails (git-bug afa9f07), unless `SCARAB_DRIVER_STALLED_AFTER_SECS` says
+/// otherwise: three lease TTLs, so a stuck cycle is cut off at
+/// [`STALL_CUTOFF`] first, and a driver that is still stuck after that is
+/// restarted.
+pub const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The smallest stall cutoff a setting may ask for: one scheduler lease
+/// TTL. A working leader asks for its lease more often than this.
+pub const MIN_STALL_CUTOFF_SECS: u64 = 30;
+
+/// How much longer than the stall cutoff `/livez` must wait: one lease TTL,
+/// so a cycle that is cut off and starts again is not also restarted.
+pub const MIN_STALLED_AFTER_MARGIN_SECS: u64 = 30;
+
+/// The largest either limit may be: an hour.
+pub const MAX_DRIVER_LIMIT_SECS: u64 = 3_600;
+
 /// The default cap on a step OIDC token's lifetime (`SCARAB_OIDC_TOKEN_MAX_TTL_SECS`).
 /// A token lives as long as its Step may run, so a cloud SDK that reads the
 /// token file again later in the step still gets a valid one; there is no
@@ -1870,10 +1909,6 @@ impl Config {
                 None => scarab_executor_k8s::DEFAULT_UNSCHEDULABLE_GRACE_SECS,
             };
 
-        use crate::converged::{
-            MAX_DRIVER_LIMIT_SECS, MIN_STALLED_AFTER_MARGIN_SECS, MIN_STALL_CUTOFF_SECS,
-            STALLED_AFTER, STALL_CUTOFF,
-        };
         let driver_stall_cutoff_secs =
             match env("SCARAB_DRIVER_STALL_CUTOFF_SECS").filter(|v| !v.trim().is_empty()) {
                 Some(v) => v
@@ -1909,7 +1944,7 @@ impl Config {
                     .ok()
                     .filter(|m| (16..=65536).contains(m))
                     .ok_or(ConfigError::InvalidLogAutomataBudget(v))?,
-                None => (crate::logs::AUTOMATA_BUDGET_BYTES / (1024 * 1024)) as u64,
+                None => (AUTOMATA_BUDGET_BYTES / (1024 * 1024)) as u64,
             };
         let project_run_cap = match env("SCARAB_PROJECT_RUN_CAP").filter(|v| !v.trim().is_empty()) {
             Some(v) => match v.trim().parse::<u32>() {
@@ -2105,7 +2140,7 @@ impl Config {
                     .ok()
                     .filter(|m| *m > 0)
                     .ok_or(ConfigError::InvalidStepPodRetention)?,
-                None => crate::step_pods::DEFAULT_GRACE_MINUTES,
+                None => DEFAULT_GRACE_MINUTES,
             },
             retention_webhook_delivery_days: match env("SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS")
                 .filter(|v| !v.is_empty())
