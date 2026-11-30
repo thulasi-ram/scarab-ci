@@ -9,7 +9,9 @@ use scarab_engine::{
 };
 use scarab_forge::{DeliveryPins, DeliveryTry, ForgeKind, RegistryError};
 
-use crate::{db_err, insert_outbox, reg_err, run_status_from_str, PostgresDb};
+use sqlx::PgPool;
+
+use crate::{db_err, insert_outbox, reg_err, run_status_from_str};
 
 /// The database clock in unix ms: the delivery row's `at` and its lease are
 /// read and written with it, so every replica agrees on them.
@@ -142,7 +144,7 @@ const OUTCOME_COLUMNS: &str = "pipeline, outcome, reason_kind, run_id, refused_r
 
 /// The outcome recorded for one key, read after a write lost to it.
 pub(crate) async fn read_outcome(
-    db: &PostgresDb,
+    pool: &PgPool,
     connection_id: &str,
     delivery_id: &str,
     pipeline: &str,
@@ -154,32 +156,32 @@ pub(crate) async fn read_outcome(
     .bind(connection_id)
     .bind(delivery_id)
     .bind(pipeline)
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(db_err)?;
     row.as_ref().map(outcome_from_row).transpose()
 }
 
-async fn claimed(db: &PostgresDb, key: &DeliveryPipeline) -> Result<OutcomeWrite, DbError> {
+async fn claimed(pool: &PgPool, key: &DeliveryPipeline) -> Result<OutcomeWrite, DbError> {
     Ok(OutcomeWrite::Claimed(
-        read_outcome(db, &key.connection_id, &key.delivery_id, &key.pipeline).await?,
+        read_outcome(pool, &key.connection_id, &key.delivery_id, &key.pipeline).await?,
     ))
 }
 
 pub(crate) async fn begin_delivery_run_creation(
-    db: &PostgresDb,
+    pool: &PgPool,
     run: &RunId,
     ir_version: u32,
     event_schema_version: u32,
     claim: &scarab_engine::DeliveryRunClaim,
 ) -> Result<OutcomeWrite, DbError> {
-    let mut tx = db.pool().begin().await.map_err(db_err)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
     if !claim_delivery_run(&mut tx, &RunClaim::of(claim), &run.0)
         .await
         .map_err(db_err)?
     {
         tx.rollback().await.map_err(db_err)?;
-        return claimed(db, &claim.key).await;
+        return claimed(pool, &claim.key).await;
     }
     crate::insert_creating_run(
         &mut *tx,
@@ -195,13 +197,13 @@ pub(crate) async fn begin_delivery_run_creation(
 }
 
 pub(crate) async fn run_creation_state(
-    db: &PostgresDb,
+    pool: &PgPool,
     run: &RunId,
 ) -> Result<Option<RunCreationState>, DbError> {
     let row =
         sqlx::query("SELECT status, creating, created_at, replaced_by FROM runs WHERE id = $1")
             .bind(&run.0)
-            .fetch_optional(db.pool())
+            .fetch_optional(pool)
             .await
             .map_err(db_err)?;
     row.map(|r| {
@@ -242,11 +244,11 @@ pub(crate) async fn insert_refused_run<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 pub(crate) async fn record_delivery_refusal(
-    db: &PostgresDb,
+    pool: &PgPool,
     key: &DeliveryPipeline,
     refusal: &DeliveryRefusal,
 ) -> Result<OutcomeWrite, DbError> {
-    let mut tx = db.pool().begin().await.map_err(db_err)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
     let refused_id = match &refusal.refused {
         Some(r) => Some(insert_refused_run(&mut *tx, r).await.map_err(db_err)?),
         None => None,
@@ -292,7 +294,7 @@ pub(crate) async fn record_delivery_refusal(
     };
     if written.is_none() {
         tx.rollback().await.map_err(db_err)?;
-        return claimed(db, key).await;
+        return claimed(pool, key).await;
     }
     if let Some(status) = &refusal.status {
         insert_outbox(&mut *tx, status).await?;
@@ -302,7 +304,7 @@ pub(crate) async fn record_delivery_refusal(
 }
 
 pub(crate) async fn record_delivery_outcome(
-    db: &PostgresDb,
+    pool: &PgPool,
     key: &DeliveryPipeline,
     outcome: DeliveryOutcomeKind,
     at: Timestamp,
@@ -320,17 +322,17 @@ pub(crate) async fn record_delivery_outcome(
     .bind(&key.forge)
     .bind(outcome.as_str())
     .bind(at.0)
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(db_err)?;
     if written.is_none() {
-        return claimed(db, key).await;
+        return claimed(pool, key).await;
     }
     Ok(OutcomeWrite::Written)
 }
 
 pub(crate) async fn delivery_outcomes(
-    db: &PostgresDb,
+    pool: &PgPool,
     connection_id: &str,
     delivery_id: &str,
 ) -> Result<Vec<DeliveryOutcome>, DbError> {
@@ -341,13 +343,13 @@ pub(crate) async fn delivery_outcomes(
     ))
     .bind(connection_id)
     .bind(delivery_id)
-    .fetch_all(db.pool())
+    .fetch_all(pool)
     .await
     .map_err(db_err)?;
     rows.iter().map(outcome_from_row).collect()
 }
 
-pub(crate) async fn head_moved(db: &PostgresDb, q: &HeadQuery) -> Result<bool, DbError> {
+pub(crate) async fn head_moved(pool: &PgPool, q: &HeadQuery) -> Result<bool, DbError> {
     // Deliveries are ordered by arrival on the database clock (ADR-0083 §5).
     sqlx::query_scalar(
         "SELECT EXISTS (
@@ -357,13 +359,13 @@ pub(crate) async fn head_moved(db: &PostgresDb, q: &HeadQuery) -> Result<bool, D
     .bind(q.scope.key(&q.org, &q.project))
     .bind(q.after.0)
     .bind(&q.head_sha)
-    .fetch_one(db.pool())
+    .fetch_one(pool)
     .await
     .map_err(db_err)
 }
 
 pub(crate) async fn prune_webhook_deliveries(
-    db: &PostgresDb,
+    pool: &PgPool,
     before: Timestamp,
     limit: u32,
 ) -> Result<u64, DbError> {
@@ -386,14 +388,14 @@ pub(crate) async fn prune_webhook_deliveries(
     ))
     .bind(before.0)
     .bind(i64::from(limit))
-    .execute(db.pool())
+    .execute(pool)
     .await
     .map_err(db_err)?;
     Ok(done.rows_affected())
 }
 
 pub(crate) async fn begin_delivery_try(
-    db: &PostgresDb,
+    pool: &PgPool,
     forge: ForgeKind,
     delivery_id: &str,
     lease_ms: i64,
@@ -407,7 +409,7 @@ pub(crate) async fn begin_delivery_try(
     .bind(forge.as_str())
     .bind(delivery_id)
     .bind(lease_ms)
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(reg_err)?;
     if let Some(r) = inserted {
@@ -425,7 +427,7 @@ pub(crate) async fn begin_delivery_try(
     .bind(forge.as_str())
     .bind(delivery_id)
     .bind(lease_ms)
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(reg_err)?;
     if let Some(r) = taken {
@@ -447,7 +449,7 @@ pub(crate) async fn begin_delivery_try(
     )
     .bind(forge.as_str())
     .bind(delivery_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(reg_err)?;
     // A row pruned between the two statements is a delivery older than the
@@ -460,7 +462,7 @@ pub(crate) async fn begin_delivery_try(
 }
 
 pub(crate) async fn pin_delivery(
-    db: &PostgresDb,
+    pool: &PgPool,
     forge: ForgeKind,
     delivery_id: &str,
     pins: &DeliveryPins,
@@ -479,7 +481,7 @@ pub(crate) async fn pin_delivery(
     .bind(&pins.config_sha)
     .bind(pins.head_scope.as_deref())
     .bind(pins.head_sha.as_deref())
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(reg_err)?;
     Ok(match row {
@@ -493,7 +495,7 @@ pub(crate) async fn pin_delivery(
 }
 
 pub(crate) async fn end_delivery_try(
-    db: &PostgresDb,
+    pool: &PgPool,
     forge: ForgeKind,
     delivery_id: &str,
     token: &str,
@@ -510,7 +512,7 @@ pub(crate) async fn end_delivery_try(
     .bind(delivery_id)
     .bind(finished)
     .bind(token)
-    .execute(db.pool())
+    .execute(pool)
     .await
     .map_err(reg_err)?;
     Ok(())
