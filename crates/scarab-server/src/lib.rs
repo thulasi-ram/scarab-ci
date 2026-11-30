@@ -18324,8 +18324,7 @@ pub fn router(state: AppState) -> Router {
 fn router_inner(state: AppState) -> Router {
     // The single route list lives in `routes.rs`, each route registered with
     // its ADR-0073 classification.
-    routes::governed_routes()
-        .router
+    routes::Routes::main_router()
         // ADR-0073: the step-up guard runs on every matched route, deciding
         // from the route's registered classification.
         .route_layer(axum::middleware::from_fn_with_state(

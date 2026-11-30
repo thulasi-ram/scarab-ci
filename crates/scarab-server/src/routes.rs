@@ -117,24 +117,36 @@ impl Routes {
     {
         self.add(Method::DELETE, path, op, axum::routing::delete(h))
     }
+
+    /// The main API router: every route of the list.
+    pub(crate) fn main_router() -> Router<AppState> {
+        route_list(Self::new()).router
+    }
+
+    /// The routes PluginApi serves on the broker listener (ADR-0086 §4):
+    /// the public API's own routes and handlers, only those whose
+    /// ApiOperation a DelegatedCallerHandle could name
+    /// ([`crate::plugin::api::served`]).
+    pub(crate) fn plugin_api_router() -> Router<AppState> {
+        route_list(Self::keeping(crate::plugin::api::served)).router
+    }
+
+    /// The main API router's classification table.
+    fn main_table() -> Vec<RouteEntry> {
+        route_list(Self::new()).table
+    }
+
+    /// The PluginApi router's classification table.
+    #[cfg(test)]
+    pub(crate) fn plugin_api_table() -> Vec<RouteEntry> {
+        route_list(Self::keeping(crate::plugin::api::served)).table
+    }
 }
 
 /// Every route of the main API router with its classification. Built once.
 pub fn route_table() -> &'static [RouteEntry] {
     static TABLE: OnceLock<Vec<RouteEntry>> = OnceLock::new();
-    TABLE.get_or_init(|| governed_routes().table)
-}
-
-/// The single route list, every route of it.
-pub(crate) fn governed_routes() -> Routes {
-    route_list(Routes::new())
-}
-
-/// The routes PluginApi serves on the broker listener (ADR-0086 §4): the
-/// public API's own routes and handlers, only those whose ApiOperation a
-/// DelegatedCallerHandle could name ([`crate::plugin::api::served`]).
-pub(crate) fn plugin_api_routes() -> Routes {
-    route_list(Routes::keeping(crate::plugin::api::served))
+    TABLE.get_or_init(Routes::main_table)
 }
 
 /// The single route list, registered on `routes`.
