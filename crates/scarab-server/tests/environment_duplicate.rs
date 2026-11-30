@@ -70,14 +70,11 @@ impl SecretProvider for FailingWrites {
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError> {
         self.inner.delete(scope, key).await
     }
-    async fn environment_secret_projects(
+    async fn secret_scopes(
         &self,
         org: &str,
-        environment: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        self.inner
-            .environment_secret_projects(org, environment)
-            .await
+    ) -> Result<Vec<(SecretScope, Vec<String>)>, SecretError> {
+        self.inner.secret_scopes(org).await
     }
 }
 
@@ -113,14 +110,11 @@ impl SecretProvider for PausingWrites {
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError> {
         self.inner.delete(scope, key).await
     }
-    async fn environment_secret_projects(
+    async fn secret_scopes(
         &self,
         org: &str,
-        environment: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        self.inner
-            .environment_secret_projects(org, environment)
-            .await
+    ) -> Result<Vec<(SecretScope, Vec<String>)>, SecretError> {
+        self.inner.secret_scopes(org).await
     }
 }
 
@@ -349,15 +343,15 @@ async fn snapshot(
         Err(e) => json!(e.to_string()),
     };
     let mut secrets = Vec::new();
-    for project in f
-        .secrets
-        .environment_secret_projects("acme", env)
-        .await
-        .unwrap()
-    {
-        let scope = env_scope(&project, env);
-        let mut keys = f.secrets.list_scoped(&scope).await.unwrap();
-        keys.sort();
+    for (scope, keys) in f.secrets.secret_scopes("acme").await.unwrap() {
+        let project = match &scope {
+            SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } if environment == env => project.clone(),
+            _ => continue,
+        };
         for key in keys {
             let value = f.secrets.get(&scope, &key).await.unwrap().value;
             secrets.push((format!("{project}/{key}"), value));

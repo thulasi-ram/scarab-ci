@@ -102,60 +102,80 @@ impl SecretScope {
     }
 }
 
-/// The Project of an `env:{org}/{project}/{environment}` scope key — the
-/// flat form both stores key an [`SecretScope::EnvironmentProject`] by — when
-/// it is `environment`'s in `org`; `None` for any other key. The Project is
-/// read as the part between the two: it must be non-empty and hold no `/`
-/// (a forge repository name never does), so a key of Environment `prod/eu`
-/// is never read as Project `web/prod` of Environment `eu`.
-pub fn environment_project_of_scope_key(
-    scope_key: &str,
-    org: &str,
-    environment: &str,
-) -> Option<String> {
-    let project = scope_key
-        .strip_prefix("env:")?
-        .strip_prefix(org)?
-        .strip_prefix('/')?
-        .strip_suffix(environment)?
-        .strip_suffix('/')?;
-    (!project.is_empty() && !project.contains('/')).then(|| project.to_string())
+/// The scope of `org` that `scope_key` names, or `None` for any other key.
+/// `scope_key` is the flat form both stores key a scope by: `org:{org}`,
+/// `repo:{org}/{project}`, `orgenv:{org}/{environment}` and
+/// `env:{org}/{project}/{environment}`.
+///
+/// A Project is a forge repository name, so it is non-empty and holds no
+/// `/`. In an `env:` key it is the part up to the first `/` after the org
+/// and the Environment is the rest, so a key of Environment `prod/eu` is
+/// never read as Project `web/prod` of Environment `eu`.
+fn scope_of_key(scope_key: &str, org: &str) -> Option<SecretScope> {
+    let org_owned = || org.to_string();
+    if let Some(rest) = scope_key.strip_prefix("org:") {
+        return (rest == org).then(|| SecretScope::Org { org: org_owned() });
+    }
+    let (kind, rest) = scope_key.split_once(':')?;
+    let rest = rest.strip_prefix(org)?.strip_prefix('/')?;
+    let is_project = |p: &str| !p.is_empty() && !p.contains('/');
+    match kind {
+        "repo" => is_project(rest).then(|| SecretScope::Repo {
+            org: org_owned(),
+            repo: rest.to_string(),
+        }),
+        "orgenv" => (!rest.is_empty()).then(|| SecretScope::OrgEnvironment {
+            org: org_owned(),
+            environment: rest.to_string(),
+        }),
+        "env" => {
+            let (project, environment) = rest.split_once('/')?;
+            (is_project(project) && !environment.is_empty()).then(|| {
+                SecretScope::EnvironmentProject {
+                    org: org_owned(),
+                    project: project.to_string(),
+                    environment: environment.to_string(),
+                }
+            })
+        }
+        _ => None,
+    }
 }
 
-/// The Project of a `repo:{org}/{project}` scope key — the flat form both
-/// stores key a [`SecretScope::Repo`] by — when it is in `org`; `None` for
-/// any other key.
-pub fn repo_project_of_scope_key(scope_key: &str, org: &str) -> Option<String> {
-    let project = scope_key
-        .strip_prefix("repo:")?
-        .strip_prefix(org)?
-        .strip_prefix('/')?;
-    (!project.is_empty() && !project.contains('/')).then(|| project.to_string())
+/// Where a scope stands in [`SecretProvider::secret_scopes`]' order: the
+/// org's own, each Environment's org values by Environment, each Project's
+/// defaults by Project, then each Project's values for an Environment by
+/// Project and Environment.
+fn listing_order(scope: &SecretScope) -> (u8, &str, &str) {
+    match scope {
+        SecretScope::Org { .. } => (0, "", ""),
+        SecretScope::OrgEnvironment { environment, .. } => (1, environment, ""),
+        SecretScope::Repo { repo, .. } => (2, repo, ""),
+        SecretScope::EnvironmentProject {
+            project,
+            environment,
+            ..
+        } => (3, project, environment),
+    }
 }
 
-/// The Environment of an `orgenv:{org}/{environment}` scope key — the flat
-/// form both stores key a [`SecretScope::OrgEnvironment`] by — when it is in
-/// `org`; `None` for any other key.
-pub fn org_environment_of_scope_key(scope_key: &str, org: &str) -> Option<String> {
-    let environment = scope_key
-        .strip_prefix("orgenv:")?
-        .strip_prefix(org)?
-        .strip_prefix('/')?;
-    (!environment.is_empty()).then(|| environment.to_string())
-}
-
-/// The `(project, environment)` of a [`SecretScope::EnvironmentProject`]
-/// scope key in `org`, or `None` for any other key. The Project is the part
-/// up to the first `/` after the org (a forge repository name holds none);
-/// the Environment is the rest.
-pub fn environment_scope_of_scope_key(scope_key: &str, org: &str) -> Option<(String, String)> {
-    let (project, environment) = scope_key
-        .strip_prefix("env:")?
-        .strip_prefix(org)?
-        .strip_prefix('/')?
-        .split_once('/')?;
-    (!project.is_empty() && !environment.is_empty())
-        .then(|| (project.to_string(), environment.to_string()))
+/// `rows` (`(scope key, secret key)`) as the scopes of `org` with their
+/// keys. Rows of any other key are left out.
+fn scopes_with_keys(org: &str, rows: Vec<(String, String)>) -> Vec<(SecretScope, Vec<String>)> {
+    let mut parsed: Vec<(SecretScope, String)> = rows
+        .into_iter()
+        .filter_map(|(scope_key, key)| Some((scope_of_key(&scope_key, org)?, key)))
+        .collect();
+    parsed.sort_by(|(a, ak), (b, bk)| (listing_order(a), ak).cmp(&(listing_order(b), bk)));
+    parsed.dedup();
+    let mut out: Vec<(SecretScope, Vec<String>)> = Vec::new();
+    for (scope, key) in parsed {
+        match out.last_mut() {
+            Some((last, keys)) if *last == scope => keys.push(key),
+            _ => out.push((scope, vec![key])),
+        }
+    }
+    out
 }
 
 /// Errors from secret operations.
@@ -183,65 +203,35 @@ pub trait SecretProvider: Send + Sync {
     /// Delete a secret at `scope`. Idempotent: deleting an absent key is Ok.
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError>;
 
-    /// The Projects holding at least one secret in their
-    /// [`SecretScope::EnvironmentProject`] of `environment` in `org`, sorted
-    /// — what duplicating an Environment copies (git-bug d002a0c). Project
-    /// names never contain `/` (they are forge repository names), which is
-    /// what lets a store read them back out of a flat scope key.
+    /// Every scope of `org` holding at least one secret, with its keys
+    /// (names only, never values), read at once: what finds the secrets of
+    /// one Environment, those left under an Environment that no longer
+    /// exists, and the repositories that set their own value in front of
+    /// the org's.
+    ///
+    /// In order: the org's own scope, each [`SecretScope::OrgEnvironment`]
+    /// by Environment, each [`SecretScope::Repo`] by Project, then each
+    /// [`SecretScope::EnvironmentProject`] by Project and Environment. Each
+    /// scope's keys are sorted.
     ///
     /// A store that cannot enumerate its scopes answers
     /// [`SecretError::Backend`], so a caller that needs the full list fails
-    /// rather than copying part of it.
-    async fn environment_secret_projects(
+    /// rather than acting on part of it.
+    async fn secret_scopes(
         &self,
-        _org: &str,
-        _environment: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        Err(SecretError::Backend(
-            "this secret store cannot list the projects holding secrets in an environment".into(),
-        ))
+        org: &str,
+    ) -> Result<Vec<(SecretScope, Vec<String>)>, SecretError> {
+        Ok(scopes_with_keys(org, self.scope_key_rows(org).await?))
     }
 
-    /// Every [`SecretScope::EnvironmentProject`] of `org` holding at least
-    /// one secret, as `(project, environment)`, sorted. What finds secrets
-    /// left under an Environment that no longer exists (git-bug 52964b4).
-    /// A store that cannot enumerate its scopes answers
-    /// [`SecretError::Backend`].
-    async fn environment_secret_scopes(
-        &self,
-        _org: &str,
-    ) -> Result<Vec<(String, String)>, SecretError> {
+    /// What [`secret_scopes`](Self::secret_scopes) reads: a `(scope key,
+    /// secret key)` row for every secret of `org`, in any order, where the
+    /// scope key is the flat form `org:{org}`, `repo:{org}/{project}`,
+    /// `orgenv:{org}/{environment}` or `env:{org}/{project}/{environment}`.
+    /// Rows of other scopes may be among them; they are left out.
+    async fn scope_key_rows(&self, _org: &str) -> Result<Vec<(String, String)>, SecretError> {
         Err(SecretError::Backend(
-            "this secret store cannot list its environment scopes".into(),
-        ))
-    }
-
-    /// Every key the Projects of `org` hold, as `(project, environment,
-    /// key)`, sorted: `None` for a key of the Project's [`SecretScope::Repo`]
-    /// scope, the Environment for one of its
-    /// [`SecretScope::EnvironmentProject`] scopes. What tells the org which
-    /// repositories set their own value in front of its values, read at
-    /// once rather than scope by scope. Names only, never values. A store
-    /// that cannot enumerate its scopes answers [`SecretError::Backend`].
-    async fn project_secret_keys(
-        &self,
-        _org: &str,
-    ) -> Result<Vec<(String, Option<String>, String)>, SecretError> {
-        Err(SecretError::Backend(
-            "this secret store cannot list the keys of its repository scopes".into(),
-        ))
-    }
-
-    /// The Environments of `org` holding at least one
-    /// [`SecretScope::OrgEnvironment`] secret, sorted. What finds the org's
-    /// values left under an Environment that no longer exists. A store that
-    /// cannot enumerate its scopes answers [`SecretError::Backend`].
-    async fn org_environment_secret_environments(
-        &self,
-        _org: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        Err(SecretError::Backend(
-            "this secret store cannot list the org's environment scopes".into(),
+            "this secret store cannot list its scopes".into(),
         ))
     }
 
@@ -383,19 +373,16 @@ mod tests {
     }
 
     #[test]
-    fn a_project_is_read_back_only_from_its_own_environment_scope_key() {
-        let of = environment_project_of_scope_key;
-        assert_eq!(of("env:acme/web/prod", "acme", "prod"), Some("web".into()));
-        assert_eq!(
-            of("env:acme/web/prod/eu", "acme", "prod/eu"),
-            Some("web".into())
-        );
-        // Environment `eu`'s key never matches a project holding `/`.
-        assert_eq!(of("env:acme/web/prod/eu", "acme", "eu"), None);
-        assert_eq!(of("env:acme/web/prod", "acme", "staging"), None);
-        assert_eq!(of("env:acmex/web/prod", "acme", "prod"), None);
-        assert_eq!(of("env:acme//prod", "acme", "prod"), None);
-        assert_eq!(of("repo:acme/prod", "acme", "prod"), None);
+    fn a_project_environment_scope_is_read_back_only_from_its_own_scope_key() {
+        let of = |key: &str| scope_of_key(key, "acme");
+        assert_eq!(of("env:acme/web/prod"), Some(env("prod")));
+        // The Project ends at the first `/`: Environment `prod/eu`, never
+        // Project `web/prod` of Environment `eu`.
+        assert_eq!(of("env:acme/web/prod/eu"), Some(env("prod/eu")));
+        assert_eq!(of("env:acmex/web/prod"), None);
+        assert_eq!(of("env:acme//prod"), None);
+        assert_eq!(of("env:acme/web/"), None);
+        assert_eq!(of("env:acme/web"), None);
     }
 
     #[test]
@@ -450,22 +437,108 @@ mod tests {
 
     #[test]
     fn a_project_is_read_back_from_its_repo_scope_key() {
-        let of = repo_project_of_scope_key;
-        assert_eq!(of("repo:acme/web", "acme"), Some("web".into()));
-        assert_eq!(of("repo:acmex/web", "acme"), None);
-        assert_eq!(of("repo:acme/", "acme"), None);
-        assert_eq!(of("env:acme/web/prod", "acme"), None);
+        let of = |key: &str| scope_of_key(key, "acme");
+        let repo = |repo: &str| SecretScope::Repo {
+            org: "acme".into(),
+            repo: repo.into(),
+        };
+        assert_eq!(of("repo:acme/web"), Some(repo("web")));
+        assert_eq!(of("repo:acmex/web"), None);
+        assert_eq!(of("repo:acme/"), None);
+        assert_eq!(of("repo:acme/web/prod"), None);
     }
 
     #[test]
     fn an_environment_is_read_back_from_its_org_environment_scope_key() {
-        let of = org_environment_of_scope_key;
-        assert_eq!(of("orgenv:acme/prod", "acme"), Some("prod".into()));
-        assert_eq!(of("orgenv:acme/prod/eu", "acme"), Some("prod/eu".into()));
-        assert_eq!(of("orgenv:acmex/prod", "acme"), None);
-        assert_eq!(of("orgenv:acme/", "acme"), None);
-        assert_eq!(of("env:acme/web/prod", "acme"), None);
-        assert_eq!(of("repo:acme/prod", "acme"), None);
+        let of = |key: &str| scope_of_key(key, "acme");
+        let org_env = |environment: &str| SecretScope::OrgEnvironment {
+            org: "acme".into(),
+            environment: environment.into(),
+        };
+        assert_eq!(of("orgenv:acme/prod"), Some(org_env("prod")));
+        assert_eq!(of("orgenv:acme/prod/eu"), Some(org_env("prod/eu")));
+        assert_eq!(of("orgenv:acmex/prod"), None);
+        assert_eq!(of("orgenv:acme/"), None);
+    }
+
+    #[test]
+    fn the_orgs_own_scope_is_read_back_from_its_exact_key() {
+        let of = |key: &str| scope_of_key(key, "acme");
+        assert_eq!(
+            of("org:acme"),
+            Some(SecretScope::Org { org: "acme".into() })
+        );
+        assert_eq!(of("org:acmex"), None);
+        assert_eq!(of("org:acme/web"), None);
+        assert_eq!(of("plugin:acme/web"), None);
+    }
+
+    #[test]
+    fn every_scope_key_reads_back_as_the_scope_it_was_written_for() {
+        for scope in [
+            SecretScope::Org { org: "acme".into() },
+            SecretScope::Repo {
+                org: "acme".into(),
+                repo: "web".into(),
+            },
+            SecretScope::OrgEnvironment {
+                org: "acme".into(),
+                environment: "prod/eu".into(),
+            },
+            env("prod/eu"),
+        ] {
+            assert_eq!(scope_of_key(&chain_key(&scope), "acme"), Some(scope));
+        }
+    }
+
+    #[test]
+    fn scopes_are_listed_by_kind_then_name_with_sorted_keys() {
+        let row = |scope: &str, key: &str| (scope.to_string(), key.to_string());
+        let listed = scopes_with_keys(
+            "acme",
+            vec![
+                row("env:acme/web/prod", "B"),
+                row("env:acme/a-b/prod", "A"),
+                row("env:acme/a/prod", "A"),
+                row("repo:acme/web", "A"),
+                row("orgenv:acme/prod", "A"),
+                row("org:acme", "B"),
+                row("org:acme", "A"),
+                row("env:acme/web/prod", "A"),
+                row("env:acme/web/prod", "A"),
+                row("org:other", "A"),
+            ],
+        );
+        let project = |project: &str| SecretScope::EnvironmentProject {
+            org: "acme".into(),
+            project: project.into(),
+            environment: "prod".into(),
+        };
+        let keys = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            vec![
+                (SecretScope::Org { org: "acme".into() }, keys(&["A", "B"])),
+                (
+                    SecretScope::OrgEnvironment {
+                        org: "acme".into(),
+                        environment: "prod".into()
+                    },
+                    keys(&["A"])
+                ),
+                (
+                    SecretScope::Repo {
+                        org: "acme".into(),
+                        repo: "web".into()
+                    },
+                    keys(&["A"])
+                ),
+                // By Project name, not by scope key: `a` before `a-b`.
+                (project("a"), keys(&["A"])),
+                (project("a-b"), keys(&["A"])),
+                (project("web"), keys(&["A", "B"])),
+            ]
+        );
     }
 
     #[tokio::test]

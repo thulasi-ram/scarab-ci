@@ -149,19 +149,16 @@ async fn fixture() -> Option<Fixture> {
 /// Every secret key of `env`, as `project/key`, sorted.
 async fn secret_keys(f: &Fixture, env: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for project in f
-        .secrets
-        .environment_secret_projects("acme", env)
-        .await
-        .unwrap()
-    {
-        for key in f
-            .secrets
-            .list_scoped(&env_scope(&project, env))
-            .await
-            .unwrap()
+    for (scope, keys) in f.secrets.secret_scopes("acme").await.unwrap() {
+        if let SecretScope::EnvironmentProject {
+            project,
+            environment,
+            ..
+        } = scope
         {
-            out.push(format!("{project}/{key}"));
+            if environment == env {
+                out.extend(keys.iter().map(|key| format!("{project}/{key}")));
+            }
         }
     }
     out.sort();

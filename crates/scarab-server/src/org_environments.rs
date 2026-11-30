@@ -689,33 +689,14 @@ async fn environment_holdings(
                 "cannot check environment `{env}` for secrets, so it is not deleted: {e}"
             ))
         };
-        for project in secrets
-            .environment_secret_projects(org, env)
-            .await
-            .map_err(cannot_check)?
-        {
-            let scope = scarab_secrets::SecretScope::EnvironmentProject {
-                org: org.to_string(),
-                project: project.clone(),
-                environment: env.to_string(),
-            };
-            let mut keys = secrets.list_scoped(&scope).await.map_err(cannot_check)?;
-            keys.sort();
-            if !keys.is_empty() {
-                holdings
-                    .secrets
-                    .push(EnvironmentProjectSecretKeysDto { project, keys });
-            }
-        }
-        let mut keys = secrets
-            .list_scoped(&scarab_secrets::SecretScope::OrgEnvironment {
-                org: org.to_string(),
-                environment: env.to_string(),
-            })
+        let (org_keys, projects) = environment_secret_keys(secrets, org, env)
             .await
             .map_err(cannot_check)?;
-        keys.sort();
-        holdings.org_secrets = keys;
+        holdings.secrets = projects
+            .into_iter()
+            .map(|(project, keys)| EnvironmentProjectSecretKeysDto { project, keys })
+            .collect();
+        holdings.org_secrets = org_keys;
     }
     Ok(holdings)
 }
@@ -926,48 +907,29 @@ pub(crate) async fn list_orphaned_secrets(
         .into_iter()
         .map(|e| e.name)
         .collect();
+    // The org's own values first, by Environment; then each Project's, by
+    // Project and Environment: the order the store lists its scopes in.
     let mut out = Vec::new();
-    for environment in secrets
-        .org_environment_secret_environments(&org)
+    for (scope, keys) in secrets
+        .secret_scopes(&org)
         .await
         .map_err(crate::secret_err)?
     {
-        if live.contains(&environment) {
-            continue;
-        }
-        let mut keys = secrets
-            .list_scoped(&environment_scope(&org, None, &environment))
-            .await
-            .map_err(crate::secret_err)?;
-        keys.sort();
-        if !keys.is_empty() {
+        let (environment, project) = match scope {
+            scarab_secrets::SecretScope::OrgEnvironment { environment, .. } => (environment, None),
+            scarab_secrets::SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } => (environment, Some(project)),
+            scarab_secrets::SecretScope::Org { .. } | scarab_secrets::SecretScope::Repo { .. } => {
+                continue
+            }
+        };
+        if !live.contains(&environment) {
             out.push(OrphanedSecretsDto {
                 environment,
-                project: None,
-                keys,
-            });
-        }
-    }
-    for (project, environment) in secrets
-        .environment_secret_scopes(&org)
-        .await
-        .map_err(crate::secret_err)?
-    {
-        if live.contains(&environment) {
-            continue;
-        }
-        let keys = secrets
-            .list_scoped(&scarab_secrets::SecretScope::EnvironmentProject {
-                org: org.clone(),
-                project: project.clone(),
-                environment: environment.clone(),
-            })
-            .await
-            .map_err(crate::secret_err)?;
-        if !keys.is_empty() {
-            out.push(OrphanedSecretsDto {
-                environment,
-                project: Some(project),
+                project,
                 keys,
             });
         }
@@ -1087,6 +1049,34 @@ fn environment_scope(org: &str, project: Option<&str>, env: &str) -> scarab_secr
     }
 }
 
+/// The keys of every secret of `env`: the org's own, then each Project's
+/// with the Project's name, by Project. Keys are sorted, and a Project is
+/// listed only when it holds one.
+async fn environment_secret_keys(
+    secrets: &dyn scarab_secrets::SecretProvider,
+    org: &str,
+    env: &str,
+) -> Result<(Vec<String>, Vec<(String, Vec<String>)>), scarab_secrets::SecretError> {
+    let mut org_keys = Vec::new();
+    let mut projects = Vec::new();
+    for (scope, keys) in secrets.secret_scopes(org).await? {
+        match scope {
+            scarab_secrets::SecretScope::OrgEnvironment { environment, .. }
+                if environment == env =>
+            {
+                org_keys = keys
+            }
+            scarab_secrets::SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } if environment == env => projects.push((project, keys)),
+            _ => {}
+        }
+    }
+    Ok((org_keys, projects))
+}
+
 /// Refuse (409) a new Environment named `name` while secrets of an earlier
 /// Environment of that name are left: the org's own or any Project's. A new
 /// Environment would otherwise take them over, and Runs in it would get
@@ -1097,23 +1087,18 @@ async fn refuse_leftover_secrets(
     org: &str,
     name: &str,
 ) -> Result<(), ApiError> {
-    let left = secrets
-        .environment_secret_projects(org, name)
+    let (org_left, left) = environment_secret_keys(secrets, org, name)
         .await
         .map_err(crate::secret_err)?;
     if !left.is_empty() {
+        let projects: Vec<String> = left.into_iter().map(|(project, _)| project).collect();
         return Err(ApiError::Conflict(format!(
             "secrets for environment `{name}` already exist (projects: {}), left from an \
              earlier environment of that name; delete them first",
-            left.join(", ")
+            projects.join(", ")
         )));
     }
-    let mut org_left = secrets
-        .list_scoped(&environment_scope(org, None, name))
-        .await
-        .map_err(crate::secret_err)?;
     if !org_left.is_empty() {
-        org_left.sort();
         return Err(ApiError::Conflict(format!(
             "the org's secrets for environment `{name}` already exist (keys: {}), left from \
              an earlier environment of that name; delete them first",
@@ -1130,37 +1115,18 @@ async fn environment_secrets(
     org: &str,
     env: &str,
 ) -> Result<Vec<(Option<String>, scarab_secrets::Secret)>, ApiError> {
-    let mut out = Vec::new();
-    let scope = environment_scope(org, None, env);
-    debug_assert!(copied_by_duplicate(&scope));
-    let mut keys = secrets
-        .list_scoped(&scope)
+    let (org_keys, projects) = environment_secret_keys(secrets, org, env)
         .await
         .map_err(crate::secret_err)?;
-    keys.sort();
-    for key in keys {
-        let secret = secrets.get(&scope, &key).await.map_err(crate::secret_err)?;
-        out.push((None, secret));
-    }
-    for project in secrets
-        .environment_secret_projects(org, env)
-        .await
-        .map_err(crate::secret_err)?
-    {
-        let scope = scarab_secrets::SecretScope::EnvironmentProject {
-            org: org.to_string(),
-            project: project.clone(),
-            environment: env.to_string(),
-        };
+    let mut out = Vec::new();
+    let held = std::iter::once((None, org_keys))
+        .chain(projects.into_iter().map(|(p, keys)| (Some(p), keys)));
+    for (project, keys) in held {
+        let scope = environment_scope(org, project.as_deref(), env);
         debug_assert!(copied_by_duplicate(&scope));
-        let mut keys = secrets
-            .list_scoped(&scope)
-            .await
-            .map_err(crate::secret_err)?;
-        keys.sort();
         for key in keys {
             let secret = secrets.get(&scope, &key).await.map_err(crate::secret_err)?;
-            out.push((Some(project.clone()), secret));
+            out.push((project.clone(), secret));
         }
     }
     Ok(out)

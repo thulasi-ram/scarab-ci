@@ -947,14 +947,22 @@ async fn search(
 ) -> Result<(Vec<SecretMatch>, SecretMatchSearched), ApiError> {
     let registry = |e: scarab_forge::RegistryError| ApiError::Internal(e.to_string());
 
-    // Every key the org holds, by where it is stored.
+    // Every key the org holds, by where it is stored, in one read: its own,
+    // its values for each Environment (including one left under an
+    // Environment that no longer exists) and its repositories'.
     let mut present: BTreeSet<(Place, String)> = BTreeSet::new();
-    for key in secrets
-        .list_scoped(&Place::Org.scope(org))
-        .await
-        .map_err(secret_err)?
-    {
-        present.insert((Place::Org, key));
+    for (scope, keys) in secrets.secret_scopes(org).await.map_err(secret_err)? {
+        let place = match scope {
+            SecretScope::Org { .. } => Place::Org,
+            SecretScope::OrgEnvironment { environment, .. } => Place::OrgEnvironment(environment),
+            SecretScope::Repo { repo, .. } => Place::Repo(repo),
+            SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } => Place::RepoEnvironment(project, environment),
+        };
+        present.extend(keys.into_iter().map(|key| (place.clone(), key)));
     }
     let known_environments: Option<BTreeSet<String>> = match st.org_environments.as_ref() {
         Some(store) => Some(
@@ -968,32 +976,6 @@ async fn search(
         ),
         None => None,
     };
-    // The org's values for each Environment, including one left under an
-    // Environment that no longer exists.
-    let mut org_environment_names = known_environments.clone().unwrap_or_default();
-    org_environment_names.extend(
-        secrets
-            .org_environment_secret_environments(org)
-            .await
-            .map_err(secret_err)?,
-    );
-    for environment in &org_environment_names {
-        let place = Place::OrgEnvironment(environment.clone());
-        for key in secrets
-            .list_scoped(&place.scope(org))
-            .await
-            .map_err(secret_err)?
-        {
-            present.insert((place.clone(), key));
-        }
-    }
-    for (project, environment, key) in secrets.project_secret_keys(org).await.map_err(secret_err)? {
-        let place = match environment {
-            None => Place::Repo(project),
-            Some(environment) => Place::RepoEnvironment(project, environment),
-        };
-        present.insert((place, key));
-    }
 
     // The org's repositories: those holding a secret and those enabled
     // through a connection.
@@ -1025,12 +1007,13 @@ async fn search(
     // The Environments a Run of the org can run in: the org's, or, with no
     // Environment store, every one a value is stored for.
     let environments: BTreeSet<String> = known_environments.unwrap_or_else(|| {
-        let mut all = org_environment_names.clone();
-        all.extend(present.iter().filter_map(|(place, _)| match place {
-            Place::RepoEnvironment(_, e) => Some(e.clone()),
-            _ => None,
-        }));
-        all
+        present
+            .iter()
+            .filter_map(|(place, _)| match place {
+                Place::OrgEnvironment(e) | Place::RepoEnvironment(_, e) => Some(e.clone()),
+                _ => None,
+            })
+            .collect()
     });
 
     let mut matches = Vec::new();

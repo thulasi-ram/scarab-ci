@@ -15249,38 +15249,44 @@ async fn org_secret_matrix(
     env_names.sort();
 
     type Keys = std::collections::BTreeSet<String>;
-    let keys_at = |scope: scarab_secrets::SecretScope| async move {
-        secrets
-            .list_scoped(&scope)
-            .await
-            .map(|v| v.into_iter().collect::<Keys>())
-            .map_err(secret_err)
-    };
-    let org_keys = keys_at(scarab_secrets::SecretScope::Org { org: org.clone() }).await?;
-    let mut org_env_keys: std::collections::BTreeMap<String, Keys> = Default::default();
-    for name in &env_names {
-        let keys = keys_at(scarab_secrets::SecretScope::OrgEnvironment {
-            org: org.clone(),
-            environment: name.clone(),
-        })
-        .await?;
-        org_env_keys.insert(name.clone(), keys);
-    }
-    // The repositories' own values, by the column they stand in front of:
-    // a repository default by the org default's column, a value for an
-    // Environment by that Environment's. One read for the whole org.
+    // One read for the whole org: its own keys, its keys for each
+    // Environment, and the repositories' own values by the column they
+    // stand in front of (a repository default by the org default's column,
+    // a value for an Environment by that Environment's).
+    let mut org_keys = Keys::new();
+    let mut org_env_keys: std::collections::BTreeMap<String, Keys> = env_names
+        .iter()
+        .map(|name| (name.clone(), Keys::new()))
+        .collect();
     let mut own: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
-    for (project, environment, key) in secrets
-        .project_secret_keys(&org)
-        .await
-        .map_err(secret_err)?
-    {
-        let column = match environment {
-            None => REPO_DEFAULT_COLUMN.to_string(),
-            Some(environment) if org_env_keys.contains_key(&environment) => environment,
-            Some(_) => continue,
+    for (scope, keys) in secrets.secret_scopes(&org).await.map_err(secret_err)? {
+        use scarab_secrets::SecretScope;
+        let (column, project) = match scope {
+            SecretScope::Org { .. } => {
+                org_keys.extend(keys);
+                continue;
+            }
+            SecretScope::OrgEnvironment { environment, .. } => {
+                // A value left under an Environment that no longer exists
+                // has no column.
+                if let Some(column) = org_env_keys.get_mut(&environment) {
+                    column.extend(keys);
+                }
+                continue;
+            }
+            SecretScope::Repo { repo, .. } => (REPO_DEFAULT_COLUMN.to_string(), repo),
+            SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } if org_env_keys.contains_key(&environment) => (environment, project),
+            SecretScope::EnvironmentProject { .. } => continue,
         };
-        own.entry((column, key)).or_default().push(project);
+        for key in keys {
+            own.entry((column.clone(), key))
+                .or_default()
+                .push(project.clone());
+        }
     }
 
     // A key appears when the org sets it somewhere; a key only repositories
