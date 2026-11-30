@@ -1,4 +1,4 @@
-//! Who calls the CredentialBroker's listener ([`crate::broker`]): the path
+//! Who calls the CredentialBroker's listener ([`crate::serve::broker`]): the path
 //! prefix every broker route lives under, and the caller the broker's
 //! authentication hands each route.
 

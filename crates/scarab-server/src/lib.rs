@@ -56,6 +56,8 @@ pub use exec::{
 pub use govern::{libraries, org_environments};
 pub use logs::log_stream;
 pub use scarab_forge::is_reserved_org;
+use serve::routes;
+pub use serve::{broker, converged};
 
 /// Mint a fresh internal run id (ADR-0057 amendment). The single source of run
 /// ids: an opaque, unguessable **UUIDv7** whose hex string is lexicographically
@@ -108,11 +110,7 @@ use scarab_engine::{
 };
 use scarab_identity::{Action, Principal, Session};
 
-/// ADR-0072: the CredentialBroker's plugin-facing router — its own listener,
-/// not part of the public API.
 pub mod base;
-pub mod broker;
-pub mod converged;
 pub mod depot;
 pub mod exec;
 pub mod followups;
@@ -125,14 +123,14 @@ pub mod plugin;
 /// decision logs and the policy test API.
 pub mod policies;
 mod refused_runs;
-mod routes;
 /// Slice b, criterion 5: the Run page's gate resolution per step.
 mod run_gate_view;
 pub mod run_origin;
 pub mod schedules;
+pub mod serve;
 #[doc(hidden)]
 pub mod test_support;
-pub use routes::route_table;
+pub use serve::routes::route_table;
 pub use step_up::guard::RouteEntry;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;

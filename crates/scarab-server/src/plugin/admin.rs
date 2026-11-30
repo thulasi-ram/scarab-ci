@@ -3,7 +3,7 @@
 //! kill switch.
 //!
 //! What a plugin itself calls lives on the CredentialBroker's own listener
-//! ([`crate::broker`]), never here: this module is the public API.
+//! ([`crate::serve::broker`]), never here: this module is the public API.
 //!
 //! Slice d3 adds **PluginConnections** (ADR-0072 §5): per manifest connection
 //! slot, an admin binds the one destination (`base_url`) and credential the

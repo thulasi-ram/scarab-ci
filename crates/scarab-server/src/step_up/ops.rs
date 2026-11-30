@@ -1,5 +1,5 @@
 //! The classification of every route (ADR-0073 §3): one [`Op`] per governed
-//! route, registered with the route in `crate::routes`, so a route cannot
+//! route, registered with the route in `crate::serve::routes`, so a route cannot
 //! exist without saying whether it needs a step-up.
 //!
 //! What each class means:
@@ -1905,7 +1905,7 @@ pub static LIBRARY_UNTRUST: Op = op(
     &["path:org"],
 );
 
-/// Every operation declared here, in declaration order. `crate::routes`
+/// Every operation declared here, in declaration order. `crate::serve::routes`
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.

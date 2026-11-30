@@ -41,7 +41,7 @@ use super::{GuardCtx, Prepared, Ticket};
 use crate::{authenticate, run_scope, AppState, Caller};
 
 /// One registered (method, path) and how it is governed: the guard's lookup
-/// record. `crate::routes` fills the table, one entry per route it registers.
+/// record. `crate::serve::routes` fills the table, one entry per route it registers.
 #[derive(Debug, Clone)]
 pub struct RouteEntry {
     pub method: Method,

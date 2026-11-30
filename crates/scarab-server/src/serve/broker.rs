@@ -135,7 +135,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
     // inside, as on the public API, so each route's operation is set for
     // `authenticate`. The read proxy's per-installation permits ride in as an
     // extension: a delegated call spends the same budget a proxied read does.
-    let mut plugin_api = crate::routes::Routes::plugin_api_router()
+    let mut plugin_api = crate::serve::routes::Routes::plugin_api_router()
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             |State(st): State<AppState>, req: Request, next: Next| {
