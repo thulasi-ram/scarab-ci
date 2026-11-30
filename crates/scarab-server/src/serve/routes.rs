@@ -193,6 +193,12 @@ fn route_list(routes: Routes) -> Routes {
         cancel_run, pin_run_snapshots, rerun_plan, rerun_step, retry_step, unpin_run_snapshots,
     };
     use crate::api::runs::results::ingest_step_results;
+    use crate::api::secrets::{
+        delete_environment, delete_secret, get_environment, list_environments, list_secrets,
+        org_secret_matrix, put_environment, put_secret, secret_matrix, silence_secret_cell,
+        unsilence_secret_cell,
+    };
+    use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
     use crate::step_up::ceremony;
     use crate::*;
     routes

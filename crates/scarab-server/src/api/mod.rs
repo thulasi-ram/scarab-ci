@@ -11,3 +11,5 @@ pub mod policies;
 /// Runs: create, read, logs, rerun, gates, results and the Run page views.
 pub mod runs;
 pub mod secret_match;
+pub mod secrets;
+pub mod system;
