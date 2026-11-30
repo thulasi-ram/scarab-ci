@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lease::{LeaderTerm, Lease};
 use crate::{
-    Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, ExecError, FailureKind,
+    Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, FailureKind,
     LogChunkMeta, OutboxId, OutboxMessage, RunId, RunListFilter, RunService, RunStatus, RunSummary,
     ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
