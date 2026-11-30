@@ -497,9 +497,7 @@ pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
         let Ok(mut guard) = session.try_lock() else {
             continue;
         };
-        if let Some(writer) = guard.open.take() {
-            writer.abort().await;
-        }
+        guard.abort_open_pack().await;
     }
     tracing::info!("workspace service shutdown complete");
     Ok(())
@@ -821,9 +819,7 @@ async fn sweep_residue_once(state: &WorkspaceState) {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
         let sealed = guard.sealed.len();
-        if let Some(writer) = guard.open.take() {
-            writer.abort().await;
-        }
+        guard.abort_open_pack().await;
         tracing::warn!(
             fence_key = %key,
             sealed_packs = sealed,
@@ -3356,6 +3352,14 @@ struct PackSession {
 }
 
 impl PackSession {
+    /// Abort the pack being written, if one is open: its multipart upload
+    /// is dropped and nothing of it is staged.
+    async fn abort_open_pack(&mut self) {
+        if let Some(writer) = self.open.take() {
+            writer.abort().await;
+        }
+    }
+
     fn new(fence_key: String, db: sqlx::PgPool) -> Self {
         Self {
             fence_key,
