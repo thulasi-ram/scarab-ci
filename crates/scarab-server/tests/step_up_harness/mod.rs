@@ -14,9 +14,12 @@ use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
 use scarab_identity::{
-    Binding, BindingOrigin, ChallengeStore, LoginKind, OrgSecurityEventLog, PasskeyStore,
-    Principal, RbacStore, Role, Scope, SecurityEvent, SecurityEventFilter, Session, SessionStore,
-    StepUpStore,
+    Binding, BindingOrigin, ChallengeStore, IdentityError, LoginKind, OrgSecurityEventLog,
+    PasskeyStore, Principal, RbacStore, Role, Scope, SecurityEvent, SecurityEventFilter, Session,
+    SessionStore, StepUpConfirmation, StepUpConfirmationRequest,
+    StepUpConfirmationRequestBeginOutcome, StepUpConfirmationRequestPendingCaps,
+    StepUpConfirmationRequestRaiseOutcome, StepUpConfirmationRequestState,
+    StepUpConfirmationRequester, StepUpStore,
 };
 use scarab_server::step_up::StepUpService;
 use scarab_server::{router, AppState, LogService};
@@ -114,6 +117,18 @@ pub fn harness_on_wrapping_log(
     wrap: impl FnOnce(Arc<dyn OrgSecurityEventLog>) -> Arc<dyn OrgSecurityEventLog>,
     extra: impl FnOnce(AppState) -> AppState,
 ) -> Harness {
+    harness_on_wrapping(backend, wrap, |store| store, extra)
+}
+
+/// [`harness_on_wrapping_log`], with the step-up store the app uses passed
+/// through `wrap_step_up` as well (a test that needs one of its calls to
+/// fail: [`FailingStepUp`]). [`Harness::requests`] is the wrapped store.
+pub fn harness_on_wrapping(
+    backend: Backend,
+    wrap: impl FnOnce(Arc<dyn OrgSecurityEventLog>) -> Arc<dyn OrgSecurityEventLog>,
+    wrap_step_up: impl FnOnce(Arc<dyn StepUpStore>) -> Arc<dyn StepUpStore>,
+    extra: impl FnOnce(AppState) -> AppState,
+) -> Harness {
     let db = Arc::new(InMemoryDb::new());
     let clock = Arc::new(FakeClock::new(T0));
     let logs = Arc::new(LogService::new(
@@ -150,6 +165,7 @@ pub fn harness_on_wrapping_log(
         Backend::Pg(pg) => (None, pg.clone(), pg.clone(), pg.clone(), pg.clone(), pg),
     };
     let log = wrap(log);
+    let requests = wrap_step_up(requests);
     let rp = RelyingParty::from_public_url(PUBLIC_URL, "Scarab").unwrap();
     let st = AppState::new(db.clone(), clock.clone(), logs)
         .with_auth(auth, sessions.clone())
@@ -180,6 +196,165 @@ pub fn harness_on_wrapping_log(
         challenge_store,
         requests,
         log,
+    }
+}
+
+/// A [`StepUpStore`] over another, in which a test makes one call fail: the
+/// store going away between two writes of one operation. Every other call
+/// goes through.
+pub struct FailingStepUp {
+    inner: Arc<dyn StepUpStore>,
+    failing: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
+}
+
+impl FailingStepUp {
+    pub fn over(inner: Arc<dyn StepUpStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            failing: Default::default(),
+        })
+    }
+
+    /// While `on`, the call named `call` fails: `put_confirmation`,
+    /// `delete_standing_confirmations_for` or `finish_request`.
+    pub fn fail(&self, call: &'static str, on: bool) {
+        let mut failing = self.failing.lock().unwrap();
+        if on {
+            failing.insert(call);
+        } else {
+            failing.remove(call);
+        }
+    }
+
+    fn check(&self, call: &'static str) -> Result<(), IdentityError> {
+        if self.failing.lock().unwrap().contains(call) {
+            return Err(IdentityError::Conflict(format!(
+                "{call}: the store is down"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl StepUpStore for FailingStepUp {
+    async fn put_confirmation(&self, c: &StepUpConfirmation) -> Result<(), IdentityError> {
+        self.check("put_confirmation")?;
+        self.inner.put_confirmation(c).await
+    }
+
+    async fn has_window(&self, s: &str, p: &str, now: i64) -> Result<bool, IdentityError> {
+        self.inner.has_window(s, p, now).await
+    }
+
+    async fn window_expiry(
+        &self,
+        s: &str,
+        p: &str,
+        now: i64,
+    ) -> Result<Option<i64>, IdentityError> {
+        self.inner.window_expiry(s, p, now).await
+    }
+
+    async fn live_window(
+        &self,
+        s: &str,
+        p: &str,
+        now: i64,
+    ) -> Result<Option<(String, i64)>, IdentityError> {
+        self.inner.live_window(s, p, now).await
+    }
+
+    async fn consume_action(
+        &self,
+        s: &str,
+        p: &str,
+        digest: &[u8],
+        now: i64,
+    ) -> Result<Option<String>, IdentityError> {
+        self.inner.consume_action(s, p, digest, now).await
+    }
+
+    async fn delete_other_actions(
+        &self,
+        s: &str,
+        p: &str,
+        digest: &[u8],
+        keep: &str,
+    ) -> Result<u64, IdentityError> {
+        self.inner.delete_other_actions(s, p, digest, keep).await
+    }
+
+    async fn delete_standing_confirmations_for(&self, p: &str) -> Result<u64, IdentityError> {
+        self.check("delete_standing_confirmations_for")?;
+        self.inner.delete_standing_confirmations_for(p).await
+    }
+
+    async fn delete_standing_confirmations_for_passkey(
+        &self,
+        id: &str,
+    ) -> Result<u64, IdentityError> {
+        self.inner
+            .delete_standing_confirmations_for_passkey(id)
+            .await
+    }
+
+    async fn raise_request(
+        &self,
+        r: &StepUpConfirmationRequest,
+        caps: StepUpConfirmationRequestPendingCaps,
+        now: i64,
+    ) -> Result<StepUpConfirmationRequestRaiseOutcome, IdentityError> {
+        self.inner.raise_request(r, caps, now).await
+    }
+
+    async fn get_request(
+        &self,
+        id: &str,
+    ) -> Result<Option<StepUpConfirmationRequest>, IdentityError> {
+        self.inner.get_request(id).await
+    }
+
+    async fn begin_execution(
+        &self,
+        id: &str,
+        by: &str,
+        confirmation_id: &str,
+        now: i64,
+    ) -> Result<StepUpConfirmationRequestBeginOutcome, IdentityError> {
+        self.inner
+            .begin_execution(id, by, confirmation_id, now)
+            .await
+    }
+
+    async fn finish_request(
+        &self,
+        id: &str,
+        state: StepUpConfirmationRequestState,
+        status: Option<i32>,
+        summary: Option<&str>,
+        now: i64,
+    ) -> Result<bool, IdentityError> {
+        self.check("finish_request")?;
+        self.inner
+            .finish_request(id, state, status, summary, now)
+            .await
+    }
+
+    async fn pending_count(
+        &self,
+        r: &StepUpConfirmationRequester,
+        now: i64,
+    ) -> Result<u64, IdentityError> {
+        self.inner.pending_count(r, now).await
+    }
+
+    async fn pending_in_org(&self, org: &str, now: i64) -> Result<u64, IdentityError> {
+        self.inner.pending_in_org(org, now).await
+    }
+
+    async fn reap(&self, now: i64, older_than: i64) -> Result<u64, IdentityError> {
+        self.inner.reap(now, older_than).await
     }
 }
 

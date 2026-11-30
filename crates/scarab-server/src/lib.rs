@@ -11919,15 +11919,15 @@ async fn confirm_identity_merge(
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
     let (caller, facts) = step_up::ceremony::browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
-    let (row, sent) = step_up::ceremony::consume(
-        &svc,
-        &id,
-        &caller,
-        &facts,
-        &[scarab_identity::ChallengePurpose::Merge],
-        now,
-    )
-    .await?;
+    let (row, sent) = svc
+        .take_challenge(
+            &id,
+            &caller,
+            &facts,
+            &[scarab_identity::ChallengePurpose::Merge],
+            now,
+        )
+        .await?;
     let pending = row
         .summary
         .and_then(|v| serde_json::from_value::<PendingMerge>(v).ok())

@@ -28,15 +28,12 @@ use utoipa::ToSchema;
 
 use scarab_identity::{
     security_event_kind as kind, Action, ChallengePurpose, ConfirmationKind, Passkey, PasskeyUse,
-    SecurityEvent, StepUpConfirmation, WebauthnChallenge, STEP_UP_WINDOW_MS,
+    SecurityEvent, StepUpConfirmation, STEP_UP_WINDOW_MS,
 };
-use scarab_webauthn::{
-    AuthenticationResponseJson, CoseAlgorithm, RegistrationResponseJson, StoredCredential,
-    WebauthnError,
-};
+use scarab_webauthn::{AuthenticationResponseJson, CoseAlgorithm, StoredCredential, WebauthnError};
 
 use super::{
-    descriptors, event, random_bytes, random_id, sent_challenge, store_err, GuardCtx,
+    ceremony_error, event, random_bytes, random_id, store_err, webauthn_refused, GuardCtx,
     PasskeyStanding, StepUpChallengeContext, StepUpService, WebauthnChallengeDto,
     MSG_FLAGGED_RESET,
 };
@@ -144,30 +141,6 @@ pub struct StepUpConfirmResponse {
     pub expires_at: i64,
 }
 
-pub(crate) fn ceremony(
-    status: StatusCode,
-    code: &'static str,
-    message: impl Into<String>,
-) -> ApiError {
-    ApiError::Ceremony {
-        status,
-        code,
-        message: message.into(),
-    }
-}
-
-pub(crate) fn webauthn_refused(e: WebauthnError) -> ApiError {
-    ceremony(StatusCode::BAD_REQUEST, e.code(), e.to_string())
-}
-
-pub(crate) fn challenge_invalid() -> ApiError {
-    ceremony(
-        StatusCode::BAD_REQUEST,
-        "challenge_invalid",
-        "the challenge is unknown, already used, expired, or from another session",
-    )
-}
-
 pub(crate) fn service(st: &AppState) -> Result<std::sync::Arc<StepUpService>, ApiError> {
     st.step_up.service().cloned().ok_or(ApiError::NotFound)
 }
@@ -186,7 +159,7 @@ pub(crate) async fn browser_session(
             let now = st.clock.now().await.0;
             record_ceremony_refusal(svc, &caller, "browser_session_required", None, now).await;
         }
-        return Err(ceremony(
+        return Err(ceremony_error(
             StatusCode::FORBIDDEN,
             "browser_session_required",
             "passkeys and step-up confirmations are made in a signed-in browser",
@@ -233,28 +206,6 @@ fn ceremony_refusal(
     }
     ev.detail = serde_json::json!({ "mode": "ceremony", "reason": reason });
     ev
-}
-
-/// Consume `id` in this session, for this principal and one of `purposes`.
-pub(crate) async fn consume(
-    svc: &StepUpService,
-    id: &str,
-    caller: &Caller,
-    facts: &SessionFacts,
-    purposes: &[ChallengePurpose],
-    now: i64,
-) -> Result<(WebauthnChallenge, [u8; 32]), ApiError> {
-    let row = svc
-        .challenges
-        .consume(id, &facts.id_hash, now)
-        .await
-        .map_err(store_err)?
-        .ok_or_else(challenge_invalid)?;
-    if row.principal != caller.principal.subject || !purposes.contains(&row.purpose) {
-        return Err(challenge_invalid());
-    }
-    let sent = sent_challenge(&row).ok_or_else(challenge_invalid)?;
-    Ok((row, sent))
 }
 
 /// The caller's passkeys and step-up state.
@@ -380,7 +331,7 @@ pub(crate) async fn passkey_registration_options(
         ev.session_hash = Some(facts.id_hash.clone());
         ev.detail = serde_json::json!({ "mode": "enroll", "reason": "passkeys flagged" });
         svc.record_refusal(ev).await;
-        return Err(ceremony(
+        return Err(ceremony_error(
             StatusCode::FORBIDDEN,
             "passkey_reset_required",
             MSG_FLAGGED_RESET,
@@ -413,40 +364,10 @@ pub(crate) async fn passkey_registration_options(
         ctx.require(&st, vec![format!("add passkey `{label}`")])
             .await?;
     }
-    let (row, sent) = svc
-        .mint_challenge(
-            subject,
-            &facts.id_hash,
-            ChallengePurpose::Register,
-            None,
-            None,
-            Some(label),
-            None,
-            now,
-        )
+    let dto = svc
+        .registration_options(&caller, &facts, label, all, now)
         .await?;
-    let handle = svc
-        .passkeys
-        .user_handle(subject, random_bytes())
-        .await
-        .map_err(store_err)?;
-    let display = caller
-        .principal
-        .display_name
-        .clone()
-        .unwrap_or_else(|| subject.to_string());
-    Ok(Json(WebauthnChallengeDto {
-        id: row.id,
-        public_key: scarab_webauthn::creation_options(
-            svc.rp(),
-            &handle,
-            subject,
-            &display,
-            &sent,
-            &descriptors(all),
-        ),
-        expires_at: row.expires_at,
-    }))
+    Ok(Json(dto))
 }
 
 /// Finish enrolling a passkey.
@@ -470,82 +391,9 @@ pub(crate) async fn passkey_registration(
     let svc = service(&st)?;
     let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
-    let (row, sent) = consume(
-        &svc,
-        &req.challenge_id,
-        &caller,
-        &facts,
-        &[ChallengePurpose::Register],
-        now,
-    )
-    .await?;
-    let resp: RegistrationResponseJson = serde_json::from_value(req.credential)
-        .map_err(|_| webauthn_refused(WebauthnError::MalformedResponse))?;
-    let cred =
-        scarab_webauthn::verify_registration(svc.rp(), &sent, &resp).map_err(webauthn_refused)?;
-    if svc
-        .passkeys
-        .get_by_credential(&cred.credential_id)
-        .await
-        .map_err(store_err)?
-        .is_some()
-    {
-        return Err(ApiError::Conflict(
-            "this passkey is already registered".into(),
-        ));
-    }
-    let subject = caller.principal.subject.clone();
-    let first = svc.usable_passkeys(&subject).await?.is_empty();
-    let passkey = Passkey {
-        id: random_id(),
-        principal: subject.clone(),
-        credential_id: cred.credential_id,
-        public_key_cose: cred.public_key_cose,
-        alg: cred.alg.id() as i32,
-        sign_count: cred.sign_count,
-        label: row.label.clone().unwrap_or_else(|| "Passkey".into()),
-        transports: cred.transports,
-        aaguid: Some(cred.aaguid.to_vec()),
-        backup_eligible: cred.backup_eligible,
-        backup_state: cred.backup_state,
-        created_at: now,
-        created_session_hash: facts.id_hash.clone(),
-        last_used_at: None,
-        clone_suspected_at: None,
-        user_handle: None,
-    };
-    svc.passkeys.insert(&passkey).await.map_err(|e| match e {
-        scarab_identity::IdentityError::Conflict(_) => {
-            ApiError::Conflict("this passkey is already registered".into())
-        }
-        other => store_err(other),
-    })?;
-    let mut ev = event(
-        kind::PASSKEY_ENROLLED,
-        &subject,
-        caller.event_label(),
-        None,
-        now,
-    );
-    ev.passkey_id = Some(passkey.id.clone());
-    ev.session_hash = Some(facts.id_hash.clone());
-    ev.target = Some(passkey.label.clone());
-    ev.detail = serde_json::json!({
-        "label": passkey.label,
-        "first": first,
-        "alg": passkey.alg,
-        "backup_eligible": passkey.backup_eligible,
-    });
-    // Logged, or not enrolled.
-    if let Err(e) = svc.events.append(&ev).await {
-        tracing::error!(error = %e, "passkey.enrolled could not be recorded; undoing");
-        if let Err(e) = svc.passkeys.remove(&subject, &passkey.id).await {
-            tracing::error!(error = %e, passkey = %passkey.id, "could not undo an unrecorded enrollment");
-        }
-        return Err(ApiError::Unavailable(
-            "the security event log is unavailable, so the passkey was not enrolled".into(),
-        ));
-    }
+    let passkey = svc
+        .enroll(&caller, &facts, &req.challenge_id, req.credential, now)
+        .await?;
     Ok((StatusCode::CREATED, Json(PasskeyDto::from(&passkey))))
 }
 
@@ -570,40 +418,6 @@ pub(crate) async fn remove_passkey(
     let svc = service(&st)?;
     let caller = authenticate(&st, &headers, Action::Write).await?;
     let subject = caller.principal.subject.clone();
-    let owned = svc
-        .passkeys
-        .list(&subject)
-        .await
-        .map_err(store_err)?
-        .iter()
-        .any(|p| p.id == id);
-    if !owned {
-        return Err(ApiError::NotFound);
-    }
-    // Every step-up it signed goes with it: a removed passkey leaves no
-    // window or unconsumed action confirmation standing. Revoked FIRST, so
-    // a failure leaves the passkey in place and a retry finishes the job.
-    let mut revoked = svc
-        .confirmations
-        .delete_standing_confirmations_for_passkey(&id)
-        .await
-        .map_err(store_err)?;
-    if !svc
-        .passkeys
-        .remove(&subject, &id)
-        .await
-        .map_err(store_err)?
-    {
-        return Err(ApiError::NotFound);
-    }
-    // And again: a confirmation an assertion inserted between the revoke and
-    // the removal goes too (an insert after the removal revokes itself — see
-    // `put_confirmation_while_usable`).
-    let late = svc
-        .confirmations
-        .delete_standing_confirmations_for_passkey(&id)
-        .await;
-    revoked += late.as_ref().copied().unwrap_or(0);
     let now = st.clock.now().await.0;
     let mut ev = event(
         kind::PASSKEY_REMOVED,
@@ -612,14 +426,13 @@ pub(crate) async fn remove_passkey(
         None,
         now,
     );
-    ev.passkey_id = Some(id);
     ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
-    ev.detail = serde_json::json!({ "confirmations_revoked": revoked });
     // Linked to the always-ask confirmation (or, replayed, the request)
     // that authorised it.
     ev.confirmation_id = ctx.and_then(|Extension(c)| c.confirmation_id());
-    svc.record(ev).await;
-    late.map_err(store_err)?;
+    if !svc.remove_passkey(&subject, &id, ev).await? {
+        return Err(ApiError::NotFound);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -645,7 +458,7 @@ pub(crate) async fn step_up_options(
     let subject = caller.principal.subject.as_str();
     let passkeys = svc.usable_passkeys(subject).await?;
     if passkeys.is_empty() {
-        return Err(ceremony(
+        return Err(ceremony_error(
             StatusCode::BAD_REQUEST,
             "no_passkey",
             "you have no passkey; enroll one first",
@@ -692,15 +505,15 @@ pub(crate) async fn step_up_confirm(
     let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let subject = caller.principal.subject.clone();
-    let (row, sent) = consume(
-        &svc,
-        &req.challenge_id,
-        &caller,
-        &facts,
-        &[ChallengePurpose::Window, ChallengePurpose::Action],
-        now,
-    )
-    .await?;
+    let (row, sent) = svc
+        .take_challenge(
+            &req.challenge_id,
+            &caller,
+            &facts,
+            &[ChallengePurpose::Window, ChallengePurpose::Action],
+            now,
+        )
+        .await?;
     let passkey = verify_assertion(&svc, &caller, &facts, &sent, req.credential, now).await?;
     let kind_ = match row.purpose {
         ChallengePurpose::Action => ConfirmationKind::Action,
@@ -838,7 +651,7 @@ async fn verify_assertion_once(
     } else {
         format!("that passkey is not one of `{subject}`'s")
     };
-    let unknown = || ceremony(StatusCode::BAD_REQUEST, "unknown_credential", &not_yours);
+    let unknown = || ceremony_error(StatusCode::BAD_REQUEST, "unknown_credential", &not_yours);
     let passkey = svc
         .passkeys
         .get_by_credential(&raw_id)
@@ -847,7 +660,7 @@ async fn verify_assertion_once(
         .filter(|p| p.principal == subject)
         .ok_or_else(unknown)?;
     let clone_refused = || {
-        ceremony(
+        ceremony_error(
             StatusCode::FORBIDDEN,
             "clone_suspected",
             "this passkey's signature counter went backwards, so it may have been cloned; it \
@@ -861,6 +674,11 @@ async fn verify_assertion_once(
         let mut ev = ceremony_refusal(caller, "clone_suspected", None, now);
         ev.passkey_id = Some(passkey.id.clone());
         svc.record_refusal(ev).await;
+        // The revoke that followed the flag may have failed: a flagged
+        // passkey leaves nothing standing, so it runs again on every use.
+        svc.revoke_for_passkey(&passkey.id)
+            .await
+            .map_err(store_err)?;
         return Err(clone_refused());
     }
     let alg = CoseAlgorithm::from_id(i64::from(passkey.alg))
@@ -898,16 +716,9 @@ async fn verify_assertion_once(
                 .mark_clone(&passkey.id, now)
                 .await
                 .map_err(store_err)?;
-            let revoked = svc
-                .confirmations
-                .delete_standing_confirmations_for_passkey(&passkey.id)
-                .await
-                .map_err(store_err)?;
-            svc.record(clone_event(serde_json::json!({
-                "stored_count": passkey.sign_count,
-                "confirmations_revoked": revoked,
-            })))
-            .await;
+            let detail = serde_json::json!({ "stored_count": passkey.sign_count });
+            svc.flagged_as_clone(&passkey.id, clone_event(detail))
+                .await?;
             return Err(clone_refused());
         }
         Err(e) => return Err(webauthn_refused(e)),
@@ -942,17 +753,12 @@ async fn verify_assertion_once(
     {
         PasskeyUse::Recorded => {}
         PasskeyUse::CloneSuspected => {
-            let revoked = svc
-                .confirmations
-                .delete_standing_confirmations_for_passkey(&passkey.id)
-                .await
-                .map_err(store_err)?;
-            svc.record(clone_event(serde_json::json!({
+            let detail = serde_json::json!({
                 "stored_count": passkey.sign_count,
                 "presented_count": ok.new_count,
-                "confirmations_revoked": revoked,
-            })))
-            .await;
+            });
+            svc.flagged_as_clone(&passkey.id, clone_event(detail))
+                .await?;
             return Err(clone_refused());
         }
         PasskeyUse::NotFound => return Err(unknown()),
@@ -989,11 +795,10 @@ async fn put_confirmation_while_usable(
     if usable {
         return Ok(());
     }
-    svc.confirmations
-        .delete_standing_confirmations_for_passkey(&passkey.id)
+    svc.revoke_for_passkey(&passkey.id)
         .await
         .map_err(store_err)?;
-    Err(ceremony(
+    Err(ceremony_error(
         StatusCode::FORBIDDEN,
         "passkey_unusable",
         "that passkey was removed or flagged while it was being used; nothing was confirmed",

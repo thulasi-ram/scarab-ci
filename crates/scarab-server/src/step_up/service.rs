@@ -9,17 +9,18 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 use scarab_identity::{
-    ChallengePurpose, ChallengeStore, OrgSecurityEventLog, Passkey, PasskeyStore, SecurityEvent,
-    SecurityEventFilter, StepUpStore, WebauthnChallenge, WEBAUTHN_CHALLENGE_TTL_MS,
+    security_event_kind as kind, ChallengePurpose, ChallengeStore, IdentityError,
+    OrgSecurityEventLog, Passkey, PasskeyStore, SecurityEvent, SecurityEventFilter, StepUpStore,
+    WebauthnChallenge, WEBAUTHN_CHALLENGE_TTL_MS,
 };
 use scarab_secrets::Sealer;
-use scarab_webauthn::RelyingParty;
+use scarab_webauthn::{RegistrationResponseJson, RelyingParty, WebauthnError};
 
 use super::{
-    descriptors, random_bytes, random_id, store_err, StepUpRefusalLimiter, DIGEST_KEY_LABEL,
-    LINK_KEY_LABEL,
+    challenge_invalid, descriptors, event, random_bytes, random_id, sent_challenge, store_err,
+    webauthn_refused, StepUpRefusalLimiter, WebauthnChallengeDto, DIGEST_KEY_LABEL, LINK_KEY_LABEL,
 };
-use crate::ApiError;
+use crate::{ApiError, Caller, SessionFacts};
 
 /// Everything enforcement needs: the step-up stores, the KEK sealer (and the
 /// digest key derived from it) and the relying party.
@@ -301,5 +302,300 @@ impl StepUpService {
         if let Err(e) = self.events.append(&event).await {
             tracing::error!(error = %e, kind = %event.kind, "OrgSecurityEventLog append failed");
         }
+    }
+}
+
+/// What a passkey reset removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PasskeyReset {
+    pub(crate) removed: u64,
+    pub(crate) windows_revoked: u64,
+}
+
+/// How many standing confirmations a revoke removed, as an event's detail
+/// records it. A revoke that failed is named, so the count of 0 beside it
+/// does not read as "there were none".
+fn note_revoked(
+    detail: &mut serde_json::Value,
+    key: &str,
+    revoked: &Result<u64, IdentityError>,
+    before: u64,
+) {
+    detail[key] = (before + revoked.as_ref().copied().unwrap_or(0)).into();
+    if revoked.is_err() {
+        detail["revoke_failed"] = true.into();
+    }
+}
+
+// Challenges, and the passkey lifecycle: enroll, remove, reset. Every path
+// that removes or flags a passkey revokes the standing confirmations it
+// signed through `revoke_for_passkey` / `revoke_for_principal`, AFTER the
+// change, and writes its event whether or not that revoke succeeded.
+impl StepUpService {
+    /// Consume challenge `id` in this session, for this caller and one of
+    /// `purposes`. Returns the row and the challenge that was sent.
+    pub(crate) async fn take_challenge(
+        &self,
+        id: &str,
+        caller: &Caller,
+        facts: &SessionFacts,
+        purposes: &[ChallengePurpose],
+        now: i64,
+    ) -> Result<(WebauthnChallenge, [u8; 32]), ApiError> {
+        let row = self
+            .challenges
+            .consume(id, &facts.id_hash, now)
+            .await
+            .map_err(store_err)?
+            .ok_or_else(challenge_invalid)?;
+        if row.principal != caller.principal.subject || !purposes.contains(&row.purpose) {
+            return Err(challenge_invalid());
+        }
+        let sent = sent_challenge(&row).ok_or_else(challenge_invalid)?;
+        Ok((row, sent))
+    }
+
+    /// Revoke every standing confirmation (window, unconsumed action)
+    /// `passkey_id` signed. With [`revoke_for_principal`](Self::revoke_for_principal),
+    /// the only way one is revoked.
+    pub(super) async fn revoke_for_passkey(&self, passkey_id: &str) -> Result<u64, IdentityError> {
+        self.confirmations
+            .delete_standing_confirmations_for_passkey(passkey_id)
+            .await
+    }
+
+    /// Revoke every standing confirmation of `principal`.
+    async fn revoke_for_principal(&self, principal: &str) -> Result<u64, IdentityError> {
+        self.confirmations
+            .delete_standing_confirmations_for(principal)
+            .await
+    }
+
+    /// What follows a passkey being flagged as a suspected clone: revoke
+    /// what it signed and record `event` (a `passkey.clone_suspected`; the
+    /// count revoked is filled in here). The event is written even when the
+    /// revoke fails, and the failure returned after it; the next use of the
+    /// flagged passkey revokes again.
+    pub(super) async fn flagged_as_clone(
+        &self,
+        passkey_id: &str,
+        mut event: SecurityEvent,
+    ) -> Result<(), ApiError> {
+        let revoked = self.revoke_for_passkey(passkey_id).await;
+        note_revoked(&mut event.detail, "confirmations_revoked", &revoked, 0);
+        self.record(event).await;
+        revoked.map(|_| ()).map_err(store_err)
+    }
+
+    /// A challenge that, answered, enrolls a passkey labelled `label` for
+    /// the caller. `held` are the passkeys they already have (excluded, so
+    /// an authenticator is not enrolled twice).
+    pub(crate) async fn registration_options(
+        &self,
+        caller: &Caller,
+        facts: &SessionFacts,
+        label: String,
+        held: &[Passkey],
+        now: i64,
+    ) -> Result<WebauthnChallengeDto, ApiError> {
+        let subject = caller.principal.subject.as_str();
+        let (row, sent) = self
+            .mint_challenge(
+                subject,
+                &facts.id_hash,
+                ChallengePurpose::Register,
+                None,
+                None,
+                Some(label),
+                None,
+                now,
+            )
+            .await?;
+        let handle = self
+            .passkeys
+            .user_handle(subject, random_bytes())
+            .await
+            .map_err(store_err)?;
+        let display = caller
+            .principal
+            .display_name
+            .clone()
+            .unwrap_or_else(|| subject.to_string());
+        Ok(WebauthnChallengeDto {
+            id: row.id,
+            public_key: scarab_webauthn::creation_options(
+                &self.rp,
+                &handle,
+                subject,
+                &display,
+                &sent,
+                &descriptors(held),
+            ),
+            expires_at: row.expires_at,
+        })
+    }
+
+    /// Finish enrolling: consume the `register` challenge, verify
+    /// `credential` against it, store the passkey and record
+    /// `passkey.enrolled`. Logged, or not enrolled: if the event cannot be
+    /// written the passkey is removed again (and anything it signed in
+    /// between revoked) and the answer is 503.
+    pub(crate) async fn enroll(
+        &self,
+        caller: &Caller,
+        facts: &SessionFacts,
+        challenge_id: &str,
+        credential: serde_json::Value,
+        now: i64,
+    ) -> Result<Passkey, ApiError> {
+        let (row, sent) = self
+            .take_challenge(
+                challenge_id,
+                caller,
+                facts,
+                &[ChallengePurpose::Register],
+                now,
+            )
+            .await?;
+        let resp: RegistrationResponseJson = serde_json::from_value(credential)
+            .map_err(|_| webauthn_refused(WebauthnError::MalformedResponse))?;
+        let cred = scarab_webauthn::verify_registration(&self.rp, &sent, &resp)
+            .map_err(webauthn_refused)?;
+        if self
+            .passkeys
+            .get_by_credential(&cred.credential_id)
+            .await
+            .map_err(store_err)?
+            .is_some()
+        {
+            return Err(ApiError::Conflict(
+                "this passkey is already registered".into(),
+            ));
+        }
+        let subject = caller.principal.subject.clone();
+        let first = self.usable_passkeys(&subject).await?.is_empty();
+        let passkey = Passkey {
+            id: random_id(),
+            principal: subject.clone(),
+            credential_id: cred.credential_id,
+            public_key_cose: cred.public_key_cose,
+            alg: cred.alg.id() as i32,
+            sign_count: cred.sign_count,
+            label: row.label.clone().unwrap_or_else(|| "Passkey".into()),
+            transports: cred.transports,
+            aaguid: Some(cred.aaguid.to_vec()),
+            backup_eligible: cred.backup_eligible,
+            backup_state: cred.backup_state,
+            created_at: now,
+            created_session_hash: facts.id_hash.clone(),
+            last_used_at: None,
+            clone_suspected_at: None,
+            user_handle: None,
+        };
+        self.passkeys.insert(&passkey).await.map_err(|e| match e {
+            IdentityError::Conflict(_) => {
+                ApiError::Conflict("this passkey is already registered".into())
+            }
+            other => store_err(other),
+        })?;
+        let mut ev = event(
+            kind::PASSKEY_ENROLLED,
+            &subject,
+            caller.event_label(),
+            None,
+            now,
+        );
+        ev.passkey_id = Some(passkey.id.clone());
+        ev.session_hash = Some(facts.id_hash.clone());
+        ev.target = Some(passkey.label.clone());
+        ev.detail = serde_json::json!({
+            "label": passkey.label,
+            "first": first,
+            "alg": passkey.alg,
+            "backup_eligible": passkey.backup_eligible,
+        });
+        if let Err(e) = self.events.append(&ev).await {
+            tracing::error!(error = %e, "passkey.enrolled could not be recorded; undoing");
+            if let Err(e) = self.passkeys.remove(&subject, &passkey.id).await {
+                tracing::error!(error = %e, passkey = %passkey.id, "could not undo an unrecorded enrollment");
+            }
+            // The passkey was usable from the insert until here: a
+            // confirmation it signed in between goes with it.
+            if let Err(e) = self.revoke_for_passkey(&passkey.id).await {
+                tracing::error!(error = %e, passkey = %passkey.id, "could not revoke the step-ups of an undone enrollment");
+            }
+            return Err(ApiError::Unavailable(
+                "the security event log is unavailable, so the passkey was not enrolled".into(),
+            ));
+        }
+        Ok(passkey)
+    }
+
+    /// Remove passkey `id` of `principal` and every standing confirmation it
+    /// signed, and record `event` (a `passkey.removed` the handler built;
+    /// the passkey and the count revoked are filled in here). `false`: they
+    /// hold no such passkey.
+    ///
+    /// The confirmations are revoked before the removal as well as after: a
+    /// revoke that fails first leaves the passkey in place, so a retry
+    /// finishes the job (after the removal a retry is a 404). The revoke
+    /// after it catches a confirmation an assertion stored in between; one
+    /// stored later revokes itself ([`confirm`](Self::confirm)).
+    pub(crate) async fn remove_passkey(
+        &self,
+        principal: &str,
+        id: &str,
+        mut event: SecurityEvent,
+    ) -> Result<bool, ApiError> {
+        let owned = self
+            .passkeys
+            .list(principal)
+            .await
+            .map_err(store_err)?
+            .iter()
+            .any(|p| p.id == id);
+        if !owned {
+            return Ok(false);
+        }
+        let before = self.revoke_for_passkey(id).await.map_err(store_err)?;
+        if !self
+            .passkeys
+            .remove(principal, id)
+            .await
+            .map_err(store_err)?
+        {
+            return Ok(false);
+        }
+        let late = self.revoke_for_passkey(id).await;
+        event.passkey_id = Some(id.to_string());
+        note_revoked(&mut event.detail, "confirmations_revoked", &late, before);
+        self.record(event).await;
+        late.map_err(store_err)?;
+        Ok(true)
+    }
+
+    /// Remove every passkey of `principal` and every standing confirmation
+    /// of theirs, and record `event` (a `passkey.reset` the handler built;
+    /// what was removed and revoked is filled in here). The event is
+    /// written even when the revoke fails — the passkeys are gone by then —
+    /// and the failure is returned after it, so a retry revokes.
+    pub(crate) async fn reset_passkeys(
+        &self,
+        principal: &str,
+        mut event: SecurityEvent,
+    ) -> Result<PasskeyReset, ApiError> {
+        let removed = self
+            .passkeys
+            .remove_all(principal)
+            .await
+            .map_err(store_err)?;
+        let revoked = self.revoke_for_principal(principal).await;
+        event.detail["removed"] = removed.into();
+        note_revoked(&mut event.detail, "windows_revoked", &revoked, 0);
+        self.record(event).await;
+        Ok(PasskeyReset {
+            removed,
+            windows_revoked: revoked.map_err(store_err)?,
+        })
     }
 }

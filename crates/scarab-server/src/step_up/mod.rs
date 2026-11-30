@@ -24,6 +24,7 @@ mod service;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
+use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
@@ -34,7 +35,7 @@ use scarab_identity::{
     security_event_kind as kind, ChallengePurpose, Passkey, PasskeyStore, SecurityEvent,
     WebauthnChallenge,
 };
-use scarab_webauthn::CredentialDescriptor;
+use scarab_webauthn::{CredentialDescriptor, WebauthnError};
 
 pub(crate) use service::PasskeyStanding;
 pub use service::StepUpService;
@@ -452,6 +453,32 @@ pub(crate) fn random_id() -> String {
 
 pub(crate) fn store_err(e: scarab_identity::IdentityError) -> ApiError {
     ApiError::Db(scarab_engine::DbError::Other(format!("step-up store: {e}")))
+}
+
+/// A refusal the ceremony endpoints answer with: a status and a `code` a
+/// client can branch on.
+pub(crate) fn ceremony_error(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+) -> ApiError {
+    ApiError::Ceremony {
+        status,
+        code,
+        message: message.into(),
+    }
+}
+
+pub(crate) fn webauthn_refused(e: WebauthnError) -> ApiError {
+    ceremony_error(StatusCode::BAD_REQUEST, e.code(), e.to_string())
+}
+
+pub(crate) fn challenge_invalid() -> ApiError {
+    ceremony_error(
+        StatusCode::BAD_REQUEST,
+        "challenge_invalid",
+        "the challenge is unknown, already used, expired, or from another session",
+    )
 }
 
 /// A fresh event row; the caller fills in the links it has. An event made

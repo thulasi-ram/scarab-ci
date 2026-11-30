@@ -53,12 +53,10 @@ use scarab_identity::{
     STEP_UP_WINDOW_MS,
 };
 
-use super::ceremony::{
-    browser_session, challenge_invalid, consume, service, verify_assertion, StepUpConfirmRequest,
-};
+use super::ceremony::{browser_session, service, verify_assertion, StepUpConfirmRequest};
 use super::{
-    event, random_id, store_err, Op, OpSummary, OrgOf, Prepared, StepUpMachineUse, StepUpRefusal,
-    StepUpService, WebauthnChallengeDto,
+    challenge_invalid, event, random_id, store_err, Op, OpSummary, OrgOf, Prepared,
+    StepUpMachineUse, StepUpRefusal, StepUpService, WebauthnChallengeDto,
 };
 use crate::{authenticate, ApiError, AppState, AuthVia, Caller, SessionFacts};
 
@@ -297,7 +295,7 @@ pub(crate) async fn raise<T>(
         ev.detail["bytes"] = p.body.len().into();
         ev.detail["limit"] = op.max_request_body.into();
         svc.record_refusal(ev).await;
-        return Err(super::ceremony::ceremony(
+        return Err(super::ceremony_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request_body_too_large",
             format!(
@@ -735,7 +733,7 @@ pub(crate) async fn request_options(
     let subject = caller.principal.subject.as_str();
     let passkeys = svc.usable_passkeys(subject).await?;
     if passkeys.is_empty() {
-        return Err(super::ceremony::ceremony(
+        return Err(super::ceremony_error(
             StatusCode::BAD_REQUEST,
             "no_passkey",
             "you have no passkey; enroll one first",
@@ -794,15 +792,15 @@ pub(crate) async fn confirm_request(
     let r = load_as_human(&st, &svc, &id, &caller).await?;
     let now = st.clock.now().await.0;
     confirmable(&r, now)?;
-    let (row, sent) = consume(
-        &svc,
-        &req.challenge_id,
-        &caller,
-        &facts,
-        &[ChallengePurpose::Request],
-        now,
-    )
-    .await?;
+    let (row, sent) = svc
+        .take_challenge(
+            &req.challenge_id,
+            &caller,
+            &facts,
+            &[ChallengePurpose::Request],
+            now,
+        )
+        .await?;
     // The challenge must have been minted for THIS request: its signature
     // commits to this request's digest and nothing else.
     if row.request_id.as_deref() != Some(id.as_str())
