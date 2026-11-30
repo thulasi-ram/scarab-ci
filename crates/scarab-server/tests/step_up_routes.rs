@@ -879,9 +879,6 @@ fn the_route_table_is_exactly_the_reviewed_classification() {
     }
 }
 
-/// ADR-0073 C5: the CredentialBroker is a separate listener (PluginPrincipal,
-/// ADR-0072 §11) that never passes through the step-up guard — no broker
-/// path is in the main table, so the plugin paths stay exactly as they were.
 /// `ops::ALL`, which `ops::by_id` searches, is exactly the operations the
 /// route table registers: each declared operation has a route, each route's
 /// operation is declared there, and no two share an id.
@@ -902,6 +899,9 @@ fn every_declared_operation_is_registered_and_none_other() {
     }
 }
 
+/// ADR-0073 C5: the CredentialBroker is a separate listener (PluginPrincipal,
+/// ADR-0072 §11) that never passes through the step-up guard — no broker
+/// path is in the main table, so the plugin paths stay exactly as they were.
 #[test]
 fn no_broker_path_is_in_the_main_route_table() {
     let prefix = scarab_server::plugin::caller::BROKER_PREFIX;
