@@ -1806,6 +1806,58 @@ impl BlobAllowlist {
         mode_from_u8(self.mode.load(Ordering::Relaxed))
     }
 
+    /// Count one would-deny under `mode`; the count before this one, so the
+    /// caller can sample its warning.
+    fn count_would_deny(&self, mode: BlobAuthzMode) -> u64 {
+        let counter = match mode {
+            BlobAuthzMode::Enforce => &self.would_deny_enforce,
+            _ => &self.would_deny_log,
+        };
+        counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// `(would-deny under log, would-deny under enforce, walks run)`, for
+    /// `/metrics`.
+    fn counters(&self) -> (u64, u64, u64) {
+        (
+            self.would_deny_log.load(Ordering::Relaxed),
+            self.would_deny_enforce.load(Ordering::Relaxed),
+            self.walks.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The walk in flight for token `key` and its id, or a new one `start`
+    /// builds: concurrent misses on one token share one walk.
+    fn join_or_start_walk(
+        &self,
+        key: [u8; 32],
+        start: impl FnOnce() -> BlobWalkShared,
+    ) -> (u64, BlobWalkShared) {
+        let mut inflight = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((id, shared)) = inflight.get(&key) {
+            return (*id, shared.clone());
+        }
+        let id = self.next_walk_id.fetch_add(1, Ordering::Relaxed);
+        let fut = start();
+        inflight.insert(key, (id, fut.clone()));
+        (id, fut)
+    }
+
+    /// The walk `walk_id` for `key` finished. The first finisher removes the
+    /// entry; the id check keeps a slow waiter from evicting a NEWER walk
+    /// inserted after removal.
+    fn finish_walk(&self, key: &[u8; 32], walk_id: u64) {
+        let mut inflight = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+        if inflight.get(key).is_some_and(|(id, _)| *id == walk_id) {
+            inflight.remove(key);
+        }
+    }
+
+    /// One fallback walk actually ran (not a coalesced waiter).
+    fn count_walk(&self) {
+        self.walks.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Tests only in spirit: production sets the mode at construction and
     /// never flips it live.
     fn set_mode(&self, mode: BlobAuthzMode) {
@@ -2098,70 +2150,43 @@ async fn singleflight_walk(
 ) -> Result<Arc<BlobClosure>, String> {
     use futures::FutureExt;
 
-    let (walk_id, shared) = {
-        let mut inflight = state
-            .blob_allow
-            .inflight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some((id, shared)) = inflight.get(&key) {
-            (*id, shared.clone())
-        } else {
-            let id = state
-                .blob_allow
-                .next_walk_id
-                .fetch_add(1, Ordering::Relaxed);
-            let owned_state = state.clone();
-            let roots = claims.roots.clone();
-            let cache_roots = claims.cache_roots.clone();
-            #[cfg_attr(not(test), allow(unused_variables))]
-            let gate_key = claims.fence.run.clone();
-            let fut = async move {
-                #[cfg(test)]
-                {
-                    let gate = {
-                        let mut slot = BLOB_WALK_GATE
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        match slot.take() {
-                            Some((k, arrived, proceed)) if k == gate_key => {
-                                Some((arrived, proceed))
-                            }
-                            other => {
-                                *slot = other;
-                                None
-                            }
+    let (walk_id, shared) = state.blob_allow.join_or_start_walk(key, || {
+        let owned_state = state.clone();
+        let roots = claims.roots.clone();
+        let cache_roots = claims.cache_roots.clone();
+        #[cfg_attr(not(test), allow(unused_variables))]
+        let gate_key = claims.fence.run.clone();
+        async move {
+            #[cfg(test)]
+            {
+                let gate = {
+                    let mut slot = BLOB_WALK_GATE
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    match slot.take() {
+                        Some((k, arrived, proceed)) if k == gate_key => Some((arrived, proceed)),
+                        other => {
+                            *slot = other;
+                            None
                         }
-                    };
-                    if let Some((arrived, proceed)) = gate {
-                        let _ = arrived.send(());
-                        let _ = proceed.await;
                     }
+                };
+                if let Some((arrived, proceed)) = gate {
+                    let _ = arrived.send(());
+                    let _ = proceed.await;
                 }
-                owned_state.blob_allow.walks.fetch_add(1, Ordering::Relaxed);
-                walk_token_closure(&owned_state, roots, cache_roots)
-                    .await
-                    .map(Arc::new)
             }
-            .boxed()
-            .shared();
-            inflight.insert(key, (id, fut.clone()));
-            (id, fut)
+            owned_state.blob_allow.count_walk();
+            walk_token_closure(&owned_state, roots, cache_roots)
+                .await
+                .map(Arc::new)
         }
-    };
+        .boxed()
+        .shared()
+    });
 
     let result = shared.await;
-
-    // First finisher removes the entry; the id check keeps a slow waiter
-    // from evicting a NEWER walk inserted after removal.
-    let mut inflight = state
-        .blob_allow
-        .inflight
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if inflight.get(&key).is_some_and(|(id, _)| *id == walk_id) {
-        inflight.remove(&key);
-    }
+    state.blob_allow.finish_walk(&key, walk_id);
     result
 }
 
@@ -2242,11 +2267,7 @@ fn blob_authz_deny(
     hash: &str,
     mode: BlobAuthzMode,
 ) -> Result<(), WsError> {
-    let counter = match mode {
-        BlobAuthzMode::Enforce => &state.blob_allow.would_deny_enforce,
-        _ => &state.blob_allow.would_deny_log,
-    };
-    let n = counter.fetch_add(1, Ordering::Relaxed);
+    let n = state.blob_allow.count_would_deny(mode);
     if n % BLOB_AUTHZ_WARN_SAMPLE == 0 {
         tracing::warn!(
             run = %claims.fence.run,
@@ -4753,6 +4774,7 @@ async fn readyz(State(state): State<WorkspaceState>) -> Response {
 /// `class="cache_only"` evictions are real cache misses to come.
 async fn metrics(State(state): State<WorkspaceState>) -> Response {
     use scarab_storage::tiered;
+    let (would_deny_log, would_deny_enforce, blob_walks) = state.blob_allow.counters();
     let body = format!(
         "# HELP scarab_workspace_warm_used_bytes Bytes held by the warm content-addressed tier.
 # TYPE scarab_workspace_warm_used_bytes gauge
@@ -4826,9 +4848,9 @@ scarab_depot_blob_authz_walks_total {}
         WARM_EVICTED_OBJECTS_DURABLE.load(Ordering::Relaxed),
         WARM_EVICTED_OBJECTS_CACHE.load(Ordering::Relaxed),
         WARM_EVICT_PASS_SKIPPED.load(Ordering::Relaxed),
-        state.blob_allow.would_deny_log.load(Ordering::Relaxed),
-        state.blob_allow.would_deny_enforce.load(Ordering::Relaxed),
-        state.blob_allow.walks.load(Ordering::Relaxed),
+        would_deny_log,
+        would_deny_enforce,
+        blob_walks,
     );
     let mut resp = body.into_response();
     resp.headers_mut().insert(
