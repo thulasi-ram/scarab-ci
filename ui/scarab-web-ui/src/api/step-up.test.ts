@@ -342,7 +342,8 @@ describe("the API client retries a refused request after the confirmation", () =
       return responses.shift() ?? ok();
     });
     vi.resetModules();
-    const client = await import("./client");
+    // The endpoints these cases call; both load a fresh http.ts with them.
+    const client = { ...(await import("./security")), ...(await import("./identity")) };
     const stepUp = await import("./step-up");
     return { client, stepUp, calls };
   };

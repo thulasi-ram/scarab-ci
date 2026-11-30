@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
 
-// Dev server for local UI testing (ADR-0028, 0036). The typed client calls the
+// Dev server for local UI testing. The typed client calls the
 // API at `/` (see src/api/http.ts), so in dev we proxy `/v1` (+ `/healthz`)
 // to a running scarab-server.
 //
