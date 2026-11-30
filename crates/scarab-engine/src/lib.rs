@@ -19,6 +19,7 @@
 
 pub mod delivery;
 mod event;
+mod executor;
 mod inputs;
 pub mod lease;
 pub mod logstore;
