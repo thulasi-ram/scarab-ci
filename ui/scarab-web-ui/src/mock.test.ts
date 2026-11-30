@@ -1,6 +1,6 @@
 // The mock's copy of the server's baseline + overlay merge, checked against
 // the merge cases the server's own test reads
-// (crates/scarab-server/tests/effective_protection_cases.rs). A change to the
+// (crates/scarab-server/tests/server/environments/effective_protection_cases.rs). A change to the
 // server's merge updates that file, and this suite then fails until the mock
 // follows.
 import { describe, expect, it } from "vitest";

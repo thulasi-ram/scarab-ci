@@ -23,7 +23,7 @@ durable execution passes none of them:
   GitLab.com, CircleCI) and never see a control plane crash. "Our control plane
   resumes after a restart" answers a question they have never asked.
 - **Only partly proven so far.** The part our code proves (Postgres crash/resume and
-  exactly-once, in [`crash_resume.rs`](../crates/scarab-db-postgres/tests/crash_resume.rs),
+  exactly-once, in [`crash_resume.rs`](../crates/scarab-db-postgres/tests/db/durability/crash_resume.rs),
   which runs against real Postgres) is the part the durable workflow engines already have. The
   part that would set us apart is proven for one case only: the control-plane crash test with a
   real Pod in flight (`crates/scarab-e2e/tests/crash_resume.rs`) passes in `just test e2e`, on a

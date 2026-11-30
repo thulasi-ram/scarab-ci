@@ -218,7 +218,7 @@ Runs**, and that is built for Gates: with its own `scarab-api` token a Plugin li
 waits on the `plugin` Gates it defines in its own Org and releases them with typed outputs
 or fails them with a reason. That is how a Plugin reaches a Run. It cannot pass a `manual`
 Gate, another installation's Gate or another Org's, or an expired wait, and a killed
-installation lists and resolves nothing (`crates/scarab-server/tests/plugin_gates.rs`).
+installation lists and resolves nothing (`crates/scarab-server/tests/server/plugin/gates.rs`).
 Core never calls a Plugin from a Run, a Gate or the engine. It calls a Plugin only at a
 **PluginExtensionPoint** the Plugin's manifest registers at, and never knows which Plugin
 it is calling (decided 2026-11-26 for the MCP Plugin, git-bug 9130efd; not built). Work done

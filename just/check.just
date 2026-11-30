@@ -33,7 +33,7 @@ _fmt:
 # Contract gate (mirrors the CI `openapi-drift` job, ADR-0054): regenerate the
 # OpenAPI spec and the generated TS client, then fail if either differs from
 # what is committed. Full-route coverage is asserted by the test suite
-# (step_up_routes.rs: route_table_equals_the_openapi_spec) — this gates DRIFT only.
+# (tests/server/auth/step_up/routes.rs: route_table_equals_the_openapi_spec) — this gates DRIFT only.
 [private]
 _openapi-drift:
     #!/usr/bin/env bash

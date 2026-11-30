@@ -5253,7 +5253,7 @@ mod tests {
     /// An isolated, migrated throwaway database for one harness — the fence
     /// rows (ADR-0067 part 2) are Postgres rows now, so the Depot's own
     /// acceptance grain includes a real database. Same skip-without-env
-    /// pattern as `crates/scarab-db-postgres/tests/common/mod.rs`: absent
+    /// pattern as `crates/scarab-db-postgres/tests/db/common.rs`: absent
     /// `SCARAB_TEST_DATABASE_URL` skips (loudly), and CI sets
     /// `SCARAB_TEST_REQUIRE_PG=1` so the suite can never silently lose these.
     /// Migrated through `PostgresDb::migrate` — the control plane's own path;

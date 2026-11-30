@@ -1,6 +1,6 @@
 //! [`InMemoryLibraries`]: the `LibraryStore` port (ADR-0076) without
 //! Postgres. The parity suite in
-//! `scarab-db-postgres/tests/libraries_contract.rs` holds it to the Postgres
+//! `scarab-db-postgres/tests/db/contracts/libraries.rs` holds it to the Postgres
 //! adapter's semantics.
 
 use std::collections::{BTreeMap, BTreeSet};

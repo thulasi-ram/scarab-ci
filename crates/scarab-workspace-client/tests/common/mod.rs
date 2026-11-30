@@ -4,7 +4,7 @@
 //! ledgers — into the control plane's Postgres, so `workspaced::router` takes
 //! a `PgPool` and the acceptance grain of this crate's tests includes a real
 //! database. Same skip-without-env pattern as
-//! `crates/scarab-db-postgres/tests/common/mod.rs`: a live server given by
+//! `crates/scarab-db-postgres/tests/db/common.rs`: a live server given by
 //! `SCARAB_TEST_DATABASE_URL`, one throwaway database per harness, a loud
 //! skip when the variable is unset (`just test` wires it up), and
 //! `SCARAB_TEST_REQUIRE_PG=1` (CI) turning the skip into a panic so the suite
