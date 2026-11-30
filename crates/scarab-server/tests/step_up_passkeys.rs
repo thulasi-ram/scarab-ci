@@ -523,6 +523,11 @@ async fn a_flagged_passkeys_window_is_refused_while_its_revoke_keeps_failing() {
     assert_step_up(st, &b, "window");
     assert!(b["challenge"]["id"].is_string(), "{b}");
     assert_eq!(standing_windows(&h), 1, "refused without the revoke");
+    let (_, me) = h.cookie("GET", "/v1/me/security", None, &s).await;
+    assert!(
+        me["window_expires_at"].is_null(),
+        "a window that would be refused is not shown as open: {me}"
+    );
 
     // Once the store answers, the same check removes the row.
     h.mem_step_up().fail_passkey_revokes(false);
@@ -557,4 +562,45 @@ async fn a_removed_passkeys_window_is_refused_while_its_revoke_keeps_failing() {
     let (st, b) = h.cookie("POST", "/v1/secrets", Some(secret(2)), &s).await;
     assert_step_up(st, &b, "window");
     assert_eq!(standing_windows(&h), 0, "the retried revoke removed it");
+}
+
+/// The same in always-ask mode: an action confirmation signed by a passkey
+/// that is then flagged, with the revoke failing, does not let its
+/// operation through. The operation here is removing amy's other passkey.
+#[tokio::test]
+async fn a_flagged_passkeys_action_confirmation_is_refused_while_its_revoke_keeps_failing() {
+    let h = harness();
+    let (s, mut k1, _k2, k1_id) = amy_with_two_passkeys(&h).await;
+    let k2_id = h
+        .mem_passkeys()
+        .list("amy")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id != k1_id)
+        .unwrap()
+        .id;
+    let uri = format!("/v1/me/passkeys/{k2_id}");
+    let (st, b) = h.cookie("DELETE", &uri, None, &s).await;
+    assert_step_up(st, &b, "action");
+    let (st, conf) = h.answer(&s, &mut k1, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "k1 confirmed the removal: {conf}");
+
+    let (_, ch) = h.cookie("POST", "/v1/me/step-up/options", None, &s).await;
+    h.mem_step_up().fail_passkey_revokes(true);
+    k1.counter = Counter::Fixed(1);
+    let (st, b) = h.answer(&s, &mut k1, &ch).await;
+    assert!(st.is_server_error(), "the revoke failed: {st} {b}");
+
+    let (st, b) = h.cookie("DELETE", &uri, None, &s).await;
+    assert_step_up(st, &b, "action");
+    assert!(
+        h.mem_passkeys()
+            .list("amy")
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.id == k2_id),
+        "nothing was removed"
+    );
 }

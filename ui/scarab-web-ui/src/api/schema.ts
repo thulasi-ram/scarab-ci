@@ -14736,6 +14736,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     request_options: {

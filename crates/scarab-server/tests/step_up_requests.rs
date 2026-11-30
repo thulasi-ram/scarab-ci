@@ -1692,3 +1692,67 @@ async fn a_request_left_executing_after_it_was_recorded_is_settled_to_match_the_
         "nothing contradicts the recorded outcome"
     );
 }
+
+/// The sweep writes `request.failed` before it settles the row. While the
+/// log cannot be written the row stays `executing`; the next pass records
+/// and settles it, once.
+#[tokio::test]
+async fn a_request_left_executing_is_not_settled_while_the_log_is_down() {
+    let (h, _) = world(Backend::Memory).await;
+    let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
+    let id = raise(&h, &token, "v").await;
+    left_executing(&h, &id).await;
+    h.clock.advance(6 * MIN);
+
+    h.mem_events().fail_appends(true);
+    sweep(&h).await;
+    assert_eq!(
+        stored(&h, &id).await.state,
+        StepUpConfirmationRequestState::Executing,
+        "not settled unlogged"
+    );
+
+    h.mem_events().fail_appends(false);
+    sweep(&h).await;
+    assert_eq!(
+        stored(&h, &id).await.state,
+        StepUpConfirmationRequestState::Failed
+    );
+    assert_eq!(h.events("request.failed").await.len(), 1);
+}
+
+/// A replay has 4 minutes. One that does not finish is stopped by its own
+/// handler, which records `request.failed`, settles the request as failed
+/// and answers 504, so the request is never still `executing` when the
+/// sweep's 5-minute bound comes. The secret store holds the write for good;
+/// tokio's clock is paused, so the limit passes without waiting.
+#[tokio::test(start_paused = true)]
+async fn a_replay_that_does_not_finish_is_stopped_and_settled_by_its_handler() {
+    let (h, secrets) = world(Backend::Memory).await;
+    let (amy, mut soft) = amy_in_browser(&h).await;
+    let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
+    let id = raise(&h, &token, "v").await;
+    secrets.hold.store(true, Ordering::SeqCst);
+
+    let started = tokio::time::Instant::now();
+    let (st, b) = confirm(&h, &amy, &mut soft, &id).await;
+    assert_eq!(st, StatusCode::GATEWAY_TIMEOUT, "{b}");
+    assert_eq!(b["code"], "request_timed_out", "{b}");
+    let waited = started.elapsed().as_millis() as i64;
+    assert!(
+        waited >= scarab_server::step_up::REQUEST_REPLAY_TIMEOUT_MS
+            && waited < scarab_server::step_up::REQUEST_INTERRUPTED_AFTER_MS,
+        "stopped after {waited} ms"
+    );
+
+    let row = stored(&h, &id).await;
+    assert_eq!(row.state, StepUpConfirmationRequestState::Failed);
+    assert_eq!(row.result_status, None);
+    assert!(row.sealed.is_none());
+    let failed = h.events("request.failed").await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].request_id.as_deref(), Some(id.as_str()));
+    assert_eq!(failed[0].detail["reason"], "timed_out");
+    assert!(h.events("request.executed").await.is_empty());
+    assert_eq!(secrets.puts(), 0, "the held write never landed");
+}

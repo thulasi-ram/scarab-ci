@@ -51,8 +51,9 @@ use scarab_identity::{
 
 use super::ceremony::{browser_session, service, StepUpConfirmRequest};
 use super::{
-    challenge_invalid, event, random_id, Op, OpSummary, OrgOf, Prepared, RequestBegin,
-    RequestEvidence, StepUpMachineUse, StepUpRefusal, StepUpService, WebauthnChallengeDto,
+    ceremony_error, challenge_invalid, event, random_id, Op, OpSummary, OrgOf, Prepared,
+    RequestBegin, RequestEvidence, StepUpMachineUse, StepUpRefusal, StepUpService,
+    WebauthnChallengeDto, REQUEST_REPLAY_TIMEOUT_MS,
 };
 use crate::{authenticate, ApiError, AppState, AuthVia, Caller, SessionFacts};
 
@@ -68,6 +69,11 @@ const MSG_REQUEST: &str = "This needs a step-up confirmation by a human with a p
      confirmation request was raised: open `confirmation_url` in a browser signed in as the \
      human this credential acts for, and confirm it with a passkey within 5 minutes. It then \
      runs once, exactly as sent.";
+
+/// What a replay stopped at [`REQUEST_REPLAY_TIMEOUT_MS`] is recorded and
+/// answered with.
+const MSG_REPLAY_TIMED_OUT: &str = "the operation did not finish in 4 minutes and was stopped; \
+     whether it ran is not known";
 
 /// A session id — a bearer credential — held only to seal it into a Bearer
 /// session's request. Its `Debug` never prints it.
@@ -740,7 +746,8 @@ pub(crate) async fn request_options(
         (status = 403, description = "not a browser session, or `clone_suspected`"),
         (status = 404, description = "no such request of yours, or step-up is off"),
         (status = 409, description = "already confirmed — it ran (or is running) once"),
-        (status = 410, description = "expired")
+        (status = 410, description = "expired"),
+        (status = 504, description = "`request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known")
     )
 )]
 pub(crate) async fn confirm_request(
@@ -825,6 +832,7 @@ pub(crate) async fn confirm_request(
         };
         Ok((opened.body, requester))
     });
+    let mut timed_out = false;
     let (status, result_body, failure) = match opened {
         Ok((body, requester)) => {
             let authority = ReplayAuthority {
@@ -840,12 +848,24 @@ pub(crate) async fn confirm_request(
                 for_human: human.clone(),
                 role_cap: r.session_role_cap,
             };
-            let (status, bytes) = replay(&st, replay_router, authority, &r, body).await;
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let body = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| serde_json::Value::String(text.clone()));
-            let failure = (!status.is_success()).then_some(text);
-            (Some(status), body, failure)
+            // The replay is stopped before the sweep would take the request
+            // as interrupted, so this handler settles its own request.
+            let limit = std::time::Duration::from_millis(REQUEST_REPLAY_TIMEOUT_MS as u64);
+            match tokio::time::timeout(limit, replay(&st, replay_router, authority, &r, body)).await
+            {
+                Ok((status, bytes)) => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let body = serde_json::from_slice(&bytes)
+                        .unwrap_or_else(|_| serde_json::Value::String(text.clone()));
+                    let failure = (!status.is_success()).then_some(text);
+                    (Some(status), body, failure)
+                }
+                Err(_) => {
+                    timed_out = true;
+                    let why = MSG_REPLAY_TIMED_OUT.to_string();
+                    (None, serde_json::Value::String(why.clone()), Some(why))
+                }
+            }
         }
         Err(why) => (None, serde_json::Value::String(why.clone()), Some(why)),
     };
@@ -881,8 +901,18 @@ pub(crate) async fn confirm_request(
         "requested_by": requested_by,
         "confirmed_by": human,
     });
+    if timed_out {
+        ev.detail["reason"] = "timed_out".into();
+    }
     svc.finish_request(&id, state, result_status, &result_summary, ev, done)
         .await?;
+    if timed_out {
+        return Err(ceremony_error(
+            StatusCode::GATEWAY_TIMEOUT,
+            "request_timed_out",
+            MSG_REPLAY_TIMED_OUT,
+        ));
+    }
     Ok(Json(StepUpRequestResultDto {
         request_id: id,
         state: state.as_str().to_string(),

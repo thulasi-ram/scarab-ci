@@ -203,17 +203,27 @@ impl StepUpService {
             .map_err(store_err)
     }
 
-    /// When this session's window closes, if one is open.
+    /// When this session's window closes, if one is open that
+    /// [`standing_confirmation`](Self::standing_confirmation) would honour:
+    /// a window whose passkey is gone or flagged is not shown as open.
     pub(crate) async fn window_expires_at(
         &self,
         session_hash: &str,
         principal: &str,
         now: i64,
     ) -> Result<Option<i64>, ApiError> {
-        self.confirmations
-            .window_expiry(session_hash, principal, now)
+        let Some((id, expires_at)) = self
+            .confirmations
+            .live_window(session_hash, principal, now)
             .await
-            .map_err(store_err)
+            .map_err(store_err)?
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .signed_by_usable_passkey(&id, principal)
+            .await?
+            .then_some(expires_at))
     }
 
     /// How many StepUpConfirmationRequests wait in `org`.
@@ -642,7 +652,9 @@ impl StepUpService {
     /// the principal's and not flagged ([`signed_by_usable_passkey`](Self::signed_by_usable_passkey)).
     /// Otherwise the answer is `None`, as if nothing stood, and the caller is
     /// asked to step up again. Every operation that is let through on a
-    /// standing confirmation gets it from here.
+    /// standing confirmation gets it from here, and
+    /// [`window_expires_at`](Self::window_expires_at) shows a window by the
+    /// same check.
     pub(crate) async fn standing_confirmation(
         &self,
         session_hash: &str,
@@ -1320,15 +1332,19 @@ impl StepUpService {
     /// (`detail.reason` = `interrupted`, caller [`RETENTION_CALLER`]).
     /// Whether the operation ran is not known, and the result says so.
     ///
-    /// A request whose outcome is already on the log (its handler recorded
-    /// `request.executed` or `request.failed` and then could not settle the
-    /// row) is settled to match that event, and nothing more is written.
+    /// The event is written first, then the row is settled: logged, or left
+    /// `executing` for the next pass. A request whose outcome is already on
+    /// the log is settled to match that event and nothing more is written.
+    /// That covers a handler that recorded `request.executed` or
+    /// `request.failed` and then could not settle the row, and a pass of
+    /// this sweep that wrote its event and then could not.
     ///
-    /// The row is settled first, with the store's compare-and-swap on
-    /// `executing`, and the event written only by the caller that won it:
-    /// a handler finishing at the same moment and a second sweep write no
-    /// second event. If the event cannot be written the row stays failed
-    /// and the failure is logged.
+    /// A handler gives its replay [`REQUEST_REPLAY_TIMEOUT_MS`], which is
+    /// shorter than the bound here, so no handler is still running a request
+    /// this settles.
+    ///
+    /// One request that cannot be settled is logged and the pass goes on to
+    /// the next.
     ///
     /// Takes the stores, not a service: the retention sweep holds them and
     /// runs whether or not this process enforces step-up.
@@ -1342,76 +1358,90 @@ impl StepUpService {
             .await?;
         let mut settled = 0;
         for r in left {
-            if let Some(recorded) = recorded_outcome(events, &r).await? {
-                let state = if recorded.kind == kind::REQUEST_EXECUTED {
-                    StepUpConfirmationRequestState::Executed
-                } else {
-                    StepUpConfirmationRequestState::Failed
-                };
-                let status = recorded.detail["status"]
-                    .as_i64()
-                    .and_then(|s| i32::try_from(s).ok());
-                let result = recorded.detail["result"].as_str();
-                if requests
-                    .finish_request(&r.id, state, status, result, recorded.at)
-                    .await?
-                {
-                    settled += 1;
+            match settle_interrupted(requests, events, &r, now).await {
+                Ok(true) => settled += 1,
+                Ok(false) => {
+                    tracing::error!(request = %r.id, "a step-up request left executing was settled by something else during the sweep");
                 }
-                continue;
-            }
-            if !requests
-                .finish_request(
-                    &r.id,
-                    StepUpConfirmationRequestState::Failed,
-                    None,
-                    Some(INTERRUPTED_RESULT),
-                    now,
-                )
-                .await?
-            {
-                // Its handler finished it in between.
-                continue;
-            }
-            settled += 1;
-            let mut ev = event(
-                kind::REQUEST_FAILED,
-                &r.for_human,
-                RETENTION_CALLER.to_string(),
-                r.org.clone(),
-                now,
-            );
-            ev.op = Some(r.op.clone());
-            ev.target = r.summary["target"].as_str().map(str::to_string);
-            ev.confirmation_id = r.confirmation_id.clone();
-            ev.request_id = Some(r.id.clone());
-            ev.detail = serde_json::json!({
-                "status": null,
-                "result": INTERRUPTED_RESULT,
-                "reason": "interrupted",
-                "requested_by": r.summary["requester"].as_str().unwrap_or_default(),
-                "confirmed_by": r.confirmed_by,
-                "confirmed_at": r.confirmed_at,
-            });
-            if let Err(e) = events.append(&ev).await {
-                tracing::error!(
-                    error = %e,
-                    request = %r.id,
-                    "an interrupted step-up request was settled as failed, but request.failed could not be recorded"
-                );
+                Err(e) => {
+                    tracing::error!(error = %e, request = %r.id, "a step-up request left executing could not be settled; the next pass tries again");
+                }
             }
         }
         Ok(settled)
     }
 }
 
+/// Settle one request left `executing`
+/// ([`StepUpService::settle_interrupted_requests`]). `false`: the row was
+/// no longer `executing` when it came to be settled.
+async fn settle_interrupted(
+    requests: &dyn StepUpStore,
+    events: &dyn OrgSecurityEventLog,
+    r: &StepUpConfirmationRequest,
+    now: i64,
+) -> Result<bool, IdentityError> {
+    if let Some(recorded) = recorded_outcome(events, r).await? {
+        let state = if recorded.kind == kind::REQUEST_EXECUTED {
+            StepUpConfirmationRequestState::Executed
+        } else {
+            StepUpConfirmationRequestState::Failed
+        };
+        let status = recorded.detail["status"]
+            .as_i64()
+            .and_then(|s| i32::try_from(s).ok());
+        let result = recorded.detail["result"].as_str();
+        return requests
+            .finish_request(&r.id, state, status, result, recorded.at)
+            .await;
+    }
+    let mut ev = event(
+        kind::REQUEST_FAILED,
+        &r.for_human,
+        RETENTION_CALLER.to_string(),
+        r.org.clone(),
+        now,
+    );
+    ev.op = Some(r.op.clone());
+    ev.target = r.summary["target"].as_str().map(str::to_string);
+    ev.confirmation_id = r.confirmation_id.clone();
+    ev.request_id = Some(r.id.clone());
+    ev.detail = serde_json::json!({
+        "status": null,
+        "result": INTERRUPTED_RESULT,
+        "reason": "interrupted",
+        "requested_by": r.summary["requester"].as_str().unwrap_or_default(),
+        "confirmed_by": r.confirmed_by,
+        "confirmed_at": r.confirmed_at,
+    });
+    events.append(&ev).await?;
+    requests
+        .finish_request(
+            &r.id,
+            StepUpConfirmationRequestState::Failed,
+            None,
+            Some(INTERRUPTED_RESULT),
+            now,
+        )
+        .await
+}
+
 /// How long after its confirmation a request still `executing` is taken as
 /// interrupted: [`STEP_UP_REQUEST_TTL_MS`], the bound the store's reap
-/// already uses to clear the sealed body of such a row. A replay is one
-/// in-process call through the router and has no time limit of its own, so
-/// one that is still running after this long is settled as failed too; its
-/// handler then finds the row settled and logs that.
+/// already uses to clear the sealed body of such a row. The handler stops
+/// its replay at [`REQUEST_REPLAY_TIMEOUT_MS`], before this, and settles the
+/// request itself; a row still `executing` this long has no handler.
 pub const REQUEST_INTERRUPTED_AFTER_MS: i64 = STEP_UP_REQUEST_TTL_MS;
+
+/// What the handler keeps of [`REQUEST_INTERRUPTED_AFTER_MS`] to record and
+/// settle a replay it stopped: two store writes, given a minute.
+const REPLAY_SETTLE_MARGIN_MS: i64 = 60 * 1000;
+
+/// How long a confirmed request's replay may run before its handler stops
+/// it and settles the request as failed: 4 minutes,
+/// [`REQUEST_INTERRUPTED_AFTER_MS`] less [`REPLAY_SETTLE_MARGIN_MS`]. The
+/// handler so settles its own request before the sweep may.
+pub const REQUEST_REPLAY_TIMEOUT_MS: i64 = REQUEST_INTERRUPTED_AFTER_MS - REPLAY_SETTLE_MARGIN_MS;
 
 /// The `caller` of an event the retention sweep writes.
 pub const RETENTION_CALLER: &str = "system:retention";

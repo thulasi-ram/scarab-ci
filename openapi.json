@@ -10264,6 +10264,9 @@
           },
           "410": {
             "description": "expired"
+          },
+          "504": {
+            "description": "`request_timed_out`: the operation did not finish in 4 minutes and was stopped; the request is `failed`, and whether the operation ran is not known"
           }
         },
         "security": [
