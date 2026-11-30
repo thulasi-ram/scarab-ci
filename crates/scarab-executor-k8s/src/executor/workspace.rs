@@ -11,7 +11,7 @@ use crate::names::{
     ANNOTATION_WS_DRAIN_FIRST_FAILURE, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_OUTPUTS,
     ANNOTATION_WS_ROOT, WORKSPACE_EGRESS_CONTAINER,
 };
-use crate::pod::workspace::egress_release_cmd;
+use crate::pod::workspace::{egress_release_cmd, ARTIFACTS_MOUNT_PATH};
 use crate::status::settle::{artifact_harvest_owed, init_container_running, step_terminated_exit};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, Patch, PatchParams};

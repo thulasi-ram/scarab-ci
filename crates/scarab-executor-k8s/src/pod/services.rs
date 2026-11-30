@@ -3,7 +3,8 @@
 
 use super::{env_var, pass_through_k8s_expansion};
 use crate::names::{
-    fnv1a, sanitize_dns, sanitize_label, truncate, SERVICE_POD_CONTAINER, VALUE_LEDGER_LABEL,
+    fnv1a, sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX, SERVICE_POD_CONTAINER,
+    VALUE_LEDGER_LABEL,
 };
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, ContainerPort, ExecAction, HTTPGetAction, Pod, PodSpec, Probe,

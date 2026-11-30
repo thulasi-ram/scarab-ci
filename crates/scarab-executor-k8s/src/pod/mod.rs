@@ -14,8 +14,8 @@ use crate::names::{
 };
 use crate::pod::secrets::{
     step_registry_dockerconfig, step_secret_env, step_secrets_volume, FORGE_SECRETS_MOUNT_PATH,
-    FORGE_SECRETS_VOLUME, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME, REGISTRY_AUTH_MOUNT_PATH,
-    REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
+    FORGE_SECRETS_VOLUME, OIDC_TOKEN_KEY, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME,
+    REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
 };
 use crate::pod::services::{service_pinned_gid, service_sidecar, service_uses_label};
 use crate::pod::workspace::{

@@ -175,7 +175,7 @@ pub(crate) const OIDC_TOKEN_MOUNT_PATH: &str = "/scarab/oidc";
 
 pub(crate) const OIDC_TOKEN_VOLUME: &str = "scarab-oidc-token";
 
-const OIDC_TOKEN_KEY: &str = "token";
+pub(crate) const OIDC_TOKEN_KEY: &str = "token";
 
 /// The names of every Secret `pod` references: Secret and projected
 /// volumes, `secretKeyRef` and `envFrom` of every container and init

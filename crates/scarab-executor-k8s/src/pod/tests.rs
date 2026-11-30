@@ -2,7 +2,7 @@ use super::{build_pod, ResultsEgress, WorkspaceFetch};
 use crate::executor::debug::build_debug_pod;
 use crate::names::{
     ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
-    SERVICE_CONTAINER_PREFIX, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
+    SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
 };
 use crate::pod::secrets::{
     step_registry_dockerconfig, REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME,
