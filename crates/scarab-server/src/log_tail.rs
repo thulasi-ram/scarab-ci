@@ -39,7 +39,6 @@ use scarab_engine::{
     LogStreamState, LogWriter, NotStoredReason, RunId, StepId, StepRun, StepStatus, Timestamp,
 };
 
-pub use crate::logs::tail_lease_resource;
 use crate::logs::{LedgerError, LogError, LogService, PrepareError, StreamRedactor};
 
 /// Errors from [`pump_log_stream`].
@@ -663,7 +662,7 @@ async fn give_up_lease(ctx: &Ctx, resource: &str, backoff: Duration) {
 /// one `not_stored` (`no_ledger`) marker if the unit `started`, else none,
 /// and `closed`. No source byte is read. Whether it is closed now.
 async fn close_no_ledger(ctx: &Ctx, fence: &LogStreamId, started: bool) -> bool {
-    let resource = tail_lease_resource(&fence.run, &fence.step, &fence.attempt);
+    let resource = LogLease::Tail.resource(fence);
     let Ok(writer) = claim(ctx, &resource).await else {
         return false;
     };
@@ -736,7 +735,7 @@ async fn run_tail(
     final_read: bool,
     signal: &EndSignal,
 ) -> Outcome {
-    let resource = tail_lease_resource(&fence.run, &fence.step, &fence.attempt);
+    let resource = LogLease::Tail.resource(fence);
     let Ok(writer) = claim(ctx, &resource).await else {
         return Outcome::Retry;
     };
@@ -1483,7 +1482,7 @@ pub async fn pump_log_stream(
         }
         Err(e) => return Err(e.into()),
     };
-    let resource = tail_lease_resource(run, step, attempt);
+    let resource = LogLease::Tail.resource(&stream);
     let owner = "pump";
     let lease = db
         .lease(&resource, owner, TAIL_LEASE_TTL_MS)

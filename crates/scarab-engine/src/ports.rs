@@ -15,6 +15,19 @@ use crate::{
 /// The lease resource the scheduler's leader holds (ADR-0003).
 pub const SCHEDULER_LEASE: &str = "scheduler";
 
+/// The ledger sweep's wait after a unit's first failed revocation; it
+/// doubles with each failure up to [`LEDGER_REVOKE_BACKOFF_MAX_MS`].
+pub const LEDGER_REVOKE_BACKOFF_MS: i64 = 60 * 1000;
+pub const LEDGER_REVOKE_BACKOFF_MAX_MS: i64 = 3600 * 1000;
+
+/// The wait after `failures` failed revocations of a unit.
+pub fn ledger_revoke_backoff_ms(failures: i32) -> i64 {
+    let doublings = failures.saturating_sub(1).clamp(0, 16) as u32;
+    LEDGER_REVOKE_BACKOFF_MS
+        .saturating_mul(1 << doublings)
+        .min(LEDGER_REVOKE_BACKOFF_MAX_MS)
+}
+
 /// What a claimed step launches with, committed in the claim's own fenced
 /// transaction ([`Db::claim_ready_steps`], git-bug 0f29112): its next
 /// Attempt, the events that journal it, and its launch intent(s).
@@ -1176,7 +1189,7 @@ pub trait Db: Send + Sync {
 
     /// Record a failed revocation of `unit`'s tokens by the ledger sweep:
     /// one more failure, and no retry before
-    /// [`ledger_revoke_backoff_ms`](crate::ledger_revoke_backoff_ms) after
+    /// [`ledger_revoke_backoff_ms`] after
     /// `now`.
     async fn record_log_unit_revoke_failure(
         &self,

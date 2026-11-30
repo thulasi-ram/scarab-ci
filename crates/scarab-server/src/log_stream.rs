@@ -36,7 +36,7 @@
 //!   of an ended unit's log can land a few seconds after it ends).
 //! - **Still being stored.** An attempt that is not running and whose tail
 //!   lease is live
-//!   ([`tail_lease_resource`]) is still being read into the store: a log
+//!   ([`scarab_engine::LogLease::Tail`]) is still being read into the store: a log
 //!   tail can fall behind a step that prints fast and store its end long
 //!   after the step ended. Such a source is followed like a running one, and
 //!   the stream does not end while one is, for at most [`STORE_WAIT`] after
@@ -66,7 +66,7 @@ use futures::stream::{self, BoxStream, StreamExt};
 use scarab_engine::{AttemptId, AttemptOutcome, Db, LogChunkMeta, RunId, StepId};
 use tokio::time::Instant;
 
-use crate::logs::{legacy_tail_lease_resource, tail_lease_resource, LogError, LogService};
+use crate::logs::{legacy_tail_lease_resource, LogError, LogService};
 use crate::ApiError;
 
 /// The most bytes one `data` event carries (a single bigger chunk goes alone).
@@ -455,7 +455,11 @@ impl LogStream {
             .iter()
             .map(|src| {
                 [
-                    tail_lease_resource(&self.run, &src.step, &src.attempt),
+                    scarab_engine::LogLease::Tail.resource(&scarab_engine::LogStreamId::new(
+                        &self.run,
+                        &src.step,
+                        &src.attempt,
+                    )),
                     legacy_tail_lease_resource(&self.run, &src.step, &src.attempt),
                 ]
             })

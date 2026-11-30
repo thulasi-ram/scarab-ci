@@ -214,7 +214,7 @@ pub async fn dispatch(api: &Api, org: &str, project: &str) -> Result<String, Str
 }
 
 /// The tail lease of a step Attempt's main stream
-/// (`scarab_engine::tail_lease_resource`, which this crate does not link).
+/// (`scarab_engine::LogLease::Tail`'s resource; this crate does not link the engine).
 pub fn tail_resource(run: &str, step: &str, attempt: &str) -> String {
     format!("tail2:{run}:{step}:{attempt}")
 }

@@ -31,18 +31,17 @@ pub use delivery::{
     UNFINISHED_CREATION_BOUND_MS,
 };
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
-pub use logstore::ledger_revoke_backoff_ms;
 pub use logstore::{
-    marker_text, registry_secret_values, tail_lease_resource, LogAppendError, LogBody, LogLease,
-    LogLedgerRows, LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter,
-    MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
-    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
-    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
-    PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
+    marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows, LogRowKind, LogStreamId,
+    LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo, MountedValue,
+    MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead, PendingReadCursor,
+    PendingReads, PurgeCandidate, SealedGeneration, LEDGER_SETTLED_KEEP_MS, PENDING_EPOCH_SKEW_MS,
+    PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
-    SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
+    ledger_revoke_backoff_ms, Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef,
+    LogSourceState, RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots,
+    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, SCHEDULER_LEASE,
 };
 pub use scheduler::{
     cancel_run_request, environment_approval_met, fail_run_creation, gate_approvers,
@@ -1207,6 +1206,47 @@ pub struct RegistryAuthConfig {
     /// stored, so a stored spec never carries it.
     #[serde(skip)]
     pub credential_eligible: bool,
+}
+
+impl RegistryAuthConfig {
+    /// The values in the resolved credential that a log must never show:
+    /// the dockerconfigjson itself, each `auth`, `password`, `identitytoken`
+    /// and `registrytoken` in it, and the password half of each decoded
+    /// `auth`; or the forge-derived token and the `auth` Scarab builds from
+    /// it.
+    fn secret_values(&self) -> Vec<String> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut out = Vec::new();
+        if let Some(json) = self.registry_auth_json.as_deref() {
+            out.push(json.to_string());
+            let parsed: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+            if let Some(auths) = parsed.get("auths").and_then(|a| a.as_object()) {
+                for entry in auths.values() {
+                    for key in ["auth", "password", "identitytoken", "registrytoken"] {
+                        if let Some(v) = entry.get(key).and_then(|v| v.as_str()) {
+                            out.push(v.to_string());
+                        }
+                    }
+                    let decoded = entry
+                        .get("auth")
+                        .and_then(|v| v.as_str())
+                        .and_then(|a| b64.decode(a).ok())
+                        .and_then(|d| String::from_utf8(d).ok());
+                    if let Some((_, password)) = decoded.as_deref().and_then(|d| d.split_once(':'))
+                    {
+                        out.push(password.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(cred) = &self.derived_auth {
+            out.push(cred.token.clone());
+            out.push(b64.encode(format!("{}:{}", cred.username, cred.token)));
+        }
+        out.retain(|v| !v.is_empty());
+        out
+    }
 }
 
 /// The in-memory half of a derived registry credential (mirrors the forge
