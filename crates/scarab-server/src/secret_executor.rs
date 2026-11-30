@@ -555,17 +555,6 @@ fn step_admit_input(
     Ok(value)
 }
 
-/// The default cap on a step OIDC token's lifetime (`SCARAB_OIDC_TOKEN_MAX_TTL_SECS`).
-/// A token lives as long as its Step may run, so a cloud SDK that reads the
-/// token file again later in the step still gets a valid one; there is no
-/// refresh.
-pub const DEFAULT_OIDC_TOKEN_MAX_TTL_SECS: u32 = 3_600;
-
-/// The highest `SCARAB_OIDC_TOKEN_MAX_TTL_SECS` accepted: 12 hours, the
-/// longest session AWS grants. A token that outlives every session it can
-/// buy is only a longer window for a stolen copy.
-pub const MAX_OIDC_TOKEN_MAX_TTL_SECS: u32 = 12 * 3_600;
-
 /// How long a Step's token lives: its timeout, capped at `max_secs`, and
 /// `max_secs` when it has no timeout.
 fn oidc_token_ttl_secs(timeout_seconds: Option<u32>, max_secs: u32) -> i64 {
@@ -593,7 +582,7 @@ impl SecretInjectingExecutor {
             logs,
             oidc: None,
             issuer_url: String::new(),
-            oidc_max_ttl_secs: DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
+            oidc_max_ttl_secs: crate::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
             governance: None,
             libraries: None,
             clock: Arc::new(crate::SystemClock),
@@ -713,7 +702,7 @@ impl SecretInjectingExecutor {
     }
 
     /// Cap a step OIDC token's lifetime at `secs` (default
-    /// [`DEFAULT_OIDC_TOKEN_MAX_TTL_SECS`]).
+    /// [`DEFAULT_OIDC_TOKEN_MAX_TTL_SECS`](crate::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS)).
     pub fn with_oidc_token_max_ttl(mut self, secs: u32) -> Self {
         self.oidc_max_ttl_secs = secs;
         self

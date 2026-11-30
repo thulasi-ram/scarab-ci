@@ -12,6 +12,7 @@ use common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::{Clock, Db, RunId, RunStatus, Timestamp};
 use scarab_executor_k8s::{ManagedKind, ManagedObject, ManagedPage};
+use scarab_server::retention::{RETENTION_LEASE, RETENTION_LEASE_TTL_MS};
 use scarab_server::step_pods::{sweep_step_pods, StepPodCluster, DELETE_CAP};
 use scarab_testkit::FakeClock;
 
@@ -182,15 +183,31 @@ async fn deletes_only_the_leftovers_of_runs_this_database_finished_past_the_grac
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(wall_clock_ms()));
 
     // First pass: stops at the cap.
-    let report = sweep_step_pods(&db, ns.as_ref(), &clock, "me", GRACE_MS)
-        .await
-        .unwrap();
+    let report = sweep_step_pods(
+        &db,
+        ns.as_ref(),
+        &clock,
+        RETENTION_LEASE,
+        RETENTION_LEASE_TTL_MS,
+        "me",
+        GRACE_MS,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.deleted.len(), DELETE_CAP);
 
     // Second pass: the rest.
-    let report = sweep_step_pods(&db, ns.as_ref(), &clock, "me", GRACE_MS)
-        .await
-        .unwrap();
+    let report = sweep_step_pods(
+        &db,
+        ns.as_ref(),
+        &clock,
+        RETENTION_LEASE,
+        RETENTION_LEASE_TTL_MS,
+        "me",
+        GRACE_MS,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.deleted.len(), 60 + 4);
 
     let mut left = ns.names();
@@ -199,9 +216,17 @@ async fn deletes_only_the_leftovers_of_runs_this_database_finished_past_the_grac
 
     // A replica that does not hold the retention lease deletes nothing.
     ns.add(ManagedKind::Pod, "done-late", Some("r-done-old"), true);
-    let report = sweep_step_pods(&db, ns.as_ref(), &clock, "other-replica", GRACE_MS)
-        .await
-        .unwrap();
+    let report = sweep_step_pods(
+        &db,
+        ns.as_ref(),
+        &clock,
+        RETENTION_LEASE,
+        RETENTION_LEASE_TTL_MS,
+        "other-replica",
+        GRACE_MS,
+    )
+    .await
+    .unwrap();
     assert!(report.deleted.is_empty());
     assert!(ns.names().contains(&"done-late".to_string()));
 }

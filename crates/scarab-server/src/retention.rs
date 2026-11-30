@@ -28,8 +28,8 @@ pub struct RetentionConfig {
 }
 
 /// The lease name gating the sweeper to one replica at a time.
-pub(crate) const RETENTION_LEASE: &str = "retention-sweeper";
-pub(crate) const RETENTION_LEASE_TTL_MS: i64 = 5 * 60 * 1000;
+pub const RETENTION_LEASE: &str = "retention-sweeper";
+pub const RETENTION_LEASE_TTL_MS: i64 = 5 * 60 * 1000;
 /// Runs pruned per sweep pass — bounds one pass's work; the loop catches up.
 const SWEEP_BATCH: u32 = 100;
 
@@ -980,6 +980,8 @@ pub fn spawn_sweeper(
                     &db,
                     sweep.cluster.as_ref(),
                     &clock,
+                    RETENTION_LEASE,
+                    RETENTION_LEASE_TTL_MS,
                     &owner,
                     sweep.grace_ms,
                 )

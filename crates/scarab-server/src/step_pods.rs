@@ -155,23 +155,23 @@ pub struct StepPodSweepReport {
     pub deleted: Vec<Leftover>,
 }
 
-/// One sweep pass over the step namespace. A replica that does not hold the
-/// retention lease returns an empty report without listing anything. A
+/// One sweep pass over the step namespace, under the lease `lease` (held
+/// for `lease_ttl_ms`): the caller's, so the sweep runs on the one replica
+/// that runs the caller's other passes. A replica that does not hold it
+/// returns an empty report without listing anything. A
 /// database error ends the pass with `Err`; a list or delete error is logged
 /// and the pass moves on.
 pub async fn sweep_step_pods(
     db: &Arc<dyn Db>,
     cluster: &dyn StepPodCluster,
     clock: &Arc<dyn Clock>,
+    lease: &str,
+    lease_ttl_ms: i64,
     owner: &str,
     grace_ms: i64,
 ) -> Result<StepPodSweepReport, String> {
     let lease = db
-        .lease(
-            crate::retention::RETENTION_LEASE,
-            owner,
-            crate::retention::RETENTION_LEASE_TTL_MS,
-        )
+        .lease(lease, owner, lease_ttl_ms)
         .await
         .map_err(|e| e.to_string())?;
     if lease.owner != owner {
