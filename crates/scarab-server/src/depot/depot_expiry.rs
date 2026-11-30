@@ -64,7 +64,7 @@
 
 use sqlx::PgPool;
 
-use crate::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
+use crate::depot::workspaced::PACK_RECLAIM_ADVISORY_LOCK;
 
 /// Victim fences processed per arm per pass — bounds one pass's work; the
 /// loop catches up. Same figure as the retention sweeper's `SWEEP_BATCH`.

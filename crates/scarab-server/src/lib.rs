@@ -49,6 +49,7 @@ pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
     step_path,
 };
+pub use depot::{depot_expiry, workspaced};
 pub use exec::{
     forge_token, infra_observer, log_ledger, log_tail, retention, secret_executor, step_pods,
 };
@@ -112,7 +113,7 @@ use scarab_identity::{Action, Principal, Session};
 pub mod base;
 pub mod broker;
 pub mod converged;
-pub mod depot_expiry;
+pub mod depot;
 pub mod exec;
 pub mod followups;
 pub mod govern;
@@ -137,9 +138,6 @@ pub use step_up::guard::RouteEntry;
 pub mod fork_run_approval;
 pub mod secret_match;
 pub mod step_up;
-/// `--role workspace`: the ADR-0061 workspace service. Its own router, its own
-/// `/readyz`, and NO durable core — see the module docs.
-pub mod workspaced;
 
 pub use exec::infra_observer::{live_fences, InfraObserver};
 pub use exec::log_ledger::{build_executor_stack, RedactionLedgerExecutor};

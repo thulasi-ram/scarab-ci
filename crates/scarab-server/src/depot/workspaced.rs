@@ -309,7 +309,7 @@ const PACK_RECLAIM_STALE_SECS: i64 = 2 * FENCE_RESIDUE_TTL_SECS;
 
 /// The advisory-lock key serialising the pack reclaimer across replicas —
 /// and, since git-bug 6499fb1, the control plane's committed-fence expiry
-/// pass (`crate::depot_expiry`), which takes the SAME key so the two
+/// pass (`crate::depot::depot_expiry`), which takes the SAME key so the two
 /// pack-deleting passes never overlap. Economy only, never correctness:
 /// every delete below is idempotent and row-guarded, so two replicas racing
 /// a pass would merely duplicate work (and S3 LISTs). `pg_try_advisory_lock`
@@ -881,7 +881,7 @@ async fn sweep_fence_residue(db: &sqlx::PgPool, now: i64) -> Result<(u64, u64), 
 // STOP LINE — read before touching anything below. `NOT committed` is a HARD
 // boundary: everything in this reclaimer deletes only STAGED rows (staging of
 // a drain that never finished) and rowLESS bytes. COMMITTED rows are deleted
-// ONLY by the control plane's expiry pass in `crate::depot_expiry` (git-bug
+// ONLY by the control plane's expiry pass in `crate::depot::depot_expiry` (git-bug
 // 6499fb1), which alone holds the license: per victim fence, one transaction
 // that takes FOR UPDATE on the victim's `depot_packs` rows first, re-reads
 // the full candidate predicate, re-checks that no borrow edge
@@ -8340,39 +8340,41 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // git-bug 6499fb1 — committed-fence retention expiry (crate::depot_expiry)
+    // git-bug 6499fb1 — committed-fence retention expiry (crate::depot::depot_expiry)
     // -----------------------------------------------------------------------
 
     /// The expiry tests' TTL source: a profile-less registry over flat
     /// pack = workspace = 1000s, so "past TTL" is a run backdated an hour
     /// and "fresh" is one backdated a minute.
-    fn expiry_ttls() -> crate::depot_expiry::RetentionRegistry {
-        crate::depot_expiry::RetentionRegistry::flat(crate::depot_expiry::ExpiryTtls {
-            pack_ttl_secs: 1000,
-            workspace_ttl_secs: 1000,
-        })
+    fn expiry_ttls() -> crate::depot::depot_expiry::RetentionRegistry {
+        crate::depot::depot_expiry::RetentionRegistry::flat(
+            crate::depot::depot_expiry::ExpiryTtls {
+                pack_ttl_secs: 1000,
+                workspace_ttl_secs: 1000,
+            },
+        )
     }
 
-    /// Run one expiry pass to a VERDICT. [`crate::depot_expiry::ExpiryPass::
+    /// Run one expiry pass to a VERDICT. [`crate::depot::depot_expiry::ExpiryPass::
     /// LockBusy`] is retried (bounded, yielding — never sleeping): busy means
     /// "some other session is mid-pass", which a fully parallel suite may
     /// produce, and a test must never read it as "ran and found nothing" —
     /// that distinction existing at all is what this helper leans on.
     async fn expire_now(
         db: &sqlx::PgPool,
-        registry: &crate::depot_expiry::RetentionRegistry,
+        registry: &crate::depot::depot_expiry::RetentionRegistry,
     ) -> u32 {
         for _ in 0..10_000 {
-            match crate::depot_expiry::expire_committed_fences_once(
+            match crate::depot::depot_expiry::expire_committed_fences_once(
                 db,
                 registry,
-                crate::depot_expiry::EXPIRY_BATCH,
+                crate::depot::depot_expiry::EXPIRY_BATCH,
             )
             .await
             .expect("expiry pass")
             {
-                crate::depot_expiry::ExpiryPass::Ran { expired } => return expired,
-                crate::depot_expiry::ExpiryPass::LockBusy => tokio::task::yield_now().await,
+                crate::depot::depot_expiry::ExpiryPass::Ran { expired } => return expired,
+                crate::depot::depot_expiry::ExpiryPass::LockBusy => tokio::task::yield_now().await,
             }
         }
         panic!("the expiry pass lock stayed busy across 10k attempts — find the holder");
@@ -8747,14 +8749,14 @@ mod tests {
         let f = expiry_drain(&h, "rrf", "reread").await;
         seed_run(db, "rrf", "succeeded", 3600, false).await;
 
-        *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
             .unwrap() = Some((
             f.clone(),
             "UPDATE runs SET status = 'running' WHERE id = 'rrf'".to_string(),
         ));
         let expired = expire_now(db, &expiry_ttls()).await;
-        *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
             .unwrap() = None;
         assert_eq!(
@@ -8799,7 +8801,7 @@ mod tests {
         .await
         .expect("order the candidates");
 
-        *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
             .unwrap() = Some((
             f1.clone(),
@@ -8808,7 +8810,7 @@ mod tests {
                 .to_string(),
         ));
         let expired = expire_now(db, &expiry_ttls()).await;
-        *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
             .unwrap() = None;
         assert_eq!(expired, 0, "the pass aborted before deleting anything");
@@ -8873,10 +8875,10 @@ mod tests {
         let pass = {
             let db = db.clone();
             tokio::spawn(async move {
-                crate::depot_expiry::expire_committed_fences_once(
+                crate::depot::depot_expiry::expire_committed_fences_once(
                     &db,
                     &expiry_ttls(),
-                    crate::depot_expiry::EXPIRY_BATCH,
+                    crate::depot::depot_expiry::EXPIRY_BATCH,
                 )
                 .await
             })
@@ -8911,7 +8913,7 @@ mod tests {
         let outcome = pass.await.expect("join").expect("the pass completes");
         assert_eq!(
             outcome,
-            crate::depot_expiry::ExpiryPass::Ran { expired: 0 },
+            crate::depot::depot_expiry::ExpiryPass::Ran { expired: 0 },
             "the pass must RUN and the borrower re-check must skip the victim"
         );
         let (packs, _, records, _) = expiry_rows_of(db, &fa).await;
@@ -8920,7 +8922,7 @@ mod tests {
 
     /// A registry with profiles for the ADR-0065 s2 tests: `short` (1d packs)
     /// and `keep` (the default, 30d packs), over a 1d flat workspace TTL.
-    fn expiry_profiles() -> crate::depot_expiry::RetentionRegistry {
+    fn expiry_profiles() -> crate::depot::depot_expiry::RetentionRegistry {
         let profile = |name: &str, default: bool, pack_ttl_days: Option<u32>| {
             scarab_pipeline::RetentionProfile {
                 name: name.into(),
@@ -8931,12 +8933,12 @@ mod tests {
                 workspace_ttl_days: None,
             }
         };
-        crate::depot_expiry::RetentionRegistry::new(
+        crate::depot::depot_expiry::RetentionRegistry::new(
             vec![
                 profile("short", false, Some(1)),
                 profile("keep", true, Some(30)),
             ],
-            crate::depot_expiry::ExpiryTtls {
+            crate::depot::depot_expiry::ExpiryTtls {
                 pack_ttl_secs: 30 * 24 * 3600,
                 workspace_ttl_secs: 24 * 3600,
             },
@@ -9095,7 +9097,7 @@ mod tests {
         // LIMIT <batch>` window: terminal `keep` (30d) runs 2 days old —
         // past the victim's cutoff, inside their own TTL. Rows only:
         // blockers exist to crowd nomination, they need no packs.
-        let blocker_count = i64::from(crate::depot_expiry::EXPIRY_BATCH) + 20;
+        let blocker_count = i64::from(crate::depot::depot_expiry::EXPIRY_BATCH) + 20;
         for i in 0..blocker_count {
             let run = format!("starve-b{i}");
             seed_run(db, &run, "succeeded", two_days, false).await;
@@ -9191,7 +9193,7 @@ mod tests {
         // posted_at LIMIT <batch>` window, and each pinned by a live
         // borrower edge. Rows only: blockers exist to crowd nomination, they
         // need no packs.
-        let blocker_count = i64::from(crate::depot_expiry::EXPIRY_BATCH) + 20;
+        let blocker_count = i64::from(crate::depot::depot_expiry::EXPIRY_BATCH) + 20;
         for i in 0..blocker_count {
             let run = format!("bstarve-b{i}");
             let fence = format!("bstarve-blocker-fence-{i}");
@@ -9279,7 +9281,7 @@ mod tests {
         .await
         .expect("seed the borrower's record");
 
-        *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
             .unwrap() = Some((
             f.clone(),
@@ -9291,7 +9293,7 @@ mod tests {
         ));
         let skipped_before = crate::base::metrics::depot_expiry_skipped_candidates();
         let expired = expire_now(db, &expiry_ttls()).await;
-        *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
+        *crate::depot::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
             .unwrap() = None;
         assert_eq!(
