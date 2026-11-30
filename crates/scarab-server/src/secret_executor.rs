@@ -36,7 +36,7 @@ use scarab_engine::ports::{ExecHandle, ExecState, Executor, LogChunks};
 use scarab_engine::{Db, ExecError, StepRun, StepSpec};
 use scarab_secrets::{SecretProvider, SecretScope};
 
-use crate::{resolve_step_secrets, LogService};
+use crate::LogService;
 
 /// Wraps an [`Executor`], resolving a step's declared secrets at launch
 /// time — and, when the OIDC issuer is configured, minting the
@@ -729,7 +729,7 @@ impl SecretInjectingExecutor {
         // `sha` below, and on a Run with no deploy context, the fork fact and
         // the ref. A failed read fails the launch, so the scheduler retries
         // it; only a Run that is not eligible launches without a token.
-        let trigger = crate::run_trigger(self.db.as_ref(), &step.run)
+        let trigger = crate::base::run_facts::run_trigger(self.db.as_ref(), &step.run)
             .await
             .map_err(|e| ExecError::Other(format!("reading the Run's trigger: {e}")))?
             .map(|(event, _actor)| event);
@@ -917,20 +917,23 @@ fn trigger_protection_ref(trigger: &serde_json::Value) -> Option<String> {
 /// `fork` is `false`; a dispatch recorded before the flag was stored has
 /// none, so it counts as fork code. A follow-up (`upstream`) builds its
 /// upstream Run's commit, so the chain is followed to the Run that started
-/// it ([`crate::trigger_chain_root`]). Anything else does not, a comment
-/// trigger included: unlike [`crate::trigger_is_fork_code`], which counts a
+/// it ([`crate::base::run_facts::trigger_chain_root`]). Anything else does not, a comment
+/// trigger included: unlike [`crate::base::run_facts::trigger_is_fork_code`], which counts a
 /// comment as the repository's own code for follow-ups and the forge token,
 /// a token is minted only for a trigger that names the code it builds.
 async fn builds_repository_code(
     db: &dyn Db,
     trigger: &serde_json::Value,
 ) -> Result<bool, scarab_engine::DbError> {
-    Ok(match crate::trigger_chain_root(db, trigger).await? {
-        Some(root) => {
-            root["kind"].as_str() != Some("comment") && !crate::root_trigger_is_fork_code(&root)
-        }
-        None => false,
-    })
+    Ok(
+        match crate::base::run_facts::trigger_chain_root(db, trigger).await? {
+            Some(root) => {
+                root["kind"].as_str() != Some("comment")
+                    && !crate::base::run_facts::root_trigger_is_fork_code(&root)
+            }
+            None => false,
+        },
+    )
 }
 
 #[async_trait]
@@ -1232,4 +1235,31 @@ impl Executor for SecretInjectingExecutor {
     ) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
         self.inner.service_log_stream(handle, from).await
     }
+}
+
+/// Resolve a step's scoped secrets and prepare them for injection (ADR-0014,
+/// 0013): fetch each `key` at `scope` from `provider` and return the values
+/// as `(key, value)` pairs, the value bytes as stored. The executor writes
+/// each one as a file under `/scarab/secrets/`. The value ledger records
+/// them from the launch spec before the executor writes them, so the log
+/// pipeline redacts them (git-bug 2d78464).
+pub async fn resolve_step_secrets(
+    provider: &dyn scarab_secrets::SecretProvider,
+    scope: &scarab_secrets::SecretScope,
+    keys: &[String],
+    locked_out: bool,
+) -> Result<Vec<(String, Vec<u8>)>, scarab_secrets::SecretError> {
+    // Fork-PR lockout (ADR-0015): untrusted runs get NO secrets, so we never
+    // even read them from the provider.
+    if locked_out {
+        return Ok(Vec::new());
+    }
+    let mut env = Vec::with_capacity(keys.len());
+    for key in keys {
+        // `resolve` (not `get`) so an env-scoped run inherits repo/org secrets
+        // (ADR-0037); the exact scope is tried first, so exact hits are unchanged.
+        let secret = provider.resolve(scope, key).await?;
+        env.push((key.clone(), secret.value));
+    }
+    Ok(env)
 }

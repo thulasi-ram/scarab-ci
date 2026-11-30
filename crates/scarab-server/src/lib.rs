@@ -28,6 +28,19 @@ use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 
+// MOVED-ITEM-IMPORTS
+use crate::base::orgs::{
+    note_org, org_name_problem, rbac_scope, refuse_reserved_org, refuse_reserved_secret_org,
+    resolve_typed_subject, secret_err, validate_org_name, GITHUB_API_BASE,
+};
+pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
+pub use crate::base::run_facts::trigger_is_fork_code;
+use crate::base::run_facts::{run_status_name, step_status_name};
+use crate::connections_config::connection_adapter;
+pub use crate::connections_config::connection_credential;
+pub use crate::secret_executor::resolve_step_secrets;
+pub use scarab_forge::is_reserved_org;
+
 /// Mint a fresh internal run id (ADR-0057 amendment). The single source of run
 /// ids: an opaque, unguessable **UUIDv7** whose hex string is lexicographically
 /// time-sortable, so the `runs` TEXT primary key keeps insert locality (v4 was
@@ -10120,85 +10133,6 @@ fn run_status_to_forge(s: RunStatus) -> scarab_forge::StatusState {
     }
 }
 
-/// The trigger context (`event`) a Run was created from, and its actor, as
-/// [`persist_run_from_ir`] recorded them on the Run's event log. Reads only
-/// that record ([`Db::run_trigger_record`]), not the whole log: a launch
-/// reads it for every Step.
-pub(crate) async fn run_trigger(
-    db: &dyn Db,
-    run: &RunId,
-) -> Result<Option<(serde_json::Value, Option<String>)>, DbError> {
-    Ok(db.run_trigger_record(run).await?.and_then(|v| {
-        let event = &v["trigger"]["event"];
-        event
-            .is_object()
-            .then(|| (event.clone(), v["actor"].as_str().map(str::to_string)))
-    }))
-}
-
-/// The trigger a recorded trigger's chain starts from: the trigger itself,
-/// or for a follow-up (`upstream`, which builds its upstream Run's commit)
-/// the trigger of the Run that started the chain, at most 16 links away.
-/// `None` when a link names no upstream Run, an upstream Run recorded no
-/// trigger, or the chain is longer (a cycle). Each link is one
-/// [`run_trigger`] read.
-pub(crate) async fn trigger_chain_root(
-    db: &dyn Db,
-    trigger: &serde_json::Value,
-) -> Result<Option<serde_json::Value>, DbError> {
-    let mut trigger = trigger.clone();
-    // A chain is a few Runs long; the bound stops a corrupt cycle.
-    for _ in 0..16 {
-        if trigger["kind"].as_str() != Some("upstream") {
-            return Ok(Some(trigger));
-        }
-        let Some(upstream) = trigger["run"].as_str().filter(|r| !r.is_empty()) else {
-            return Ok(None);
-        };
-        match run_trigger(db, &RunId(upstream.to_string())).await? {
-            Some((upstream, _actor)) => trigger = upstream,
-            None => return Ok(None),
-        }
-    }
-    Ok(None)
-}
-
-/// Whether the trigger a chain starts from ([`trigger_chain_root`]) is fork
-/// code (ADR-0086 §9): a pull request, manual or api trigger unless its
-/// recorded `fork` is exactly `false`; never a push, tag, release, cron or
-/// comment trigger; any other kind always.
-pub(crate) fn root_trigger_is_fork_code(root: &serde_json::Value) -> bool {
-    match root["kind"].as_str() {
-        Some("push" | "tag" | "release" | "cron" | "comment") => false,
-        Some("pull_request" | "manual" | "api") => root["fork"].as_bool() != Some(false),
-        _ => true,
-    }
-}
-
-/// Whether a Run's recorded trigger (its [`run_trigger`] event) says it
-/// builds fork code (ADR-0086 §9), failing closed:
-/// - a pull request, manual or api trigger is fork code unless its recorded
-///   `fork` is exactly `false`; a dispatch recorded before the flag was
-///   stored has none, so it counts as fork code;
-/// - a follow-up (`upstream`) builds its upstream Run's commit, so the chain
-///   is followed to the Run that started it, at most 16 links; a link with no
-///   upstream Run id, an upstream Run with no recorded trigger, or a longer
-///   chain (a cycle) is fork code;
-/// - a push, tag, release, cron or comment trigger is not;
-/// - any other kind is fork code.
-///
-/// The step OIDC token reads the same chain but also refuses a comment
-/// trigger (`secret_executor::builds_repository_code`).
-pub async fn trigger_is_fork_code(
-    db: &dyn Db,
-    trigger: &serde_json::Value,
-) -> Result<bool, DbError> {
-    Ok(match trigger_chain_root(db, trigger).await? {
-        Some(root) => root_trigger_is_fork_code(&root),
-        None => true,
-    })
-}
-
 /// Recover a run's `(repo, sha)` from the normalized trigger recorded on its
 /// event log (persisted by [`persist_run_from_ir`]).
 async fn run_forge_coords(
@@ -10748,9 +10682,6 @@ fn delivery_answer(
     }
     (Ok((StatusCode::OK, Json(body))), true)
 }
-
-/// The API base every GitHub App installation connection talks to.
-pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";
 
 /// Apply an installation delivery to the registry: installing the App
 /// registers its connection, serving the Org of the installation's account
@@ -12316,31 +12247,6 @@ async fn put_binding(
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// An admin-typed subject → the Principal id it names (ADR-0069 §3,
-/// ADR-0080 §2): a handle or an id, a handle matched exactly or, when exactly
-/// one does, ignoring case; a merged Principal follows to its target; a
-/// string no Principal holds is refused. Granting to one would hand the role
-/// to whoever next produced that string at sign-in — the recycled-login
-/// takeover, re-opened for every pre-assigned surface.
-async fn resolve_typed_subject(st: &AppState, subject: &str) -> Result<String, ApiError> {
-    let Some(store) = st.identities.as_ref() else {
-        return Ok(subject.to_string());
-    };
-    scarab_identity::resolve_principal(store.as_ref(), subject)
-        .await
-        .map_err(|e| match e {
-            scarab_identity::IdentityError::Conflict(why) => ApiError::BadRequest(why),
-            e => ApiError::BadRequest(e.to_string()),
-        })?
-        .ok_or_else(|| {
-            ApiError::BadRequest(format!(
-                "`{subject}` is not a Scarab user. They must sign in once, or be imported \
-                 from the forge (POST /v1/repos/{{org}}/{{repo}}/bindings/import), before \
-                 a role or an approval can name them (ADR-0069)"
-            ))
-        })
 }
 
 /// `GET /v1/orgs/{org}/principals?q=` query.
@@ -14740,22 +14646,6 @@ fn refuse_nul_reason(reason: Option<&str>) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Build a [`SecretScope`] from the flat org/repo/environment selector
-/// (ADR-0014, 0024): an environment with a repo is that repo's value for
-/// the Environment, an environment alone is the org's value for it.
-/// The RBAC scope of an (org, optional repo) coordinate (ADR-0049): a repo
-/// pins the Project; bare org is Org scope. Environment adds no RBAC scope —
-/// deploy authorization is the protection rules (ADR-0037).
-fn rbac_scope(org: &str, repo: Option<&str>) -> scarab_identity::Scope {
-    match repo {
-        Some(name) => scarab_identity::Scope::Project {
-            org: org.to_string(),
-            name: name.to_string(),
-        },
-        None => scarab_identity::Scope::Org(org.to_string()),
-    }
-}
-
 fn secret_scope(
     org: String,
     repo: Option<String>,
@@ -14793,15 +14683,6 @@ fn scope_environment(scope: &scarab_secrets::SecretScope) -> Option<(&str, &str)
             Some((org.as_str(), environment.as_str()))
         }
         scarab_secrets::SecretScope::Org { .. } | scarab_secrets::SecretScope::Repo { .. } => None,
-    }
-}
-
-pub(crate) fn secret_err(e: scarab_secrets::SecretError) -> ApiError {
-    use scarab_secrets::SecretError;
-    match e {
-        SecretError::NotFound => ApiError::NotFound,
-        SecretError::Denied => ApiError::Forbidden,
-        SecretError::Backend(m) => ApiError::Db(DbError::Other(m)),
     }
 }
 
@@ -15555,48 +15436,6 @@ pub struct ResyncResultDto {
     pub confirmed: usize,
 }
 
-/// The reserved secret-scope org under which forge-connection credentials live
-/// (ADR-0046). A `ForgeConnection` row carries only `credential_ref` — the key
-/// within this scope; the material (GitHub App PEM / Forgejo token) is fetched
-/// here at use-time and never persisted on the connection.
-pub const FORGE_CREDENTIALS_ORG: &str = "_forge";
-
-/// The key, in [`FORGE_CREDENTIALS_ORG`], of the server's GitHub App
-/// credential. Every GitHub installation connection points at it: the App
-/// key is shared across installations, whichever org each serves.
-pub const GITHUB_APP_CREDENTIAL_REF: &str = "github-app";
-
-/// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
-/// credential scopes live there — [`FORGE_CREDENTIALS_ORG`] and
-/// [`plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
-/// one (it would inherit those secrets; the registry's `bind_repo` refuses it
-/// on every path), no plugin is installed into one, and `/v1/secrets`
-/// reaches only `_forge` among them (git-bug 97223c7).
-pub use scarab_forge::is_reserved_org;
-
-/// `400` when `org` is reserved ([`is_reserved_org`]); `use_` names what it
-/// was refused for.
-pub(crate) fn refuse_reserved_org(org: &str, use_: &str) -> Result<(), ApiError> {
-    if is_reserved_org(org) {
-        return Err(ApiError::BadRequest(format!(
-            "`{org}` is a reserved org name (`_`-prefixed names are Scarab's own): \
-             it cannot {use_}"
-        )));
-    }
-    Ok(())
-}
-
-/// The orgs `/v1/secrets` may address: every real one and, of the reserved
-/// ones, only [`FORGE_CREDENTIALS_ORG`] — the forge App key is documented to
-/// be written there through this endpoint. Plugin connection credentials
-/// have their own API.
-fn refuse_reserved_secret_org(org: &str) -> Result<(), ApiError> {
-    if org == FORGE_CREDENTIALS_ORG {
-        return Ok(());
-    }
-    refuse_reserved_org(org, "hold secrets written through /v1/secrets")
-}
-
 /// The gate in front of every `/v1/connections*` endpoint: the caller must be
 /// able to administer *some* Org (or hold the global role). A caller who
 /// administers nothing is refused 403 here, before any connection is looked
@@ -15663,96 +15502,6 @@ async fn authorize_connection(
         return Err(ApiError::NotFound);
     }
     Ok(conn)
-}
-
-/// First path segments of the web UI that an Org name would shadow:
-/// `/<org>/<repo>` is a Project's page, so an Org named like one of these
-/// could not reach its Projects (git-bug 19b0a45).
-pub const RESERVED_ORG_NAMES: &[&str] = &["settings", "orgs", "account", "security"];
-
-/// Why `org` cannot name an Org a connection serves, or `None` when it can
-/// (git-bug 19b0a45). One rule for the API and the `connections:` config.
-///
-/// Non-empty, at most 100 characters, no `/`, no whitespace and no control
-/// characters (it is a path segment of `/orgs/{org}/...` and must be able to
-/// match a forge owner), not `.` or `..` (a URL cannot address them), not
-/// `_`-prefixed (Scarab's own), and not one of [`RESERVED_ORG_NAMES`].
-pub fn org_name_problem(org: &str) -> Option<String> {
-    if org.is_empty() {
-        return Some("org is required: the org this connection serves".into());
-    }
-    if org.chars().count() > 100 {
-        return Some("an org name is at most 100 characters".into());
-    }
-    if org.contains('/') || org.chars().any(char::is_whitespace) {
-        return Some(format!(
-            "`{org}` is not an org name: it may not contain `/` or spaces"
-        ));
-    }
-    if org.chars().any(char::is_control) {
-        return Some("an org name may not contain control characters".into());
-    }
-    if org == "." || org == ".." {
-        return Some(format!(
-            "`{org}` is not an org name: a URL cannot address it"
-        ));
-    }
-    if is_reserved_org(org) {
-        return Some(format!(
-            "`{org}` is a reserved org name (`_`-prefixed names are Scarab's own)"
-        ));
-    }
-    if RESERVED_ORG_NAMES.contains(&org) {
-        return Some(format!(
-            "`{org}` is reserved: it is the first part of a Scarab web address, so its \
-             projects' pages could not be reached"
-        ));
-    }
-    None
-}
-
-/// Put `org` in the Org list before anything keyed by it is written
-/// (git-bug 19b0a45): every org-keyed write calls this first, so an Org
-/// exists as soon as anything in it does, and an installation of a
-/// same-named account does not join it by name. No registry wired = no Org
-/// list to keep.
-pub(crate) async fn note_org(st: &AppState, org: &str) -> Result<(), ApiError> {
-    if let Some(connections) = st.connections.as_ref() {
-        connections
-            .record_org(org)
-            .await
-            .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    }
-    Ok(())
-}
-
-/// [`org_name_problem`] as a 400.
-fn validate_org_name(org: &str) -> Result<(), ApiError> {
-    match org_name_problem(org) {
-        Some(problem) => Err(ApiError::BadRequest(problem)),
-        None => Ok(()),
-    }
-}
-
-/// The forge adapter for **one connection** (ADR-0060) — the port the onboarding
-/// endpoints act through.
-///
-/// Not `st.forge`: that port routes each call by resolving its repo through the
-/// registry, and every question here is asked of a connection that may have
-/// nothing bound yet ("what can this credential reach?", "put a hook on this repo
-/// I am about to bind"). Falls back to `st.forge` when no factory is wired, which
-/// is exactly what a test with one fake adapter means.
-async fn connection_adapter(
-    st: &AppState,
-    conn: &scarab_forge::ForgeConnection,
-) -> Result<Arc<dyn scarab_forge::ForgePort>, ApiError> {
-    match st.forge_adapters.as_ref() {
-        Some(factory) => factory
-            .adapter_for_connection(conn)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string())),
-        None => st.forge.clone().ok_or(ApiError::NotFound),
-    }
 }
 
 /// Where a forge's deliveries land — the callback URL a registered hook posts to
@@ -17393,43 +17142,6 @@ async fn deny_if_config_owned(
     Ok(())
 }
 
-pub async fn connection_credential(
-    secrets: &dyn scarab_secrets::SecretProvider,
-    conn: &scarab_forge::ForgeConnection,
-) -> Result<Vec<u8>, scarab_secrets::SecretError> {
-    let scope = scarab_secrets::SecretScope::Org {
-        org: FORGE_CREDENTIALS_ORG.to_string(),
-    };
-    Ok(secrets.get(&scope, &conn.credential_ref).await?.value)
-}
-
-/// Resolve a step's scoped secrets and prepare them for injection (ADR-0014,
-/// 0013): fetch each `key` at `scope` from `provider` and return the values
-/// as `(key, value)` pairs, the value bytes as stored. The executor writes
-/// each one as a file under `/scarab/secrets/`. The value ledger records
-/// them from the launch spec before the executor writes them, so the log
-/// pipeline redacts them (git-bug 2d78464).
-pub async fn resolve_step_secrets(
-    provider: &dyn scarab_secrets::SecretProvider,
-    scope: &scarab_secrets::SecretScope,
-    keys: &[String],
-    locked_out: bool,
-) -> Result<Vec<(String, Vec<u8>)>, scarab_secrets::SecretError> {
-    // Fork-PR lockout (ADR-0015): untrusted runs get NO secrets, so we never
-    // even read them from the provider.
-    if locked_out {
-        return Ok(Vec::new());
-    }
-    let mut env = Vec::with_capacity(keys.len());
-    for key in keys {
-        // `resolve` (not `get`) so an env-scoped run inherits repo/org secrets
-        // (ADR-0037); the exact scope is tried first, so exact hits are unchanged.
-        let secret = provider.resolve(scope, key).await?;
-        env.push((key.clone(), secret.value));
-    }
-    Ok(env)
-}
-
 /// The JWKS a cloud fetches to verify Scarab-issued OIDC tokens (ADR-0015).
 #[utoipa::path(get, path = "/.well-known/jwks.json", summary = "OIDC issuer JWKS", responses((status = 200, description = "the signing keys"), (status = 404, description = "issuer disabled")))]
 async fn jwks(State(st): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
@@ -18468,30 +18180,6 @@ async fn serve_ui_file(st: &AppState, uri: &axum::http::Uri) -> Response {
 // ---------------------------------------------------------------------------
 // Wire vocabulary (matches the durable store's on-disk vocabulary).
 // ---------------------------------------------------------------------------
-
-fn run_status_name(s: RunStatus) -> &'static str {
-    match s {
-        RunStatus::Pending => "pending",
-        RunStatus::Running => "running",
-        RunStatus::Suspended => "suspended",
-        RunStatus::Succeeded => "succeeded",
-        RunStatus::Failed => "failed",
-        RunStatus::Cancelled => "cancelled",
-        RunStatus::DeadLettered => "dead_lettered",
-    }
-}
-
-fn step_status_name(s: StepStatus) -> &'static str {
-    match s {
-        StepStatus::Pending => "pending",
-        StepStatus::Ready => "ready",
-        StepStatus::Running => "running",
-        StepStatus::Succeeded => "succeeded",
-        StepStatus::Failed => "failed",
-        StepStatus::Skipped => "skipped",
-        StepStatus::Cancelled => "cancelled",
-    }
-}
 
 #[cfg(test)]
 mod grant_admission_tests {

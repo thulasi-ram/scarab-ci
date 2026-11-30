@@ -649,7 +649,7 @@ impl ForgeCredentialExecutor {
 
     /// Whether the Run builds fork code (a fork pull request, or a dispatch of
     /// a commit no branch or tag names, ADR-0086 §9), as its recorded trigger
-    /// says ([`crate::trigger_is_fork_code`]: a pull request or dispatch whose
+    /// says ([`crate::base::run_facts::trigger_is_fork_code`]: a pull request or dispatch whose
     /// `fork` is not `false`, or a follow-up whose chain started from one).
     /// With no Run store wired (inline dev runs), or no recorded trigger, it is
     /// `false`, and the Step's stored `locked_out` flag decides alone. A failed
@@ -658,11 +658,11 @@ impl ForgeCredentialExecutor {
         let Some((db, _)) = &self.governance else {
             return Ok(false);
         };
-        let trigger = crate::run_trigger(db.as_ref(), &step.run)
+        let trigger = crate::base::run_facts::run_trigger(db.as_ref(), &step.run)
             .await
             .map_err(|e| ExecError::Other(format!("reading the Run's trigger: {e}")))?;
         match trigger {
-            Some((event, _)) => crate::trigger_is_fork_code(db.as_ref(), &event)
+            Some((event, _)) => crate::base::run_facts::trigger_is_fork_code(db.as_ref(), &event)
                 .await
                 .map_err(|e| ExecError::Other(format!("reading the Run's trigger chain: {e}"))),
             None => Ok(false),

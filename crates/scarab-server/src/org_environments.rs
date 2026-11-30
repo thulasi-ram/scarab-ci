@@ -36,8 +36,10 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{authorize_scoped, rbac_scope, resolve_typed_subject, ApiError, AppState};
+use crate::base::orgs::rbac_scope;
+use crate::base::orgs::resolve_typed_subject;
 use crate::step_up::GuardCtx;
+use crate::{authorize_scoped, ApiError, AppState};
 
 /// An org-level Environment in its minimal shape (MMP step 1).
 #[derive(Debug, Serialize, ToSchema)]
@@ -543,7 +545,7 @@ pub(crate) async fn put_org_environment(
         if let (true, Some(secrets)) = (creating, st.secrets.as_deref()) {
             refuse_leftover_secrets(secrets, &environment.org, &environment.name).await?;
         }
-        crate::note_org(&st, &environment.org).await?;
+        crate::base::orgs::note_org(&st, &environment.org).await?;
         store
             .put_org_environment_if(&environment, &precondition)
             .await
@@ -909,7 +911,7 @@ pub(crate) async fn list_orphaned_secrets(
     for (scope, keys) in secrets
         .secret_scopes(&org)
         .await
-        .map_err(crate::secret_err)?
+        .map_err(crate::base::orgs::secret_err)?
     {
         let (environment, project) = match scope {
             scarab_secrets::SecretScope::OrgEnvironment { environment, .. } => (environment, None),
@@ -1085,7 +1087,7 @@ async fn refuse_leftover_secrets(
 ) -> Result<(), ApiError> {
     let (org_left, left) = environment_secret_keys(secrets, org, name)
         .await
-        .map_err(crate::secret_err)?;
+        .map_err(crate::base::orgs::secret_err)?;
     if !left.is_empty() {
         let projects: Vec<String> = left.into_iter().map(|(project, _)| project).collect();
         return Err(ApiError::Conflict(format!(
@@ -1113,7 +1115,7 @@ async fn environment_secrets(
 ) -> Result<Vec<(Option<String>, scarab_secrets::Secret)>, ApiError> {
     let (org_keys, projects) = environment_secret_keys(secrets, org, env)
         .await
-        .map_err(crate::secret_err)?;
+        .map_err(crate::base::orgs::secret_err)?;
     let mut out = Vec::new();
     let held = std::iter::once((None, org_keys))
         .chain(projects.into_iter().map(|(p, keys)| (Some(p), keys)));
@@ -1121,7 +1123,10 @@ async fn environment_secrets(
         let scope = environment_scope(org, project.as_deref(), env);
         debug_assert!(copied_by_duplicate(&scope));
         for key in keys {
-            let secret = secrets.get(&scope, &key).await.map_err(crate::secret_err)?;
+            let secret = secrets
+                .get(&scope, &key)
+                .await
+                .map_err(crate::base::orgs::secret_err)?;
             out.push((project.clone(), secret));
         }
     }
@@ -1292,7 +1297,7 @@ async fn duplicate_org_environment_holding(
             let key = secret.key.clone();
             if let Err(e) = secrets.put(&scope, secret.clone()).await {
                 remove_copied_secrets(secrets, &written_scopes, &written_keys).await;
-                return Err(crate::secret_err(e));
+                return Err(crate::base::orgs::secret_err(e));
             }
             written_scopes.push(scope);
             written_keys.push(key);

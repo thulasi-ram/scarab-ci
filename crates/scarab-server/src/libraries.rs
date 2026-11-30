@@ -33,12 +33,14 @@ use scarab_policy::library::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{authorize_scoped, connection_adapter, rbac_scope, ApiError, AppState};
+use crate::base::orgs::rbac_scope;
+use crate::connections_config::connection_adapter;
 use crate::library_fetch::{
     anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error, KnownForges,
     LibrarySource,
 };
 use crate::step_up::GuardCtx;
+use crate::{authorize_scoped, ApiError, AppState};
 
 /// The longest yank reason kept.
 const MAX_REASON_BYTES: usize = 2_000;
@@ -1018,9 +1020,9 @@ pub(crate) async fn trust_library_source(
     Json(body): Json<TrustSourceRequest>,
 ) -> Result<Json<TrustedSourceDto>, ApiError> {
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
-    super::refuse_reserved_org(&org, "trust a library source")?;
+    crate::base::orgs::refuse_reserved_org(&org, "trust a library source")?;
     let source = trust_source_key(&body.source)?;
-    super::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(&st, &org).await?;
     let now = st.clock.now().await.0;
     let t = store(&st)?
         .trust_source(&TrustedSource {
@@ -1128,7 +1130,7 @@ pub(crate) async fn fetch_library(
     Json(body): Json<FetchLibraryRequest>,
 ) -> Result<Json<FetchedLibraryDto>, ApiError> {
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
-    super::refuse_reserved_org(&org, "install a library")?;
+    crate::base::orgs::refuse_reserved_org(&org, "install a library")?;
     let store = store(&st)?;
     let requested_ref = body.git_ref.as_deref().map(str::trim);
     let src = match requested_ref {
@@ -1158,7 +1160,7 @@ pub(crate) async fn fetch_library(
         }
     };
     let content = read_source(&st, &org, &src, body.connection.as_deref()).await?;
-    super::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(&st, &org).await?;
     let hash = content_hash(&content);
     check_compiles(store, &org, &name, &content).await?;
     let now = st.clock.now().await.0;
@@ -1257,7 +1259,7 @@ pub(crate) async fn install_library(
     Json(body): Json<InstallLibraryRequest>,
 ) -> Result<Json<LibraryInstallationDto>, ApiError> {
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
-    super::refuse_reserved_org(&org, "install a library")?;
+    crate::base::orgs::refuse_reserved_org(&org, "install a library")?;
     let name = body.name;
     check_name(&name)?;
     check_hash(&body.content_hash)?;
@@ -1341,7 +1343,7 @@ pub(crate) async fn install_library(
     // Installing and upgrading always loosen: a step-up, once the request
     // is known to be one that can run.
     guard.require_noting(&st, vec![fetch_line]).await?;
-    super::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(&st, &org).await?;
     let replaces = match body.replaces {
         Some(h) => Replaces::Version(h),
         None => Replaces::Nothing,
@@ -1594,7 +1596,7 @@ pub(crate) async fn yank_impact(
             run_number: st.db.run_number(&run).await?,
             id: run.0,
             project: project.clone(),
-            status: crate::run_status_name(status).to_string(),
+            status: crate::base::run_facts::run_status_name(status).to_string(),
             steps: using,
             running_steps,
         });

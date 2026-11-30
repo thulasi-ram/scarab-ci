@@ -26,10 +26,13 @@
 //! boot as well as the first.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 
+use crate::base::orgs::FORGE_CREDENTIALS_ORG;
 use crate::config::ConnectionSpec;
+use crate::{ApiError, AppState};
 
 /// Credential material supplied by the **deployment** rather than by
 /// `SecretProvider` — the env-override half of the one resolution path
@@ -130,7 +133,7 @@ pub async fn resolve_connection_credential(
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {
     match overrides.material_for(conn) {
         Some(material) => Ok(material.as_bytes().to_vec()),
-        None => crate::connection_credential(secrets, conn).await,
+        None => crate::connections_config::connection_credential(secrets, conn).await,
     }
 }
 
@@ -333,4 +336,35 @@ pub async fn is_config_owned(
         .await?
         .iter()
         .any(|owned| owned == id))
+}
+
+/// The forge adapter for **one connection** (ADR-0060) — the port the onboarding
+/// endpoints act through.
+///
+/// Not `st.forge`: that port routes each call by resolving its repo through the
+/// registry, and every question here is asked of a connection that may have
+/// nothing bound yet ("what can this credential reach?", "put a hook on this repo
+/// I am about to bind"). Falls back to `st.forge` when no factory is wired, which
+/// is exactly what a test with one fake adapter means.
+pub(crate) async fn connection_adapter(
+    st: &AppState,
+    conn: &scarab_forge::ForgeConnection,
+) -> Result<Arc<dyn scarab_forge::ForgePort>, ApiError> {
+    match st.forge_adapters.as_ref() {
+        Some(factory) => factory
+            .adapter_for_connection(conn)
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string())),
+        None => st.forge.clone().ok_or(ApiError::NotFound),
+    }
+}
+
+pub async fn connection_credential(
+    secrets: &dyn scarab_secrets::SecretProvider,
+    conn: &scarab_forge::ForgeConnection,
+) -> Result<Vec<u8>, scarab_secrets::SecretError> {
+    let scope = scarab_secrets::SecretScope::Org {
+        org: FORGE_CREDENTIALS_ORG.to_string(),
+    };
+    Ok(secrets.get(&scope, &conn.credential_ref).await?.value)
 }

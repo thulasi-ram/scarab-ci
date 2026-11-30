@@ -2687,7 +2687,7 @@ fn resolve_connection(
     };
     // The API's rule for an org name, so config cannot make an Org the API
     // would refuse.
-    if let Some(problem) = crate::org_name_problem(&org) {
+    if let Some(problem) = crate::base::orgs::org_name_problem(&org) {
         return Err(format!("connection `{id}`: {problem}"));
     }
     if let Some(other) = repos.iter().find(|r| r.owner != org) {

@@ -41,8 +41,10 @@ use scarab_identity::{
 };
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
+use crate::base::orgs::refuse_reserved_org;
+use crate::base::orgs::secret_err;
 use crate::step_up::GuardCtx;
-use crate::{authenticate, refuse_reserved_org, secret_err, ApiError, AppState};
+use crate::{authenticate, ApiError, AppState};
 
 /// The largest paste, in bytes, before any trimming.
 pub const MAX_TEXT_BYTES: usize = 4096;
@@ -1034,12 +1036,12 @@ async fn search(
 
     // The org's connection credentials, in their reserved scopes.
     let forge_scope = SecretScope::Org {
-        org: crate::FORGE_CREDENTIALS_ORG.to_string(),
+        org: crate::base::orgs::FORGE_CREDENTIALS_ORG.to_string(),
     };
     for conn in &forge_connections {
         // The server's own GitHub App key is shared by every installation of
         // every org; it is not this org's to report, so it is not compared.
-        if conn.credential_ref == crate::GITHUB_APP_CREDENTIAL_REF {
+        if conn.credential_ref == crate::base::orgs::GITHUB_APP_CREDENTIAL_REF {
             continue;
         }
         let Some(value) = value_at(secrets, &forge_scope, &conn.credential_ref).await? else {

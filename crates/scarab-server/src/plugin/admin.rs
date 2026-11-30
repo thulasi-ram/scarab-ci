@@ -51,11 +51,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::base::orgs::rbac_scope;
 use crate::library_fetch::LibrarySource;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, rbac_scope, ApiError, AppState};
+use crate::{authorize_scoped, ApiError, AppState};
 
 /// Check a manifest's endpoint registrations against this server
 /// (ADR-0086 §4): every ApiOperation an endpoint operation `may` use exists
@@ -1012,7 +1013,7 @@ pub(crate) async fn fetch_plugin_manifest(
     Json(body): Json<FetchPluginManifestRequest>,
 ) -> Result<Json<FetchedPluginManifestDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
-    crate::refuse_reserved_org(&org, "have a plugin installed")?;
+    crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
     let store = store(&st)?;
     let (src, content, manifest) =
         read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
@@ -1093,7 +1094,7 @@ pub(crate) async fn install_plugin(
     Json(body): Json<InstallPluginRequest>,
 ) -> Result<(StatusCode, Json<PluginInstallationDto>), ApiError> {
     let approved_by = org_admin(&st, &headers, &org).await?;
-    crate::refuse_reserved_org(&org, "have a plugin installed")?;
+    crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
     let store = store(&st)?;
     if !st.plugin_policy.enabled {
         return Err(ApiError::Conflict(
@@ -1129,7 +1130,7 @@ pub(crate) async fn install_plugin(
         .as_ref()
         .map(PluginStorageRequest::validated)
         .transpose()?;
-    crate::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(&st, &org).await?;
     let now = st.clock.now().await.0;
     let mut installation = PluginInstallation {
         id: mint_installation_id(),
@@ -1817,7 +1818,7 @@ async fn credential_keys(st: &AppState) -> Result<std::collections::BTreeSet<Str
         Some(secrets) => Ok(secrets
             .list_scoped(&plugin_connection_secret_scope())
             .await
-            .map_err(crate::secret_err)?
+            .map_err(crate::base::orgs::secret_err)?
             .into_iter()
             .collect()),
         None => Ok(Default::default()),
@@ -1944,7 +1945,7 @@ pub(crate) async fn put_plugin_connection(
             },
         )
         .await
-        .map_err(crate::secret_err)?;
+        .map_err(crate::base::orgs::secret_err)?;
     let connection = PluginConnection {
         installation_id: installation.id.clone(),
         slot: slot.name.clone(),

@@ -68,8 +68,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use super::{authorize_scoped, rbac_scope, run_scope, ApiError, AppState};
+use crate::base::orgs::rbac_scope;
 use crate::step_up::GuardCtx;
+use crate::{authorize_scoped, run_scope, ApiError, AppState};
 
 // ---------------------------------------------------------------------------
 // DTOs
@@ -622,7 +623,7 @@ async fn create_at(
              ({MAX_POLICIES_PER_SCOPE}); delete one first"
         )));
     }
-    crate::note_org(st, scope.org()).await?;
+    crate::base::orgs::note_org(st, scope.org()).await?;
     let now = st.clock.now().await.0;
     let stored = store
         .create(&NewPolicy {
@@ -1701,7 +1702,7 @@ pub(crate) async fn policy_test(
     } else {
         Action::Read
     };
-    let caller = super::authenticate(&st, &headers, action).await?;
+    let caller = crate::authenticate(&st, &headers, action).await?;
     let org_allowed =
         caller.may_globally(action) || caller.may(&st, action, &rbac_scope(&org, None)).await?;
     if body.policy.is_some() && !org_allowed {
@@ -2148,7 +2149,7 @@ pub(crate) async fn list_policy_checkpoints(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PolicyCheckpointDto>>, ApiError> {
-    super::authenticate(&st, &headers, Action::Read).await?;
+    crate::authenticate(&st, &headers, Action::Read).await?;
     Ok(Json(
         Checkpoint::ALL
             .into_iter()
