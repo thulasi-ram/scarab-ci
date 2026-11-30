@@ -1201,7 +1201,7 @@ impl Executor for ForgeCredentialExecutor {
                     // launch failed). A token the ledger holds may be
                     // mounted; the Attempt's end and the ledger sweep end it.
                     if let Some(c) = credential.as_ref().filter(|c| c.minted) {
-                        let held = match crate::log_ledger::step_unit(step) {
+                        let held = match crate::logs::step_unit(step) {
                             Some(unit) => self
                                 .ledger_generation_holding(&unit, &c.token)
                                 .await
@@ -1215,7 +1215,7 @@ impl Executor for ForgeCredentialExecutor {
                     return Err(e);
                 }
             };
-            let (Some(c), Some(unit)) = (&credential, crate::log_ledger::step_unit(step)) else {
+            let (Some(c), Some(unit)) = (&credential, crate::logs::step_unit(step)) else {
                 return Ok(launched);
             };
             // The ledger layer under this one recorded the token before the

@@ -433,6 +433,12 @@ impl ValueSet {
 /// A unit's key in the process cache.
 type StreamKey = (String, String, String);
 
+/// The unit a launch of `step` creates: its current attempt.
+pub fn step_unit(step: &scarab_engine::StepRun) -> Option<LogStreamId> {
+    step.current_attempt()
+        .map(|a| LogStreamId::new(&step.run, &step.step, &a.id))
+}
+
 fn unit_key(unit: &LogStreamId) -> StreamKey {
     (
         unit.run.0.clone(),
