@@ -975,6 +975,27 @@ impl StepUpStore for PostgresDb {
             > 0)
     }
 
+    async fn requests_left_executing(
+        &self,
+        confirmed_at_or_before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<StepUpConfirmationRequest>, IdentityError> {
+        sqlx::query(&format!(
+            "SELECT {REQUEST_COLUMNS} FROM step_up_requests
+             WHERE state = 'executing' AND confirmed_at <= $1
+             ORDER BY confirmed_at, id
+             LIMIT $2"
+        ))
+        .bind(confirmed_at_or_before_ms)
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?
+        .iter()
+        .map(request_from_row)
+        .collect()
+    }
+
     async fn pending_count(
         &self,
         requester: &StepUpConfirmationRequester,

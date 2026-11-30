@@ -1388,6 +1388,7 @@ async fn sweep(h: &Harness) -> u64 {
         &db,
         h.challenge_store.as_ref(),
         h.requests.as_ref(),
+        h.log.as_ref(),
         &clock,
         "replica-1",
     )
@@ -1560,4 +1561,134 @@ async fn a_request_that_ran_is_recorded_even_when_its_row_cannot_be_settled() {
     let executed = h.events("request.executed").await;
     assert_eq!(executed.len(), 1, "and that is on the log");
     assert_eq!(executed[0].request_id.as_deref(), Some(id.as_str()));
+}
+
+/// Move request `id` to `executing` and stop: what a confirm whose handler
+/// is dropped mid-replay (the client went away, the server stopped) leaves.
+async fn left_executing(h: &Harness, id: &str) {
+    let now = h.now().await;
+    let begun = h
+        .requests
+        .begin_execution(id, "amy", &format!("conf-{id}"), now)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            begun,
+            scarab_identity::StepUpConfirmationRequestBeginOutcome::Begun(_)
+        ),
+        "{begun:?}"
+    );
+}
+
+/// A request left `executing` used to stay so until the row was deleted 30
+/// days later, with no `request.failed` on the log. Now the sweep settles
+/// it as failed, 5 minutes after its confirmation, and records why. One
+/// confirmed more recently is left alone, and a second sweep writes nothing
+/// more.
+#[tokio::test]
+async fn a_request_left_executing_is_settled_failed_and_recorded() {
+    let (h, secrets) = world(Backend::Memory).await;
+    let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
+    let old = raise(&h, &token, "v").await;
+    left_executing(&h, &old).await;
+
+    // +4 min: under the bound, so nothing is settled.
+    h.clock.advance(4 * MIN);
+    sweep(&h).await;
+    assert_eq!(
+        stored(&h, &old).await.state,
+        StepUpConfirmationRequestState::Executing
+    );
+    assert!(h.events("request.failed").await.is_empty());
+    let fresh = raise(&h, &token, "w").await;
+    left_executing(&h, &fresh).await;
+
+    // +6 min for the first, +2 min for the second.
+    h.clock.advance(2 * MIN);
+    let now = h.now().await;
+    sweep(&h).await;
+    let row = stored(&h, &old).await;
+    assert_eq!(row.state, StepUpConfirmationRequestState::Failed);
+    assert_eq!(row.executed_at, Some(now));
+    assert_eq!(row.result_status, None);
+    assert!(
+        row.result_summary
+            .as_deref()
+            .is_some_and(|s| s.starts_with("interrupted")),
+        "{row:?}"
+    );
+    assert!(row.sealed.is_none(), "the body goes when it settles");
+    let failed = h.events("request.failed").await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let ev = &failed[0];
+    assert_eq!(ev.request_id.as_deref(), Some(old.as_str()));
+    assert_eq!(ev.subject, "amy");
+    assert_eq!(ev.org.as_deref(), Some("acme"));
+    assert_eq!(ev.caller, scarab_server::step_up::RETENTION_CALLER);
+    assert_eq!(ev.confirmation_id, row.confirmation_id);
+    assert_eq!(ev.detail["reason"], "interrupted");
+    assert!(
+        ev.target.as_deref().is_some_and(|t| !t.is_empty()),
+        "{ev:?}"
+    );
+    assert!(
+        ev.detail["requested_by"]
+            .as_str()
+            .is_some_and(|by| by.contains("ci-t1")),
+        "{ev:?}"
+    );
+    assert_eq!(ev.detail["confirmed_by"], "amy");
+    assert_eq!(
+        stored(&h, &fresh).await.state,
+        StepUpConfirmationRequestState::Executing,
+        "confirmed 2 minutes ago: left alone"
+    );
+
+    sweep(&h).await;
+    assert_eq!(
+        h.events("request.failed").await.len(),
+        1,
+        "a second sweep records nothing more"
+    );
+    assert_eq!(secrets.puts(), 0, "the sweep replays nothing");
+}
+
+/// A request that ran, whose handler recorded `request.executed` and then
+/// could not settle the row, is also left `executing`. The sweep settles it
+/// to match the event on the log: executed, with no `request.failed` beside
+/// it.
+#[tokio::test]
+async fn a_request_left_executing_after_it_was_recorded_is_settled_to_match_the_log() {
+    let (h, secrets, failing) = failing_world().await;
+    let (amy, mut soft) = amy_in_browser(&h).await;
+    let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
+    let id = raise(&h, &token, "v").await;
+    let (st, ch) = options(&h, &amy, &id).await;
+    assert_eq!(st, StatusCode::OK, "{ch}");
+    failing.fail("finish_request", true);
+    let (st, done) = confirm_with(&h, &amy, &mut soft, &id, &ch).await;
+    assert!(st.is_server_error(), "{st} {done}");
+    assert_eq!(secrets.puts(), 1, "it ran");
+    assert_eq!(
+        stored(&h, &id).await.state,
+        StepUpConfirmationRequestState::Executing
+    );
+    failing.fail("finish_request", false);
+
+    h.clock.advance(6 * MIN);
+    sweep(&h).await;
+    let row = stored(&h, &id).await;
+    assert_eq!(row.state, StepUpConfirmationRequestState::Executed);
+    let executed = h.events("request.executed").await;
+    assert_eq!(executed.len(), 1);
+    assert_eq!(
+        row.result_status.map(i64::from),
+        executed[0].detail["status"].as_i64()
+    );
+    assert_eq!(row.executed_at, Some(executed[0].at));
+    assert!(
+        h.events("request.failed").await.is_empty(),
+        "nothing contradicts the recorded outcome"
+    );
 }

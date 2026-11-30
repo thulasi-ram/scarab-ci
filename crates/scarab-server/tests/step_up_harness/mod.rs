@@ -348,6 +348,16 @@ impl StepUpStore for FailingStepUp {
             .await
     }
 
+    async fn requests_left_executing(
+        &self,
+        confirmed_at_or_before: i64,
+        limit: u32,
+    ) -> Result<Vec<StepUpConfirmationRequest>, IdentityError> {
+        self.inner
+            .requests_left_executing(confirmed_at_or_before, limit)
+            .await
+    }
+
     async fn pending_count(
         &self,
         r: &StepUpConfirmationRequester,

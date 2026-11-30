@@ -871,6 +871,22 @@ async fn reaping_drops_dead_rows_and_dead_bodies_only() {
         .await
         .unwrap();
 
+    // Only the row still executing past the bound is handed to the server
+    // to settle; a settled one and one confirmed later are not.
+    let left = |before: i64| {
+        let db = &db;
+        async move {
+            db.requests_left_executing(before, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(left(now - 5 * 60 * 1000).await, vec!["stuck".to_string()]);
+    assert!(left(now - 7 * 60 * 1000).await.is_empty());
+
     assert_eq!(db.reap(now, cutoff).await.unwrap(), 1 + 2);
     assert!(
         db.window_expiry("s1", "amy", now).await.unwrap().is_some(),

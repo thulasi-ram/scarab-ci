@@ -645,6 +645,17 @@ pub trait StepUpStore: Send + Sync {
         now_ms: i64,
     ) -> Result<bool, IdentityError>;
 
+    /// The requests still `executing` that were confirmed at or before
+    /// `confirmed_at_or_before_ms`, oldest first, at most `limit`: the
+    /// replay of each began and nothing settled it (the handler was dropped,
+    /// or the server stopped). The caller settles them with
+    /// [`finish_request`](Self::finish_request).
+    async fn requests_left_executing(
+        &self,
+        confirmed_at_or_before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<StepUpConfirmationRequest>, IdentityError>;
+
     /// How many live (pending, unexpired) requests `requester` holds.
     async fn pending_count(
         &self,

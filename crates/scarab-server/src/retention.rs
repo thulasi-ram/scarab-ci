@@ -285,11 +285,20 @@ pub const STEP_UP_REQUEST_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// sweep: expired WebAuthn challenges and StepUpConfirmations go (they can
 /// never be answered or stand for anything again), an expired request's
 /// sealed body goes at once, and requests settled or expired more than
-/// [`STEP_UP_REQUEST_RETENTION_MS`] ago go. **Never the event log.**
+/// [`STEP_UP_REQUEST_RETENTION_MS`] ago go. **Never the event log**: the
+/// sweep deletes nothing from it.
+///
+/// Before the reap, a request left `executing` (its handler was dropped
+/// mid-replay) is settled as failed and `request.failed` is appended to
+/// `events`
+/// ([`StepUpService::settle_interrupted_requests`](crate::step_up::StepUpService::settle_interrupted_requests)).
+/// A failure there is logged and the reap still runs. The count returned is
+/// the rows reaped, as before.
 pub async fn sweep_step_up(
     db: &Arc<dyn Db>,
     challenges: &dyn scarab_identity::ChallengeStore,
     step_up: &dyn scarab_identity::StepUpStore,
+    events: &dyn scarab_identity::OrgSecurityEventLog,
     clock: &Arc<dyn Clock>,
     owner: &str,
 ) -> Result<u64, String> {
@@ -301,6 +310,14 @@ pub async fn sweep_step_up(
         return Ok(0);
     }
     let now = clock.now().await.0;
+    match crate::step_up::StepUpService::settle_interrupted_requests(step_up, events, now).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!(
+            requests = n,
+            "retention: settled step-up requests left executing as failed"
+        ),
+        Err(e) => tracing::warn!(error = %e, "settling interrupted step-up requests failed"),
+    }
     let challenges = challenges
         .reap_expired(now)
         .await
@@ -312,10 +329,12 @@ pub async fn sweep_step_up(
     Ok(challenges + rows)
 }
 
-/// The step-up stores the sweeper reaps (ADR-0073).
+/// The step-up stores the sweeper reaps (ADR-0073), and the event log it
+/// appends `request.failed` to for a request left executing.
 pub type StepUpStores = (
     Arc<dyn scarab_identity::ChallengeStore>,
     Arc<dyn scarab_identity::StepUpStore>,
+    Arc<dyn scarab_identity::OrgSecurityEventLog>,
 );
 
 /// Prune one run's logs: in one transaction the store tombstones every
@@ -964,9 +983,16 @@ pub fn spawn_sweeper(
                     }
                 }
             }
-            if let Some((challenges, step_up)) = &step_up {
-                match sweep_step_up(&db, challenges.as_ref(), step_up.as_ref(), &clock, &owner)
-                    .await
+            if let Some((challenges, step_up, events)) = &step_up {
+                match sweep_step_up(
+                    &db,
+                    challenges.as_ref(),
+                    step_up.as_ref(),
+                    events.as_ref(),
+                    &clock,
+                    &owner,
+                )
+                .await
                 {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(rows = n, "retention: reaped step-up rows"),
