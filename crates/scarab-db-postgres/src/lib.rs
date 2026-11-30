@@ -485,15 +485,21 @@ impl Db for PostgresDb {
         event_schema_version: u32,
         claim: &scarab_engine::DeliveryRunClaim,
     ) -> Result<scarab_engine::OutcomeWrite, DbError> {
-        delivery::begin_delivery_run_creation(self, run, ir_version, event_schema_version, claim)
-            .await
+        delivery::begin_delivery_run_creation(
+            self.pool(),
+            run,
+            ir_version,
+            event_schema_version,
+            claim,
+        )
+        .await
     }
 
     async fn run_creation_state(
         &self,
         run: &RunId,
     ) -> Result<Option<scarab_engine::RunCreationState>, DbError> {
-        delivery::run_creation_state(self, run).await
+        delivery::run_creation_state(self.pool(), run).await
     }
 
     async fn record_delivery_refusal(
@@ -501,7 +507,7 @@ impl Db for PostgresDb {
         key: &scarab_engine::DeliveryPipeline,
         refusal: &scarab_engine::DeliveryRefusal,
     ) -> Result<scarab_engine::OutcomeWrite, DbError> {
-        delivery::record_delivery_refusal(self, key, refusal).await
+        delivery::record_delivery_refusal(self.pool(), key, refusal).await
     }
 
     async fn record_delivery_outcome(
@@ -510,7 +516,7 @@ impl Db for PostgresDb {
         outcome: scarab_engine::DeliveryOutcomeKind,
         at: Timestamp,
     ) -> Result<scarab_engine::OutcomeWrite, DbError> {
-        delivery::record_delivery_outcome(self, key, outcome, at).await
+        delivery::record_delivery_outcome(self.pool(), key, outcome, at).await
     }
 
     async fn delivery_outcomes(
@@ -518,11 +524,11 @@ impl Db for PostgresDb {
         connection_id: &str,
         delivery_id: &str,
     ) -> Result<Vec<scarab_engine::DeliveryOutcome>, DbError> {
-        delivery::delivery_outcomes(self, connection_id, delivery_id).await
+        delivery::delivery_outcomes(self.pool(), connection_id, delivery_id).await
     }
 
     async fn head_moved(&self, q: &scarab_engine::HeadQuery) -> Result<bool, DbError> {
-        delivery::head_moved(self, q).await
+        delivery::head_moved(self.pool(), q).await
     }
 
     async fn prune_webhook_deliveries(
@@ -530,7 +536,7 @@ impl Db for PostgresDb {
         before: Timestamp,
         limit: u32,
     ) -> Result<u64, DbError> {
-        delivery::prune_webhook_deliveries(self, before, limit).await
+        delivery::prune_webhook_deliveries(self.pool(), before, limit).await
     }
 
     async fn run_creation_unfinished(&self, run: &RunId) -> Result<bool, DbError> {
@@ -4592,7 +4598,7 @@ impl ForgeConnectionStore for PostgresDb {
         delivery_id: &str,
         lease_ms: i64,
     ) -> Result<scarab_forge::DeliveryTry, RegistryError> {
-        delivery::begin_delivery_try(self, forge, delivery_id, lease_ms).await
+        delivery::begin_delivery_try(self.pool(), forge, delivery_id, lease_ms).await
     }
 
     async fn pin_delivery(
@@ -4601,7 +4607,7 @@ impl ForgeConnectionStore for PostgresDb {
         delivery_id: &str,
         pins: &scarab_forge::DeliveryPins,
     ) -> Result<scarab_forge::DeliveryPins, RegistryError> {
-        delivery::pin_delivery(self, forge, delivery_id, pins).await
+        delivery::pin_delivery(self.pool(), forge, delivery_id, pins).await
     }
 
     async fn end_delivery_try(
@@ -4611,7 +4617,7 @@ impl ForgeConnectionStore for PostgresDb {
         token: &str,
         finished: bool,
     ) -> Result<(), RegistryError> {
-        delivery::end_delivery_try(self, forge, delivery_id, token, finished).await
+        delivery::end_delivery_try(self.pool(), forge, delivery_id, token, finished).await
     }
 
     async fn last_delivery_at(&self, forge: ForgeKind) -> Result<Option<i64>, RegistryError> {

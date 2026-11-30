@@ -1675,7 +1675,7 @@ impl Config {
         // same database for its derived rows (drain records, write ledgers),
         // so a workspace replica without a URL is misconfigured, not minimal.
         // It still never migrates; that half of the boundary lives in
-        // `workspaced::run`, not here.
+        // `workspaced::serve`, not here.
         let database_url = match cli.database_url.clone().filter(|u| !u.is_empty()) {
             Some(url) => url,
             None => return Err(ConfigError::MissingDatabaseUrl),

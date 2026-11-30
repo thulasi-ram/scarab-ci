@@ -243,9 +243,9 @@ fn grant_from_row(
 /// pair the old eligibility with the new overlay — a decision neither state
 /// would make. REPEATABLE READ makes the several reads one read.
 async fn snapshot(
-    db: &PostgresDb,
+    pool: &sqlx::PgPool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, OrgEnvironmentError> {
-    let mut tx = db.pool().begin().await.map_err(org_environment_store_err)?;
+    let mut tx = pool.begin().await.map_err(org_environment_store_err)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
@@ -345,7 +345,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         org: &str,
         environment: &str,
     ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
-        let mut tx = snapshot(self).await?;
+        let mut tx = snapshot(self.pool()).await?;
         let Some(row) = sqlx::query(&format!(
             "SELECT {ORG_ENVIRONMENT_COLUMNS} FROM org_environments WHERE org = $1 AND name = $2"
         ))
@@ -368,7 +368,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         project: &str,
         environment: &str,
     ) -> Result<Option<DeployGovernance>, OrgEnvironmentError> {
-        let mut tx = snapshot(self).await?;
+        let mut tx = snapshot(self.pool()).await?;
         let Some(row) = sqlx::query(&format!(
             "SELECT {ORG_ENVIRONMENT_COLUMNS} FROM org_environments WHERE org = $1 AND name = $2"
         ))
@@ -418,7 +418,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         org: &str,
         project: &str,
     ) -> Result<Vec<DeployGovernance>, OrgEnvironmentError> {
-        let mut tx = snapshot(self).await?;
+        let mut tx = snapshot(self.pool()).await?;
         let rows = sqlx::query(&format!(
             "SELECT {ORG_ENVIRONMENT_COLUMNS} FROM org_environments WHERE org = $1 ORDER BY name"
         ))
@@ -989,7 +989,7 @@ impl EnvironmentGovernanceStore for PostgresDb {
         org: &str,
         environment: &str,
     ) -> Result<Vec<EnvironmentProjectRecord>, OrgEnvironmentError> {
-        let mut tx = snapshot(self).await?;
+        let mut tx = snapshot(self.pool()).await?;
         let Some(row) = sqlx::query(&format!(
             "SELECT {ORG_ENVIRONMENT_COLUMNS} FROM org_environments WHERE org = $1 AND name = $2"
         ))
