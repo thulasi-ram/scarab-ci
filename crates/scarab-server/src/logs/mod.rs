@@ -21,6 +21,9 @@
 //! never read. The process keeps a cache of loaded ledgers, evicted after
 //! [`VALUES_TTL`]: the ledger is the source.
 
+/// Replay and live tail of a stored log as one stream, for the SSE routes.
+pub mod log_stream;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, Weak};

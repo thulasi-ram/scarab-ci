@@ -44,6 +44,7 @@ pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
     step_path,
 };
+pub use logs::log_stream;
 pub use scarab_forge::is_reserved_org;
 
 /// Mint a fresh internal run id (ADR-0057 amendment). The single source of run
@@ -108,7 +109,6 @@ pub mod forge_token;
 pub mod infra_observer;
 pub mod libraries;
 pub mod log_ledger;
-pub mod log_stream;
 pub mod log_tail;
 pub mod logs;
 /// ADR-0071: the minimal org-level Environment — its admin/read API.
@@ -3378,11 +3378,11 @@ async fn get_logs(
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     // Attempt ids repeat across steps ("a1"), so a run-wide cursor would be
     // ambiguous: this route sends ids but always replays from the start.
-    crate::log_stream::sse(
+    crate::logs::log_stream::sse(
         &st,
         run,
-        crate::log_stream::Scope::Run,
-        crate::log_stream::Start::Full,
+        crate::logs::log_stream::Scope::Run,
+        crate::logs::log_stream::Start::Full,
         !status.is_terminal(),
     )
     .await
@@ -3455,7 +3455,7 @@ async fn get_step_logs(
         .into_iter()
         .find(|s| s.step == step)
         .ok_or(ApiError::NotFound)?;
-    let cursor = crate::log_stream::cursor_from(q.from.as_deref(), &headers)?;
+    let cursor = crate::logs::log_stream::cursor_from(q.from.as_deref(), &headers)?;
 
     let pinned = match &q.attempt {
         Some(a) => {
@@ -3482,15 +3482,15 @@ async fn get_step_logs(
         (None, Some(_)) => true,
         (Some(p), Some(latest)) => &latest.id == p,
     };
-    crate::log_stream::sse(
+    crate::logs::log_stream::sse(
         &st,
         run,
-        crate::log_stream::Scope::Step {
+        crate::logs::log_stream::Scope::Step {
             step,
             read_step,
             pinned,
         },
-        crate::log_stream::start_of(cursor, q.tail),
+        crate::logs::log_stream::start_of(cursor, q.tail),
         !status.is_terminal() && latest_in_scope,
     )
     .await
@@ -3780,12 +3780,12 @@ async fn get_service_logs(
     let services = st.db.run_services(&run).await?;
     let take = service_take(&services, &service, q.take)?;
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
-    let cursor = crate::log_stream::cursor_from(q.from.as_deref(), &headers)?;
-    crate::log_stream::sse(
+    let cursor = crate::logs::log_stream::cursor_from(q.from.as_deref(), &headers)?;
+    crate::logs::log_stream::sse(
         &st,
         run,
-        crate::log_stream::Scope::Fixed { step, attempt },
-        crate::log_stream::start_of(cursor, q.tail),
+        crate::logs::log_stream::Scope::Fixed { step, attempt },
+        crate::logs::log_stream::start_of(cursor, q.tail),
         !status.is_terminal(),
     )
     .await
