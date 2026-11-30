@@ -1,0 +1,479 @@
+//! The append-only event log: an event, its payload, and the records the payload carries.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AttemptId, FailureKind, RunId, RunStatus, StepId, StepStatus, Timestamp};
+
+/// An entry in the append-only event log that is the run's source of truth.
+///
+/// The `version` field makes the log **version-tolerant**: older events with
+/// a lower `version` can still be folded by newer code, and new fields are
+/// added with defaults keyed off the version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventKind {
+    /// Schema version of this event's payload.
+    pub version: u32,
+    pub run: RunId,
+    pub kind: EventPayload,
+    pub at: Timestamp,
+}
+
+/// How a write reached Scarab when a PrincipalToken made it rather than its
+/// Principal's own session (ADR-0086 §6). Recorded beside `by` on the events
+/// that name who acted, so the Run page can say "Rerun by alice through API
+/// token ci-bot", or "via claude.ai, through plugin:mcp". Absent for a
+/// browser or CLI session.
+///
+/// Read-compatible both ways: an event without it reads as `None`, and a
+/// binary that predates a field of it ignores that field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationTrail {
+    /// The PrincipalToken's row id. Never the secret.
+    pub token_id: String,
+    /// The PrincipalToken's kind: `issued` or `oauth`. Text, so a binary that
+    /// predates a kind still reads the event.
+    pub token_kind: String,
+    /// The OAuth client an `oauth` token was granted to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client: Option<String>,
+    /// The Plugin installation (its id) the write came through, when a
+    /// Plugin made it with a DelegatedCallerHandle (ADR-0086 §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_installation: Option<String>,
+}
+
+/// The discriminated payload carried by an [`EventKind`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventPayload {
+    RunCreated,
+    RunTransitioned {
+        from: RunStatus,
+        to: RunStatus,
+    },
+    StepTransitioned {
+        step: StepId,
+        from: StepStatus,
+        to: StepStatus,
+    },
+    AttemptStarted {
+        step: StepId,
+        attempt: AttemptId,
+    },
+    AttemptFinished {
+        step: StepId,
+        attempt: AttemptId,
+        failure: Option<FailureKind>,
+        /// The executor's human-readable cause for the failure, when it
+        /// reported one (ticket 4cf03d7). Explicitly `#[serde(default)]`:
+        /// this event IS persisted in the events table and replayed, so a row
+        /// appended before the field existed must still deserialize.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<String>,
+    },
+    /// A single approval was recorded against a `manual` gate by the named
+    /// principal (ADR-0037). Append-only, accumulating — the run stays suspended
+    /// until enough distinct approvers satisfy the environment's rules, at which
+    /// point [`GateReleased`](EventPayload::GateReleased) finalizes the gate.
+    GateApproved {
+        step: StepId,
+        by: String,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    GateReleased {
+        step: StepId,
+    },
+    /// The approvals of an **Environment approval gate**'s current wait met
+    /// its Environment's rules (ADR-0078 §4). The server appends it when an
+    /// approval completes them; it does not release the gate by itself.
+    ///
+    /// - `release_at` (Unix ms) — the earliest the gate releases: its wait
+    ///   clock's start plus the Environment's wait timer. When that is
+    ///   already past, the server releases the gate at once; otherwise the
+    ///   scheduler does when it passes.
+    /// - `approvers`, `required` — the Environment's approver set (sorted)
+    ///   and required count at that moment. Every launch of a Step behind
+    ///   the gate that uses the Environment's authority compares the set it
+    ///   sees then against these, and is refused when they differ.
+    ///
+    /// **Forward-only**: a binary from before this variant cannot replay a
+    /// log that carries it.
+    EnvironmentApprovalMet {
+        step: StepId,
+        approvers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required: Option<u32>,
+        release_at: i64,
+    },
+    /// A step was skipped on restart because its inputs were unchanged — its
+    /// prior output is carried forward rather than recomputed (ADR-0027). Surfaced
+    /// explicitly so a "smart" skip is never mysterious.
+    StepSkipped {
+        step: StepId,
+        reason: String,
+    },
+    /// The run was dead-lettered (ADR-0047): the system could not obtain a
+    /// verdict (infra retries exhausted / a lost execution / poison). The
+    /// **operator** signal — `reason` carries the diagnostics.
+    RunDeadLettered {
+        reason: String,
+    },
+    /// The run's creation failed after its row existed
+    /// ([`Db::begin_run_creation`](crate::Db::begin_run_creation)): a step the trigger cannot run, a rejected
+    /// privilege request, a store error. `reason` is that error. The run goes
+    /// `Pending → Failed` in the same commit and is never scheduled.
+    ///
+    /// **Forward-only**: a binary from before this variant cannot replay a
+    /// log that carries it.
+    RunCreationFailed {
+        reason: String,
+    },
+    /// An operator requested a run cancel via the API (ADR-0054). Emitted
+    /// BEFORE the cancel transitions so an operator-initiated cancel is
+    /// attributable and distinguishable from the system's concurrency
+    /// auto-cancel (`CancelInProgress`, which emits no such event). `by` is the
+    /// acting principal's subject (`None` only when auth is off), mirroring
+    /// [`RunRerunRequested`](EventPayload::RunRerunRequested).
+    RunCancelRequested {
+        by: Option<String>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// An unapproved gate outlived its opt-in `gate_expires_after` deadline and
+    /// failed the run (ADR-0047). Still emitted beside the
+    /// [`GateResolved`](EventPayload::GateResolved) that now carries the
+    /// verdict, so readers keyed on it keep working.
+    GateExpired {
+        step: StepId,
+    },
+    /// A gate's wait **resolved** — passed or failed — and this is the
+    /// journalled verdict (slice b, criterion 3). Appended exactly once per
+    /// gate Attempt, and only after the guarded step transition out of
+    /// `Pending` succeeded (a racing resolver that lost the CAS appends
+    /// nothing). A terminal gate is never re-evaluated: readers take the
+    /// verdict from here, never by re-deriving it.
+    ///
+    /// - `attempt` — the gate Attempt (one per wait episode) this closes.
+    /// - `passed` — `true`: the gate step went `Succeeded` (a release, an
+    ///   elapsed timer); `false`: it went `Failed` with
+    ///   [`FailureKind::Gate`].
+    /// - `reason` — the human line: why it failed ("not released within
+    ///   300s of its needs finishing"), or how it passed.
+    /// - `deployment` — retired with the Deployment record (ADR-0074): a
+    ///   DeploymentGate's verdict carried the Deployment it waited on. Kept
+    ///   only so events already in the log decode; nothing writes it.
+    /// - `by` — who decided, when a person or system did: the principal who
+    ///   rejected the gate (`reject_gate`), or `external:{step}` for an
+    ///   external gate failed by its token. `None` for a release, a timer and
+    ///   an expiry; absent on the wire when `None`.
+    ///
+    /// **Forward-only**: a binary from before this variant cannot replay a
+    /// log that carries it.
+    GateResolved {
+        step: StepId,
+        attempt: AttemptId,
+        passed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployment: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// A human requested a step rerun (ADR-0056) — the **Take boundary**.
+    /// Emitted before any re-arming, so a Take view is a pure replay up to
+    /// this event. `invalidated` is the resolved invalidation set (target +
+    /// transitive descendants) recorded at press time — deterministic record,
+    /// not re-derivation; `by` is the acting principal's subject (the
+    /// who-reran-this audit fact, `None` only when auth is off).
+    ///
+    /// Serialized tag is `RunRerunRequested`; the `RunRestartRequested` alias
+    /// keeps events persisted before the restart→rerun rename (2026-07-23)
+    /// deserializable — zero-migration, since the DB read path is pure serde
+    /// and nothing keys SQL on the tag string.
+    #[serde(rename = "RunRerunRequested", alias = "RunRestartRequested")]
+    RunRerunRequested {
+        target: StepId,
+        invalidated: Vec<StepId>,
+        by: Option<String>,
+        /// The members of `invalidated` that are **upstream** of the target and
+        /// are there only because a Workspace Snapshot they produced is gone
+        /// (ADR-0061 s5): the rerun was *widened* to regenerate expired inputs
+        /// instead of failing a step that could never be provisioned. Empty on
+        /// an ordinary rerun, and on every event recorded before widening
+        /// existed — hence `default`, which is what keeps the read path
+        /// zero-migration (ADR-0022 expand-contract).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        widened: Vec<StepId>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// A human retried a **Failed** step (ADR-0056 amendment 2026-07-22) — an
+    /// attribution/audit fact, **NOT a Take boundary**. A Retry re-executes the
+    /// target (and its dependent cascade) as fresh Attempts *within the current
+    /// Take* — `deriveTakes` deliberately ignores this event, so only
+    /// `RunRerunRequested` splits Takes. `invalidated` is the resolved cascade
+    /// (target + transitive descendants); `by` is the acting principal.
+    StepRetryRequested {
+        target: StepId,
+        invalidated: Vec<StepId>,
+        by: Option<String>,
+        /// As on [`RunRerunRequested`](EventPayload::RunRerunRequested): the
+        /// upstream steps dragged in to regenerate expired Workspace Snapshots
+        /// (ADR-0061 s5). Empty on an ordinary retry.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        widened: Vec<StepId>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// A control plane that did not launch this attempt resumed supervising
+    /// it (ADR-0047 re-adoption, surfaced by ADR-0056). Same attempt, same
+    /// fence, no re-execution, no budget consumed — this is the durability
+    /// wedge made visible, and it must never render as a new execution.
+    AttemptReadopted {
+        step: StepId,
+        attempt: AttemptId,
+    },
+    /// A rerun/retry re-armed a step while this attempt was still `Running`
+    /// (ADR-0056 amendment): the attempt's input is being replaced, so it can
+    /// never honestly finish and its Pod is torn down. Recorded as a fact
+    /// (mirroring [`AttemptReadopted`](EventPayload::AttemptReadopted)) so the
+    /// supersession is legible rather than a silently-abandoned green attempt;
+    /// `by` is the acting principal (`None` only when auth is off).
+    AttemptSuperseded {
+        step: StepId,
+        attempt: AttemptId,
+        by: Option<String>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// The run's opt-in active-time `budget:` was exhausted (ADR-0047);
+    /// in-flight steps were cancelled and the run fails.
+    RunBudgetExhausted {
+        active_ms: i64,
+        budget_ms: i64,
+    },
+    /// An opt-in step (ADR-0058 `uses:`) was failed **fail-closed** because a
+    /// shared service it depends on never became ready (a ready-timeout). The
+    /// unbound-dependency diagnostic — `reason` names the service(s).
+    StepServicesUnready {
+        step: StepId,
+        reason: String,
+    },
+    /// A human **pinned** this Run's Workspace Snapshots (ADR-0061 s5): keep
+    /// them past the cold tier's retention TTL, for an investigation. The pin is
+    /// a durable fact on the run row; this event is its audit half — who asked
+    /// for the exception and when — mirroring [`GateApproved`](EventPayload::GateApproved).
+    /// `by` is the acting principal (`None` only when auth is off).
+    RunSnapshotsPinned {
+        by: Option<String>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// A human released the pin, returning this Run's Workspace Snapshots to the
+    /// ordinary TTL. Recorded for the same reason as the pin: an exception that
+    /// costs storage should be attributable in both directions.
+    RunSnapshotsUnpinned {
+        by: Option<String>,
+        /// How the write arrived when a token made it ([`DelegationTrail`]);
+        /// absent for a session and on events recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<DelegationTrail>,
+    },
+    /// The fan-in merge of this step's input workspaces overwrote paths
+    /// (ticket 2e1a458): two (or more) consumed inputs carried the same path
+    /// with differing content, and the LAST input in declared order won
+    /// (ADR-0007 — semantics, not an accident; this event only makes it
+    /// loud). Appended at settle, on success and on step-classed failure
+    /// alike (a collision explains failures too). `count` is authoritative;
+    /// `sample` is bounded by the backend transport (≤8 paths on k8s — the
+    /// full list lives in the fetch container's own log).
+    ///
+    /// **Forward-only**: like `MissingInputs`, a control plane rolled BACK
+    /// past this variant hard-fails deserializing a run that carries it.
+    WorkspaceInputCollisions {
+        step: StepId,
+        attempt: AttemptId,
+        count: u64,
+        sample: Vec<WorkspaceCollision>,
+    },
+    /// The backend reported an **infra condition** holding a launched attempt
+    /// back — a Pod that cannot be scheduled, an image that will not pull, a
+    /// volume that never mounts (ADR-0068). This is the missing channel: the
+    /// step's own log stream is empty precisely *because* of this condition,
+    /// so the diagnosis has nowhere else to live.
+    ///
+    /// **Narrative, never authoritative.** Nothing in the engine folds this
+    /// variant — the retry budget, admission, and completion all ignore it, and
+    /// must keep ignoring it. It exists to be read by a human.
+    ///
+    /// **Emitted on change, not on observation.** The observer polls far more
+    /// often than it appends: one event when a condition first appears
+    /// (`held_ms`/`observations` are `None`), and one when it clears or the
+    /// attempt goes terminal (both `Some`). A condition that persists for forty
+    /// minutes therefore costs two rows, not eighty — which matters because the
+    /// run's event log is walked in full on every retry decision
+    /// (`settle_failed_attempt`), so a chatty diagnostic would tax exactly the
+    /// runs already in trouble.
+    StepInfraCondition {
+        step: StepId,
+        attempt: AttemptId,
+        /// The backend's machine token (`ImagePullBackOff`, `Unschedulable`, …).
+        reason: String,
+        /// The backend's human sentence, already redacted. `None` if it gave none.
+        /// An episode is keyed by `reason`: the onset carries the first message,
+        /// the closing event the latest one seen under the same reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// How long the condition held. `None` marks the onset event; `Some`
+        /// marks the closing one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_ms: Option<i64>,
+        /// How many polls observed it, onset included. Paired with `held_ms`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observations: Option<u32>,
+    },
+    /// Escape hatch for forward-compatible payloads not yet modelled.
+    Raw(serde_json::Value),
+}
+
+/// One sampled fan-in collision with its indices resolved to step ids —
+/// resolved by the scheduler through [`workspace_input_steps`](crate::workspace_input_steps) (the one
+/// consumption function, ADR-0007), so the event names producers, not
+/// positions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCollision {
+    pub path: String,
+    /// The consumed input whose bytes won (last in declared order).
+    pub winner: StepId,
+    /// The consumed input whose bytes were overwritten.
+    pub loser: StepId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Guards the serde alias behind the restart→rerun rename (2026-07-23): an
+    /// event PERSISTED under the old tag `RunRestartRequested` must still
+    /// deserialize into the renamed `RunRerunRequested` variant. The DB read
+    /// path is pure serde and nothing keys SQL on the tag string, so this alias
+    /// is the whole zero-migration contract — do not drop
+    /// `#[serde(alias = "RunRestartRequested")]` without a data migration.
+    #[test]
+    fn legacy_run_restart_requested_tag_deserializes_as_rerun() {
+        let legacy = serde_json::json!({
+            "RunRestartRequested": { "target": "b", "invalidated": ["b"], "by": null }
+        });
+        let payload: EventPayload =
+            serde_json::from_value(legacy).expect("legacy tag deserializes via alias");
+        match payload {
+            EventPayload::RunRerunRequested {
+                target,
+                invalidated,
+                by,
+                widened,
+                ..
+            } => {
+                assert_eq!(target, StepId("b".into()));
+                assert_eq!(invalidated, vec![StepId("b".into())]);
+                assert_eq!(by, None);
+                // A pre-ADR-0061 event carries no `widened` key at all; the
+                // `#[serde(default)]` is what keeps the read path zero-migration.
+                assert!(widened.is_empty());
+            }
+            other => panic!("expected RunRerunRequested, got {other:?}"),
+        }
+    }
+
+    /// ADR-0064 / ticket 4cf03d7: `AttemptFinished` gained `cause`, and the
+    /// events table replays rows written before it existed. A literal
+    /// pre-`cause` JSON row must still deserialize (with `cause: None`) —
+    /// kills removing the field's `#[serde(default)]`, which would make every
+    /// replay of an old run's log fail at the first finished attempt.
+    #[test]
+    fn attempt_finished_without_cause_still_deserializes() {
+        let old = r#"{"AttemptFinished":{"step":"build","attempt":"a1","failure":{"Infra":{"never_started":false}}}}"#;
+        let payload: EventPayload = serde_json::from_str(old).expect("pre-cause row deserializes");
+        match payload {
+            EventPayload::AttemptFinished {
+                step,
+                attempt,
+                failure,
+                cause,
+            } => {
+                assert_eq!(step, StepId("build".into()));
+                assert_eq!(attempt, AttemptId("a1".into()));
+                assert_eq!(
+                    failure,
+                    Some(FailureKind::Infra {
+                        never_started: false
+                    })
+                );
+                assert_eq!(cause, None, "an old row simply has no recorded cause");
+            }
+            other => panic!("expected AttemptFinished, got {other:?}"),
+        }
+    }
+
+    /// And a cause that IS recorded survives the round-trip — kills a
+    /// `skip_serializing` (unconditional) mutation that would accept the cause
+    /// in memory and lose it in the persisted event.
+    #[test]
+    fn attempt_finished_cause_round_trips() {
+        let payload = EventPayload::AttemptFinished {
+            step: StepId("build".into()),
+            attempt: AttemptId("a2".into()),
+            failure: Some(FailureKind::Infra {
+                never_started: false,
+            }),
+            cause: Some("cold tier refused: connection refused".into()),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        let back: EventPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, payload);
+    }
+
+    /// ADR-0074 removed the Deployment record, but events it journalled stay
+    /// in the log and must still replay: a `GateResolved` carrying the
+    /// Deployment it waited on, and an attempt failed with the retired
+    /// `DeploymentRequestIncomplete` (read back as `Step`).
+    #[test]
+    fn events_from_the_deployment_record_still_decode() {
+        let gate: EventPayload = serde_json::from_value(serde_json::json!({
+            "GateResolved": {
+                "step": "live", "attempt": "a1", "passed": true,
+                "reason": "live", "deployment": 42
+            }
+        }))
+        .expect("an old GateResolved decodes");
+        assert!(matches!(
+            gate,
+            EventPayload::GateResolved {
+                deployment: Some(42),
+                passed: true,
+                ..
+            }
+        ));
+        let failed: FailureKind =
+            serde_json::from_value(serde_json::json!("DeploymentRequestIncomplete"))
+                .expect("the retired failure kind decodes");
+        assert_eq!(failed, FailureKind::Step);
+    }
+}
