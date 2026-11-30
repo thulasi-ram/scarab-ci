@@ -1479,8 +1479,8 @@ async fn pipeline_input(
                 &refusal, org, &repo.name,
             )))
         }
-        Err(crate::TriggerError::ReasonRequired(m)) => return Err(refused(m)),
-        Err(crate::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
+        Err(crate::launch::origin::TriggerError::ReasonRequired(m)) => return Err(refused(m)),
+        Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
         Err(e) => return Err(ApiError::Db(DbError::Other(e.to_string()))),
     };
     // As admission does: the gate the Environment adds is part of the Run
@@ -1514,7 +1514,7 @@ async fn pipeline_input(
             None
         }
         Ok(Err(refusal)) => Some(crate::admission_refusal_message(&refusal, org, &repo.name)),
-        Err(crate::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
+        Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
         Err(e) => return Err(ApiError::Db(DbError::Other(e.to_string()))),
     };
     // Then each Step's privilege request, `k8s_overlay` and placement

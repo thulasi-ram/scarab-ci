@@ -30,9 +30,8 @@ use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-use crate::{
-    read_event_pipelines, trigger_runs_from_files, AdmissionPorts, AppState, TriggerError,
-};
+use crate::launch::origin::{read_event_pipelines, TriggerError};
+use crate::{trigger_runs_from_files, AdmissionPorts, AppState};
 
 /// How often the drain runs.
 const TICK_MS: u64 = 2_000;
@@ -142,7 +141,7 @@ async fn follow(
         Some(paths) => read_files(forge, repo, sha, &paths).await?,
         // Not recorded (a dispatched or cron Run): read `.scarab/`.
         None => {
-            read_event_pipelines(forge, &event, &crate::config_ref(&event))
+            read_event_pipelines(forge, &event, &crate::launch::origin::config_ref(&event))
                 .await?
                 .files
         }
@@ -152,7 +151,7 @@ async fn follow(
         .into_iter()
         .filter(|(_, yaml)| {
             scarab_pipeline::upstream_pipeline_of(yaml)
-                .map(|p| crate::cap_pipeline_name(&p))
+                .map(|p| crate::launch::origin::cap_pipeline_name(&p))
                 .as_ref()
                 == Some(pipeline)
         })
