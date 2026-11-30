@@ -7,7 +7,7 @@ use crate::changed_paths::{ChangedPaths, PathsUnknown};
 use crate::error::ForgeError;
 use crate::event::{Event, WebhookDelivery};
 use crate::preflight;
-use crate::pull_request::{pull_request_origin, PullRequestOrigin};
+use crate::pull_request::PullRequestOrigin;
 use crate::refs::{Commit, ForgeRef, RefKind, RepoRef};
 use crate::status::Status;
 

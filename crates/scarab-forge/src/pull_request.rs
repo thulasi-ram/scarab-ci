@@ -112,7 +112,6 @@ pub fn pull_request_head_is_branch(head_ref: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     /// ADR-0083 §5: the pull request head a comment is pinned to, from a
     /// GitHub and a Forgejo `GET pulls/{n}` answer (trimmed to the fields
