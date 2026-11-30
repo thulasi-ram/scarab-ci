@@ -2,8 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::caps::{CHANGED_PATHS_MAX, COMPARE_BODY_MAX_BYTES};
-use crate::error::ForgeError;
+use crate::caps::{CHANGED_PATHS_MAX, COMPARE_BODY_MAX_BYTES, PUSH_COMPARE_COMMITS_MAX};
 
 /// The repository paths a trigger changed, as a `when:` reads them through
 /// `event.changed_paths` (git-bug 418f55e), or the reason they are unknown.
@@ -252,7 +251,6 @@ pub fn is_full_commit_id(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::caps::PUSH_COMPARE_COMMITS_MAX;
 
     /// 3000 paths is unknown, never a list cut at the cap, and the reason
     /// names the limit that was reached.
