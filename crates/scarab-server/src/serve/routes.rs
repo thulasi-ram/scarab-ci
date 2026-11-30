@@ -745,17 +745,17 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/policies/check",
             &ops::POLICY_CHECK,
-            pol::check_org_policy,
+            pol::check::check_org_policy,
         )
         .post(
             "/v1/orgs/{org}/policy-test",
             &ops::POLICY_TEST,
-            pol::policy_test,
+            pol::dry_run::policy_test,
         )
         .post(
             "/v1/orgs/{org}/policy-test/replay",
             &ops::POLICY_REPLAY,
-            pol::policy_test_replay,
+            pol::replay::policy_test_replay,
         )
         .get(
             "/v1/orgs/{org}/policy-decisions",
@@ -770,7 +770,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/policy-checkpoints",
             &ops::SETTINGS_READ,
-            pol::list_policy_checkpoints,
+            pol::check::list_policy_checkpoints,
         )
         .get(
             "/v1/runs/{id}/policy-decisions",
