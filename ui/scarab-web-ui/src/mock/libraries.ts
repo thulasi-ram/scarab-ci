@@ -24,8 +24,8 @@
 //   /acme/edge-gateway/runs/<PLUGIN>?gate=pass | exp | kill
 //   /acme/orders-api/run                         the compile errors (pick release)
 //   /acme/orders-api?status=refused              refused rows
-import type { components } from "./api/schema";
-import { mockStepId, mockStepKey } from "./mock-step-keys";
+import type { components } from "../api/schema";
+import { mockStepId, mockStepKey } from "./step-keys";
 
 type S = components["schemas"];
 type RunStatusDto = S["RunStatusResponse"];

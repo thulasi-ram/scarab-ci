@@ -10,7 +10,7 @@ const INVOKED = "amd64/image";
 const MATRIX = "test[os=linux,arch=arm64]";
 
 describe("a Step id in a URL is one encoded path segment", () => {
-  // Every `api.GET/POST(...)` in api/client.ts fills `{step}` through this
+  // Every `api.GET/POST(...)` in src/api/ fills `{step}` through this
   // serializer (results, origin, workspace, consumed, rerun, retry, …).
   it("in the typed client's path parameters", () => {
     const path = "/v1/runs/{id}/steps/{step}/results";

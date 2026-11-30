@@ -1,0 +1,250 @@
+// Who is signed in: the session, issued API tokens, sign-in identities,
+// members and their roles.
+import type { components } from "./schema";
+import { api, csrfToken, errorText, send, setUnauthenticated } from "./http";
+
+/** The authenticated principal (`GET /v1/me`) — the identity menu. */
+export type Me = components["schemas"]["MeResponse"];
+export async function getMe(): Promise<Me> {
+  const { data, error } = await api.GET("/v1/me");
+  if (error || !data) {
+    throw new Error("failed to load identity");
+  }
+  return data;
+}
+
+/** End the session (`POST /v1/auth/logout`), then send the user to login. */
+export async function logout(): Promise<void> {
+  await api.POST("/v1/auth/logout");
+  // The doc comment above promised this for a while and the code did not do it:
+  // the POST cleared the cookie server-side and the user was left looking at a
+  // shell still rendering their name. Flip the shell over deliberately rather
+  // than waiting for the next request to 401.
+  setUnauthenticated(true);
+}
+
+// --- Issued API tokens — the credential a machine can hold. ---
+//
+// The plaintext exists in exactly ONE response, the mint 201, and nowhere else.
+// Scarab stores only its SHA-256, so a token that is not copied out of the
+// dialog that reveals it is re-minted, never re-read: there is deliberately no
+// call here that can fetch an existing token's secret, because the server has
+// nothing to answer with.
+//
+// A record's `role` is the granted CEILING, not the effective role — what the
+// token may actually do is that ceiling ∩ what its owner holds at the moment of
+// each request, so display it as "up to" and never as a promise.
+
+/** One issued token's record — never the secret. */
+export type ApiToken = components["schemas"]["ApiTokenDto"];
+/** The mint response: the plaintext, once, plus the record it just created. */
+export type MintedToken = components["schemas"]["MintedTokenDto"];
+/** The personal mint body: the org, a name, a ceiling role and a lifetime are
+ * all required; the project is optional. */
+export type MintOwnTokenRequest = components["schemas"]["MintOwnTokenRequest"];
+/** How the org's list is ordered: by last use (the default), calls, or creation. */
+export type TokenSort = components["schemas"]["TokenSort"];
+
+/**
+ * Every token issued in an org (`GET /v1/orgs/{org}/tokens`), whoever holds
+ * it, ordered by the server.
+ *
+ * Returns `null` when the deployment has no token store — every token endpoint
+ * answers 404 before it authorizes anything, so that is "this server cannot
+ * issue tokens", not "you have none" and not a failure. The caller renders the
+ * difference; collapsing the three would tell an admin their tokens vanished.
+ */
+export async function listApiTokens(org: string, sort?: TokenSort): Promise<ApiToken[] | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/tokens", {
+    params: { path: { org }, query: sort ? { sort } : {} },
+  });
+  if (response.status === 404) return null;
+  if (error || !data) {
+    throw new Error(errorText(error) || "failed to load API tokens");
+  }
+  return data;
+}
+
+/**
+ * The caller's own tokens, in every org (`GET /v1/me/tokens`). `null` when the
+ * deployment has no token store, as for {@link listApiTokens}.
+ */
+export async function listMyApiTokens(): Promise<ApiToken[] | null> {
+  const { data, error, response } = await api.GET("/v1/me/tokens");
+  if (response.status === 404) return null;
+  if (error || !data) {
+    throw new Error(errorText(error) || "failed to load your API tokens");
+  }
+  return data;
+}
+
+/**
+ * Mint a token for yourself (`POST /v1/me/tokens`). The 201 body carries the
+ * plaintext — the only time it exists outside the caller's hands.
+ *
+ * The 400s are worth surfacing verbatim rather than flattening to "invalid":
+ * the server explains *which* ceiling was exceeded and what the minter actually
+ * holds, which is the whole answer to "why can I not mint this".
+ */
+export async function mintMyApiToken(body: MintOwnTokenRequest): Promise<MintedToken> {
+  const { data, error, response } = await api.POST("/v1/me/tokens", { body });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not mint the token (${response.status})`);
+  }
+  return data;
+}
+
+/** Revoke one of your own tokens (`DELETE /v1/me/tokens/{id}`). */
+export async function revokeMyApiToken(id: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/me/tokens/{id}", {
+    params: { path: { id } },
+  });
+  if (error) {
+    throw new Error(errorText(error) || `could not revoke the token (${response.status})`);
+  }
+}
+
+/**
+ * Revoke any token issued in an org, as its admin
+ * (`DELETE /v1/orgs/{org}/tokens/{id}`) — permanent, and
+ * effective on the very next request that presents it. `id` is the record's id,
+ * never the credential.
+ */
+export async function revokeApiToken(org: string, id: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/tokens/{id}", {
+    params: { path: { org, id } },
+  });
+  if (error) {
+    throw new Error(errorText(error) || `could not revoke the token (${response.status})`);
+  }
+}
+
+// --- Identity links — sign-in accounts, members, imports. ---
+
+/** A configured login provider, for the sign-in page. */
+export type AuthProvider = components["schemas"]["AuthProviderDto"];
+/** A user, as the grant/approver typeahead offers them. */
+export type PrincipalMatch = components["schemas"]["PrincipalDto"];
+/** One role binding — enriched with the person's name and whether they have
+ * signed in yet. */
+export type Binding = components["schemas"]["BindingDto"];
+export type Member = components["schemas"]["MemberDto"];
+
+/** The configured login providers (`GET /v1/auth/providers`) — readable before
+ * sign-in. Best-effort: an older server without the route yields `[]`, which
+ * the sign-in page treats as "one provider, the default". */
+export async function listAuthProviders(): Promise<AuthProvider[]> {
+  const res = await fetch("/v1/auth/providers").catch(() => null);
+  if (!res || !res.ok) return [];
+  return (await res.json()) as AuthProvider[];
+}
+
+/** Start linking another provider's account (`POST /v1/me/identities/link`):
+ * the browser is then sent to the returned authorize URL, and the callback
+ * lands back on `/account` with the outcome in the query string. */
+export async function beginLinkIdentity(provider: string): Promise<string> {
+  const res = await send("/v1/me/identities/link", "POST", { provider });
+  const body = (await res.json()) as components["schemas"]["LinkIdentityResponse"];
+  return body.authorize_url;
+}
+
+/** A merge waiting for a passkey of the account it folds in
+ * (`GET /v1/me/identities/merges/{id}`). */
+export type IdentityMerge = components["schemas"]["IdentityMergeDto"];
+
+export async function getIdentityMerge(id: string): Promise<IdentityMerge> {
+  const { data, error, response } = await api.GET("/v1/me/identities/merges/{id}", {
+    params: { path: { id } },
+  });
+  if (error || !data) {
+    if (response.status === 404) throw new Error("This merge has expired or was already used. Link the account again.");
+    throw new Error(errorText(error) || `could not load the merge (${response.status})`);
+  }
+  return data;
+}
+
+/** Confirm a merge with the merged account's passkey
+ * (`POST /v1/me/identities/merges/{id}`). */
+export async function confirmIdentityMerge(
+  id: string,
+  credential: Record<string, unknown>,
+): Promise<components["schemas"]["IdentityMergedDto"]> {
+  const { data, error, response } = await api.POST("/v1/me/identities/merges/{id}", {
+    params: { path: { id } },
+    body: { credential: credential as Record<string, never> },
+  });
+  if (error || !data) throw new Error(errorText(error) || `the merge failed (${response.status})`);
+  return data;
+}
+
+/** Unlink this person's account on `provider` (`DELETE /v1/me/identities/…`);
+ * the roles imported through it go with it. */
+export async function unlinkIdentity(provider: string): Promise<void> {
+  await send(`/v1/me/identities/${encodeURIComponent(provider)}`, "DELETE");
+}
+
+/** One member of an org by Principal id (`GET /v1/orgs/{org}/members/{id}`):
+ * who they are and the roles they hold there. `null` when no such Principal
+ * exists or the deployment has no RBAC store (dev). */
+export async function getMember(org: string, id: string): Promise<Member | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/members/{id}", {
+    params: { path: { org, id } },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 401) setUnauthenticated(true);
+  if (error || !data) throw new Error(errorText(error) || `failed to load the member (${response.status})`);
+  return data;
+}
+
+/** An org's role bindings (`GET /v1/orgs/{org}/bindings`); `null` when the
+ * deployment has no RBAC store (dev). */
+export async function listBindings(org: string): Promise<Binding[] | null> {
+  const res = await fetch(`/v1/orgs/${encodeURIComponent(org)}/bindings`, {
+    headers: csrfToken() ? { "x-csrf-token": csrfToken()! } : {},
+  });
+  if (res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error((await res.text()).trim() || "failed to load members");
+  return (await res.json()) as Binding[];
+}
+
+/** Natively grant `subject` a role, org-wide or on one project. `subject` is
+ * a handle (or a Principal id) of an existing user — pick it from
+ * `searchPrincipals`. */
+export async function grantRole(
+  org: string,
+  body: { subject: string; role: string; project?: string },
+): Promise<void> {
+  await send(`/v1/orgs/${encodeURIComponent(org)}/bindings`, "PUT", body);
+}
+
+/** Natively revoke — a durable tombstone a later forge re-sync cannot undo.
+ * `subject` is the Principal's id (a handle works too). */
+export async function revokeRole(org: string, subject: string, project?: string): Promise<void> {
+  const q = new URLSearchParams({ subject });
+  if (project) q.set("project", project);
+  await send(`/v1/orgs/${encodeURIComponent(org)}/bindings?${q}`, "DELETE");
+}
+
+/** Re-sync a repo's forge collaborators into roles: everyone the
+ * forge lists is seeded (pinned by their forge id, so whoever signs in with
+ * that account gets exactly these roles), and anyone it no longer lists loses
+ * the role the forge gave them. */
+export async function importFromForge(org: string, repo: string): Promise<Binding[]> {
+  const res = await send(
+    `/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/bindings/import`,
+    "POST",
+    {},
+  );
+  return (await res.json()) as Binding[];
+}
+
+/** Find users for a grant or an approver entry (`GET /v1/orgs/{org}/principals`). */
+export async function searchPrincipals(org: string, q: string): Promise<PrincipalMatch[]> {
+  if (!q.trim()) return [];
+  const res = await send(
+    `/v1/orgs/${encodeURIComponent(org)}/principals?q=${encodeURIComponent(q.trim())}`,
+    "GET",
+  );
+  return (await res.json()) as PrincipalMatch[];
+}

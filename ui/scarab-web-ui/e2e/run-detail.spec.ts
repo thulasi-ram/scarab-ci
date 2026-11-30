@@ -1,4 +1,4 @@
-// Run-detail walkthrough over the RICH mock fixture (src/mock.ts): one run
+// Run-detail walkthrough over the RICH mock fixture (src/mock/rich-runs.ts): one run
 // carrying every multi-take surface — a RunRerunRequested boundary (two
 // versions, superseded/shadowed attempts), a shared service + docked sidecar,
 // a pending manual gate, and an artifact of record. All selectors
@@ -6,7 +6,7 @@
 // pixel snapshots.
 import { test, expect, type Page } from "@playwright/test";
 
-// The rich run's id in src/mock.ts.
+// The rich run's id in src/mock/runs.ts.
 const RICH_RUN_ID = "0190f8a2000071fb8c0099887766ccdd";
 
 // Glossary: the words "Take" and "Attempt" NEVER surface
@@ -161,7 +161,7 @@ test("run-detail walkthrough: DAG, versions, activity, gate, tries, artifacts", 
   await expect(page).not.toHaveURL(/[?&]tab=/);
 });
 
-// The ENVIRONMENT GATE run in src/mock.ts: a deploy into production with a
+// The ENVIRONMENT GATE run in src/mock/runs.ts: a deploy into production with a
 // plain QA gate and the approval gate production added.
 const ENV_GATE_RUN_ID = "0190f8a2000071fb8c00e7a9b0c1d2e3";
 
@@ -197,7 +197,7 @@ test("an environment approval gate says so, names who added it, and its wait tim
   await expect(page.locator(".gate-env-line")).toContainText("Environment approval gate · added by Production (production)");
 });
 
-// A Run a Policy refused a Step of (src/mock-policies.ts).
+// A Run a Policy refused a Step of (src/mock/policies.ts).
 const POLICY_RUN_ID = "0190f8a2000071fb8c00b01c7e0a5e11";
 
 test("the Run page lists the Run's policy decisions with the input each rule saw", async ({ page }) => {
@@ -222,7 +222,7 @@ test("a Run no Policy applied to shows no Policies strip", async ({ page }) => {
   await expect(page.getByRole("list", { name: "Policy decisions" })).toHaveCount(0);
 });
 
-// The MATRIX run in src/mock.ts: a plan over cluster × phase where two cells
+// The MATRIX run in src/mock/rich-runs.ts: a plan over cluster × phase where two cells
 // failed, one of them on both of its tries.
 const MATRIX_RUN_ID = "0190f8a2000071fb8c00f00d4a7b1c33";
 
@@ -369,7 +369,7 @@ test("the run ID copies from the crumb line, and the ⋯ menu keeps snapshots", 
   await expect(menu).toHaveCount(0);
 });
 
-// The rich run in src/mock.ts was started with five inputs. The Inputs tab
+// The rich run in src/mock/rich-runs.ts was started with five inputs. The Inputs tab
 // lists them; ⋯ → New run with these inputs opens the run form over the page,
 // filled in with them, and Run starts the run.
 test("a run's inputs: the Inputs tab and a new run filled in with them", async ({ page }) => {
@@ -434,7 +434,7 @@ test("Results says which try later steps read, and old Outputs links open it", a
 });
 
 // The RETRIES run's branch, fix/flaky-checkout, was deleted when its pull
-// request merged (src/mock.ts lists no such branch). A new run reads the
+// request merged (the `/refs` route in src/mock/router.ts lists no such branch). A new run reads the
 // pipeline at the default branch and says why, instead of the forge's 422.
 test("a new run from a Run whose branch was deleted reads the default branch", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RETRIES_RUN_ID_FOR_NEW_RUN}`);
@@ -448,7 +448,7 @@ test("a new run from a Run whose branch was deleted reads the default branch", a
 });
 const RETRIES_RUN_ID_FOR_NEW_RUN = "0190f8a2000071fb8c00a11c3e5d7f34";
 
-// The RETRIES run in src/mock.ts: live, with two matrix cells waiting for a
+// The RETRIES run in src/mock/rich-runs.ts: live, with two matrix cells waiting for a
 // node, cleared Pod conditions on earlier tries, a step with three tries, one
 // with six, and artifacts that earlier tries also wrote.
 const RETRIES_RUN_ID = "0190f8a2000071fb8c00a11c3e5d7f34";
@@ -599,7 +599,7 @@ async function failEventReads(page: Page, times: number | null) {
 }
 
 // Slow or break the mock's step log streams (see `__scarabMockLogs` in
-// src/mock.ts) before the app boots.
+// src/mock/index.ts) before the app boots.
 async function mockStepLogs(page: Page, knobs: { delayMs?: number; failStreams?: number }) {
   await page.addInitScript((k) => {
     (window as unknown as { __scarabMockLogs: object }).__scarabMockLogs = { match: "/steps/", ...k };

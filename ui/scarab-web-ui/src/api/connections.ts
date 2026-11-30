@@ -1,0 +1,253 @@
+// Forge connections, the server's About, and the repositories bound as
+// Projects.
+import type { components } from "./schema";
+import { api, errorText } from "./http";
+
+export type Project = components["schemas"]["ProjectDto"];
+
+/** List the registered projects (`GET /v1/repos`) — the dashboard's
+ * repo cards, most-recently-active first. Scoped server-side to what the caller
+ * may Read. */
+export async function listProjects(): Promise<Project[]> {
+  const { data, error } = await api.GET("/v1/repos");
+  if (error || !data) {
+    throw new Error("failed to list projects");
+  }
+  return data;
+}
+
+/** The forge web base for a repo (e.g. `https://github.com/owner/name`), from
+ * the project registry — for building commit/PR deep links. `null` if the repo
+ * isn't in the registry or has no connection. */
+export async function repoForgeUrl(org: string, repo: string): Promise<string | null> {
+  const projects = await listProjects().catch(() => [] as Project[]);
+  return projects.find((p) => p.org === org && p.project === repo)?.repo_url ?? null;
+}
+
+// --- Forge connections. Read + a re-sync heal action,
+// plus the manual create/delete path that makes Forgejo onboardable.
+//
+// The credential is **write-only** end to end: it goes up in a create body and
+// is never in a response — `Connection` reports only whether the handle
+// resolves, so there is nothing here to render a token from even by accident. ---
+
+export type Connection = components["schemas"]["ConnectionDto"];
+export type ResyncResult = components["schemas"]["ResyncResultDto"];
+export type CreatedConnection = components["schemas"]["CreatedConnectionDto"];
+
+/**
+ * The forge connections the caller may administer, with their bound Projects
+ * and health. With `org`, only the connections serving that org; without it,
+ * every org the caller administers, plus the unassigned ones (`org` null) for
+ * a global admin.
+ */
+export async function listConnections(org?: string): Promise<Connection[]> {
+  const { data, error } = await api.GET("/v1/connections", {
+    params: { query: org ? { org } : {} },
+  });
+  if (error || !data) throw new Error("failed to load connections");
+  return data;
+}
+
+/**
+ * Ask the forge which repos this connection reaches and bind any that are
+ * missing (`POST /v1/connections/{id}/resync`). Heals a registry left stale by a
+ * dropped installation webhook. Never unbinds.
+ */
+export async function resyncConnection(id: string): Promise<ResyncResult> {
+  const { data, error, response } = await api.POST("/v1/connections/{id}/resync", {
+    params: { path: { id } },
+  });
+  if (response.status === 501) {
+    throw new Error("this forge can't list its repositories, so there's nothing to re-sync");
+  }
+  if (error || !data) throw new Error(errorText(error) || `re-sync failed (${response.status})`);
+  return data;
+}
+
+export type ConnectionPreflight = components["schemas"]["ConnectionPreflightDto"];
+export type CapabilityRequirement = components["schemas"]["CapabilityRequirementDto"];
+
+/**
+ * Check a connection's forge app against what Scarab needs
+ * (`GET /v1/connections/{id}/preflight`) — granted permissions and subscribed
+ * events, diffed.
+ *
+ * This is the deeper cut of the credential health line: an App whose event
+ * subscription is empty, or which lacks `statuses:write`, looks perfectly
+ * healthy from everywhere else in the product while no run triggers and no check
+ * is ever posted.
+ *
+ * A live forge round-trip, so it is fetched per connection rather than folded
+ * into the list. It never 501s: an adapter that cannot look answers
+ * `status: "unknown"`, which the caller must render as *unchecked*, not as
+ * healthy.
+ */
+export type GithubApp = components["schemas"]["GithubAppDto"];
+
+/**
+ * Whether this server runs a GitHub App, and the page it is installed from
+ * (`GET /v1/forges/github/app`). The server asks GitHub for the page, so this
+ * is a live call: the Add forge connection dialog asks only when GitHub is
+ * picked.
+ */
+export type About = components["schemas"]["AboutDto"];
+
+/** The server's version, build commit and how it runs, for the About page
+ *  (`GET /v1/about`). */
+export async function aboutServer(): Promise<About> {
+  const { data, error, response } = await api.GET("/v1/about");
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not read the server's version (${response.status})`);
+  }
+  return data;
+}
+
+export async function githubAppInfo(): Promise<GithubApp> {
+  const { data, error, response } = await api.GET("/v1/forges/github/app");
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not ask about the GitHub App (${response.status})`);
+  }
+  return data;
+}
+
+export async function connectionPreflight(id: string): Promise<ConnectionPreflight> {
+  const { data, error, response } = await api.GET("/v1/connections/{id}/preflight", {
+    params: { path: { id } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not check the connection (${response.status})`);
+  }
+  return data;
+}
+
+/**
+ * Create a forge connection (`POST /v1/connections`), writing its credential
+ * through to the secret store. The token leaves the browser once and never comes
+ * back — the response is only the new id and the generated handle.
+ */
+export async function createConnection(body: {
+  kind: string;
+  base_url: string;
+  credential: string;
+  /** The org it serves: the forge account that owns its repositories. */
+  org: string;
+}): Promise<CreatedConnection> {
+  const { data, error, response } = await api.POST("/v1/connections", { body });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not create the connection (${response.status})`);
+  }
+  return data;
+}
+
+/**
+ * Delete a connection (`DELETE /v1/connections/{id}`). `unbindRepos` is the
+ * server's required acknowledgement that the connection's Projects — and the
+ * Environments, secrets and RBAC on them — go with it; without it a connection
+ * that still has bindings answers 409.
+ */
+export async function deleteConnection(id: string, unbindRepos = false): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/connections/{id}", {
+    params: { path: { id }, query: { unbind_repos: unbindRepos } },
+  });
+  if (error) {
+    throw new Error(errorText(error) || `could not delete the connection (${response.status})`);
+  }
+}
+
+/**
+ * Assign a connection to an org (`PUT /v1/connections/{id}/org`), a global
+ * admin's act. The server answers 409, with the reason, when a repository
+ * bound through it is owned by another account, or when an org of that name
+ * is served by another forge or by no connection.
+ */
+export async function assignConnectionOrg(id: string, org: string): Promise<void> {
+  const { error, response } = await api.PUT("/v1/connections/{id}/org", {
+    params: { path: { id } },
+    body: { org },
+  });
+  if (error) {
+    throw new Error(errorText(error) || `could not assign the connection (${response.status})`);
+  }
+}
+
+// --- Repo binding = Project onboarding. There is no
+// `projects` table: a Project IS a `forge_repos` binding, so these
+// calls are what bring a repo into existence as a governed Project. ---
+
+export type OrgRepo = components["schemas"]["OrgRepoDto"];
+export type OrgReposPage = components["schemas"]["OrgReposPageDto"];
+
+/**
+ * One page of an org's repositories (`GET /v1/orgs/{org}/repos`): every
+ * enabled one and every one its connections reach that is not enabled,
+ * sorted by name. The server pages and filters, so `q` narrows the whole
+ * list, not only the page.
+ */
+export async function listOrgRepos(
+  org: string,
+  opts: { page?: number; perPage?: number; q?: string; connection?: string } = {},
+): Promise<OrgReposPage> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/repos", {
+    params: {
+      path: { org },
+      query: {
+        page: opts.page,
+        per_page: opts.perPage,
+        q: opts.q?.trim() ? opts.q.trim() : undefined,
+        connection: opts.connection || undefined,
+      },
+    },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not list the repositories (${response.status})`);
+  }
+  return data;
+}
+export type BindRepoResult = components["schemas"]["BindRepoResultDto"];
+
+/**
+ * Bind a repo to a connection (`POST …/repos`) — **this creates the Project**,
+ * and by default registers the forge-side webhook so pushes actually arrive. A
+ * webhook that fails does not undo the binding; the result says so and
+ * `registerRepoWebhook` retries.
+ */
+export async function bindRepo(
+  id: string,
+  repo: { owner: string; name: string; register_webhook?: boolean },
+): Promise<BindRepoResult> {
+  const { data, error, response } = await api.POST("/v1/connections/{id}/repos", {
+    params: { path: { id } },
+    body: repo,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not add the repository (${response.status})`);
+  }
+  return data;
+}
+
+/** Retry the forge-side webhook for a bound repo (`POST …/repos/{owner}/{name}/webhook`). */
+export async function registerRepoWebhook(
+  id: string,
+  owner: string,
+  name: string,
+): Promise<BindRepoResult> {
+  const { data, error, response } = await api.POST(
+    "/v1/connections/{id}/repos/{owner}/{name}/webhook",
+    { params: { path: { id, owner, name } } },
+  );
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not register the webhook (${response.status})`);
+  }
+  return data;
+}
+
+/** Unbind a repo (`DELETE …/repos/{owner}/{name}`) — removes its Project. */
+export async function unbindRepo(id: string, owner: string, name: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/connections/{id}/repos/{owner}/{name}", {
+    params: { path: { id, owner, name } },
+  });
+  if (error) {
+    throw new Error(errorText(error) || `could not remove the repository (${response.status})`);
+  }
+}

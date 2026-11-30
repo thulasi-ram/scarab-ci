@@ -1,0 +1,224 @@
+// Forge connections in the mock, and the org page's repository list.
+import type { components } from "../api/schema";
+import { paginate } from "../org-page";
+import { ago, json } from "./base";
+import { proj, projects } from "./runs";
+import { me } from "./identity";
+
+// One healthy GitHub connection covering the acme repos.
+// Each connection serves one org (git-bug 19b0a45); `org: null` is unassigned
+// and listed to global admins only.
+export const connections: components["schemas"]["ConnectionDto"][] = [
+  {
+    id: "gh-acme",
+    org: "acme",
+    kind: "github",
+    base_url: "https://api.github.com",
+    web_url: "https://github.com",
+    credential_ref: "github-app",
+    credential_present: true,
+    last_delivery_at: ago(240000),
+    // Counted from the org page's list when it is served (`withCounts`).
+    enabled_repos: 0,
+    supports_resync: true,
+    supports_preflight: true,
+    managed_by_config: false,
+  },
+  // A self-hosted Forgejo connection: the kind added here by an admin.
+  {
+    id: "forgejo-7f3a91c2",
+    org: "acme",
+    kind: "forgejo",
+    base_url: "https://git.acme.dev",
+    web_url: "https://git.acme.dev",
+    credential_ref: "forgejo-7f3a91c2-credential",
+    credential_present: true,
+    last_delivery_at: ago(3_600_000),
+    enabled_repos: 0,
+    supports_resync: true,
+    // Forgejo tokens are not introspectable, so the preflight line is not
+    // offered for them at all (the endpoint would only answer "unknown").
+    supports_preflight: false,
+    managed_by_config: false,
+  },
+  // Two installations that serve no org yet. 90211 is the App installed on
+  // the `acme` account again, under an installation whose account id no acme
+  // connection records, so the delivery could not prove it is acme's account.
+  // 90377 was registered before connections served orgs (a legacy
+  // connection), for an account no org has the name of; its delivery a day
+  // ago recorded the login. Each lists its account login and id.
+  {
+    id: "github-install-90211",
+    org: null,
+    kind: "github",
+    base_url: "https://api.github.com",
+    web_url: "https://github.com",
+    credential_ref: "github-app",
+    credential_present: true,
+    last_delivery_at: null,
+    enabled_repos: 0,
+    supports_resync: true,
+    supports_preflight: false,
+    managed_by_config: false,
+    installation_id: 90211,
+    account_id: 1029384,
+    account_login: "acme",
+  },
+  {
+    id: "github-install-90377",
+    org: null,
+    kind: "github",
+    base_url: "https://api.github.com",
+    web_url: "https://github.com",
+    credential_ref: "github-app",
+    credential_present: true,
+    last_delivery_at: ago(86_400_000),
+    enabled_repos: 0,
+    supports_resync: true,
+    supports_preflight: false,
+    managed_by_config: false,
+    installation_id: 90377,
+    account_id: 5530911,
+    account_login: "umbrella",
+  },
+];
+
+/**
+ * Why the server refuses to assign `conn` to `org`, as it words it
+ * (`admin_assign_refusal`): an org served by a connection to another forge or
+ * host, or an org that exists and no connection serves. Bound repositories of
+ * another owner are not modelled: no waiting connection here binds any.
+ */
+export function assignRefusal(conn: components["schemas"]["ConnectionDto"], org: string): string | null {
+  const servers = connections.filter((c) => c.id !== conn.id && c.org === org);
+  const other = servers.find((c) => c.kind !== conn.kind || c.base_url !== conn.base_url);
+  if (other) {
+    return `org \`${org}\` has connection \`${other.id}\` to ${other.base_url}, another forge or host than ${conn.base_url}; an account of the same name there is not known to be the same account`;
+  }
+  if (servers.length === 0 && me.admin_orgs.includes(org)) {
+    return `org \`${org}\` exists but no connection serves it, so nothing shows that the account \`${org}\` on ${conn.base_url} is the same account`;
+  }
+  return null;
+}
+
+// A correctly-configured App (git-bug 90644c6). The interesting fixture is the
+// degraded one, but the demo stack shows a healthy install — the gap list is
+// exercised by the server tests, not by screenshots.
+export const connectionPreflight = {
+  id: "gh-acme",
+  kind: "github",
+  status: "ok",
+  checked: true,
+  unavailable_reason: null,
+  required: [],
+  missing: [],
+  granted_permissions: [
+    { name: "contents", level: "read" },
+    { name: "metadata", level: "read" },
+    { name: "statuses", level: "write" },
+  ],
+  subscribed_events: ["push", "pull_request"],
+};
+
+// ── /v1/orgs/acme/repos: the org page's repository list ─────────────────
+// Every acme repository the two connections reach: the projects in runs.ts are
+// enabled (and infra, through Forgejo), the rest are not. 33 of them, so the
+// list runs to two pages of 25. Enable and Disable flip `enabled` here and
+// add or drop the project on /v1/repos, as the server would.
+type OrgRepoDto = components["schemas"]["OrgRepoDto"];
+const orgRepo = (
+  name: string,
+  connection: "gh-acme" | "forgejo-7f3a91c2",
+  enabled: boolean,
+  unreachable_since: number | null = null,
+): OrgRepoDto => ({
+  owner: "acme",
+  name,
+  enabled,
+  project: enabled ? name : null,
+  unreachable_since,
+  connection_id: connection,
+  kind: connection === "gh-acme" ? "github" : "forgejo",
+  repo_url:
+    connection === "gh-acme" ? `https://github.com/acme/${name}` : `https://git.acme.dev/acme/${name}`,
+  can_change: true,
+});
+export const orgRepos: OrgRepoDto[] = [
+  ...projects.map((p) => orgRepo(p.name, "gh-acme", true, p.unreachable_since)),
+  orgRepo("infra", "forgejo-7f3a91c2", true),
+  orgRepo("terraform-modules", "forgejo-7f3a91c2", false),
+  orgRepo("runbooks", "forgejo-7f3a91c2", false),
+  ...[
+    "admin-portal",
+    "analytics-etl",
+    "auth-service",
+    "catalog",
+    "checkout-web",
+    "cli",
+    "design-system",
+    "docs-site",
+    "email-templates",
+    "feature-flags",
+    "fraud-rules",
+    "helm-charts",
+    "load-tests",
+    "mobile-app",
+    "notifications",
+    "pricing-engine",
+    "recommendations",
+    "search-indexer",
+    "shipping-rates",
+    "status-page",
+    "support-bot",
+    "web",
+    "api",
+  ].map((name) => orgRepo(name, "gh-acme", false)),
+].sort((a, b) => a.name.localeCompare(b.name));
+
+export function orgReposPage(org: string, search: string): Response {
+  const q = new URLSearchParams(search);
+  const needle = (q.get("q") ?? "").trim().toLowerCase();
+  const connection = q.get("connection");
+  const page = Math.max(1, Number(q.get("page") ?? 1) || 1);
+  const perPage = Math.min(100, Math.max(1, Number(q.get("per_page") ?? 25) || 25));
+  const all = org === "acme" ? orgRepos : [];
+  const matching = all.filter(
+    (r) =>
+      (!connection || r.connection_id === connection) &&
+      (!needle || r.name.toLowerCase().includes(needle)),
+  );
+  const admin = me.admin_orgs.includes(org);
+  return json({
+    repos: paginate(matching, page, perPage).map((r) => ({ ...r, can_change: admin })),
+    total: matching.length,
+    enabled_total: all.filter((r) => r.enabled).length,
+    page,
+    per_page: perPage,
+    can_administer: admin,
+    unlisted: [],
+  });
+}
+
+/** Each connection with its count of enabled repositories, from the org
+ *  page's list, so Enable and Disable move the counts. */
+export const withCounts = (cs: typeof connections) =>
+  cs.map((c) => ({
+    ...c,
+    enabled_repos: orgRepos.filter((r) => r.enabled && r.connection_id === c.id).length,
+  }));
+
+/** Enable or disable `owner/name`: the org page's list, /v1/repos and the
+ *  connections' counts follow. */
+export function setRepoEnabled(owner: string, name: string, enabled: boolean): OrgRepoDto | undefined {
+  const r = orgRepos.find((x) => x.owner === owner && x.name === name);
+  if (!r) return undefined;
+  r.enabled = enabled;
+  r.project = enabled ? name : null;
+  r.unreachable_since = null;
+  const i = projects.findIndex((p) => p.owner === owner && p.name === name);
+  if (enabled && i < 0) {
+    projects.push({ ...proj(name, null), repo_url: r.repo_url, connection_id: r.connection_id });
+  }
+  if (!enabled && i >= 0) projects.splice(i, 1);
+  return r;
+}

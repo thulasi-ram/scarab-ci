@@ -39,7 +39,7 @@ mod check 'just/check.just'
 # `just ui mock` runs it against a built-in fixture (no server, no DB), the
 # fastest way to look at UI changes. It serves a fixed "acme" org
 # (dashboard/run-detail/env/secrets) with the dark theme forced. See
-# ui/scarab-web-ui/src/mock.ts.
+# ui/scarab-web-ui/src/mock/.
 [doc('Web UI dev server against the kind stack; `mock` uses a built-in fixture')]
 ui what="":
     #!/usr/bin/env bash

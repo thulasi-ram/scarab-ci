@@ -1,0 +1,471 @@
+// Runs: the lists, one run's detail and its Inspector outputs, the
+// Run-Pipeline flow, and the actions a person takes on a run (rerun, retry,
+// cancel, gates).
+import type { components } from "./schema";
+import type { ParamSpec } from "../params";
+import { api, errorText, rememberStepKeys, stepPath, stepSegment } from "./http";
+
+export type RunStatus = components["schemas"]["RunStatusResponse"];
+export type CreateRunRequest = components["schemas"]["CreateRunRequest"];
+export type RunSummary = components["schemas"]["RunSummaryDto"];
+export type CatalogEntry = components["schemas"]["CatalogEntry"];
+export type DispatchKind = components["schemas"]["DispatchKind"];
+export type Artifact = components["schemas"]["ArtifactDto"];
+export type StepResult = components["schemas"]["StepResultDto"];
+export type WorkspaceListing = components["schemas"]["WorkspaceListing"];
+export type WorkspaceEntry = components["schemas"]["WorkspaceEntryDto"];
+/** One attempt at a step — the rerun/retry unit. */
+export type Attempt = components["schemas"]["AttemptDto"];
+/** One step's status projection in a run's DAG. */
+export type StepStatus = components["schemas"]["StepStatusDto"];
+/** A run-scoped shared service instance — not a DAG node. */
+export type Service = components["schemas"]["ServiceStatusDto"];
+/** The cold tier's Workspace-Snapshot retention promise + any pin. */
+export type RetentionInfo = components["schemas"]["SnapshotRetentionDto"];
+/** A rerun preview: the resolved scope, and any widening over expired inputs. */
+export type RerunPlan = components["schemas"]["RerunPlanResponse"];
+
+/** Record the keys of the waiting gates of `runs`. */
+function rememberGateKeys(runs: readonly RunSummary[]): void {
+  for (const r of runs) {
+    rememberStepKeys(
+      r.id,
+      (r.waiting_gates ?? []).map((g) => ({ id: g.step, key: g.key })),
+    );
+  }
+}
+
+/** List recent runs, newest first (dogfoods `GET /v1/runs`). */
+export async function listRuns(limit = 50, org?: string): Promise<RunSummary[]> {
+  const { data, error } = await api.GET("/v1/runs", {
+    params: { query: org ? { limit, org } : { limit } },
+  });
+  if (error || !data) {
+    throw new Error("failed to list runs");
+  }
+  rememberGateKeys(data.runs);
+  return data.runs;
+}
+
+/** One repo's most recent runs (`GET /v1/repos/{org}/{repo}/runs`) — the source
+ * for a repo card's pass/fail chart and the Runs tab. Newest first. `filter`
+ * narrows by Environment and by the deploy marker on the server, before
+ * `limit`; build it with `runListFilter` (runs-filter.ts). */
+export async function listRepoRuns(
+  org: string,
+  repo: string,
+  limit = 20,
+  filter: { environment?: string; deploy?: boolean } = {},
+): Promise<RunSummary[]> {
+  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/runs", {
+    params: { path: { org, repo }, query: { limit, ...filter } },
+  });
+  if (error || !data) {
+    throw new Error(`failed to list runs for ${org}/${repo}`);
+  }
+  rememberGateKeys(data.runs);
+  return data.runs;
+}
+
+/** List a run's artifacts of record (`GET /v1/runs/{id}/artifacts`). */
+export async function listArtifacts(id: string): Promise<Artifact[]> {
+  const { data, error } = await api.GET("/v1/runs/{id}/artifacts", {
+    params: { path: { id } },
+  });
+  if (error || !data) {
+    throw new Error(`failed to list artifacts for ${id}`);
+  }
+  return data;
+}
+
+/** Browser URL for one artifact's bytes (`GET /v1/runs/{id}/artifacts/{name}`,
+ * streamed through the server — usable directly as an `<a href>` download).
+ * Bare name = the of-record resolution (latest SUCCESSFUL version);
+ * `version` pins the exact `(step, attempt)` version — how a shadowed or
+ * failed-attempt file stays reachable. */
+export function artifactUrl(
+  id: string,
+  name: string,
+  version?: { step: string; attempt: string },
+): string {
+  const base = `/v1/runs/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`;
+  return version
+    ? `${base}?step=${encodeURIComponent(version.step)}&attempt=${encodeURIComponent(version.attempt)}`
+    : base;
+}
+
+// --- Run detail Inspector: a step's browseable outputs. Results are the typed
+// values a step published; the workspace is its output snapshot,
+// walked read-only from the content-addressed store. ---
+
+/** A step's named results (`GET …/steps/{step}/results`). Empty if it emitted
+ * none. The Results tab, and the source the Outputs view derives from. With
+ * `attempt`, that attempt's immutable evidence instead of the latest. */
+export async function getStepResults(
+  id: string,
+  step: string,
+  attempt?: string,
+): Promise<StepResult[]> {
+  const { data, error } = await api.GET("/v1/runs/{id}/steps/{step}/results", {
+    params: { path: { id, step: stepSegment(id, step) }, query: attempt ? { attempt } : {} },
+  });
+  if (error || !data) {
+    throw new Error(`failed to load results for ${step}`);
+  }
+  return data;
+}
+
+/** What an attempt consumed (`GET …/steps/{step}/consumed`): the map
+ * `upstream step → attempt id` stamped at its launch. Bare = the attempt behind
+ * the step's current evidence. Empty map when nothing was recorded. */
+export async function getConsumed(
+  id: string,
+  step: string,
+  attempt?: string,
+): Promise<{ attempt: string; consumed: Record<string, string> }> {
+  const { data, error } = await api.GET("/v1/runs/{id}/steps/{step}/consumed", {
+    params: { path: { id, step: stepSegment(id, step) }, query: attempt ? { attempt } : {} },
+  });
+  if (error || !data) {
+    throw new Error(`failed to load consumption for ${step}`);
+  }
+  return data as { attempt: string; consumed: Record<string, string> };
+}
+
+/** List a directory in a step's output workspace snapshot
+ * (`GET …/steps/{step}/workspace?path=`). `available:false` when the step
+ * produced no snapshot (still running, a gate, or a non-snapshotting backend). */
+export async function listWorkspace(
+  id: string,
+  step: string,
+  path = "",
+  attempt?: string,
+): Promise<WorkspaceListing> {
+  const { data, error } = await api.GET("/v1/runs/{id}/steps/{step}/workspace", {
+    params: { path: { id, step: stepSegment(id, step) }, query: attempt ? { path, attempt } : { path } },
+  });
+  if (error || !data) {
+    throw new Error(`failed to browse workspace for ${step}`);
+  }
+  return data;
+}
+
+/** Browser URL for one workspace file's bytes (`GET …/steps/{step}/workspace/file?path=`,
+ * streamed through the server — usable directly as an `<a href>`). With
+ * `attempt`, reads that attempt's immutable snapshot. */
+export function workspaceFileUrl(
+  id: string,
+  step: string,
+  path: string,
+  attempt?: string,
+): string {
+  const base =
+    `${stepPath(id, step)}/workspace/file?path=${encodeURIComponent(path)}`;
+  return attempt ? `${base}&attempt=${encodeURIComponent(attempt)}` : base;
+}
+
+/** Fetch a run's status + steps (dogfoods `GET /v1/runs/{id}`). */
+export async function getRun(id: string): Promise<RunStatus> {
+  const { data, error } = await api.GET("/v1/runs/{id}", {
+    params: { path: { id } },
+  });
+  if (error || !data) {
+    throw new Error(`failed to load run ${id}`);
+  }
+  rememberStepKeys(id, data.steps);
+  return data;
+}
+
+/** Create a run from an inline pipeline (dogfoods `POST /v1/runs`). */
+export async function createRun(req: CreateRunRequest): Promise<string> {
+  const { data, error } = await api.POST("/v1/runs", { body: req });
+  if (error || !data) {
+    throw new Error("failed to create run");
+  }
+  return data.id;
+}
+
+/** A prior run's frozen launch parameters, `name → value` — used
+ * to pre-fill a re-run. The generated schema types this opaquely; the values
+ * are plain JSON scalars. Empty when the run took none. */
+export function runParams(run: RunStatus): Record<string, unknown> {
+  return (run.params ?? {}) as Record<string, unknown>;
+}
+
+// --- Run-Pipeline flow: repo → ref → catalog → pipeline →
+// typed params → dispatch. One ref threads through; describe/catalog resolve it
+// to a SHA the dispatch pins to. The UI eats the same endpoints the CLI does
+// (invariant #5) — no client-side CEL, static validation only. ---
+
+export type PipelineCatalog = { sha: string; pipelines: CatalogEntry[] };
+export type PipelineInterface = {
+  sha: string;
+  manual: boolean;
+  api: boolean;
+  inputs: ParamSpec[];
+};
+/** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
+ * (parsed onto the offending field by the caller). No run is created on error. */
+export type DispatchResult =
+  | { ok: true; id: string }
+  | { ok: false; status: number; message: string };
+
+/** One branch or tag from the ref picker (`GET …/refs`). */
+export type ForgeRef = components["schemas"]["RefDto"];
+
+/** The repo's branches + tags for the ref picker (`GET …/refs?q=`), optionally
+ * narrowed by a case-insensitive name substring. Branches sort before tags,
+ * each group name-ascending, server-side, plus the repo's default branch when
+ * the forge names it. Returns no refs and no default branch on error, so the
+ * picker degrades to plain free-text entry rather than blocking dispatch. */
+export async function listRefs(
+  org: string,
+  repo: string,
+  q?: string,
+): Promise<{ refs: ForgeRef[]; defaultBranch: string | null }> {
+  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/refs", {
+    params: { path: { org, repo }, query: q ? { q } : {} },
+  });
+  if (error || !data) return { refs: [], defaultBranch: null };
+  return { refs: data.refs, defaultBranch: data.default_branch ?? null };
+}
+
+/** The manually-dispatchable catalog at a ref (`GET …/pipelines?ref=`). */
+export async function listPipelines(
+  org: string,
+  repo: string,
+  ref: string,
+): Promise<PipelineCatalog> {
+  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/pipelines", {
+    params: { path: { org, repo }, query: { ref } },
+  });
+  if (error || !data) {
+    throw new Error("failed to list pipelines");
+  }
+  return data as PipelineCatalog;
+}
+
+/** The compiled, typed parameter schema for one pipeline at a ref
+ * (`GET …/pipelines/{name}/interface?ref=`). `inputs` is served opaquely, so we
+ * assert it to the hand-authored `ParamSpec` shape. */
+export async function pipelineInterface(
+  org: string,
+  repo: string,
+  name: string,
+  ref: string,
+): Promise<PipelineInterface> {
+  const { data, error, response } = await api.GET(
+    "/v1/repos/{org}/{repo}/pipelines/{name}/interface",
+    { params: { path: { org, repo, name }, query: { ref } } },
+  );
+  if (response.status === 400 && error && typeof error === "object" && "errors" in error) {
+    throw new PipelineCompileError(error as unknown as CompileFailure);
+  }
+  if (error || !data) {
+    throw new Error(
+      response.status === 400
+        ? `pipeline failed to compile: ${errorText(error)}`
+        : response.status === 404
+          ? `no pipeline "${name}" at ${ref}`
+          : "failed to load pipeline interface",
+    );
+  }
+  // `inputs` is served opaquely (`Record<string, never>[]`); reinterpret it as
+  // the hand-authored ParamSpec shape via `unknown`.
+  return data as unknown as PipelineInterface;
+}
+
+/** Dispatch a named pipeline at a ref (`POST …/dispatch`). Returns a result
+ * union rather than throwing, so a fail-closed 4xx maps onto the form. */
+export async function dispatchRun(
+  org: string,
+  repo: string,
+  body: {
+    ref: string;
+    pipeline: string;
+    params: Record<string, unknown>;
+    kind?: DispatchKind;
+    /** Optional operator reason — stamped as the run Headline. */
+    reason?: string;
+  },
+): Promise<DispatchResult> {
+  const { data, error, response } = await api.POST("/v1/repos/{org}/{repo}/dispatch", {
+    params: { path: { org, repo } },
+    // The generated body types `params` opaquely (`Record<string, never>`); our
+    // typed map is the intended JSON payload.
+    body: body as never,
+  });
+  if (data) return { ok: true, id: data.id };
+  return { ok: false, status: response.status, message: errorText(error) };
+}
+
+export type CompileError = components["schemas"]["CompileErrorDto"];
+export type CompileFailure = components["schemas"]["CompileErrorResponse"];
+
+/** Thrown by [`pipelineInterface`] when the Pipeline does not compile: the
+ *  server's errors, each with its fields. */
+export class PipelineCompileError extends Error {
+  constructor(readonly failure: CompileFailure) {
+    super(`pipeline failed to compile: ${failure.message}`);
+  }
+}
+
+export type RefusedRun = components["schemas"]["RefusedRunDto"];
+
+/** A Project's triggers that did not become a Run (`GET …/refused-runs`). */
+export async function listRefusedRuns(org: string, repo: string, limit = 50): Promise<RefusedRun[]> {
+  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/refused-runs", {
+    params: { path: { org, repo }, query: { limit } },
+  });
+  if (error || !data) throw new Error(`failed to list refused runs for ${org}/${repo}`);
+  return data.refused;
+}
+
+export type Schedule = components["schemas"]["ScheduleDto"];
+
+/** A Project's `on: cron:` schedules, each with its next slot and its
+ *  Pipeline's last fire (`GET …/schedules`). */
+export async function listSchedules(org: string, repo: string): Promise<Schedule[]> {
+  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/schedules", {
+    params: { path: { org, repo } },
+  });
+  if (error || !data) throw new Error(`failed to list schedules for ${org}/${repo}`);
+  return data.schedules;
+}
+
+export type StepOrigin = components["schemas"]["StepOriginDto"];
+
+/** Where a Step comes from (`GET /v1/runs/{id}/steps/{step}/origin`). */
+export async function stepOrigin(run: string, step: string): Promise<StepOrigin> {
+  const { data, error, response } = await api.GET("/v1/runs/{id}/steps/{step}/origin", {
+    params: { path: { id: run, step: stepSegment(run, step) } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not load where ${step} comes from (${response.status})`);
+  return data;
+}
+
+export type RunManifest = components["schemas"]["RunManifestDto"];
+
+/** The Pipeline file a Run was created from, as recorded at creation, and the
+ * libraries its Steps were inlined from (`GET /v1/runs/{id}/manifest`).
+ * `recorded` is false for an inline Run and for a Run created before the file
+ * was recorded. */
+export async function runManifest(run: string): Promise<RunManifest> {
+  const { data, error, response } = await api.GET("/v1/runs/{id}/manifest", {
+    params: { path: { id: run } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not load the run's pipeline file (${response.status})`);
+  return data;
+}
+
+/** Rerun a step and its transitive descendants (`POST …/steps/{step}/rerun`).
+ * The 202 body is the EXECUTED plan (git-bug 4afaa3e) — what actually re-armed,
+ * so a widening between preview and confirm can be disclosed after the fact.
+ * `null` if the server answered without a readable plan body (older server, or
+ * the mock's catch-all) — the caller treats that as "nothing to compare". */
+export async function rerunStep(id: string, step: string): Promise<RerunPlan | null> {
+  const { data, error } = await api.POST("/v1/runs/{id}/steps/{step}/rerun", {
+    params: { path: { id, step: stepSegment(id, step) } },
+  });
+  if (error) throw new Error(`failed to rerun ${step}`);
+  return data && Array.isArray(data.invalidated) ? data : null;
+}
+
+/** Retry a FAILED step — another attempt in the CURRENT
+ * Take, no fork. 409 if the step is not failed (rerun it instead). Returns the
+ * EXECUTED plan like `rerunStep`. */
+export async function retryStep(id: string, step: string): Promise<RerunPlan | null> {
+  const { data, error } = await api.POST("/v1/runs/{id}/steps/{step}/retry", {
+    params: { path: { id, step: stepSegment(id, step) } },
+  });
+  if (error) throw new Error(`failed to retry ${step}`);
+  return data && Array.isArray(data.invalidated) ? data : null;
+}
+
+/** Preview a rerun (`GET …/steps/{step}/rerun-plan`): what it would
+ * actually execute, and whether expired workspace snapshots widen the scope
+ * upstream. Read BEFORE the rerun, so a widened rerun is never a surprise. */
+export async function fetchRerunPlan(id: string, step: string): Promise<RerunPlan> {
+  const { data, error } = await api.GET("/v1/runs/{id}/steps/{step}/rerun-plan", {
+    params: { path: { id, step: stepSegment(id, step) } },
+  });
+  if (error || !data) throw new Error(`failed to plan rerun of ${step}`);
+  return data;
+}
+
+/** Pin this run's Workspace Snapshots (`POST …/snapshots-pin`):
+ * keep them past the retention window for an investigation. Returns the run's
+ * updated retention state. */
+export async function pinSnapshots(id: string): Promise<RetentionInfo> {
+  const { data, error } = await api.POST("/v1/runs/{id}/snapshots-pin", {
+    params: { path: { id } },
+  });
+  if (error || !data) throw new Error(`failed to pin snapshots of run ${id}`);
+  return data;
+}
+
+/** Release the pin (`DELETE …/snapshots-pin`) — back to the ordinary window. */
+export async function unpinSnapshots(id: string): Promise<RetentionInfo> {
+  const { data, error } = await api.DELETE("/v1/runs/{id}/snapshots-pin", {
+    params: { path: { id } },
+  });
+  if (error || !data) throw new Error(`failed to unpin snapshots of run ${id}`);
+  return data;
+}
+
+/** Cancel a run — steps settle Cancelled, Pods tear down (`POST …/cancel`). */
+export async function cancelRun(id: string): Promise<void> {
+  const { error } = await api.POST("/v1/runs/{id}/cancel", {
+    params: { path: { id } },
+  });
+  if (error) throw new Error(`failed to cancel run ${id}`);
+}
+
+/** The approvals recorded on a manual gate, and whether they released it.
+ * `approvals` is absent when the gate had already released. */
+export type GateApproval = components["schemas"]["GateApprovalDto"];
+
+/** Approve a `manual` gate. Append-only and idempotent: the
+ * principal's approval is RECORDED, and the gate releases only once the
+ * accumulated approvers satisfy the target environment's protection rules — a
+ * plain gate releases on the first approval. So `released: false` is a normal
+ * outcome, not an error: it means "counted, quorum not met", or, with
+ * `releases_at`, "approvals in, the wait timer still runs".
+ * 404 when the step is not a gate; 409 once it is no longer awaiting a decision
+ * (a released or terminal gate cannot be reopened). `timer`/`external` gates are
+ * NOT approvable — they release by other means. */
+export async function approveGate(id: string, step: string): Promise<GateApproval> {
+  const { data, error } = await api.POST("/v1/runs/{id}/gates/{step}/approve", {
+    params: { path: { id, step: stepSegment(id, step) } },
+  });
+  if (error || !data) throw new Error(`failed to approve gate ${step}`);
+  return data;
+}
+
+/** Reject a waiting gate — fail it with a reason (`POST …/gates/{step}/reject`).
+ * Any gate kind (`manual`/`timer`/`external`) that is
+ * pending and reached. The gate's Attempt fails with the reason and who
+ * rejected it, its dependents are skipped, and the run ends `failed`. The
+ * server's own words come back on failure: 400 for a missing/over-long reason,
+ * 409 for a gate that is not rejectable, not pending, or not reached yet. */
+export async function rejectGate(id: string, step: string, reason: string): Promise<void> {
+  const { error, response } = await api.POST("/v1/runs/{id}/gates/{step}/reject", {
+    params: { path: { id, step: stepSegment(id, step) } },
+    body: { reason },
+  });
+  if (error !== undefined || !response.ok) {
+    throw new Error(errorText(error) || `could not reject gate ${step} (${response.status})`);
+  }
+}
+
+/** Whether a run status is terminal (no further updates will stream). A
+ * dead-lettered run is terminal too: the engine gave up on it, so the page
+ * stops polling, drops the Live mark and offers no Cancel. */
+export function isTerminal(status: string): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "dead_lettered"
+  );
+}

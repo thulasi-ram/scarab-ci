@@ -1,0 +1,376 @@
+// An org's Libraries and Plugins: installs, trust, upgrades, storage and
+// connections.
+import type { components } from "./schema";
+import { api, errorText } from "./http";
+
+// --- Plugins — an org's PluginInstallations: approvals of one image digest
+// and one reviewed manifest, with a kill switch. Every plugin installs the
+// same way: fetch its manifest from a git source, review it, then install.
+// Every write's refusal text (409 name taken or retired, or the source no
+// longer reads as the reviewed manifest) is passed through verbatim — it is
+// the answer to "why will this not install". ---
+
+/** An org's approval to run one pinned digest of a plugin. */
+export type PluginInstallation = components["schemas"]["PluginInstallationDto"];
+/** What a plugin asks for: what an install approves with the image digest. */
+export type PluginManifest = components["schemas"]["PluginManifestDto"];
+/** A manifest read for review (`POST …/plugin-fetch`); nothing is stored. */
+export type FetchedPluginManifest = components["schemas"]["FetchedPluginManifestDto"];
+/** What an uninstall returns. */
+export type UninstalledPlugin = components["schemas"]["UninstalledPluginDto"];
+/** A manifest read for an upgrade, with its diff against the installed one
+ *  (`POST …/plugins/{name}/upgrade-fetch`); nothing is stored. */
+export type FetchedPluginUpgrade = components["schemas"]["FetchedPluginUpgradeDto"];
+
+// --- Libraries ---------------------------------------------------
+
+export type OrgLibraries = components["schemas"]["OrgLibrariesDto"];
+export type LibraryInstallation = components["schemas"]["LibraryInstallationDto"];
+export type FetchedLibrary = components["schemas"]["FetchedLibraryDto"];
+export type TrustedSource = components["schemas"]["TrustedSourceDto"];
+/** What trust in a library source grants: forge credentials, or the build
+ *  sandbox. Each is trusted on its own. */
+export type TrustGrant = components["schemas"]["TrustGrantDto"];
+
+/** The org's libraries (`GET …/libraries`); `null` = this server does not
+ *  manage libraries (404). */
+export async function listLibraries(org: string): Promise<OrgLibraries | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/libraries", {
+    params: { path: { org } },
+  });
+  if (response.status === 404) return null;
+  if (error || !data) throw new Error(errorText(error) || "failed to load the org's libraries");
+  return data;
+}
+
+/** One installation of the org by its id (`GET …/library-installations/{id}`);
+ *  `null` = no installation with this id in the org, or this server does not
+ *  manage libraries (404). */
+export async function getLibraryInstallation(org: string, id: string): Promise<LibraryInstallation | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/library-installations/{id}", {
+    params: { path: { org, id } },
+  });
+  if (response.status === 404) return null;
+  if (error || !data) throw new Error(errorText(error) || "failed to load the library");
+  return data;
+}
+
+/** Fetch a version to review (`POST …/libraries/fetch`): stored, not installed. */
+export async function fetchLibrary(
+  org: string,
+  body: components["schemas"]["FetchLibraryRequest"],
+): Promise<FetchedLibrary> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/libraries/fetch", {
+    params: { path: { org } },
+    body,
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not fetch ${body.source} (${response.status})`);
+  return data;
+}
+
+/** Install or upgrade to a fetched version (`POST …/library-installations`).
+ *  Asks for a step-up. */
+export async function installLibrary(
+  org: string,
+  body: components["schemas"]["InstallLibraryRequest"],
+): Promise<LibraryInstallation> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/library-installations", {
+    params: { path: { org } },
+    body,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not install lib:${body.name} (${response.status})`);
+  }
+  return data;
+}
+
+/** Remove an installation by its id (`DELETE …/library-installations/{id}`). */
+export async function removeLibrary(org: string, l: { id: string; name: string }): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/library-installations/{id}", {
+    params: { path: { org, id: l.id } },
+  });
+  if (!response.ok) {
+    throw new Error(errorText(error) || `could not remove lib:${l.name} (${response.status})`);
+  }
+}
+
+export type YankImpact = components["schemas"]["YankImpactDto"];
+export type LibraryYank = components["schemas"]["LibraryYankDto"];
+
+/** The Runs in progress that use a version (`GET …/library-yanks/{hash}/impact`). */
+export async function yankImpact(org: string, hash: string): Promise<YankImpact> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/library-yanks/{hash}/impact", {
+    params: { path: { org, hash } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not count the Runs (${response.status})`);
+  return data;
+}
+
+/** Yank a version in this org (`POST …/library-yanks`); `cancel_runs` also
+ *  cancels the Runs in progress that use it. */
+export async function yankLibrary(
+  org: string,
+  content_hash: string,
+  reason: string,
+  cancel_runs = false,
+): Promise<LibraryYank> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/library-yanks", {
+    params: { path: { org } },
+    body: { content_hash, reason, cancel_runs },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not yank the version (${response.status})`);
+  return data;
+}
+
+/** Lift a yank (`DELETE …/library-yanks/{hash}`). Asks for a step-up. */
+export async function unyankLibrary(org: string, hash: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/library-yanks/{hash}", {
+    params: { path: { org, hash } },
+  });
+  if (!response.ok) throw new Error(errorText(error) || `could not lift the yank (${response.status})`);
+}
+
+/** Trust a library source with `grant` (`POST …/library-trust`): long-lived
+ *  forge credentials by default, the build sandbox or the registry
+ *  credential. The commit is
+ *  dropped: trust holds for every version from the source. Asks for a
+ *  step-up. */
+export async function trustLibrarySource(
+  org: string,
+  source: string,
+  grant: TrustGrant = "forge_credentials",
+): Promise<TrustedSource> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/library-trust", {
+    params: { path: { org } },
+    body: { source, grant },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not trust ${source} (${response.status})`);
+  return data;
+}
+
+/** Stop trusting a library source with `grant` (`DELETE
+ *  …/library-trust?source=&grant=`); its other grants stay. */
+export async function untrustLibrarySource(
+  org: string,
+  source: string,
+  grant: TrustGrant = "forge_credentials",
+): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/library-trust", {
+    params: { path: { org }, query: { source, grant } },
+  });
+  if (error) throw new Error(errorText(error) || `could not stop trusting ${source} (${response.status})`);
+}
+
+/** Read a plugin manifest from a git source for review (`POST
+ *  …/plugin-fetch`). Stores and installs nothing. */
+export async function fetchPluginManifest(
+  org: string,
+  body: components["schemas"]["FetchPluginManifestRequest"],
+): Promise<FetchedPluginManifest> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugin-fetch", {
+    params: { path: { org } },
+    body,
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not read ${body.source} (${response.status})`);
+  return data;
+}
+
+/** The org's installations (`GET …/plugins`); `null` = plugins not
+ *  configured on this server (404) — not "none installed". */
+export async function listPlugins(org: string): Promise<PluginInstallation[] | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugins", {
+    params: { path: { org } },
+  });
+  if (response.status === 404) return null;
+  if (error || !data) throw new Error(errorText(error) || "failed to load the org's plugins");
+  return data;
+}
+
+/** One installation of the org by its id (`GET …/plugin-installations/{id}`);
+ *  `null` = no installation with this id in the org, or this server does not
+ *  run plugins (404). */
+export async function getPluginInstallation(org: string, id: string): Promise<PluginInstallation | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugin-installations/{id}", {
+    params: { path: { org, id } },
+  });
+  if (response.status === 404) return null;
+  if (error || !data) throw new Error(errorText(error) || "failed to load the plugin installation");
+  return data;
+}
+
+/** Install a plugin from a reviewed manifest, its image pinned by digest
+ *  (`POST …/plugins`). The server reads the source again and refuses (409)
+ *  when it no longer has the reviewed hash. Asks for a step-up. */
+export async function installPlugin(
+  org: string,
+  body: components["schemas"]["InstallPluginRequest"],
+): Promise<PluginInstallation> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugins", {
+    params: { path: { org } },
+    body,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not install ${body.name} (${response.status})`);
+  }
+  return data;
+}
+
+/** Kill an installation at once (`POST …/plugins/{name}/kill`): its broker
+ *  calls are refused from the next request on. */
+export async function killPlugin(org: string, name: string): Promise<PluginInstallation> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugins/{name}/kill", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not kill ${name} (${response.status})`);
+  return data;
+}
+
+/** Re-enable a killed installation (`POST …/plugins/{name}/enable`). */
+export async function enablePlugin(org: string, name: string): Promise<PluginInstallation> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugins/{name}/enable", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not enable ${name} (${response.status})`);
+  return data;
+}
+
+/** Uninstall (`DELETE …/plugins/{name}`). The name is retired for good. */
+export async function uninstallPlugin(org: string, name: string): Promise<UninstalledPlugin> {
+  const { data, error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not uninstall ${name} (${response.status})`);
+  return data;
+}
+
+/** Mount an operator-made PersistentVolumeClaim into the installation's Pod
+ *  (`PUT …/plugins/{name}/storage`). Moving existing storage to
+ *  another claim or path asks for a step-up. */
+export async function putPluginStorage(
+  org: string,
+  name: string,
+  body: components["schemas"]["PluginStorageRequest"],
+): Promise<PluginInstallation> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/storage", {
+    params: { path: { org, name } },
+    body,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not set ${name}'s storage (${response.status})`);
+  }
+  return data;
+}
+
+/** Stop mounting the installation's claim (`DELETE …/plugins/{name}/storage`).
+ *  The claim and its data stay in the cluster. */
+export async function deletePluginStorage(org: string, name: string): Promise<PluginInstallation> {
+  const { data, error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/storage", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not remove ${name}'s storage (${response.status})`);
+  }
+  return data;
+}
+
+/** Read the manifest an upgrade would install and compare it with the
+ *  installed one (`POST …/plugins/{name}/upgrade-fetch`). Stores nothing. */
+export async function fetchPluginUpgrade(
+  org: string,
+  name: string,
+  body: components["schemas"]["FetchPluginUpgradeRequest"],
+): Promise<FetchedPluginUpgrade> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugins/{name}/upgrade-fetch", {
+    params: { path: { org, name } },
+    body,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not read the new manifest (${response.status})`);
+  }
+  return data;
+}
+
+/** Upgrade an installation to a reviewed manifest and image (`POST
+ *  …/plugins/{name}/upgrade`). The server decides whether it needs a
+ *  step-up, and refuses (409) when the installation or the source changed
+ *  since the review. */
+export async function upgradePlugin(
+  org: string,
+  name: string,
+  body: components["schemas"]["UpgradePluginRequest"],
+): Promise<PluginInstallation> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/plugins/{name}/upgrade", {
+    params: { path: { org, name } },
+    body,
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not upgrade ${name} (${response.status})`);
+  return data;
+}
+
+/** One connection slot of an installation and what is bound to it — never
+ *  the credential. */
+export type PluginConnection = components["schemas"]["PluginConnectionDto"];
+
+/** An installation's connection slots, in manifest order
+ *  (`GET …/plugins/{name}/connections`). */
+export async function listPluginConnections(org: string, name: string): Promise<PluginConnection[]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugins/{name}/connections", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `failed to load ${name}'s connections (${response.status})`);
+  }
+  return data;
+}
+
+/** Bind a slot's destination and credential, replacing the previous binding
+ *  whole (`PUT …/connections/{slot}`). The credential is write-only. */
+export async function putPluginConnection(
+  org: string,
+  name: string,
+  slot: string,
+  body: components["schemas"]["PutPluginConnectionRequest"],
+): Promise<PluginConnection> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/connections/{slot}", {
+    params: { path: { org, name, slot } },
+    body,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not bind ${slot} (${response.status})`);
+  }
+  return data;
+}
+
+/** Unbind a slot and delete its credential (`DELETE …/connections/{slot}`). */
+export async function deletePluginConnection(org: string, name: string, slot: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/connections/{slot}", {
+    params: { path: { org, name, slot } },
+  });
+  if (error || !response.ok) {
+    throw new Error(errorText(error) || `could not unbind ${slot} (${response.status})`);
+  }
+}
+
+export type BrokerJournalEntry = components["schemas"]["BrokerJournalEntryDto"];
+export type BrokerJournalPage = components["schemas"]["BrokerJournalPage"];
+
+/** A page of an installation's broker journal, newest first
+ *  (`GET …/plugins/{name}/broker-journal`). */
+export async function getPluginBrokerJournal(
+  org: string,
+  name: string,
+  query: {
+    limit?: number;
+    before?: number;
+    phase?: components["schemas"]["BrokerJournalPhaseDto"];
+    denied?: boolean;
+  },
+): Promise<BrokerJournalPage> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugins/{name}/broker-journal", {
+    params: { path: { org, name }, query },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `failed to load ${name}'s broker journal (${response.status})`);
+  }
+  return data;
+}

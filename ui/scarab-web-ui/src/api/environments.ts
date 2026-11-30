@@ -1,0 +1,237 @@
+// Environments: a repository's overlays and the org-level Environments
+// deploys land in.
+import type { components } from "./schema";
+import { isDeleteBlockers } from "../org-environments";
+import { api, errorText, send, setUnauthenticated } from "./http";
+
+// --- A repository's Environments. Since the migration an
+// Environment is org-level; a repository sees the ones its Project may deploy
+// into (or holds an overlay or grant in), each with the org's BASELINE, the
+// Project's own tighten-only OVERLAY, and the EFFECTIVE rules admission
+// enforces — merged by the server, never here. The old per-repo
+// `PUT/DELETE …/environments/{name}` answer 410. ---
+
+/** One Environment as this Project sees it. */
+export type ProjectEnvironment = components["schemas"]["ProjectEnvironmentDto"];
+/** One rules layer (a baseline or an overlay's rules). */
+export type EnvironmentRules = components["schemas"]["EnvironmentProtectionRulesDto"];
+/** The merged rules admission enforces. */
+export type EffectiveRules = components["schemas"]["EffectiveProtectionDto"];
+/** A Project's overlay as stored. */
+export type EnvironmentOverlay = components["schemas"]["EnvironmentProjectOverlayDto"];
+/** The overlay PUT body. */
+export type PutOverlayRequest = components["schemas"]["PutEnvironmentProjectOverlayRequest"];
+
+/** The Environments this repository's Project sees (`GET …/environments`). */
+export async function listEnvironments(org: string, repo: string): Promise<ProjectEnvironment[]> {
+  // Plain fetch: the spec declares this route's response but not its path
+  // parameters, so the typed client cannot address it.
+  const res = await fetch(
+    `/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/environments`,
+  );
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error(`failed to list environments (${res.status})`);
+  return (await res.json()) as ProjectEnvironment[];
+}
+
+const envPath = (org: string, env: string) =>
+  `/v1/orgs/${encodeURIComponent(org)}/environments/${encodeURIComponent(env)}`;
+const projectPath = (org: string, env: string, project: string) =>
+  `${envPath(org, env)}/projects/${encodeURIComponent(project)}`;
+
+/** Tighten an Environment for one Project — create or replace its overlay
+ *  (Administer on the Project or Org). Through `send`: the server's 400
+ *  (an approver who is not a Scarab user) and 409 (not eligible) are the
+ *  answer to "why will this not save", shown verbatim. */
+export async function putEnvironmentOverlay(
+  org: string,
+  env: string,
+  project: string,
+  body: PutOverlayRequest,
+): Promise<EnvironmentOverlay> {
+  const res = await send(`${projectPath(org, env, project)}/overlay`, "PUT", body);
+  return (await res.json()) as EnvironmentOverlay;
+}
+
+/** Remove a Project's overlay: its deploys fall back to the baseline. */
+export async function deleteEnvironmentOverlay(
+  org: string,
+  env: string,
+  project: string,
+): Promise<void> {
+  await send(`${projectPath(org, env, project)}/overlay`, "DELETE");
+}
+
+// --- Org-level Environments — the place deploys land in: its
+// description (the whole-Environment PUT), and — each with its own write, so
+// that PUT can never reset them — its baseline protection, its eligibility,
+// and each Project's privilege grant. Org admins only. ---
+
+/** An org-level Environment. */
+export type OrgEnvironment = components["schemas"]["OrgEnvironmentDto"];
+/** The PUT body: the whole Environment, replaced. */
+export type PutOrgEnvironmentRequest = components["schemas"]["PutOrgEnvironmentRequest"];
+
+/** The caller may not read this org's Environments (403): reading needs Read
+ *  on the Org. */
+export class OrgEnvironmentsForbiddenError extends Error {
+  constructor(readonly org: string) {
+    super(`no read access to ${org}'s environments`);
+    this.name = "OrgEnvironmentsForbiddenError";
+  }
+}
+
+/**
+ * The org's Environments, by name (`GET /v1/orgs/{org}/environments`).
+ *
+ * `null` when the server has no org-Environment store (a 404, answered once
+ * the caller is authorized) — "this server has no org Environments", not
+ * "none registered".
+ */
+export async function listOrgEnvironments(org: string): Promise<OrgEnvironment[] | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/environments", {
+    params: { path: { org } },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 403) throw new OrgEnvironmentsForbiddenError(org);
+  if (error || !data) {
+    throw new Error(errorText(error) || "failed to load the org's environments");
+  }
+  return data;
+}
+
+/**
+ * One Environment (`GET /v1/orgs/{org}/environments/{env}`). `null` when the
+ * org has no Environment of that name, or the server has no org-Environment
+ * store (both are a 404).
+ */
+export async function getOrgEnvironment(org: string, env: string): Promise<OrgEnvironment | null> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/environments/{env}", {
+    params: { path: { org, env } },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 403) throw new OrgEnvironmentsForbiddenError(org);
+  if (error || !data) {
+    throw new Error(errorText(error) || `failed to load ${env} (${response.status})`);
+  }
+  return data;
+}
+
+/**
+ * Create or replace an Environment (`PUT /v1/orgs/{org}/environments/{env}`),
+ * org admins only. A full replace: send every field. The server's 400 is
+ * passed through verbatim — it is the answer to "why will this not save".
+ */
+export async function putOrgEnvironment(
+  org: string,
+  env: string,
+  body: PutOrgEnvironmentRequest,
+): Promise<OrgEnvironment> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/environments/{env}", {
+    params: { path: { org, env } },
+    body,
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not save ${env} (${response.status})`);
+  }
+  return data;
+}
+
+/** Delete an Environment (`DELETE /v1/orgs/{org}/environments/{env}`), org
+ *  admins only. */
+/** What a plain delete answers (409) while projects hold overlays, grants or
+ *  secrets in the Environment. */
+export type EnvironmentDeleteBlockers = components["schemas"]["EnvironmentDeleteBlockersDto"];
+
+/** Delete an org Environment. `null` once deleted; the blockers when a plain
+ *  delete was refused because projects hold overlays, grants or secrets in
+ *  it. `cascade` deletes those with it. Any other refusal throws. */
+export async function deleteOrgEnvironment(
+  org: string,
+  env: string,
+  cascade = false,
+): Promise<EnvironmentDeleteBlockers | null> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/environments/{env}", {
+    params: { path: { org, env }, query: cascade ? { cascade: true } : {} },
+  });
+  if (!error) return null;
+  if (response.status === 409 && isDeleteBlockers(error)) return error;
+  throw new Error(errorText(error) || `could not delete ${env} (${response.status})`);
+}
+
+/** A duplicate's answer: the new Environment, what was copied, and what was
+ *  not (the checklist). */
+export type DuplicateEnvironmentResult = components["schemas"]["DuplicateOrgEnvironmentResponse"];
+export type DuplicateEnvironmentRequest = components["schemas"]["DuplicateOrgEnvironmentRequest"];
+
+/** Copy an Environment under a new name (`POST …/environments/{env}/duplicate`),
+ *  org admins only, after a step-up. The old one is not changed. */
+export async function duplicateOrgEnvironment(
+  org: string,
+  env: string,
+  body: DuplicateEnvironmentRequest,
+): Promise<DuplicateEnvironmentResult> {
+  const res = await send(`${envPath(org, env)}/duplicate`, "POST", body);
+  return (await res.json()) as DuplicateEnvironmentResult;
+}
+
+/** The baseline PUT body. */
+export type PutProtectionRequest = components["schemas"]["PutEnvironmentProtectionRequest"];
+/** Which Projects may deploy into an Environment. */
+export type EnvironmentEligibility = components["schemas"]["EnvironmentEligibilityDto"];
+/** A Project's standing in one Environment: eligible, overlay, grant. */
+export type EnvironmentProject = components["schemas"]["EnvironmentProjectDto"];
+/** A Project's privileges in one Environment. */
+export type PrivilegeGrant = components["schemas"]["EnvironmentProjectPrivilegeGrantDto"];
+export type PutPrivilegeGrantRequest =
+  components["schemas"]["PutEnvironmentProjectPrivilegeGrantRequest"];
+
+/** Replace an Environment's baseline. Returns the Environment as stored. */
+export async function putEnvironmentProtection(
+  org: string,
+  env: string,
+  body: PutProtectionRequest,
+): Promise<OrgEnvironment> {
+  const res = await send(`${envPath(org, env)}/protection`, "PUT", body);
+  return (await res.json()) as OrgEnvironment;
+}
+
+/** Replace an Environment's eligibility. */
+export async function putEnvironmentEligibility(
+  org: string,
+  env: string,
+  body: EnvironmentEligibility,
+): Promise<EnvironmentEligibility> {
+  const res = await send(`${envPath(org, env)}/eligibility`, "PUT", body);
+  return (await res.json()) as EnvironmentEligibility;
+}
+
+/** Every Project holding an overlay or grant in an Environment. */
+export async function listEnvironmentProjects(
+  org: string,
+  env: string,
+): Promise<EnvironmentProject[]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/environments/{env}/projects", {
+    params: { path: { org, env } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `failed to list ${env}'s projects (${response.status})`);
+  }
+  return data;
+}
+
+/** Grant a Project privileges in an Environment (replaces any grant). */
+export async function putPrivilegeGrant(
+  org: string,
+  env: string,
+  project: string,
+  body: PutPrivilegeGrantRequest,
+): Promise<PrivilegeGrant> {
+  const res = await send(`${projectPath(org, env, project)}/privilege-grant`, "PUT", body);
+  return (await res.json()) as PrivilegeGrant;
+}
+
+/** Withdraw a Project's privilege grant. */
+export async function deletePrivilegeGrant(org: string, env: string, project: string): Promise<void> {
+  await send(`${projectPath(org, env, project)}/privilege-grant`, "DELETE");
+}

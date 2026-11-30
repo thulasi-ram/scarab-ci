@@ -13,7 +13,7 @@
 // unknown fields and unguarded optional ones by pattern, and "Try it" marks
 // the newest decisions at the draft's checkpoint as changed. Writes are kept
 // for the page load.
-import checkpoints from "./mock-policy-checkpoints.json";
+import checkpoints from "./policy-checkpoints.json";
 
 const now = Date.now();
 const min = 60_000;

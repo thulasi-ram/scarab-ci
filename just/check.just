@@ -93,7 +93,8 @@ conformance cel_rust:
 # workspace and finds no TypeScript: the Rust workspace, then the web UI from
 # its own directory. Both passes run and the recipe fails if either reports.
 # Findings kept on purpose are listed, with their reason, in
-# .deslop-please.allow; a new finding still fails.
+# .deslop-please.allow at the root and in ui/scarab-web-ui; a new finding
+# still fails.
 # Not part of `all` or CI: the tree has existing findings and CI does not
 # install the binary. Install with `cargo install deslop-please`.
 [doc('Architectural lints (deslop-please) on the Rust workspace and the web UI')]
@@ -105,5 +106,5 @@ slop:
     echo "==> Rust workspace"
     deslop-please --lang rust --allow .deslop-please.allow || status=1
     echo "==> ui/scarab-web-ui"
-    (cd ui/scarab-web-ui && deslop-please --lang ts) || status=1
+    (cd ui/scarab-web-ui && deslop-please --lang ts --allow .deslop-please.allow) || status=1
     exit $status

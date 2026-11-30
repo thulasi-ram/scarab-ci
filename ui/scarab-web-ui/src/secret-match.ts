@@ -4,6 +4,7 @@
 // answer, with no DOM: where a match lives, who gets it, the byte counter, and
 // what a refusal says. The pasted text never reaches this module's output.
 
+import type { MatchRefusal, SecretMatchAnswer } from "./api/client";
 import type { components } from "./api/schema";
 import { leakChecksOffText } from "./leak-checks";
 
@@ -20,9 +21,6 @@ export type SecretValueMatch = Extract<SecretMatch, { kind: "secret" }>;
 
 /** A forge or plugin connection whose credential occurs in the pasted text. */
 export type ConnectionMatch = Extract<SecretMatch, { kind: "connection" }>;
-
-/** `POST /v1/orgs/{org}/secrets/match`. */
-export type SecretMatchAnswer = Schemas["SecretMatchResponse"];
 
 /** The most a check takes, in UTF-8 bytes. */
 export const MAX_MATCH_BYTES = 4096;
@@ -131,19 +129,6 @@ export function searchedText(answer: SecretMatchAnswer): string {
     `${plural(s.connections, "connection", "connections")}.`
   );
 }
-
-/** A refused check: its status, and what the server's body said. */
-export type MatchRefusal = {
-  status: number;
-  /** The body's `code`: `rate_limited`, `step_up_required`, … */
-  code?: string;
-  /** The server's own message, when it sent one. */
-  message?: string;
-  /** For a 429: when the next check is allowed (unix ms). */
-  retryAt?: number;
-  /** The org checked against, for a refusal that names it. */
-  org?: string;
-};
 
 /** `14:05`, in the viewer's time zone. */
 function clockTime(ms: number): string {

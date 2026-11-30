@@ -4,8 +4,8 @@
 // dialog, and each change asks for its own passkey confirmation through the
 // client's step-up retry. 0 in either limit turns the check off for the org.
 import { createResource, createSignal, Show } from "solid-js";
-import { getLeakCheckLimits, setLeakCheckLimits } from "../api/client";
-import { leakChecksOff, limitsText, validateLimits, type LeakCheckLimits } from "../leak-checks";
+import { getLeakCheckLimits, setLeakCheckLimits, type LeakCheckLimits } from "../api/client";
+import { leakChecksOff, limitsText, validateLimits } from "../leak-checks";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input } from "./Field";
