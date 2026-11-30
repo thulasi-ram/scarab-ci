@@ -12,11 +12,13 @@
 //! Cheap by construction: the caller reads the run's journal once and hands it
 //! in; the view walks it only when the run has a gate.
 
+use serde::Serialize;
 use std::collections::HashMap;
+use utoipa::ToSchema;
 
 use scarab_engine::{AttemptOutcome, EventKind, EventPayload, StepRun, StepStatus};
 
-use crate::{AppState, GateResolutionDto};
+use crate::AppState;
 
 /// The gate facts of one step. Every field is `None` for a step with nothing
 /// to say.
@@ -27,7 +29,7 @@ pub(crate) struct StepGateView {
     /// wait timer runs out and the scheduler releases it (Unix ms).
     pub approval_release_at: Option<i64>,
     /// A waiting plugin gate's note on its open wait.
-    pub gate_note: Option<crate::GateNoteDto>,
+    pub gate_note: Option<crate::api::runs::run_gate_view::GateNoteDto>,
 }
 
 /// A gate step whose wait is open: `Pending`, every need `Succeeded`, and its
@@ -93,7 +95,7 @@ pub(crate) async fn step_gate_views(
         match st.db.gate_wait_note(&gate.run, &gate.step, &open.id).await {
             Ok(Some((note, at))) => {
                 views.entry(gate.step.0.clone()).or_default().gate_note =
-                    Some(crate::GateNoteDto { note, at: at.0 });
+                    Some(crate::api::runs::run_gate_view::GateNoteDto { note, at: at.0 });
             }
             Ok(None) => {}
             // A status line: the page renders without it.
@@ -123,4 +125,31 @@ pub(crate) async fn step_gate_views(
         }
     }
     views
+}
+
+/// A plugin's latest note on its gate's open wait.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GateNoteDto {
+    /// Text the plugin wrote, at most 1024 bytes. Shown as plain text.
+    pub note: String,
+    /// Unix-ms the note was stored.
+    pub at: i64,
+}
+
+/// How a gate's wait resolved: its `GateResolved` journal entry.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GateResolutionDto {
+    /// `true`: the gate passed and its dependents may run.
+    pub passed: bool,
+    /// Why — a timer elapsing, an expiry, a rejection's reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Unix-ms the verdict was journalled.
+    pub at: i64,
+    /// The gate Attempt the verdict closed (`a1`, `a2`, …).
+    pub attempt: String,
+    /// Who rejected it, for a rejection by request (`external:{step}` for an
+    /// external gate's token). Absent for a verdict the engine reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }

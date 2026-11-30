@@ -154,6 +154,9 @@ pub fn route_table() -> &'static [RouteEntry] {
 
 /// The single route list, registered on `routes`.
 fn route_list(routes: Routes) -> Routes {
+    use crate::api::runs::catalog::{list_pipelines, list_refs, pipeline_interface};
+    use crate::api::runs::create::{create_run, dispatch};
+    use crate::api::runs::read::{get_events, get_run, list_repo_runs, list_runs};
     use crate::step_up::ceremony;
     use crate::*;
     routes
