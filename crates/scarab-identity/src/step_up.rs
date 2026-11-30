@@ -531,6 +531,12 @@ pub trait StepUpStore: Send + Sync {
         confirmation: &StepUpConfirmation,
     ) -> Result<(), IdentityError>;
 
+    /// The confirmation `id`, whatever its kind or state. `None` if there
+    /// is none (never stored, revoked or reaped). The server reads the
+    /// passkey that signed a standing confirmation from it.
+    async fn get_confirmation(&self, id: &str)
+        -> Result<Option<StepUpConfirmation>, IdentityError>;
+
     /// Whether `principal` holds a live window confirmation made in session
     /// `session_hash` (`expires_at > now`).
     async fn has_window(
@@ -638,6 +644,17 @@ pub trait StepUpStore: Send + Sync {
         result_summary: Option<&str>,
         now_ms: i64,
     ) -> Result<bool, IdentityError>;
+
+    /// The requests still `executing` that were confirmed at or before
+    /// `confirmed_at_or_before_ms`, oldest first, at most `limit`: the
+    /// replay of each began and nothing settled it (the handler was dropped,
+    /// or the server stopped). The caller settles them with
+    /// [`finish_request`](Self::finish_request).
+    async fn requests_left_executing(
+        &self,
+        confirmed_at_or_before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<StepUpConfirmationRequest>, IdentityError>;
 
     /// How many live (pending, unexpired) requests `requester` holds.
     async fn pending_count(

@@ -17,8 +17,8 @@ use scarab_identity::{
     OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter,
     StepUpConfirmation, StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
     StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
-    StepUpConfirmationRequestState, StepUpStore, WebauthnChallenge, STEP_UP_WINDOW_MS,
-    WEBAUTHN_CHALLENGE_TTL_MS,
+    StepUpConfirmationRequestState, StepUpStore, WebauthnChallenge, STEP_UP_REQUEST_TTL_MS,
+    STEP_UP_WINDOW_MS, WEBAUTHN_CHALLENGE_TTL_MS,
 };
 use scarab_secrets::Sealer;
 use scarab_webauthn::{
@@ -203,17 +203,27 @@ impl StepUpService {
             .map_err(store_err)
     }
 
-    /// When this session's window closes, if one is open.
+    /// When this session's window closes, if one is open that
+    /// [`standing_confirmation`](Self::standing_confirmation) would honour:
+    /// a window whose passkey is gone or flagged is not shown as open.
     pub(crate) async fn window_expires_at(
         &self,
         session_hash: &str,
         principal: &str,
         now: i64,
     ) -> Result<Option<i64>, ApiError> {
-        self.confirmations
-            .window_expiry(session_hash, principal, now)
+        let Some((id, expires_at)) = self
+            .confirmations
+            .live_window(session_hash, principal, now)
             .await
-            .map_err(store_err)
+            .map_err(store_err)?
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .signed_by_usable_passkey(&id, principal)
+            .await?
+            .then_some(expires_at))
     }
 
     /// How many StepUpConfirmationRequests wait in `org`.
@@ -405,7 +415,9 @@ impl StepUpService {
     /// what it signed and record `event` (a `passkey.clone_suspected`; the
     /// count revoked is filled in here). The event is written even when the
     /// revoke fails, and the failure returned after it; the next use of the
-    /// flagged passkey revokes again.
+    /// flagged passkey revokes again, and until a revoke succeeds
+    /// [`standing_confirmation`](Self::standing_confirmation) refuses what
+    /// the passkey signed.
     async fn flagged_as_clone(
         &self,
         passkey_id: &str,
@@ -635,6 +647,14 @@ impl StepUpService {
     /// session, if one stands: a live window (left in place), or the
     /// unconsumed action confirmation for exactly `digest`, which this
     /// consumes — it covers one operation, once.
+    ///
+    /// A confirmation counts only while the passkey that signed it is still
+    /// the principal's and not flagged ([`signed_by_usable_passkey`](Self::signed_by_usable_passkey)).
+    /// Otherwise the answer is `None`, as if nothing stood, and the caller is
+    /// asked to step up again. Every operation that is let through on a
+    /// standing confirmation gets it from here, and
+    /// [`window_expires_at`](Self::window_expires_at) shows a window by the
+    /// same check.
     pub(crate) async fn standing_confirmation(
         &self,
         session_hash: &str,
@@ -643,19 +663,73 @@ impl StepUpService {
         digest: &[u8; 32],
         now: i64,
     ) -> Result<Option<String>, ApiError> {
-        match mode {
-            Mode::Window => Ok(self
+        let found = match mode {
+            Mode::Window => self
                 .confirmations
                 .live_window(session_hash, principal, now)
                 .await
                 .map_err(store_err)?
-                .map(|(id, _)| id)),
+                .map(|(id, _)| id),
             Mode::AlwaysAsk => self
                 .confirmations
                 .consume_action(session_hash, principal, digest, now)
                 .await
-                .map_err(store_err),
+                .map_err(store_err)?,
+        };
+        let Some(id) = found else {
+            return Ok(None);
+        };
+        Ok(self
+            .signed_by_usable_passkey(&id, principal)
+            .await?
+            .then_some(id))
+    }
+
+    /// Whether confirmation `id` of `principal` was signed by a passkey that
+    /// `principal` still holds and that is not flagged as a suspected clone.
+    ///
+    /// Removing or flagging a passkey revokes what it signed, but that
+    /// revoke can fail and leave the row in place. So the passkey is read
+    /// again here, each time a standing confirmation is about to be
+    /// honoured, and the confirmation is refused whatever became of the
+    /// revoke. A refused confirmation's passkey is revoked once more,
+    /// best-effort: the refusal does not depend on it.
+    ///
+    /// A store that cannot be read is an error, never a yes.
+    async fn signed_by_usable_passkey(&self, id: &str, principal: &str) -> Result<bool, ApiError> {
+        let Some(confirmation) = self
+            .confirmations
+            .get_confirmation(id)
+            .await
+            .map_err(store_err)?
+        else {
+            // Revoked or reaped since it was found.
+            return Ok(false);
+        };
+        let usable = confirmation.principal == principal
+            && self
+                .passkeys
+                .list(principal)
+                .await
+                .map_err(store_err)?
+                .iter()
+                .any(|p| p.id == confirmation.passkey_id && p.clone_suspected_at.is_none());
+        if usable {
+            return Ok(true);
         }
+        tracing::warn!(
+            confirmation = %id,
+            passkey = %confirmation.passkey_id,
+            "a standing step-up was signed by a passkey that is gone or flagged; refusing it"
+        );
+        if let Err(e) = self.revoke_for_passkey(&confirmation.passkey_id).await {
+            tracing::error!(
+                error = %e,
+                passkey = %confirmation.passkey_id,
+                "could not revoke the step-ups of a passkey that is gone or flagged"
+            );
+        }
+        Ok(false)
     }
 
     /// Record a refusal at the ceremony level (git-bug 69e06b5) — a caller
@@ -1246,5 +1320,174 @@ impl StepUpService {
         }
         self.record(event).await;
         finished.map(|_| ()).map_err(store_err)
+    }
+
+    /// Settle every request left `executing` for longer than
+    /// [`REQUEST_INTERRUPTED_AFTER_MS`]: the handler that replays a confirmed
+    /// request was dropped (the client went away, the server stopped) before
+    /// it reached [`finish_request`](Self::finish_request), so the row had
+    /// no end state and the log no end event. Returns how many it settled.
+    ///
+    /// Each one is settled as `failed` with a `request.failed` event
+    /// (`detail.reason` = `interrupted`, caller [`RETENTION_CALLER`]).
+    /// Whether the operation ran is not known, and the result says so.
+    ///
+    /// The event is written first, then the row is settled: logged, or left
+    /// `executing` for the next pass. A request whose outcome is already on
+    /// the log is settled to match that event and nothing more is written.
+    /// That covers a handler that recorded `request.executed` or
+    /// `request.failed` and then could not settle the row, and a pass of
+    /// this sweep that wrote its event and then could not.
+    ///
+    /// A handler gives its replay [`REQUEST_REPLAY_TIMEOUT_MS`], which is
+    /// shorter than the bound here, so no handler is still running a request
+    /// this settles.
+    ///
+    /// One request that cannot be settled is logged and the pass goes on to
+    /// the next.
+    ///
+    /// Takes the stores, not a service: the retention sweep holds them and
+    /// runs whether or not this process enforces step-up.
+    pub async fn settle_interrupted_requests(
+        requests: &dyn StepUpStore,
+        events: &dyn OrgSecurityEventLog,
+        now: i64,
+    ) -> Result<u64, IdentityError> {
+        let left = requests
+            .requests_left_executing(now - REQUEST_INTERRUPTED_AFTER_MS, INTERRUPTED_PER_PASS)
+            .await?;
+        let mut settled = 0;
+        for r in left {
+            match settle_interrupted(requests, events, &r, now).await {
+                Ok(true) => settled += 1,
+                Ok(false) => {
+                    tracing::error!(request = %r.id, "a step-up request left executing was settled by something else during the sweep");
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, request = %r.id, "a step-up request left executing could not be settled; the next pass tries again");
+                }
+            }
+        }
+        Ok(settled)
+    }
+}
+
+/// Settle one request left `executing`
+/// ([`StepUpService::settle_interrupted_requests`]). `false`: the row was
+/// no longer `executing` when it came to be settled.
+async fn settle_interrupted(
+    requests: &dyn StepUpStore,
+    events: &dyn OrgSecurityEventLog,
+    r: &StepUpConfirmationRequest,
+    now: i64,
+) -> Result<bool, IdentityError> {
+    if let Some(recorded) = recorded_outcome(events, r).await? {
+        let state = if recorded.kind == kind::REQUEST_EXECUTED {
+            StepUpConfirmationRequestState::Executed
+        } else {
+            StepUpConfirmationRequestState::Failed
+        };
+        let status = recorded.detail["status"]
+            .as_i64()
+            .and_then(|s| i32::try_from(s).ok());
+        let result = recorded.detail["result"].as_str();
+        return requests
+            .finish_request(&r.id, state, status, result, recorded.at)
+            .await;
+    }
+    let mut ev = event(
+        kind::REQUEST_FAILED,
+        &r.for_human,
+        RETENTION_CALLER.to_string(),
+        r.org.clone(),
+        now,
+    );
+    ev.op = Some(r.op.clone());
+    ev.target = r.summary["target"].as_str().map(str::to_string);
+    ev.confirmation_id = r.confirmation_id.clone();
+    ev.request_id = Some(r.id.clone());
+    ev.detail = serde_json::json!({
+        "status": null,
+        "result": INTERRUPTED_RESULT,
+        "reason": "interrupted",
+        "requested_by": r.summary["requester"].as_str().unwrap_or_default(),
+        "confirmed_by": r.confirmed_by,
+        "confirmed_at": r.confirmed_at,
+    });
+    events.append(&ev).await?;
+    requests
+        .finish_request(
+            &r.id,
+            StepUpConfirmationRequestState::Failed,
+            None,
+            Some(INTERRUPTED_RESULT),
+            now,
+        )
+        .await
+}
+
+/// How long after its confirmation a request still `executing` is taken as
+/// interrupted: [`STEP_UP_REQUEST_TTL_MS`], the bound the store's reap
+/// already uses to clear the sealed body of such a row. The handler stops
+/// its replay at [`REQUEST_REPLAY_TIMEOUT_MS`], before this, and settles the
+/// request itself; a row still `executing` this long has no handler.
+pub const REQUEST_INTERRUPTED_AFTER_MS: i64 = STEP_UP_REQUEST_TTL_MS;
+
+/// What the handler keeps of [`REQUEST_INTERRUPTED_AFTER_MS`] to record and
+/// settle a replay it stopped: two store writes, given a minute.
+const REPLAY_SETTLE_MARGIN_MS: i64 = 60 * 1000;
+
+/// How long a confirmed request's replay may run before its handler stops
+/// it and settles the request as failed: 4 minutes,
+/// [`REQUEST_INTERRUPTED_AFTER_MS`] less [`REPLAY_SETTLE_MARGIN_MS`]. The
+/// handler so settles its own request before the sweep may.
+pub const REQUEST_REPLAY_TIMEOUT_MS: i64 = REQUEST_INTERRUPTED_AFTER_MS - REPLAY_SETTLE_MARGIN_MS;
+
+/// The `caller` of an event the retention sweep writes.
+pub const RETENTION_CALLER: &str = "system:retention";
+
+/// The `result_summary` of a request settled as interrupted.
+const INTERRUPTED_RESULT: &str =
+    "interrupted before it finished; whether the operation ran is not known";
+
+/// The most interrupted requests one sweep pass settles. The rest wait for
+/// the next pass.
+const INTERRUPTED_PER_PASS: u32 = 100;
+
+/// How many events one page of [`recorded_outcome`] reads.
+const OUTCOME_PAGE: u32 = 200;
+
+/// The `request.executed` or `request.failed` already on the log for `r`,
+/// if its handler wrote one. Those events name the request's human as their
+/// subject and are written after the confirmation, so only that part of the
+/// log is read.
+async fn recorded_outcome(
+    events: &dyn OrgSecurityEventLog,
+    r: &StepUpConfirmationRequest,
+) -> Result<Option<SecurityEvent>, IdentityError> {
+    let mut filter = SecurityEventFilter {
+        subject: Some(r.for_human.clone()),
+        kinds: vec![
+            kind::REQUEST_EXECUTED.to_string(),
+            kind::REQUEST_FAILED.to_string(),
+        ],
+        from_at: r.confirmed_at,
+        limit: OUTCOME_PAGE,
+        ..Default::default()
+    };
+    loop {
+        let page = events.list(&filter).await?;
+        if let Some(found) = page
+            .iter()
+            .find(|e| e.request_id.as_deref() == Some(r.id.as_str()))
+        {
+            return Ok(Some(found.clone()));
+        }
+        match page.last() {
+            Some(last) if page.len() >= OUTCOME_PAGE as usize => {
+                filter.before_seq = Some(last.seq);
+            }
+            _ => return Ok(None),
+        }
     }
 }

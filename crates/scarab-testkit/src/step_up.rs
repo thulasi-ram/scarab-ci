@@ -329,6 +329,20 @@ impl StepUpStore for InMemoryStepUp {
         Ok(())
     }
 
+    async fn get_confirmation(
+        &self,
+        id: &str,
+    ) -> Result<Option<StepUpConfirmation>, IdentityError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .confirmations
+            .iter()
+            .find(|c| c.id == id)
+            .cloned())
+    }
+
     async fn has_window(
         &self,
         session_hash: &str,
@@ -564,6 +578,27 @@ impl StepUpStore for InMemoryStepUp {
         r.executed_at = Some(now_ms);
         r.sealed = None;
         Ok(true)
+    }
+
+    async fn requests_left_executing(
+        &self,
+        confirmed_at_or_before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<StepUpConfirmationRequest>, IdentityError> {
+        let state = self.state.lock().unwrap();
+        let mut left: Vec<StepUpConfirmationRequest> = state
+            .requests
+            .values()
+            .filter(|r| {
+                r.state == StepUpConfirmationRequestState::Executing
+                    && r.confirmed_at
+                        .is_some_and(|t| t <= confirmed_at_or_before_ms)
+            })
+            .cloned()
+            .collect();
+        left.sort_by(|a, b| a.confirmed_at.cmp(&b.confirmed_at).then(a.id.cmp(&b.id)));
+        left.truncate(limit as usize);
+        Ok(left)
     }
 
     async fn pending_count(

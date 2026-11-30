@@ -607,10 +607,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Orphaned PluginConnection credentials (git-bug 4711823).
             Some(secrets.clone()),
             // Step-up rows (ADR-0073): expired challenges and confirmations,
-            // settled requests after 30 days. Never the security event log.
+            // settled requests after 30 days. Nothing is deleted from the
+            // security event log; the sweep appends `request.failed` to it
+            // for a request left executing.
             Some((
                 pg.clone() as Arc<dyn scarab_identity::ChallengeStore>,
                 pg.clone() as Arc<dyn scarab_identity::StepUpStore>,
+                pg.clone() as Arc<dyn scarab_identity::OrgSecurityEventLog>,
             )),
             step_pods,
             // Expired OAuth authorization codes (ADR-0086 §7), when the

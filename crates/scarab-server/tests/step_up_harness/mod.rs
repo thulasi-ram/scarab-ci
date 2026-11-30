@@ -243,6 +243,13 @@ impl StepUpStore for FailingStepUp {
         self.inner.put_confirmation(c).await
     }
 
+    async fn get_confirmation(
+        &self,
+        id: &str,
+    ) -> Result<Option<StepUpConfirmation>, IdentityError> {
+        self.inner.get_confirmation(id).await
+    }
+
     async fn has_window(&self, s: &str, p: &str, now: i64) -> Result<bool, IdentityError> {
         self.inner.has_window(s, p, now).await
     }
@@ -338,6 +345,16 @@ impl StepUpStore for FailingStepUp {
         self.check("finish_request")?;
         self.inner
             .finish_request(id, state, status, summary, now)
+            .await
+    }
+
+    async fn requests_left_executing(
+        &self,
+        confirmed_at_or_before: i64,
+        limit: u32,
+    ) -> Result<Vec<StepUpConfirmationRequest>, IdentityError> {
+        self.inner
+            .requests_left_executing(confirmed_at_or_before, limit)
             .await
     }
 

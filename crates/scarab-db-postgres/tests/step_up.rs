@@ -871,6 +871,22 @@ async fn reaping_drops_dead_rows_and_dead_bodies_only() {
         .await
         .unwrap();
 
+    // Only the row still executing past the bound is handed to the server
+    // to settle; a settled one and one confirmed later are not.
+    let left = |before: i64| {
+        let db = &db;
+        async move {
+            db.requests_left_executing(before, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(left(now - 5 * 60 * 1000).await, vec!["stuck".to_string()]);
+    assert!(left(now - 7 * 60 * 1000).await.is_empty());
+
     assert_eq!(db.reap(now, cutoff).await.unwrap(), 1 + 2);
     assert!(
         db.window_expiry("s1", "amy", now).await.unwrap().is_some(),
@@ -1061,12 +1077,19 @@ async fn delete_for_passkey_revokes_only_what_it_signed() {
     ] {
         db.put_confirmation(&c).await.unwrap();
     }
+    // The server reads the signing passkey from the stored row.
+    assert_eq!(
+        db.get_confirmation("w1").await.unwrap(),
+        Some(mine("w1", "s1", ConfirmationKind::Window, false))
+    );
+    assert_eq!(db.get_confirmation("nope").await.unwrap(), None);
     assert_eq!(
         db.delete_standing_confirmations_for_passkey("pk-gone")
             .await
             .unwrap(),
         3
     );
+    assert_eq!(db.get_confirmation("w1").await.unwrap(), None);
     assert_eq!(
         db.live_window("s1", "amy", 20).await.unwrap().map(|w| w.0),
         Some("other".to_string())
