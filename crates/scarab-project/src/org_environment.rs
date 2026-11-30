@@ -339,7 +339,7 @@ pub struct EnvironmentProtectionRules {
     pub approvers: Vec<String>,
     /// Ref globs (`*` wildcards) a deploy's symbolic ref must match. Empty
     /// means **any** ref — which is why two layers are never intersected
-    /// (see [`AllowedRefConstraint`]).
+    /// (see [`AllowedRefConstraint`](crate::AllowedRefConstraint)).
     pub allowed_refs: Vec<String>,
     /// A minimum wait (seconds) on the Environment approval gate, counted
     /// on the gate's own wait clock (ADR-0078 §4). It applies only with
@@ -349,7 +349,7 @@ pub struct EnvironmentProtectionRules {
     pub require_reason: bool,
     /// The Environment approval gate's settings (ADR-0078 §3). **Baseline
     /// only**: an overlay holds the default here, stores nothing for it, and
-    /// [`effective_protection`] reads the baseline's alone.
+    /// [`effective_protection`](crate::effective_protection) reads the baseline's alone.
     pub approval_gate: ApprovalGateRules,
 }
 

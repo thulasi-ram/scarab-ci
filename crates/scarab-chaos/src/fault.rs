@@ -56,10 +56,10 @@ pub struct NodePause {
     /// planned from (the Kubernetes default when the record had none).
     #[serde(default)]
     pub grace_secs: u64,
-    /// The freeze had to last longer than this ([`pause_floor_secs`]).
+    /// The freeze had to last longer than this ([`pause_floor_secs`](crate::scenario::pause_floor_secs)).
     #[serde(default)]
     pub floor_secs: u64,
-    /// How long the pause was planned for ([`pause_secs`]).
+    /// How long the pause was planned for ([`pause_secs`](crate::scenario::pause_secs)).
     pub planned_secs: u64,
     /// `docker inspect` said `State.Paused = true` after the pause.
     pub paused: bool,

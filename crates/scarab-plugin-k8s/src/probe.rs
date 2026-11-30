@@ -39,7 +39,7 @@
 //! the deadline"; a CNI that never enforces still fails, at the deadline.
 //!
 //! The probe proves one node, once. So every Plugin Pod also runs the
-//! plugin-side checks itself, as an initContainer ([`self_check_container`])
+//! plugin-side checks itself, as an initContainer ([`self_check_container`](crate::objects::self_check_container))
 //! before the Plugin starts — on its own node, at its own start — so the
 //! window before enforcement lands is the self-check's, never the Plugin's.
 //! Both run the SAME loop ([`plugin_check_fns`]' `until_isolated`), so they
@@ -47,7 +47,7 @@
 //! initContainer lacks (it has no canary).
 //!
 //! Each Pod prints `SCARAB_PROBE <check> <reached|unreached|unknown>` lines;
-//! the runtime reads their logs and [`assess`]es them. Pure: tested without a
+//! the runtime reads their logs and [`assess`](crate::probe_protocol::assess)es them. Pure: tested without a
 //! cluster.
 
 use std::collections::BTreeMap;
@@ -234,7 +234,7 @@ pub fn plugin_probe_pod(
 ) -> Pod {
     let mut labels = probe_labels(nonce, PROBE_ROLE_PLUGIN);
     labels.insert(LABEL_PLUGIN_WORKLOAD.to_string(), "true".to_string());
-    // The exit status is not the verdict: the runtime [`assess`]es the
+    // The exit status is not the verdict: the runtime [`assess`](crate::probe_protocol::assess)es the
     // printed pass, so a missing line fails closed as well.
     let script = format!(
         r#"{fns}
