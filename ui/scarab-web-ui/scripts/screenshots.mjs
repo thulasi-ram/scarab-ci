@@ -1,4 +1,4 @@
-// The committed UI screenshots, captured from the mock UI (src/mock.ts, the
+// The committed UI screenshots, captured from the mock UI (src/mock/, the
 // "acme" fixture) with Playwright. `just docs screenshots` runs it.
 //
 //   node scripts/screenshots.mjs           # capture: overwrite every committed screenshot
@@ -35,7 +35,7 @@ const CLOCK = new Date("2026-07-22T12:00:00Z");
 const THEME = "light";
 const PALETTE = "mono";
 
-// The run the README's run view shows (RUN_ID in src/mock.ts).
+// The run the README's run view shows (RUN_ID in src/mock/runs.ts).
 const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
 
 const SHOTS = [

@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { components } from "./api/schema";
 import fixture from "../../../crates/scarab-server/tests/fixtures/effective_protection_cases.json";
-import { effectiveOf } from "./mock";
+import { effectiveOf } from "./mock/environments";
 
 type RulesDto = components["schemas"]["EnvironmentProtectionRulesDto"];
 type OverlayDto = components["schemas"]["EnvironmentProjectOverlayDto"];

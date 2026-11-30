@@ -1,5 +1,5 @@
 // TEST-ONLY event builders: RunEvent values shaped exactly as the events SSE
-// serializes them (see api/streams.ts `RunEvent` and the fixture in mock.ts —
+// serializes them (see api/streams.ts `RunEvent` and the fixtures in mock/ —
 // `kind` is a bare string for unit variants or a single-key tagged object).
 // Imported by the *.test.ts suites only; never bundled into the app.
 import type { RunEvent } from "./api/client";

@@ -21,7 +21,7 @@ import {
   environmentGateLabel,
   isEnvironmentApprovalGate,
 } from "./gates";
-import { mockRuns } from "./mock";
+import { mockRuns } from "./mock/runs";
 
 const gate = (id: string, status: string, kind = "manual", needs: string[] = []) => ({
   id,

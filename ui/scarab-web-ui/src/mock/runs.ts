@@ -1,0 +1,677 @@
+// Runs in the mock: the run ids, the Run-Pipeline launcher's catalog, the
+// dashboard's repos and runs, per-repo strips, manifests, the plain run detail,
+// the GATES and ENVIRONMENT GATE runs, and the schedules.
+import { mockStepKey } from "./step-keys";
+import {
+  type RefusedRunDto,
+  type RunManifestDto,
+  type RunStatusDto,
+  type RunSummaryDto,
+  type ScheduleDto,
+  ago,
+  min,
+  now,
+} from "./base";
+
+export const RUN_ID = "0190f8a2000071fb8c0011223344aabb";
+// The RICH run — the Playwright walkthrough fixture: two versions (a
+// RunRerunRequested boundary with superseded/shadowed attempts), a shared
+// service + a docked sidecar, a pending manual gate, an artifact.
+export const RICH_RUN_ID = "0190f8a2000071fb8c0099887766ccdd";
+// The GATES run: one Deploy Run showing every external gate
+// state — waiting, passed, failed with a reason. At
+// /acme/edge-gateway/runs/<id>.
+export const GATES_RUN_ID = "0190f8a2000071fb8c00d3e9107a1616";
+// The ENVIRONMENT GATE run: a deploy into production with a plain QA gate
+// and the approval gate production added. /acme/scarab/runs/<id>.
+export const ENV_GATE_RUN_ID = "0190f8a2000071fb8c00e7a9b0c1d2e3";
+// The MATRIX run: a failed plan over a cluster × phase matrix. Two cells
+// failed (one on both of its tries, after waiting for a node), so the summary
+// line names two root failures. /acme/scarab/runs/<id>.
+export const MATRIX_RUN_ID = "0190f8a2000071fb8c00f00d4a7b1c33";
+// The RETRIES run: a live run whose `unit` step passed on its third try and
+// whose `e2e` step passed on its sixth, with cleared Pod conditions on
+// earlier tries, two matrix cells waiting for a node right now, and artifacts
+// that earlier tries also wrote. /acme/scarab/runs/<id>.
+export const RETRIES_RUN_ID = "0190f8a2000071fb8c00a11c3e5d7f34";
+
+// ── Run pipeline launcher ─────────────────────────────────────────────────
+// The manual catalog at any ref: `release` takes a spread of typed inputs,
+// `deploy` a few, `docs` none, and one file that does not parse.
+export const MOCK_PIPELINE_SHA = "7c2e91d4b0a1f6e3c58d92a7b4e0f1c3d2a9b8e7";
+export const MOCK_REFS = [
+  { name: "main", kind: "branch", short_sha: MOCK_PIPELINE_SHA.slice(0, 7) },
+  { name: "feature/shared-postgres", kind: "branch", short_sha: "4be1f2a" },
+  { name: "v0.8.0", kind: "tag", short_sha: "c0790f1" },
+];
+export const mockCatalog = [
+  { name: "ci", manual: true, api: false },
+  { name: "release", manual: true, api: true },
+  { name: "deploy", manual: true, api: false },
+  { name: "docs", manual: true, api: false },
+  { name: "nightly-bench", manual: false, api: false, error: "line 14: unknown key `timout` (did you mean `timeout`?)" },
+];
+export const mockInputs: Record<string, unknown[]> = {
+  release: [
+    { name: "version", type: "string", required: true, description: "Semver of the release, without the leading v." },
+    { name: "channel", type: "choice", required: true, options: ["stable", "beta", "nightly"], description: "Where the images are published." },
+    { name: "platforms", type: "choice", required: false, default: "linux/amd64,linux/arm64", options: ["linux/amd64", "linux/arm64", "linux/amd64,linux/arm64"] },
+    { name: "parallelism", type: "number", required: false, default: 4, description: "Build jobs run at once." },
+    { name: "sign_images", type: "boolean", required: false, default: true, description: "Sign every pushed image with the release key." },
+    { name: "dry_run", type: "boolean", required: false, default: false, description: "Build and test, push nothing." },
+    { name: "notes", type: "string", required: false, default: "", description: "Extra text for the GitHub Release body." },
+  ],
+  deploy: [
+    { name: "environment", type: "choice", required: true, options: ["staging", "production"] },
+    { name: "image_tag", type: "string", required: true },
+    { name: "canary", type: "boolean", required: false, default: false },
+  ],
+};
+
+// ── /v1/repos (dashboard: first 4 → "most active" cards; count → "repos · 7")
+export const proj = (project: string, mins: number | null) => ({
+  org: "acme",
+  project,
+  name: project,
+  owner: "acme",
+  repo_url: `https://github.com/acme/${project}`,
+  connection_id: "gh-acme",
+  last_run_at: mins == null ? null : ago(mins * 60000),
+  unreachable_since: null as number | null,
+});
+export const projects = [
+  proj("scarab", 3),
+  proj("orders-api", 21),
+  proj("inventory-svc", 48),
+  proj("edge-gateway", 120),
+  proj("billing", 9),
+  // Removed from the GitHub App's installation two days ago: kept, and
+  // marked unreachable on its page, the org page and Connections.
+  { ...proj("messaging", 300), unreachable_since: ago(2 * 24 * 60 * 60000) },
+  proj("scarab-infra", null),
+];
+
+// ── /v1/runs (dashboard inbox = 2 suspended + 1 running with a reached gate) ─
+const summary = (
+  o: Partial<RunSummaryDto> & Pick<RunSummaryDto, "id" | "status">,
+): RunSummaryDto => ({
+  duration_ms: 0,
+  created_at: ago(60000),
+  deploy: false,
+  ...o,
+});
+export const runs = [
+  summary({
+    id: "01984f10a1b24c7e8f0012ab34cd56ef",
+    status: "suspended",
+    org: "acme",
+    project: "scarab",
+    created_at: ago(12 * 60000),
+    waiting_gates: [{ step: "approve", key: mockStepKey("approve"), kind: "manual", since: ago(10 * 60000) }],
+    waiting_for: { step: "approve", kind: "manual" },
+  }),
+  summary({
+    id: "01984f22bb334d8e9a1122cd44ef6600",
+    status: "suspended",
+    org: "acme",
+    project: "billing",
+    created_at: ago(27 * 60000),
+    waiting_gates: [{ step: "release", key: mockStepKey("release"), kind: "manual", since: ago(20 * 60000) }],
+    waiting_for: { step: "release", kind: "environment_approval" },
+  }),
+  // git-bug c489346: a gate holds only its dependents, so this run is still
+  // `running` (its `version` sibling runs) while its `approve` gate waits.
+  summary({
+    id: "01984f35cc445e9fab2233de55f07711",
+    status: "running",
+    org: "acme",
+    project: "orders-api",
+    created_at: ago(6 * 60000),
+    waiting_gates: [{ step: "approve", key: mockStepKey("approve"), kind: "manual", since: ago(4 * 60000) }],
+  }),
+  // A running run with no reached gate: not in the inbox.
+  summary({
+    id: "01984f40dd556fa0bc3344ef66018822",
+    status: "running",
+    org: "acme",
+    project: "inventory-svc",
+    created_at: ago(2 * 60000),
+  }),
+];
+/** The `/v1/runs` fixture, for no-DOM tests of what the dashboard derives. */
+export { runs as mockRuns };
+
+// ── per-repo run strips (dashboard cards) — status+duration_ms drive bars ────
+// Tune succeeded/failed ratios to the "N% pass" shown per card.
+// Headlines for the filler runs, so every row reads like a real one.
+const STRIP_TITLES = [
+  "Retry flaky upload in the artifact step",
+  "Bump tokio to 1.41",
+  "Cache cargo registry between runs",
+  "Split integration tests by crate",
+  "Pin the base image by digest",
+  "Fix timezone in the nightly report",
+  "Drop the unused staging secret",
+];
+export const strip = (pattern: string, first = 120): { runs: RunSummaryDto[] } =>
+  ({
+    runs: pattern.split("").map((c, i) => ({
+      id: `r${i}`,
+      run_number: first - i,
+      sha: (0x9e3779b1 * (first - i)).toString(16).padStart(8, "0").slice(-7) + "0".repeat(33),
+      trigger_kind: "push",
+      trigger_title: STRIP_TITLES[i % STRIP_TITLES.length],
+      // Pushes land on main, with every fourth on a feature branch, by one
+      // of three people, so a row names its branch and its author.
+      git_ref: i % 4 === 1 ? "refs/heads/feat/cache-registry" : "refs/heads/main",
+      actor: ["a.kim", "m.diaz", "j.rao"][i % 3],
+      status: c === "x" ? "failed" : c === "c" ? "cancelled" : "succeeded",
+      ...(c === "x" ? { failed_step: "test", failed_steps_count: 1 } : {}),
+      duration_ms: 40000 + ((i * 37) % 11) * 22000,
+      created_at: ago((i + 1) * 900000),
+      // Every third run is a deploy — marked `deploy: true`, with an
+      // `environment:` — so the runs list's pipeline/environment/deploys
+      // filters have something to offer.
+      pipeline: i % 3 === 2 ? "deploy" : "ci",
+      deploy: i % 3 === 2,
+      ...(i % 3 === 2 ? { environment: i % 2 ? "production" : "staging" } : {}),
+    })),
+  });
+// Two of scarab's runs were started by its nightly schedule (trigger kind
+// `cron`, titled with the expression, as the server records them), so the
+// Runs tab's scheduled filter and the Schedules tab's Runs link have rows.
+const scarabRuns = strip("ooxooooxooxooo");
+for (const i of [3, 7]) {
+  Object.assign(scarabRuns.runs[i]!, {
+    trigger_kind: "cron",
+    trigger_title: "0 2 * * *",
+    pipeline: "nightly",
+    actor: null,
+  });
+}
+// The newest of scarab's runs, above the filler: pull request #131 pushed
+// three times (each newer push cancelled the Run before it), a deploy held
+// at its Environment's approval, a Run held at a manual gate, and a failed
+// Run whose two plan cells failed. The last three open the run fixtures
+// below; the pull request #131 Runs have no run page in the mock.
+const pr131 = (o: Partial<RunSummaryDto> & Pick<RunSummaryDto, "id" | "status">): RunSummaryDto => ({
+  trigger_kind: "pull_request",
+  git_ref: "refs/pull/131/head",
+  pr_number: 131,
+  origin_pr_base: "main",
+  origin_pr_head: "feat/shared-postgres",
+  actor: "a.kim",
+  trigger_title: "Wire shared postgres into the integration suite",
+  duration_ms: 0,
+  created_at: 0,
+  pipeline: "ci",
+  deploy: false,
+  ...o,
+});
+scarabRuns.runs.unshift(
+  pr131({
+    id: "0190f8a2000071fb8c00c0ffee000003",
+    status: "running",
+    run_number: 155,
+    sha: "e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5",
+    created_at: ago(90_000),
+  }),
+  pr131({
+    id: "0190f8a2000071fb8c00c0ffee000002",
+    status: "cancelled",
+    run_number: 154,
+    sha: "d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4",
+    duration_ms: 70_000,
+    created_at: ago(4 * 60_000),
+    replaced_by: "0190f8a2000071fb8c00c0ffee000003",
+  }),
+  pr131({
+    id: "0190f8a2000071fb8c00c0ffee000001",
+    status: "cancelled",
+    run_number: 153,
+    sha: "c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3",
+    duration_ms: 95_000,
+    created_at: ago(7 * 60_000),
+    replaced_by: "0190f8a2000071fb8c00c0ffee000002",
+  }),
+  pr131({
+    id: ENV_GATE_RUN_ID,
+    status: "suspended",
+    run_number: 152,
+    trigger_kind: "push",
+    git_ref: "refs/heads/main",
+    pr_number: null,
+    origin_pr_base: null,
+    origin_pr_head: null,
+    trigger_title: "Deploy 7c1e2d4 to production",
+    sha: "7c1e2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+    created_at: ago(5 * 60_000),
+    pipeline: "deploy",
+    deploy: true,
+    environment: "production",
+    waiting_for: { step: "environment-approval", kind: "environment_approval" },
+  }),
+  pr131({
+    id: RICH_RUN_ID,
+    status: "suspended",
+    run_number: 147,
+    sha: "7c2e91d04b8a3f5e6d1c0b9a87654321fedcba98",
+    created_at: ago(9 * 60_000),
+    pipeline: "release",
+    waiting_for: { step: "approve", kind: "manual" },
+  }),
+  pr131({
+    id: MATRIX_RUN_ID,
+    status: "failed",
+    run_number: 33,
+    git_ref: "refs/pull/2949/head",
+    pr_number: 2949,
+    origin_pr_base: "develop",
+    origin_pr_head: "feature/cluster-module",
+    actor: "thulasi",
+    trigger_title: "Smoke-run the plan pipelines on the new cluster module",
+    sha: "15f2297b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f",
+    duration_ms: 11 * 60_000,
+    created_at: ago(12 * 60_000),
+    pipeline: "tofu-plan",
+    failed_step: "plan[cluster=treebo-production,phase=aws-post-cluster]",
+    failed_steps_count: 2,
+  }),
+);
+export const repoRuns: Record<string, ReturnType<typeof strip>> = {
+  scarab: scarabRuns, // ~64% pass window near the older tail
+  "orders-api": strip("oxooxooxooooo"),
+  "inventory-svc": strip("oxoxooxxooxoo"), // ~50%
+  "edge-gateway": strip("ooooooooxoooo"), // ~93%
+  // matches its last_run_at: null above — the empty-state repo (ponder scene)
+  "scarab-infra": { runs: [] },
+};
+// A gentler pass mix so the shown percentages land ~64/64/50/93 like the
+// original: recompute deterministically by fixed strings above (close enough).
+
+// ── run manifests (`GET /v1/runs/{id}/manifest`) ───────────────────────────
+// The Pipeline file each run was created from, as recorded at creation. The
+// matrix run invokes the clone library; the retries run predates recording,
+// and any other run answers the same way.
+export const runManifests: Record<string, RunManifestDto> = {
+  [RUN_ID]: {
+    recorded: true,
+    path: ".scarab/ci.yaml",
+    sha: "3f9a1c2d9e8b7a6c5d4e3f2a1b0c9d8e4f5a6b7c",
+    source: `name: ci
+on:
+  push: { branches: [main] }
+  pull_request: {}
+steps:
+  - id: clone
+    image: alpine/git:2.45.2
+    command: [git, clone, --depth=1, "\${{ event.clone_url }}", /workspace/src]
+  - id: build
+    image: rust:1.97
+    needs: [clone]
+    command: [cargo, build, --release, --locked]
+  - id: test
+    image: rust:1.97
+    needs: [build]
+    command: [cargo, nextest, run, --workspace]
+`,
+    invoked: [],
+  },
+  [MATRIX_RUN_ID]: {
+    recorded: true,
+    path: ".scarab/tofu-plan.yaml",
+    sha: "15f2297b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f",
+    source: `name: tofu-plan
+on:
+  pull_request: { branches: [develop] }
+steps:
+  - id: checkout
+    invoke: lib:scarab-ci::source::clone
+    with: { depth: "1" }
+  - id: plan
+    image: ghcr.io/opentofu/opentofu:1.8.3
+    needs: [checkout]
+    matrix:
+      cluster: [superhero-tools-common, treebo-production, treebo-staging]
+      phase: [aws-cluster, aws-post-cluster]
+    retry: { attempts: 2 }
+    command:
+      - sh
+      - -c
+      - |
+        cd live/\${{ matrix.cluster }}/\${{ matrix.phase }}
+        tofu init -input=false
+        tofu plan -input=false -out=/scarab/artifacts/plan.bin
+`,
+    invoked: [
+      {
+        kind: "library",
+        name: "scarab-ci::source::clone",
+        source: "github.com/scarab-ci/source//clone.yaml@ac8c661a4e0f3b2d9c7a5e1f0b6d4c2a8e9f7b13",
+        content_hash: "9d4b1e7c3a2f8e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d",
+        steps: ["checkout/git"],
+      },
+    ],
+  },
+  [RETRIES_RUN_ID]: { recorded: false, invoked: [] },
+};
+
+// ── run detail ──────────────────────────────────────────────────────────────
+export const runStatus: RunStatusDto = {
+  id: RUN_ID,
+  status: "running",
+  run_number: 142,
+  pipeline: "ci",
+  trigger_title: "Add exponential backoff to step retries",
+  origin_pr_base: null,
+  params: {},
+  // A live run is not on the retention clock at all (a non-terminal
+  // run is never GC-eligible), so no expiry is promised and nothing is pinned.
+  snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  steps: [
+    {
+      id: "clone",
+      status: "succeeded",
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        { id: "a1", started_at: ago(325000), finished_at: ago(298000), failed: false, outcome: "succeeded" },
+      ],
+    },
+    {
+      id: "build",
+      status: "succeeded",
+      attempts: 2,
+      needs: ["clone"],
+      attempt_list: [
+        { id: "a1", started_at: ago(297000), finished_at: ago(260000), failed: true, failure: "step", outcome: "failed" },
+        { id: "a2", started_at: ago(250000), finished_at: ago(190000), failed: false, outcome: "succeeded" },
+      ],
+    },
+    {
+      id: "test",
+      status: "running",
+      attempts: 1,
+      needs: ["build"],
+      attempt_list: [{ id: "a1", started_at: ago(190000), finished_at: null, failed: false, outcome: "running" }],
+    },
+  ],
+};
+
+// events (text/event-stream body) — trigger provenance + step timing.
+export const sse = (run: string) => (at: number, kind: unknown) =>
+  `data: ${JSON.stringify({ version: 1, run, at, kind })}\n\n`;
+const ev = sse(RUN_ID);
+export const eventsBody = [
+  ev(ago(330000), {
+    Raw: {
+      trigger: {
+        event: {
+          kind: "pull_request",
+          actor: "a.kim",
+          branch: "main",
+          ref: "refs/heads/feature",
+          sha: "3f9a1c2d9e8b7a6c5d4e3f2a1b0c9d8e",
+          repo: { owner: "acme", name: "scarab" },
+          pr: 128,
+        },
+      },
+    },
+  }),
+  ev(ago(325000), { AttemptStarted: { step: "clone", attempt: "a1" } }),
+  ev(ago(298000), { AttemptFinished: { step: "clone", attempt: "a1" } }),
+  ev(ago(297000), { AttemptStarted: { step: "build", attempt: "a1" } }),
+  ev(ago(260000), { AttemptFinished: { step: "build", attempt: "a1", failure: "step" } }),
+  ev(ago(250000), { AttemptStarted: { step: "build", attempt: "a2" } }),
+  ev(ago(190000), { AttemptFinished: { step: "build", attempt: "a2" } }),
+  ev(ago(190000), { AttemptStarted: { step: "test", attempt: "a1" } }),
+].join("");
+
+// ── the GATES run ──────────────────────────────────────────────
+//   bump        ✓ → live        external gate WAITING
+//   bump-canary ✓ → live-canary external gate PASSED (with a reason)
+//   bump-eu     ✓ → live-eu     external gate FAILED (released with passed:false)
+//   smoke       needs live (not reached)
+const externalGate = (id: string, needs: string, status: string, a1: number, outcome: string) => ({
+  id,
+  status,
+  attempts: 1,
+  needs: [needs],
+  gate: "external",
+  attempt_list: [
+    {
+      id: "a1",
+      started_at: ago(a1),
+      // A gate that still waits has not finished; a resolved one closed a minute in.
+      finished_at: outcome === "running" ? null : ago(a1) + 60_000,
+      failed: outcome === "failed",
+      ...(outcome === "failed"
+        ? { failure: "gate", failure_detail: "ImagePullBackOff: sha-a1b2c3d not found in registry" }
+        : {}),
+      outcome,
+    },
+  ],
+});
+const gatesBump = (id: string, at: number) => ({
+  id,
+  // The step that changes what is live — its pipeline marks it `deploy: true`.
+  deploy: true,
+  status: "succeeded",
+  attempts: 1,
+  needs: [],
+  attempt_list: [{ id: "a1", started_at: ago(at), finished_at: ago(at) + 50_000, failed: false, outcome: "succeeded" }],
+});
+export const gatesRunStatus: RunStatusDto = {
+  id: GATES_RUN_ID,
+  status: "suspended",
+  run_number: 58,
+  pipeline: "deploy",
+  trigger_title: "Deploy sha-a1b2c3d to production",
+  origin_pr_base: null,
+  params: {},
+  snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  steps: [
+    gatesBump("bump", 5 * min),
+    externalGate("live", "bump", "pending", 4 * min, "running"),
+    gatesBump("bump-canary", 5 * min),
+    {
+      ...externalGate("live-canary", "bump-canary", "succeeded", 4 * min, "succeeded"),
+      gate_resolution: {
+        passed: true,
+        reason: "sha-a1b2c3d live on edge-canary: Healthy · Synced",
+        at: ago(3 * min),
+        attempt: "a1",
+      },
+    },
+    gatesBump("bump-eu", 5 * min),
+    {
+      ...externalGate("live-eu", "bump-eu", "failed", 4 * min, "failed"),
+      gate_resolution: {
+        passed: false,
+        reason: "ImagePullBackOff: sha-a1b2c3d not found in registry",
+        at: ago(2 * min),
+        attempt: "a1",
+      },
+    },
+    { id: "smoke", status: "pending", attempts: 0, needs: ["live"], attempt_list: [] },
+  ],
+};
+const gev = sse(GATES_RUN_ID);
+export const gatesEventsBody = [
+  gev(ago(5 * min + 5000), {
+    Raw: {
+      trigger: {
+        event: {
+          kind: "manual",
+          actor: "a.kim",
+          branch: "main",
+          ref: "refs/heads/main",
+          sha: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+          repo: { owner: "acme", name: "edge-gateway" },
+        },
+      },
+    },
+  }),
+  ...["bump", "bump-canary", "bump-eu"].flatMap((s) => [
+    gev(ago(5 * min), { AttemptStarted: { step: s, attempt: "a1" } }),
+    gev(ago(4 * min + 10000), { AttemptFinished: { step: s, attempt: "a1" } }),
+    gev(ago(4 * min + 9000), { StepTransitioned: { step: s, from: "Running", to: "Succeeded" } }),
+  ]),
+  ...["live", "live-canary", "live-eu"].map((s) =>
+    gev(ago(4 * min), { AttemptStarted: { step: s, attempt: "a1" } }),
+  ),
+  gev(ago(3 * min), { AttemptFinished: { step: "live-canary", attempt: "a1" } }),
+  gev(ago(3 * min), {
+    GateResolved: {
+      step: "live-canary",
+      attempt: "a1",
+      passed: true,
+      reason: "sha-a1b2c3d live on edge-canary: Healthy · Synced",
+    },
+  }),
+  gev(ago(2 * min), { AttemptFinished: { step: "live-eu", attempt: "a1", failure: "gate" } }),
+  gev(ago(2 * min), {
+    GateResolved: {
+      step: "live-eu",
+      attempt: "a1",
+      passed: false,
+      reason: "ImagePullBackOff: sha-a1b2c3d not found in registry",
+    },
+  }),
+].join("");
+
+// ── the ENVIRONMENT GATE run ────────────────────────────────────────────────
+//   build ✓ → qa (plain manual gate, waiting) → smoke
+//         ✓ → environment-approval (added by production, waiting) → ship (deploy)
+// Approving `qa` releases it. Approving `environment-approval` records the
+// approval and answers that the wait timer releases it in five minutes.
+const envGate = (id: string, approval: boolean, extra: Record<string, unknown> = {}) => ({
+  id,
+  status: "pending",
+  attempts: 1,
+  needs: ["build"],
+  gate: "manual",
+  ...(approval ? { environment_approval_gate: true } : {}),
+  attempt_list: [{ id: "a1", started_at: ago(3 * min), finished_at: null, failed: false, outcome: "running" }],
+  ...extra,
+});
+export const envGateRunStatus: RunStatusDto = {
+  id: ENV_GATE_RUN_ID,
+  status: "suspended",
+  run_number: 152,
+  pipeline: "deploy",
+  trigger_title: "Deploy 7c1e2d4 to production",
+  origin_pr_base: null,
+  params: {},
+  snapshot_retention: { retention_days: 14, expired: false, pinned: false },
+  environment: { name: "production", display_name: "Production" },
+  steps: [
+    {
+      id: "build",
+      status: "succeeded",
+      attempts: 1,
+      needs: [],
+      attempt_list: [
+        { id: "a1", started_at: ago(5 * min), finished_at: ago(3 * min + 10000), failed: false, outcome: "succeeded" },
+      ],
+    },
+    envGate("qa", false),
+    { id: "smoke", status: "pending", attempts: 0, needs: ["qa"], attempt_list: [] },
+    envGate("environment-approval", true, {
+      origin: [{ kind: "environment", name: "production", content_hash: "" }],
+    }),
+    {
+      id: "ship",
+      status: "pending",
+      attempts: 0,
+      deploy: true,
+      needs: ["build", "environment-approval"],
+      attempt_list: [],
+    },
+  ],
+};
+const egv = sse(ENV_GATE_RUN_ID);
+export const envGateEventsBody = [
+  egv(ago(5 * min + 5000), {
+    Raw: {
+      trigger: {
+        event: {
+          kind: "manual",
+          actor: "a.kim",
+          branch: "main",
+          ref: "refs/heads/main",
+          sha: "7c1e2d4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+          repo: { owner: "acme", name: "scarab" },
+        },
+      },
+    },
+  }),
+  egv(ago(5 * min), { AttemptStarted: { step: "build", attempt: "a1" } }),
+  egv(ago(3 * min + 10000), { AttemptFinished: { step: "build", attempt: "a1" } }),
+  egv(ago(3 * min + 9000), { StepTransitioned: { step: "build", from: "Running", to: "Succeeded" } }),
+  ...["qa", "environment-approval"].map((g) =>
+    egv(ago(3 * min), { AttemptStarted: { step: g, attempt: "a1" } }),
+  ),
+].join("");
+
+// The secret matrix behind a repo's Secrets key list carries the
+// repo-default column ("") and inheritance origins: GHCR_TOKEN comes from the
+// org (the `org` tag), SENTRY_DSN is a repo key that overrides the org's and is
+// inherited in both environments (so its expanded lines fold them away),
+// DATABASE_URL is a repo default overridden in both environments, and
+// SLACK_WEBHOOK_URL is production-only with qa unset on purpose. Its
+// environment columns are the org Environments the project may deploy into:
+// production and qa, as `projectEnvironments` lists them.
+// ── /v1/repos/acme/scarab/schedules: three `on: cron:` schedules ───────────
+// The nightly one's last slot started a Run (the scarab run fixture); the
+// weekly audit's last slot was missed, so it is also a refused row in the runs
+// list, as the server records it; the docs one was added since its last slot,
+// so it has not fired yet.
+const DAY = 24 * 60 * min;
+/** The next UTC slot at `hour`:00, on `weekday` (0 = Sunday) when given. */
+function nextUtc(hour: number, weekday?: number): number {
+  const d = new Date(now);
+  d.setUTCHours(hour, 0, 0, 0);
+  while (d.getTime() <= now || (weekday != null && d.getUTCDay() !== weekday)) {
+    d.setTime(d.getTime() + DAY);
+  }
+  return d.getTime();
+}
+const SCHEDULE_SHA = "c4e1a9b27d3f8e6a5b4c3d2e1f0a9b8c7d6e5f4a";
+export const schedules: ScheduleDto[] = [
+  {
+    pipeline: ".scarab/nightly.yaml",
+    schedule: "0 2 * * *",
+    next_fire_at: nextUtc(2),
+    source_sha: SCHEDULE_SHA,
+    last_fire: { schedule: "0 2 * * *", slot_at: nextUtc(2) - DAY, outcome: "run", run_id: RUN_ID },
+  },
+  {
+    pipeline: ".scarab/audit.yaml",
+    schedule: "0 6 * * 1",
+    next_fire_at: nextUtc(6, 1),
+    source_sha: SCHEDULE_SHA,
+    last_fire: { schedule: "0 6 * * 1", slot_at: nextUtc(6, 1) - 7 * DAY, outcome: "missed" },
+  },
+  {
+    pipeline: ".scarab/docs.yaml",
+    schedule: "0 4 * * 0",
+    next_fire_at: nextUtc(4, 0),
+    source_sha: SCHEDULE_SHA,
+    last_fire: null,
+  },
+];
+const missedSlotMessage =
+  "the slot was skipped: the forge rate-limited Scarab, so the default branch could not be read in time";
+export const scheduleRefused: RefusedRunDto[] = [
+  {
+    id: 3,
+    pipeline: ".scarab/audit.yaml",
+    trigger_kind: "cron",
+    title: "0 6 * * 1",
+    reason_kind: "schedule",
+    message: missedSlotMessage,
+    created_at: nextUtc(6, 1) - 7 * DAY + 2 * min,
+    errors: [{ kind: "other", message: missedSlotMessage }],
+  },
+];

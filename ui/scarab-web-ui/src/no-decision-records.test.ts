@@ -16,7 +16,7 @@ const files = readdirSync(SRC, { recursive: true })
 
 describe("the UI source", () => {
   it("is read", () => {
-    expect(files).toContain("mock-policy-checkpoints.json");
+    expect(files).toContain("mock/policy-checkpoints.json");
     expect(files).toContain("components/ServicePane.tsx");
     expect(files).toContain("api/schema.ts");
   });

@@ -15,7 +15,7 @@ import {
   type CheckpointSchema,
   type Diagnostic,
 } from "./policy-editor";
-import checkpoints from "./mock-policy-checkpoints.json";
+import checkpoints from "./mock/policy-checkpoints.json";
 
 // The server's own `GET /v1/policy-checkpoints` answer, captured for mock
 // mode: completion is tested against the real schemas.
