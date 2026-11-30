@@ -15,8 +15,7 @@ use utoipa::ToSchema;
 
 use crate::api::forge::repos::default_true;
 use crate::api::runs::rerun::rerun_outcome;
-use crate::base::people;
-use crate::base::policy_checkpoints;
+use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_rules::{
     gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
 };

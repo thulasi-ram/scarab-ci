@@ -36,8 +36,7 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::base::orgs::rbac_scope;
-use crate::base::orgs::resolve_typed_subject;
+use crate::base::orgs::{rbac_scope, resolve_typed_subject};
 use crate::step_up::GuardCtx;
 use crate::{authorize_scoped, ApiError, AppState};
 

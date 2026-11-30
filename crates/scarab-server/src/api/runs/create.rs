@@ -1,5 +1,10 @@
 //! Creating a Run: `POST /v1/runs` with an inline pipeline, and a dispatch
 //! of a pipeline in a repo.
+//!
+//! The request types are the IR subset (ADR-0009). They carry the OpenAPI
+//! schema; the pure `scarab-pipeline` IR types cannot derive `ToSchema` (that
+//! would pull infra into a pure crate), so the server mirrors the subset and
+//! converts.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};

@@ -41,8 +41,7 @@ use scarab_identity::{
 };
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
-use crate::base::orgs::refuse_reserved_org;
-use crate::base::orgs::secret_err;
+use crate::base::orgs::{refuse_reserved_org, secret_err};
 use crate::step_up::GuardCtx;
 use crate::{authenticate, ApiError, AppState};
 

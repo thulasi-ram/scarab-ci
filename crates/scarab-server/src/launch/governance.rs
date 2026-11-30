@@ -6,8 +6,7 @@
 use scarab_engine::{DbError, RunId};
 use std::sync::Arc;
 
-use crate::base::oauth;
-use crate::base::policy_checkpoints;
+use crate::base::{oauth, policy_checkpoints};
 use crate::exec::forge_token;
 use crate::govern::gate_rules::{
     event_field_message, forge_token_message, library_yanked_message, not_eligible_message,

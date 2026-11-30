@@ -2,13 +2,38 @@
 //!
 //! Code-first `axum` + `utoipa` (ADR-0012): the Rust request/response types are
 //! the source of truth and OpenAPI is generated from them. The pipeline request
-//! schema **is** the IR subset (ADR-0009) — [`PipelineDto`]/[`StepDto`] mirror
-//! `scarab_pipeline`'s `PipelineIr`/`StepSpec`, so the one type system runs from
-//! IR → API → generated clients. SSE (not WebSockets) carries server→client
-//! streams (ADR-0012); `/logs` tails the run's append-only event log (ADR-0013).
+//! schema **is** the IR subset (ADR-0009) —
+//! [`PipelineDto`](api::runs::create::PipelineDto) and
+//! [`StepDto`](api::runs::create::StepDto) mirror `scarab_pipeline`'s
+//! `PipelineIr`/`StepSpec`, so the one type system runs from IR → API →
+//! generated clients. SSE (not WebSockets) carries server→client streams
+//! (ADR-0012); `/logs` tails the run's append-only event log (ADR-0013).
 //!
-//! Handlers speak only the `Db` port, so the same code serves any adapter. The
-//! background scheduler loop and full converged wiring land in the next slice.
+//! Handlers speak only the `Db` port, so the same code serves any adapter.
+//!
+//! ## Layers
+//!
+//! Each directory uses only the ones listed before it:
+//!
+//! 1. [`base`]: config, metrics, org and scope rules, forge connections.
+//! 2. [`logs`]: the log service and its streams.
+//! 3. [`step_up`]: the step-up guard, its service and its API.
+//! 4. [`govern`]: libraries, org Environments, gate rules.
+//! 5. [`plugin`]: Plugin installations, the broker proxy, endpoints.
+//! 6. [`exec`]: what runs around a Step on the executor, and retention.
+//! 7. [`launch`]: admission and everything that starts a Run.
+//! 8. [`api`]: the handlers of the public API.
+//! 9. [`serve`]: the route list, the router, the OpenAPI document, the
+//!    broker listener and the converged drivers.
+//!
+//! [`depot`] is the Data Depot role; it uses `base` only.
+//!
+//! This file holds what every layer shares and what therefore cannot sit in
+//! one of them: [`AppState`] (its fields name types of several layers),
+//! [`ApiError`], and `authenticate` with the caller it returns (it asks
+//! `step_up` and `plugin` who a replayed or delegated request is from). It
+//! also re-exports, under their old names, the items and modules that
+//! callers outside the crate use.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,7 +44,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use utoipa::OpenApi;
 
-// MOVED-ITEM-IMPORTS
 pub use crate::api::runs::results::results_token_message;
 pub use crate::base::connections_config::connection_credential;
 pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
@@ -35,7 +59,6 @@ pub use crate::launch::trigger::{trigger_run_from_event, trigger_runs_from_event
 pub use crate::serve::openapi::openapi_json;
 pub use crate::serve::openapi::ApiDoc;
 pub use crate::serve::router::{request_id_middleware, router};
-use api::runs::refused_runs;
 pub use api::runs::run_origin;
 pub use api::{fork_run_approval, policies, secret_match};
 pub use base::{
@@ -1000,16 +1023,6 @@ impl AppState {
     }
 }
 
-// ---------------------------------------------------------------------------
-// DTOs — the IR subset (ADR-0009). These carry the OpenAPI schema; the pure
-// `scarab-pipeline` IR types cannot derive `ToSchema` (that would pull infra
-// into a pure crate), so the server mirrors the subset and converts.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
 pub enum ApiError {
     NotFound,
     /// A 404 whose text tells the caller what to change (e.g. the valid
@@ -1168,10 +1181,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
 fn header_str(headers: &HeaderMap, name: &str) -> String {
     headers
         .get(name)
@@ -1185,10 +1194,6 @@ fn header_str(headers: &HeaderMap, name: &str) -> String {
 fn session_hash(sid: &str) -> String {
     scarab_identity::api_token_hash(sid)
 }
-
-// ---------------------------------------------------------------------------
-// Role bindings (ADR-0049 C2): native grants/revokes + forge-permission import.
-// ---------------------------------------------------------------------------
 
 fn parse_role(s: &str) -> Result<scarab_identity::Role, ApiError> {
     Ok(match s {
@@ -1212,15 +1217,6 @@ fn role_name(r: scarab_identity::Role) -> &'static str {
         scarab_identity::Role::Owner => "owner",
     }
 }
-
-// ---------------------------------------------------------------------------
-// Issued API tokens (ADR-0049 amendment): the credential a machine can hold.
-//
-// Every client surface for one already existed — `scarab-cli` takes `--token` /
-// `SCARAB_TOKEN` and sends a Bearer header, and `authenticate` already exempts
-// Bearer from CSRF because such a caller presents its credential explicitly.
-// What was missing was a credential that is not a 24h browser session id.
-// ---------------------------------------------------------------------------
 
 /// How coarsely a token's `last_used_at` and call count are written back.
 /// Observability, not accounting: the questions they answer are "is anyone
@@ -1870,10 +1866,6 @@ impl ServerFacts {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Wire vocabulary (matches the durable store's on-disk vocabulary).
-// ---------------------------------------------------------------------------
 
 /// Serve the generated OpenAPI document.
 ///

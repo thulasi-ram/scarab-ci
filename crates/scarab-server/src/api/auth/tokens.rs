@@ -1,5 +1,11 @@
-//! API tokens: minting an org token, a token of one's own and a personal
-//! token, listing them, and revoking them.
+//! API tokens (ADR-0049 amendment): the credential a machine can hold.
+//! Minting an org token, a token of one's own and a personal token, listing
+//! them, and revoking them.
+//!
+//! Every client surface for one already existed: `scarab-cli` takes `--token`
+//! / `SCARAB_TOKEN` and sends a Bearer header, and `authenticate` exempts
+//! Bearer from CSRF because such a caller presents its credential explicitly.
+//! What was missing was a credential that is not a 24h browser session id.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};

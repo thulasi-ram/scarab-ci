@@ -25,7 +25,7 @@
 //!   it is a read-and-repair handle: Browse, the GC mark walk and the
 //!   rerun-widening oracle read through it, falling through to cold and
 //!   backfilling warm.
-//! - the **Depot's own** instance (`crates/scarab-server/src/workspaced.rs`):
+//! - the **Depot's own** instance (`crates/scarab-server/src/depot/workspaced.rs`):
 //!   warm = `S3Storage::local(dir)`, its own volume; cold = the bucket. The
 //!   Depot's DURABLE writes are packs (`workspaced`'s `PackSession`), a
 //!   separate mechanism that never routes through this type.
