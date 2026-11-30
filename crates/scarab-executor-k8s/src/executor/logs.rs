@@ -9,7 +9,7 @@ use futures::AsyncReadExt;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::LogParams;
 use scarab_engine::ports::{LogChunks, LogFrom, LogSourceState};
-use scarab_engine::{ExecError, Executor};
+use scarab_engine::ExecError;
 
 /// How many bytes the log tail reads per chunk before handing it to the pipeline.
 /// A modest buffer keeps live-tail latency low without a syscall per line.

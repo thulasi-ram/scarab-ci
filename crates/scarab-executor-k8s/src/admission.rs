@@ -141,6 +141,7 @@ pub(crate) fn overlay_refusal(
 #[cfg(test)]
 mod tests {
     use super::{admission_policy_refusal, capped_admission_message, overlay_refusal, DryRun};
+    use crate::executor::debug::DebugLauncher;
     use crate::executor::K8sExecutor;
     use crate::test_support::{busybox, step_with_attempt};
     use scarab_engine::{ExecError, Executor};

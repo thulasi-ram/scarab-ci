@@ -5,7 +5,6 @@ use super::K8sExecutor;
 use crate::drain::DrainExecOutcome;
 use crate::names::WORKSPACE_EGRESS_CONTAINER;
 use crate::pod::workspace::WORKSPACE_MOUNT_PATH;
-use futures::AsyncReadExt;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, AttachParams};
 
