@@ -20,7 +20,7 @@
 //!
 //! 1. proves the installation and reads its kill switch; it must register
 //!    an endpoint, and its image must still be of a publisher the operator
-//!    lists **now** ([`crate::plugins::check_trusted_service`]): delisting a
+//!    lists **now** ([`crate::plugin::policy::check_trusted_service`]): delisting a
 //!    publisher refuses PluginApi at once, though it does not stop the Pod;
 //! 2. finds the handle by its SHA-256 and checks it belongs to that
 //!    installation and its org, has not expired and was heartbeated
@@ -63,7 +63,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -207,7 +207,7 @@ fn store(st: &AppState) -> Option<&dyn DelegatedCallStore> {
 /// every 60 seconds while the inbound connection is open, and deletes it
 /// ([`DelegatedCallStore::delete_delegated_caller_handle`]) when the
 /// connection closes; and it calls
-/// [`crate::plugins::check_trusted_service`] before forwarding anything.
+/// [`crate::plugin::policy::check_trusted_service`] before forwarding anything.
 pub async fn mint_delegated_caller_handle(
     st: &AppState,
     installation: &PluginInstallation,
@@ -221,7 +221,7 @@ pub async fn mint_delegated_caller_handle(
             installation.name
         )));
     }
-    crate::plugins::check_trusted_service(
+    crate::plugin::policy::check_trusted_service(
         &st.plugin_policy,
         &installation.manifest,
         &installation.image,
@@ -270,7 +270,7 @@ pub async fn mint_delegated_caller_handle(
     store
         .put_delegated_caller_handle(&handle, &delegated_caller_handle_hash(&value))
         .await
-        .map_err(crate::plugins::plugin_store_api_error)?;
+        .map_err(crate::plugin::store::plugin_store_api_error)?;
     Ok((value, handle))
 }
 
@@ -294,7 +294,7 @@ fn audience_names_an_endpoint_of(
     installation.manifest.extensions.iter().any(|r| {
         r.point == scarab_plugin::PluginExtensionPoint::Endpoint
             && audience
-                == crate::plugin_endpoint::canonical_endpoint_url(
+                == crate::plugin::endpoint_address::canonical_endpoint_url(
                     public_url,
                     &installation.org,
                     &installation.id,
@@ -323,7 +323,8 @@ async fn refuse_journaled(
 /// The PluginApi middleware: steps 1 to 7 of the module notes. A route
 /// layer, so the route is matched and its operation known before it runs.
 pub(crate) async fn authenticate_delegated_call(
-    State(st): State<AppState>,
+    table: &'static [crate::RouteEntry],
+    st: AppState,
     req: Request,
     next: Next,
 ) -> Response {
@@ -332,7 +333,8 @@ pub(crate) async fn authenticate_delegated_call(
     };
     // 1. The installation, by its `scarab-api` token, kill switch read now;
     //    `trusted_service`, its publisher listed now.
-    let installation = match crate::plugin_gates::api_token_installation(&st, req.headers()).await {
+    let installation = match crate::plugin::gates::api_token_installation(&st, req.headers()).await
+    {
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
@@ -343,7 +345,7 @@ pub(crate) async fn authenticate_delegated_call(
         ))
         .into_response();
     }
-    if let Err(e) = crate::plugins::check_trusted_service(
+    if let Err(e) = crate::plugin::policy::check_trusted_service(
         &st.plugin_policy,
         &installation.manifest,
         &installation.image,
@@ -369,7 +371,7 @@ pub(crate) async fn authenticate_delegated_call(
     {
         Ok(Some(h)) => h,
         Ok(None) => return unauthorized("unknown delegated caller handle"),
-        Err(e) => return crate::plugins::plugin_store_api_error(e).into_response(),
+        Err(e) => return crate::plugin::store::plugin_store_api_error(e).into_response(),
     };
     let now = st.clock.now().await.0;
     if handle.installation_id != installation.id || handle.org != installation.org {
@@ -398,8 +400,7 @@ pub(crate) async fn authenticate_delegated_call(
         return unauthorized("the handle's token was not granted for this installation's endpoint");
     }
     let matched = req.extensions().get::<MatchedPath>().map(|m| m.as_str());
-    let Some(op) = crate::step_up::guard::route_entry(crate::route_table(), req.method(), matched)
-        .map(|e| e.op)
+    let Some(op) = crate::step_up::guard::route_entry(table, req.method(), matched).map(|e| e.op)
     else {
         return operation_not_granted(None).into_response();
     };
@@ -454,7 +455,7 @@ pub(crate) async fn authenticate_delegated_call(
     //    not a read.
     let permit = match req
         .extensions()
-        .get::<Arc<crate::broker_proxy::BrokerProxy>>()
+        .get::<Arc<crate::plugin::broker_proxy::BrokerProxy>>()
         .and_then(|proxy| proxy.try_plugin_api_permit(&installation.id))
     {
         Some(permit) => permit,
@@ -482,7 +483,7 @@ pub(crate) async fn authenticate_delegated_call(
             .into_response(),
         ),
         Ok(DelegatedCallSpend::Gone) => Some(unauthorized("the handle expired meanwhile")),
-        Err(e) => Some(crate::plugins::plugin_store_api_error(e).into_response()),
+        Err(e) => Some(crate::plugin::store::plugin_store_api_error(e).into_response()),
     };
     if let Some(refusal) = refusal {
         return refuse_journaled(&st, store, journal_id, refusal).await;
@@ -506,7 +507,10 @@ pub(crate) async fn authenticate_delegated_call(
 
 /// `resp` with `permit` held until its body has been sent or dropped, so a
 /// streamed answer keeps its broker permit to the end.
-fn hold_until_body_ends(resp: Response, permit: crate::broker_proxy::ProxyPermit) -> Response {
+fn hold_until_body_ends(
+    resp: Response,
+    permit: crate::plugin::broker_proxy::ProxyPermit,
+) -> Response {
     use futures::StreamExt as _;
     let (parts, body) = resp.into_parts();
     let stream = body.into_data_stream().map(move |chunk| {
@@ -660,7 +664,7 @@ mod tests {
     #[test]
     fn the_mcp_plugin_s_route_fixture_matches_this_server() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/plugins/mcp-plugin-api-routes.json"
+            "../../tests/fixtures/plugins/mcp-plugin-api-routes.json"
         ))
         .unwrap();
         let served = plugin_api_served();

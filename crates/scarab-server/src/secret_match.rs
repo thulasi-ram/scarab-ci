@@ -1074,16 +1074,16 @@ async fn search(
         }
     }
     if let Some(plugins) = st.plugins.as_deref() {
-        let plugin_scope = crate::plugins::plugin_connection_secret_scope();
+        let plugin_scope = crate::plugin::store::plugin_connection_secret_scope();
         let installations = plugins
             .installations(org)
             .await
-            .map_err(crate::plugins::plugin_store_api_error)?;
+            .map_err(crate::plugin::store::plugin_store_api_error)?;
         for installation in installations.iter().filter(|i| i.org == org) {
             for bound in plugins
                 .connections(&installation.id)
                 .await
-                .map_err(crate::plugins::plugin_store_api_error)?
+                .map_err(crate::plugin::store::plugin_store_api_error)?
             {
                 let Some(value) = value_at(secrets, &plugin_scope, &bound.credential_ref).await?
                 else {

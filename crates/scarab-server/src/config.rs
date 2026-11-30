@@ -476,6 +476,17 @@ fn helper_axis(raw: Option<String>, default: Option<u32>) -> Result<Option<u32>,
     }
 }
 
+/// The default cap on a step OIDC token's lifetime (`SCARAB_OIDC_TOKEN_MAX_TTL_SECS`).
+/// A token lives as long as its Step may run, so a cloud SDK that reads the
+/// token file again later in the step still gets a valid one; there is no
+/// refresh.
+pub const DEFAULT_OIDC_TOKEN_MAX_TTL_SECS: u32 = 3_600;
+
+/// The highest `SCARAB_OIDC_TOKEN_MAX_TTL_SECS` accepted: 12 hours, the
+/// longest session AWS grants. A token that outlives every session it can
+/// buy is only a longer window for a stolen copy.
+pub const MAX_OIDC_TOKEN_MAX_TTL_SECS: u32 = 12 * 3_600;
+
 /// OIDC issuer settings (selected by `SCARAB_OIDC_ISSUER`). The signing key is
 /// mandatory: without a persistent key the JWKS changes every boot and cloud
 /// federation silently breaks on restart/replica (ADR-0048).
@@ -1020,7 +1031,7 @@ impl PluginsConfig {
             Some(raw) => {
                 let mut publishers: Vec<String> = Vec::new();
                 for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-                    let publisher = crate::plugins::trusted_publisher(entry).ok_or_else(|| {
+                    let publisher = scarab_plugin::trusted_publisher(entry).ok_or_else(|| {
                         invalid(format!(
                             "SCARAB_PLUGIN_TRUSTED_PUBLISHERS: `{entry}` is not an image \
                              repository `registry/namespace/name` (or `registry/name`) with no tag, digest or \
@@ -1751,11 +1762,9 @@ impl Config {
                         .trim()
                         .parse::<u32>()
                         .ok()
-                        .filter(|s| {
-                            (60..=crate::secret_executor::MAX_OIDC_TOKEN_MAX_TTL_SECS).contains(s)
-                        })
+                        .filter(|s| (60..=MAX_OIDC_TOKEN_MAX_TTL_SECS).contains(s))
                         .ok_or(ConfigError::InvalidOidcTokenMaxTtl)?,
-                    None => crate::secret_executor::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
+                    None => DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
                 },
             }),
             None => None,

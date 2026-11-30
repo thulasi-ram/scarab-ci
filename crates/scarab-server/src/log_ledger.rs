@@ -23,7 +23,7 @@ use scarab_engine::{
 };
 
 use crate::forge_token::ForgeCredentialExecutor;
-use crate::logs::{LedgerError, LogService};
+use crate::logs::{step_unit, LedgerError, LogService};
 use crate::secret_executor::SecretInjectingExecutor;
 
 /// Build the executor stack: `Forge(SecretInjecting(Ledger(backend)))`.
@@ -43,12 +43,6 @@ pub fn build_executor_stack(
         Arc::new(RedactionLedgerExecutor::new(backend, logs.clone(), clock));
     let with_secrets: Arc<dyn Executor> = Arc::new(secrets(ledger));
     Arc::new(forge(with_secrets, logs))
-}
-
-/// The unit a launch of `step` creates: its current attempt.
-pub fn step_unit(step: &StepRun) -> Option<LogStreamId> {
-    step.current_attempt()
-        .map(|a| LogStreamId::new(&step.run, &step.step, &a.id))
 }
 
 /// Records each launch's mounted values in the unit's value ledger before

@@ -308,12 +308,9 @@ pub struct Op {
     pub digest_without_redacted: bool,
 }
 
-/// The operation with id `id`, from the route table.
+/// The operation with id `id`.
 pub fn by_id(id: &str) -> Option<&'static Op> {
-    crate::route_table()
-        .iter()
-        .map(|e| e.op)
-        .find(|op| op.id == id)
+    ALL.iter().copied().find(|op| op.id == id)
 }
 
 /// The only ApiOperations a Plugin's DelegatedCallerHandle may ever use
@@ -1908,6 +1905,118 @@ pub static LIBRARY_UNTRUST: Op = op(
     &["path:org"],
 );
 
+/// Every operation declared here, in declaration order. `crate::routes`
+/// registers each route with one of them; its tests hold this list and the
+/// route table to the same set, so an operation cannot be declared without
+/// a route, or registered without being here.
+pub static ALL: [&Op; 105] = [
+    &SERVER_READ,
+    &ACCOUNT_READ,
+    &REPO_READ,
+    &RUN_READ,
+    &STEP_LOGS_READ,
+    &STEP_WORKSPACE_READ,
+    &RUN_ARTIFACTS_READ,
+    &ACCESS_READ,
+    &SECURITY_READ,
+    &SECRET_NAMES_READ,
+    &SETTINGS_READ,
+    &AUTH_LOGIN,
+    &AUTH_LOGOUT,
+    &RUN_CREATE,
+    &STEP_RERUN,
+    &STEP_RETRY,
+    &SNAPSHOTS_PIN,
+    &GATE_RELEASE,
+    &STEP_RESULTS,
+    &ENV_LEGACY_PUT,
+    &ENV_LEGACY_DELETE,
+    &CONNECTION_RESYNC,
+    &CONNECTION_WEBHOOK,
+    &SECRET_CELL_SILENCE,
+    &SECRET_CELL_UNSILENCE,
+    &DISPATCH,
+    &WEBHOOK_GITHUB,
+    &WEBHOOK_FORGEJO,
+    &TOKEN_REVOKE,
+    &TOKEN_REVOKE_OWN,
+    &RUN_CANCEL,
+    &GATE_REJECT,
+    &PRIVILEGE_GRANT_DELETE,
+    &PLUGIN_UNINSTALL,
+    &PLUGIN_KILL,
+    &PLUGIN_CONNECTION_DELETE,
+    &PLUGIN_STORAGE_DELETE,
+    &IDENTITY_LINK,
+    &IDENTITY_UNLINK,
+    &BINDING_PUT,
+    &BINDING_DELETE,
+    &BINDINGS_IMPORT,
+    &SECRET_PUT,
+    &SECRET_DELETE,
+    &SECRET_MATCH,
+    &LEAK_CHECK_LIMITS_PUT,
+    &FORK_RUN_APPROVAL_PUT,
+    &ENVIRONMENT_DELETE,
+    &ENVIRONMENT_DUPLICATE,
+    &OVERLAY_DELETE,
+    &PLUGIN_ENABLE,
+    &CONNECTION_CREATE,
+    &CONNECTION_DELETE,
+    &CONNECTION_ASSIGN_ORG,
+    &CONNECTION_BIND_REPO,
+    &CONNECTION_UNBIND_REPO,
+    &STEP_ATTACH,
+    &STEP_DEBUG_POD,
+    &SNAPSHOTS_UNPIN,
+    &TOKEN_MINT,
+    &TOKEN_MINT_OWN,
+    &PLUGIN_ENDPOINT,
+    &OAUTH_AUTHORIZATION_REQUEST,
+    &OAUTH_CONSENT,
+    &OAUTH_TOKEN,
+    &OAUTH_GRANT_REVOKE_OWN,
+    &OAUTH_CLIENT_METADATA_HOST_ADD,
+    &OAUTH_CLIENT_METADATA_HOST_REMOVE,
+    &PLUGIN_FETCH,
+    &PLUGIN_UPGRADE_FETCH,
+    &PLUGIN_INSTALL,
+    &PLUGIN_CONNECTION_PUT,
+    &IDENTITY_MERGE_CONFIRM,
+    &PASSKEY_REMOVE,
+    &PASSKEY_RESET,
+    &GATE_APPROVE,
+    &ENVIRONMENT_PUT,
+    &ELIGIBILITY_PUT,
+    &PROTECTION_PUT,
+    &OVERLAY_PUT,
+    &PRIVILEGE_GRANT_PUT,
+    &PLUGIN_UPGRADE,
+    &PLUGIN_STORAGE_PUT,
+    &PASSKEY_ADD,
+    &PASSKEY_REGISTRATION,
+    &STEP_UP_OPTIONS,
+    &STEP_UP_CONFIRM,
+    &STEP_UP_REQUEST_OPTIONS,
+    &STEP_UP_REQUEST_CONFIRM,
+    &POLICY_CREATE,
+    &POLICY_UPDATE,
+    &POLICY_DELETE,
+    &PROJECT_POLICY_CREATE,
+    &PROJECT_POLICY_UPDATE,
+    &PROJECT_POLICY_DELETE,
+    &POLICY_TEST,
+    &POLICY_CHECK,
+    &POLICY_REPLAY,
+    &LIBRARY_FETCH,
+    &LIBRARY_INSTALL,
+    &LIBRARY_REMOVE,
+    &LIBRARY_YANK,
+    &LIBRARY_UNYANK,
+    &LIBRARY_TRUST,
+    &LIBRARY_UNTRUST,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1933,10 +2042,10 @@ mod tests {
     fn only_the_browser_flows_token_minting_and_org_assignment_refuse_a_machine() {
         let mut browser_only = Vec::new();
         let mut not_by_token = Vec::new();
-        for e in crate::route_table() {
-            match e.op.machine {
-                StepUpMachineUse::BrowserOnly => browser_only.push(e.op.id),
-                StepUpMachineUse::NotByToken => not_by_token.push(e.op.id),
+        for op in ALL {
+            match op.machine {
+                StepUpMachineUse::BrowserOnly => browser_only.push(op.id),
+                StepUpMachineUse::NotByToken => not_by_token.push(op.id),
                 StepUpMachineUse::Requestable => {}
             }
         }
@@ -1960,13 +2069,13 @@ mod tests {
         // An operation whose digest leaves out its redacted fields stands
         // for any request of it once confirmed, so it must never be parked
         // and replayed for a machine caller.
-        for e in crate::route_table() {
-            if e.op.digest_without_redacted {
+        for op in ALL {
+            if op.digest_without_redacted {
                 assert_eq!(
-                    e.op.machine,
+                    op.machine,
                     StepUpMachineUse::BrowserOnly,
                     "`{}` leaves its redacted fields out of the digest but is not browser-only",
-                    e.op.id
+                    op.id
                 );
             }
         }

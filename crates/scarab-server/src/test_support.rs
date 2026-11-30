@@ -92,7 +92,7 @@ pub const CLONE_LIBRARY_SOURCE: &str =
 pub fn manifest_sha256(manifest: &str) -> String {
     let m: scarab_plugin::PluginManifest =
         serde_json::from_str(manifest).expect("a plugin manifest");
-    crate::plugins::manifest_sha256(&m)
+    crate::plugin::admin::manifest_sha256(&m)
 }
 
 /// A [`StaticFetcher`] that serves [`ARGOCD_MANIFEST`] at

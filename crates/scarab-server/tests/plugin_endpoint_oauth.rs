@@ -37,11 +37,12 @@ use scarab_identity::{
 use scarab_plugin::{
     InstallationState, PluginInstallation, PluginManifest, PluginStore, RuntimeStatus,
 };
-use scarab_server::oauth_server::pkce_s256_challenge;
-use scarab_server::plugin_endpoint::{
-    canonical_endpoint_url, protected_resource_metadata_url, MAX_ENDPOINT_REQUEST_BYTES,
+use scarab_server::plugin::endpoint::{
+    protected_resource_metadata_url, MAX_ENDPOINT_REQUEST_BYTES,
 };
-use scarab_server::plugins::PluginPolicy;
+use scarab_server::plugin::endpoint_address::canonical_endpoint_url;
+use scarab_server::plugin::oauth_server::pkce_s256_challenge;
+use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::StaticFetcher;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeAuthenticator, FakeClock, InMemoryObjectStore, InMemorySessions};

@@ -5,10 +5,10 @@
 //! not in the public OpenAPI document.
 //!
 //! It serves identity (`whoami`) and the read proxy over PluginConnections
-//! ([`crate::broker_proxy`], slice d3). Report ingest went with the
+//! ([`crate::plugin::broker_proxy`], slice d3). Report ingest went with the
 //! Deployment record (ADR-0074). It also serves the three gate API routes a
-//! plugin that resolves gates calls ([`crate::plugin_gates`], ADR-0076 §7),
-//! at their public API paths, and PluginApi ([`crate::plugin_api`], ADR-0086
+//! plugin that resolves gates calls ([`crate::plugin::gates`], ADR-0076 §7),
+//! at their public API paths, and PluginApi ([`crate::plugin::api`], ADR-0086
 //! §4): the public API's routes a plugin calls for one caller, each with a
 //! DelegatedCallerHandle.
 //!
@@ -43,16 +43,14 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use scarab_plugin::{
-    installation_id_of_service_account, InstallationState, PluginCapability, PluginInstallation,
-    PluginStore, PluginStoreError, PluginTokenVerifier, TokenRejected, VerifiedServiceAccount,
+    installation_id_of_service_account, InstallationState, PluginCapability, PluginStore,
+    PluginStoreError, PluginTokenVerifier, TokenRejected, VerifiedServiceAccount,
 };
 
-use super::{ApiError, AppState};
-use crate::broker_proxy;
-use crate::plugins::plugin_store_api_error;
-
-/// The reserved path prefix every broker route lives under.
-pub const BROKER_PREFIX: &str = "/_scarab/plugin/v1";
+use crate::plugin::broker_proxy;
+use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+use crate::plugin::store::plugin_store_api_error;
+use crate::{ApiError, AppState};
 
 /// The broker's request body cap. The read proxy forwards reads only, so a
 /// plugin has no reason to send a large body.
@@ -120,19 +118,19 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
     let gate_api = Router::new()
         .route(
             "/v1/orgs/{org}/gates",
-            get(crate::plugin_gates::list_pending_gates),
+            get(crate::plugin::gates::list_pending_gates),
         )
         .route(
             "/v1/runs/{id}/gates/{step}/release",
-            axum::routing::post(crate::plugin_gates::release_on_broker),
+            axum::routing::post(crate::plugin::gates::release_on_broker),
         )
         .route(
             "/v1/runs/{id}/gates/{step}/note",
-            axum::routing::post(crate::plugin_gates::note_on_broker),
+            axum::routing::post(crate::plugin::gates::note_on_broker),
         );
     // PluginApi (ADR-0086 §4): the public API's own routes and handlers for
     // a Plugin acting for one caller, each call with its installation token
-    // AND a DelegatedCallerHandle ([`crate::plugin_api`]). Only the routes a
+    // AND a DelegatedCallerHandle ([`crate::plugin::api`]). Only the routes a
     // handle could name, never the gate routes above. The step-up guard runs
     // inside, as on the public API, so each route's operation is set for
     // `authenticate`. The read proxy's per-installation permits ride in as an
@@ -141,11 +139,15 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .router
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::step_up::guard::guard,
+            |State(st): State<AppState>, req: Request, next: Next| {
+                crate::step_up::guard::guard(crate::route_table(), st, req, next)
+            },
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::plugin_api::authenticate_delegated_call,
+            |State(st): State<AppState>, req: Request, next: Next| {
+                crate::plugin::api::authenticate_delegated_call(crate::route_table(), st, req, next)
+            },
         ));
     if let Some(proxy) = shared_proxy {
         plugin_api = plugin_api.layer(Extension(proxy));
@@ -159,7 +161,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .merge(gate_api)
         .merge(plugin_api)
         .layer(DefaultBodyLimit::max(BROKER_BODY_LIMIT_BYTES))
-        .layer(axum::middleware::from_fn(super::request_id_middleware))
+        .layer(axum::middleware::from_fn(crate::request_id_middleware))
         // Outermost, so the response it rewrites already carries its
         // request id.
         .layer(axum::middleware::from_fn(scrub_internal_errors))
@@ -219,11 +221,6 @@ impl IntoResponse for BrokerError {
         }
     }
 }
-
-/// The authenticated caller: the installation its token maps to, as read
-/// from the database on this request.
-#[derive(Debug, Clone)]
-pub struct PluginCaller(pub PluginInstallation);
 
 /// `Authorization: Bearer <token>` → verified ServiceAccount → installation
 /// by id → enabled → [`PluginCaller`]. Anything that does not map is a 401

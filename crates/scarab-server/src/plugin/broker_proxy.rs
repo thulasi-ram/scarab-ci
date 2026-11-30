@@ -77,9 +77,9 @@ use scarab_plugin::{
     ReadRequestRefusal,
 };
 
-use super::AppState;
-use crate::broker::{PluginCaller, BROKER_PREFIX};
-use crate::plugins::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
+use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+use crate::plugin::store::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
+use crate::AppState;
 
 /// How often an open response stream re-reads the kill switch and its
 /// binding. A kill reaches an open stream within this long.

@@ -703,6 +703,20 @@ pub fn image_repository(image: &str) -> &str {
     }
 }
 
+/// An operator's trusted-publisher entry, or an installed image's
+/// repository, as the two are compared (ADR-0086 §8): `registry/namespace/
+/// name` (or `registry/name` on a registry without namespaces) with the
+/// registry lowercased, no tag, no digest, no glob. `None` for anything
+/// else, a reference without a registry host included: the registry is part
+/// of who published it.
+pub fn trusted_publisher(repository: &str) -> Option<String> {
+    let (registry, rest) = repository.split_once('/')?;
+    let registry = registry.to_ascii_lowercase();
+    let normalised = format!("{registry}/{rest}");
+    let looks_like_registry = registry.contains('.') || registry.contains(':');
+    (looks_like_registry && is_image_repository(&normalised)).then_some(normalised)
+}
+
 /// Can this release run a Plugin with `manifest`? Only the MMP's
 /// capabilities ([`MMP_ADMITTED_CAPABILITIES`]); anything else is refused by
 /// name so the admin learns what is missing, never accepted and ignored.
@@ -1021,6 +1035,30 @@ pub enum PluginError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An operator's `plugins.trustedPublishers` entry and an image's
+    /// repository compare as `registry/namespace/name`, the registry
+    /// lowercased; a reference with no registry host, a tag, a digest or a
+    /// glob names no publisher.
+    #[test]
+    fn a_trusted_publisher_is_a_whole_repository_with_its_registry() {
+        for (entry, publisher) in [
+            ("ghcr.io/acme/mcp", Some("ghcr.io/acme/mcp")),
+            ("GHCR.io/acme/mcp", Some("ghcr.io/acme/mcp")),
+            (
+                "registry.example.com:5000/mcp",
+                Some("registry.example.com:5000/mcp"),
+            ),
+            ("acme/mcp", None),
+            ("mcp", None),
+            ("ghcr.io/acme/mcp:v1", None),
+            ("ghcr.io/acme/mcp@sha256:abc", None),
+            ("ghcr.io/acme/*", None),
+            ("ghcr.io/Acme/mcp", None),
+        ] {
+            assert_eq!(trusted_publisher(entry).as_deref(), publisher, "{entry}");
+        }
+    }
 
     fn rule(method: &str, path: &str) -> RequestRule {
         RequestRule {

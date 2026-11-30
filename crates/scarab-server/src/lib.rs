@@ -82,7 +82,6 @@ use scarab_identity::{Action, Principal, Session};
 /// ADR-0072: the CredentialBroker's plugin-facing router — its own listener,
 /// not part of the public API.
 pub mod broker;
-pub mod broker_proxy;
 pub mod config;
 pub mod connections_config;
 pub mod converged;
@@ -99,20 +98,13 @@ pub mod log_tail;
 pub mod logs;
 pub mod metrics;
 pub mod oauth;
-pub mod oauth_server;
 pub mod oidc;
 /// ADR-0071: the minimal org-level Environment — its admin/read API.
 pub mod org_environments;
 pub mod people;
-/// ADR-0072: PluginInstallations — fetch a manifest to review, install,
-/// uninstall and the kill switch.
-pub mod plugin_api;
-pub mod plugin_endpoint;
-pub mod plugin_gates;
-/// ADR-0072 §9: the plugin runtime's leased reconcile loop — namespace
-/// baseline, isolation probe, one workload per installation.
-pub mod plugin_runtime;
-pub mod plugins;
+/// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
+/// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
+pub mod plugin;
 /// ADR-0075: the Policy API — org Policies, Project typed settings, the
 /// decision logs and the policy test API.
 pub mod policies;
@@ -127,7 +119,8 @@ pub mod run_origin;
 pub mod schedules;
 #[doc(hidden)]
 pub mod test_support;
-pub use routes::{route_table, RouteEntry};
+pub use routes::route_table;
+pub use step_up::guard::RouteEntry;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;
 pub mod secret_executor;
@@ -262,7 +255,7 @@ pub struct AppState {
     /// test whose fake upstream listens on 127.0.0.1 turns it on.
     pub broker_upstream_loopback_allowed: bool,
     /// The endpoint's request limits on this replica (ADR-0086 §4).
-    pub plugin_endpoint_limits: Arc<plugin_endpoint::PluginEndpointLimits>,
+    pub plugin_endpoint_limits: Arc<plugin::endpoint::PluginEndpointLimits>,
     /// Tests only: the base URL every installation's endpoint Service is
     /// reached at, instead of its Service in the plugin namespace. Never set
     /// from configuration.
@@ -282,7 +275,7 @@ pub struct AppState {
     pub plugin_api_tokens: Option<Arc<dyn scarab_plugin::PluginTokenVerifier>>,
     /// Whether installs are on, the plugin namespace and the dev tag knob.
     /// Off by default.
-    pub plugin_policy: Arc<plugins::PluginPolicy>,
+    pub plugin_policy: Arc<plugin::policy::PluginPolicy>,
     /// "Intentionally unset" markers for the secret coverage matrix (ADR-0037 D).
     /// Advisory annotations only — `None` disables marking, and the matrix simply
     /// reports nothing silenced. Never consulted on a run path.
@@ -478,7 +471,7 @@ impl AppState {
             plugins: None,
             broker_plugins: None,
             delegated_calls: None,
-            broker_journal_queue: broker_proxy::JOURNAL_QUEUE,
+            broker_journal_queue: plugin::broker_proxy::JOURNAL_QUEUE,
             broker_upstream_loopback_allowed: false,
             plugin_endpoint_limits: Arc::default(),
             plugin_endpoint_upstream_override: None,
@@ -486,7 +479,7 @@ impl AppState {
             oauth_refresh_key: None,
             plugin_tokens: None,
             plugin_api_tokens: None,
-            plugin_policy: Arc::new(plugins::PluginPolicy::off()),
+            plugin_policy: Arc::new(plugin::policy::PluginPolicy::off()),
             secret_coverage: None,
             oidc: None,
             gate_token_secret: None,
@@ -705,7 +698,7 @@ impl AppState {
     pub fn with_plugins(
         mut self,
         plugins: Arc<dyn scarab_plugin::PluginStore>,
-        policy: plugins::PluginPolicy,
+        policy: plugin::policy::PluginPolicy,
     ) -> Self {
         self.plugins = Some(plugins);
         self.plugin_policy = Arc::new(policy);
@@ -749,7 +742,7 @@ impl AppState {
     }
 
     /// Size the CredentialBroker's journal queue (default
-    /// [`broker_proxy::JOURNAL_QUEUE`]). A test makes it small to reach
+    /// [`plugin::broker_proxy::JOURNAL_QUEUE`]). A test makes it small to reach
     /// "journal full" without thousands of requests.
     pub fn with_broker_journal_queue(mut self, entries: usize) -> Self {
         self.broker_journal_queue = entries;
@@ -6803,7 +6796,7 @@ pub(crate) async fn installed_libraries(
         None => Default::default(),
     };
     let plugin_gates = match plugins {
-        Some(p) => plugins::gates_for_compile(p, org).await?,
+        Some(p) => plugin::admin::gates_for_compile(p, org).await?,
         None => Default::default(),
     };
     Ok(scarab_pipeline::Libraries {
@@ -13536,8 +13529,8 @@ async fn authenticate(
     // PluginApi middleware already checked. The caller is the handle's
     // PrincipalToken, narrowed to it; headers are ignored, as on a replay.
     // The task-local is set only by that middleware.
-    if let Some(call) = plugin_api::delegated_call() {
-        let caller = plugin_api::delegated_caller(st, &call).await?;
+    if let Some(call) = plugin::api::delegated_call() {
+        let caller = plugin::api::delegated_caller(st, &call).await?;
         caller.admit_route_operation()?;
         return Ok(caller);
     }
@@ -14497,8 +14490,8 @@ async fn release_gate_external(
 ) -> Result<StatusCode, ApiError> {
     // A plugin answering one of its own gates (ADR-0076 §7) presents its
     // `scarab-api` token, never a gate token.
-    if plugin_gates::is_plugin_call(&headers) {
-        return plugin_gates::release(&st, &headers, &id, &step, &body).await;
+    if plugin::gates::is_plugin_call(&headers) {
+        return plugin::gates::release(&st, &headers, &id, &step, &body).await;
     }
     // Token release is opt-in: without a configured secret the endpoint 404s.
     let Some(secret) = st.gate_token_secret.as_ref() else {
@@ -15570,7 +15563,7 @@ pub const GITHUB_APP_CREDENTIAL_REF: &str = "github-app";
 
 /// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
 /// credential scopes live there — [`FORGE_CREDENTIALS_ORG`] and
-/// [`plugins::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
+/// [`plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
 /// one (it would inherit those secrets; the registry's `bind_repo` refuses it
 /// on every path), no plugin is installed into one, and `/v1/secrets`
 /// reaches only `_forge` among them (git-bug 97223c7).
@@ -17937,17 +17930,17 @@ impl utoipa::Modify for StepUpResponses {
         mint_api_token,
         list_api_tokens,
         revoke_api_token,
-        plugin_endpoint::plugin_endpoint,
-        oauth_server::authorization_server_metadata,
-        oauth_server::protected_resource_metadata,
-        oauth_server::describe_authorization_request,
-        oauth_server::consent,
-        oauth_server::token,
-        oauth_server::list_connected_apps,
-        oauth_server::revoke_connected_app,
-        oauth_server::list_client_metadata_hosts,
-        oauth_server::put_client_metadata_host,
-        oauth_server::delete_client_metadata_host,
+        plugin::endpoint::plugin_endpoint,
+        plugin::oauth_server::authorization_server_metadata,
+        plugin::oauth_server::protected_resource_metadata,
+        plugin::oauth_server::describe_authorization_request,
+        plugin::oauth_server::consent,
+        plugin::oauth_server::token,
+        plugin::oauth_server::list_connected_apps,
+        plugin::oauth_server::revoke_connected_app,
+        plugin::oauth_server::list_client_metadata_hosts,
+        plugin::oauth_server::put_client_metadata_host,
+        plugin::oauth_server::delete_client_metadata_host,
         mint_own_api_token,
         list_own_api_tokens,
         revoke_own_api_token,
@@ -18012,22 +18005,22 @@ impl utoipa::Modify for StepUpResponses {
         policies::list_org_policy_decisions,
         policies::org_policy_decision_counts,
         policies::list_run_policy_decisions,
-        plugins::fetch_plugin_manifest,
-        plugins::list_plugins,
-        plugins::install_plugin,
-        plugins::get_plugin,
-        plugins::get_plugin_by_id,
-        plugins::uninstall_plugin,
-        plugins::kill_plugin,
-        plugins::enable_plugin,
-        plugins::fetch_plugin_upgrade,
-        plugins::upgrade_plugin,
-        plugins::put_plugin_storage,
-        plugins::delete_plugin_storage,
-        plugins::list_plugin_connections,
-        plugins::plugin_broker_journal,
-        plugins::put_plugin_connection,
-        plugins::delete_plugin_connection,
+        plugin::admin::fetch_plugin_manifest,
+        plugin::admin::list_plugins,
+        plugin::admin::install_plugin,
+        plugin::admin::get_plugin,
+        plugin::admin::get_plugin_by_id,
+        plugin::admin::uninstall_plugin,
+        plugin::admin::kill_plugin,
+        plugin::admin::enable_plugin,
+        plugin::admin::fetch_plugin_upgrade,
+        plugin::admin::upgrade_plugin,
+        plugin::admin::put_plugin_storage,
+        plugin::admin::delete_plugin_storage,
+        plugin::admin::list_plugin_connections,
+        plugin::admin::plugin_broker_journal,
+        plugin::admin::put_plugin_connection,
+        plugin::admin::delete_plugin_connection,
         secret_matrix,
         org_secret_matrix,
         secret_match::org_secret_match,
@@ -18083,7 +18076,7 @@ impl utoipa::Modify for StepUpResponses {
         approve_gate,
         reject_gate,
         release_gate_external,
-        plugin_gates::list_pending_gates,
+        plugin::gates::list_pending_gates,
         put_secret,
         list_secrets,
         delete_secret,
@@ -18137,9 +18130,9 @@ impl utoipa::Modify for StepUpResponses {
         PutSecretRequest,
         RejectGateRequest,
         ExternalGateVerdict,
-        plugin_gates::PluginGateRelease,
-        plugin_gates::PendingGateDto,
-        plugin_gates::PendingGatesPage,
+        plugin::gates::PluginGateRelease,
+        plugin::gates::PendingGateDto,
+        plugin::gates::PendingGatesPage,
         SecretListResponse,
         SecretMatrix,
         SecretMatrixRow,
@@ -18271,32 +18264,32 @@ impl utoipa::Modify for StepUpResponses {
         policies::ReplayChangeDto,
         policies::PolicyDecisionCountsDto,
         policies::PolicyCountsDto,
-        plugins::PluginCapabilityDto,
-        plugins::RequestRuleDto,
-        plugins::ConnectionSlotDto,
-        plugins::PluginManifestDto,
-        plugins::GateDefinitionDto,
-        plugins::GateFieldDto,
-        plugins::FetchPluginManifestRequest,
-        plugins::FetchedPluginManifestDto,
-        plugins::InstalledPluginManifestDto,
-        plugins::FetchPluginUpgradeRequest,
-        plugins::ManifestDiffGroupDto,
-        plugins::ManifestDiffDto,
-        plugins::FetchedPluginUpgradeDto,
-        plugins::UpgradePluginRequest,
-        plugins::InstallationStateDto,
-        plugins::RuntimeStatusDto,
-        plugins::PluginInstallationDto,
-        plugins::PluginStorageDto,
-        plugins::PluginStorageRequest,
-        plugins::InstallPluginRequest,
-        plugins::UninstalledPluginDto,
-        plugins::PluginConnectionDto,
-        plugins::PutPluginConnectionRequest,
-        plugins::BrokerJournalPhaseDto,
-        plugins::BrokerJournalEntryDto,
-        plugins::BrokerJournalPage,
+        plugin::admin::PluginCapabilityDto,
+        plugin::admin::RequestRuleDto,
+        plugin::admin::ConnectionSlotDto,
+        plugin::admin::PluginManifestDto,
+        plugin::admin::GateDefinitionDto,
+        plugin::admin::GateFieldDto,
+        plugin::admin::FetchPluginManifestRequest,
+        plugin::admin::FetchedPluginManifestDto,
+        plugin::admin::InstalledPluginManifestDto,
+        plugin::admin::FetchPluginUpgradeRequest,
+        plugin::admin::ManifestDiffGroupDto,
+        plugin::admin::ManifestDiffDto,
+        plugin::admin::FetchedPluginUpgradeDto,
+        plugin::admin::UpgradePluginRequest,
+        plugin::admin::InstallationStateDto,
+        plugin::admin::RuntimeStatusDto,
+        plugin::admin::PluginInstallationDto,
+        plugin::admin::PluginStorageDto,
+        plugin::admin::PluginStorageRequest,
+        plugin::admin::InstallPluginRequest,
+        plugin::admin::UninstalledPluginDto,
+        plugin::admin::PluginConnectionDto,
+        plugin::admin::PutPluginConnectionRequest,
+        plugin::admin::BrokerJournalPhaseDto,
+        plugin::admin::BrokerJournalEntryDto,
+        plugin::admin::BrokerJournalPage,
         step_up::OpSummary,
         step_up::StepUpRefusal,
         step_up::WebauthnChallengeDto,
@@ -18339,7 +18332,11 @@ fn router_inner(state: AppState) -> Router {
         // from the route's registered classification.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            step_up::guard::guard,
+            |State(st): State<AppState>,
+             req: axum::extract::Request,
+             next: axum::middleware::Next| {
+                step_up::guard::guard(route_table(), st, req, next)
+            },
         ))
         // The embedded web UI (ADR-0054): a GET or HEAD no API route claimed
         // falls through here — a real file from dist/, else index.html (SPA
@@ -18347,6 +18344,8 @@ fn router_inner(state: AppState) -> Router {
         // for any other method, it answers a JSON 404 instead ([`serve_ui`]).
         // Same-origin by construction: no CORS anywhere.
         .fallback(serve_ui)
+        // A confirmed step-up request replays through this same router.
+        .layer(Extension(step_up::requests::ReplayRouter(router_inner)))
         // Request-id correlation on every route (ADR-0053).
         .layer(axum::middleware::from_fn(request_id_middleware))
         .with_state(state)
