@@ -366,7 +366,7 @@ fn explicit_inputs_fan_in_over_a_matrixed_need() {
                 image: rust
                 matrix: { dimensions: { os: [linux, mac] } }
               - { id: ship, image: busybox, needs: [build], inputs: [build] }
-        "#,
+            "#,
     );
     let ship = ir.steps.iter().find(|s| s.id == "ship").unwrap();
     assert_eq!(
