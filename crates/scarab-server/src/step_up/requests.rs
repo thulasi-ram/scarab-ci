@@ -808,6 +808,10 @@ pub(crate) async fn confirm_request(
         }
     };
     let (r, confirmation_id) = (begun.request, begun.confirmation_id);
+    // What the replay may change is read from the row the swap returned, as
+    // the events above were from the row read before it: the summary is
+    // written once, at raise.
+    let context = StepUpConfirmationRequestContext::of(&r);
     let opened = begun.opened.and_then(|opened| {
         let requester = match &r.requester {
             StepUpConfirmationRequester::ApiToken { id } => ReplayRequester::ApiToken(id.clone()),
