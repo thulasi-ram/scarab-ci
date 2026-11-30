@@ -1,6 +1,5 @@
 // Shared by every mock fixture file: the DTO aliases the fixtures typecheck
 // against, the mock clock, mock Principal ids, and the JSON Response helper.
-//
 
 // Type-only imports — erased at compile time, so the install-before-App-loads
 // ordering in index.tsx is unaffected. The fixtures typecheck against the

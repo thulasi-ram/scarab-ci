@@ -8,7 +8,7 @@ import { RICH_RUN_ID } from "./runs";
 // An Owner of the one implicit org, so the Settings gear renders.
 // The Owner role is global, so Avery is a global admin: the org dropdown in
 // Organization settings ends with New organization… (2 waiting): the two
-// connections below that serve no org wait on that page (git-bug 19b0a45). Avery
+// connections in connections.ts that serve no org wait on that page (git-bug 19b0a45). Avery
 // administers two orgs, so the org dropdown in Organization settings offers a
 // choice; globex has no connections or repositories of its own.
 export const me = {

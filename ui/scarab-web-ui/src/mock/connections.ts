@@ -121,7 +121,7 @@ export const connectionPreflight = {
 };
 
 // ── /v1/orgs/acme/repos: the org page's repository list ─────────────────
-// Every acme repository the two connections reach: the projects above are
+// Every acme repository the two connections reach: the projects in runs.ts are
 // enabled (and infra, through Forgejo), the rest are not. 33 of them, so the
 // list runs to two pages of 25. Enable and Disable flip `enabled` here and
 // add or drop the project on /v1/repos, as the server would.

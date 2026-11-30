@@ -434,7 +434,7 @@ test("Results says which try later steps read, and old Outputs links open it", a
 });
 
 // The RETRIES run's branch, fix/flaky-checkout, was deleted when its pull
-// request merged (src/mock/runs.ts lists no such branch). A new run reads the
+// request merged (the `/refs` route in src/mock/router.ts lists no such branch). A new run reads the
 // pipeline at the default branch and says why, instead of the forge's 422.
 test("a new run from a Run whose branch was deleted reads the default branch", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RETRIES_RUN_ID_FOR_NEW_RUN}`);

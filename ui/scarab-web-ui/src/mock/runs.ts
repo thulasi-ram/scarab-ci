@@ -193,7 +193,7 @@ for (const i of [3, 7]) {
 // three times (each newer push cancelled the Run before it), a deploy held
 // at its Environment's approval, a Run held at a manual gate, and a failed
 // Run whose two plan cells failed. The last three open the run fixtures
-// below; the pull request #131 Runs have no run page in the mock.
+// below and in rich-runs.ts; the pull request #131 Runs have no run page in the mock.
 const pr131 = (o: Partial<RunSummaryDto> & Pick<RunSummaryDto, "id" | "status">): RunSummaryDto => ({
   trigger_kind: "pull_request",
   git_ref: "refs/pull/131/head",
