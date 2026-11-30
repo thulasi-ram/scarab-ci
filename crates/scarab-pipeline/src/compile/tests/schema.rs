@@ -1,6 +1,6 @@
 //! The repository's own pipelines and unknown keys.
 
-use super::{compile, errors, launch, libs, parse_error, with_clone};
+use super::{compile, errors, launch, libs, parse_error, with_clone, with_clone_and_build};
 use crate::compile::{compile_with_libraries, Libraries};
 use crate::ir::is_clone_library;
 use crate::step::{ReadyProbe, ServiceSpec, SharedServiceSpec};

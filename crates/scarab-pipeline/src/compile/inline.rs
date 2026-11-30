@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Work is bounded too (see [`Budget`]): every `invoke:` step expanded counts,
 /// failing ones included, and the compiler stops after
 /// [`MAX_INLINE_DIAGNOSTICS`] problems.
-pub(crate) fn inline_invokes(
+pub(super) fn inline_invokes(
     steps: &[StepSpec],
     libs: LibsRef<'_>,
 ) -> Result<Vec<StepSpec>, Vec<String>> {

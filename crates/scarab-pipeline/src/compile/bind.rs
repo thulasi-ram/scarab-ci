@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// the invoke step's scope when the gate is reached; its `gate_expires_after`
 /// is required, since a gate otherwise waits forever.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn plugin_gate_nodes(
+pub(super) fn plugin_gate_nodes(
     step: &StepSpec,
     target: &str,
     def: &PluginGateDef,
@@ -410,7 +410,7 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
 /// names, or `None` when they cannot be read (a matrixed invoke, or a
 /// library that does not resolve; both are reported where the invoke is
 /// inlined). A shallow read of the library's `interface:` only.
-pub(crate) fn exposed_outputs(
+pub(super) fn exposed_outputs(
     steps: &[StepSpec],
     libs: LibsRef<'_>,
 ) -> BTreeMap<String, Option<Vec<String>>> {
