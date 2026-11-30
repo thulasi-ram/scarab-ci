@@ -52,9 +52,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{authorize_scoped, rbac_scope, ApiError, AppState};
 use crate::library_fetch::LibrarySource;
 use crate::step_up::GuardCtx;
+use crate::{authorize_scoped, rbac_scope, ApiError, AppState};
 
 /// The reserved secret-scope org PluginConnection credentials live under
 /// (ADR-0072 §5), beside forge credentials' `_forge`: a connection row holds
@@ -81,7 +81,7 @@ pub struct PluginPolicy {
     /// digest.
     pub dev_allow_tag: bool,
     /// The image repositories a `trusted_service` Plugin may run from
-    /// (ADR-0086 §8), as [`trusted_publisher`] normalises them. Empty: none.
+    /// (ADR-0086 §8), as [`scarab_plugin::trusted_publisher`] normalises them. Empty: none.
     pub trusted_publishers: Vec<String>,
 }
 
@@ -143,20 +143,6 @@ fn check_image(image: &str, allow_tag: bool) -> Result<(), ApiError> {
     )))
 }
 
-/// An operator's trusted-publisher entry, or an installed image's
-/// repository, as the two are compared (ADR-0086 §8): `registry/namespace/
-/// name` (or `registry/name` on a registry without namespaces) with the
-/// registry lowercased, no tag, no digest, no glob. `None` for anything
-/// else, a reference without a registry host included: the registry is part
-/// of who published it.
-pub fn trusted_publisher(repository: &str) -> Option<String> {
-    let (registry, rest) = repository.split_once('/')?;
-    let registry = registry.to_ascii_lowercase();
-    let normalised = format!("{registry}/{rest}");
-    let looks_like_registry = registry.contains('.') || registry.contains(':');
-    (looks_like_registry && is_image_repository(&normalised)).then_some(normalised)
-}
-
 /// Check a manifest's endpoint registrations against this server
 /// (ADR-0086 §4): every ApiOperation an endpoint operation `may` use exists
 /// and is one a DelegatedCallerHandle can be given ([`ops::delegable`]).
@@ -206,7 +192,7 @@ pub(crate) fn check_trusted_service(
         )));
     }
     let repository = image_repository(image);
-    let trusted = trusted_publisher(repository)
+    let trusted = scarab_plugin::trusted_publisher(repository)
         .is_some_and(|r| policy.trusted_publishers.iter().any(|t| *t == r));
     if !trusted {
         return Err(ApiError::Denied(format!(
@@ -1094,7 +1080,7 @@ fn check_connection_ca(raw: Option<&str>, base_url: &str) -> Result<Option<Strin
             "ca_pem is larger than {MAX_CONNECTION_CA_PEM_BYTES} bytes"
         )));
     }
-    crate::broker_proxy::upstream_client(Some(pem))
+    crate::plugin::broker_proxy::upstream_client(Some(pem))
         .map_err(|e| ApiError::BadRequest(format!("ca_pem: {e}")))?;
     Ok(Some(format!("{pem}\n")))
 }
@@ -1170,7 +1156,7 @@ pub(crate) async fn fetch_plugin_manifest(
     Json(body): Json<FetchPluginManifestRequest>,
 ) -> Result<Json<FetchedPluginManifestDto>, ApiError> {
     org_admin(&st, &headers, &org).await?;
-    super::refuse_reserved_org(&org, "have a plugin installed")?;
+    crate::refuse_reserved_org(&org, "have a plugin installed")?;
     let store = store(&st)?;
     let (src, content, manifest) =
         read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
@@ -1251,7 +1237,7 @@ pub(crate) async fn install_plugin(
     Json(body): Json<InstallPluginRequest>,
 ) -> Result<(StatusCode, Json<PluginInstallationDto>), ApiError> {
     let approved_by = org_admin(&st, &headers, &org).await?;
-    super::refuse_reserved_org(&org, "have a plugin installed")?;
+    crate::refuse_reserved_org(&org, "have a plugin installed")?;
     let store = store(&st)?;
     if !st.plugin_policy.enabled {
         return Err(ApiError::Conflict(
@@ -1427,7 +1413,7 @@ pub(crate) async fn uninstall_plugin(
     if let Some(id) = &installation_id {
         delete_delegated_caller_handles(&st, id, "uninstalled").await;
         // Every connected app's grant for its endpoints goes with it.
-        crate::oauth_server::revoke_installation_grants(&st, id).await;
+        crate::plugin::oauth_server::revoke_installation_grants(&st, id).await;
     }
     // Its connections went with it; their credentials live in another store.
     for credential_ref in &removed.connection_credential_refs {
@@ -1971,7 +1957,7 @@ async fn credential_keys(st: &AppState) -> Result<std::collections::BTreeSet<Str
         Some(secrets) => Ok(secrets
             .list_scoped(&plugin_connection_secret_scope())
             .await
-            .map_err(super::secret_err)?
+            .map_err(crate::secret_err)?
             .into_iter()
             .collect()),
         None => Ok(Default::default()),
@@ -2098,7 +2084,7 @@ pub(crate) async fn put_plugin_connection(
             },
         )
         .await
-        .map_err(super::secret_err)?;
+        .map_err(crate::secret_err)?;
     let connection = PluginConnection {
         installation_id: installation.id.clone(),
         slot: slot.name.clone(),
@@ -2317,30 +2303,6 @@ mod tests {
     fn minted_ids_are_installation_ids() {
         for _ in 0..32 {
             assert!(scarab_plugin::is_installation_id(&mint_installation_id()));
-        }
-    }
-
-    /// An operator's `plugins.trustedPublishers` entry and an image's
-    /// repository compare as `registry/namespace/name`, the registry
-    /// lowercased; a reference with no registry host, a tag, a digest or a
-    /// glob names no publisher.
-    #[test]
-    fn a_trusted_publisher_is_a_whole_repository_with_its_registry() {
-        for (entry, publisher) in [
-            ("ghcr.io/acme/mcp", Some("ghcr.io/acme/mcp")),
-            ("GHCR.io/acme/mcp", Some("ghcr.io/acme/mcp")),
-            (
-                "registry.example.com:5000/mcp",
-                Some("registry.example.com:5000/mcp"),
-            ),
-            ("acme/mcp", None),
-            ("mcp", None),
-            ("ghcr.io/acme/mcp:v1", None),
-            ("ghcr.io/acme/mcp@sha256:abc", None),
-            ("ghcr.io/acme/*", None),
-            ("ghcr.io/Acme/mcp", None),
-        ] {
-            assert_eq!(trusted_publisher(entry).as_deref(), publisher, "{entry}");
         }
     }
 

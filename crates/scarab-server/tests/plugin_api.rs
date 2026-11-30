@@ -39,10 +39,10 @@ use scarab_plugin::{
     DelegatedCallStore, DelegatedCallerHandle, PluginInstallation, PluginStore,
     PluginTokenVerifier, TokenRejected, VerifiedServiceAccount,
 };
-use scarab_server::plugin_api::{
+use scarab_server::plugin::admin::PluginPolicy;
+use scarab_server::plugin::api::{
     delegated_caller_handle_hash, mint_delegated_caller_handle, DELEGATED_CALLER_HANDLE_HEADER,
 };
-use scarab_server::plugins::PluginPolicy;
 use scarab_server::test_support::StaticFetcher;
 use scarab_server::{broker, router, ApiError, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};

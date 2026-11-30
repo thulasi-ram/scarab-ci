@@ -1078,7 +1078,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // installs are accepted.
         .with_plugins(
             pg.clone(),
-            scarab_server::plugins::PluginPolicy::from_config(&config.plugins),
+            scarab_server::plugin::admin::PluginPolicy::from_config(&config.plugins),
         )
         // DelegatedCallerHandles (ADR-0086 §3): minted on the main pool for
         // the requests an endpoint forwards; the broker reads them on its own.
@@ -1405,7 +1405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
                 plugin_runtime_handle = Some(
-                    scarab_server::plugin_runtime::PluginRuntimeLoop::new(
+                    scarab_server::plugin::runtime::PluginRuntimeLoop::new(
                         db.clone(),
                         pg.clone(),
                         Arc::new(runtime),
@@ -1417,7 +1417,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::info!(
                     namespace = %config.plugins.namespace,
                     "plugin runtime: reconcile loop started (lease {})",
-                    scarab_server::plugin_runtime::PLUGIN_RUNTIME_LEASE
+                    scarab_server::plugin::runtime::PLUGIN_RUNTIME_LEASE
                 );
             }
             Err(e) => {

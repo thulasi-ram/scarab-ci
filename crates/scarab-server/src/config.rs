@@ -1020,7 +1020,7 @@ impl PluginsConfig {
             Some(raw) => {
                 let mut publishers: Vec<String> = Vec::new();
                 for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-                    let publisher = crate::plugins::trusted_publisher(entry).ok_or_else(|| {
+                    let publisher = scarab_plugin::trusted_publisher(entry).ok_or_else(|| {
                         invalid(format!(
                             "SCARAB_PLUGIN_TRUSTED_PUBLISHERS: `{entry}` is not an image \
                              repository `registry/namespace/name` (or `registry/name`) with no tag, digest or \

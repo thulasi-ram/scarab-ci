@@ -55,7 +55,10 @@ fn world(pg: &Arc<PostgresDb>, secrets: &Arc<FakeSecrets>) -> Harness {
         st.with_secrets(secrets)
             .with_org_environments(pg.clone())
             .with_forge_connections(pg.clone())
-            .with_plugins(pg.clone(), scarab_server::plugins::PluginPolicy::off())
+            .with_plugins(
+                pg.clone(),
+                scarab_server::plugin::admin::PluginPolicy::off(),
+            )
             .with_leak_check_limits(pg)
     })
 }
@@ -80,7 +83,10 @@ fn world_on(
         st.with_secrets(secrets)
             .with_org_environments(pg.clone())
             .with_forge_connections(pg.clone())
-            .with_plugins(pg.clone(), scarab_server::plugins::PluginPolicy::off())
+            .with_plugins(
+                pg.clone(),
+                scarab_server::plugin::admin::PluginPolicy::off(),
+            )
             .with_leak_check_limits(pg)
     })
 }
@@ -345,7 +351,7 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
     .unwrap();
     put(
         secrets,
-        scarab_server::plugins::plugin_connection_secret_scope(),
+        scarab_server::plugin::admin::plugin_connection_secret_scope(),
         &credential_ref,
         value,
     )

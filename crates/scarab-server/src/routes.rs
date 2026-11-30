@@ -132,9 +132,9 @@ pub(crate) fn governed_routes() -> Routes {
 
 /// The routes PluginApi serves on the broker listener (ADR-0086 §4): the
 /// public API's own routes and handlers, only those whose ApiOperation a
-/// DelegatedCallerHandle could name ([`crate::plugin_api::served`]).
+/// DelegatedCallerHandle could name ([`crate::plugin::api::served`]).
 pub(crate) fn plugin_api_routes() -> Routes {
-    route_list(Routes::keeping(crate::plugin_api::served))
+    route_list(Routes::keeping(crate::plugin::api::served))
 }
 
 /// The single route list, registered on `routes`.
@@ -152,48 +152,48 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/.well-known/oauth-authorization-server",
             &ops::SERVER_READ,
-            crate::oauth_server::authorization_server_metadata,
+            crate::plugin::oauth_server::authorization_server_metadata,
         )
         .get(
             "/.well-known/oauth-protected-resource/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
             &ops::SERVER_READ,
-            crate::oauth_server::protected_resource_metadata,
+            crate::plugin::oauth_server::protected_resource_metadata,
         )
         .post(
             "/v1/oauth/authorization-requests",
             &ops::OAUTH_AUTHORIZATION_REQUEST,
-            crate::oauth_server::describe_authorization_request,
+            crate::plugin::oauth_server::describe_authorization_request,
         )
         .post(
             "/v1/oauth/consent",
             &ops::OAUTH_CONSENT,
-            crate::oauth_server::consent,
+            crate::plugin::oauth_server::consent,
         )
-        .post("/oauth/token", &ops::OAUTH_TOKEN, crate::oauth_server::token)
+        .post("/oauth/token", &ops::OAUTH_TOKEN, crate::plugin::oauth_server::token)
         .get(
             "/v1/me/connected-apps",
             &ops::ACCOUNT_READ,
-            crate::oauth_server::list_connected_apps,
+            crate::plugin::oauth_server::list_connected_apps,
         )
         .delete(
             "/v1/me/connected-apps/{id}",
             &ops::OAUTH_GRANT_REVOKE_OWN,
-            crate::oauth_server::revoke_connected_app,
+            crate::plugin::oauth_server::revoke_connected_app,
         )
         .get(
             "/v1/orgs/{org}/oauth/client-metadata-hosts",
             &ops::SETTINGS_READ,
-            crate::oauth_server::list_client_metadata_hosts,
+            crate::plugin::oauth_server::list_client_metadata_hosts,
         )
         .put(
             "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}",
             &ops::OAUTH_CLIENT_METADATA_HOST_ADD,
-            crate::oauth_server::put_client_metadata_host,
+            crate::plugin::oauth_server::put_client_metadata_host,
         )
         .delete(
             "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}",
             &ops::OAUTH_CLIENT_METADATA_HOST_REMOVE,
-            crate::oauth_server::delete_client_metadata_host,
+            crate::plugin::oauth_server::delete_client_metadata_host,
         )
         .get(
             "/.well-known/openid-configuration",
@@ -769,95 +769,95 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/plugin-fetch",
             &ops::PLUGIN_FETCH,
-            plugins::fetch_plugin_manifest,
+            plugin::admin::fetch_plugin_manifest,
         )
         .get(
             "/v1/orgs/{org}/plugins",
             &ops::SETTINGS_READ,
-            plugins::list_plugins,
+            plugin::admin::list_plugins,
         )
         .get(
             "/v1/orgs/{org}/gates",
             &ops::RUN_READ,
-            crate::plugin_gates::list_pending_gates,
+            crate::plugin::gates::list_pending_gates,
         )
         .post(
             "/v1/orgs/{org}/plugins",
             &ops::PLUGIN_INSTALL,
-            plugins::install_plugin,
+            plugin::admin::install_plugin,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}",
             &ops::SETTINGS_READ,
-            plugins::get_plugin,
+            plugin::admin::get_plugin,
         )
         // ADR-0086 §1: a plugin's endpoint, authenticated by the caller's
         // `oauth` token for it (`plugin_endpoint`).
         .post_limited(
             "/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
             &ops::PLUGIN_ENDPOINT,
-            crate::plugin_endpoint::plugin_endpoint,
-            crate::plugin_endpoint::MAX_ENDPOINT_REQUEST_BYTES,
+            crate::plugin::endpoint::plugin_endpoint,
+            crate::plugin::endpoint::MAX_ENDPOINT_REQUEST_BYTES,
         )
         .get(
             "/v1/orgs/{org}/plugin-installations/{id}",
             &ops::SETTINGS_READ,
-            plugins::get_plugin_by_id,
+            plugin::admin::get_plugin_by_id,
         )
         .delete(
             "/v1/orgs/{org}/plugins/{name}",
             &ops::PLUGIN_UNINSTALL,
-            plugins::uninstall_plugin,
+            plugin::admin::uninstall_plugin,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/kill",
             &ops::PLUGIN_KILL,
-            plugins::kill_plugin,
+            plugin::admin::kill_plugin,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/enable",
             &ops::PLUGIN_ENABLE,
-            plugins::enable_plugin,
+            plugin::admin::enable_plugin,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/upgrade-fetch",
             &ops::PLUGIN_UPGRADE_FETCH,
-            plugins::fetch_plugin_upgrade,
+            plugin::admin::fetch_plugin_upgrade,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/upgrade",
             &ops::PLUGIN_UPGRADE,
-            plugins::upgrade_plugin,
+            plugin::admin::upgrade_plugin,
         )
         .put(
             "/v1/orgs/{org}/plugins/{name}/storage",
             &ops::PLUGIN_STORAGE_PUT,
-            plugins::put_plugin_storage,
+            plugin::admin::put_plugin_storage,
         )
         .delete(
             "/v1/orgs/{org}/plugins/{name}/storage",
             &ops::PLUGIN_STORAGE_DELETE,
-            plugins::delete_plugin_storage,
+            plugin::admin::delete_plugin_storage,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}/connections",
             &ops::SETTINGS_READ,
-            plugins::list_plugin_connections,
+            plugin::admin::list_plugin_connections,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}/broker-journal",
             &ops::SECURITY_READ,
-            plugins::plugin_broker_journal,
+            plugin::admin::plugin_broker_journal,
         )
         .put(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_PUT,
-            plugins::put_plugin_connection,
+            plugin::admin::put_plugin_connection,
         )
         .delete(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_DELETE,
-            plugins::delete_plugin_connection,
+            plugin::admin::delete_plugin_connection,
         )
         .get("/v1/connections", &ops::SETTINGS_READ, list_connections)
         .post(

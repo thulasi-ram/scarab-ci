@@ -29,7 +29,7 @@ use scarab_plugin::{PluginTokenVerifier, TokenRejected, VerifiedServiceAccount};
 use scarab_policy::library::{
     content_hash, LibraryStore, LibraryVersion, LibraryYank, NewInstallation, Replaces,
 };
-use scarab_server::plugins::PluginPolicy;
+use scarab_server::plugin::admin::PluginPolicy;
 use scarab_server::test_support::{argocd_fetcher, argocd_install_body};
 use scarab_server::{
     broker, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,

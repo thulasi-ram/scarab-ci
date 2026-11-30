@@ -230,7 +230,7 @@ pub async fn sweep_orphaned_connection_secrets(
         seen.first_seen.clear();
         return Ok(0);
     }
-    let scope = crate::plugins::plugin_connection_secret_scope();
+    let scope = crate::plugin::admin::plugin_connection_secret_scope();
     // The keys first, then the bindings: a bind that lands between the two
     // reads is seen bound.
     let keys = secrets

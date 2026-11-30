@@ -26,7 +26,7 @@ use scarab_plugin::{PluginTokenVerifier, TokenRejected, VerifiedServiceAccount};
 use scarab_policy::library::{
     content_hash, LibraryStore, LibraryVersion, LibraryYank, NewInstallation, Replaces,
 };
-use scarab_server::plugins::PluginPolicy;
+use scarab_server::plugin::admin::PluginPolicy;
 use scarab_server::test_support::{argocd_fetcher, argocd_install_body};
 use scarab_server::{
     broker, router, trigger_runs_from_event, AdmissionPorts, AppState, LogService,
@@ -381,7 +381,7 @@ async fn a_broker_token_is_not_a_gate_api_token_nor_the_reverse() {
     let (status, _) = call(
         &w.broker,
         "GET",
-        &format!("{}/whoami", broker::BROKER_PREFIX),
+        &format!("{}/whoami", scarab_server::plugin::caller::BROKER_PREFIX),
         Some(&w.prod),
         None,
     )
@@ -391,7 +391,7 @@ async fn a_broker_token_is_not_a_gate_api_token_nor_the_reverse() {
     let (status, _) = call(
         &w.broker,
         "GET",
-        &format!("{}/whoami", broker::BROKER_PREFIX),
+        &format!("{}/whoami", scarab_server::plugin::caller::BROKER_PREFIX),
         Some(&broker_token),
         None,
     )

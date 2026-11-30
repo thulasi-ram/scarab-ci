@@ -904,7 +904,7 @@ fn every_declared_operation_is_registered_and_none_other() {
 
 #[test]
 fn no_broker_path_is_in_the_main_route_table() {
-    let prefix = scarab_server::broker::BROKER_PREFIX;
+    let prefix = scarab_server::plugin::caller::BROKER_PREFIX;
     let leaked: Vec<_> = route_table()
         .iter()
         .filter(|r| r.path.starts_with(prefix) || r.path.starts_with("/_scarab"))

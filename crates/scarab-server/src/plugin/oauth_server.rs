@@ -14,7 +14,7 @@
 //!   method, and `redirect_uri` must be one of its `redirect_uris` exactly.
 //!   There is no client registration endpoint.
 //! - **The resource** (RFC 8707) is one endpoint's canonical URL
-//!   ([`crate::plugin_endpoint::canonical_endpoint_url`]); the token's
+//!   ([`crate::plugin::endpoint::canonical_endpoint_url`]); the token's
 //!   audience is that URL, and the endpoint accepts it nowhere else.
 //! - **Consent** is a person in a browser session confirming with a passkey,
 //!   every time (`oauth.consent` is an always-ask crown jewel), with the
@@ -62,7 +62,7 @@ use scarab_identity::{
 };
 use scarab_plugin::{InstallationState, PluginInstallation};
 
-use crate::plugin_endpoint::{canonical_endpoint_url, endpoint_registration};
+use crate::plugin::endpoint::{canonical_endpoint_url, endpoint_registration};
 use crate::step_up::ops;
 use crate::{ApiError, AppState};
 
@@ -220,7 +220,7 @@ pub(crate) async fn endpoint_use(
     let Some(installation) = plugins
         .installation_by_id(id)
         .await
-        .map_err(crate::plugins::plugin_store_api_error)?
+        .map_err(crate::plugin::admin::plugin_store_api_error)?
         .filter(|i| i.org == org)
     else {
         return Ok(EndpointUse::Gone);
@@ -240,7 +240,7 @@ pub(crate) async fn endpoint_use(
             installation.name
         )));
     }
-    if let Err(e) = crate::plugins::check_trusted_service(
+    if let Err(e) = crate::plugin::admin::check_trusted_service(
         &st.plugin_policy,
         &installation.manifest,
         &installation.image,

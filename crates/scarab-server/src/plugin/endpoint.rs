@@ -21,7 +21,7 @@
 //! 3. reads the installation by its id: it must be of this org and register
 //!    the endpoint (else 404), and be enabled, not held by the runtime, and
 //!    of a publisher the operator lists now
-//!    ([`crate::plugins::check_trusted_service`]); a killed, held or
+//!    ([`crate::plugin::admin::check_trusted_service`]); a killed, held or
 //!    delisted installation answers 503, since it may run again;
 //! 4. counts the request against the caller's and the installation's limits
 //!    ([`PluginEndpointLimits`]), held until the request ends;
@@ -29,7 +29,7 @@
 //!    element (a list is checked element by element) to exactly one of the
 //!    registration's operations; no match, or two, refuses the request;
 //! 6. mints a DelegatedCallerHandle for the matched operations
-//!    ([`crate::plugin_api::mint_delegated_caller_handle`]), heartbeats it
+//!    ([`crate::plugin::api::mint_delegated_caller_handle`]), heartbeats it
 //!    every [`HANDLE_HEARTBEAT_INTERVAL`] while the request is open, and
 //!    deletes it when the request ends, however it ends;
 //! 7. POSTs **its own re-serialised JSON** to the installation's endpoint
@@ -588,7 +588,7 @@ pub(crate) async fn plugin_endpoint(
     body: Bytes,
 ) -> Response {
     // 0. No OAuth server, no token for an endpoint: nothing is served.
-    if !crate::oauth_server::server_on(&st) {
+    if !crate::plugin::oauth_server::server_on(&st) {
         return StatusCode::NOT_FOUND.into_response();
     }
     // 1. The body's shape, before anything is read.
@@ -626,7 +626,7 @@ pub(crate) async fn plugin_endpoint(
     let installation = match plugins.installation_by_id(&id).await {
         Ok(Some(i)) if i.org == org => i,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
-        Err(e) => return crate::plugins::plugin_store_api_error(e).into_response(),
+        Err(e) => return crate::plugin::admin::plugin_store_api_error(e).into_response(),
     };
     let Some(registration) = endpoint_registration(&installation, &endpoint_path) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -649,7 +649,7 @@ pub(crate) async fn plugin_endpoint(
             ),
         );
     }
-    if crate::plugins::check_trusted_service(
+    if crate::plugin::admin::check_trusted_service(
         &st.plugin_policy,
         &installation.manifest,
         &installation.image,
@@ -700,7 +700,7 @@ pub(crate) async fn plugin_endpoint(
     };
     // 6. The handle, bound to this request.
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (handle_value, handle) = match crate::plugin_api::mint_delegated_caller_handle(
+    let (handle_value, handle) = match crate::plugin::api::mint_delegated_caller_handle(
         &st,
         &installation,
         &token,

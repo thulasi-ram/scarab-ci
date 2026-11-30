@@ -32,10 +32,10 @@ use scarab_plugin::{
     TokenRejected, VerifiedServiceAccount,
 };
 use scarab_secrets::{Secret, SecretProvider, SecretScope};
-use scarab_server::broker_proxy::{
+use scarab_server::plugin::admin::{PluginPolicy, PLUGIN_CONNECTION_CREDENTIALS_ORG};
+use scarab_server::plugin::broker_proxy::{
     CREDENTIAL_MAX_AGE, KILL_RECHECK_INTERVAL, PROXY_CONCURRENCY_PER_INSTALLATION,
 };
-use scarab_server::plugins::{PluginPolicy, PLUGIN_CONNECTION_CREDENTIALS_ORG};
 use scarab_server::test_support::{argocd_fetcher, argocd_install_body};
 use scarab_server::{broker, router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeSecrets, InMemoryDb, InMemoryObjectStore};
@@ -187,7 +187,7 @@ struct Harness {
     secrets: Arc<FakeSecrets>,
     public: axum::Router,
     broker: axum::Router,
-    journal: Option<scarab_server::broker_proxy::BrokerJournalDrain>,
+    journal: Option<scarab_server::plugin::broker_proxy::BrokerJournalDrain>,
 }
 
 async fn harness() -> Option<Harness> {
