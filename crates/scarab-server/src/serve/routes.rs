@@ -160,6 +160,14 @@ fn route_list(routes: Routes) -> Routes {
     use crate::api::auth::login::{
         auth_providers, login, logout, oauth_callback, oauth_login_redirect,
     };
+    use crate::api::auth::me::me;
+    use crate::api::auth::rbac::{
+        delete_binding, get_member, import_bindings, list_bindings, put_binding, search_principals,
+    };
+    use crate::api::auth::tokens::{
+        list_api_tokens, list_own_api_tokens, mint_api_token, mint_own_api_token, revoke_api_token,
+        revoke_own_api_token,
+    };
     use crate::api::runs::attach::{attach_step, debug_pod_step};
     use crate::api::runs::browse::{
         download_artifact, get_attempt_consumed, get_step_results, get_workspace_file,
