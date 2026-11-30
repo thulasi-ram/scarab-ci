@@ -531,6 +531,12 @@ pub trait StepUpStore: Send + Sync {
         confirmation: &StepUpConfirmation,
     ) -> Result<(), IdentityError>;
 
+    /// The confirmation `id`, whatever its kind or state. `None` if there
+    /// is none (never stored, revoked or reaped). The server reads the
+    /// passkey that signed a standing confirmation from it.
+    async fn get_confirmation(&self, id: &str)
+        -> Result<Option<StepUpConfirmation>, IdentityError>;
+
     /// Whether `principal` holds a live window confirmation made in session
     /// `session_hash` (`expires_at > now`).
     async fn has_window(

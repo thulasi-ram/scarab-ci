@@ -1061,12 +1061,19 @@ async fn delete_for_passkey_revokes_only_what_it_signed() {
     ] {
         db.put_confirmation(&c).await.unwrap();
     }
+    // The server reads the signing passkey from the stored row.
+    assert_eq!(
+        db.get_confirmation("w1").await.unwrap(),
+        Some(mine("w1", "s1", ConfirmationKind::Window, false))
+    );
+    assert_eq!(db.get_confirmation("nope").await.unwrap(), None);
     assert_eq!(
         db.delete_standing_confirmations_for_passkey("pk-gone")
             .await
             .unwrap(),
         3
     );
+    assert_eq!(db.get_confirmation("w1").await.unwrap(), None);
     assert_eq!(
         db.live_window("s1", "amy", 20).await.unwrap().map(|w| w.0),
         Some("other".to_string())

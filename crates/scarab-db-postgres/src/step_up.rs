@@ -656,6 +656,37 @@ impl StepUpStore for PostgresDb {
         Ok(())
     }
 
+    async fn get_confirmation(
+        &self,
+        id: &str,
+    ) -> Result<Option<StepUpConfirmation>, IdentityError> {
+        let Some(r) = sqlx::query(
+            "SELECT id, principal_id, session_hash, passkey_id, kind, action_digest, request_id,
+                    confirmed_at, expires_at, consumed_at
+             FROM step_up_confirmations WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(identity_err)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(StepUpConfirmation {
+            id: r.get("id"),
+            principal: r.get("principal_id"),
+            session_hash: r.get("session_hash"),
+            passkey_id: r.get("passkey_id"),
+            kind: ConfirmationKind::parse(&r.get::<String, _>("kind"))
+                .ok_or_else(|| unreadable("confirmation kind"))?,
+            action_digest: r.get("action_digest"),
+            request_id: r.get("request_id"),
+            confirmed_at: r.get("confirmed_at"),
+            expires_at: r.get("expires_at"),
+            consumed_at: r.get("consumed_at"),
+        }))
+    }
+
     async fn has_window(
         &self,
         session_hash: &str,

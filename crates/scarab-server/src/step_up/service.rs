@@ -405,7 +405,9 @@ impl StepUpService {
     /// what it signed and record `event` (a `passkey.clone_suspected`; the
     /// count revoked is filled in here). The event is written even when the
     /// revoke fails, and the failure returned after it; the next use of the
-    /// flagged passkey revokes again.
+    /// flagged passkey revokes again, and until a revoke succeeds
+    /// [`standing_confirmation`](Self::standing_confirmation) refuses what
+    /// the passkey signed.
     async fn flagged_as_clone(
         &self,
         passkey_id: &str,
@@ -635,6 +637,12 @@ impl StepUpService {
     /// session, if one stands: a live window (left in place), or the
     /// unconsumed action confirmation for exactly `digest`, which this
     /// consumes — it covers one operation, once.
+    ///
+    /// A confirmation counts only while the passkey that signed it is still
+    /// the principal's and not flagged ([`signed_by_usable_passkey`](Self::signed_by_usable_passkey)).
+    /// Otherwise the answer is `None`, as if nothing stood, and the caller is
+    /// asked to step up again. Every operation that is let through on a
+    /// standing confirmation gets it from here.
     pub(crate) async fn standing_confirmation(
         &self,
         session_hash: &str,
@@ -643,19 +651,73 @@ impl StepUpService {
         digest: &[u8; 32],
         now: i64,
     ) -> Result<Option<String>, ApiError> {
-        match mode {
-            Mode::Window => Ok(self
+        let found = match mode {
+            Mode::Window => self
                 .confirmations
                 .live_window(session_hash, principal, now)
                 .await
                 .map_err(store_err)?
-                .map(|(id, _)| id)),
+                .map(|(id, _)| id),
             Mode::AlwaysAsk => self
                 .confirmations
                 .consume_action(session_hash, principal, digest, now)
                 .await
-                .map_err(store_err),
+                .map_err(store_err)?,
+        };
+        let Some(id) = found else {
+            return Ok(None);
+        };
+        Ok(self
+            .signed_by_usable_passkey(&id, principal)
+            .await?
+            .then_some(id))
+    }
+
+    /// Whether confirmation `id` of `principal` was signed by a passkey that
+    /// `principal` still holds and that is not flagged as a suspected clone.
+    ///
+    /// Removing or flagging a passkey revokes what it signed, but that
+    /// revoke can fail and leave the row in place. So the passkey is read
+    /// again here, each time a standing confirmation is about to be
+    /// honoured, and the confirmation is refused whatever became of the
+    /// revoke. A refused confirmation's passkey is revoked once more,
+    /// best-effort: the refusal does not depend on it.
+    ///
+    /// A store that cannot be read is an error, never a yes.
+    async fn signed_by_usable_passkey(&self, id: &str, principal: &str) -> Result<bool, ApiError> {
+        let Some(confirmation) = self
+            .confirmations
+            .get_confirmation(id)
+            .await
+            .map_err(store_err)?
+        else {
+            // Revoked or reaped since it was found.
+            return Ok(false);
+        };
+        let usable = confirmation.principal == principal
+            && self
+                .passkeys
+                .list(principal)
+                .await
+                .map_err(store_err)?
+                .iter()
+                .any(|p| p.id == confirmation.passkey_id && p.clone_suspected_at.is_none());
+        if usable {
+            return Ok(true);
         }
+        tracing::warn!(
+            confirmation = %id,
+            passkey = %confirmation.passkey_id,
+            "a standing step-up was signed by a passkey that is gone or flagged; refusing it"
+        );
+        if let Err(e) = self.revoke_for_passkey(&confirmation.passkey_id).await {
+            tracing::error!(
+                error = %e,
+                passkey = %confirmation.passkey_id,
+                "could not revoke the step-ups of a passkey that is gone or flagged"
+            );
+        }
+        Ok(false)
     }
 
     /// Record a refusal at the ceremony level (git-bug 69e06b5) — a caller

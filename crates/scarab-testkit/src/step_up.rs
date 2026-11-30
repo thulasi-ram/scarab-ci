@@ -329,6 +329,20 @@ impl StepUpStore for InMemoryStepUp {
         Ok(())
     }
 
+    async fn get_confirmation(
+        &self,
+        id: &str,
+    ) -> Result<Option<StepUpConfirmation>, IdentityError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .confirmations
+            .iter()
+            .find(|c| c.id == id)
+            .cloned())
+    }
+
     async fn has_window(
         &self,
         session_hash: &str,

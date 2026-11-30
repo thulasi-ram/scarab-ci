@@ -488,3 +488,73 @@ async fn a_passkey_removed_mid_assertion_opens_no_window() {
         "no window stored"
     );
 }
+
+fn standing_windows(h: &Harness) -> usize {
+    h.mem_step_up()
+        .confirmations()
+        .iter()
+        .filter(|c| c.kind == scarab_identity::ConfirmationKind::Window)
+        .count()
+}
+
+/// A window signed by a passkey that is then flagged as a suspected clone
+/// used to stay usable when the revoke that follows the flag failed: only
+/// presenting the flagged passkey again retried it. Now the window is
+/// refused because its passkey is flagged, whether or not any revoke
+/// succeeds. Amy keeps a second, usable passkey, so the refusal is the
+/// window's and not "no usable passkey".
+#[tokio::test]
+async fn a_flagged_passkeys_window_is_refused_while_its_revoke_keeps_failing() {
+    let h = harness();
+    let (s, mut k1, _k2, _) = amy_with_two_passkeys(&h).await;
+    h.open_window(&s, &mut k1).await;
+    let (st, _) = h.cookie("POST", "/v1/secrets", Some(secret(1)), &s).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "the window is open");
+
+    let (_, ch) = h.cookie("POST", "/v1/me/step-up/options", None, &s).await;
+    h.mem_step_up().fail_passkey_revokes(true);
+    k1.counter = Counter::Fixed(1);
+    let (st, b) = h.answer(&s, &mut k1, &ch).await;
+    assert!(st.is_server_error(), "the revoke failed: {st} {b}");
+    assert_eq!(standing_windows(&h), 1, "the window's row is still stored");
+
+    // The flagged passkey is not presented again, and revokes still fail.
+    let (st, b) = h.cookie("POST", "/v1/secrets", Some(secret(2)), &s).await;
+    assert_step_up(st, &b, "window");
+    assert!(b["challenge"]["id"].is_string(), "{b}");
+    assert_eq!(standing_windows(&h), 1, "refused without the revoke");
+
+    // Once the store answers, the same check removes the row.
+    h.mem_step_up().fail_passkey_revokes(false);
+    let (st, b) = h.cookie("POST", "/v1/secrets", Some(secret(2)), &s).await;
+    assert_step_up(st, &b, "window");
+    assert_eq!(standing_windows(&h), 0, "the retried revoke removed it");
+}
+
+/// The same for a passkey that is gone while a window it signed is still
+/// stored: what a removal leaves when the revoke after it fails. The
+/// service's own removal revokes first and stops if that fails, so the
+/// state is built in the stores here: the passkey is removed there, with
+/// revokes failing.
+#[tokio::test]
+async fn a_removed_passkeys_window_is_refused_while_its_revoke_keeps_failing() {
+    let h = harness();
+    let (s, mut k1, _k2, k1_id) = amy_with_two_passkeys(&h).await;
+    h.open_window(&s, &mut k1).await;
+    let (st, _) = h.cookie("POST", "/v1/secrets", Some(secret(1)), &s).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "the window is open");
+
+    h.mem_step_up().fail_passkey_revokes(true);
+    assert!(h.mem_passkeys().remove("amy", &k1_id).await.unwrap());
+    assert_eq!(standing_windows(&h), 1, "the window's row is still stored");
+
+    let (st, b) = h.cookie("POST", "/v1/secrets", Some(secret(2)), &s).await;
+    assert_step_up(st, &b, "window");
+    assert!(b["challenge"]["id"].is_string(), "{b}");
+    assert_eq!(standing_windows(&h), 1, "refused without the revoke");
+
+    h.mem_step_up().fail_passkey_revokes(false);
+    let (st, b) = h.cookie("POST", "/v1/secrets", Some(secret(2)), &s).await;
+    assert_step_up(st, &b, "window");
+    assert_eq!(standing_windows(&h), 0, "the retried revoke removed it");
+}
