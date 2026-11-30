@@ -526,11 +526,7 @@ impl Checker<'_> {
                 Err(self.unsupported(e, &format!("the type name `{name}`")))
             }
             None => {
-                let names: Vec<&str> = self
-                    .schema
-                    .variables()
-                    .map(|v| v.name.as_str())
-                    .collect();
+                let names: Vec<&str> = self.schema.variables().map(|v| v.name.as_str()).collect();
                 Err(self.diag(
                     e,
                     format!(

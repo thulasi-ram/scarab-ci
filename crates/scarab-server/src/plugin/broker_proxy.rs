@@ -1431,15 +1431,17 @@ impl BrokerProxy {
         loop {
             let connection = match self.store.connection(installation_id, &slot.name).await {
                 Ok(Some(c)) => c,
-                Ok(None) => return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "not bound",
-                    format!(
+                Ok(None) => {
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "not bound",
+                        format!(
                         "connection `{}` is not bound: an org admin has not set its destination \
                              and credential yet",
                         slot.name
                     ),
-                )),
+                    ))
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "broker: connection read failed");
                     return Err(Refusal::new(
