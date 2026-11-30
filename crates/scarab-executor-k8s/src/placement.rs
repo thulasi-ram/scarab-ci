@@ -1,0 +1,795 @@
+//! The operator's placement config (ADR-0055): the baseline every step Pod gets
+//! and the named PlacementProfiles a step may ask for.
+
+use crate::author_overlay::AuthorOverlayConfig;
+use scarab_engine::StepSpec;
+
+/// Operator-owned placement config (ADR-0055): the cluster **baseline** stamped
+/// onto every step Pod plus the named **PlacementProfile** registry a step selects
+/// from. Owned by the operator (server/executor config), never by a pipeline.
+/// Default (empty) = no placement mutation, preserving the pre-0055 behavior.
+/// Deserializable so an operator supplies it as one gitops-managed file
+/// (`SCARAB_PLACEMENT_CONFIG_FILE`), never in a pipeline.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PlacementConfig {
+    /// A raw **Pod** fragment (`{"spec": {"tolerations": …}}`, not a bare
+    /// pod-spec) merge-patched onto **every** step Pod first — the pain-killer
+    /// for tainted clusters (default tolerations/nodeSelector). A key other than
+    /// `metadata`/`spec` is dropped silently when the merged Pod is decoded.
+    /// `None` = no baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<serde_json::Value>,
+    /// Default container resources applied when a step requests none. A step's own
+    /// `resources` wins per-field.
+    #[serde(default)]
+    pub default_resources: scarab_pipeline::Resources,
+    /// The named profile registry. A step's `placement_profiles` are resolved
+    /// against this by name; an unknown name fails the launch (fail-closed).
+    #[serde(default)]
+    pub profiles: Vec<scarab_pipeline::PlacementProfile>,
+    /// The label, annotation and toleration keys a step author's
+    /// `k8s_overlay` may set. Unset: the shipped default, which lists no
+    /// annotation or toleration key and the label keys in
+    /// [`DEFAULT_AUTHOR_LABEL_KEYS`].
+    #[serde(default)]
+    pub author_overlay: AuthorOverlayConfig,
+}
+
+impl PlacementConfig {
+    /// The checks the server makes when it loads the config: a profile that
+    /// carries a registry credential (`registry_auth_only`) cannot be the
+    /// `default`, which a Step gets without naming any; and each
+    /// `author_overlay` entry is a key, `prefix/*` or `*`.
+    pub fn validate(&self) -> Result<(), String> {
+        self.author_overlay.validate()?;
+        for p in &self.profiles {
+            if p.default && p.registry_auth_only {
+                return Err(format!(
+                    "placement profile `{}` sets both `default` and `registry_auth_only`; a \
+                     profile that carries a registry credential cannot be the default",
+                    p.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// What the server warns about when it loads the config: an
+    /// `author_overlay` entry that covers reserved keys (it has no effect),
+    /// and `default_resources` that sets one axis only.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = self.author_overlay.warnings();
+        out.extend(self.resource_warnings());
+        out
+    }
+
+    /// `memory_mib` becomes both the memory request and the memory limit, so
+    /// the fields a step container can miss are `requests.memory` +
+    /// `limits.memory` (cpu set alone) or `requests.cpu` (memory set alone).
+    /// Both set, or neither, is no warning.
+    fn resource_warnings(&self) -> Vec<String> {
+        let d = &self.default_resources;
+        let (set, unset, fields) = match (d.cpu_millis, d.memory_mib) {
+            (Some(_), None) => (
+                "cpu_millis",
+                "memory_mib",
+                "requests.memory and limits.memory",
+            ),
+            (None, Some(_)) => ("memory_mib", "cpu_millis", "requests.cpu"),
+            _ => return Vec::new(),
+        };
+        vec![format!(
+            "placement config: default_resources sets {set} but not {unset}, so a step \
+             container whose step sets no {unset} has no {fields}; a cluster that requires \
+             resource limits (e.g. a Kyverno require-resource-limits policy) will refuse \
+             its step Pods"
+        )]
+    }
+
+    /// What Run creation refuses in a Step's `placement_profiles`, one
+    /// message per name, each naming the Step: a name the registry does not
+    /// hold, and a `registry_auth_only` profile on a Step without
+    /// `registry_auth`. Both come from the Pipeline file and no retry of the
+    /// launch changes them, so the author learns of them when the Run is
+    /// created. The launch checks them again ([`apply_placement`]).
+    pub fn profile_refusals(
+        &self,
+        step: &str,
+        names: &[String],
+        registry_auth: bool,
+    ) -> Vec<String> {
+        names
+            .iter()
+            .filter_map(|name| match self.profile(name) {
+                None => Some(self.unknown_profile(step, name)),
+                Some(p) if p.registry_auth_only && !registry_auth => {
+                    Some(registry_auth_only_refusal(step, name))
+                }
+                Some(_) => None,
+            })
+            .collect()
+    }
+
+    /// The refusal for a profile name the registry does not hold. It names
+    /// the step and the name the author wrote, and no other profile: the
+    /// repo author reads it, and naming a bogus profile must not list the
+    /// operator's profiles (git-bug 387f0a3).
+    pub(crate) fn unknown_profile(&self, step: &str, name: &str) -> String {
+        format!(
+            "step `{step}` names placement profile `{name}`, which is not in the operator's \
+             placement config"
+        )
+    }
+
+    pub(crate) fn profile(&self, name: &str) -> Option<&scarab_pipeline::PlacementProfile> {
+        // The shared named-registry lookup (ADR-0065 consequence): two
+        // operator profile types exist now, so the machinery lives in
+        // scarab-pipeline instead of being copy-pasted per kind. Same
+        // behavior as the local `find` it replaces.
+        scarab_pipeline::profile_named(&self.profiles, name)
+    }
+}
+
+/// Whether a `registry_auth_only` profile (one that carries a registry
+/// credential, such as a ServiceAccount with a push role) applies to `spec`.
+/// An author names profiles, so the operator's marker is what keeps such a
+/// profile off a Step that runs repository code:
+///
+/// - a Step without `registry_auth` (a run Step, the build library's
+///   sandboxed build Step) may not name it: `Err`, which fails the Step
+///   (Run creation refuses the Run first, [`PlacementConfig::profile_refusals`]);
+/// - a `registry_auth` Step the launch did not find eligible for a
+///   credential (a fork pull request, a Run locked out of its Environment, a
+///   Step from the Pipeline file or an untrusted library) runs without it:
+///   `Ok(false)`, so a fork's push Step still succeeds and pushes nothing;
+/// - a `registry_auth` Step the launch found eligible for a credential gets
+///   it, whether or not a credential resolved: `Ok(true)`.
+pub(crate) fn registry_auth_only_applies(
+    step: &str,
+    name: &str,
+    spec: &StepSpec,
+) -> Result<bool, String> {
+    match &spec.registry_auth {
+        None => Err(registry_auth_only_refusal(step, name)),
+        Some(auth) if !auth.credential_eligible => {
+            tracing::info!(
+                %step,
+                profile = %name,
+                "placement profile left out: it carries a registry credential, and this launch \
+                 did not find the step eligible for one (a fork pull request, a locked-out Run, \
+                 or a step its library's trust does not cover)"
+            );
+            Ok(false)
+        }
+        // A sidecar service would run under the profile's ServiceAccount as
+        // `service-N`, which an IRSA skip list does not name (git-bug
+        // d2a8efc). The compiler refuses `services:` beside `registry_auth`;
+        // this covers a spec that reached the executor another way.
+        Some(_) if !spec.services.is_empty() => Err(format!(
+            "placement profile `{name}` carries a registry credential; step `{step}` has \
+             sidecar `services`, which would run with it"
+        )),
+        Some(_) => Ok(true),
+    }
+}
+
+/// The refusal for a `registry_auth_only` profile named on a Step without
+/// `registry_auth`, at Run creation and at launch.
+fn registry_auth_only_refusal(step: &str, name: &str) -> String {
+    format!(
+        "placement profile `{name}` carries a registry credential and applies only to a step \
+         with `registry_auth`; step `{step}` has none. Name it only for the step that pushes \
+         (for an invoke, `placement_profiles: {{ push: [{name}] }}`)"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{registry_auth_only_refusal, PlacementConfig};
+    use crate::names::{
+        RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+        WORKSPACE_INIT_CONTAINER,
+    };
+    use crate::overlay::apply_placement;
+    use crate::pod::secrets::REGISTRY_AUTH_MOUNT_PATH;
+    use crate::test_support::{
+        busybox, full_pod_for, full_spec, init_names, pod_for, profile, sandbox_config,
+        step_container, with_push_profile,
+    };
+    use k8s_openapi::api::core::v1::{Pod, VolumeMount};
+    use scarab_engine::StepSpec;
+
+    fn service_account(pod: Pod) -> Option<String> {
+        pod.spec.unwrap().service_account_name
+    }
+
+    // Attack: an author names the operator's push-credential profile on a Step that runs repository code: a plain run Step, or (through an invoke's list form, or a map aimed at `image`) the build library's sandboxed build Step, where a Dockerfile RUN shares buildkitd's PID namespace. Safe outcome: the launch fails naming the profile and the Step; the profile is never merged.
+    #[test]
+    fn a_registry_auth_only_profile_fails_a_step_without_registry_auth() {
+        let placement = with_push_profile();
+        let mut run = busybox();
+        run.placement_profiles = vec!["ecr-push".into()];
+        let mut sandboxed = run.clone();
+        sandboxed.sandbox = Some(sandbox_config());
+        for (id, spec) in [("steal", &run), ("image/image", &sandboxed)] {
+            let err = apply_placement(pod_for(spec), id, spec, &placement)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("`ecr-push`")
+                    && err.contains(&format!("step `{id}`"))
+                    && err.contains("registry_auth"),
+                "{err}"
+            );
+        }
+    }
+
+    /// A `registry_auth` Step gets the marked profile only when the launch
+    /// found it eligible for a credential. A fork pull request's push Step (and a
+    /// locked-out Run's, and one from the Pipeline file or an untrusted
+    /// library) runs without the profile and does not fail, so its build
+    /// stays green and pushes nothing; a trusted push Step gets it.
+    #[test]
+    fn a_registry_auth_only_profile_applies_only_to_an_eligible_push_step() {
+        let placement = with_push_profile();
+        let mut push = busybox();
+        push.placement_profiles = vec!["ecr-push".into()];
+        push.registry_auth = Some(scarab_engine::RegistryAuthConfig {
+            owner: "acme".into(),
+            name: "web".into(),
+            locked_out: true,
+            ..Default::default()
+        });
+        let pod = apply_placement(pod_for(&push), "image/push", &push, &placement)
+            .expect("a fork's push Step launches");
+        assert_eq!(service_account(pod), None, "the profile is left out");
+
+        let auth = push.registry_auth.as_mut().unwrap();
+        auth.locked_out = false;
+        auth.library = Some("ab".repeat(32));
+        auth.credential_eligible = true;
+        let pod = apply_placement(pod_for(&push), "image/push", &push, &placement).unwrap();
+        assert_eq!(service_account(pod).as_deref(), Some("ecr-pusher"));
+    }
+
+    // Attack: a `registry_auth` Step that reached the executor with sidecar services (the compiler refuses the pair) names the push-credential profile, so `service-N` would run under its ServiceAccount, and an IRSA skip list names no `service-N` (git-bug d2a8efc). Safe outcome: the launch fails naming the profile and the Step; the profile is never merged.
+    #[test]
+    fn a_registry_auth_only_profile_fails_a_push_step_with_services() {
+        let placement = with_push_profile();
+        let mut push = busybox();
+        push.placement_profiles = vec!["ecr-push".into()];
+        push.registry_auth = Some(scarab_engine::RegistryAuthConfig {
+            owner: "acme".into(),
+            name: "web".into(),
+            library: Some("ab".repeat(32)),
+            credential_eligible: true,
+            ..Default::default()
+        });
+        push.services = vec![scarab_pipeline::ServiceSpec {
+            image: "postgres:16".into(),
+            ..Default::default()
+        }];
+        let err = apply_placement(pod_for(&push), "image/push", &push, &placement)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`ecr-push`")
+                && err.contains("step `image/push`")
+                && err.contains("services"),
+            "{err}"
+        );
+    }
+
+    // Attack: a fork pull request's Pipeline (read at the PR head) adds its own Step that names the push-credential profile, with and without `registry_auth: true`, as Run creation stores it. Safe outcome: without `registry_auth` the launch fails; with it, the launch decorator resolves no credential for a Pipeline-file Step, so the profile is left out and the Step never runs with the ServiceAccount.
+    #[test]
+    fn a_fork_authors_step_never_gets_a_registry_auth_only_profile() {
+        let placement = with_push_profile();
+        let ir = scarab_pipeline::compile_yaml(
+            "steps:\n  - { id: steal, image: alpine, command: [cat, /var/run/secrets/eks.amazonaws.com/serviceaccount/token], placement_profiles: [ecr-push] }\n  - { id: steal2, image: alpine, command: [cat], registry_auth: true, placement_profiles: [ecr-push] }\n",
+        )
+        .unwrap();
+        let stored = |id: &str| {
+            let s = ir.steps.iter().find(|s| s.id == id).unwrap();
+            let mut spec = busybox();
+            spec.placement_profiles = s.placement_profiles.compiled().unwrap().to_vec();
+            // As Run creation stores it for a fork, and the launch decorator
+            // passes it on: locked out, no library, not eligible.
+            spec.registry_auth = s.registry_auth.then(|| scarab_engine::RegistryAuthConfig {
+                owner: "acme".into(),
+                name: "web".into(),
+                locked_out: true,
+                ..Default::default()
+            });
+            spec
+        };
+        let steal = stored("steal");
+        assert!(apply_placement(pod_for(&steal), "steal", &steal, &placement).is_err());
+        let steal2 = stored("steal2");
+        let pod = apply_placement(pod_for(&steal2), "steal2", &steal2, &placement).unwrap();
+        assert_eq!(service_account(pod), None);
+    }
+
+    /// default_resources with one axis leaves a step container without a
+    /// field a require-resource-limits policy checks (git-bug 9cfeac4).
+    #[test]
+    fn default_resources_with_one_axis_warns_and_names_the_missing_fields() {
+        let with = |cpu_millis, memory_mib| PlacementConfig {
+            default_resources: scarab_pipeline::Resources {
+                cpu_millis,
+                memory_mib,
+            },
+            ..Default::default()
+        };
+        let cpu_only = with(Some(500), None).warnings();
+        assert_eq!(cpu_only.len(), 1);
+        assert!(
+            cpu_only[0].contains("not memory_mib")
+                && cpu_only[0].contains("requests.memory and limits.memory")
+                && cpu_only[0].contains("Kyverno"),
+            "{}",
+            cpu_only[0]
+        );
+        let memory_only = with(None, Some(1024)).warnings();
+        assert_eq!(memory_only.len(), 1);
+        assert!(
+            memory_only[0].contains("not cpu_millis") && memory_only[0].contains("requests.cpu"),
+            "{}",
+            memory_only[0]
+        );
+        assert!(with(Some(500), Some(1024)).warnings().is_empty());
+        assert!(with(None, None).warnings().is_empty());
+    }
+
+    /// A profile that carries a registry credential cannot be the default:
+    /// the server refuses the config when it loads it.
+    #[test]
+    fn a_default_registry_auth_only_profile_is_refused() {
+        let mut placement = with_push_profile();
+        assert_eq!(placement.validate(), Ok(()));
+        placement.profiles[0].default = true;
+        assert!(placement
+            .validate()
+            .unwrap_err()
+            .contains("`ecr-push` sets both `default` and `registry_auth_only`"));
+        // In the operator's file the marker is a plain key, `false` when absent.
+        let parsed: PlacementConfig = serde_json::from_value(serde_json::json!({
+            "profiles": [
+                { "name": "ecr-push", "registry_auth_only": true,
+                  "k8s": { "spec": { "serviceAccountName": "x" } } },
+                { "name": "big" }
+            ]
+        }))
+        .unwrap();
+        assert!(parsed.profiles[0].registry_auth_only);
+        assert!(!parsed.profiles[1].registry_auth_only);
+    }
+
+    /// The "Pushing images to Amazon ECR" docs page, read whole: the tests
+    /// below prove the page's own `ecr-push` profile (git-bug ace8135).
+    const ECR_PAGE: &str =
+        include_str!("../../../ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx");
+
+    /// The page's chart values (the one `yaml` block whose top-level
+    /// `scarab:` key holds the `ecr-push` profile), with `scarab.placement` parsed as the server parses
+    /// `SCARAB_PLACEMENT_CONFIG_FILE`: the chart renders that key into the
+    /// file verbatim.
+    fn ecr_page_placement() -> PlacementConfig {
+        let mut values = Vec::new();
+        let mut block: Option<String> = None;
+        for line in ECR_PAGE.lines() {
+            match (&mut block, line.trim_start()) {
+                (None, "```yaml") => block = Some(String::new()),
+                (Some(_), "```") => values.push(block.take().unwrap()),
+                (Some(b), _) => {
+                    b.push_str(line);
+                    b.push('\n');
+                }
+                (None, _) => {}
+            }
+        }
+        let chart: Vec<serde_yaml::Value> = values
+            .iter()
+            .map(|b| serde_yaml::from_str::<serde_yaml::Value>(b).unwrap())
+            .filter(|v| {
+                v["scarab"]["placement"]["profiles"]
+                    .as_sequence()
+                    .is_some_and(|ps| ps.iter().any(|p| p["name"] == "ecr-push"))
+            })
+            .collect();
+        assert_eq!(
+            chart.len(),
+            1,
+            "one chart-values block holds the ecr-push profile"
+        );
+        let placement: PlacementConfig =
+            serde_yaml::from_value(chart[0]["scarab"]["placement"].clone())
+                .expect("the page's placement values parse as the server's config");
+        assert_eq!(placement.validate(), Ok(()));
+        placement
+    }
+
+    /// The build library's push Step as the page sets it up: it needs the
+    /// build Step's workspace, runs as uid 1000, asks for `registry_auth`, names
+    /// `ecr-push`, and its launch found it eligible with no credential
+    /// resolved (no `REGISTRY_AUTH` secret, no forge trust).
+    fn ecr_push_step() -> StepSpec {
+        let mut spec = full_spec();
+        spec.run_as_user = Some(1000);
+        spec.placement_profiles = vec!["ecr-push".into()];
+        spec.registry_auth = Some(scarab_engine::RegistryAuthConfig {
+            owner: "acme".into(),
+            name: "web".into(),
+            library: Some("ab".repeat(32)),
+            credential_eligible: true,
+            ..Default::default()
+        });
+        spec
+    }
+
+    /// git-bug ace8135: the page's `ecr-push` profile is marked
+    /// `registry_auth_only`, passes the placement guards on an eligible push
+    /// Step's Pod, and gives it the ServiceAccount, the login init container
+    /// after Scarab's own (as uid 1000, the push Step's uid), the memory volume,
+    /// the read-only mount and `DOCKER_CONFIG` on the step container, and an
+    /// IRSA skip annotation naming every container Scarab built, while
+    /// Scarab's containers, volumes and the step container's own wiring are
+    /// as built.
+    #[test]
+    fn the_ecr_push_profile_from_the_docs_applies_to_an_eligible_push_step() {
+        let placement = ecr_page_placement();
+        let profile = placement.profile("ecr-push").expect("the page's profile");
+        assert!(profile.registry_auth_only && !profile.default);
+
+        let spec = ecr_push_step();
+        let built = full_pod_for(&spec);
+        let before = built.spec.clone().unwrap();
+        let after_pod = apply_placement(built.clone(), "image/push", &spec, &placement)
+            .expect("the docs page's profile passes the placement guards");
+        let after = after_pod.spec.clone().unwrap();
+
+        assert_eq!(
+            after.service_account_name.as_deref(),
+            Some("scarab-ecr-push")
+        );
+        assert_eq!(after.automount_service_account_token, Some(false));
+
+        // `ecr-login` runs after every init container Scarab added, and
+        // each of those is unchanged.
+        let mut want_inits = init_names(&before);
+        for ours in [
+            RESULTS_EGRESS_CONTAINER,
+            WORKSPACE_INIT_CONTAINER,
+            WORKSPACE_EGRESS_CONTAINER,
+        ] {
+            assert!(want_inits.contains(&ours.to_string()), "{want_inits:?}");
+        }
+        want_inits.push("ecr-login".into());
+        assert_eq!(init_names(&after), want_inits);
+        let inits_after = after.init_containers.as_ref().unwrap();
+        for c in before.init_containers.as_ref().unwrap() {
+            assert_eq!(
+                inits_after.iter().find(|a| a.name == c.name),
+                Some(c),
+                "Scarab's init container `{}` changed",
+                c.name
+            );
+        }
+        let login = inits_after.last().unwrap();
+        assert_eq!(login.name, "ecr-login");
+        let mounts = login.volume_mounts.as_ref().unwrap();
+        assert_eq!(mounts.len(), 1, "the login mounts only its own volume");
+        assert_eq!(mounts[0].mount_path, "/ecr-login");
+        let login_sc = login.security_context.as_ref().unwrap();
+        let (b, a) = (step_container(&before), step_container(&after));
+        assert_eq!(
+            login_sc.run_as_user,
+            b.security_context.as_ref().unwrap().run_as_user,
+            "the login writes its 0600 file as the push Step's uid"
+        );
+        assert_eq!(login_sc.run_as_user, Some(1000));
+        assert_eq!(login_sc.run_as_non_root, Some(true));
+        assert_eq!(
+            login_sc.capabilities.as_ref().unwrap().drop,
+            Some(vec!["ALL".to_string()])
+        );
+
+        // Scarab's volumes are as built; the memory-backed volume is added.
+        let vols_after = after.volumes.as_ref().unwrap();
+        for v in before.volumes.as_ref().unwrap() {
+            assert!(
+                vols_after.contains(v),
+                "Scarab's volume `{}` changed",
+                v.name
+            );
+        }
+        let ecr = vols_after.iter().find(|v| v.name == "ecr-login").unwrap();
+        assert_eq!(
+            ecr.empty_dir.as_ref().unwrap().medium.as_deref(),
+            Some("Memory")
+        );
+
+        // The step container keeps its image, command, security context and
+        // every built env and mount; the profile adds the mount and
+        // DOCKER_CONFIG, and Scarab mounted no registry credential.
+        assert_eq!(a.image, b.image);
+        assert_eq!(a.command, b.command);
+        assert_eq!(a.security_context, b.security_context);
+        let env_after = a.env.as_ref().unwrap();
+        for e in b.env.as_ref().unwrap() {
+            assert!(env_after.contains(e), "built env `{}` changed", e.name);
+        }
+        assert!(b
+            .env
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|e| e.name != "DOCKER_CONFIG"));
+        assert_eq!(
+            env_after
+                .iter()
+                .find(|e| e.name == "DOCKER_CONFIG")
+                .and_then(|e| e.value.as_deref()),
+            Some("/ecr-login")
+        );
+        let mut want_mounts = b.volume_mounts.clone().unwrap();
+        assert!(want_mounts
+            .iter()
+            .all(|m| m.mount_path != REGISTRY_AUTH_MOUNT_PATH));
+        want_mounts.push(VolumeMount {
+            name: "ecr-login".into(),
+            mount_path: "/ecr-login".into(),
+            read_only: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(a.volume_mounts.as_ref(), Some(&want_mounts));
+        assert_eq!(after.containers.len(), 1);
+
+        // The IRSA skip annotation names every container Scarab built, so
+        // only `ecr-login` gets the role; Scarab's own annotations are kept.
+        let ann_before = built.metadata.annotations.clone().unwrap_or_default();
+        let ann_after = after_pod.metadata.annotations.clone().unwrap();
+        for (k, v) in &ann_before {
+            assert_eq!(ann_after.get(k), Some(v), "annotation `{k}` changed");
+        }
+        let skipped: Vec<&str> = ann_after
+            .get("eks.amazonaws.com/skip-containers")
+            .expect("the skip annotation")
+            .split(',')
+            .collect();
+        let mut built_names = init_names(&before);
+        built_names.extend(before.containers.iter().map(|c| c.name.clone()));
+        for name in &built_names {
+            assert!(skipped.contains(&name.as_str()), "`{name}` gets the role");
+        }
+        assert!(!skipped.contains(&"ecr-login"));
+        // The page's table lists the same containers.
+        for name in &built_names {
+            assert!(ECR_PAGE.contains(&format!("| `{name}` |")), "{name}");
+        }
+    }
+
+    /// The page's warning: where the launch resolved a registry credential
+    /// for the push Step (a `REGISTRY_AUTH` secret, or the forge-derived
+    /// one), Scarab sets `DOCKER_CONFIG` itself, and the `ecr-push` profile
+    /// is refused at launch, naming the variable and the profile.
+    #[test]
+    fn the_ecr_push_profile_from_the_docs_is_refused_where_scarab_mounts_a_registry_credential() {
+        let placement = ecr_page_placement();
+        for derived in [false, true] {
+            let mut spec = ecr_push_step();
+            let auth = spec.registry_auth.as_mut().unwrap();
+            if derived {
+                auth.derived_auth = Some(scarab_engine::RegistryCredential {
+                    registry: "ghcr.io".into(),
+                    username: "x-access-token".into(),
+                    token: "t".into(),
+                });
+            } else {
+                auth.registry_auth_json = Some(r#"{"auths":{}}"#.into());
+            }
+            let err = apply_placement(full_pod_for(&spec), "image/push", &spec, &placement)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("placement_profile `ecr-push`") && err.contains("`DOCKER_CONFIG`"),
+                "{derived}: {err}"
+            );
+        }
+    }
+
+    // Attack: an author names the page's `ecr-push` profile on the build library's sandboxed build Step (a Dockerfile RUN shares buildkitd's PID namespace), or on a fork's push Step. Safe outcome: the build Step's launch fails naming the profile; on the fork's push Step the profile is left out, so the Pod never runs as the push ServiceAccount.
+    #[test]
+    fn the_ecr_push_profile_from_the_docs_never_reaches_the_build_step_or_a_fork() {
+        let placement = ecr_page_placement();
+        let mut build = full_spec();
+        build.sandbox = Some(sandbox_config());
+        build.placement_profiles = vec!["ecr-push".into()];
+        let err = apply_placement(full_pod_for(&build), "image/image", &build, &placement)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`ecr-push`") && err.contains("step `image/image`"),
+            "{err}"
+        );
+
+        let mut fork = ecr_push_step();
+        let auth = fork.registry_auth.as_mut().unwrap();
+        auth.locked_out = true;
+        auth.credential_eligible = false;
+        let pod = apply_placement(full_pod_for(&fork), "image/push", &fork, &placement).unwrap();
+        let ps = pod.spec.unwrap();
+        assert_eq!(ps.service_account_name, None);
+        assert!(!init_names(&ps).contains(&"ecr-login".to_string()));
+    }
+
+    /// The marker holds when the marked profile is named after an unmarked
+    /// one on a run Step, when it is named twice, and on a push Step whose
+    /// library trust was revoked after Run creation (the stored library hash
+    /// is still there; the launch found the Step not eligible).
+    #[test]
+    fn the_marker_holds_for_a_second_profile_and_a_revoked_trust() {
+        let mut placement = ecr_page_placement();
+        placement.profiles.push(profile(
+            "plain",
+            serde_json::json!({"spec": {"nodeSelector": {"pool": "x"}}}),
+        ));
+        for names in [vec!["plain", "ecr-push"], vec!["ecr-push", "ecr-push"]] {
+            let mut run = full_spec();
+            run.placement_profiles = names.iter().map(|n| n.to_string()).collect();
+            assert!(apply_placement(full_pod_for(&run), "steal", &run, &placement).is_err());
+        }
+        let mut revoked = ecr_push_step();
+        revoked.placement_profiles = vec!["plain".into(), "ecr-push".into()];
+        revoked.registry_auth.as_mut().unwrap().credential_eligible = false;
+        let pod =
+            apply_placement(full_pod_for(&revoked), "image/push", &revoked, &placement).unwrap();
+        let ps = pod.spec.unwrap();
+        assert_eq!(ps.service_account_name, None);
+        assert!(!init_names(&ps).contains(&"ecr-login".to_string()));
+    }
+
+    #[test]
+    fn placement_baseline_is_stamped_on_every_pod() {
+        let spec = busybox(); // no placement fields at all
+        let placement = PlacementConfig {
+            baseline: Some(serde_json::json!({
+                "spec": { "tolerations": [
+                    {"key":"workload-type","operator":"Equal","value":"application-sub-critical","effect":"NoSchedule"}
+                ]}
+            })),
+            ..Default::default()
+        };
+        let ps = apply_placement(pod_for(&spec), "s", &spec, &placement)
+            .unwrap()
+            .spec
+            .unwrap();
+        let tol = &ps.tolerations.unwrap()[0];
+        assert_eq!(tol.key.as_deref(), Some("workload-type"));
+        assert_eq!(tol.value.as_deref(), Some("application-sub-critical"));
+    }
+
+    #[test]
+    fn placement_profiles_merge_in_listed_order() {
+        let mut spec = busybox();
+        spec.placement_profiles = vec!["arm64".into(), "critical".into()];
+        let placement = PlacementConfig {
+            profiles: vec![
+                profile(
+                    "arm64",
+                    serde_json::json!({"spec":{"nodeSelector":{"kubernetes.io/arch":"arm64"}}}),
+                ),
+                profile(
+                    "critical",
+                    serde_json::json!({"spec":{"tolerations":[
+                    {"key":"workload-type","operator":"Equal","value":"application-critical","effect":"NoSchedule"}]}}),
+                ),
+            ],
+            ..Default::default()
+        };
+        let ps = apply_placement(pod_for(&spec), "s", &spec, &placement)
+            .unwrap()
+            .spec
+            .unwrap();
+        assert_eq!(
+            ps.node_selector
+                .unwrap()
+                .get("kubernetes.io/arch")
+                .map(String::as_str),
+            Some("arm64")
+        );
+        assert_eq!(
+            ps.tolerations.unwrap()[0].value.as_deref(),
+            Some("application-critical")
+        );
+    }
+
+    #[test]
+    fn placement_resources_go_on_step_container_as_guaranteed_qos() {
+        let mut spec = busybox();
+        spec.resources = scarab_pipeline::Resources {
+            cpu_millis: Some(8000),
+            memory_mib: Some(16384),
+        };
+        let ps = apply_placement(pod_for(&spec), "s", &spec, &PlacementConfig::default())
+            .unwrap()
+            .spec
+            .unwrap();
+        let c = ps
+            .containers
+            .into_iter()
+            .find(|c| c.name == STEP_CONTAINER)
+            .unwrap();
+        let r = c.resources.unwrap();
+        assert_eq!(r.requests.as_ref().unwrap()["cpu"].0, "8000m");
+        assert_eq!(r.limits.as_ref().unwrap()["memory"].0, "16384Mi");
+    }
+
+    #[test]
+    fn placement_default_resources_used_when_step_requests_none() {
+        let spec = busybox();
+        let placement = PlacementConfig {
+            default_resources: scarab_pipeline::Resources {
+                cpu_millis: Some(1000),
+                memory_mib: Some(2048),
+            },
+            ..Default::default()
+        };
+        let ps = apply_placement(pod_for(&spec), "s", &spec, &placement)
+            .unwrap()
+            .spec
+            .unwrap();
+        let c = ps
+            .containers
+            .into_iter()
+            .find(|c| c.name == STEP_CONTAINER)
+            .unwrap();
+        assert_eq!(c.resources.unwrap().requests.unwrap()["cpu"].0, "1000m");
+    }
+
+    #[test]
+    fn unknown_placement_profile_is_fail_closed() {
+        let mut spec = busybox();
+        spec.placement_profiles = vec!["ghost".into()];
+        // A registry that holds a profile, so a refusal that listed it would show.
+        let err = apply_placement(pod_for(&spec), "s", &spec, &with_push_profile())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("placement profile `ghost`")
+                && err.contains("not in the operator's placement config")
+                && !err.contains("ecr-push"),
+            "got: {err}"
+        );
+    }
+
+    // RT-R2-2: the profile names a Step gives come from the Pipeline file,
+    // so Run creation checks them against the registry the executor reads.
+    // An unknown name is refused naming the step and the name, and no other
+    // profile (git-bug 387f0a3: a repo author must not be able to list the
+    // operator's profiles by naming a bogus one); a `registry_auth_only`
+    // profile on a Step without `registry_auth` with the text the launch uses.
+    #[test]
+    fn profile_refusals_name_the_step_and_the_profile_and_no_other_profile() {
+        let mut placement = with_push_profile();
+        placement
+            .profiles
+            .push(profile("big", serde_json::json!({"spec":{}})));
+        let refused = placement.profile_refusals("build", &["bgi".into()], false);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].contains("step `build`")
+                && refused[0].contains("`bgi`")
+                && !refused[0].contains("`big`")
+                && !refused[0].contains("ecr-push"),
+            "{refused:?}"
+        );
+        let refused = placement.profile_refusals("steal", &["ecr-push".into()], false);
+        assert_eq!(
+            refused,
+            vec![registry_auth_only_refusal("steal", "ecr-push")]
+        );
+        assert!(placement
+            .profile_refusals("image/push", &["ecr-push".into(), "big".into()], true)
+            .is_empty());
+    }
+}

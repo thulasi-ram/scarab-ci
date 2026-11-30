@@ -1,0 +1,891 @@
+use super::{
+    classify_fetch_exit, latest_warning_message, pod_infra_condition, pod_scheduled_at, pod_state,
+    truncate_message, workspace_fetch_failed, MAX_MESSAGE_BYTES, NUMERIC_USER_HINT,
+};
+use crate::names::{
+    ANNOTATION_UNSCHEDULABLE_GRACE, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+    WORKSPACE_INIT_CONTAINER,
+};
+use crate::status::settle::{results_settled_state, settled_state};
+use crate::test_support::NOW;
+use k8s_openapi::api::core::v1::Pod;
+use scarab_engine::ports::{ExecState, FailureClass};
+
+#[test]
+fn pod_state_maps_phases_and_exit_code() {
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateTerminated, ContainerStatus, PodStatus,
+    };
+
+    let with_phase = |phase: &str, exit: Option<i32>| {
+        let container_statuses = exit.map(|code| {
+            vec![ContainerStatus {
+                name: "step".into(),
+                state: Some(ContainerState {
+                    terminated: Some(ContainerStateTerminated {
+                        exit_code: code,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]
+        });
+        Pod {
+            status: Some(PodStatus {
+                phase: Some(phase.into()),
+                container_statuses,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    };
+
+    assert_eq!(pod_state(&with_phase("Pending", None)), ExecState::Pending);
+    assert_eq!(pod_state(&with_phase("Running", None)), ExecState::Running);
+    assert_eq!(
+        pod_state(&with_phase("Succeeded", Some(0))),
+        ExecState::Succeeded
+    );
+    // A container exit code is the step's own verdict (ADR-0047).
+    assert_eq!(
+        pod_state(&with_phase("Failed", Some(1))),
+        ExecState::Failed {
+            exit_code: Some(1),
+            class: FailureClass::Step,
+            cause: None,
+        }
+    );
+    assert_eq!(pod_state(&with_phase("Unknown", None)), ExecState::Lost);
+    // No status yet -> not scheduled -> Pending.
+    assert_eq!(pod_state(&Pod::default()), ExecState::Pending);
+}
+
+/// The fetcher can FAIL where the doorstop it replaced structurally could not,
+/// so a Pod whose workspace was never provisioned must get a verdict instead
+/// of sitting `Pending` until the step timeout. Transient fetch failures are
+/// `Infra { never_started: true }` — the step's process never ran, so no
+/// side effect is possible — while exit 2 is `MissingInputs` since ticket
+/// e140121 (the full table lives in
+/// [`fetch_exit_codes_map_to_the_e140121_table`]; this test pins the two
+/// PHASES — Failed and still-Pending — sharing the classification).
+#[test]
+fn a_failed_workspace_fetch_is_never_started_infra_not_a_hang() {
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateTerminated, ContainerStateWaiting, ContainerStatus, PodStatus,
+    };
+    let fetch_exited = |code: i32| ContainerStatus {
+        name: WORKSPACE_INIT_CONTAINER.into(),
+        state: Some(ContainerState {
+            terminated: Some(ContainerStateTerminated {
+                exit_code: code,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // The step container exists but never ran — it is `waiting: PodInitializing`.
+    let step_waiting = ContainerStatus {
+        name: STEP_CONTAINER.into(),
+        state: Some(ContainerState {
+            waiting: Some(ContainerStateWaiting {
+                reason: Some("PodInitializing".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let pod = |phase: &str, code: i32| Pod {
+        status: Some(PodStatus {
+            phase: Some(phase.into()),
+            container_statuses: Some(vec![step_waiting.clone()]),
+            init_container_statuses: Some(vec![fetch_exited(code)]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let never_started = |fetch_exit: i32| ExecState::Failed {
+        exit_code: None,
+        class: FailureClass::Infra {
+            never_started: true,
+        },
+        // The cause names the failed fetch and its exit (4cf03d7).
+        cause: Some(format!(
+            "workspace fetch init container failed (exit {fetch_exit}) — \
+             the step's inputs were never provisioned (ADR-0061 s3-feed)"
+        )),
+    };
+    // Transient (1) is never-started infra: bounded auto-retry, and a
+    // short Depot outage is absorbed INSIDE attempt 1's in-Pod window.
+    assert_eq!(pod_state(&pod("Failed", 1)), never_started(1));
+    // And before the phase flips: an init container that exited non-zero under
+    // `restartPolicy: Never` is never retried, so there is nothing to wait for.
+    assert_eq!(pod_state(&pod("Pending", 1)), never_started(1));
+    // A fetcher that SUCCEEDED is not a failure signal.
+    assert_eq!(pod_state(&pod("Pending", 0)), ExecState::Pending);
+    // Exit 2 stopped being infra (ticket e140121): NotFound-only means the
+    // snapshot is gone from every tier — MissingInputs, one attempt, and
+    // the cause names the recovery that exists (Rerun/Retry widening).
+    match pod_state(&pod("Failed", 2)) {
+        ExecState::Failed {
+            class: FailureClass::MissingInputs,
+            cause: Some(cause),
+            ..
+        } => assert!(
+            cause.contains("Rerun/Retry") && cause.contains("evicted"),
+            "the cause must name the recovery: {cause}"
+        ),
+        other => panic!("fetch exit 2 must classify MissingInputs, got {other:?}"),
+    }
+}
+
+/// The e140121 exit-code table at the fn grain, both phases sharing it via
+/// `classify_fetch_exit`. Mutations killed: 2→Infra burns 3 pods on
+/// evicted content then dead-letters a run the operator cannot fix;
+/// 4→Infra grinds a broken deployment against the auto-retry budget;
+/// 3→Config makes an EXPIRED token permanent when the next attempt's
+/// fresh mint would have healed it; and any unlisted code (137!) leaving
+/// `Infra{never_started: true}` is pinned because this classification
+/// PREEMPTS `classify_failed_pod` — narrowing the default arm would
+/// silently reclassify kills of the fetcher.
+#[test]
+fn fetch_exit_codes_map_to_the_e140121_table() {
+    use scarab_workspace_client as wc;
+    let infra = FailureClass::Infra {
+        never_started: true,
+    };
+    // 1: transient after the in-Pod window.
+    assert_eq!(classify_fetch_exit(wc::EXIT_FETCH_TRANSIENT, None).0, infra);
+    // 2: gone from every tier.
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_MISSING_INPUTS, None);
+    assert_eq!(class, FailureClass::MissingInputs);
+    assert!(cause.contains("Rerun/Retry"), "{cause}");
+    // 3: denied — infra (a fresh attempt mints a fresh token), cause
+    // names the token's exp story so persistent skew is diagnosable.
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_DENIED, None);
+    assert_eq!(class, infra);
+    assert!(
+        cause.contains("token") && cause.contains("24h"),
+        "the auth cause must name the credential and its exp: {cause}"
+    );
+    // 4: env/skew permanents — Config, fail fast.
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_CONFIG, None);
+    assert_eq!(class, FailureClass::Config);
+    assert!(cause.contains("skew"), "{cause}");
+    // 5 (ticket 2e1a458): a fan-in type conflict — Config, fail fast,
+    // and the cause carries the fetcher's own termination message (path
+    // + both roots) when it is there.
+    let (class, cause) = classify_fetch_exit(
+        wc::EXIT_FETCH_INPUT_CONFLICT,
+        Some("workspace input conflict: type conflict at \"dist\": root[0] … root[1] …"),
+    );
+    assert_eq!(class, FailureClass::Config);
+    assert!(
+        cause.contains("dist") && cause.contains("root[0]") && cause.contains("root[1]"),
+        "the exit-5 cause must carry the message naming path + both roots: {cause}"
+    );
+    let (class, cause) = classify_fetch_exit(wc::EXIT_FETCH_INPUT_CONFLICT, None);
+    assert_eq!(
+        class,
+        FailureClass::Config,
+        "exit 5 is Config even without a message"
+    );
+    assert!(cause.contains("inputs:"), "{cause}");
+    // PINNED default: 137 (OOM/SIGKILL of the fetcher) and unknown codes
+    // stay never-started infra.
+    for code in [137, 42, 255] {
+        assert_eq!(classify_fetch_exit(code, None).0, infra, "exit {code}");
+    }
+}
+
+/// The narrowness of `workspace_fetch_failed` is load-bearing: the egress
+/// barrier and the results sidecar are ALSO `init_container_statuses` entries,
+/// they are terminated by the kubelet when the Pod ends, and they routinely
+/// exit non-zero (137) for a step that ran and produced a real verdict.
+/// Reading them as provisioning failures would report `never_started: true`
+/// for a step that had side effects — the one thing that classification exists
+/// to get right (ADR-0047).
+#[test]
+fn a_dying_sidecar_is_not_a_failed_workspace_fetch() {
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateTerminated, ContainerStatus, PodStatus,
+    };
+    let killed = |name: &str| ContainerStatus {
+        name: name.into(),
+        state: Some(ContainerState {
+            terminated: Some(ContainerStateTerminated {
+                exit_code: 137,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let pod = Pod {
+        status: Some(PodStatus {
+            phase: Some("Failed".into()),
+            container_statuses: Some(vec![ContainerStatus {
+                name: STEP_CONTAINER.into(),
+                state: Some(ContainerState {
+                    terminated: Some(ContainerStateTerminated {
+                        exit_code: 1,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            init_container_statuses: Some(vec![
+                killed(WORKSPACE_EGRESS_CONTAINER),
+                killed("scarab-results-egress"),
+                killed("service-0"),
+                // The fetcher itself SUCCEEDED.
+                ContainerStatus {
+                    name: WORKSPACE_INIT_CONTAINER.into(),
+                    state: Some(ContainerState {
+                        terminated: Some(ContainerStateTerminated {
+                            exit_code: 0,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(workspace_fetch_failed(&pod).is_none());
+    assert_eq!(
+        pod_state(&pod),
+        ExecState::Failed {
+            exit_code: Some(1),
+            class: FailureClass::Step,
+            cause: None,
+        },
+        "the step's own verdict, not a sidecar's exit code"
+    );
+}
+
+#[test]
+fn pod_state_fails_fast_on_terminal_waiting_reason() {
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateWaiting, ContainerStatus, PodStatus,
+    };
+
+    // The kubelet's `message` alongside the reason — the sentence that says
+    // WHICH image or WHICH setting, and the whole reason this fixture carries
+    // one: a reason without its message is a diagnosis an operator cannot act
+    // on (ADR-0068).
+    let waiting_with = |reason: &str, message: Option<&str>| Pod {
+        status: Some(PodStatus {
+            // A stuck container keeps the Pod in Pending.
+            phase: Some("Pending".into()),
+            container_statuses: Some(vec![ContainerStatus {
+                name: "step".into(),
+                state: Some(ContainerState {
+                    waiting: Some(ContainerStateWaiting {
+                        reason: Some(reason.into()),
+                        message: message.map(Into::into),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let waiting = |reason: &str| waiting_with(reason, None);
+
+    // Un-recoverable container/image errors surface as a terminal failure so
+    // the run does not hang forever (and the log tail stops retrying). The
+    // class splits by whether re-running the identical spec could ever help.
+
+    // Permanent config/admission rejections: fail fast as a developer
+    // verdict (`Config`), never auto-retried (ADR-0047).
+    for reason in [
+        "CreateContainerConfigError",
+        "CreateContainerError",
+        "RunContainerError",
+        "InvalidImageName",
+    ] {
+        assert_eq!(
+            pod_state(&waiting(reason)),
+            ExecState::Failed {
+                exit_code: None,
+                class: FailureClass::Config,
+                cause: Some(reason.to_string()),
+            },
+            "{reason} is a permanent config rejection, and names itself"
+        );
+    }
+
+    // git-bug c87bc8e: an image whose USER is a name fails under the
+    // non-root baseline. The failure keeps the kubelet's words and says
+    // what to change: a numeric user. The image's user is not overridden.
+    let named_user = "container has runAsNonRoot and image has non-numeric user \
+                      (curl_user), cannot verify user is non-root (pod: \"scarab-x\", \
+                      container: step)";
+    let ExecState::Failed { class, cause, .. } = pod_state(&waiting_with(
+        "CreateContainerConfigError",
+        Some(named_user),
+    )) else {
+        panic!("a named USER is a terminal failure");
+    };
+    assert_eq!(class, FailureClass::Config);
+    assert_eq!(
+        cause.as_deref(),
+        Some(format!("CreateContainerConfigError: {named_user} — {NUMERIC_USER_HINT}").as_str())
+    );
+    assert!(NUMERIC_USER_HINT.contains("numeric"));
+    // Any other config rejection carries no such hint.
+    let ExecState::Failed { cause, .. } = pod_state(&waiting_with(
+        "CreateContainerConfigError",
+        Some("secret \"db\" not found"),
+    )) else {
+        panic!("terminal");
+    };
+    assert_eq!(
+        cause.as_deref(),
+        Some("CreateContainerConfigError: secret \"db\" not found")
+    );
+
+    // Image-pull failures may be a transient registry/network blip: the main
+    // process never ran, so never-started infra — safe to bounded-auto-retry.
+    for reason in ["ErrImagePull", "ImagePullBackOff"] {
+        // The message names the image that could not be pulled. Without it
+        // the operator is told only that "infra" failed, which on a demo box
+        // is indistinguishable from a node being too small — the exact
+        // confusion ADR-0068 exists to end.
+        let message = "Back-off pulling image \"ghcr.io/acme/builder:v9\"";
+        assert_eq!(
+            pod_state(&waiting_with(reason, Some(message))),
+            ExecState::Failed {
+                exit_code: None,
+                class: FailureClass::Infra {
+                    never_started: true
+                },
+                cause: Some(format!("{reason}: {message}")),
+            },
+            "{reason} is (possibly transient) never-started infra, and names the image"
+        );
+    }
+
+    // A benign transient wait (e.g. still pulling) stays Pending.
+    assert_eq!(pod_state(&waiting("ContainerCreating")), ExecState::Pending);
+    assert_eq!(pod_state(&waiting("PodInitializing")), ExecState::Pending);
+}
+
+/// One fixture per ADR-0047 classification rule.
+/// The observer's read of a Pod (ADR-0068). Pure over a fixture, like
+/// `pod_state` — the observer must never be able to change a verdict, and
+/// keeping this a total function of the Pod is what makes that structural
+/// rather than a promise.
+mod infra_condition {
+    use super::*;
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateRunning, ContainerStateWaiting, ContainerStatus, Event,
+        PodCondition, PodStatus,
+    };
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+
+    fn pod(status: PodStatus) -> Pod {
+        Pod {
+            status: Some(status),
+            ..Default::default()
+        }
+    }
+
+    fn waiting(name: &str, reason: &str, message: Option<&str>) -> ContainerStatus {
+        ContainerStatus {
+            name: name.into(),
+            state: Some(ContainerState {
+                waiting: Some(ContainerStateWaiting {
+                    reason: Some(reason.into()),
+                    message: message.map(Into::into),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// A running Pod has nothing to narrate. This is the common case and it
+    /// must stay silent, or the observer would append on every healthy step.
+    #[test]
+    fn a_running_pod_reports_no_condition() {
+        let p = pod(PodStatus {
+            phase: Some("Running".into()),
+            container_statuses: Some(vec![ContainerStatus {
+                name: "step".into(),
+                state: Some(ContainerState {
+                    running: Some(ContainerStateRunning { started_at: None }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        assert_eq!(pod_infra_condition(&p), None);
+    }
+
+    /// The scheduler's verdict carries its message — "0/3 nodes are
+    /// available: 3 Insufficient cpu" is the answer to the operator's actual
+    /// question, and the reason alone is not.
+    #[test]
+    fn an_unschedulable_pod_reports_the_scheduler_message() {
+        let p = pod(PodStatus {
+            phase: Some("Pending".into()),
+            conditions: Some(vec![PodCondition {
+                type_: "PodScheduled".into(),
+                status: "False".into(),
+                reason: Some("Unschedulable".into()),
+                message: Some("0/3 nodes are available: 3 Insufficient cpu.".into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        let c = pod_infra_condition(&p).expect("a condition");
+        assert_eq!(c.reason, "Unschedulable");
+        assert_eq!(
+            c.message.as_deref(),
+            Some("0/3 nodes are available: 3 Insufficient cpu.")
+        );
+    }
+
+    /// A scheduler rejection explains everything downstream of it, so it
+    /// wins over a container that is merely still waiting to be created.
+    #[test]
+    fn the_scheduler_verdict_outranks_a_waiting_container() {
+        let p = pod(PodStatus {
+            phase: Some("Pending".into()),
+            conditions: Some(vec![PodCondition {
+                type_: "PodScheduled".into(),
+                status: "False".into(),
+                reason: Some("Unschedulable".into()),
+                message: Some("insufficient memory".into()),
+                ..Default::default()
+            }]),
+            container_statuses: Some(vec![waiting("step", "ContainerCreating", None)]),
+            ..Default::default()
+        });
+        assert_eq!(pod_infra_condition(&p).unwrap().reason, "Unschedulable");
+    }
+
+    /// A BENIGN wait is reported too. `ContainerCreating` has no terminal
+    /// classifier at all, so a mount that never completes burns the full
+    /// step timeout in silence today — making the waiting visible is the
+    /// whole point. Deciding it is fatal remains `pod_state`'s job.
+    #[test]
+    fn a_benign_wait_is_still_narrated() {
+        let p = pod(PodStatus {
+            phase: Some("Pending".into()),
+            container_statuses: Some(vec![waiting("step", "ContainerCreating", None)]),
+            ..Default::default()
+        });
+        let c = pod_infra_condition(&p).expect("a benign wait is still a condition");
+        assert_eq!(c.reason, "ContainerCreating");
+        assert_eq!(c.message, None, "the kubelet often gives no message here");
+    }
+
+    /// An init container holds the Pod exactly as the step container does —
+    /// the workspace fetcher and the clone step both run there, so missing
+    /// them would blind the observer to a whole class of stall.
+    #[test]
+    fn an_init_container_wait_is_reported() {
+        let p = pod(PodStatus {
+            phase: Some("Pending".into()),
+            init_container_statuses: Some(vec![waiting(
+                "scarab-workspace-fetch",
+                "ImagePullBackOff",
+                Some("Back-off pulling image \"ghcr.io/acme/wsfetch:v2\""),
+            )]),
+            ..Default::default()
+        });
+        let c = pod_infra_condition(&p).expect("a condition");
+        assert_eq!(c.reason, "ImagePullBackOff");
+        assert!(c.message.unwrap().contains("wsfetch:v2"));
+    }
+
+    fn warning(reason: &str, message: &str, seen: i64) -> Event {
+        Event {
+            type_: Some("Warning".into()),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            last_timestamp: Some(Time(
+                k8s_openapi::jiff::Timestamp::from_second(seen).unwrap(),
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// Seen on a real run: a Pod was `Unschedulable`, got a node, then sat in
+    /// `PodInitializing` (no status message), and the observer reported
+    /// `PodInitializing: 0/14 nodes are available …` because the stale
+    /// `FailedScheduling` was still the Pod's newest Warning. Once the Pod
+    /// is scheduled, scheduler events and events from before the binding
+    /// are not its message.
+    #[test]
+    fn a_scheduled_pod_does_not_take_a_stale_scheduler_message() {
+        let p = pod(PodStatus {
+            phase: Some("Pending".into()),
+            conditions: Some(vec![PodCondition {
+                type_: "PodScheduled".into(),
+                status: "True".into(),
+                last_transition_time: Some(Time(
+                    k8s_openapi::jiff::Timestamp::from_second(1_000).unwrap(),
+                )),
+                ..Default::default()
+            }]),
+            init_container_statuses: Some(vec![waiting(
+                "scarab-workspace-fetch",
+                "PodInitializing",
+                None,
+            )]),
+            ..Default::default()
+        });
+        let condition = pod_infra_condition(&p).expect("a condition");
+        assert_eq!(condition.reason, "PodInitializing");
+        let bound = pod_scheduled_at(&p);
+        assert!(bound.is_some(), "the binding time is read from the Pod");
+
+        let scheduler = warning(
+            "FailedScheduling",
+            "0/14 nodes are available: 12 node(s) had untolerated taint(s).",
+            990,
+        );
+        let earlier = warning("BackOff", "an event from before the binding", 995);
+        assert_eq!(
+            latest_warning_message(vec![scheduler.clone(), earlier], bound),
+            None,
+            "no Warning from after the binding: no message"
+        );
+
+        let mount = warning(
+            "FailedMount",
+            "MountVolume.SetUp failed for volume \"ws\"",
+            1_010,
+        );
+        assert_eq!(
+            latest_warning_message(vec![scheduler.clone(), mount], bound).as_deref(),
+            Some("MountVolume.SetUp failed for volume \"ws\""),
+            "a Warning after the binding is the message"
+        );
+
+        // While unscheduled the scheduler's event is the diagnosis.
+        assert_eq!(
+            latest_warning_message(vec![scheduler], None).as_deref(),
+            Some("0/14 nodes are available: 12 node(s) had untolerated taint(s).")
+        );
+    }
+
+    /// A backend message is bounded before it is stored. A `FailedScheduling`
+    /// verdict enumerating every node of a large cluster is unbounded in
+    /// principle, and this string is persisted and served on the API.
+    #[test]
+    fn an_enormous_message_is_truncated() {
+        let huge = "x".repeat(MAX_MESSAGE_BYTES * 3);
+        let p = pod(PodStatus {
+            phase: Some("Pending".into()),
+            container_statuses: Some(vec![waiting("step", "ErrImagePull", Some(&huge))]),
+            ..Default::default()
+        });
+        let message = pod_infra_condition(&p).unwrap().message.unwrap();
+        assert!(
+            message.len() < MAX_MESSAGE_BYTES + 32,
+            "message was not bounded: {} bytes",
+            message.len()
+        );
+        assert!(message.ends_with("… (truncated)"));
+    }
+
+    /// Truncation cuts on a char boundary — a multi-byte codepoint spanning
+    /// the limit must not panic or produce invalid UTF-8.
+    #[test]
+    fn truncation_never_splits_a_codepoint() {
+        let m = "é".repeat(MAX_MESSAGE_BYTES);
+        let out = truncate_message(&m);
+        assert!(out.ends_with("… (truncated)"));
+        assert!(out.is_char_boundary(out.len()));
+    }
+}
+
+mod failure_classification {
+    use super::*;
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateRunning, ContainerStateTerminated, ContainerStatus,
+        PodCondition, PodStatus,
+    };
+
+    fn class_of(pod: &Pod) -> FailureClass {
+        match pod_state(pod) {
+            ExecState::Failed { class, .. } => class,
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    fn failed_pod(reason: Option<&str>, container: Option<ContainerStatus>) -> Pod {
+        Pod {
+            status: Some(PodStatus {
+                phase: Some("Failed".into()),
+                reason: reason.map(String::from),
+                container_statuses: container.map(|c| vec![c]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn terminated(exit_code: i32, reason: Option<&str>) -> ContainerStatus {
+        ContainerStatus {
+            name: STEP_CONTAINER.into(),
+            state: Some(ContainerState {
+                terminated: Some(ContainerStateTerminated {
+                    exit_code,
+                    reason: reason.map(String::from),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn deadline_exceeded_is_timeout() {
+        let pod = failed_pod(Some("DeadlineExceeded"), Some(terminated(137, None)));
+        assert_eq!(class_of(&pod), FailureClass::Timeout);
+    }
+
+    /// git-bug cfb5edb: the Pod deadline covers provisioning as well as
+    /// the step, so a Pod killed at it before its step container ran
+    /// never started; its timeout was not used.
+    #[test]
+    fn deadline_exceeded_before_the_step_ran_is_never_started_infra() {
+        let pod = failed_pod(Some("DeadlineExceeded"), None);
+        assert_eq!(
+            class_of(&pod),
+            FailureClass::Infra {
+                never_started: true
+            }
+        );
+    }
+
+    #[test]
+    fn oom_kill_is_post_start_infra_despite_exit_code() {
+        let pod = failed_pod(None, Some(terminated(137, Some("OOMKilled"))));
+        assert_eq!(
+            class_of(&pod),
+            FailureClass::Infra {
+                never_started: false
+            },
+            "the platform killed the process — not the step's verdict"
+        );
+    }
+
+    #[test]
+    fn evicted_while_running_is_post_start_infra() {
+        // An evicted Pod whose step container had started (terminated state
+        // exists) — a side effect may have occurred.
+        let pod = failed_pod(Some("Evicted"), Some(terminated(137, None)));
+        assert_eq!(
+            class_of(&pod),
+            FailureClass::Infra {
+                never_started: false
+            }
+        );
+    }
+
+    #[test]
+    fn evicted_before_start_is_never_started_infra() {
+        // Evicted with no container ever started: no side effect possible.
+        let pod = failed_pod(Some("Evicted"), None);
+        assert_eq!(
+            class_of(&pod),
+            FailureClass::Infra {
+                never_started: true
+            }
+        );
+    }
+
+    #[test]
+    fn verdictless_failed_snapshot_defers_classification() {
+        // phase=Failed but the kubelet hasn't written the verdict yet (no
+        // reason, no exit code, no terminated state) — classification is
+        // deferred to the next poll rather than misread (observed on k3s
+        // enforcing activeDeadlineSeconds).
+        let pod = failed_pod(None, None);
+        assert_eq!(pod_state(&pod), ExecState::Pending);
+    }
+
+    /// git-bug cfb5edb: the same deferred snapshot of a step that DID run
+    /// (here the kubelet lost the container) reports Running, not
+    /// Pending. Pending tells the engine the step never started, and an
+    /// attempt still Pending at its provisioning deadline is retried
+    /// automatically as never started, so a step that ran would run
+    /// again.
+    #[test]
+    fn a_deferred_snapshot_of_a_step_that_ran_reports_running() {
+        let pod = failed_pod(None, Some(terminated(137, Some("ContainerStatusUnknown"))));
+        assert_eq!(pod_state(&pod), ExecState::Running);
+    }
+
+    #[test]
+    fn running_container_counts_as_started() {
+        // Failed phase but the container status still shows `running`
+        // (point-in-time race): post-start.
+        let container = ContainerStatus {
+            name: STEP_CONTAINER.into(),
+            state: Some(ContainerState {
+                running: Some(ContainerStateRunning::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let pod = failed_pod(Some("Evicted"), Some(container));
+        assert_eq!(
+            class_of(&pod),
+            FailureClass::Infra {
+                never_started: false
+            }
+        );
+    }
+
+    #[test]
+    fn unschedulable_is_never_started_infra() {
+        let pod = Pod {
+            status: Some(PodStatus {
+                phase: Some("Pending".into()),
+                conditions: Some(vec![PodCondition {
+                    type_: "PodScheduled".into(),
+                    status: "False".into(),
+                    reason: Some("Unschedulable".into()),
+                    message: Some("0/3 nodes are available: 3 Insufficient cpu.".into()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            pod_state(&pod),
+            ExecState::Failed {
+                exit_code: None,
+                class: FailureClass::Infra {
+                    never_started: true
+                },
+                // The scheduler's own message, carried through verbatim: it
+                // is the answer to "why", and the class alone is not.
+                cause: Some("Unschedulable: 0/3 nodes are available: 3 Insufficient cpu.".into()),
+            }
+        );
+    }
+
+    /// git-bug 1166c30: on a node pool scaled to zero the scheduler calls
+    /// every new Pod Unschedulable until the autoscaler's node joins. The
+    /// Pod waits out its grace (counted from PodScheduled=False), then
+    /// fails with the scheduler's message as before. No grace stamped (a
+    /// Pod from before the setting) or a grace of 0 fails at once.
+    #[test]
+    fn an_unschedulable_pod_waits_out_its_grace_for_a_new_node() {
+        use k8s_openapi::api::core::v1::ContainerStateWaiting;
+        const NOW: i64 = 1_800_000_000;
+        let at = |s: i64| {
+            k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::from_second(s).expect("valid timestamp"),
+            )
+        };
+        let waiting = |since: Option<i64>, grace: Option<&str>| {
+            let mut pod = Pod {
+                status: Some(PodStatus {
+                    phase: Some("Pending".into()),
+                    conditions: Some(vec![PodCondition {
+                        type_: "PodScheduled".into(),
+                        status: "False".into(),
+                        reason: Some("Unschedulable".into()),
+                        message: Some(
+                            "0/9 nodes are available: 9 node(s) had untolerated taint(s).".into(),
+                        ),
+                        last_transition_time: since.map(at),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            pod.metadata.creation_timestamp = Some(at(NOW - 1_000));
+            if let Some(g) = grace {
+                pod.metadata.annotations =
+                    Some([(ANNOTATION_UNSCHEDULABLE_GRACE.into(), g.into())].into());
+            }
+            pod
+        };
+        let failed = |s: ExecState| matches!(s, ExecState::Failed { .. });
+
+        // Within the grace: still Pending, through both verdict paths.
+        let fresh = waiting(Some(NOW - 30), Some("300"));
+        assert_eq!(results_settled_state(&fresh, NOW), ExecState::Pending);
+        assert_eq!(settled_state(&fresh, true, NOW), ExecState::Pending);
+        // Past it: the scheduler's message, as before.
+        match results_settled_state(&waiting(Some(NOW - 301), Some("300")), NOW) {
+            ExecState::Failed { cause, .. } => assert_eq!(
+                cause.as_deref(),
+                Some("Unschedulable: 0/9 nodes are available: 9 node(s) had untolerated taint(s).")
+            ),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        // No transition time: counted from the Pod's creation (NOW-1000).
+        assert!(failed(results_settled_state(
+            &waiting(None, Some("300")),
+            NOW
+        )));
+        assert_eq!(
+            results_settled_state(&waiting(None, Some("1200")), NOW),
+            ExecState::Pending
+        );
+        // No grace stamped, an unreadable one, or 0: fails at once.
+        for grace in [None, Some("soon"), Some("0")] {
+            assert!(
+                failed(results_settled_state(&waiting(Some(NOW - 1), grace), NOW)),
+                "{grace:?}"
+            );
+        }
+        // Another terminal Pending reason is not held by the grace.
+        let mut bad_image = waiting(Some(NOW - 1), Some("300"));
+        bad_image.status.as_mut().unwrap().container_statuses = Some(vec![ContainerStatus {
+            name: STEP_CONTAINER.into(),
+            state: Some(ContainerState {
+                waiting: Some(ContainerStateWaiting {
+                    reason: Some("InvalidImageName".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }]);
+        assert!(failed(results_settled_state(&bad_image, NOW)));
+    }
+
+    #[test]
+    fn scheduled_pending_pod_stays_pending() {
+        // PodScheduled=True (or no verdict yet) must NOT fail the step.
+        let pod = Pod {
+            status: Some(PodStatus {
+                phase: Some("Pending".into()),
+                conditions: Some(vec![PodCondition {
+                    type_: "PodScheduled".into(),
+                    status: "True".into(),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(pod_state(&pod), ExecState::Pending);
+    }
+}
