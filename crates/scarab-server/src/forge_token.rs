@@ -110,7 +110,7 @@ pub fn event_facts(
             );
         }
     }
-    let reads = scarab_pipeline::event::reads(ir);
+    let reads = scarab_pipeline::event_reads::reads(ir);
     scarab_pipeline::event::facts(&fields, event.trigger_kind().as_str(), &reads)
 }
 

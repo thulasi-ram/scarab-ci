@@ -23,6 +23,7 @@ pub mod cel;
 pub mod cron;
 pub mod diagnostic;
 pub mod event;
+pub mod event_reads;
 pub mod oci;
 pub mod params;
 pub mod render;
@@ -6822,7 +6823,7 @@ fn validate_with(
     }
 
     // `${{ event.* }}` reads only the fields Scarab can check (ADR-0076 §9).
-    event::check(ir, &mut diagnostics);
+    event_reads::check(ir, &mut diagnostics);
 
     // Unique ids.
     let mut seen = BTreeSet::new();
@@ -12370,7 +12371,7 @@ mod tests {
         assert_eq!(build.needs.0, vec!["checkout/git".to_string()]);
         // It reads the Run's commit and clone URL, and nothing else.
         assert_eq!(
-            event::reads(&ir),
+            event_reads::reads(&ir),
             BTreeSet::from(["sha".to_string(), "repo.clone_url".to_string()])
         );
         assert!(lint(&ir).is_empty(), "{:?}", lint(&ir));
@@ -12520,7 +12521,10 @@ mod tests {
         }
         let ir =
             compile(r#"steps: [{ id: a, image: busybox, env: [[B, "${{ event.branch }}"]] }]"#);
-        assert_eq!(event::reads(&ir), BTreeSet::from(["branch".to_string()]));
+        assert_eq!(
+            event_reads::reads(&ir),
+            BTreeSet::from(["branch".to_string()])
+        );
     }
 
     #[test]
