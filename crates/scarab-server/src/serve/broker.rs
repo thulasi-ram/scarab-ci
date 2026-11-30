@@ -160,7 +160,9 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .merge(gate_api)
         .merge(plugin_api)
         .layer(DefaultBodyLimit::max(BROKER_BODY_LIMIT_BYTES))
-        .layer(axum::middleware::from_fn(crate::request_id_middleware))
+        .layer(axum::middleware::from_fn(
+            crate::serve::router::request_id_middleware,
+        ))
         // Outermost, so the response it rewrites already carries its
         // request id.
         .layer(axum::middleware::from_fn(scrub_internal_errors))

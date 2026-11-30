@@ -201,6 +201,7 @@ fn route_list(routes: Routes) -> Routes {
     use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
     use crate::step_up::ceremony;
     use crate::*;
+
     routes
         .get("/healthz", &ops::SERVER_READ, healthz)
         .get("/livez", &ops::SERVER_READ, livez)

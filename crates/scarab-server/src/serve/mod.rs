@@ -5,4 +5,6 @@
 /// not part of the public API.
 pub mod broker;
 pub mod converged;
+pub mod openapi;
+pub mod router;
 pub(crate) mod routes;
