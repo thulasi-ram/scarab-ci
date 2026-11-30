@@ -32,7 +32,8 @@ use tokio::task::JoinHandle;
 
 use crate::launch::governance::AdmissionPorts;
 use crate::launch::origin::{read_event_pipelines, TriggerError};
-use crate::{trigger_runs_from_files, AppState};
+use crate::launch::trigger::trigger_runs_from_files;
+use crate::AppState;
 
 /// How often the drain runs.
 const TICK_MS: u64 = 2_000;

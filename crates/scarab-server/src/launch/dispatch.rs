@@ -1,0 +1,573 @@
+//! A dispatched Run: resolving the ref, reading the named pipeline at it,
+//! and admitting it.
+
+use scarab_engine::{Clock, Db, DbError, RunId};
+
+use crate::govern::gate_rules::{
+    event_field_message, forge_token_message, library_yanked_message, not_eligible_message,
+    policy_denied_message, sandbox_message, unknown_environment_message,
+};
+use crate::launch::admission::{
+    admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
+    record_path_filter_note,
+};
+use crate::launch::governance::{Admission, AdmissionPorts, AdmissionRefusal};
+use crate::launch::origin::{config_ref, is_pipeline_file, TriggerError, CONFIG_DIR};
+use crate::launch::persist::{forge_delegation_trail, DispatchKind, PipelineRead};
+
+/// Error dispatching a named pipeline (ADR-0043 "World B"). Distinct from
+/// [`TriggerError`] so the HTTP layer can map each cause to a precise status and
+/// a caller-facing, fail-closed message; a dispatch creates **no** run on any
+/// error.
+#[derive(Debug, thiserror::Error)]
+pub enum DispatchError {
+    #[error(transparent)]
+    Forge(scarab_forge::ForgeError),
+    /// The forge could not say whether the resolved commit is fork code
+    /// (ADR-0086 §9). Refused: a dispatch is never trusted by default.
+    #[error("could not tell whether the commit is fork code: {0}")]
+    ForkCheck(scarab_forge::ForgeError),
+    /// A bare ref name that is both a branch and a tag of the repository.
+    /// Refused rather than guessed: the recorded ref decides which
+    /// Environment `allowed_refs` admit the Run.
+    #[error(
+        "`{0}` is both a branch and a tag of this repository: pass `refs/heads/{0}` or \
+         `refs/tags/{0}`"
+    )]
+    AmbiguousRef(String),
+    /// A `refs/heads/…` or `refs/tags/…` ref the repository does not have.
+    #[error("the repository has no `{0}`; pass an existing branch or tag")]
+    RefNotFound(String),
+    /// No `.scarab` pipeline by that name exists at the resolved commit.
+    #[error("no pipeline `{0}` found at the requested ref")]
+    PipelineNotFound(String),
+    #[error("config is not valid UTF-8")]
+    NotUtf8,
+    #[error("pipeline: {0}")]
+    Pipeline(String),
+    /// The pipeline does not opt into this dispatch trigger — no matching
+    /// `on: manual` / `on: api` (ADR-0043 §4). Not dispatchable, fail-closed.
+    #[error("pipeline `{pipeline}` is not dispatchable: it declares no matching `on: {kind}`")]
+    NotDispatchable {
+        pipeline: String,
+        kind: &'static str,
+    },
+    /// A supplied launch parameter failed coercion/validation (ADR-0043 §6). The
+    /// inner error carries the per-parameter detail the form renders.
+    #[error("invalid launch parameters: {0}")]
+    Params(scarab_pipeline::PipelineError),
+    /// The dispatch ref is not permitted by the target Environment's allowed-refs
+    /// (ADR-0043 §6) — the same guardrail a webhook deploy hits, fail-closed.
+    #[error("ref `{0}` is not allowed to deploy to this environment")]
+    RefNotAllowed(String),
+    /// A target Environment requires a reason for human dispatches (ADR-0057 §3)
+    /// and none was supplied — the same admission guardrail a `require_reason`
+    /// environment applies, fail-closed. Surfaces the violation to the dispatcher.
+    #[error("{0}")]
+    ReasonRequired(String),
+    /// The pipeline names an Environment its Org does not have (ADR-0071
+    /// §10) — fail-closed; the message says who can fix it.
+    #[error("{}", unknown_environment_message(.org, .project, .environment))]
+    UnknownEnvironment {
+        org: String,
+        project: String,
+        environment: String,
+    },
+    /// The Environment does not admit this Project (ADR-0071 §2) —
+    /// fail-closed; the message says who can fix it.
+    #[error("{}", not_eligible_message(.org, .project, .environment))]
+    NotEligible {
+        org: String,
+        project: String,
+        environment: String,
+    },
+    /// A `run.create` Policy denied the Run (ADR-0075) — fail-closed; the
+    /// message carries every deny and the recorded decision's id.
+    #[error("{}", policy_denied_message(.decision_id, .messages))]
+    PolicyDenied {
+        decision_id: String,
+        messages: Vec<String>,
+    },
+    /// The Run uses a yanked library version (ADR-0076 §6).
+    #[error("{}", library_yanked_message(.0))]
+    LibraryYanked(Vec<String>),
+    /// The Pipeline reads an `event` field the dispatch cannot give it
+    /// (ADR-0076 §9).
+    #[error("{}", event_field_message(.0))]
+    EventField(Vec<String>),
+    /// A Step asks for a forge credential it may not have (ADR-0076 §9).
+    #[error("{}", forge_token_message(.0))]
+    ForgeToken(Vec<String>),
+    /// A Step asks for a sandbox its library is not trusted for (ADR-0018,
+    /// amendment of 2026-11-12).
+    #[error("{}", sandbox_message(.0))]
+    Sandbox(Vec<String>),
+    /// Steps use the Environment's authority with no `manual` gate upstream,
+    /// and the Environment refuses such a Run (ADR-0078 §3).
+    #[error("{}", .0.join("; "))]
+    MissingApprovalGate(Vec<String>),
+    #[error(transparent)]
+    Db(DbError),
+}
+
+impl From<TriggerError> for DispatchError {
+    fn from(e: TriggerError) -> Self {
+        match e {
+            TriggerError::Forge(f) => DispatchError::Forge(f),
+            TriggerError::Pipeline(m) => DispatchError::Pipeline(m),
+            TriggerError::NotUtf8 => DispatchError::NotUtf8,
+            TriggerError::ReasonRequired(m) => DispatchError::ReasonRequired(m),
+            TriggerError::Db(d) => DispatchError::Db(d),
+        }
+    }
+}
+
+/// What a dispatch's typed ref resolved to ([`resolve_dispatch_ref`]).
+struct DispatchRef {
+    /// The symbolic ref the Run records, which `allowed_refs` matches.
+    sym: String,
+    /// The commit the Run runs.
+    sha: String,
+    /// `sha` was read from the branch or tag `sym` names, so that ref names
+    /// the commit and the dispatch is the repository's own code (ADR-0086
+    /// §9) without asking the forge again.
+    named: bool,
+}
+
+/// The symbolic ref a dispatch records, for Environment `allowed_refs`
+/// matching (ADR-0037), and the commit it runs, from the ref the caller
+/// typed, trimmed as [`dispatch_is_fork_code`] trims it:
+/// - `HEAD` → the default branch the forge reports, `refs/heads/<name>`, at
+///   that branch's commit;
+/// - `refs/heads/<name>` or `refs/tags/<name>` → taken verbatim, at the
+///   commit that branch or tag points at; one the repository does not have
+///   is refused ([`DispatchError::RefNotFound`]);
+/// - any other fully-qualified ref (`refs/pull/…`) → taken verbatim, at the
+///   commit the forge resolves it to;
+/// - a 40-char lowercase-hex string (a raw commit SHA) → taken verbatim, so it
+///   does not match a branch glob;
+/// - a bare name → the kind of ref that has the name: `refs/heads/<name>` for
+///   a branch, `refs/tags/<name>` for a tag, at that ref's commit. A name that
+///   is both is refused ([`DispatchError::AmbiguousRef`]). A name that is
+///   neither (a short SHA, `pull/7/head`) records the commit the forge
+///   resolves it to, which matches no branch or tag glob.
+///
+/// A forge error during a branch or tag lookup refuses the dispatch. The
+/// recorded ref and the commit always come from the same ref: before this,
+/// a bare name was recorded as a branch whatever the forge resolved it to,
+/// so a tag named `release/x` passed `allowed_refs` for
+/// `refs/heads/release/*`.
+async fn resolve_dispatch_ref(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    typed: &str,
+) -> Result<DispatchRef, DispatchError> {
+    use scarab_forge::RefKind;
+    let typed = typed.trim();
+    let lookup = |kind: RefKind, name: String| async move {
+        forge
+            .ref_commit(repo, kind, &name)
+            .await
+            .map_err(DispatchError::Forge)
+    };
+    let named = |sym: String, sha: String| DispatchRef {
+        sym,
+        sha,
+        named: true,
+    };
+    if typed == "HEAD" {
+        let branch = forge
+            .default_branch(repo)
+            .await
+            .map_err(DispatchError::Forge)?;
+        let sha = lookup(RefKind::Branch, branch.clone())
+            .await?
+            .ok_or_else(|| {
+                DispatchError::Forge(scarab_forge::ForgeError::NotFound(format!(
+                    "the default branch `{branch}`"
+                )))
+            })?;
+        return Ok(named(format!("refs/heads/{branch}"), sha));
+    }
+    let qualified = [
+        ("refs/heads/", RefKind::Branch),
+        ("refs/tags/", RefKind::Tag),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| typed.strip_prefix(prefix).map(|name| (kind, name)));
+    if let Some((kind, name)) = qualified {
+        return match lookup(kind, name.to_string()).await? {
+            Some(sha) => Ok(named(typed.to_string(), sha)),
+            None => Err(DispatchError::RefNotFound(typed.to_string())),
+        };
+    }
+    let is_raw_sha = typed.len() == 40
+        && typed
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    let sym = if typed.starts_with("refs/") || is_raw_sha {
+        Some(typed.to_string())
+    } else {
+        let branch = lookup(RefKind::Branch, typed.to_string()).await?;
+        let tag = lookup(RefKind::Tag, typed.to_string()).await?;
+        match (branch, tag) {
+            (Some(_), Some(_)) => return Err(DispatchError::AmbiguousRef(typed.to_string())),
+            (Some(sha), None) => return Ok(named(format!("refs/heads/{typed}"), sha)),
+            (None, Some(sha)) => return Ok(named(format!("refs/tags/{typed}"), sha)),
+            // Recorded as the commit itself, below.
+            (None, None) => None,
+        }
+    };
+    let sha = forge
+        .latest_commit(repo, typed)
+        .await
+        .map_err(DispatchError::Forge)?
+        .sha;
+    Ok(DispatchRef {
+        sym: sym.unwrap_or_else(|| sha.clone()),
+        sha,
+        named: false,
+    })
+}
+
+/// Whether a dispatch's resolved commit is **fork code** (ADR-0086 §9).
+///
+/// Decided on the commit the forge resolved, never on the spelling the caller
+/// typed, because a forge resolves many spellings (a short or upper-case SHA,
+/// `pull/5/head`, `refs/pull/5/merge`) to a commit. The commit is the
+/// repository's own code only when:
+///
+/// - the typed ref names a branch or tag of the repository (`main`,
+///   `refs/heads/main`, `refs/tags/v1`, or `HEAD` for the default branch) and
+///   the forge lists that branch or tag at this commit; or
+/// - it is `refs/pull/<n>/head`, the forge says pull request `n`'s head is a
+///   branch of this repository at this commit, and that branch is listed there
+///   (an AGit pull request has no such branch).
+///
+/// Everything else is fork code: another repository's pull request, any other
+/// `refs/…` ref, a SHA no branch or tag names. A forge error is returned, so
+/// the dispatch is refused rather than trusted.
+pub async fn dispatch_is_fork_code(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    typed_ref: &str,
+    sha: &str,
+) -> Result<bool, scarab_forge::ForgeError> {
+    use scarab_forge::RefKind;
+    let typed = typed_ref.trim();
+    if let Some(number) = typed
+        .strip_prefix("refs/pull/")
+        .and_then(|rest| rest.strip_suffix("/head"))
+        .and_then(|n| n.parse::<u64>().ok())
+    {
+        let origin = forge.pull_request_origin(repo, number).await?;
+        if !origin.same_repository
+            || origin.head_sha != sha
+            || !scarab_forge::pull_request_head_is_branch(&origin.head_branch)
+        {
+            return Ok(true);
+        }
+        let named =
+            ref_names_commit(forge, repo, &origin.head_branch, Some(RefKind::Branch), sha).await?;
+        return Ok(!named);
+    }
+    let (name, kind) = if typed == "HEAD" {
+        (forge.default_branch(repo).await?, Some(RefKind::Branch))
+    } else if let Some(branch) = typed.strip_prefix("refs/heads/") {
+        (branch.to_string(), Some(RefKind::Branch))
+    } else if let Some(tag) = typed.strip_prefix("refs/tags/") {
+        (tag.to_string(), Some(RefKind::Tag))
+    } else if typed.starts_with("refs/") || typed.is_empty() {
+        return Ok(true);
+    } else {
+        (typed.to_string(), None)
+    };
+    Ok(!ref_names_commit(forge, repo, &name, kind, sha).await?)
+}
+
+/// Whether the branch or tag called exactly `name` (of `kind`, when given)
+/// points at `sha`. One single-ref lookup per kind asked
+/// ([`ForgePort::ref_commit`](scarab_forge::ForgePort::ref_commit)): the
+/// branch first, then the tag, when `kind` is not given.
+async fn ref_names_commit(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    name: &str,
+    kind: Option<scarab_forge::RefKind>,
+    sha: &str,
+) -> Result<bool, scarab_forge::ForgeError> {
+    use scarab_forge::RefKind;
+    let kinds = match kind {
+        Some(kind) => vec![kind],
+        None => vec![RefKind::Branch, RefKind::Tag],
+    };
+    for kind in kinds {
+        if forge.ref_commit(repo, kind, name).await?.as_deref() == Some(sha) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to. A full
+/// `.scarab/**.yaml`/`.yml` path (or any path containing `/`) is taken verbatim;
+/// a bare name maps to `.scarab/<name>.yaml` then `.yml`.
+fn dispatch_candidate_paths(pipeline: &str) -> Vec<String> {
+    if pipeline.contains('/') || is_pipeline_file(pipeline) {
+        vec![pipeline.to_string()]
+    } else {
+        vec![
+            format!("{CONFIG_DIR}/{pipeline}.yaml"),
+            format!("{CONFIG_DIR}/{pipeline}.yml"),
+        ]
+    }
+}
+
+/// Read the authored YAML of a named pipeline at a resolved commit, trying each
+/// [`dispatch_candidate_paths`] candidate in turn. Returns the `(path, yaml)`
+/// that resolved, or [`DispatchError::PipelineNotFound`] if no candidate exists
+/// at `sha`. Shared by [`dispatch_run`] (before compile+admit) and the interface
+/// describe endpoint (before compile-for-interface) so both address a pipeline
+/// identically (a bare name or a full `.scarab/*.yaml` path).
+pub(crate) async fn read_named_pipeline(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    sha: &str,
+    pipeline: &str,
+) -> Result<(String, String), DispatchError> {
+    for candidate in dispatch_candidate_paths(pipeline) {
+        match forge.read_file_at_ref(repo, sha, &candidate).await {
+            Ok(bytes) => {
+                let yaml = String::from_utf8(bytes).map_err(|_| DispatchError::NotUtf8)?;
+                return Ok((candidate, yaml));
+            }
+            Err(scarab_forge::ForgeError::Api(_) | scarab_forge::ForgeError::NotFound(_)) => {
+                continue
+            }
+            Err(e) => return Err(DispatchError::Forge(e)),
+        }
+    }
+    Err(DispatchError::PipelineNotFound(pipeline.to_string()))
+}
+
+/// Dispatch a single named pipeline at a repo + ref — the manual/api trigger
+/// path (ADR-0043 "World B"), the sibling of [`trigger_run_from_event`]. Both
+/// share the read-at-ref → compile ([`prefetch_libs_and_compile`]) and
+/// admission → create ([`admit_and_create_run`]) primitives, so a dispatched
+/// deploy inherits Environment governance identically to a webhook deploy.
+///
+/// The flow: resolve `ref` to a concrete commit SHA (`forge.latest_commit`),
+/// read and compile the **named** pipeline at that SHA (the Run pins to it,
+/// reproducible and self-describing per ADR-0022), require the compiled pipeline
+/// to opt in via a matching `on: manual` / `on: api` (else
+/// [`DispatchError::NotDispatchable`]), resolve the supplied `params` against the
+/// declared interface **fail-closed** before any run exists (else
+/// [`DispatchError::Params`]), then create the run through the shared admission
+/// path, freezing the resolved params on it.
+///
+/// A dispatch is a *trigger, never authority* (§6): there is no gate-bypass — a
+/// disallowed ref, a missing approver, a wait timer all bite exactly as they
+/// would on a webhook deploy.
+#[allow(clippy::too_many_arguments)] // the dispatch coordinates are irreducible
+pub async fn dispatch_run(
+    forge: &dyn scarab_forge::ForgePort,
+    db: &dyn Db,
+    clock: &dyn Clock,
+    ports: AdmissionPorts<'_>,
+    actor: String,
+    repo: scarab_forge::RepoRef,
+    r#ref: String,
+    pipeline: String,
+    params: std::collections::BTreeMap<String, serde_json::Value>,
+    kind: DispatchKind,
+    reason: Option<String>,
+) -> Result<RunId, DispatchError> {
+    dispatch_run_via(
+        forge, db, clock, ports, actor, repo, r#ref, pipeline, params, kind, reason, None,
+    )
+    .await
+}
+
+/// [`dispatch_run`], recording `via`, how the dispatch arrived when a
+/// PrincipalToken made it (ADR-0086 §6), on the dispatch event and the Run.
+#[allow(clippy::too_many_arguments)] // the dispatch coordinates are irreducible
+pub async fn dispatch_run_via(
+    forge: &dyn scarab_forge::ForgePort,
+    db: &dyn Db,
+    clock: &dyn Clock,
+    ports: AdmissionPorts<'_>,
+    actor: String,
+    repo: scarab_forge::RepoRef,
+    r#ref: String,
+    pipeline: String,
+    params: std::collections::BTreeMap<String, serde_json::Value>,
+    kind: DispatchKind,
+    reason: Option<String>,
+    via: Option<scarab_engine::DelegationTrail>,
+) -> Result<RunId, DispatchError> {
+    // Resolve the dispatch ref to the symbolic ref the Run records and a
+    // concrete commit, both from the same ref — the form and the run see
+    // byte-identical config (no branch-moved skew), and the Run is
+    // reproducible (ADR-0043 §4). Config is read and pinned at the commit,
+    // while allowed_refs (ADR-0037) matches the symbolic ref.
+    let DispatchRef { sym, sha, named } = resolve_dispatch_ref(forge, &repo, &r#ref).await?;
+    // The pinned commit reaches `git fetch` in the clone container as an
+    // argument; a forge answer that is not a hex SHA never becomes a Run.
+    if !scarab_forge::is_commit_sha(&sha) {
+        return Err(DispatchError::Forge(scarab_forge::ForgeError::Api(
+            "the forge resolved the ref to a value that is not a commit SHA".into(),
+        )));
+    }
+    let dispatched_sha = sha.clone();
+    // Fork code (ADR-0086 §9): decided on the resolved commit, before anything
+    // is read at it. A commit read from the branch or tag the Run records is
+    // the repository's own code, as `dispatch_is_fork_code` would find with
+    // the same lookup. Any other is asked about, for the ref the Run records
+    // when that is a `refs/` ref, else for the typed spelling. A forge that
+    // cannot answer refuses the dispatch; it is never trusted by default.
+    let fork = if named {
+        false
+    } else {
+        let fork_ref = if sym.starts_with("refs/") {
+            sym.as_str()
+        } else {
+            r#ref.as_str()
+        };
+        dispatch_is_fork_code(forge, &repo, fork_ref, &sha)
+            .await
+            .map_err(DispatchError::ForkCheck)?
+    };
+
+    // Read the named pipeline at the resolved commit.
+    let (path, yaml) = read_named_pipeline(forge, &repo, &sha, &pipeline).await?;
+
+    // Compile at the resolved commit (transitive `invoke:` libraries pre-fetched
+    // there) — the shared read-at-ref → compile primitive.
+    let installed = installed_libraries(ports.libraries, ports.plugins, &repo.owner)
+        .await
+        .map_err(DispatchError::Db)?;
+    let compiled = prefetch_libs_and_compile(forge, &repo, &sha, &yaml, &installed).await;
+
+    // Build the repo+ref-aware event with the symbolic ref resolved above. A
+    // user who dispatches a SHA gets a SHA-shaped symbolic ref, which does not
+    // match a branch-scoped Environment.
+    // The optional dispatch reason (ADR-0057 §3) rides the Event as the run
+    // Headline. The endpoint stays dumb — accept + stamp, no requiredness check
+    // (that is an Environment ProtectionRule at admission, thread D). Excluded
+    // from `context()`, so it never reaches trigger-matching / interpolation.
+    let event = kind.into_event(
+        actor,
+        repo,
+        sym,
+        sha,
+        reason,
+        fork,
+        via.as_ref().map(forge_delegation_trail),
+    );
+    let ir = record_compile_failure(db, clock, &event, &path, compiled).await?;
+    // The `when:` context: a dispatch has no changed paths, so
+    // `event.changed_paths_known` reads `false` here as on a push whose list
+    // is unknown.
+    let ctx = event.when_context();
+
+    // Opt-in (ADR-0043 §4): the pipeline is dispatchable only if it declares a
+    // matching `on: manual` / `on: api` (a `when:` on that trigger is honoured
+    // too). No opt-in ⇒ not dispatchable, fail-closed, no run.
+    let dispatchable = scarab_pipeline::matches_trigger(&ir, kind.trigger_kind().as_str(), &ctx)
+        .map_err(|e| DispatchError::Pipeline(e.to_string()))?;
+    if !dispatchable {
+        return Err(DispatchError::NotDispatchable {
+            pipeline,
+            kind: kind.trigger_kind().as_str(),
+        });
+    }
+
+    // Validate launch parameters against the declared interface BEFORE creating
+    // the run (ADR-0043 §6): coerce to declared types, apply defaults, run each
+    // `validate:` predicate, reject unknown/missing — all fail-closed. A bad
+    // supply creates **no** run.
+    let resolved = scarab_pipeline::params::resolve_params(&ir.interface, &params)
+        .map_err(DispatchError::Params)?;
+
+    // Step-level `when:` guards, applied at creation exactly as the webhook path
+    // does (ADR-0033).
+    let excluded = scarab_pipeline::excluded_steps_with_params(&ir, &ctx, &resolved)
+        .map_err(|e| DispatchError::Pipeline(e.to_string()))?;
+
+    // Create the run through the shared admission path (Environment
+    // eligibility and protection, privilege admission), freezing the resolved
+    // params. A refusal is a fail-closed error here (the webhook path skips the
+    // pipeline; a dispatch is an explicit, answerable request).
+    let refusal = match admit_and_create_run(
+        forge,
+        db,
+        clock,
+        ports,
+        &event,
+        &ir,
+        &path,
+        PipelineRead {
+            yaml: &yaml,
+            sha: Some(&dispatched_sha),
+        },
+        &excluded,
+        Some(&resolved),
+        None,
+    )
+    .await?
+    {
+        Admission::Created(run) => {
+            let kind = kind.trigger_kind();
+            record_path_filter_note(
+                db,
+                clock,
+                &run,
+                &ir,
+                kind.as_str(),
+                &ctx,
+                &event.changed_paths(),
+            )
+            .await;
+            return Ok(run);
+        }
+        Admission::Refused(refusal) => refusal,
+        // Only the webhook path claims a delivery outcome.
+        Admission::Claimed | Admission::Ended(_) => {
+            return Err(DispatchError::Db(DbError::Conflict))
+        }
+    };
+    let repo = event
+        .repo()
+        .expect("a dispatch event always carries its repository");
+    Err(match refusal {
+        // Report the symbolic ref the launcher named (what allowed_refs is matched
+        // against), not the opaque resolved commit.
+        AdmissionRefusal::RefNotAllowed => DispatchError::RefNotAllowed(
+            event.protection_ref().unwrap_or_else(|| config_ref(&event)),
+        ),
+        AdmissionRefusal::UnknownEnvironment { environment } => DispatchError::UnknownEnvironment {
+            org: repo.owner.clone(),
+            project: repo.name.clone(),
+            environment,
+        },
+        AdmissionRefusal::NotEligible { environment } => DispatchError::NotEligible {
+            org: repo.owner.clone(),
+            project: repo.name.clone(),
+            environment,
+        },
+        AdmissionRefusal::PolicyDenied {
+            decision_id,
+            messages,
+        } => DispatchError::PolicyDenied {
+            decision_id,
+            messages,
+        },
+        AdmissionRefusal::LibraryYanked { messages } => DispatchError::LibraryYanked(messages),
+        AdmissionRefusal::EventField { messages } => DispatchError::EventField(messages),
+        AdmissionRefusal::ForgeToken { messages } => DispatchError::ForgeToken(messages),
+        AdmissionRefusal::Sandbox { messages } => DispatchError::Sandbox(messages),
+        AdmissionRefusal::MissingApprovalGate { messages } => {
+            DispatchError::MissingApprovalGate(messages)
+        }
+    })
+}
