@@ -21,7 +21,7 @@ pub(crate) struct Harness {
     pub(crate) tree_gets: Arc<AtomicUsize>,
     pub(crate) tree_puts: Arc<AtomicUsize>,
     #[allow(dead_code)]
-    warm: tempfile::TempDir,
+    pub(crate) warm: tempfile::TempDir,
     /// SHARED across replicas, like the production bucket: `Arc`, so
     /// [`Harness::replica`] serves the same cold store rather than a private
     /// one — packs written through replica A must range-read through B.
