@@ -183,3 +183,124 @@ pub trait DelegatedCallStore: Send + Sync {
         started_before: i64,
     ) -> Result<u64, PluginStoreError>;
 }
+
+/// Why a presented handle is not honoured.
+#[derive(Debug)]
+pub enum HandleRefusal {
+    /// No handle hashes to the value presented.
+    Unknown,
+    /// The handle belongs to another installation or another org.
+    OtherInstallation,
+    /// The handle is past its expiry, or its heartbeat is stale.
+    Expired,
+    /// The store could not be read.
+    Store(PluginStoreError),
+}
+
+/// A handle its own installation presented, live when it was read. The only
+/// way to journal a delegated call is through one
+/// ([`PresentedHandle::journal`]).
+pub struct PresentedHandle<'s> {
+    store: &'s dyn DelegatedCallStore,
+    handle: DelegatedCallerHandle,
+    now_ms: i64,
+}
+
+/// A delegated call the journal holds. The only way to spend a handle is
+/// through one, so a call that could not be recorded is not made.
+pub struct JournaledCall<'s> {
+    store: &'s dyn DelegatedCallStore,
+    handle: DelegatedCallerHandle,
+    journal_id: i64,
+    now_ms: i64,
+}
+
+impl<'a> dyn DelegatedCallStore + 'a {
+    /// The handle a presented value hashes to, if installation
+    /// `installation_id` of `org` may present it now. `now_ms` is awaited
+    /// after the handle is read, so a handle that expires while it is read
+    /// is refused.
+    pub async fn presented_handle<'s>(
+        &'s self,
+        hash: &str,
+        installation_id: &str,
+        org: &str,
+        now_ms: impl std::future::Future<Output = i64> + Send,
+    ) -> Result<PresentedHandle<'s>, HandleRefusal> {
+        let handle = match self.delegated_caller_handle_by_hash(hash).await {
+            Ok(Some(handle)) => handle,
+            Ok(None) => return Err(HandleRefusal::Unknown),
+            Err(e) => return Err(HandleRefusal::Store(e)),
+        };
+        let now_ms = now_ms.await;
+        if handle.installation_id != installation_id || handle.org != org {
+            return Err(HandleRefusal::OtherInstallation);
+        }
+        if !handle.is_live(now_ms) {
+            return Err(HandleRefusal::Expired);
+        }
+        Ok(PresentedHandle {
+            store: self,
+            handle,
+            now_ms,
+        })
+    }
+}
+
+impl<'s> PresentedHandle<'s> {
+    /// The stored handle.
+    pub fn handle(&self) -> &DelegatedCallerHandle {
+        &self.handle
+    }
+
+    /// The time the handle was found live at, unix-ms.
+    pub fn now_ms(&self) -> i64 {
+        self.now_ms
+    }
+
+    /// Journal the call before it runs and before the handle is spent.
+    pub async fn journal(
+        self,
+        entry: &DelegatedCallJournalEntry,
+    ) -> Result<JournaledCall<'s>, PluginStoreError> {
+        let journal_id = self.store.journal_delegated_call(entry).await?;
+        Ok(JournaledCall {
+            store: self.store,
+            handle: self.handle,
+            journal_id,
+            now_ms: self.now_ms,
+        })
+    }
+}
+
+impl JournaledCall<'_> {
+    /// The journal row's id.
+    pub fn journal_id(&self) -> i64 {
+        self.journal_id
+    }
+
+    /// Does the handle allow the ApiOperation `operation`?
+    pub fn grants(&self, operation: &str) -> bool {
+        self.handle.allows(operation)
+    }
+
+    /// Take one call, and one write when `write`, from the handle, at the
+    /// time it was found live.
+    pub async fn spend(&self, write: bool) -> Result<DelegatedCallSpend, PluginStoreError> {
+        self.store
+            .spend_delegated_caller_handle(&self.handle.id, write, self.now_ms)
+            .await
+    }
+
+    /// Record the status the call answered with, a refusal's included.
+    pub async fn finish(&self, status: u16, now_ms: i64) -> Result<(), PluginStoreError> {
+        self.store
+            .finish_delegated_call(self.journal_id, status, now_ms)
+            .await
+    }
+
+    /// The ApiOperation ids the handle may use.
+    pub fn operations(&self) -> &[String] {
+        &self.handle.operations
+    }
+}

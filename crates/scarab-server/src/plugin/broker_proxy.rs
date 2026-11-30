@@ -72,9 +72,8 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use scarab_plugin::{
-    match_read_request, rule_label, BrokerJournalEntry, BrokerJournalPhase, ConnectionSlot,
-    InstallationState, PluginCapability, PluginConnection, PluginStore, ReadRequestMatch,
-    ReadRequestRefusal,
+    match_read_request, BrokerJournalEntry, BrokerJournalPhase, ConnectionSlot, InstallationState,
+    PluginCapability, PluginConnection, PluginStore, ReadRequestMatch, ReadRequestRefusal,
 };
 
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
@@ -899,7 +898,7 @@ impl Draft {
     /// The read rule a request matched, and the upstream path and query it
     /// is forwarded as, bounded.
     fn note_match(&mut self, matched: &scarab_plugin::ReadRequestMatch<'_>) {
-        self.rule = Some(rule_label(matched.rule));
+        self.rule = Some(matched.rule_label.clone());
         self.upstream_path = Some(bounded(&matched.upstream_path, MAX_JOURNAL_PATH_CHARS));
         self.note_query(matched.upstream_query.as_deref());
     }

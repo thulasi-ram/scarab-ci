@@ -72,7 +72,8 @@ use sha2::{Digest, Sha256};
 use scarab_identity::{Principal, PrincipalToken};
 use scarab_plugin::{
     DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle,
-    PluginInstallation, DELEGATED_CALLER_HANDLE_MAX_CALLS, DELEGATED_CALLER_HANDLE_MAX_LIFETIME_MS,
+    HandleRefusal, JournaledCall, PluginInstallation, DELEGATED_CALLER_HANDLE_MAX_CALLS,
+    DELEGATED_CALLER_HANDLE_MAX_LIFETIME_MS,
 };
 
 use crate::step_up::ops::{self, Class};
@@ -304,17 +305,10 @@ fn audience_names_an_endpoint_of(
 }
 
 /// A refusal, journaled: the row `journal_id` finishes with its status.
-async fn refuse_journaled(
-    st: &AppState,
-    store: &dyn DelegatedCallStore,
-    journal_id: i64,
-    refusal: Response,
-) -> Response {
+async fn refuse_journaled(st: &AppState, call: &JournaledCall<'_>, refusal: Response) -> Response {
     let now = st.clock.now().await.0;
-    if let Err(e) = store
-        .finish_delegated_call(journal_id, refusal.status().as_u16(), now)
-        .await
-    {
+    if let Err(e) = call.finish(refusal.status().as_u16(), now).await {
+        let journal_id = call.journal_id();
         tracing::warn!(error = %e, journal_id, "plugin api: a refusal was not journaled");
     }
     refusal
@@ -365,21 +359,27 @@ pub(crate) async fn authenticate_delegated_call(
     let Some(value) = presented_handle(req.headers()) else {
         return unauthorized("no delegated caller handle");
     };
-    let handle = match store
-        .delegated_caller_handle_by_hash(&delegated_caller_handle_hash(&value))
+    let presented = match store
+        .presented_handle(
+            &delegated_caller_handle_hash(&value),
+            &installation.id,
+            &installation.org,
+            async { st.clock.now().await.0 },
+        )
         .await
     {
-        Ok(Some(h)) => h,
-        Ok(None) => return unauthorized("unknown delegated caller handle"),
-        Err(e) => return crate::plugin::store::plugin_store_api_error(e).into_response(),
+        Ok(p) => p,
+        Err(HandleRefusal::Unknown) => return unauthorized("unknown delegated caller handle"),
+        Err(HandleRefusal::Store(e)) => {
+            return crate::plugin::store::plugin_store_api_error(e).into_response()
+        }
+        Err(HandleRefusal::OtherInstallation) => {
+            return unauthorized("a delegated caller handle of another installation")
+        }
+        Err(HandleRefusal::Expired) => return unauthorized("an expired delegated caller handle"),
     };
-    let now = st.clock.now().await.0;
-    if handle.installation_id != installation.id || handle.org != installation.org {
-        return unauthorized("a delegated caller handle of another installation");
-    }
-    if !handle.is_live(now) {
-        return unauthorized("an expired delegated caller handle");
-    }
+    let now = presented.now_ms();
+    let handle = presented.handle();
     // 3. The caller's token: live, `oauth`, of this org, granted for one of
     //    this installation's endpoints.
     let Some(tokens) = st.api_tokens.as_ref() else {
@@ -430,8 +430,8 @@ pub(crate) async fn authenticate_delegated_call(
         plugin_request_id,
         started_at: now,
     };
-    let journal_id = match store.journal_delegated_call(&entry).await {
-        Ok(id) => id,
+    let call = match presented.journal(&entry).await {
+        Ok(call) => call,
         Err(e) => {
             tracing::warn!(error = %e, "plugin api: the call could not be journaled; refused");
             return ApiError::Unavailable(
@@ -442,13 +442,13 @@ pub(crate) async fn authenticate_delegated_call(
     };
     // 5. The route's operation: in the handle, in the token's own list, in
     //    the installed manifest's `may`, and delegable at all.
-    let allowed = handle.allows(op.id)
+    let allowed = call.grants(op.id)
         && token.admits_operation(Some(op.id))
         && installation.manifest.delegable_operations().contains(op.id)
         && ops::delegable(op).is_ok();
     if !allowed {
         let refusal = operation_not_granted(Some(op.id)).into_response();
-        return refuse_journaled(&st, store, journal_id, refusal).await;
+        return refuse_journaled(&st, &call, refusal).await;
     }
     // 6. One of the installation's broker permits, held to the end of the
     //    response body; then one call, and one write for anything that is
@@ -466,14 +466,11 @@ pub(crate) async fn authenticate_delegated_call(
                     .into(),
             )
             .into_response();
-            return refuse_journaled(&st, store, journal_id, refusal).await;
+            return refuse_journaled(&st, &call, refusal).await;
         }
     };
     let write = !matches!(op.class, Class::Read);
-    let refusal = match store
-        .spend_delegated_caller_handle(&handle.id, write, now)
-        .await
-    {
+    let refusal = match call.spend(write).await {
         Ok(DelegatedCallSpend::Spent) => None,
         Ok(DelegatedCallSpend::Exhausted) => Some(
             ApiError::TooManyRequests(format!(
@@ -486,20 +483,18 @@ pub(crate) async fn authenticate_delegated_call(
         Err(e) => Some(crate::plugin::store::plugin_store_api_error(e).into_response()),
     };
     if let Some(refusal) = refusal {
-        return refuse_journaled(&st, store, journal_id, refusal).await;
+        return refuse_journaled(&st, &call, refusal).await;
     }
     // 7. The route, as the caller.
-    let call = Arc::new(DelegatedCall {
+    let delegated = Arc::new(DelegatedCall {
         installation_id: installation.id,
-        operations: handle.operations,
+        operations: call.operations().to_vec(),
         token,
     });
-    let resp = DELEGATED_CALL.scope(call, next.run(req)).await;
+    let resp = DELEGATED_CALL.scope(delegated, next.run(req)).await;
     let done = st.clock.now().await.0;
-    if let Err(e) = store
-        .finish_delegated_call(journal_id, resp.status().as_u16(), done)
-        .await
-    {
+    if let Err(e) = call.finish(resp.status().as_u16(), done).await {
+        let journal_id = call.journal_id();
         tracing::warn!(error = %e, journal_id, "plugin api: the call's result was not journaled");
     }
     hold_until_body_ends(resp, permit)

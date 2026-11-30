@@ -208,6 +208,8 @@ impl BrokerJournalFilter {
 pub struct ReadRequestMatch<'a> {
     /// The rule that matched — first in manifest order.
     pub rule: &'a RequestRule,
+    /// The rule as the journal names it: `GET /api/v1/applications/*`.
+    pub rule_label: String,
     /// The decoded path re-encoded canonically, `/`-joined, leading `/`:
     /// exactly what the rule admitted, and the only path forwarded.
     pub upstream_path: String,
@@ -268,6 +270,7 @@ pub fn match_read_request<'a>(
     }
     Ok(ReadRequestMatch {
         rule,
+        rule_label: rule_label(rule),
         upstream_path,
         upstream_query,
     })
@@ -356,7 +359,7 @@ fn encode_query_component(component: &str) -> String {
 }
 
 /// `rule` as the journal names it: `GET /api/v1/applications/*`.
-pub fn rule_label(rule: &RequestRule) -> String {
+fn rule_label(rule: &RequestRule) -> String {
     format!("{} {}", rule.method, rule.path)
 }
 
@@ -529,7 +532,7 @@ mod tests {
 
     fn forwarded(method: &str, path: &str) -> Result<(String, String), ReadRequestRefusal> {
         let slot = argo();
-        match_read_request(&slot, method, path, None).map(|m| (rule_label(m.rule), m.upstream_path))
+        match_read_request(&slot, method, path, None).map(|m| (m.rule_label, m.upstream_path))
     }
 
     /// The query forwarded for `GET path?query`.

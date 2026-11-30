@@ -40,65 +40,22 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_plugin::{
-    admit_for_mmp, image_repository, is_image_repository, validate_installation_name,
-    BrokerJournalFilter, BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot,
-    InstallationState, ManifestDiff, PluginCapability, PluginConnection,
-    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, PluginStorage,
-    PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus, SetDiff,
-    MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
-    PLUGIN_STORAGE_OWNER_ANNOTATION,
+    image_repository, validate_installation_name, AdmittedManifest, BrokerJournalFilter,
+    BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, ImageToRun, InstallationState,
+    ManifestDiff, PluginCapability, PluginConnection, PluginConnectionAuthScheme,
+    PluginInstallation, PluginManifest, PluginStorage, PluginStoreError, PluginUpgrade,
+    RequestRule, RuntimeStatus, SetDiff, MAX_CONNECTION_BASE_URL_CHARS,
+    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES, PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::library_fetch::LibrarySource;
-use crate::plugin::policy::check_trusted_service;
+use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
 use crate::step_up::GuardCtx;
 use crate::{authorize_scoped, rbac_scope, ApiError, AppState};
-
-/// `image` must be `<repository>@sha256:<64 lowercase hex>`, for any
-/// repository: a digest is what an admin approves (ADR-0072 §10), and a tag
-/// can change under the same name. `<repository>:<tag>` only under the dev
-/// knob, for every plugin alike.
-fn check_image(image: &str, allow_tag: bool) -> Result<(), ApiError> {
-    if let Some((repository, digest)) = image.split_once("@sha256:") {
-        if is_image_repository(repository)
-            && digest.len() == 64
-            && digest
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Ok(());
-        }
-    } else if allow_tag {
-        // The tag is after the last `:` of the last path component, so a
-        // registry port is not read as one.
-        let last = image.rsplit('/').next().unwrap_or(image);
-        if let Some((_, tag)) = last.rsplit_once(':') {
-            let repository = &image[..image.len() - tag.len() - 1];
-            let ok = !tag.is_empty()
-                && tag.len() <= 128
-                && !tag.starts_with(['.', '-'])
-                && tag
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
-            if ok && is_image_repository(repository) {
-                return Ok(());
-            }
-        }
-    }
-    Err(ApiError::BadRequest(format!(
-        "image `{image}` is not `<repository>@sha256:<64 lowercase hex>`: a plugin is installed \
-         by digest, so what runs is the image you approved{}",
-        if allow_tag {
-            " (or `<repository>:<tag>` under SCARAB_DEV_PLUGIN_ALLOW_TAG)"
-        } else {
-            ""
-        }
-    )))
-}
 
 /// Check a manifest's endpoint registrations against this server
 /// (ADR-0086 §4): every ApiOperation an endpoint operation `may` use exists
@@ -1016,7 +973,7 @@ async fn read_manifest(
     org: &str,
     source: &str,
     connection: Option<&str>,
-) -> Result<(LibrarySource, String, PluginManifest), ApiError> {
+) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
     let content = crate::libraries::read_source(st, org, &src, connection).await?;
     let manifest: PluginManifest = if src.path.ends_with(".json") {
@@ -1025,7 +982,7 @@ async fn read_manifest(
         serde_yaml::from_str(&content).map_err(|e| e.to_string())
     }
     .map_err(|e| ApiError::BadRequest(format!("{src} is not a plugin manifest: {e}")))?;
-    admit_for_mmp(&manifest)
+    let manifest = AdmittedManifest::admit(manifest)
         .map_err(|e| ApiError::BadRequest(format!("{src} cannot be installed: {e}")))?;
     check_endpoint_operations(&manifest)
         .map_err(|e| ApiError::BadRequest(format!("{src} cannot be installed: {e}")))?;
@@ -1075,7 +1032,7 @@ pub(crate) async fn fetch_plugin_manifest(
         source: src.to_string(),
         content,
         manifest_sha256: manifest_sha256(&manifest),
-        manifest: (&manifest).into(),
+        manifest: (&*manifest).into(),
         installed,
     }))
 }
@@ -1146,7 +1103,7 @@ pub(crate) async fn install_plugin(
         ));
     }
     validate_installation_name(&body.name).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    check_image(&body.image, st.plugin_policy.dev_allow_tag)?;
+    let image = parse_image(&st.plugin_policy, &body.image)?;
     // The admin approves (digest, manifest): read the manifest again and
     // install it only if it is the one they reviewed.
     let (src, _, manifest) =
@@ -1160,13 +1117,13 @@ pub(crate) async fn install_plugin(
             body.manifest_sha256
         )));
     }
-    manifest
-        .check_image(&body.image)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    check_trusted_service(&st.plugin_policy, &manifest, &body.image)?;
-    manifest
-        .validate_config(&body.config)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    admit_to_run(
+        &st.plugin_policy,
+        &manifest,
+        ImageToRun::Requested(image),
+        Some(&body.config),
+    )?;
+    let manifest = manifest.into_manifest();
     let storage = body
         .storage
         .as_ref()
@@ -1530,31 +1487,32 @@ pub(crate) async fn fetch_plugin_upgrade(
         .as_deref()
         .map(str::trim)
         .filter(|i| !i.is_empty());
-    if let Some(image) = image {
-        check_image(image, st.plugin_policy.dev_allow_tag)?;
-    }
+    let image = image
+        .map(|image| parse_image(&st.plugin_policy, image))
+        .transpose()?;
     let (source, connection) = upgrade_source(&current, &body)?;
     let (src, content, manifest) = read_manifest(&st, &org, &source, connection.as_deref()).await?;
     same_plugin(&current, &manifest)?;
-    if let Some(image) = image {
-        manifest
-            .check_image(image)
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    }
-    // Refused here too, so an admin learns before the upgrade that this
-    // image cannot run the new manifest as `trusted_service`.
-    check_trusted_service(
+    // The trust check is made here too, so an admin learns before the
+    // upgrade that this image cannot run the new manifest as
+    // `trusted_service`.
+    admit_to_run(
         &st.plugin_policy,
         &manifest,
-        image.unwrap_or(current.image.as_str()),
+        match image {
+            Some(image) => ImageToRun::Requested(image),
+            None => ImageToRun::Installed(&current.image),
+        },
+        None,
     )?;
-    let (diff, reasons) = upgrade_step_up_reasons(&current, &manifest, image);
+    let (diff, reasons) =
+        upgrade_step_up_reasons(&current, &manifest, image.map(|image| image.as_str()));
     Ok(Json(FetchedPluginUpgradeDto {
         source: src.to_string(),
         connection,
         content,
         manifest_sha256: manifest_sha256(&manifest),
-        manifest: (&manifest).into(),
+        manifest: (&*manifest).into(),
         current_manifest_sha256: current.manifest_sha256,
         current_image: current.image,
         diff: (&diff).into(),
@@ -1622,7 +1580,7 @@ pub(crate) async fn upgrade_plugin(
                 .into(),
         ));
     }
-    check_image(&body.image, st.plugin_policy.dev_allow_tag)?;
+    let image = parse_image(&st.plugin_policy, &body.image)?;
     let current = store
         .installation(&org, &name)
         .await
@@ -1651,10 +1609,13 @@ pub(crate) async fn upgrade_plugin(
         )));
     }
     same_plugin(&current, &manifest)?;
-    manifest
-        .check_image(&body.image)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    check_trusted_service(&st.plugin_policy, &manifest, &body.image)?;
+    admit_to_run(
+        &st.plugin_policy,
+        &manifest,
+        ImageToRun::Requested(image),
+        None,
+    )?;
+    let manifest = manifest.into_manifest();
     let (_, reasons) = upgrade_step_up_reasons(&current, &manifest, Some(&body.image));
     if reasons.is_empty() {
         guard.exempt("a same-or-narrower manifest on the installed image");
@@ -2141,51 +2102,7 @@ mod tests {
     #[test]
     fn the_argocd_fixture_manifest_is_admitted() {
         let m: PluginManifest = serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
-        assert_eq!(admit_for_mmp(&m), Ok(()));
-    }
-
-    #[test]
-    fn any_repository_is_accepted_by_digest_only() {
-        let digest = "a".repeat(64);
-        for repo in [
-            "ghcr.io/thulasi-ram/scarab-plugin-argocd",
-            "ghcr.io/someone-else/slack-notifier",
-            "registry.example.com:5000/team/plugin",
-            "plugin",
-        ] {
-            assert!(
-                check_image(&format!("{repo}@sha256:{digest}"), false).is_ok(),
-                "{repo}"
-            );
-            assert!(check_image(&format!("{repo}:v1"), false).is_err(), "{repo}");
-        }
-        for image in [
-            format!("ghcr.io/x/p@sha256:{}", "A".repeat(64)),
-            format!("ghcr.io/x/p@sha256:{}", "a".repeat(63)),
-            format!("ghcr.io/x/p@sha512:{digest}"),
-            format!("ghcr.io/X/p@sha256:{digest}"),
-            format!("@sha256:{digest}"),
-            format!("ghcr.io//p@sha256:{digest}"),
-            format!("ghcr.io/x/p:v1@sha256:{digest}"),
-            "ghcr.io/x/p".to_string(),
-        ] {
-            assert!(check_image(&image, false).is_err(), "{image}");
-        }
-    }
-
-    #[test]
-    fn the_dev_knob_admits_a_tag_of_any_repository() {
-        assert!(check_image("ghcr.io/x/argocd:dev", true).is_ok());
-        assert!(check_image("registry:5000/x/p:verify", true).is_ok());
-        assert!(check_image("scarab-plugin-argocd:verify", true).is_ok());
-        for image in [
-            "ghcr.io/x/p:",
-            "ghcr.io/x/p:-x",
-            "ghcr.io/x/p",
-            "registry:5000/x/p",
-        ] {
-            assert!(check_image(image, true).is_err(), "{image}");
-        }
+        assert_eq!(scarab_plugin::admit_for_mmp(&m), Ok(()));
     }
 
     #[test]
