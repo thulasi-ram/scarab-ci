@@ -10,7 +10,7 @@
 // here writes it anywhere else.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { A } from "@solidjs/router";
-import { checkSecretMatch, getLeakCheckLimits, SecretMatchRefusedError } from "../api/client";
+import { checkSecretMatch, getLeakCheckLimits, SecretMatchRefusedError, type SecretMatchAnswer } from "../api/client";
 import { leakChecksOff, leakChecksOffText } from "../leak-checks";
 import {
   byteCount,
@@ -18,12 +18,12 @@ import {
   canCheck,
   matchName,
   MAX_MATCH_BYTES,
+  refusalText,
   resultHeading,
   searchedText,
   usageLine,
   whereText,
   type SecretMatch,
-  type SecretMatchAnswer,
 } from "../secret-match";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
@@ -71,7 +71,11 @@ export default function SecretMatchDialog(props: {
       setAnswer(a);
     } catch (e) {
       setRefusal(
-        e instanceof SecretMatchRefusedError || e instanceof Error ? e.message : "The check failed.",
+        e instanceof SecretMatchRefusedError
+          ? refusalText(e.refusal)
+          : e instanceof Error
+            ? e.message
+            : "The check failed.",
       );
     } finally {
       setBusy(false);

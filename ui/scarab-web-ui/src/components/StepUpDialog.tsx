@@ -25,7 +25,7 @@ import {
   stepUpScope,
   stepUpTitle,
   type CeremonyAnswer,
-} from "../step-up";
+} from "../api/step-up";
 import { getAssertion, webauthnAvailable, webauthnErrorText } from "../webauthn";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";

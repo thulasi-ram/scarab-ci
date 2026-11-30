@@ -342,7 +342,7 @@ describe("the API client retries a refused request after the confirmation", () =
       return responses.shift() ?? ok();
     });
     vi.resetModules();
-    const client = await import("./api/client");
+    const client = await import("./client");
     const stepUp = await import("./step-up");
     return { client, stepUp, calls };
   };

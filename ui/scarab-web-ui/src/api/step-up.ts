@@ -10,10 +10,10 @@
 //
 // This module is the part of that which is logic, not DOM: parsing the
 // refusal, the retry loop, and sharing one ceremony among concurrent refusals.
-// The dialog itself (components/StepUpDialog.tsx) and the wiring into the API
-// client (api/client.ts) are thin around it.
+// It lives in the API layer beside the client (api/client.ts), which wires it
+// into every request; the dialog (components/StepUpDialog.tsx) sits above it.
 import { createSignal } from "solid-js";
-import type { components } from "./api/schema";
+import type { components } from "./schema";
 
 /** What is being confirmed, redacted by the server ("(hidden)" for secrets). */
 export type OpSummary = components["schemas"]["OpSummary"];

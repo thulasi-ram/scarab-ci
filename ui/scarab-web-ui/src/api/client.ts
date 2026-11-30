@@ -6,9 +6,7 @@ import type { paths, components } from "./schema";
 import type { ParamSpec } from "../params";
 import { parseLogMarker, type LogStreamHandlers, type LogStreamQuery } from "../log-stream";
 import { isDeleteBlockers } from "../org-environments";
-import { askStepUp, errorMessage, shareCeremony, withStepUp } from "../step-up";
-import { refusalText, type MatchRefusal, type SecretMatchAnswer } from "../secret-match";
-import type { LeakCheckLimits } from "../leak-checks";
+import { askStepUp, errorMessage, shareCeremony, withStepUp } from "./step-up";
 
 export type RunStatus = components["schemas"]["RunStatusResponse"];
 export type ForkRunApprovalSetting = components["schemas"]["ForkRunApprovalDto"];
@@ -1863,10 +1861,27 @@ export async function deleteSecret(scope: SecretScope, name: string): Promise<vo
   }
 }
 
-/** A refused match check, with what the dialog needs to word it. */
+/** `POST /v1/orgs/{org}/secrets/match`. */
+export type SecretMatchAnswer = components["schemas"]["SecretMatchResponse"];
+
+/** A refused check: its status, and what the server's body said. */
+export type MatchRefusal = {
+  status: number;
+  /** The body's `code`: `rate_limited`, `step_up_required`, … */
+  code?: string;
+  /** The server's own message, when it sent one. */
+  message?: string;
+  /** For a 429: when the next check is allowed (unix ms). */
+  retryAt?: number;
+  /** The org checked against, for a refusal that names it. */
+  org?: string;
+};
+
+/** A refused match check, with what the dialog needs to word it
+ * (`refusalText` in secret-match.ts). */
 export class SecretMatchRefusedError extends Error {
   constructor(readonly refusal: MatchRefusal) {
-    super(refusalText(refusal));
+    super(`refused (${refusal.status})`);
     this.name = "SecretMatchRefusedError";
   }
 }
@@ -2420,6 +2435,9 @@ export async function listOrgSecurityEvents(
   if (error || !data) throw new Error(errorText(error) || `failed to load security events (${response.status})`);
   return data;
 }
+
+/** `GET`/`PUT /v1/orgs/{org}/security/leak-checks`. */
+export type LeakCheckLimits = components["schemas"]["LeakCheckLimitsDto"];
 
 /** The org's leak-check limits (`GET /v1/orgs/{org}/security/leak-checks`):
  * how many "Check a leaked value" runs each person gets per hour and per day.
