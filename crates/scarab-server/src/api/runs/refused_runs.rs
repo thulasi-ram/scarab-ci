@@ -13,7 +13,8 @@ use utoipa::ToSchema;
 
 use scarab_identity::Action;
 
-use crate::{authorize_scoped, ApiError, AppState, CompileErrorDto};
+use crate::launch::admission::CompileErrorDto;
+use crate::{authorize_scoped, ApiError, AppState};
 
 /// A trigger that did not become a Run.
 #[derive(Debug, Serialize, ToSchema)]

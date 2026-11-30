@@ -43,12 +43,13 @@ use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use scarab_identity::Action;
 use scarab_pipeline::cron::Schedule;
 
+use crate::launch::admission::{
+    admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
+    record_refusal, CompileErrorDto,
+};
 use crate::launch::governance::Admission;
 use crate::launch::origin::{is_pipeline_file, TriggerError, CONFIG_DIR};
-use crate::{
-    admit_and_create_run, authorize_scoped, installed_libraries, prefetch_libs_and_compile,
-    record_compile_failure, record_refusal, ApiError, AppState, CompileErrorDto,
-};
+use crate::{authorize_scoped, ApiError, AppState};
 
 /// The lease that makes one replica the cron leader.
 pub const CRON_LEASE: &str = "cron-scheduler";
@@ -333,7 +334,7 @@ pub async fn dispatch_cron(
         .await?
         {
             Admission::Created(run) => {
-                crate::record_path_filter_note(
+                crate::launch::admission::record_path_filter_note(
                     db,
                     clock,
                     &run,

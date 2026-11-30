@@ -2,6 +2,7 @@
 //! the triggers that start one (a forge event, a dispatch, a schedule, an
 //! upstream Run).
 
+pub mod admission;
 pub mod followups;
 pub mod forge_status;
 pub mod governance;

@@ -1449,14 +1449,18 @@ async fn pipeline_input(
     };
     let event = test_event(p.trigger, repo.clone(), caller)?;
     // `lib:` resolves against the org's installations, as at admission.
-    let installed = crate::installed_libraries(st.libraries.as_deref(), st.plugins.as_deref(), org)
-        .await
-        .map_err(ApiError::Db)?;
+    let installed = crate::launch::admission::installed_libraries(
+        st.libraries.as_deref(),
+        st.plugins.as_deref(),
+        org,
+    )
+    .await
+    .map_err(ApiError::Db)?;
     let libraries = scarab_pipeline::Libraries {
         files: p.libs,
         ..installed
     };
-    let (ir, _) = crate::compile_bounded(p.yaml, libraries)
+    let (ir, _) = crate::launch::admission::compile_bounded(p.yaml, libraries)
         .await
         .map_err(|e| ApiError::BadRequest(format!("the Pipeline does not compile: {e}")))?;
 
@@ -1465,7 +1469,7 @@ async fn pipeline_input(
             "admission refuses this Run before its Policies are consulted: {why}"
         ))
     };
-    let gov = match crate::admission_before_policies(
+    let gov = match crate::launch::admission::admission_before_policies(
         st.environment_governance.as_deref(),
         &event,
         &ir,
@@ -1485,13 +1489,15 @@ async fn pipeline_input(
     };
     // As admission does: the gate the Environment adds is part of the Run
     // its Policies see (ADR-0078 §2), and missing-gate mode `refuse` refuses.
-    let (ir, _) = crate::environment_approval_ir(&ir, &gov, &[]).map_err(|(refusal, _)| {
-        refused(crate::launch::governance::admission_refusal_message(
-            &refusal, org, &repo.name,
-        ))
-    })?;
+    let (ir, _) = crate::launch::admission::environment_approval_ir(&ir, &gov, &[]).map_err(
+        |(refusal, _)| {
+            refused(crate::launch::governance::admission_refusal_message(
+                &refusal, org, &repo.name,
+            ))
+        },
+    )?;
     // The library and credential refusals, as Run creation decides them.
-    let refusal = match crate::library_admission(
+    let refusal = match crate::launch::admission::library_admission(
         st.forge.as_deref(),
         st.admission_ports(),
         &event,
@@ -1565,10 +1571,13 @@ async fn pipeline_input(
         .principal_of(&event, &repo)
         .await
         .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
-    let (facts, ctx) = crate::run_create_facts(&event, linked, &path, &repo, &gov, now, None);
+    let (facts, ctx) =
+        crate::launch::admission::run_create_facts(&event, linked, &path, &repo, &gov, now, None);
     let plugin_gates = run_create::plugin_gates(&ir);
     let input = match facts {
-        Ok(facts) => blocking(move || crate::run_create_input(&ir, facts)).await?,
+        Ok(facts) => {
+            blocking(move || crate::launch::admission::run_create_input(&ir, facts)).await?
+        }
         Err(e) => Err(e),
     };
     Ok(PipelineInput {
