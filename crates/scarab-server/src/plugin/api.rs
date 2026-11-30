@@ -295,7 +295,7 @@ fn audience_names_an_endpoint_of(
     installation.manifest.extensions.iter().any(|r| {
         r.point == scarab_plugin::PluginExtensionPoint::Endpoint
             && audience
-                == crate::plugin::endpoint_address::canonical_endpoint_url(
+                == crate::base::endpoint_address::canonical_endpoint_url(
                     public_url,
                     &installation.org,
                     &installation.id,

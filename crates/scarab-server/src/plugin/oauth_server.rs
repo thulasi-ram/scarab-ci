@@ -14,7 +14,7 @@
 //!   method, and `redirect_uri` must be one of its `redirect_uris` exactly.
 //!   There is no client registration endpoint.
 //! - **The resource** (RFC 8707) is one endpoint's canonical URL
-//!   ([`crate::plugin::endpoint_address::canonical_endpoint_url`]); the token's
+//!   ([`crate::base::endpoint_address::canonical_endpoint_url`]); the token's
 //!   audience is that URL, and the endpoint accepts it nowhere else.
 //! - **Consent** is a person in a browser session confirming with a passkey,
 //!   every time (`oauth.consent` is an always-ask crown jewel), with the
@@ -62,7 +62,7 @@ use scarab_identity::{
 };
 use scarab_plugin::{InstallationState, PluginInstallation};
 
-use crate::plugin::endpoint_address::{
+use crate::base::endpoint_address::{
     canonical_endpoint_url, endpoint_registration, parse_resource,
 };
 use crate::step_up::ops;

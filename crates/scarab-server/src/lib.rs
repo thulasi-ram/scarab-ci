@@ -81,6 +81,7 @@ use scarab_identity::{Action, Principal, Session};
 
 /// ADR-0072: the CredentialBroker's plugin-facing router — its own listener,
 /// not part of the public API.
+pub mod base;
 pub mod broker;
 pub mod config;
 pub mod connections_config;
