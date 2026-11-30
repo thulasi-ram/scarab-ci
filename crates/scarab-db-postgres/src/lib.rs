@@ -18,7 +18,8 @@ use serde_json::Value;
 use sqlx::migrate::Migrator;
 use sqlx::{PgPool, Row};
 
-use scarab_engine::ports::{LeaderTerm, Lease, MintLaunch};
+use scarab_engine::lease::{LeaderTerm, Lease};
+use scarab_engine::ports::MintLaunch;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, ConcurrencyPolicy, Db, DbError, EventKind, EventPayload,
     FailureKind, LogChunkMeta, OutboxId, OutboxMessage, RunId, RunService, RunStatus, RunSummary,

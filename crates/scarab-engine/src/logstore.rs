@@ -600,14 +600,6 @@ pub fn registry_secret_values(
     out
 }
 
-/// How long a unit's ledger may be kept, measured from its oldest
-/// generation, once the unit is not running: the longest step timeout, the
-/// provisioning deadline and an hour.
-pub const LEDGER_HARD_CAP_MS: i64 = (scarab_pipeline::MAX_STEP_TIMEOUT_SECS as i64
-    + crate::scheduler::PROVISIONING_DEADLINE_SECS as i64
-    + 3600)
-    * 1000;
-
 /// How long after a unit settles (or its run ends) its ledger is kept at
 /// most, whatever its streams.
 pub const LEDGER_SETTLED_KEEP_MS: i64 = 3600 * 1000;

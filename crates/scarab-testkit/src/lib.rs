@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use scarab_engine::ports::{ExecHandle, ExecState, LeaderTerm, Lease};
+use scarab_engine::lease::{LeaderTerm, Lease};
+use scarab_engine::ports::{ExecHandle, ExecState};
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Clock, ConcurrencyPolicy, Db, DbError, EventKind,
     ExecError, Executor, FailureKind, LogChunkMeta, OutboxId, OutboxMessage, RunId, RunService,
