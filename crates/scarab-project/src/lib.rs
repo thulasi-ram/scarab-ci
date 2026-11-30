@@ -17,10 +17,12 @@ use serde::{Deserialize, Serialize};
 mod org_environment;
 pub use org_environment::{
     duplicate_display_name, normalize_display_name, refuse_reserved_org_environment_name,
-    validate_org_environment_display_name, validate_org_environment_name, OrgEnvironment,
-    OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition, DUPLICATE_DISPLAY_NAME_SUFFIX,
-    MAX_INSTALLATION_NAME_CHARS, MAX_ORG_ENVIRONMENT_DESCRIPTION_CHARS,
-    MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS, RESERVED_ORG_ENVIRONMENT_NAME,
+    validate_org_environment_display_name, validate_org_environment_name, ApprovalGateRules,
+    EnvironmentProjectEligibility, EnvironmentProtectionRules, MissingGateMode, OrgEnvironment,
+    OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition, DEFAULT_MAX_APPROVAL_AGE_S,
+    DUPLICATE_DISPLAY_NAME_SUFFIX, MAX_INSTALLATION_NAME_CHARS,
+    MAX_ORG_ENVIRONMENT_DESCRIPTION_CHARS, MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS,
+    RESERVED_ORG_ENVIRONMENT_NAME,
 };
 
 /// The org-level Environment's governance model and its pure resolution
@@ -28,11 +30,9 @@ pub use org_environment::{
 /// per-Project privilege grant, and the store admission reads them through.
 mod environment_governance;
 pub use environment_governance::{
-    effective_protection, AllowedRefConstraint, ApprovalGateRules, DeployGovernance,
-    EffectiveProtection, EnvironmentCascadeDeletion, EnvironmentGovernanceStore,
-    EnvironmentNameClaim, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord, EnvironmentProtectionRules,
-    MissingGateMode, DEFAULT_MAX_APPROVAL_AGE_S,
+    effective_protection, AllowedRefConstraint, DeployGovernance, EffectiveProtection,
+    EnvironmentCascadeDeletion, EnvironmentGovernanceStore, EnvironmentNameClaim,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
 };
 
 /// Which Environment governance edits loosen it (ADR-0073 §3): the pure,
