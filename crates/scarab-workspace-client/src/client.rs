@@ -19,7 +19,7 @@ use crate::limits::{
     put_timeout, HttpTuning, CONCURRENCY, DEFAULT_TRANSFER_BYTE_BUDGET, HAVE_CHUNK,
 };
 use crate::local_fs::{
-    apply_metadata, io_err, mtime_ms, read_blob_source, safe_join, write_entry, BlobSource,
+    apply_metadata, io_err, read_blob_source, safe_join, write_entry, BlobSource,
 };
 use crate::scan::{
     cache_excluded_label_plan, closure_of, durable_label_plan, scan_dir, subtree_root_of,
