@@ -1608,11 +1608,11 @@ async fn sweep_unit(
     if c.row.revoke_attempted_at.is_none() {
         let revoked = tokio::time::timeout(
             LEDGER_REVOKE_TIMEOUT,
-            crate::forge_token::revoke_ledger_generations(
+            crate::exec::forge_token::revoke_ledger_generations(
                 logs,
                 forge,
                 &c.unit,
-                crate::forge_token::RevokeScope::All,
+                crate::exec::forge_token::RevokeScope::All,
                 now,
             ),
         )

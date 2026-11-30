@@ -443,7 +443,7 @@ pub struct ForgeCredentialExecutor {
 
 impl ForgeCredentialExecutor {
     /// The forge layer over `inner`, revoking from the value ledgers in
-    /// `logs`. [`crate::log_ledger::build_executor_stack`] builds it over
+    /// `logs`. [`crate::exec::log_ledger::build_executor_stack`] builds it over
     /// the ledger layer; over a backend without one, every launch that
     /// mounts a token fails, and a minted token is revoked at once.
     pub fn new(
@@ -814,7 +814,7 @@ impl ForgeCredentialExecutor {
         &self,
         step: &StepRun,
         config: &scarab_engine::RegistryAuthConfig,
-        admission: Option<crate::secret_executor::StepAdmission>,
+        admission: Option<crate::exec::secret_executor::StepAdmission>,
     ) -> Result<scarab_engine::RegistryAuthConfig, ExecError> {
         let mut out = config.clone();
         out.registry_auth_json = None;
@@ -1053,7 +1053,7 @@ impl Executor for ForgeCredentialExecutor {
                 if let Some((db, governance)) = &self.governance {
                     // The `step.admit` decision is recorded by SecretInjecting;
                     // the Environment's re-check is made here as well.
-                    admission = Some(crate::secret_executor::ensure_deploy_still_admitted(
+                    admission = Some(crate::exec::secret_executor::ensure_deploy_still_admitted(
                         db.as_ref(),
                         governance.as_ref(),
                         None,

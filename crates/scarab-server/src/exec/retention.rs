@@ -911,7 +911,7 @@ pub async fn sweep_cas(
 
 /// Spawn the background sweeper: one retention pass + one CAS GC pass every
 /// `interval`, forever. `step_pods` adds the step Pod sweep
-/// ([`crate::step_pods`]) to each pass.
+/// ([`crate::exec::step_pods`]) to each pass.
 pub fn spawn_sweeper(
     db: Arc<dyn Db>,
     cas: Arc<dyn scarab_storage::Cas>,
@@ -925,7 +925,7 @@ pub fn spawn_sweeper(
     delegated_calls: Option<Arc<dyn scarab_plugin::DelegatedCallStore>>,
     connection_secrets: Option<Arc<dyn scarab_secrets::SecretProvider>>,
     step_up: Option<StepUpStores>,
-    step_pods: Option<crate::step_pods::StepPodSweep>,
+    step_pods: Option<crate::exec::step_pods::StepPodSweep>,
     oauth: Option<Arc<dyn scarab_identity::OAuthStore>>,
     interval: std::time::Duration,
 ) -> tokio::task::JoinHandle<()> {
@@ -1005,7 +1005,7 @@ pub fn spawn_sweeper(
             // Leftover step Pods of finished Runs (git-bug 986542a); `None`
             // when the executor is not the k8s one.
             if let Some(sweep) = &step_pods {
-                if let Err(e) = crate::step_pods::sweep_step_pods(
+                if let Err(e) = crate::exec::step_pods::sweep_step_pods(
                     &db,
                     sweep.cluster.as_ref(),
                     &clock,

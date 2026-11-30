@@ -22,9 +22,9 @@ use scarab_engine::{
     Clock, ExecError, Executor, LogSourceState, LogStreamId, RunId, StepRun, StepSpec,
 };
 
-use crate::forge_token::ForgeCredentialExecutor;
+use crate::exec::forge_token::ForgeCredentialExecutor;
+use crate::exec::secret_executor::SecretInjectingExecutor;
 use crate::logs::{step_unit, LedgerError, LogService};
-use crate::secret_executor::SecretInjectingExecutor;
 
 /// Build the executor stack: `Forge(SecretInjecting(Ledger(backend)))`.
 /// `secrets` and `forge` configure the two outer layers over the layer

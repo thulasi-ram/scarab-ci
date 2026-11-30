@@ -1525,7 +1525,7 @@ async fn pipeline_input(
     // its inputs' defaults, the policy test supplying no values of its own
     // (RT-R2-5).
     let refusal = refusal.or_else(|| {
-        let facts = crate::forge_token::event_facts(&event, None, &ir).unwrap_or_default();
+        let facts = crate::exec::forge_token::event_facts(&event, None, &ir).unwrap_or_default();
         let params = test_params(&event, &ir);
         let refused = crate::step_privilege_refusals(
             &ir,

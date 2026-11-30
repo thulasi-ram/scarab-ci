@@ -38,16 +38,19 @@ use crate::base::orgs::{
 pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use crate::base::run_facts::trigger_is_fork_code;
 use crate::base::run_facts::{run_status_name, step_status_name};
+pub use crate::exec::secret_executor::resolve_step_secrets;
 use crate::govern::gate_rules::{
     event_field_message, forge_token_message, gate_reject_reason, gate_release_governance,
     library_yanked_message, not_eligible_message, policy_denied_message, refuse_yanked_step,
     sandbox_message, unknown_environment_message, RejectGateRequest,
 };
-pub use crate::secret_executor::resolve_step_secrets;
 use base::policy_checkpoints;
 pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
     step_path,
+};
+pub use exec::{
+    forge_token, infra_observer, log_ledger, log_tail, retention, secret_executor, step_pods,
 };
 pub use govern::{libraries, org_environments};
 pub use logs::log_stream;
@@ -110,12 +113,9 @@ pub mod base;
 pub mod broker;
 pub mod converged;
 pub mod depot_expiry;
+pub mod exec;
 pub mod followups;
-pub mod forge_token;
 pub mod govern;
-pub mod infra_observer;
-pub mod log_ledger;
-pub mod log_tail;
 pub mod logs;
 /// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
 /// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
@@ -124,7 +124,6 @@ pub mod plugin;
 /// decision logs and the policy test API.
 pub mod policies;
 mod refused_runs;
-pub mod retention;
 mod routes;
 /// Slice b, criterion 5: the Run page's gate resolution per step.
 mod run_gate_view;
@@ -136,19 +135,17 @@ pub use routes::route_table;
 pub use step_up::guard::RouteEntry;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;
-pub mod secret_executor;
 pub mod secret_match;
-pub mod step_pods;
 pub mod step_up;
 /// `--role workspace`: the ADR-0061 workspace service. Its own router, its own
 /// `/readyz`, and NO durable core — see the module docs.
 pub mod workspaced;
 
-pub use infra_observer::{live_fences, InfraObserver};
-pub use log_ledger::{build_executor_stack, RedactionLedgerExecutor};
-pub use log_tail::{pump_log_stream, LogTailer};
+pub use exec::infra_observer::{live_fences, InfraObserver};
+pub use exec::log_ledger::{build_executor_stack, RedactionLedgerExecutor};
+pub use exec::log_tail::{pump_log_stream, LogTailer};
+pub use exec::secret_executor::SecretInjectingExecutor;
 pub use logs::LogService;
-pub use secret_executor::SecretInjectingExecutor;
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
