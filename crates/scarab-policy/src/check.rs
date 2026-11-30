@@ -528,8 +528,7 @@ impl Checker<'_> {
             None => {
                 let names: Vec<&str> = self
                     .schema
-                    .variables
-                    .iter()
+                    .variables()
                     .map(|v| v.name.as_str())
                     .collect();
                 Err(self.diag(

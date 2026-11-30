@@ -122,7 +122,7 @@ pub fn bind<I: serde::Serialize>(
     context
         .add_function(MATCHES_FN, matches_fn())
         .map_err(|e| format!("cannot declare `matches`: {e}"))?;
-    for var in &schema.variables {
+    for var in schema.variables() {
         let value = match obj.get(&var.name) {
             None | Some(serde_json::Value::Null) if var.optional => Value::Null,
             None | Some(serde_json::Value::Null) => {

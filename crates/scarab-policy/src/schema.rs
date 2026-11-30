@@ -331,12 +331,17 @@ pub fn doc_text(raw: &str) -> String {
 pub struct Schema {
     pub checkpoint: String,
     pub version: u32,
-    pub variables: Vec<Field>,
+    variables: Vec<Field>,
     structs: BTreeMap<String, StructDecl>,
     enums: BTreeMap<String, EnumDecl>,
 }
 
 impl Schema {
+    /// The input's top-level variables, in declaration order.
+    pub fn variables(&self) -> impl Iterator<Item = &Field> {
+        self.variables.iter()
+    }
+
     /// The schema whose variables are the fields of `Root`.
     pub fn for_root<Root: PolicyType>(checkpoint: &str, version: u32) -> Schema {
         let mut reg = Registry::default();
@@ -425,7 +430,7 @@ pub fn check_caps(schema: &Schema, input: &serde_json::Value) -> Result<(), Over
 }
 
 fn walk_input(schema: &Schema, input: &serde_json::Value, lists: bool) -> Result<(), OverCap> {
-    for var in &schema.variables {
+    for var in schema.variables() {
         if let Some(v) = input.get(&var.name) {
             walk_strings(
                 schema,
