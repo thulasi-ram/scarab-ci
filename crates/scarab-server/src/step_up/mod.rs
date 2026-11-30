@@ -198,6 +198,24 @@ impl StepUpRefusalBucket {
         }
     }
 
+    /// Refusal `event` at `now` in this key's window: recorded (onto `out`,
+    /// after the rows its suppressed refusals drain to) while the window
+    /// has room, suppressed and counted after that. A closed window starts
+    /// a new one.
+    fn admit(&mut self, now: i64, mut event: SecurityEvent, out: &mut Vec<SecurityEvent>) {
+        if window_closed(self.window_start, now) {
+            self.window_start = now;
+            self.recorded = 0;
+        }
+        if self.recorded < REFUSALS_PER_WINDOW {
+            self.recorded += 1;
+            out.extend(self.drain(Some(&mut event)));
+            out.push(event);
+        } else {
+            self.suppress(event);
+        }
+    }
+
     fn suppress(&mut self, event: SecurityEvent) {
         if let Some(s) = self
             .suppressed
@@ -287,7 +305,7 @@ impl StepUpRefusalLimiter {
     /// window's suppressed refusals still pending — so a burst followed by
     /// silence is still written, in its own Org's log, the next time any
     /// refusal reaches the limiter.
-    pub(crate) fn admit(&self, mut event: SecurityEvent) -> Vec<SecurityEvent> {
+    pub(crate) fn admit(&self, event: SecurityEvent) -> Vec<SecurityEvent> {
         let now = event.at;
         let key = refusal_key(&event);
         let mut st = self.state.lock().unwrap();
@@ -309,21 +327,10 @@ impl StepUpRefusalLimiter {
             out.push(event);
             return out;
         }
-        let b = st
-            .buckets
+        st.buckets
             .entry(key)
-            .or_insert_with(|| StepUpRefusalBucket::new(now));
-        if window_closed(b.window_start, now) {
-            b.window_start = now;
-            b.recorded = 0;
-        }
-        if b.recorded < REFUSALS_PER_WINDOW {
-            b.recorded += 1;
-            out.extend(b.drain(Some(&mut event)));
-            out.push(event);
-        } else {
-            b.suppress(event);
-        }
+            .or_insert_with(|| StepUpRefusalBucket::new(now))
+            .admit(now, event, &mut out);
         out
     }
 }

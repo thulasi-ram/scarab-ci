@@ -246,6 +246,17 @@ impl RequestBudget {
         self.tokens = (self.tokens + elapsed * Self::SIZE / 60.0).min(Self::SIZE);
         self.at = now;
     }
+
+    /// Whether, refilled to `now`, the budget holds a request.
+    fn has_one(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.tokens >= 1.0
+    }
+
+    /// Spend one request.
+    fn spend_one(&mut self) {
+        self.tokens -= 1.0;
+    }
 }
 
 impl InstallationPermits {
@@ -272,8 +283,7 @@ impl InstallationPermits {
                 in_flight: Arc::new(Semaphore::new(PROXY_CONCURRENCY_PER_INSTALLATION)),
                 budget: RequestBudget::full(now),
             });
-        gate.budget.refill(now);
-        if gate.budget.tokens < 1.0 {
+        if !gate.budget.has_one(now) {
             return Err(Limit::Rate);
         }
         let permit = gate
@@ -281,7 +291,7 @@ impl InstallationPermits {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Limit::Concurrency)?;
-        gate.budget.tokens -= 1.0;
+        gate.budget.spend_one();
         Ok(permit)
     }
 
