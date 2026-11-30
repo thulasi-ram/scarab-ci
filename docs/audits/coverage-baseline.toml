@@ -31,7 +31,10 @@ scarab-forge = 95.0
 scarab-forge-forgejo = 72.9
 scarab-forge-github = 76.7
 scarab-identity = 100.0
-scarab-pipeline = 96.6
+# 96.6 -> 95.8 on 2026-12-01 (PR #256): the compile tests moved out of lib.rs
+# into src/compile/tests/, which the coverage run excludes (`/tests/`), so
+# about 7,750 test lines no longer count. No production line lost coverage.
+scarab-pipeline = 95.8
 scarab-project = 96.9
 scarab-secrets = 85.6
 scarab-secrets-postgres = 84.9
