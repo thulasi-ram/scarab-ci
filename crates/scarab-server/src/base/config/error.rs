@@ -1,0 +1,285 @@
+//! Why the boot configuration was refused.
+
+use crate::base::config::MIN_WEBHOOK_DELIVERY_RETENTION_DAYS;
+
+/// A configuration the process must refuse to start under, with a message
+/// telling the operator exactly what to fix.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum ConfigError {
+    #[error(
+        "SCARAB_DATABASE_URL is not set. Postgres is mandatory for every serving role \
+         (ADR-0048) — there is no API-only mode, and the workspace role needs it too \
+         (ADR-0067 part 2: it reads/writes drain records and write ledgers; it never \
+         migrates). Start a Postgres (dev: `just stack up`) and set SCARAB_DATABASE_URL; \
+         only `--emit-openapi` works without a database. SCARAB_DEV_INSECURE does \
+         NOT relax this."
+    )]
+    MissingDatabaseUrl,
+
+    #[error(
+        "SCARAB_MASTER_KEY is not set but the secrets store is enabled (ADR-0048). \
+         Without it, secrets would be sealed under a random ephemeral key and become \
+         undecryptable after a restart. Set a base64 32-byte key \
+         (`head -c 32 /dev/urandom | base64`), or set SCARAB_DEV_INSECURE=1 (dev only) \
+         to boot with a loud ephemeral key."
+    )]
+    MissingMasterKey,
+
+    #[error(
+        "SCARAB_MASTER_KEY is set but invalid — want base64 of exactly 32 bytes \
+         (`head -c 32 /dev/urandom | base64`). A malformed key is a misconfiguration, \
+         not an opt-out, so this fails even under SCARAB_DEV_INSECURE=1."
+    )]
+    InvalidMasterKey,
+
+    #[error(
+        "SCARAB_MASTER_KEYS is set but a member is invalid — want a comma-separated list \
+         of base64 32-byte keys (`head -c 32 /dev/urandom | base64`), first = the active \
+         writer, the rest decrypt-only. A malformed list is a misconfiguration, not an \
+         opt-out, so this fails even under SCARAB_DEV_INSECURE=1."
+    )]
+    InvalidMasterKeys,
+
+    #[error(
+        "SCARAB_MASTER_KEYS contains the same key twice (fingerprint {0}) — a decrypt-only \
+         member must be a different key from the active writer; listing the active key \
+         again would fake an in-progress rotation."
+    )]
+    DuplicateMasterKey(String),
+
+    #[error(
+        "SCARAB_MASTER_KEY (fingerprint {legacy}) is set but is NOT a member of \
+         SCARAB_MASTER_KEYS (configured: [{configured}]) — that is a genuinely ambiguous \
+         key posture. The list is authoritative: add the legacy key to it (decrypt-only \
+         position) or drop SCARAB_MASTER_KEY."
+    )]
+    ConflictingMasterKeys { legacy: String, configured: String },
+
+    #[error(
+        "only one of SCARAB_S3_ACCESS_KEY / SCARAB_S3_SECRET_KEY is set (ADR-0048). \
+         A half key pair would fail at first use, not at boot — set both for static \
+         keys, or neither to use AWS's ambient credentials (IRSA, Pod Identity, \
+         instance role)."
+    )]
+    PartialS3Credentials,
+
+    #[error(
+        "no object store configured (ADR-0067 part 1: Postgres AND an object \
+         store are hard requirements — warm-only is not a deployment mode). Set \
+         SCARAB_S3_BUCKET (+ endpoint/credentials) for S3/MinIO, or pass an \
+         explicit --object-dir / SCARAB_OBJECT_DIR for a local-directory store \
+         (tests/dev). There is no silent ./.scarab/objects fallback any more: a \
+         store nobody chose is a store nobody is watching."
+    )]
+    MissingObjectStore,
+
+    #[error(
+        "SCARAB_OIDC_ISSUER is set but SCARAB_OIDC_SIGNING_KEY_FILE is not (ADR-0048). \
+         Without a persistent signing key the JWKS changes every boot and cloud OIDC \
+         federation silently breaks on restart/replica. Generate one \
+         (`openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`) and point \
+         SCARAB_OIDC_SIGNING_KEY_FILE at it, or unset SCARAB_OIDC_ISSUER."
+    )]
+    MissingOidcSigningKey,
+
+    #[error(
+        "no authenticator configured (ADR-0048 auth default-deny). A server that can \
+         authenticate no one must not pretend to be up. Configure OAuth/OIDC login \
+         (SCARAB_OAUTH_CLIENT_ID/CLIENT_SECRET/AUTHORIZE_URL/TOKEN_URL/USERINFO_URL, \
+         ADR-0049) or set SCARAB_DEV_INSECURE=1 (dev only — every caller is Owner)."
+    )]
+    NoAuthenticator,
+
+    #[error(
+        "OAuth login is partially configured (ADR-0049) — missing: {0}. All five \
+         SCARAB_OAUTH_* endpoints/credentials must be set together (a partial \
+         provider would fail at first login, not at boot)."
+    )]
+    PartialOAuth(String),
+
+    #[error(
+        "SCARAB_OAUTH_PROVIDER_ID `{0}` is invalid (ADR-0069) — want lowercase \
+         letters, digits and `-`, and not `plugin`. It prefixes every Principal id \
+         the provider mints, so it may not carry the `:`/`~` an id is parsed by, \
+         nor claim the prefix PluginPrincipals use (ADR-0072 §3)."
+    )]
+    InvalidProviderId(String),
+
+    #[error("login providers are misconfigured (ADR-0069): {0}")]
+    InvalidOAuthProviders(String),
+
+    #[error(
+        "SCARAB_STEP_UP=`{0}` is not a mode (ADR-0073). Step-up confirmation is always \
+         enforced in production: unset it, or set it to `enforce`. There is no `off` or \
+         `log` mode — only SCARAB_DEV_INSECURE=1 (dev only) turns it off."
+    )]
+    InvalidStepUpMode(String),
+
+    #[error(
+        "step-up is enforced (ADR-0073) but the UI URL `{0}` (SCARAB_UI_URL, default \
+         SCARAB_PUBLIC_URL) cannot be a WebAuthn relying party: passkeys need an https \
+         origin (plain http only on localhost / 127.0.0.1 / ::1). Set SCARAB_UI_URL, or \
+         SCARAB_PUBLIC_URL, to the https URL browsers open Scarab at."
+    )]
+    StepUpNeedsHttpsUiUrl(String),
+
+    #[error(
+        "SCARAB_UI_URL `{0}` is not a usable UI URL: {1}. Want the http(s) URL people \
+         open the web UI at, with no query or fragment, e.g. https://ci.example.com or \
+         http://localhost:8080."
+    )]
+    InvalidUiUrl(String, String),
+
+    #[error(
+        "SCARAB_RETENTION_LOG_DAYS is set but invalid — want a positive integer number \
+         of days (terminal runs' log TTL, ADR-0050)."
+    )]
+    InvalidRetention,
+
+    #[error(
+        "SCARAB_RETENTION_PACK_DAYS is set but invalid — want an integer number of days \
+         >= the workspace TTL ({0}d, SCARAB_RETENTION_WORKSPACE_DAYS). Packs back \
+         Workspace Snapshots (ADR-0065/0067): a shorter pack TTL would unback durable \
+         materialization while roots are still reachable."
+    )]
+    InvalidPackRetention(u32),
+
+    #[error(
+        "SCARAB_RETENTION_WEBHOOK_DELIVERY_DAYS is set but invalid — want an integer number \
+         of days, at least {MIN_WEBHOOK_DELIVERY_RETENTION_DAYS}. GitHub redelivers a \
+         delivery up to 3 days after it was sent, and a redelivery of a delivery already \
+         pruned creates its Runs again (ADR-0083 §8)."
+    )]
+    InvalidWebhookDeliveryRetention,
+
+    #[error(
+        "SCARAB_RETENTION_STEP_POD_MINUTES is set but invalid — want a positive integer \
+         number of minutes (how long a finished Run's step Pods stay, default 60)."
+    )]
+    InvalidStepPodRetention,
+
+    #[error(
+        "SCARAB_STEP_TIMEOUT_SECS is set but invalid — want a positive integer number \
+         of seconds, at most 82800 (23h; the global default step deadline, ADR-0047). \
+         The ceiling is the workspace drain token's: it expires at min(timeout + 10min, \
+         24h), and a longer default would expire every timeout-less step's drain \
+         credential mid-run (ticket 16a7768)."
+    )]
+    InvalidStepTimeout,
+
+    #[error(
+        "SCARAB_OIDC_TOKEN_MAX_TTL_SECS is set but invalid — want a whole number of seconds \
+         from 60 to 43200 (12h, the longest session AWS grants for one). It caps how long \
+         a step OIDC token lives; default 3600."
+    )]
+    InvalidOidcTokenMaxTtl,
+
+    #[error(
+        "SCARAB_PROJECT_RUN_CAP is set but invalid (got {0:?}) — want a non-negative \
+         integer: the most Runs of one project that may be Running at once (ADR-0011); \
+         0 or unset means no cap."
+    )]
+    InvalidProjectRunCap(String),
+
+    #[error(
+        "SCARAB_UNSCHEDULABLE_GRACE_SECS is set but invalid (got {0:?}) — want 0 to 1800: \
+         the seconds a k8s step Pod the scheduler calls Unschedulable waits for a node \
+         before it fails; 0 fails it at once. The engine fails an attempt that has not \
+         started 30 minutes after it was claimed, so a longer wait would never be reached."
+    )]
+    InvalidUnschedulableGrace(String),
+
+    #[error(
+        "SCARAB_DRIVER_STALL_CUTOFF_SECS is set but invalid (got {0:?}) — want 30 to 3600: \
+         the seconds a scheduler driver cycle may go without progress before it is cut off. \
+         Under 30, one scheduler lease TTL, a working cycle could be cut."
+    )]
+    InvalidDriverStallCutoff(String),
+
+    #[error(
+        "SCARAB_DRIVER_STALLED_AFTER_SECS is set but invalid (got {0:?}) — want {1} to 3600: \
+         the seconds the scheduler driver may go without progress before /livez fails. It \
+         must be at least 30 more than the stall cutoff ({2}s), so a cycle that is cut off \
+         and starts again is not also restarted."
+    )]
+    InvalidDriverStalledAfter(String, u64, u64),
+
+    #[error(
+        "SCARAB_LOG_AUTOMATA_BUDGET_MIB is set but invalid (got {0:?}) — want 16 to 65536: \
+         the MiB of log redaction tables the server keeps built at once. A step's tables \
+         take at most 13 MiB, so under 16 one step at the cap could not be read beside \
+         another."
+    )]
+    InvalidLogAutomataBudget(String),
+
+    #[error(
+        "{0} is set but invalid (got {1:?}) — want a non-negative integer: the wsfetch \
+         helper resource axes (ticket 16a7768) are millicpu / MiB, applied requests==limits \
+         to both helper containers of every workspace Step Pod; 0 opts the axis out."
+    )]
+    InvalidWsfetchResource(&'static str, String),
+
+    #[error(
+        "SCARAB_CAS_CONCURRENCY is set but invalid — want a positive integer number of \
+         in-flight object-store round-trips per workspace-CAS leg (ADR-0061 s2; default \
+         32). Falling back to the default would silently serve a throughput the \
+         operator did not ask for, which is exactly the kind of quiet substitution \
+         SCARAB_STEP_TIMEOUT_SECS already refuses."
+    )]
+    InvalidCasConcurrency,
+
+    #[error(
+        "the declarative `connections:` block is invalid (ADR-0060 part D): {0}\n\
+         A connection Scarab cannot construct would fail at first webhook, not at boot \
+         (ADR-0048), so this refuses to start. Fix SCARAB_CONNECTIONS[_FILE] \
+         (Helm: scarab.connections) and redeploy."
+    )]
+    InvalidConnections(String),
+
+    #[error(
+        "--role workspace is set but SCARAB_WORKSPACE_TOKEN_SECRET is not (ADR-0048/0061). \
+         The workspace service serves Workspace Snapshots — every byte of every step's \
+         inputs — so without a token secret it would serve them to any unauthenticated \
+         caller. Set the same secret the control plane mints tokens with, or drop \
+         --role workspace. SCARAB_DEV_INSECURE does NOT relax this: it covers missing \
+         authenticators, not an open data plane."
+    )]
+    MissingWorkspaceTokenSecret,
+
+    #[error(
+        "SCARAB_WORKSPACE_WARM_BUDGET_BYTES is set but is not a byte count: {0:?}. \
+         Give plain bytes (e.g. 17179869184 for 16 GiB), or unset it to accept the \
+         default — 90% of the warm volume's capacity (statvfs). A knob that governs \
+         eviction must not be guessed at (ADR-0048)."
+    )]
+    InvalidWorkspaceWarmBudget(String),
+
+    #[error(
+        "SCARAB_DEPOT_BLOB_AUTHZ is set but is not a mode: {0:?}. \
+         Want `off`, `log`, or `enforce` (ticket 52ef3aa). Guessing here could \
+         silently run a LESS enforcing mode than the operator asked for, so a \
+         typo refuses the boot (ADR-0048)."
+    )]
+    InvalidBlobAuthzMode(String),
+
+    #[error(
+        "the Depot cache home config is invalid: {0}. SCARAB_WORKSPACE_REPLICAS is the \
+         Depot StatefulSet's replica count (a positive integer) and \
+         SCARAB_WORKSPACE_HOME_URL_TEMPLATE is one replica's URL with `{{ordinal}}` in \
+         place of its ordinal (git-bug 12e2f6b)."
+    )]
+    InvalidWorkspaceCacheHome(String),
+
+    #[error(
+        "the plugin configuration is invalid (ADR-0072): {0}. A plugin runtime Scarab \
+         cannot run as configured would fail at the first install or report, not at \
+         boot (ADR-0048), so this refuses to start."
+    )]
+    InvalidPlugins(String),
+    #[error(
+        "the OAuth authorization server configuration is invalid (ADR-0086 §7): {0}. Refresh \
+         secrets are derived with one key every replica shares, so the server refuses to start \
+         without it rather than mint secrets another replica cannot check."
+    )]
+    InvalidOAuthServer(String),
+}

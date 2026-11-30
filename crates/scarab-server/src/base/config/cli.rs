@@ -1,0 +1,193 @@
+//! The command line: the role a process runs, the executor, the flags clap
+//! merges with their env counterparts, and the admin subcommands.
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+/// Which slice(s) of Scarab this process should run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Role {
+    /// Run every role in one process (default; ideal for dev).
+    Converged,
+    /// Serve the public/control-plane HTTP API only.
+    Api,
+    /// Run the durable scheduler / reconciler loop only.
+    Scheduler,
+    /// Run the step executor / worker only.
+    Executor,
+    /// Ingest and normalize inbound forge webhooks only.
+    Webhook,
+    /// Serve the **workspace service** (ADR-0061): a warm content-addressed
+    /// store on a persistent volume, in front of the cold object-storage
+    /// archive. A **data-plane** role — it shares this binary (one image, so
+    /// server↔service version skew is structurally impossible under one Helm
+    /// release) but not the durable core.
+    Workspace,
+}
+
+impl Role {
+    /// Roles that serve the CredentialBroker's listener when plugins are on
+    /// (ADR-0072 §11): the ones that serve the API. The broker is part of
+    /// the control plane's front door, not of the scheduler or executor.
+    pub fn serves_broker(self) -> bool {
+        matches!(self, Role::Converged | Role::Api)
+    }
+
+    /// Roles that drive the scheduler + executor background loop.
+    pub fn runs_driver(self) -> bool {
+        matches!(self, Role::Converged | Role::Scheduler | Role::Executor)
+    }
+
+    /// Roles that **own** the durable core: the migration path, the secrets
+    /// store, the KEK.
+    ///
+    /// The workspace service (ADR-0061) is a **data-plane** component: it
+    /// decrypts nothing, and running `migrate()` from N per-failure-domain
+    /// replicas would be actively dangerous. Since ADR-0067 part 2 it DOES
+    /// connect to the same Postgres — for derived, rebuildable rows only
+    /// (drain records, write ledgers), which is why `SCARAB_DATABASE_URL` is
+    /// now mandatory for **every** role (see [`Config::resolve`]) and this
+    /// predicate no longer gates it. What it still scopes is exactly what the
+    /// workspace role must not have: the KEK, and the migration path.
+    ///
+    /// This is a **narrow carve-out, not a weakening**: every other role still
+    /// refuses to boot without a KEK, and there is still no API-only mode.
+    pub fn needs_durable_core(self) -> bool {
+        !matches!(self, Role::Workspace)
+    }
+}
+
+/// Which execution backend the driver uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExecutorKind {
+    /// Kubernetes: one Pod per step (production; ADR-0005).
+    K8s,
+    /// Local host processes — a dev/CLI backend for laptop runs without a
+    /// cluster (ADR-0036). Never a production deployment mode.
+    Local,
+}
+
+/// The full CLI/env surface of the server binary. clap merges each flag with
+/// its `SCARAB_*` env counterpart; env-only knobs are read in
+/// [`Config::resolve`].
+#[derive(Debug, Parser)]
+#[command(name = "scarab-server", about = "Scarab durable CI — server process")]
+pub struct Cli {
+    /// The role this process runs as.
+    #[arg(long, value_enum, env = "SCARAB_ROLE", default_value_t = Role::Converged)]
+    pub role: Role,
+
+    /// Validate configuration, print the startup report, and exit WITHOUT
+    /// connecting or binding — a smoke check for images/CI that must not hang.
+    /// Fails (non-zero) on invalid configuration, like a real boot would.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Deprecated no-op: serving is the default. Kept so existing scripts and
+    /// muscle memory (`--serve`) keep working.
+    #[arg(long, hide = true)]
+    pub serve: bool,
+
+    /// Address to bind. Override per-environment via `SCARAB_ADDR` (e.g. a dev
+    /// `.env.local` sets `127.0.0.1:8899`).
+    #[arg(long, env = "SCARAB_ADDR", default_value = "0.0.0.0:8080")]
+    pub addr: String,
+
+    /// Postgres connection URL. Mandatory for every serving role (ADR-0048):
+    /// Postgres is the durable core and the coordination bus — there is no
+    /// API-only mode. `--emit-openapi` is the only DB-free path.
+    #[arg(long, env = "SCARAB_DATABASE_URL", global = true)]
+    pub database_url: Option<String>,
+
+    /// Local directory backing the object store (logs/artifacts) — a bucket
+    /// stand-in for tests and dev loops. EXPLICIT ONLY (ADR-0067 part 1): the
+    /// object store is a hard requirement, so there is no silent `./.scarab/
+    /// objects` fallback any more — set `SCARAB_S3_BUCKET` or pass this.
+    #[arg(long, env = "SCARAB_OBJECT_DIR")]
+    pub object_dir: Option<String>,
+
+    /// Kubernetes namespace the executor launches step Pods into.
+    #[arg(long, env = "SCARAB_NAMESPACE", default_value = "scarab")]
+    pub namespace: String,
+
+    /// Execution backend for the driver. `k8s` (default, production) or `local`
+    /// (host processes — a cluster-free dev/CLI loop, ADR-0036).
+    #[arg(long, value_enum, env = "SCARAB_EXECUTOR", default_value_t = ExecutorKind::K8s)]
+    pub executor: ExecutorKind,
+
+    /// Write the generated OpenAPI document to this path and exit (client
+    /// codegen / CI spec check). Never connects to Postgres or serves.
+    #[arg(long, value_name = "PATH")]
+    pub emit_openapi: Option<String>,
+
+    /// An operator command instead of serving. Each runs against the
+    /// database directly and exits; none is reachable over HTTP or from the
+    /// `scarab` CLI.
+    #[command(subcommand)]
+    pub command: Option<ServerCommand>,
+}
+
+/// `scarab-server <command>`: operator tooling that needs the server's own
+/// database credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ServerCommand {
+    /// Operator break-glass commands (ADR-0073 §10).
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
+}
+
+/// `scarab-server admin <command>`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AdminCommand {
+    /// Grant a principal a role in an Org, directly in the database, for
+    /// seeding a fresh install (the first members of a staging stack).
+    /// Needs only `--database-url` / `SCARAB_DATABASE_URL`; never migrates.
+    /// The principal must exist (it signed in once, or a forge import
+    /// created it); exit 3 when it does not.
+    ///
+    /// Sets the role exactly: a higher role is lowered, a revoked binding is
+    /// restored, and a role a forge import gave becomes a native binding. A
+    /// principal that already holds the role as a native binding is left as
+    /// it is and nothing is recorded. With `--if-absent`, nothing is written
+    /// when the principal has any binding in the Org (a revoked one
+    /// included), so a seed script run again leaves an Owner's changes
+    /// alone. A grant is a native binding, recorded in the
+    /// OrgSecurityEventLog as `binding.operator_grant` with this host, OS
+    /// user and reason, in the same transaction.
+    Grant {
+        /// The Org.
+        #[arg(long)]
+        org: String,
+        /// The principal id, e.g. `github:alice` (a merged id is followed
+        /// to its Principal).
+        #[arg(long)]
+        subject: String,
+        /// viewer, member, admin or owner.
+        #[arg(long)]
+        role: String,
+        /// Write only when the principal has no binding in the Org at all
+        /// (at the Org or a Project, revoked included); otherwise print what
+        /// is there and exit 0.
+        #[arg(long)]
+        if_absent: bool,
+        /// Why — recorded with the grant.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Remove EVERY passkey of a principal and revoke its standing
+    /// step-ups, for when no Owner can step up to reset them. Needs only
+    /// `--database-url` / `SCARAB_DATABASE_URL`; never migrates (refuses a
+    /// schema older than the security event log). Recorded in the
+    /// OrgSecurityEventLog as `passkey.break_glass_reset` with this host,
+    /// OS user and reason. The principal's next passkey needs a fresh
+    /// browser login.
+    ResetPasskeys {
+        /// The principal id (a merged id is followed to its Principal).
+        #[arg(long)]
+        principal: String,
+        /// Why — recorded with the reset.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
