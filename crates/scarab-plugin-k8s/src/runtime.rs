@@ -15,7 +15,8 @@ use kube::{Api, Client};
 use scarab_plugin::{installation_id_of_service_account, PluginInstallation};
 
 use crate::objects::{self, LABEL_PROBE};
-use crate::probe::{self, ProbeReport};
+use crate::probe;
+use crate::probe_protocol::{self, ProbeReport};
 use crate::{
     BrokerPeer, BrokerUrl, FIELD_MANAGER, LABEL_INSTALLATION, LABEL_OWNER, PSA_ENFORCE_LABEL,
     PSA_RESTRICTED,
@@ -23,7 +24,7 @@ use crate::{
 
 /// How long the canary may take to accept connections (an image pull on a
 /// cold node included), and how long the two checking Pods may take to
-/// finish their scripts. Both inside [`probe::PROBE_POD_DEADLINE_SECONDS`].
+/// finish their scripts. Both inside [`probe_protocol::PROBE_POD_DEADLINE_SECONDS`].
 const CANARY_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const PROBE_PODS_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -32,8 +33,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 // deadline, then runs one last pass (~35 s at most: a 5 s healthz, a 15 s DNS
 // timeout, four 3 s connects), after its own start; waiting less than that
 // would turn every slow-to-enforce cluster into "the probe could not run".
-const _: () =
-    assert!((probe::PROBE_ENFORCEMENT_DEADLINE_SECONDS as u64) + 60 < PROBE_PODS_TIMEOUT.as_secs());
+const _: () = assert!(
+    (probe_protocol::PROBE_ENFORCEMENT_DEADLINE_SECONDS as u64) + 60 < PROBE_PODS_TIMEOUT.as_secs()
+);
 
 /// What the runtime needs to know, from `SCARAB_PLUGIN_*`.
 #[derive(Debug, Clone)]
@@ -310,7 +312,7 @@ impl K8sPluginRuntime {
         report
     }
 
-    /// Delete probe Pods older than [`probe::PROBE_POD_DEADLINE_SECONDS`]:
+    /// Delete probe Pods older than [`probe_protocol::PROBE_POD_DEADLINE_SECONDS`]:
     /// by then their `activeDeadlineSeconds` has ended them, so they belong
     /// to no live probe. A younger one may be another replica's, mid-probe
     /// after a lease handover — deleting it would fail that probe, and a
@@ -370,7 +372,7 @@ impl K8sPluginRuntime {
             finished_log(pods, &control_name),
             finished_log(pods, &plugin_name)
         )?;
-        let report = probe::assess(&control_log, &plugin_log);
+        let report = probe_protocol::assess(&control_log, &plugin_log);
         if !report.passed() {
             tracing::warn!(
                 control = %control_log.trim(),
@@ -815,7 +817,7 @@ impl K8sPluginRuntime {
 /// the check's last pass, which the kubelet keeps as the termination
 /// message (`FallbackToLogsOnError`).
 fn self_check_failure(init: &ContainerStatus) -> Option<String> {
-    if init.name != probe::SELF_CHECK_CONTAINER {
+    if init.name != objects::SELF_CHECK_CONTAINER {
         return None;
     }
     let state = init.state.as_ref();
@@ -844,7 +846,7 @@ fn self_check_failure(init: &ContainerStatus) -> Option<String> {
     ))
 }
 
-/// The probe Pods created more than [`probe::PROBE_POD_DEADLINE_SECONDS`]
+/// The probe Pods created more than [`probe_protocol::PROBE_POD_DEADLINE_SECONDS`]
 /// before `now` (Unix seconds). One with no creation time is left alone: it
 /// cannot be shown to be dead.
 fn stale_probe_pods(pods: &[Pod], now: i64) -> Vec<String> {
@@ -854,7 +856,7 @@ fn stale_probe_pods(pods: &[Pod], now: i64) -> Vec<String> {
                 .creation_timestamp
                 .as_ref()
                 .is_some_and(|created| {
-                    now - created.0.as_second() > probe::PROBE_POD_DEADLINE_SECONDS
+                    now - created.0.as_second() > probe_protocol::PROBE_POD_DEADLINE_SECONDS
                 })
         })
         .filter_map(|pod| pod.metadata.name.clone())
@@ -1030,7 +1032,7 @@ mod tests {
 
     fn self_check(state: ContainerState, last: Option<ContainerState>) -> ContainerStatus {
         ContainerStatus {
-            name: probe::SELF_CHECK_CONTAINER.to_string(),
+            name: objects::SELF_CHECK_CONTAINER.to_string(),
             state: Some(state),
             last_state: last,
             ..Default::default()
@@ -1107,11 +1109,11 @@ mod tests {
             probe_pod_created_at("in-flight", Some(now - 30)),
             probe_pod_created_at(
                 "at-the-deadline",
-                Some(now - probe::PROBE_POD_DEADLINE_SECONDS),
+                Some(now - probe_protocol::PROBE_POD_DEADLINE_SECONDS),
             ),
             probe_pod_created_at(
                 "abandoned",
-                Some(now - probe::PROBE_POD_DEADLINE_SECONDS - 1),
+                Some(now - probe_protocol::PROBE_POD_DEADLINE_SECONDS - 1),
             ),
             probe_pod_created_at("no-creation-time", None),
         ];

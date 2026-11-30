@@ -54,11 +54,9 @@ use scarab_plugin::{
 };
 use scarab_plugin_k8s::objects::{
     restricted_container_security_context, restricted_pod_security_context, DEFAULT_DENY_POLICY,
-    PLUGIN_EGRESS_POLICY,
+    PLUGIN_EGRESS_POLICY, SELF_CHECK_CONTAINER,
 };
-use scarab_plugin_k8s::probe::{
-    DEFAULT_PROBE_IMAGE, SELF_CHECK_CONTAINER, SELF_CHECK_DEADLINE_SECONDS,
-};
+use scarab_plugin_k8s::probe_protocol::{DEFAULT_PROBE_IMAGE, SELF_CHECK_DEADLINE_SECONDS};
 use scarab_plugin_k8s::{
     BrokerPeer, K8sPluginRuntime, PluginRuntimeConfig, RuntimeError, TokenReviewVerifier,
     WorkloadState, LABEL_INSTALLATION,

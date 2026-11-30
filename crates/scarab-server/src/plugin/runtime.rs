@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use scarab_engine::{Clock, Db};
 use scarab_plugin::{InstallationState, PluginInstallation, PluginStore, RuntimeStatus};
-use scarab_plugin_k8s::probe::ProbeVerdict;
+use scarab_plugin_k8s::probe_protocol::ProbeVerdict;
 use scarab_plugin_k8s::{K8sPluginRuntime, RuntimeError, WorkloadState};
 
 /// The lease gating the loop to one replica at a time.
