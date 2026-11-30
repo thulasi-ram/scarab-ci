@@ -30,8 +30,9 @@ use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
+use crate::launch::governance::AdmissionPorts;
 use crate::launch::origin::{read_event_pipelines, TriggerError};
-use crate::{trigger_runs_from_files, AdmissionPorts, AppState};
+use crate::{trigger_runs_from_files, AppState};
 
 /// How often the drain runs.
 const TICK_MS: u64 = 2_000;

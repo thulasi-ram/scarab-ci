@@ -1475,9 +1475,9 @@ async fn pipeline_input(
     {
         Ok(Ok(gov)) => gov,
         Ok(Err(refusal)) => {
-            return Err(refused(crate::admission_refusal_message(
-                &refusal, org, &repo.name,
-            )))
+            return Err(refused(
+                crate::launch::governance::admission_refusal_message(&refusal, org, &repo.name),
+            ))
         }
         Err(crate::launch::origin::TriggerError::ReasonRequired(m)) => return Err(refused(m)),
         Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
@@ -1486,7 +1486,9 @@ async fn pipeline_input(
     // As admission does: the gate the Environment adds is part of the Run
     // its Policies see (ADR-0078 §2), and missing-gate mode `refuse` refuses.
     let (ir, _) = crate::environment_approval_ir(&ir, &gov, &[]).map_err(|(refusal, _)| {
-        refused(crate::admission_refusal_message(&refusal, org, &repo.name))
+        refused(crate::launch::governance::admission_refusal_message(
+            &refusal, org, &repo.name,
+        ))
     })?;
     // The library and credential refusals, as Run creation decides them.
     let refusal = match crate::library_admission(
@@ -1504,7 +1506,9 @@ async fn pipeline_input(
         // tokens, and Run creation always has one: a forge credential is not
         // checked here rather than refused for a reason Run creation would
         // not give (AUD-11).
-        Ok(Err(crate::AdmissionRefusal::ForgeToken { messages })) if st.forge.is_none() => {
+        Ok(Err(crate::launch::governance::AdmissionRefusal::ForgeToken { messages }))
+            if st.forge.is_none() =>
+        {
             tracing::info!(
                 org,
                 project = %repo.name,
@@ -1513,7 +1517,9 @@ async fn pipeline_input(
             );
             None
         }
-        Ok(Err(refusal)) => Some(crate::admission_refusal_message(&refusal, org, &repo.name)),
+        Ok(Err(refusal)) => Some(crate::launch::governance::admission_refusal_message(
+            &refusal, org, &repo.name,
+        )),
         Err(crate::launch::origin::TriggerError::Db(e)) => return Err(ApiError::Db(e)),
         Err(e) => return Err(ApiError::Db(DbError::Other(e.to_string()))),
     };
@@ -1527,7 +1533,7 @@ async fn pipeline_input(
     let refusal = refusal.or_else(|| {
         let facts = crate::exec::forge_token::event_facts(&event, None, &ir).unwrap_or_default();
         let params = test_params(&event, &ir);
-        let refused = crate::step_privilege_refusals(
+        let refused = crate::launch::governance::step_privilege_refusals(
             &ir,
             &gov,
             &params,
