@@ -1026,6 +1026,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // a forge that does not answer never holds the driver's cycle.
             ledger_sweep_handle = Some(scarab_server::log_tail::spawn_ledger_sweeper(
                 logs.clone(),
+                db.clone(),
                 forge.clone(),
                 replica_id.clone(),
                 shutdown_signal(),

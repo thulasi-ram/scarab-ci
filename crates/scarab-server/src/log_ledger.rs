@@ -73,18 +73,10 @@ impl RedactionLedgerExecutor {
         if self.started.lock().unwrap().contains(&handle.0) {
             return;
         }
-        let db = self.logs.db();
-        let unit = match db.log_unit_by_handle(&handle.0).await {
-            Ok(Some(unit)) => unit,
-            // No unit row: an earlier version launched it. Asked once.
-            Ok(None) => {
-                self.started.lock().unwrap().insert(handle.0.clone());
-                return;
-            }
-            Err(_) => return,
-        };
         let now = self.clock.now().await;
-        if db.mark_log_unit_started(&unit, now).await.is_ok() {
+        // A handle with no unit row (an earlier version launched it) is
+        // asked once too.
+        if self.logs.record_unit_started(&handle.0, now).await.is_ok() {
             self.started.lock().unwrap().insert(handle.0.clone());
         }
     }
@@ -141,8 +133,7 @@ impl Executor for RedactionLedgerExecutor {
         // How many streams the unit has: its ledger is purged only once
         // each of them is terminal, the ones that stored nothing yet too.
         self.logs
-            .db()
-            .set_log_unit_stream_count(&unit, 1 + spec.services.len() as i32)
+            .record_unit_streams(&unit, 1 + spec.services.len() as i32)
             .await
             .map_err(|e| ExecError::Launch(format!("recording the unit's streams: {e}")))?;
         // A launch error after the write keeps the generation: its values
@@ -150,8 +141,7 @@ impl Executor for RedactionLedgerExecutor {
         let launched = self.inner.launch(step, spec).await?;
         if handle.as_ref() != Some(&launched) {
             self.logs
-                .db()
-                .write_log_unit(&unit, Some(&launched.0), 0, None, now)
+                .record_unit_handle(&unit, &launched.0, now)
                 .await
                 .map_err(|e| ExecError::Other(format!("recording the unit's handle: {e}")))?;
         }
@@ -290,8 +280,7 @@ impl Executor for RedactionLedgerExecutor {
             .map_err(ledger_launch_error)?;
         let handle = self.inner.launch_service(run, take, name, spec).await?;
         self.logs
-            .db()
-            .write_log_unit(&unit, Some(&handle.0), 0, None, now)
+            .record_unit_handle(&unit, &handle.0, now)
             .await
             .map_err(|e| ExecError::Other(format!("recording the service's handle: {e}")))?;
         Ok(handle)

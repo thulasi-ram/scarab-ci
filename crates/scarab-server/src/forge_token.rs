@@ -552,25 +552,20 @@ impl ForgeCredentialExecutor {
     /// when none is left, and delete the unit's Secrets by name (never
     /// reading them).
     async fn revoke(&self, handle: &ExecHandle) {
-        let db = self.logs.db();
-        if let Ok(Some(unit)) = db.log_unit_by_handle(&handle.0).await {
-            // Revoked already, by this replica or another (a later poll).
-            let done = matches!(
-                db.log_unit_ledger(&unit).await,
-                Ok(Some(l)) if l.unit.revoke_attempted_at.is_some()
-            );
+        // A unit recorded revoked already, by this replica or another (a
+        // later poll), is not revoked again.
+        if let Some(unit) = self.logs.unit_to_revoke(&handle.0).await {
             let now = self.clock.now().await;
-            if !done
-                && revoke_ledger_generations(
-                    &self.logs,
-                    self.forge.as_ref(),
-                    &unit,
-                    RevokeScope::All,
-                    now,
-                )
-                .await
+            if revoke_ledger_generations(
+                &self.logs,
+                self.forge.as_ref(),
+                &unit,
+                RevokeScope::All,
+                now,
+            )
+            .await
             {
-                if let Err(e) = db.mark_log_unit_revoked(&unit, now).await {
+                if let Err(e) = self.logs.mark_unit_revoked(&unit, now).await {
                     tracing::debug!(error = %e, "recording a unit's revocation failed; the sweep retries");
                 }
             }
@@ -841,18 +836,16 @@ impl ForgeCredentialExecutor {
         }
         // The Run's deploy context, read now and used as stored, when this
         // launch made an Environment re-admission.
-        let (ctx, before_approval) = match admission {
-            Some(admission) => (
-                self.logs
-                    .db()
-                    .run_deploy_context(&step.run)
-                    .await
-                    .map_err(|e| {
-                        ExecError::Other(format!("reading the Run's deploy context: {e}"))
-                    })?,
+        // An admission is made only with a governance store wired, so its
+        // Run store is the one the admission read.
+        let (ctx, before_approval) = match (admission, &self.governance) {
+            (Some(admission), Some((db, _))) => (
+                db.run_deploy_context(&step.run).await.map_err(|e| {
+                    ExecError::Other(format!("reading the Run's deploy context: {e}"))
+                })?,
                 admission.before_approval,
             ),
-            None => (None, true),
+            _ => (None, true),
         };
         // A guard for stored state written by another release: a deploy
         // context locked out of its Environment's secrets (a fork Run) gets
@@ -990,11 +983,7 @@ pub async fn revoke_ledger_generations(
             all = false;
             continue;
         }
-        if let Err(e) = logs
-            .db()
-            .mark_log_generation_revoked(unit, g.gen, now)
-            .await
-        {
+        if let Err(e) = logs.mark_generation_revoked(unit, g.gen, now).await {
             tracing::debug!(error = %e, "recording a ledger generation revoked failed; revoked again later");
             all = false;
         }

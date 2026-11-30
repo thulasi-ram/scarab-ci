@@ -153,15 +153,16 @@ fn spec_from(forge_token: serde_json::Value) -> StepSpec {
 
 /// The production executor stack over `inner`,
 /// `Forge(SecretInjecting(Ledger(inner)))`, with its value ledger in `logs`
-/// (revocation reads the tokens from it); `configure` sets up the forge
-/// layer.
+/// (revocation reads the tokens from it) and its Run store `db`, the one
+/// `logs` writes to; `configure` sets up the forge layer.
 fn stack_on(
+    db: &Arc<InMemoryDb>,
     logs: &Arc<LogService>,
     inner: Arc<FakeExecutor>,
     forge: Arc<dyn ForgePort>,
     configure: impl FnOnce(ForgeCredentialExecutor) -> ForgeCredentialExecutor,
 ) -> Arc<dyn Executor> {
-    let (secret_db, secret_logs) = (logs.db().clone(), logs.clone());
+    let (secret_db, secret_logs) = (db.clone() as Arc<dyn Db>, logs.clone());
     scarab_server::build_executor_stack(
         inner,
         logs.clone(),
@@ -204,7 +205,7 @@ fn stack(
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    stack_on(&logs, inner, forge, configure)
+    stack_on(db, &logs, inner, forge, configure)
 }
 
 async fn drive(db: &dyn Db, inner: &FakeExecutor, exec: &dyn Executor, run: &RunId) {
@@ -555,12 +556,14 @@ async fn rt2_a_token_minted_on_one_replica_is_revoked_when_another_sees_the_end(
     let sealer: Arc<dyn scarab_secrets::Sealer> =
         Arc::new(scarab_secrets_postgres::KeySealer::ephemeral());
     let replica_a = stack_on(
+        &db,
         &replica_logs(&db, &sealer),
         inner.clone(),
         forge.clone(),
         |f| f,
     );
     let replica_b = stack_on(
+        &db,
         &replica_logs(&db, &sealer),
         inner.clone(),
         forge.clone(),
