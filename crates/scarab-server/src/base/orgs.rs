@@ -75,12 +75,6 @@ pub const FORGE_CREDENTIALS_ORG: &str = "_forge";
 /// key is shared across installations, whichever org each serves.
 pub const GITHUB_APP_CREDENTIAL_REF: &str = "github-app";
 
-/// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
-/// credential scopes live there — [`FORGE_CREDENTIALS_ORG`] and
-/// [`plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
-/// one (it would inherit those secrets; the registry's `bind_repo` refuses it
-/// on every path), no plugin is installed into one, and `/v1/secrets`
-/// reaches only `_forge` among them (git-bug 97223c7).
 /// `400` when `org` is reserved ([`is_reserved_org`]); `use_` names what it
 /// was refused for.
 pub(crate) fn refuse_reserved_org(org: &str, use_: &str) -> Result<(), ApiError> {

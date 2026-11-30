@@ -72,6 +72,12 @@ pub use exec::{
 pub use govern::{libraries, org_environments};
 pub use launch::{followups, schedules};
 pub use logs::log_stream;
+/// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
+/// credential scopes live there — [`FORGE_CREDENTIALS_ORG`] and
+/// [`plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no Project is homed in
+/// one (it would inherit those secrets; the registry's `bind_repo` refuses it
+/// on every path), no plugin is installed into one, and `/v1/secrets`
+/// reaches only `_forge` among them (git-bug 97223c7).
 pub use scarab_forge::is_reserved_org;
 pub use serve::{broker, converged};
 
