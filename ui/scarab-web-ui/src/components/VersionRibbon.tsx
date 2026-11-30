@@ -11,35 +11,7 @@
 // right: read-only, and the way back to the latest. A run with one version
 // shows no line. Page chrome, so it reads the page tokens.
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { versionOutcome } from "../takes";
-
-/** How a version's steps landed, bucketed for its outcome. */
-export type OutcomeCounts = {
-  succeeded: number;
-  failed: number;
-  superseded: number;
-  notRun: number;
-  running: number;
-  other: number;
-};
-
-/** One version, fully resolved by the caller from the event-log takes. */
-export type VersionRow = {
-  /** 1-based version number: the value emitted to `onSelect` (null when latest). */
-  n: number;
-  /** "latest" / "original run" / "you reran b". */
-  label: string;
-  /** Why the version exists: the trigger, or "you reran from b". */
-  why: string;
-  /** Who opened it and when ("by a.kim · 15m ago"); may be empty. */
-  sub: string;
-  /** Per-status tally: how the version's steps landed. */
-  summary: OutcomeCounts;
-  /** This is the newest (open) version. */
-  isLatest: boolean;
-  /** This version is the one in view. */
-  isSelected: boolean;
-};
+import { versionOutcome, type OutcomeCounts, type VersionRow } from "../takes";
 
 /** Up to this many versions read as named dots; more as ticks. */
 export const RIBBON_DOTS = 8;

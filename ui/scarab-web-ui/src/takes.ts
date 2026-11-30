@@ -7,7 +7,6 @@
 // Take N, still in flight when Rerun was pressed — shows as `superseded` when
 // that Rerun re-armed its step (it was cut short), else as `running`.
 import type { RunEvent, Artifact } from "./api/client";
-import type { OutcomeCounts, VersionRow } from "./components/VersionRibbon";
 import { eventStatus } from "./events";
 import { relTime } from "./fmt";
 
@@ -460,6 +459,34 @@ export const rowSub = (takes: Take[], t: Take, startedAt: number | null): string
   const at = rowTime(takes, t, startedAt);
   if (at) parts.push(relTime(at));
   return parts.join(" · ");
+};
+
+/** How a version's steps landed, bucketed for its outcome. */
+export type OutcomeCounts = {
+  succeeded: number;
+  failed: number;
+  superseded: number;
+  notRun: number;
+  running: number;
+  other: number;
+};
+
+/** One version, fully resolved by the caller from the event-log takes. */
+export type VersionRow = {
+  /** 1-based version number: the value emitted to `onSelect` (null when latest). */
+  n: number;
+  /** "latest" / "original run" / "you reran b". */
+  label: string;
+  /** Why the version exists: the trigger, or "you reran from b". */
+  why: string;
+  /** Who opened it and when ("by a.kim · 15m ago"); may be empty. */
+  sub: string;
+  /** Per-status tally: how the version's steps landed. */
+  summary: OutcomeCounts;
+  /** This is the newest (open) version. */
+  isLatest: boolean;
+  /** This version is the one in view. */
+  isSelected: boolean;
 };
 
 /** Map a step status into an outcome bucket for the rail's mini-summary. Only
