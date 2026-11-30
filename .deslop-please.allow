@@ -10,3 +10,8 @@
 shallow-module scarab_identity
 shallow-module scarab_identity::step_up
 shallow-module scarab_forge
+
+# A handler module: every function in it is an axum handler the route table in
+# serve/routes.rs registers, so each one is called from outside the module by
+# construction. Its helpers are already private.
+shallow-module scarab_server::api::auth
