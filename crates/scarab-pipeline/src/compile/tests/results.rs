@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 fn a_read_of_a_declared_result_compiles() {
     compile(
         r#"
-        steps:
-          - { id: bump, image: busybox, results: [images, version] }
-          - id: wait
-            image: argoproj/argocd
-            needs: [bump]
-            command: ["argocd", "app", "wait"]
-            env: [[I, "${{ outputs.bump.images }}"], [V, "${{ outputs.bump.version }}"]]
-        "#,
+            steps:
+              - { id: bump, image: busybox, results: [images, version] }
+              - id: wait
+                image: argoproj/argocd
+                needs: [bump]
+                command: ["argocd", "app", "wait"]
+                env: [[I, "${{ outputs.bump.images }}"], [V, "${{ outputs.bump.version }}"]]
+            "#,
     );
 }
 
@@ -88,10 +88,10 @@ fn a_read_of_an_undeclared_result_is_a_compile_error() {
 fn a_step_without_results_is_not_checked() {
     compile(
         r#"
-        steps:
-          - { id: bump, image: busybox }
-          - { id: wait, image: busybox, needs: [bump], env: [[A, "${{ outputs.bump.anything }}"]] }
-        "#,
+            steps:
+              - { id: bump, image: busybox }
+              - { id: wait, image: busybox, needs: [bump], env: [[A, "${{ outputs.bump.anything }}"]] }
+            "#,
     );
 }
 
@@ -106,10 +106,10 @@ fn a_read_through_an_invoke_seam_is_checked_against_declared_results() {
         )
     };
     let caller = r#"
-        steps:
-          - { id: deploy, invoke: file:.scarab/lib/deploy.yaml }
-          - { id: wait, image: busybox, needs: [deploy], env: [[I, "${{ outputs.deploy.images }}"]] }
-        "#;
+            steps:
+              - { id: deploy, invoke: file:.scarab/lib/deploy.yaml }
+              - { id: wait, image: busybox, needs: [deploy], env: [[I, "${{ outputs.deploy.images }}"]] }
+            "#;
     let ds = errors_with(
         caller,
         &libs(&[(".scarab/lib/deploy.yaml", &lib("digest"))]),

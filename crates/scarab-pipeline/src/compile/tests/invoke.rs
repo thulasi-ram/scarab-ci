@@ -12,17 +12,17 @@ use std::collections::BTreeMap;
 #[test]
 fn invoke_inlines_library_steps_namespaced_and_rewrites_the_seam() {
     let lib = r#"
-        steps:
-          - { id: build, image: rust }
-          - { id: test, image: rust, needs: [build] }
-    "#;
+            steps:
+              - { id: build, image: rust }
+              - { id: test, image: rust, needs: [build] }
+        "#;
     let ir = compile_with(
         r#"
-        steps:
-          - { id: checkout, image: busybox }
-          - { id: ci, invoke: file:.scarab/lib/ci.yaml, needs: [checkout] }
-          - { id: publish, image: busybox, needs: [ci] }
-        "#,
+            steps:
+              - { id: checkout, image: busybox }
+              - { id: ci, invoke: file:.scarab/lib/ci.yaml, needs: [checkout] }
+              - { id: publish, image: busybox, needs: [ci] }
+            "#,
         &libs(&[(".scarab/lib/ci.yaml", lib)]),
     );
 
@@ -52,17 +52,17 @@ fn invoke_inlines_library_steps_namespaced_and_rewrites_the_seam() {
 #[test]
 fn inlined_steps_and_gates_carry_their_origin_chain_outermost_first() {
     let outer = r#"
-        steps:
-          - { id: approve, gate: manual }
-          - { id: db, invoke: file:.scarab/lib/db.yaml, needs: [approve] }
-    "#;
+            steps:
+              - { id: approve, gate: manual }
+              - { id: db, invoke: file:.scarab/lib/db.yaml, needs: [approve] }
+        "#;
     let inner = "steps: [{ id: migrate, image: busybox }]";
     let ir = compile_with(
         r#"
-        steps:
-          - { id: checkout, image: busybox }
-          - { id: deploy, invoke: file:./.scarab/lib/deploy.yaml, needs: [checkout] }
-        "#,
+            steps:
+              - { id: checkout, image: busybox }
+              - { id: deploy, invoke: file:./.scarab/lib/deploy.yaml, needs: [checkout] }
+            "#,
         &libs(&[
             (".scarab/lib/deploy.yaml", outer),
             (".scarab/lib/db.yaml", inner),
@@ -131,19 +131,19 @@ fn an_authored_origin_is_a_compile_error_in_the_file_or_a_library() {
 fn invoke_seam_fans_multiple_roots_and_leaves() {
     // A library with two roots and two leaves (a diamond with split ends).
     let lib = r#"
-        steps:
-          - { id: a, image: busybox }
-          - { id: b, image: busybox }
-          - { id: c, image: busybox, needs: [a, b] }
-          - { id: d, image: busybox, needs: [a] }
-    "#;
+            steps:
+              - { id: a, image: busybox }
+              - { id: b, image: busybox }
+              - { id: c, image: busybox, needs: [a, b] }
+              - { id: d, image: busybox, needs: [a] }
+        "#;
     let ir = compile_with(
         r#"
-        steps:
-          - { id: prep, image: busybox }
-          - { id: mod, invoke: file:.scarab/lib/x.yaml, needs: [prep] }
-          - { id: after, image: busybox, needs: [mod] }
-        "#,
+            steps:
+              - { id: prep, image: busybox }
+              - { id: mod, invoke: file:.scarab/lib/x.yaml, needs: [prep] }
+              - { id: after, image: busybox, needs: [mod] }
+            "#,
         &libs(&[(".scarab/lib/x.yaml", lib)]),
     );
     // Both roots (a, b) inherit `prep`.
@@ -164,11 +164,11 @@ fn invoke_composes_with_a_matrix_inside_the_library() {
     // matrix × invoke is a follow-up, but a matrix *inside* the library must
     // expand normally after inlining.
     let lib = r#"
-        steps:
-          - id: build
-            image: rust
-            matrix: { dimensions: { os: [linux, mac] } }
-    "#;
+            steps:
+              - id: build
+                image: rust
+                matrix: { dimensions: { os: [linux, mac] } }
+        "#;
     let ir = compile_with(
         "steps: [{ id: ci, invoke: file:.scarab/lib/m.yaml }]",
         &libs(&[(".scarab/lib/m.yaml", lib)]),
@@ -187,10 +187,10 @@ fn invoke_chains_through_the_seam() {
     let b = "steps: [{ id: y, image: busybox }]";
     let ir = compile_with(
         r#"
-        steps:
-          - { id: first, invoke: file:.scarab/lib/a.yaml }
-          - { id: second, invoke: file:.scarab/lib/b.yaml, needs: [first] }
-        "#,
+            steps:
+              - { id: first, invoke: file:.scarab/lib/a.yaml }
+              - { id: second, invoke: file:.scarab/lib/b.yaml, needs: [first] }
+            "#,
         &libs(&[(".scarab/lib/a.yaml", a), (".scarab/lib/b.yaml", b)]),
     );
     let y = ir.steps.iter().find(|s| s.id == "second/y").unwrap();
@@ -239,14 +239,14 @@ fn nested_invoke_inlines_recursively_with_deep_namespacing() {
     // deploy.yaml invokes db.yaml (as step `db`); db.yaml has a `migrate`
     // step. Top-level invokes deploy.yaml as step `deploy`.
     let db = r#"
-        steps:
-          - { id: migrate, image: postgres }
-    "#;
+            steps:
+              - { id: migrate, image: postgres }
+        "#;
     let deploy = r#"
-        steps:
-          - { id: db, invoke: file:.scarab/lib/db.yaml }
-          - { id: app, image: busybox, needs: [db] }
-    "#;
+            steps:
+              - { id: db, invoke: file:.scarab/lib/db.yaml }
+              - { id: app, image: busybox, needs: [db] }
+        "#;
     let ir = compile_with(
         "steps: [{ id: deploy, invoke: file:.scarab/lib/deploy.yaml }]",
         &libs(&[
@@ -306,10 +306,10 @@ fn a_diamond_of_invokes_is_not_a_cycle() {
     let b = "steps: [{ id: y, invoke: file:.scarab/lib/c.yaml }]";
     let ir = compile_with(
         r#"
-        steps:
-          - { id: pa, invoke: file:.scarab/lib/a.yaml }
-          - { id: pb, invoke: file:.scarab/lib/b.yaml }
-        "#,
+            steps:
+              - { id: pa, invoke: file:.scarab/lib/a.yaml }
+              - { id: pb, invoke: file:.scarab/lib/b.yaml }
+            "#,
         &libs(&[
             (".scarab/lib/a.yaml", a),
             (".scarab/lib/b.yaml", b),
@@ -506,18 +506,18 @@ fn an_invoke_step_refuses_each_field_it_cannot_carry() {
     // The fields it carries compile.
     compile_with(
         r#"
-        steps:
-          - { id: pre, image: busybox }
-          - id: s
-            invoke: file:.scarab/lib/a.yaml
-            needs: [pre]
-            matrix: { dimensions: { r: [eu, us] } }
-            when: "true"
-            deploy: true
-            timeout: 60
-            resources: { cpu_millis: 100 }
-            placement_profiles: [big]
-        "#,
+            steps:
+              - { id: pre, image: busybox }
+              - id: s
+                invoke: file:.scarab/lib/a.yaml
+                needs: [pre]
+                matrix: { dimensions: { r: [eu, us] } }
+                when: "true"
+                deploy: true
+                timeout: 60
+                resources: { cpu_millis: 100 }
+                placement_profiles: [big]
+            "#,
         &l,
     );
 }

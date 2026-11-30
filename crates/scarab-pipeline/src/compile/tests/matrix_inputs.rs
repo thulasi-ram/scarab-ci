@@ -721,18 +721,18 @@ fn a_field_of_an_instance_list_is_refused() {
 fn a_pipeline_matrix_step_keeps_per_instance_outputs() {
     let ir = compile(
         r#"
-        steps:
-          - id: build
-            image: alpine
-            command: [echo]
-            results: [x]
-            matrix: { dimensions: { arch: [a, b] } }
-          - id: post
-            image: alpine
-            command: [echo]
-            needs: [build]
-            env: [[X, '${{ outputs["build[arch=a]"].x }}']]
-        "#,
+            steps:
+              - id: build
+                image: alpine
+                command: [echo]
+                results: [x]
+                matrix: { dimensions: { arch: [a, b] } }
+              - id: post
+                image: alpine
+                command: [echo]
+                needs: [build]
+                env: [[X, '${{ outputs["build[arch=a]"].x }}']]
+            "#,
     );
     assert_eq!(ir.ir_version, IR_VERSION);
     assert!(!ir.steps.iter().any(lists_instances));
@@ -832,13 +832,13 @@ fn diagnostics_name_the_invoke_of_a_slash_valued_instance() {
     // declare: the message names the invoke Step.
     let errs = errors_with(
         r#"
-        steps:
-          - { id: meta, image: alpine, command: [echo], results: [tag] }
-          - id: app
-            invoke: file:.scarab/lib/m.yaml
-            needs: [meta]
-            with: { p: "linux/amd64", t: "${{ outputs.meta.nope }}" }
-        "#,
+            steps:
+              - { id: meta, image: alpine, command: [echo], results: [tag] }
+              - id: app
+                invoke: file:.scarab/lib/m.yaml
+                needs: [meta]
+                with: { p: "linux/amd64", t: "${{ outputs.meta.nope }}" }
+            "#,
         &libs(&[(
             ".scarab/lib/m.yaml",
             "interface:\n  inputs:\n    - { name: p, type: string, required: false, default: \"linux/amd64\" }\n    - { name: t, type: string }\nsteps:\n  - id: build\n    image: alpine\n    command: [echo]\n    env: [[T, \"${{ inputs.t }}\"]]\n    matrix: { dimensions: { arch: \"${{ inputs.p }}\" } }\n",
@@ -985,11 +985,11 @@ fn an_id_under_an_invokes_prefix_is_refused() {
 
     let ir = compile(
         r#"
-        steps:
-          - { id: a, image: alpine, command: [echo], matrix: { dimensions: { os: [l] } } }
-          - { id: a, image: alpine, command: [echo], matrix: { dimensions: { os: [w] } } }
-          - { id: test/unit, image: alpine, command: [echo] }
-        "#,
+            steps:
+              - { id: a, image: alpine, command: [echo], matrix: { dimensions: { os: [l] } } }
+              - { id: a, image: alpine, command: [echo], matrix: { dimensions: { os: [w] } } }
+              - { id: test/unit, image: alpine, command: [echo] }
+            "#,
     );
     let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["a[os=l]", "a[os=w]", "test/unit"]);
@@ -1035,14 +1035,14 @@ fn a_matrix_input_without_a_default_is_refused_at_install() {
 fn join_in_exclude_removes_an_instance() {
     let ir = compile(
         r#"
-        steps:
-          - id: build
-            image: alpine
-            command: [echo]
-            matrix:
-              dimensions: { os: [linux], arch: [amd64, arm64] }
-              exclude: ['[os, arch].join("/") == "linux/arm64"']
-        "#,
+            steps:
+              - id: build
+                image: alpine
+                command: [echo]
+                matrix:
+                  dimensions: { os: [linux], arch: [amd64, arm64] }
+                  exclude: ['[os, arch].join("/") == "linux/arm64"']
+            "#,
     );
     let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["build[arch=amd64,os=linux]"]);

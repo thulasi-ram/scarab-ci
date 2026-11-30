@@ -29,15 +29,15 @@ fn a_clone_step_is_refused_naming_the_library() {
 fn the_clone_library_checks_out_and_needs_cross_the_seam() {
     let ir = compile_with_libraries(
         r#"
-        on: { push: {} }
-        steps:
-          - id: checkout
-            invoke: lib:scarab-ci::source::clone
-            with: { depth: full, lfs: "true" }
-            timeout: 1800
-            placement_profiles: [big]
-          - { id: build, image: busybox, needs: [checkout] }
-        "#,
+            on: { push: {} }
+            steps:
+              - id: checkout
+                invoke: lib:scarab-ci::source::clone
+                with: { depth: full, lfs: "true" }
+                timeout: 1800
+                placement_profiles: [big]
+              - { id: build, image: busybox, needs: [checkout] }
+            "#,
         &with_clone(),
     )
     .unwrap();
@@ -146,20 +146,20 @@ fn a_templated_env_value_of_a_forge_token_step_reaches_only_a_scarab_name() {
 #[test]
 fn a_free_string_input_may_not_reach_a_forge_token_step() {
     let lib = r#"
-        interface:
-          inputs:
-            - { name: url, type: string }
-            - { name: depth, type: string, validate: 'value.matches("^[0-9]+$")' }
-            - { name: lfs, type: boolean, required: false, default: false }
-        steps:
-          - id: git
-            image: "alpine/git@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-            forge_token: read
-            env:
-              - [SCARAB_U, "${{ inputs.url }}"]
-              - [SCARAB_D, "${{ inputs.depth }}"]
-              - [SCARAB_L, "${{ inputs.lfs }}"]
-        "#;
+            interface:
+              inputs:
+                - { name: url, type: string }
+                - { name: depth, type: string, validate: 'value.matches("^[0-9]+$")' }
+                - { name: lfs, type: boolean, required: false, default: false }
+            steps:
+              - id: git
+                image: "alpine/git@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                forge_token: read
+                env:
+                  - [SCARAB_U, "${{ inputs.url }}"]
+                  - [SCARAB_D, "${{ inputs.depth }}"]
+                  - [SCARAB_L, "${{ inputs.lfs }}"]
+            "#;
     let libraries = Libraries {
         files: BTreeMap::new(),
         installed: installed(&[("acme/git", "github.com/acme/l//git.yaml@1", lib)]),

@@ -11,10 +11,10 @@ use serde_json::json;
 fn duplicate_step_ids_are_rejected() {
     let diags = errors(
         r#"
-        steps:
-          - { id: a, image: busybox }
-          - { id: a, image: alpine }
-        "#,
+            steps:
+              - { id: a, image: busybox }
+              - { id: a, image: alpine }
+            "#,
     );
     assert!(
         diags.iter().any(|d| d.contains("duplicate step id `a`")),
@@ -26,11 +26,11 @@ fn duplicate_step_ids_are_rejected() {
 fn concurrency_block_compiles_and_defaults_policy_to_queue() {
     let ir = compile(
         r#"
-        concurrency:
-          group: deploy-prod
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            concurrency:
+              group: deploy-prod
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     let c = ir.concurrency.clone().expect("concurrency present");
     assert_eq!(c.group, "deploy-prod");
@@ -45,17 +45,17 @@ fn concurrency_block_compiles_and_defaults_policy_to_queue() {
 fn concurrency_accepts_cancel_in_progress_and_rejects_unknown_policy() {
     let ir = compile(
         r#"
-        concurrency: { group: pr-42, policy: cancel-in-progress }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            concurrency: { group: pr-42, policy: cancel-in-progress }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert_eq!(ir.concurrency.unwrap().policy, "cancel-in-progress");
 
     let diags = errors(
         r#"
-        concurrency: { group: g, policy: nonsense }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            concurrency: { group: g, policy: nonsense }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert!(
         diags
@@ -70,16 +70,16 @@ fn concurrency_group_interpolation_is_checked_at_submit() {
     // A well-formed interpolated group compiles.
     compile(
         r#"
-        concurrency: { group: "deploy-${{ event.branch }}" }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            concurrency: { group: "deploy-${{ event.branch }}" }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     // A broken interpolation is a submit-time error.
     let diags = errors(
         r#"
-        concurrency: { group: "deploy-${{ 1 + }}" }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            concurrency: { group: "deploy-${{ 1 + }}" }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert!(
         diags.iter().any(|d| d.contains("concurrency: group")),
@@ -91,9 +91,9 @@ fn concurrency_group_interpolation_is_checked_at_submit() {
 fn a_concurrency_group_reads_only_inputs_and_event() {
     compile(
         r#"
-        concurrency: { group: "deploy-${{ inputs.env }}-${{ event.branch }}" }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            concurrency: { group: "deploy-${{ inputs.env }}-${{ event.branch }}" }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     for (group, want) in [
         ("deploy-${{ outputs.a.x }}", "reads `outputs`"),
@@ -111,9 +111,9 @@ fn a_concurrency_group_reads_only_inputs_and_event() {
 fn environment_target_compiles_and_round_trips() {
     let ir = compile(
         r#"
-        environment: prod
-        steps: [{ id: deploy, image: busybox }]
-        "#,
+            environment: prod
+            steps: [{ id: deploy, image: busybox }]
+            "#,
     );
     assert_eq!(ir.environment.as_deref(), Some("prod"));
     let back: PipelineIr = serde_json::from_str(&serde_json::to_string(&ir).unwrap()).unwrap();
@@ -128,9 +128,9 @@ fn environment_target_compiles_and_round_trips() {
 fn empty_environment_target_is_rejected() {
     let diags = errors(
         r#"
-        environment: ""
-        steps: [{ id: a, image: busybox }]
-        "#,
+            environment: ""
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert!(
         diags
@@ -144,11 +144,11 @@ fn empty_environment_target_is_rejected() {
 fn gate_step_compiles_without_an_image() {
     let ir = compile(
         r#"
-        steps:
-          - { id: build, image: busybox }
-          - { id: approve, gate: manual, needs: [build] }
-          - { id: deploy, image: busybox, needs: [approve] }
-        "#,
+            steps:
+              - { id: build, image: busybox }
+              - { id: approve, gate: manual, needs: [build] }
+              - { id: deploy, image: busybox, needs: [approve] }
+            "#,
     );
     let approve = ir.steps.iter().find(|s| s.id == "approve").unwrap();
     assert!(approve.is_gate());
@@ -219,11 +219,11 @@ fn non_gate_step_without_an_image_is_rejected() {
 fn explicit_inputs_compile_and_must_be_a_subset_of_needs() {
     let ir = compile(
         r#"
-        steps:
-          - { id: b, image: busybox }
-          - { id: c, image: busybox }
-          - { id: d, image: busybox, needs: [b, c], inputs: [b] }
-        "#,
+            steps:
+              - { id: b, image: busybox }
+              - { id: c, image: busybox }
+              - { id: d, image: busybox, needs: [b, c], inputs: [b] }
+            "#,
     );
     let d = ir.steps.iter().find(|s| s.id == "d").unwrap();
     assert_eq!(d.inputs.as_deref(), Some(["b".to_string()].as_slice()));
@@ -231,10 +231,10 @@ fn explicit_inputs_compile_and_must_be_a_subset_of_needs() {
     // An input that is not among the step's needs is rejected.
     let diags = errors(
         r#"
-        steps:
-          - { id: b, image: busybox }
-          - { id: d, image: busybox, needs: [b], inputs: [c] }
-        "#,
+            steps:
+              - { id: b, image: busybox }
+              - { id: d, image: busybox, needs: [b], inputs: [c] }
+            "#,
     );
     assert!(
         diags
@@ -275,7 +275,7 @@ fn explicit_outputs_compile_and_must_be_workspace_relative() {
 fn cache_compiles_and_its_validation_rejects_the_dangerous_shapes() {
     let ir = compile(
         r#"steps: [{ id: b, image: node, cache: { dirs: [node_modules, .cargo],
-           key: [package-lock.json] } }]"#,
+               key: [package-lock.json] } }]"#,
     );
     let b = ir.steps.iter().find(|s| s.id == "b").unwrap();
     let cache = b.cache.as_ref().expect("cache compiled through");
@@ -332,7 +332,7 @@ fn cache_compiles_and_its_validation_rejects_the_dangerous_shapes() {
         assert!(
             errors(&format!(
                 r#"steps: [{{ id: b, image: n, outputs: {outputs},
-                   cache: {{ dirs: {dirs}, key: [l] }} }}]"#
+                       cache: {{ dirs: {dirs}, key: [l] }} }}]"#
             ))
             .iter()
             .any(|d| d.contains("overlaps cache dir")),
@@ -344,7 +344,7 @@ fn cache_compiles_and_its_validation_rejects_the_dangerous_shapes() {
     // panics on a pipeline that compiles, which is the point here.)
     let ok = compile(
         r#"steps: [{ id: b, image: n, outputs: [dist],
-           cache: { dirs: [node_modules], key: [l] } }]"#,
+               cache: { dirs: [node_modules], key: [l] } }]"#,
     );
     let b = ok.steps.iter().find(|s| s.id == "b").unwrap();
     assert_eq!(b.outputs.as_deref(), Some(["dist".to_string()].as_slice()));
@@ -361,11 +361,11 @@ fn cache_compiles_and_its_validation_rejects_the_dangerous_shapes() {
 fn explicit_inputs_fan_in_over_a_matrixed_need() {
     let ir = compile(
         r#"
-        steps:
-          - id: build
-            image: rust
-            matrix: { dimensions: { os: [linux, mac] } }
-          - { id: ship, image: busybox, needs: [build], inputs: [build] }
+            steps:
+              - id: build
+                image: rust
+                matrix: { dimensions: { os: [linux, mac] } }
+              - { id: ship, image: busybox, needs: [build], inputs: [build] }
         "#,
     );
     let ship = ir.steps.iter().find(|s| s.id == "ship").unwrap();
@@ -382,11 +382,11 @@ fn explicit_inputs_fan_in_over_a_matrixed_need() {
 fn retry_parses_and_lands_in_the_compiled_ir() {
     let ir = compile(
         r#"
-        steps:
-          - id: flaky
-            image: busybox
-            retry: { on: failure, max: 3 }
-        "#,
+            steps:
+              - id: flaky
+                image: busybox
+                retry: { on: failure, max: 3 }
+            "#,
     );
     assert_eq!(
         ir.steps[0].retry,
@@ -401,11 +401,11 @@ fn retry_parses_and_lands_in_the_compiled_ir() {
 fn retry_on_defaults_to_failure() {
     let ir = compile(
         r#"
-        steps:
-          - id: flaky
-            image: busybox
-            retry: { max: 2 }
-        "#,
+            steps:
+              - id: flaky
+                image: busybox
+                retry: { max: 2 }
+            "#,
     );
     assert_eq!(
         ir.steps[0].retry,
@@ -448,11 +448,11 @@ fn retry_max_bounds_are_validated() {
 fn retry_on_a_gate_step_is_rejected() {
     match compile_yaml(
         r#"
-        steps:
-          - id: approve
-            gate: manual
-            retry: { max: 1 }
-        "#,
+            steps:
+              - id: approve
+                gate: manual
+                retry: { max: 1 }
+            "#,
     ) {
         Err(PipelineError::Validation(errs)) => {
             assert!(
@@ -480,10 +480,10 @@ fn deploy_marks_a_run_from_the_pipeline_or_any_step() {
 
     let step = compile(
         r#"
-        steps:
-          - { id: build, image: rust }
-          - { id: ship, image: helm, needs: [build], deploy: true }
-        "#,
+            steps:
+              - { id: build, image: rust }
+              - { id: ship, image: helm, needs: [build], deploy: true }
+            "#,
     );
     assert!(step.is_deploy());
     assert_eq!(step.deploy_steps(), ["ship"]);
@@ -498,9 +498,9 @@ fn deploy_marks_a_run_from_the_pipeline_or_any_step() {
 fn deploy_on_a_gate_step_is_rejected() {
     match compile_yaml(
         r#"
-        steps:
-          - { id: approve, gate: manual, deploy: true }
-        "#,
+            steps:
+              - { id: approve, gate: manual, deploy: true }
+            "#,
     ) {
         Err(PipelineError::Validation(errs)) => {
             assert!(
@@ -515,10 +515,10 @@ fn deploy_on_a_gate_step_is_rejected() {
 #[test]
 fn deploy_on_an_invoke_marks_the_inlined_steps_but_not_gates() {
     let lib = r#"
-        steps:
-          - { id: approve, gate: manual }
-          - { id: ship, image: helm, needs: [approve] }
-    "#;
+            steps:
+              - { id: approve, gate: manual }
+              - { id: ship, image: helm, needs: [approve] }
+        "#;
     let marked_lib = lib.replacen("steps:", "deploy: true\n            steps:", 1);
     for (caller, libs) in [
         (

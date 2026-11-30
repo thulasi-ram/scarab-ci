@@ -173,20 +173,20 @@ fn a_timeout_past_the_drain_token_ceiling_is_refused_and_the_ceiling_is_not() {
 fn optional_name_parses_and_defaults_to_none() {
     let named = compile(
         r#"
-        name: Continuous Integration
-        steps:
-          - id: build
-            image: ghcr.io/acme/build@sha256:aaaa
-        "#,
+            name: Continuous Integration
+            steps:
+              - id: build
+                image: ghcr.io/acme/build@sha256:aaaa
+            "#,
     );
     assert_eq!(named.name.as_deref(), Some("Continuous Integration"));
 
     let unnamed = compile(
         r#"
-        steps:
-          - id: build
-            image: ghcr.io/acme/build@sha256:aaaa
-        "#,
+            steps:
+              - id: build
+                image: ghcr.io/acme/build@sha256:aaaa
+            "#,
     );
     assert_eq!(
         unnamed.name, None,
@@ -198,15 +198,15 @@ fn optional_name_parses_and_defaults_to_none() {
 fn step_security_request_parses_and_round_trips() {
     let ir = compile(
         r#"
-        ir_version: 1
-        steps:
-          - id: deploy
-            image: ghcr.io/acme/deployer@sha256:aaaa
-            security:
-              run_as_root: true
-              privileged: true
-              add_capabilities: [NET_ADMIN]
-        "#,
+            ir_version: 1
+            steps:
+              - id: deploy
+                image: ghcr.io/acme/deployer@sha256:aaaa
+                security:
+                  run_as_root: true
+                  privileged: true
+                  add_capabilities: [NET_ADMIN]
+            "#,
     );
     let sec = ir.steps[0].security.as_ref().unwrap();
     assert!(sec.run_as_root && sec.privileged);
@@ -269,16 +269,16 @@ fn run_as_user_cannot_contradict_run_as_root_or_be_set_on_a_gate() {
 fn placement_fields_parse_and_round_trip() {
     let ir = compile(
         r#"
-        ir_version: 1
-        steps:
-          - id: heavy
-            image: busybox
-            placement_profiles: [arm64, critical]
-            resources: { cpu_millis: 8000, memory_mib: 16384 }
-            k8s_overlay:
-              spec:
-                schedulerName: my-scheduler
-        "#,
+            ir_version: 1
+            steps:
+              - id: heavy
+                image: busybox
+                placement_profiles: [arm64, critical]
+                resources: { cpu_millis: 8000, memory_mib: 16384 }
+                k8s_overlay:
+                  spec:
+                    schedulerName: my-scheduler
+            "#,
     );
     let s = &ir.steps[0];
     assert_eq!(
@@ -320,9 +320,9 @@ fn empty_placement_profile_name_is_rejected() {
 fn retention_profile_rides_into_the_ir_and_an_empty_name_is_rejected() {
     let ir = compile(
         r#"
-        retention_profile: keep-longer
-        steps: [{ id: a, image: busybox }]
-        "#,
+            retention_profile: keep-longer
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert_eq!(ir.retention_profile.as_deref(), Some("keep-longer"));
     let json = serde_json::to_string(&ir).unwrap();
@@ -392,11 +392,11 @@ fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
 fn gate_may_not_request_security() {
     let errs = errors(
         r#"
-        steps:
-          - id: g
-            gate: manual
-            security: { privileged: true }
-        "#,
+            steps:
+              - id: g
+                gate: manual
+                security: { privileged: true }
+            "#,
     );
     assert!(errs.iter().any(|e| e.contains("must not set `security`")));
 }
@@ -405,11 +405,11 @@ fn gate_may_not_request_security() {
 fn empty_capability_name_is_rejected() {
     let errs = errors(
         r#"
-        steps:
-          - id: s
-            image: busybox
-            security: { add_capabilities: [""] }
-        "#,
+            steps:
+              - id: s
+                image: busybox
+                security: { add_capabilities: [""] }
+            "#,
     );
     assert!(errs.iter().any(|e| e.contains("non-empty capability")));
 }

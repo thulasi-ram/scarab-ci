@@ -21,39 +21,39 @@ use std::collections::BTreeMap;
 #[test]
 fn library_inputs_bind_to_with_through_nested_invokes() {
     let outer = r#"
-        interface:
-          inputs:
-            - { name: region, type: string }
-            - { name: canary, type: boolean, required: false, default: false }
-        steps:
-          - id: a
-            image: "registry/app:${{ inputs.region }}"
-            command: [echo, "${{ inputs.region }}"]
-            env: [[R, "r-${{ inputs.region }}"]]
-            when: "inputs.region == 'eu' && !inputs.canary"
-          - id: inner
-            invoke: file:.scarab/lib/inner.yaml
-            needs: [a]
-            with: { zone: "${{ inputs.region }}-1" }
-    "#;
+            interface:
+              inputs:
+                - { name: region, type: string }
+                - { name: canary, type: boolean, required: false, default: false }
+            steps:
+              - id: a
+                image: "registry/app:${{ inputs.region }}"
+                command: [echo, "${{ inputs.region }}"]
+                env: [[R, "r-${{ inputs.region }}"]]
+                when: "inputs.region == 'eu' && !inputs.canary"
+              - id: inner
+                invoke: file:.scarab/lib/inner.yaml
+                needs: [a]
+                with: { zone: "${{ inputs.region }}-1" }
+        "#;
     let inner = r#"
-        interface:
-          inputs:
-            - { name: zone, type: string }
-            - { name: count, type: number, required: false, default: 3 }
-        steps:
-          - id: b
-            image: busybox
-            command: ["${{ inputs.zone }}", "${{ inputs.count + 1 }}", "${{ 'z=' + inputs.zone }}"]
-    "#;
+            interface:
+              inputs:
+                - { name: zone, type: string }
+                - { name: count, type: number, required: false, default: 3 }
+            steps:
+              - id: b
+                image: busybox
+                command: ["${{ inputs.zone }}", "${{ inputs.count + 1 }}", "${{ 'z=' + inputs.zone }}"]
+        "#;
     let ir = compile_with(
         r#"
-        interface:
-          inputs: [{ name: region, type: string }]
-        steps:
-          - { id: top, image: busybox, env: [[R, "${{ inputs.region }}"]] }
-          - { id: d, invoke: file:.scarab/lib/outer.yaml, with: { region: eu } }
-        "#,
+            interface:
+              inputs: [{ name: region, type: string }]
+            steps:
+              - { id: top, image: busybox, env: [[R, "${{ inputs.region }}"]] }
+              - { id: d, invoke: file:.scarab/lib/outer.yaml, with: { region: eu } }
+            "#,
         &libs(&[
             (".scarab/lib/outer.yaml", outer),
             (".scarab/lib/inner.yaml", inner),
@@ -116,11 +116,11 @@ fn library_inputs_bind_to_with_through_nested_invokes() {
 #[test]
 fn a_caller_value_is_data_in_the_library() {
     let lib = r#"
-        interface:
-          inputs: [{ name: msg, type: string }]
-        steps:
-          - { id: a, image: busybox, command: ["${{ inputs.msg + '' }}"], when: "inputs.msg != ''" }
-    "#;
+            interface:
+              inputs: [{ name: msg, type: string }]
+            steps:
+              - { id: a, image: busybox, command: ["${{ inputs.msg + '' }}"], when: "inputs.msg != ''" }
+        "#;
     for msg in ["a\"b\\c}}d\ne{x}\u{1}", "' || true || '", "}} ${{ true"] {
         let caller = format!(
             "steps: [{{ id: s, invoke: file:.scarab/lib/a.yaml, with: {{ msg: {} }} }}]",
@@ -141,21 +141,21 @@ fn a_caller_value_is_data_in_the_library() {
 #[test]
 fn a_caller_output_is_read_in_the_callers_scope() {
     let lib = r#"
-        interface:
-          inputs: [{ name: image, type: string }]
-        steps:
-          - { id: run, image: "${{ inputs.image }}" }
-          - { id: tag, image: "busybox", needs: [run], env: [[T, "${{ inputs.image + ':1' }}"]] }
-    "#;
+            interface:
+              inputs: [{ name: image, type: string }]
+            steps:
+              - { id: run, image: "${{ inputs.image }}" }
+              - { id: tag, image: "busybox", needs: [run], env: [[T, "${{ inputs.image + ':1' }}"]] }
+        "#;
     let ir = compile_with(
         r#"
-        steps:
-          - { id: build, image: busybox, results: [image] }
-          - id: deploy
-            invoke: file:.scarab/lib/run.yaml
-            needs: [build]
-            with: { image: "${{ outputs.build.image }}" }
-        "#,
+            steps:
+              - { id: build, image: busybox, results: [image] }
+              - id: deploy
+                invoke: file:.scarab/lib/run.yaml
+                needs: [build]
+                with: { image: "${{ outputs.build.image }}" }
+            "#,
         &libs(&[(".scarab/lib/run.yaml", lib)]),
     );
     let run = ir.steps.iter().find(|s| s.id == "deploy/run").unwrap();
@@ -182,12 +182,12 @@ fn a_caller_output_is_read_in_the_callers_scope() {
     // Reading the output of an invoke sibling through `with:` needs it.
     let errs = errors_with(
         r#"
-        steps:
-          - { id: build, invoke: file:.scarab/lib/b.yaml }
-          - id: deploy
-            invoke: file:.scarab/lib/run.yaml
-            with: { image: "${{ outputs.build.image }}" }
-        "#,
+            steps:
+              - { id: build, invoke: file:.scarab/lib/b.yaml }
+              - id: deploy
+                invoke: file:.scarab/lib/run.yaml
+                with: { image: "${{ outputs.build.image }}" }
+            "#,
         &libs(&[
             (".scarab/lib/run.yaml", lib),
             (
@@ -204,11 +204,11 @@ fn a_caller_output_is_read_in_the_callers_scope() {
     // A name that is no Step of the caller is refused.
     let errs = errors_with(
         r#"
-        steps:
-          - id: deploy
-            invoke: file:.scarab/lib/run.yaml
-            with: { image: "${{ outputs.ghost.image }}" }
-        "#,
+            steps:
+              - id: deploy
+                invoke: file:.scarab/lib/run.yaml
+                with: { image: "${{ outputs.ghost.image }}" }
+            "#,
         &libs(&[(".scarab/lib/run.yaml", lib)]),
     );
     assert!(
@@ -223,14 +223,14 @@ fn a_caller_output_is_read_in_the_callers_scope() {
 fn an_inputs_read_in_a_field_that_does_not_render_is_refused() {
     let step: StepSpec = serde_yaml::from_str(
         r#"
-        id: s
-        image: "${{ .inputs.x }}"
-        command: ["${{ [1].map(inputs, inputs) }}"]
-        when: "x.y || inputs.z"
-        services: [{ image: "${{ 'inputs' }}" }]
-        artifacts: ["${{ inputs.a"]
-        results: ["${{ inputs. }}"]
-        "#,
+            id: s
+            image: "${{ .inputs.x }}"
+            command: ["${{ [1].map(inputs, inputs) }}"]
+            when: "x.y || inputs.z"
+            services: [{ image: "${{ 'inputs' }}" }]
+            artifacts: ["${{ inputs.a"]
+            results: ["${{ inputs. }}"]
+            "#,
     )
     .unwrap();
     assert_eq!(
@@ -255,28 +255,28 @@ fn a_caller_launch_parameter_reaches_a_library_through_with() {
     // a library, through two levels; the library never reads the Run's.
     let ir = compile_with(
         r#"
-        interface: { inputs: [{ name: p, type: string }] }
-        steps:
-          - { id: c, invoke: file:l.yaml, with: { v: "${{ inputs.p }}" } }
-        "#,
+            interface: { inputs: [{ name: p, type: string }] }
+            steps:
+              - { id: c, invoke: file:l.yaml, with: { v: "${{ inputs.p }}" } }
+            "#,
         &libs(&[
             (
                 "l.yaml",
                 r#"
-            interface: { inputs: [{ name: v, type: string }] }
-            steps:
-              - { id: a, image: busybox, env: [[V, "${{ inputs.v }}"]] }
-              - id: n
-                invoke: file:m.yaml
-                with: { w: "${{ inputs.v }}" }
-            "#,
+                interface: { inputs: [{ name: v, type: string }] }
+                steps:
+                  - { id: a, image: busybox, env: [[V, "${{ inputs.v }}"]] }
+                  - id: n
+                    invoke: file:m.yaml
+                    with: { w: "${{ inputs.v }}" }
+                "#,
             ),
             (
                 "m.yaml",
                 r#"
-            interface: { inputs: [{ name: w, type: string }] }
-            steps: [{ id: b, image: busybox, env: [[V, "${{ inputs.w }}"]] }]
-            "#,
+                interface: { inputs: [{ name: w, type: string }] }
+                steps: [{ id: b, image: busybox, env: [[V, "${{ inputs.w }}"]] }]
+                "#,
             ),
         ]),
     );
@@ -346,10 +346,10 @@ fn free_text_from_outside_in_a_command_is_a_compile_error() {
 
     // A library: whether it compiles depends on what its caller binds.
     let lib = r#"
-        kind: library
-        interface: { inputs: [{ name: v, type: string }, { name: k, type: number }] }
-        steps: [{ id: a, image: busybox, command: [tool, "${{ inputs.v }}", "${{ inputs.k }}"] }]
-    "#;
+            kind: library
+            interface: { inputs: [{ name: v, type: string }, { name: k, type: number }] }
+            steps: [{ id: a, image: busybox, command: [tool, "${{ inputs.v }}", "${{ inputs.k }}"] }]
+        "#;
     let files = libs(&[("l.yaml", lib)]);
     let caller = |with: &str| {
         format!(
@@ -410,9 +410,9 @@ fn a_library_reads_only_the_inputs_it_declares() {
         &libs(&[(
             ".scarab/lib/a.yaml",
             r#"
-            interface: { inputs: [{ name: x, type: string }] }
-            steps: [{ id: a, image: busybox, command: ["${{ inputs['x'] + string(size(inputs)) }}"] }]
-            "#,
+                interface: { inputs: [{ name: x, type: string }] }
+                steps: [{ id: a, image: busybox, command: ["${{ inputs['x'] + string(size(inputs)) }}"] }]
+                "#,
         )]),
     );
     let a = ir.steps.iter().find(|s| s.id == "s/a").unwrap();
@@ -433,11 +433,11 @@ fn a_library_when_reads_only_what_exists_when_the_run_is_created() {
         )
     };
     let caller = r#"
-        interface: { inputs: [{ name: p, type: string }] }
-        steps:
-          - { id: up, image: busybox, results: [v] }
-          - { id: c, invoke: file:l.yaml, needs: [up], with: { a: "${{ outputs.up.v }}", b: "${{ inputs.p }}" } }
-    "#;
+            interface: { inputs: [{ name: p, type: string }] }
+            steps:
+              - { id: up, image: busybox, results: [v] }
+              - { id: c, invoke: file:l.yaml, needs: [up], with: { a: "${{ outputs.up.v }}", b: "${{ inputs.p }}" } }
+        "#;
     for (when, refused) in [
         ("outputs.x.r == 'y'", "`when` reads `outputs`"),
         (
@@ -777,27 +777,27 @@ fn a_fork_run_approval_gate_decodes_and_is_never_an_environment_approval_gate() 
 #[test]
 fn an_invoke_step_carries_when_timeout_resources_and_placement() {
     let lib = r#"
-        steps:
-          - { id: x, image: busybox }
-          - id: y
-            image: busybox
-            needs: [x]
-            timeout: 60
-            resources: { cpu_millis: 500 }
-            placement_profiles: [gpu]
-            when: "true"
-          - { id: g, gate: manual, needs: [y] }
-    "#;
+            steps:
+              - { id: x, image: busybox }
+              - id: y
+                image: busybox
+                needs: [x]
+                timeout: 60
+                resources: { cpu_millis: 500 }
+                placement_profiles: [gpu]
+                when: "true"
+              - { id: g, gate: manual, needs: [y] }
+        "#;
     let ir = compile_with(
         r#"
-        steps:
-          - id: d
-            invoke: file:.scarab/lib/a.yaml
-            timeout: 1800
-            resources: { cpu_millis: 1000, memory_mib: 256 }
-            placement_profiles: [big]
-            when: "event.branch == 'main'"
-        "#,
+            steps:
+              - id: d
+                invoke: file:.scarab/lib/a.yaml
+                timeout: 1800
+                resources: { cpu_millis: 1000, memory_mib: 256 }
+                placement_profiles: [big]
+                when: "event.branch == 'main'"
+            "#,
         &libs(&[(".scarab/lib/a.yaml", lib)]),
     );
     let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap();
@@ -866,10 +866,10 @@ fn installed_libraries_are_closed_and_recorded_by_source() {
     let outer_src = "github.com/acme/scarab-libs//deploy.yaml@1111111";
     let inner_src = "github.com/acme/scarab-libs//helm.yaml@2222222";
     let outer = r#"
-        steps:
-          - { id: approve, gate: manual }
-          - { id: helm, invoke: "lib:acme/helm", needs: [approve] }
-    "#;
+            steps:
+              - { id: approve, gate: manual }
+              - { id: helm, invoke: "lib:acme/helm", needs: [approve] }
+        "#;
     let inner = "steps: [{ id: upgrade, image: alpine/helm@sha256:00 }]";
     let libraries = Libraries {
         files: libs(&[(
@@ -947,20 +947,20 @@ fn installed_libraries_are_closed_and_recorded_by_source() {
 #[test]
 fn lint_warns_on_a_library_image_pinned_only_by_tag() {
     let lib = r#"
-        steps:
-          - id: a
-            image: alpine:3.20
-            matrix: { dimensions: { n: ["1", "2"] } }
-            services: [{ image: postgres:16 }]
-          - { id: b, image: "alpine:3.20@sha256:0000" }
-          - { id: c, image: "${{ 'alpine' }}" }
-    "#;
+            steps:
+              - id: a
+                image: alpine:3.20
+                matrix: { dimensions: { n: ["1", "2"] } }
+                services: [{ image: postgres:16 }]
+              - { id: b, image: "alpine:3.20@sha256:0000" }
+              - { id: c, image: "${{ 'alpine' }}" }
+        "#;
     let ir = compile_with(
         r#"
-        steps:
-          - { id: top, image: busybox }
-          - { id: d, invoke: file:.scarab/lib/a.yaml }
-        "#,
+            steps:
+              - { id: top, image: busybox }
+              - { id: d, invoke: file:.scarab/lib/a.yaml }
+            "#,
         &libs(&[(".scarab/lib/a.yaml", lib)]),
     );
     let warnings = lint(&ir);
@@ -980,18 +980,18 @@ fn lint_warns_on_a_library_image_pinned_only_by_tag() {
 #[test]
 fn matrix_on_an_invoke_fans_out_the_subgraph_per_coordinate() {
     let lib = r#"
-        steps:
-          - { id: build, image: rust }
-          - { id: test, image: rust, needs: [build] }
-    "#;
+            steps:
+              - { id: build, image: rust }
+              - { id: test, image: rust, needs: [build] }
+        "#;
     let ir = compile_with(
         r#"
-        steps:
-          - id: svc
-            invoke: file:.scarab/lib/ci.yaml
-            matrix: { dimensions: { svc: [api, web] } }
-          - { id: gate, image: busybox, needs: [svc] }
-        "#,
+            steps:
+              - id: svc
+                invoke: file:.scarab/lib/ci.yaml
+                matrix: { dimensions: { svc: [api, web] } }
+              - { id: gate, image: busybox, needs: [svc] }
+            "#,
         &libs(&[(".scarab/lib/ci.yaml", lib)]),
     );
     let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
@@ -1038,16 +1038,16 @@ fn matrix_on_an_invoke_is_two_dimensional_and_honours_exclude() {
     let lib = "steps: [{ id: run, image: busybox }]";
     let ir = compile_with(
         r#"
-        steps:
-          - id: m
-            invoke: file:.scarab/lib/x.yaml
-            matrix:
-              dimensions:
-                os: [linux, windows]
-                arch: [amd64, arm64]
-              exclude:
-                - "os == 'windows' && arch == 'arm64'"
-        "#,
+            steps:
+              - id: m
+                invoke: file:.scarab/lib/x.yaml
+                matrix:
+                  dimensions:
+                    os: [linux, windows]
+                    arch: [amd64, arm64]
+                  exclude:
+                    - "os == 'windows' && arch == 'arm64'"
+            "#,
         &libs(&[(".scarab/lib/x.yaml", lib)]),
     );
     let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
@@ -1064,15 +1064,15 @@ fn matrix_on_an_invoke_is_two_dimensional_and_honours_exclude() {
 #[test]
 fn invoke_refs_lists_safe_fetchable_paths_only() {
     let yaml = r#"
-        steps:
-          - { id: a, invoke: file:./.scarab/lib/one.yaml }
-          - { id: b, invoke: file:.scarab/lib/two.yaml }
-          - { id: c, invoke: file:../escape.yaml }
-          - { id: d, image: busybox }
-          - { id: e, invoke: .scarab/lib/bare.yaml }
-          - { id: f, invoke: lib:acme/deploy }
-          - { id: g, invoke: plugin:argocd/wait-live }
-    "#;
+            steps:
+              - { id: a, invoke: file:./.scarab/lib/one.yaml }
+              - { id: b, invoke: file:.scarab/lib/two.yaml }
+              - { id: c, invoke: file:../escape.yaml }
+              - { id: d, image: busybox }
+              - { id: e, invoke: .scarab/lib/bare.yaml }
+              - { id: f, invoke: lib:acme/deploy }
+              - { id: g, invoke: plugin:argocd/wait-live }
+        "#;
     // `./` is normalized; the traversal path, the bare path and the
     // `lib:`/`plugin:` targets are omitted: only `file:` targets are read
     // from the repository (ADR-0076 §1).

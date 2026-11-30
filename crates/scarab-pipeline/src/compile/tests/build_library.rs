@@ -15,13 +15,13 @@ use std::collections::BTreeMap;
 
 /// A one-Step library whose Step runs in the sandbox.
 const SANDBOXED_LIB: &str = r#"
-    kind: library
-    steps:
-      - id: run
-        image: "moby/buildkit:rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c"
-        command: [buildctl-daemonless.sh, build]
-        security: { sandbox: rootless-buildkit }
-    "#;
+        kind: library
+        steps:
+          - id: run
+            image: "moby/buildkit:rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c"
+            command: [buildctl-daemonless.sh, build]
+            security: { sandbox: rootless-buildkit }
+        "#;
 
 /// The sandbox is a fixed Pod shape: an ADR-0039 grant beside it, or a
 /// gate asking for it or for `registry_auth`, does not compile.
@@ -136,26 +136,26 @@ fn the_build_library_compiles_to_a_credential_free_build_and_a_push() {
         compile_with_libraries(
             &format!(
                 r#"
-        on: {{ push: {{}} }}
-        steps:
-          - {{ id: src, image: busybox, command: [echo] }}
-          - id: image
-            invoke: lib:scarab-ci::image::build
-            needs: [src]
-            placement_profiles: {placement}
-            with:
-              image: "registry.example/app:${{{{ event.sha }}}}"
-              push: "true"
-              build_args: "A=1\nB_2=two words\n"
-              cache: s3
-              cache_bucket: acme-cache
-              cache_region: ap-south-1
-          - id: deploy
-            image: busybox
-            needs: [image]
-            env:
-              - [PUSHED, "${{{{ outputs.image.push }}}}"]
-        "#
+            on: {{ push: {{}} }}
+            steps:
+              - {{ id: src, image: busybox, command: [echo] }}
+              - id: image
+                invoke: lib:scarab-ci::image::build
+                needs: [src]
+                placement_profiles: {placement}
+                with:
+                  image: "registry.example/app:${{{{ event.sha }}}}"
+                  push: "true"
+                  build_args: "A=1\nB_2=two words\n"
+                  cache: s3
+                  cache_bucket: acme-cache
+                  cache_region: ap-south-1
+              - id: deploy
+                image: busybox
+                needs: [image]
+                env:
+                  - [PUSHED, "${{{{ outputs.image.push }}}}"]
+            "#
             ),
             &with_build_library(),
         )
@@ -304,14 +304,14 @@ fn a_placement_profile_list_on_an_invoke_reaches_every_inlined_step() {
 fn a_placement_profile_map_on_an_invoke_routes_each_list_to_its_step() {
     let ir = compile_with(
         r#"
-        steps:
-          - id: p
-            invoke: file:.scarab/lib/p.yaml
-            placement_profiles:
-              image: [arm64-builders, build-cache]
-              push: [ecr-push]
-              inner: [small]
-        "#,
+            steps:
+              - id: p
+                invoke: file:.scarab/lib/p.yaml
+                placement_profiles:
+                  image: [arm64-builders, build-cache]
+                  push: [ecr-push]
+                  inner: [small]
+            "#,
         &per_step_libs(),
     );
     let step = |id: &str| ir.steps.iter().find(|s| s.id == id).unwrap();
@@ -572,19 +572,19 @@ fn the_build_library_refuses_inputs_that_leave_the_workspace_or_add_options() {
     // What the rules let through.
     let ok = compile_with_libraries(
         r#"
-        steps:
-          - id: image
-            invoke: lib:scarab-ci::image::build
-            with:
-              image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:v1.2.3
-              context: services/app
-              dockerfile: build/Dockerfile
-              build_args: "VERSION=1.2.3\nNOTE=a b=c"
-              cache: s3
-              cache_bucket: acme-cache
-              cache_region: ap-south-1
-              cache_name: app/main
-        "#,
+            steps:
+              - id: image
+                invoke: lib:scarab-ci::image::build
+                with:
+                  image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/app:v1.2.3
+                  context: services/app
+                  dockerfile: build/Dockerfile
+                  build_args: "VERSION=1.2.3\nNOTE=a b=c"
+                  cache: s3
+                  cache_bucket: acme-cache
+                  cache_region: ap-south-1
+                  cache_name: app/main
+            "#,
         &with_build_library(),
     );
     assert!(ok.is_ok(), "{ok:?}");
@@ -621,16 +621,16 @@ fn the_build_library_refuses_buildkit_build_args() {
     }
     let ir = compile_with_libraries(
         r#"
-        on: { push: {} }
-        steps:
-          - { id: meta, image: busybox, command: [echo] }
-          - id: image
-            invoke: lib:scarab-ci::image::build
-            needs: [meta]
-            with:
-              image: registry.example/app:1
-              build_args: "${{ outputs.meta.args }}"
-        "#,
+            on: { push: {} }
+            steps:
+              - { id: meta, image: busybox, command: [echo] }
+              - id: image
+                invoke: lib:scarab-ci::image::build
+                needs: [meta]
+                with:
+                  image: registry.example/app:1
+                  build_args: "${{ outputs.meta.args }}"
+            "#,
         &with_build_library(),
     )
     .unwrap();
@@ -748,18 +748,18 @@ fn the_push_step_receives_the_layout_and_digest_the_build_step_reported() {
 fn the_build_library_refuses_a_branch_name_that_adds_buildctl_options_at_launch() {
     let ir = compile_with_libraries(
         r#"
-        on: { push: {} }
-        steps:
-          - id: image
-            invoke: lib:scarab-ci::image::build
-            with:
-              image: "registry.example/app:${{ event.branch }}"
-              push: "true"
-              cache: s3
-              cache_bucket: acme-cache
-              cache_region: ap-south-1
-              cache_name: "app/${{ event.branch }}"
-        "#,
+            on: { push: {} }
+            steps:
+              - id: image
+                invoke: lib:scarab-ci::image::build
+                with:
+                  image: "registry.example/app:${{ event.branch }}"
+                  push: "true"
+                  cache: s3
+                  cache_bucket: acme-cache
+                  cache_region: ap-south-1
+                  cache_name: "app/${{ event.branch }}"
+            "#,
         &with_build_library(),
     )
     .unwrap();

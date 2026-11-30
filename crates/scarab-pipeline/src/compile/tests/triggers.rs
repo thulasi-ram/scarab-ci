@@ -10,13 +10,13 @@ use serde_json::json;
 fn on_triggers_compile_and_match_by_kind_and_predicate() {
     let ir = compile(
         r#"
-        on:
-          push:
-            when: "event.branch == 'main'"
-          pull_request: {}
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            on:
+              push:
+                when: "event.branch == 'main'"
+              pull_request: {}
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
 
     let on_main = json!({ "event": { "branch": "main" } });
@@ -38,12 +38,12 @@ fn on_triggers_compile_and_match_by_kind_and_predicate() {
 fn bad_trigger_predicate_fails_at_submit() {
     let diags = errors(
         r#"
-        on:
-          push:
-            when: "1 +"
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            on:
+              push:
+                when: "1 +"
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     assert!(
         diags.iter().any(|d| d.contains("trigger `push`")),
@@ -55,16 +55,16 @@ fn bad_trigger_predicate_fails_at_submit() {
 fn a_cron_trigger_takes_one_schedule_or_a_list() {
     let one = compile(
         r#"
-        on: { cron: { schedule: "0 2 * * *" } }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            on: { cron: { schedule: "0 2 * * *" } }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert_eq!(cron_schedules(&one), ["0 2 * * *"]);
     let many = compile(
         r#"
-        on: { cron: { schedule: ["@hourly", "30 6 * * mon"] } }
-        steps: [{ id: a, image: busybox }]
-        "#,
+            on: { cron: { schedule: ["@hourly", "30 6 * * mon"] } }
+            steps: [{ id: a, image: busybox }]
+            "#,
     );
     assert_eq!(cron_schedules(&many), ["@hourly", "30 6 * * mon"]);
     // The schedule survives the IR's own round trip (a Run stores it).
@@ -78,9 +78,9 @@ fn schedules_are_read_from_a_file_that_does_not_compile() {
     // The steps are wrong, the `on:` block is not: the schedule index
     // keeps the schedule, and each fire records the compile failure.
     let yaml = r#"
-        on: { cron: { schedule: [" @hourly", "0 2 * * *", "*/1 * * * *", "nope"] } }
-        steps: [{ id: a }]
-        "#;
+            on: { cron: { schedule: [" @hourly", "0 2 * * *", "*/1 * * * *", "nope"] } }
+            steps: [{ id: a }]
+            "#;
     assert_eq!(cron_schedules_of(yaml), ["0 2 * * *", "@hourly"]);
     assert!(cron_schedules_of("kind: library\non: { cron: { schedule: \"@daily\" } }").is_empty());
     assert!(cron_schedules_of(": not yaml").is_empty());
@@ -145,13 +145,13 @@ fn an_upstream_trigger_names_a_pipeline_and_known_endings() {
 fn an_upstream_trigger_matches_its_pipeline_and_endings_only() {
     let ir = compile(
         r#"
-        on:
-          upstream:
-            pipeline: ci
-            when: "event.branch == 'main'"
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            on:
+              upstream:
+                pipeline: ci
+                when: "event.branch == 'main'"
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     let ctx = |pipeline: &str, status: &str, branch: &str| json!({ "event": { "pipeline": pipeline, "status": status, "branch": branch } });
     assert!(matches_trigger(&ir, "upstream", &ctx("ci", "succeeded", "main")).unwrap());
@@ -181,7 +181,7 @@ fn bad_cel_in_when_or_interpolation_fails_at_submit() {
 const PATH_FILTER: &str = r#"
 on:
   push:
-when: 'event.changed_paths.exists(p, p.startsWith("docker/ci-tools/"))'
+    when: 'event.changed_paths.exists(p, p.startsWith("docker/ci-tools/"))'
 steps:
   - { id: build, image: busybox }
 "#;
@@ -235,7 +235,7 @@ fn the_rest_of_a_when_still_decides_alone_when_it_can() {
         r#"
 on:
   push:
-when: 'event.branch == "main" && event.changed_paths.exists(p, p.startsWith("docker/"))'
+    when: 'event.branch == "main" && event.changed_paths.exists(p, p.startsWith("docker/"))'
 steps:
   - { id: build, image: busybox }
 "#,
@@ -257,7 +257,7 @@ steps:
         r#"
 on:
   push:
-when: 'event.nope == "x" && event.changed_paths.size() >= 0'
+    when: 'event.nope == "x" && event.changed_paths.size() >= 0'
 steps:
   - { id: build, image: busybox }
 "#,
@@ -271,7 +271,7 @@ fn a_when_that_does_not_read_the_paths_is_unaffected() {
         r#"
 on:
   push:
-when: "event.branch == 'main'"
+    when: "event.branch == 'main'"
 steps:
   - { id: build, image: busybox }
 "#,
@@ -292,8 +292,8 @@ fn a_step_when_follows_the_same_rule() {
 on: { push: {} }
 steps:
   - id: image
-image: busybox
-when: 'event.changed_paths.exists(p, p.startsWith("docker/ci-tools/"))'
+    image: busybox
+    when: 'event.changed_paths.exists(p, p.startsWith("docker/ci-tools/"))'
   - { id: test, image: busybox }
 "#,
     );
@@ -344,7 +344,7 @@ fn a_when_that_indexes_an_unknown_path_list_still_matches() {
         r#"
 on:
   push:
-when: 'event.changed_paths[0].startsWith("src/")'
+    when: 'event.changed_paths[0].startsWith("src/")'
 steps:
   - { id: scan, image: busybox }
 "#,

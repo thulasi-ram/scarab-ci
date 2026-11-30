@@ -13,26 +13,26 @@ const PIPELINE_0_3_2: &str = r#"
 on: { push: {} }
 steps:
   - id: checkout
-invoke: lib:scarab-ci::source::clone
+    invoke: lib:scarab-ci::source::clone
   - id: img
-needs: [checkout]
-when: "event.branch == 'main'"
-timeout: 1800
-retry: { on: failure, max: 2 }
-placement_profiles: [arm64, big]
-resources: { cpu_millis: 2000, memory_mib: 4096 }
-env: [[FOO, bar]]
-artifacts: ["*.txt"]
-build:
-  image: "ghcr.io/acme/app:${{ event.sha }}"
-  context: services/api
-  dockerfile: Dockerfile.prod
-  push: true
+    needs: [checkout]
+    when: "event.branch == 'main'"
+    timeout: 1800
+    retry: { on: failure, max: 2 }
+    placement_profiles: [arm64, big]
+    resources: { cpu_millis: 2000, memory_mib: 4096 }
+    env: [[FOO, bar]]
+    artifacts: ["*.txt"]
+    build:
+      image: "ghcr.io/acme/app:${{ event.sha }}"
+      context: services/api
+      dockerfile: Dockerfile.prod
+      push: true
   - id: deploy
-image: alpine:3.20
-needs: [img]
-env: [[BUILT, "${{ outputs.img.image }}"]]
-command: [sh, -c, 'echo "$BUILT"']
+    image: alpine:3.20
+    needs: [img]
+    env: [[BUILT, "${{ outputs.img.image }}"]]
+    command: [sh, -c, 'echo "$BUILT"']
 "#;
 
 /// A 0.3.2 `build:` Step gets one diagnostic, and nothing else in the
@@ -137,9 +137,9 @@ fn missing_clone_on_push_pipeline_lints_but_compiles() {
     // The lint fires — and compilation still SUCCEEDS (non-fatal).
     let ir = compile(
         r#"
-        on: { push: {} }
-        steps: [{ id: build, image: busybox }]
-        "#,
+            on: { push: {} }
+            steps: [{ id: build, image: busybox }]
+            "#,
     );
     let warnings = lint(&ir);
     assert_eq!(warnings.len(), 1);
@@ -148,9 +148,9 @@ fn missing_clone_on_push_pipeline_lints_but_compiles() {
     // pull_request triggers warn too.
     let ir = compile(
         r#"
-        on: { pull_request: {} }
-        steps: [{ id: test, image: busybox }]
-        "#,
+            on: { pull_request: {} }
+            steps: [{ id: test, image: busybox }]
+            "#,
     );
     assert_eq!(lint(&ir).len(), 1);
 }
@@ -160,11 +160,11 @@ fn lint_is_quiet_with_a_clone_or_on_repo_less_triggers() {
     // A push pipeline WITH a checkout: quiet.
     let ir = compile_with_libraries(
         r#"
-        on: { push: {} }
-        steps:
-          - { id: checkout, invoke: lib:scarab-ci::source::clone }
-          - { id: build, image: busybox, needs: [checkout] }
-        "#,
+            on: { push: {} }
+            steps:
+              - { id: checkout, invoke: lib:scarab-ci::source::clone }
+              - { id: build, image: busybox, needs: [checkout] }
+            "#,
         &with_clone(),
     )
     .unwrap();
@@ -174,9 +174,9 @@ fn lint_is_quiet_with_a_clone_or_on_repo_less_triggers() {
     // may have no source.
     let ir = compile(
         r#"
-        on: { cron: { schedule: "@daily" } }
-        steps: [{ id: sweep, image: busybox }]
-        "#,
+            on: { cron: { schedule: "@daily" } }
+            steps: [{ id: sweep, image: busybox }]
+            "#,
     );
     assert!(lint(&ir).is_empty());
 
@@ -193,14 +193,14 @@ const REPLACEMENT: &str = "mark the step `deploy: true` and wait for your CD too
 fn deployment_requests_are_refused_naming_the_replacement() {
     let ds = errors(
         r#"
-        environment: prod
-        steps:
-          - id: bump
-            image: busybox
-            results: [version]
-            deployment_requests:
-              - { target: { source: argocd, id: web }, version: version }
-        "#,
+            environment: prod
+            steps:
+              - id: bump
+                image: busybox
+                results: [version]
+                deployment_requests:
+                  - { target: { source: argocd, id: web }, version: version }
+            "#,
     );
     assert!(
         ds.iter().any(|d| d.contains("`bump`")
@@ -215,14 +215,14 @@ fn deployment_requests_are_refused_naming_the_replacement() {
 fn a_deployment_gate_is_refused_once_naming_the_replacement() {
     let ds = errors(
         r#"
-        environment: prod
-        steps:
-          - { id: bump, image: busybox }
-          - id: live
-            gate: deployment
-            needs: [bump]
-            deployment: { step: bump }
-        "#,
+            environment: prod
+            steps:
+              - { id: bump, image: busybox }
+              - id: live
+                gate: deployment
+                needs: [bump]
+                deployment: { step: bump }
+            "#,
     );
     let hits: Vec<_> = ds.iter().filter(|d| d.contains("`live`")).collect();
     assert_eq!(hits.len(), 1, "one diagnostic for the gate, got: {ds:?}");
@@ -239,11 +239,11 @@ fn deployment_fields_on_an_invoke_step_are_refused() {
     let lib = "steps: [{ id: bump, image: busybox }]";
     let ds = errors_with(
         r#"
-        steps:
-          - id: deploy
-            invoke: file:.scarab/lib/deploy.yaml
-            deployment_requests: []
-        "#,
+            steps:
+              - id: deploy
+                invoke: file:.scarab/lib/deploy.yaml
+                deployment_requests: []
+            "#,
         &libs(&[(".scarab/lib/deploy.yaml", lib)]),
     );
     assert!(

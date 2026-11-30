@@ -12,13 +12,13 @@ use serde_json::json;
 fn valid_diamond_dag_compiles_and_round_trips() {
     let ir = compile(
         r#"
-        ir_version: 1
-        steps:
-          - { id: a, image: busybox }
-          - { id: b, image: busybox, needs: [a] }
-          - { id: c, image: busybox, needs: [a] }
-          - { id: d, image: busybox, needs: [b, c] }
-        "#,
+            ir_version: 1
+            steps:
+              - { id: a, image: busybox }
+              - { id: b, image: busybox, needs: [a] }
+              - { id: c, image: busybox, needs: [a] }
+              - { id: d, image: busybox, needs: [b, c] }
+            "#,
     );
     assert_eq!(ir.ir_version, 1);
     assert_eq!(ir.steps.len(), 4);
@@ -39,14 +39,14 @@ fn ir_version_defaults_when_omitted() {
 fn matrix_expands_to_cartesian_product() {
     let ir = compile(
         r#"
-        steps:
-          - id: build
-            image: rust
-            matrix:
-              dimensions:
-                os: [linux, mac]
-                arch: [amd64, arm64]
-        "#,
+            steps:
+              - id: build
+                image: rust
+                matrix:
+                  dimensions:
+                    os: [linux, mac]
+                    arch: [amd64, arm64]
+            "#,
     );
     assert_eq!(ir.steps.len(), 4);
     // No compiled step keeps its matrix; ids are deterministic (keys sorted).
@@ -73,14 +73,14 @@ fn matrix_expands_to_cartesian_product() {
 fn a_matrix_value_containing_the_sidecar_separator_is_refused() {
     let diags = errors(
         r#"
-        steps:
-          - id: t
-            image: busybox
-            matrix:
-              dimensions:
-                v: ["1", "1]::service-0"]
-                os: [linux, mac]
-        "#,
+            steps:
+              - id: t
+                image: busybox
+                matrix:
+                  dimensions:
+                    v: ["1", "1]::service-0"]
+                    os: [linux, mac]
+            "#,
     );
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert!(
@@ -98,13 +98,13 @@ fn a_matrix_value_containing_the_sidecar_separator_is_refused() {
     // A value without the whole separator compiles.
     compile(
         r#"
-        steps:
-          - id: t
-            image: busybox
-            matrix:
-              dimensions:
-                v: ["a::b", "service-1", "x::service"]
-        "#,
+            steps:
+              - id: t
+                image: busybox
+                matrix:
+                  dimensions:
+                    v: ["a::b", "service-1", "x::service"]
+            "#,
     );
 }
 
@@ -112,16 +112,16 @@ fn a_matrix_value_containing_the_sidecar_separator_is_refused() {
 fn needs_on_a_matrixed_step_fans_into_all_instances() {
     let ir = compile(
         r#"
-        steps:
-          - id: build
-            image: rust
-            matrix:
-              dimensions:
-                os: [linux, mac]
-          - id: release
-            image: busybox
-            needs: [build]
-        "#,
+            steps:
+              - id: build
+                image: rust
+                matrix:
+                  dimensions:
+                    os: [linux, mac]
+              - id: release
+                image: busybox
+                needs: [build]
+            "#,
     );
     let release = ir.steps.iter().find(|s| s.id == "release").unwrap();
     assert_eq!(
@@ -134,11 +134,11 @@ fn needs_on_a_matrixed_step_fans_into_all_instances() {
 fn cyclic_dependencies_are_rejected() {
     let diags = errors(
         r#"
-        steps:
-          - { id: a, image: busybox, needs: [c] }
-          - { id: b, image: busybox, needs: [a] }
-          - { id: c, image: busybox, needs: [b] }
-        "#,
+            steps:
+              - { id: a, image: busybox, needs: [c] }
+              - { id: b, image: busybox, needs: [a] }
+              - { id: c, image: busybox, needs: [b] }
+            "#,
     );
     assert!(
         diags.iter().any(|d| d.contains("cycle")),
@@ -159,13 +159,13 @@ fn dangling_needs_is_rejected() {
 fn empty_matrix_dimension_is_rejected() {
     let diags = errors(
         r#"
-        steps:
-          - id: build
-            image: rust
-            matrix:
-              dimensions:
-                os: []
-        "#,
+            steps:
+              - id: build
+                image: rust
+                matrix:
+                  dimensions:
+                    os: []
+            "#,
     );
     assert!(
         diags
@@ -179,16 +179,16 @@ fn empty_matrix_dimension_is_rejected() {
 fn matrix_exclude_predicate_drops_combinations() {
     let ir = compile(
         r#"
-        steps:
-          - id: build
-            image: rust
-            matrix:
-              dimensions:
-                os: [linux, windows]
-                arch: [amd64, arm64]
-              exclude:
-                - "os == 'windows' && arch == 'arm64'"
-        "#,
+            steps:
+              - id: build
+                image: rust
+                matrix:
+                  dimensions:
+                    os: [linux, windows]
+                    arch: [amd64, arm64]
+                  exclude:
+                    - "os == 'windows' && arch == 'arm64'"
+            "#,
     );
     let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ir.steps.len(), 3, "one combo excluded, got {ids:?}");
@@ -204,19 +204,19 @@ fn matrix_exclude_predicate_drops_combinations() {
 fn matrix_exclude_reads_its_dimensions_and_is_capped() {
     let ir = compile(
         r#"
-        steps:
-          - id: t
-            image: rust
-            matrix:
-              dimensions:
-                a: ["1", "2", "3"]
-                b: [x, y]
-                c: [k]
-              exclude:
-                - "a == '1'"
-                - "c == 'k' && b == 'y' && int(a) > 2"
-                - "int(a) == 2 && b == 'x'"
-        "#,
+            steps:
+              - id: t
+                image: rust
+                matrix:
+                  dimensions:
+                    a: ["1", "2", "3"]
+                    b: [x, y]
+                    c: [k]
+                  exclude:
+                    - "a == '1'"
+                    - "c == 'k' && b == 'y' && int(a) > 2"
+                    - "int(a) == 2 && b == 'x'"
+            "#,
     );
     let ids: Vec<&str> = ir.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["t[a=2,b=y,c=k]", "t[a=3,b=x,c=k]"]);
@@ -283,11 +283,11 @@ fn matrix_exclude_reads_its_dimensions_and_is_capped() {
 fn excluded_steps_reports_when_false_steps() {
     let ir = compile(
         r#"
-        steps:
-          - { id: build, image: busybox }
-          - { id: deploy, image: busybox, needs: [build], when: "event.branch == 'main'" }
-          - { id: notify, image: busybox, needs: [deploy] }
-        "#,
+            steps:
+              - { id: build, image: busybox }
+              - { id: deploy, image: busybox, needs: [build], when: "event.branch == 'main'" }
+              - { id: notify, image: busybox, needs: [deploy] }
+            "#,
     );
 
     // On main the guard holds — nothing excluded.

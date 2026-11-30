@@ -211,12 +211,12 @@ fn dogfood_sample_compiles() {
 #[test]
 fn a_misspelled_key_is_a_parse_error_not_a_silent_no_op() {
     let yaml = r#"
-        steps:
-          - id: build
-            image: rust:1
-            resources:
-              cpu_milis: 500
-        "#;
+            steps:
+              - id: build
+                image: rust:1
+                resources:
+                  cpu_milis: 500
+            "#;
     let err = parse_error(yaml);
     assert!(err.contains("cpu_milis"), "{err}");
     assert!(err.contains("cpu_millis"), "names the key it meant: {err}");

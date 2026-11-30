@@ -10,14 +10,14 @@ use crate::step::{Retry, RetryOn};
 fn retry_survives_matrix_expansion() {
     let ir = compile(
         r#"
-        steps:
-          - id: test
-            image: busybox
-            retry: { max: 2 }
-            matrix:
-              dimensions:
-                os: [linux, mac]
-        "#,
+            steps:
+              - id: test
+                image: busybox
+                retry: { max: 2 }
+                matrix:
+                  dimensions:
+                    os: [linux, mac]
+            "#,
     );
     assert_eq!(ir.steps.len(), 2);
     for step in &ir.steps {
@@ -37,16 +37,16 @@ fn retry_survives_matrix_expansion() {
 fn sidecar_services_parse_with_a_ready_probe() {
     let ir = compile(
         r#"
-        steps:
-          - id: test
-            image: rust:1
-            command: [cargo, test]
-            services:
-              - image: postgres:16
-                env: { POSTGRES_PASSWORD: test }
-                ports: [5432]
-                ready: { tcp: 5432 }
-        "#,
+            steps:
+              - id: test
+                image: rust:1
+                command: [cargo, test]
+                services:
+                  - image: postgres:16
+                    env: { POSTGRES_PASSWORD: test }
+                    ports: [5432]
+                    ready: { tcp: 5432 }
+            "#,
     );
     let svcs = &ir.steps[0].services;
     assert_eq!(svcs.len(), 1);
@@ -63,12 +63,12 @@ fn sidecar_services_parse_with_a_ready_probe() {
 fn a_service_without_an_image_is_rejected() {
     match compile_yaml(
         r#"
-        steps:
-          - id: test
-            image: rust:1
-            services:
-              - env: { A: b }
-        "#,
+            steps:
+              - id: test
+                image: rust:1
+                services:
+                  - env: { A: b }
+            "#,
     ) {
         Err(PipelineError::Validation(errs)) => assert!(
             errs.iter().any(|e| e.contains("must name an `image`")),
@@ -82,12 +82,12 @@ fn a_service_without_an_image_is_rejected() {
 fn services_on_a_gate_step_are_rejected() {
     match compile_yaml(
         r#"
-        steps:
-          - id: approve
-            gate: manual
-            services:
-              - image: postgres:16
-        "#,
+            steps:
+              - id: approve
+                gate: manual
+                services:
+                  - image: postgres:16
+            "#,
     ) {
         Err(PipelineError::Validation(errs)) => assert!(
             errs.iter()
@@ -161,21 +161,21 @@ fn a_service_uid_follows_the_run_as_root_rule() {
 fn shared_services_parse_and_steps_opt_in_with_uses() {
     let ir = compile(
         r#"
-        services:
-          - name: db
-            image: postgres:16
-            env: { POSTGRES_PASSWORD: test }
-            ready: { tcp: 5432 }
-        steps:
-          - id: migrate
-            image: migrate:latest
-            uses: [db]
-            command: [migrate, up]
-          - id: test
-            image: rust:1
-            uses: [db]
-            needs: [migrate]
-        "#,
+            services:
+              - name: db
+                image: postgres:16
+                env: { POSTGRES_PASSWORD: test }
+                ready: { tcp: 5432 }
+            steps:
+              - id: migrate
+                image: migrate:latest
+                uses: [db]
+                command: [migrate, up]
+              - id: test
+                image: rust:1
+                uses: [db]
+                needs: [migrate]
+            "#,
     );
     assert_eq!(ir.services.len(), 1);
     assert_eq!(ir.services[0].name, "db");
@@ -193,14 +193,14 @@ fn shared_services_parse_and_steps_opt_in_with_uses() {
 fn uses_an_undeclared_service_is_rejected() {
     let errs = errors(
         r#"
-        services:
-          - name: db
-            image: postgres:16
-        steps:
-          - id: test
-            image: rust:1
-            uses: [cache]
-        "#,
+            services:
+              - name: db
+                image: postgres:16
+            steps:
+              - id: test
+                image: rust:1
+                uses: [cache]
+            "#,
     );
     assert!(
         errs.iter()
@@ -213,12 +213,12 @@ fn uses_an_undeclared_service_is_rejected() {
 fn a_shared_service_without_name_or_image_is_rejected() {
     let errs = errors(
         r#"
-        services:
-          - image: postgres:16
-          - name: cache
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            services:
+              - image: postgres:16
+              - name: cache
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     assert!(
         errs.iter().any(|e| e.contains("must set a `name`")),
@@ -235,12 +235,12 @@ fn a_shared_service_without_name_or_image_is_rejected() {
 fn duplicate_shared_service_names_are_rejected() {
     let errs = errors(
         r#"
-        services:
-          - { name: db, image: postgres:16 }
-          - { name: db, image: mysql:8 }
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            services:
+              - { name: db, image: postgres:16 }
+              - { name: db, image: mysql:8 }
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     assert!(
         errs.iter()
@@ -253,11 +253,11 @@ fn duplicate_shared_service_names_are_rejected() {
 fn a_non_dns_label_service_name_is_rejected() {
     let errs = errors(
         r#"
-        services:
-          - { name: My_DB, image: postgres:16 }
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            services:
+              - { name: My_DB, image: postgres:16 }
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     assert!(
         errs.iter().any(|e| e.contains("must be a DNS label")),
@@ -269,11 +269,11 @@ fn a_non_dns_label_service_name_is_rejected() {
 fn uses_on_a_gate_step_is_rejected() {
     let errs = errors(
         r#"
-        services:
-          - { name: db, image: postgres:16 }
-        steps:
-          - { id: g, gate: manual, uses: [db] }
-        "#,
+            services:
+              - { name: db, image: postgres:16 }
+            steps:
+              - { id: g, gate: manual, uses: [db] }
+            "#,
     );
     assert!(
         errs.iter()
@@ -286,13 +286,13 @@ fn uses_on_a_gate_step_is_rejected() {
 fn a_shared_service_bad_ready_probe_is_rejected() {
     let errs = errors(
         r#"
-        services:
-          - name: db
-            image: postgres:16
-            ready: { tcp: 5432, exec: [pg_isready] }
-        steps:
-          - { id: a, image: busybox }
-        "#,
+            services:
+              - name: db
+                image: postgres:16
+                ready: { tcp: 5432, exec: [pg_isready] }
+            steps:
+              - { id: a, image: busybox }
+            "#,
     );
     assert!(
         errs.iter()
