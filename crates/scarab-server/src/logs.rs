@@ -502,8 +502,6 @@ pub fn sidecar_stream_key(step: &StepId, index: usize) -> StepId {
     StepId(format!("{}::service-{index}", step.0))
 }
 
-pub use scarab_engine::tail_lease_resource;
-
 /// The tail lease a 0.6.x server took for the same stream; a reader of a
 /// stream with rows from 0.6.x checks it too.
 pub fn legacy_tail_lease_resource(run: &RunId, step: &StepId, attempt: &AttemptId) -> String {

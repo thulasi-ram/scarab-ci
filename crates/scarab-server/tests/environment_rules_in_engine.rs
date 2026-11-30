@@ -11,6 +11,7 @@
 //! Hermetic: in-memory Db, governance, Policies and forge, a fake clock and
 //! executor.
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -83,7 +84,16 @@ impl Stack {
             EnvironmentProjectEligibility::AllProjects,
         ));
         governance
-            .put_environment_protection("acme", "prod", &protection, "seed", 0)
+            .change_environment_governance(
+                EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &protection,
+                    expected: None,
+                },
+                "seed",
+                0,
+            )
             .await
             .unwrap();
         let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());

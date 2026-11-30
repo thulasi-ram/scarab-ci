@@ -9,6 +9,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -610,15 +611,17 @@ async fn a_reorder_plus_replace_and_a_wider_glob_still_need_a_step_up() {
     let (h, gov) = governed_in_memory().await;
     let (s, _soft) = amy(&h).await;
 
-    gov.put_environment_protection_expecting(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into(), "bob".into()],
-            allowed_refs: vec!["main".into()],
-            ..Default::default()
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into(), "bob".into()],
+                allowed_refs: vec!["main".into()],
+                ..Default::default()
+            },
+            expected: None,
         },
-        None,
         "seed",
         0,
     )

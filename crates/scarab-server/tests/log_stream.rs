@@ -996,7 +996,8 @@ async fn a_stream_does_not_end_while_the_log_is_still_being_stored() {
     let run = RunId("r1".into());
     let step = StepId("build".into());
     let attempt = AttemptId("a1".into());
-    let resource = scarab_server::log_tail::tail_lease_resource(&run, &step, &attempt);
+    let resource = scarab_engine::LogLease::Tail
+        .resource(&scarab_engine::LogStreamId::new(&run, &step, &attempt));
     assert_eq!(resource, "tail2:r1:build:a1");
     db.lease(&resource, "replica-a", 45_000).await.unwrap();
 

@@ -9,6 +9,7 @@
 
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -424,12 +425,15 @@ async fn a_token_approval_waits_for_its_owner() {
     let plain = at_gate(&h, &governance, "plain").await;
     let deploy = at_gate(&h, &governance, "deploy").await;
     governance
-        .put_environment_protection(
-            "acme",
-            "prod",
-            &EnvironmentProtectionRules {
-                approvers: vec!["amy".into()],
-                ..Default::default()
+        .change_environment_governance(
+            EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &EnvironmentProtectionRules {
+                    approvers: vec!["amy".into()],
+                    ..Default::default()
+                },
+                expected: None,
             },
             "seed",
             0,

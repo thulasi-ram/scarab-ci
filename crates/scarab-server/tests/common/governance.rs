@@ -4,6 +4,7 @@
 #![allow(dead_code)] // each test binary uses its own subset
 
 use scarab_db_postgres::PostgresDb;
+use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
     EnvironmentProtectionRules, OrgEnvironment, OrgEnvironmentStore,
@@ -41,10 +42,13 @@ pub async fn seed_project_overlay(
     if let EnvironmentProjectEligibility::Projects(mut projects) = env.eligibility {
         if !projects.iter().any(|p| p == project) {
             projects.push(project.into());
-            pg.put_environment_eligibility(
-                org,
-                name,
-                &EnvironmentProjectEligibility::Projects(projects),
+            pg.change_environment_governance(
+                EnvironmentGovernanceChange::Eligibility {
+                    org,
+                    environment: name,
+                    eligibility: &EnvironmentProjectEligibility::Projects(projects),
+                    expected: None,
+                },
                 "test",
                 0,
             )
@@ -58,7 +62,14 @@ pub async fn seed_project_overlay(
         project: project.into(),
         rules,
     };
-    pg.put_environment_project_overlay(&overlay, "test", 0)
-        .await
-        .unwrap();
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &overlay,
+            expected: None,
+        },
+        "test",
+        0,
+    )
+    .await
+    .unwrap();
 }

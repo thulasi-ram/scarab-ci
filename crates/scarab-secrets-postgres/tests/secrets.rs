@@ -77,12 +77,11 @@ async fn store_fetch_ciphertext_at_rest_and_scoping() {
     tdb.cleanup().await;
 }
 
-/// The Projects holding secrets in one Environment (git-bug d002a0c): read
-/// back from the flat scope keys, exact on the org and the Environment —
-/// `%` and `_` in a name are not wildcards, and Environment `prod/eu`'s
-/// secrets are not Environment `eu`'s.
+/// The scopes of one org (git-bug d002a0c): read back from the flat scope
+/// keys, exact on the org. `%` and `_` in a name are not wildcards, and
+/// Environment `prod/eu`'s secrets are not Environment `eu`'s.
 #[tokio::test]
-async fn environment_secret_projects_reads_exactly_one_environment() {
+async fn secret_scopes_reads_exactly_one_orgs_scopes() {
     let Some(tdb) = fresh_db().await else {
         eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
         return;
@@ -102,7 +101,7 @@ async fn environment_secret_projects_reads_exactly_one_environment() {
         env("acm%", "web", "prod"),
         repo_scope("prod"),
     ] {
-        for key in ["A", "B"] {
+        for key in ["B", "A"] {
             secrets
                 .put(
                     &scope,
@@ -115,37 +114,24 @@ async fn environment_secret_projects_reads_exactly_one_environment() {
                 .unwrap();
         }
     }
+    let keys = || vec!["A".to_string(), "B".to_string()];
+    // Repository defaults first, then each Project's Environments by
+    // Project and Environment; keys sorted.
     assert_eq!(
-        secrets
-            .environment_secret_projects("acme", "prod")
-            .await
-            .unwrap(),
-        ["api", "web"]
+        secrets.secret_scopes("acme").await.unwrap(),
+        [
+            (repo_scope("prod"), keys()),
+            (env("acme", "api", "prod"), keys()),
+            (env("acme", "jobs", "p_od"), keys()),
+            (env("acme", "web", "prod"), keys()),
+            (env("acme", "web", "prod/eu"), keys()),
+        ]
     );
     assert_eq!(
-        secrets
-            .environment_secret_projects("acme", "prod/eu")
-            .await
-            .unwrap(),
-        ["web"]
+        secrets.secret_scopes("acm%").await.unwrap(),
+        [(env("acm%", "web", "prod"), keys())]
     );
-    assert!(secrets
-        .environment_secret_projects("acme", "eu")
-        .await
-        .unwrap()
-        .is_empty());
-    assert!(secrets
-        .environment_secret_projects("acme", "p%od")
-        .await
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        secrets
-            .environment_secret_projects("acm%", "prod")
-            .await
-            .unwrap(),
-        ["web"]
-    );
+    assert!(secrets.secret_scopes("acm").await.unwrap().is_empty());
     tdb.cleanup().await;
 }
 
@@ -216,35 +202,23 @@ async fn org_environment_values_resolve_ahead_of_the_repo_default() {
         .await
         .unwrap()
         .is_empty());
-    // Not a Project's Environment scope.
+    // Each value under its own scope: the org's for the Environment is not
+    // a Project's, and `acm%`'s repository is not `acme`'s.
+    let role = || vec!["ROLE".to_string()];
     assert_eq!(
-        secrets.environment_secret_scopes("acme").await.unwrap(),
-        [("web".to_string(), "prod".to_string())]
-    );
-    assert_eq!(
-        secrets.project_secret_keys("acme").await.unwrap(),
+        secrets.secret_scopes("acme").await.unwrap(),
         [
-            ("web".to_string(), None, "ROLE".to_string()),
-            (
-                "web".to_string(),
-                Some("prod".to_string()),
-                "ROLE".to_string()
-            ),
+            (org_env("prod"), role()),
+            (repo_scope("web"), role()),
+            (run_in("web", "prod"), role()),
         ]
-    );
-    assert_eq!(
-        secrets
-            .org_environment_secret_environments("acme")
-            .await
-            .unwrap(),
-        ["prod"]
     );
     tdb.cleanup().await;
 }
 
-/// Every key an org's Projects hold, read in one pass: each repository
-/// default and each Project's value for an Environment, with no org value
-/// among them and nothing of another org, even when the org's name holds
+/// Every key an org holds, read in one pass: its own, its values for an
+/// Environment, each repository default and each Project's value for an
+/// Environment, with nothing of another org, even when the org's name holds
 /// `%` and `_` that a LIKE pattern would read as wildcards.
 #[tokio::test]
 async fn the_keys_of_an_orgs_projects_are_read_back_in_one_pass() {
@@ -294,33 +268,22 @@ async fn the_keys_of_an_orgs_projects_are_read_back_in_one_pass() {
     put(env("a_c%", "api", "prod_eu"), "EU_KEY").await;
     put(SecretScope::Org { org: "a_c%".into() }, "ORG_KEY").await;
 
-    let own = |project: &str, environment: Option<&str>, key: &str| {
-        (
-            project.to_string(),
-            environment.map(str::to_string),
-            key.to_string(),
-        )
+    let keys = |key: &str| vec![key.to_string()];
+    let org_env = |org: &str| SecretScope::OrgEnvironment {
+        org: org.into(),
+        environment: "prod_eu".into(),
     };
     assert_eq!(
-        secrets.project_secret_keys("a_c%").await.unwrap(),
+        secrets.secret_scopes("a_c%").await.unwrap(),
         [
-            own("api", Some("prod_eu"), "EU_KEY"),
-            own("web", None, "REPO_KEY"),
-            own("web", Some("prod"), "PROD_KEY"),
+            (SecretScope::Org { org: "a_c%".into() }, keys("ORG_KEY")),
+            (org_env("a_c%"), keys("ORG_ENV_KEY")),
+            (repo("a_c%", "web"), keys("REPO_KEY")),
+            (env("a_c%", "api", "prod_eu"), keys("EU_KEY")),
+            (env("a_c%", "web", "prod"), keys("PROD_KEY")),
         ]
     );
-    assert_eq!(
-        secrets
-            .org_environment_secret_environments("a_c%")
-            .await
-            .unwrap(),
-        ["prod_eu"]
-    );
-    assert!(secrets
-        .org_environment_secret_environments("a_c")
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(secrets.secret_scopes("a_c").await.unwrap().is_empty());
     tdb.cleanup().await;
 }
 

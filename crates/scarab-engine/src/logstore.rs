@@ -43,26 +43,14 @@ impl LogStreamId {
     }
 }
 
-/// The resource of a stream's tail lease (ADR-0051). A replica holds it
-/// while it reads the stream's source; every row it appends is fenced on
-/// its term. The `tail2:` prefix is new in 0.7, so a 0.7 tail never waits on
-/// a 0.6.x holder of the old `tail:` lease during a rollout. The store
-/// derives the same string from the stream id
-/// (`scarab_append_log_row` in migration 0099): keep the two in step.
-pub fn tail_lease_resource(run: &RunId, step: &StepId, attempt: &AttemptId) -> String {
-    match step.0.rsplit_once("::service-") {
-        Some((owner, index)) => format!("tail2:{}:{owner}:sidecar-{index}:{}", run.0, attempt.0),
-        None => format!("tail2:{}:{}:{}", run.0, step.0, attempt.0),
-    }
-}
-
 /// Which lease a writer of a stream holds. The store derives the lease's
 /// resource from the stream it appends to ([`LogLease::resource`]), so a
 /// writer holding one stream's lease cannot append to another stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LogLease {
-    /// The stream's tail lease ([`tail_lease_resource`]): a replica that
-    /// reads the stream's source.
+    /// The stream's tail lease (ADR-0051). A replica holds it while it
+    /// reads the stream's source; every row it appends is fenced on its
+    /// term.
     Tail,
     /// The lease of a writer that feeds the store directly (tests and
     /// tools): `append:<run>:<step>:<attempt>`. A reader of the log never
@@ -79,9 +67,23 @@ impl LogLease {
     }
 
     /// The lease resource of `stream` for this kind.
+    ///
+    /// The tail lease's `tail2:` prefix is new in 0.7, so a 0.7 tail never
+    /// waits on a 0.6.x holder of the old `tail:` lease during a rollout.
+    /// The store derives the same string from the stream id
+    /// (`scarab_append_log_row` in migration 0099): keep the two in step.
     pub fn resource(self, stream: &LogStreamId) -> String {
         match self {
-            LogLease::Tail => tail_lease_resource(&stream.run, &stream.step, &stream.attempt),
+            LogLease::Tail => match stream.step.0.rsplit_once("::service-") {
+                Some((owner, index)) => format!(
+                    "tail2:{}:{owner}:sidecar-{index}:{}",
+                    stream.run.0, stream.attempt.0
+                ),
+                None => format!(
+                    "tail2:{}:{}:{}",
+                    stream.run.0, stream.step.0, stream.attempt.0
+                ),
+            },
             LogLease::Append => format!(
                 "append:{}:{}:{}",
                 stream.run.0, stream.step.0, stream.attempt.0
@@ -535,9 +537,7 @@ impl crate::StepSpec {
             push(MountedValueKind::Secret, value.clone(), None, None);
         }
         if let Some(r) = &self.registry_auth {
-            for v in
-                registry_secret_values(r.registry_auth_json.as_deref(), r.derived_auth.as_ref())
-            {
+            for v in r.secret_values() {
                 push(MountedValueKind::RegistryAuth, v.into_bytes(), None, None);
             }
             if let Some(cred) = &r.derived_auth {
@@ -560,62 +560,9 @@ impl crate::StepSpec {
     }
 }
 
-/// The values in a registry credential that a log must never show: the
-/// dockerconfigjson itself, each `auth`, `password`, `identitytoken` and
-/// `registrytoken` in it, and the password half of each decoded `auth`; or
-/// the forge-derived token and the `auth` Scarab builds from it.
-pub fn registry_secret_values(
-    json: Option<&str>,
-    derived: Option<&crate::RegistryCredential>,
-) -> Vec<String> {
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let mut out = Vec::new();
-    if let Some(json) = json {
-        out.push(json.to_string());
-        let parsed: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-        if let Some(auths) = parsed.get("auths").and_then(|a| a.as_object()) {
-            for entry in auths.values() {
-                for key in ["auth", "password", "identitytoken", "registrytoken"] {
-                    if let Some(v) = entry.get(key).and_then(|v| v.as_str()) {
-                        out.push(v.to_string());
-                    }
-                }
-                let decoded = entry
-                    .get("auth")
-                    .and_then(|v| v.as_str())
-                    .and_then(|a| b64.decode(a).ok())
-                    .and_then(|d| String::from_utf8(d).ok());
-                if let Some((_, password)) = decoded.as_deref().and_then(|d| d.split_once(':')) {
-                    out.push(password.to_string());
-                }
-            }
-        }
-    }
-    if let Some(cred) = derived {
-        out.push(cred.token.clone());
-        out.push(b64.encode(format!("{}:{}", cred.username, cred.token)));
-    }
-    out.retain(|v| !v.is_empty());
-    out
-}
-
 /// How long after a unit settles (or its run ends) its ledger is kept at
 /// most, whatever its streams.
 pub const LEDGER_SETTLED_KEEP_MS: i64 = 3600 * 1000;
-
-/// The ledger sweep's wait after a unit's first failed revocation; it
-/// doubles with each failure up to [`LEDGER_REVOKE_BACKOFF_MAX_MS`].
-pub const LEDGER_REVOKE_BACKOFF_MS: i64 = 60 * 1000;
-pub const LEDGER_REVOKE_BACKOFF_MAX_MS: i64 = 3600 * 1000;
-
-/// The wait after `failures` failed revocations of a unit.
-pub fn ledger_revoke_backoff_ms(failures: i32) -> i64 {
-    let doublings = failures.saturating_sub(1).clamp(0, 16) as u32;
-    LEDGER_REVOKE_BACKOFF_MS
-        .saturating_mul(1 << doublings)
-        .min(LEDGER_REVOKE_BACKOFF_MAX_MS)
-}
 
 #[cfg(test)]
 mod tests {

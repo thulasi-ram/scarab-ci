@@ -141,7 +141,7 @@ impl OrgSecurityEventLog for CountsTheCounts {
 }
 
 /// A secret store that, once armed, holds the first two searches (each
-/// reads the repositories' keys once) until both have begun. A search runs
+/// reads the org's scopes once) until both have begun. A search runs
 /// after the count taken in turn and before the record, so two concurrent
 /// checks then both pass that count with the same number.
 struct MeetInTheSearch {
@@ -169,38 +169,14 @@ impl SecretProvider for MeetInTheSearch {
         self.inner.delete(scope, key).await
     }
 
-    async fn environment_secret_projects(
+    async fn secret_scopes(
         &self,
         org: &str,
-        environment: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        self.inner
-            .environment_secret_projects(org, environment)
-            .await
-    }
-
-    async fn environment_secret_scopes(
-        &self,
-        org: &str,
-    ) -> Result<Vec<(String, String)>, SecretError> {
-        self.inner.environment_secret_scopes(org).await
-    }
-
-    async fn project_secret_keys(
-        &self,
-        org: &str,
-    ) -> Result<Vec<(String, Option<String>, String)>, SecretError> {
+    ) -> Result<Vec<(SecretScope, Vec<String>)>, SecretError> {
         if self.armed.load(Ordering::SeqCst) && self.searches.fetch_add(1, Ordering::SeqCst) < 2 {
             self.both.wait().await;
         }
-        self.inner.project_secret_keys(org).await
-    }
-
-    async fn org_environment_secret_environments(
-        &self,
-        org: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        self.inner.org_environment_secret_environments(org).await
+        self.inner.secret_scopes(org).await
     }
 }
 

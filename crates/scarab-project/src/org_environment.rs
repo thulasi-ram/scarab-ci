@@ -48,13 +48,13 @@ pub struct OrgEnvironment {
     /// Free text for people; never interpreted.
     pub description: String,
     /// The baseline protection rules every eligible Project's Deploy Runs
-    /// obey (ADR-0071 §1), before any Project's overlay. Written only by
-    /// `EnvironmentGovernanceStore::put_environment_protection`:
+    /// obey (ADR-0071 §1), before any Project's overlay. Written only by an
+    /// `EnvironmentGovernanceChange::Baseline`:
     /// [`OrgEnvironmentStore::put_org_environment`] ignores it, so the c-min
     /// whole-Environment replace can never reset it by omission.
     pub protection: EnvironmentProtectionRules,
-    /// Which Projects may deploy here (ADR-0071 §2). Written only by
-    /// `EnvironmentGovernanceStore::put_environment_eligibility`, for the
+    /// Which Projects may deploy here (ADR-0071 §2). Written only by an
+    /// `EnvironmentGovernanceChange::Eligibility`, for the
     /// same reason; a new Environment starts with none (fail-closed).
     pub eligibility: EnvironmentProjectEligibility,
     /// Unix-ms it was first created. Kept across replaces.
@@ -133,9 +133,7 @@ fn is_invisible_format_char(c: char) -> bool {
 /// The display name rule: not empty or blank (none is `None`), no control
 /// characters, no invisible bidi or zero-width characters, at most
 /// [`MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS`].
-pub fn validate_org_environment_display_name(
-    display_name: &str,
-) -> Result<(), OrgEnvironmentError> {
+fn validate_org_environment_display_name(display_name: &str) -> Result<(), OrgEnvironmentError> {
     let invalid = |m: String| Err(OrgEnvironmentError::Invalid(m));
     if display_name.trim().is_empty() {
         return invalid("display name must not be blank; leave it out to show the name".into());
@@ -156,14 +154,45 @@ pub fn validate_org_environment_display_name(
     Ok(())
 }
 
-/// The display name a duplicate of `source` gets when the caller names
-/// none: what `source` shows, plus [`DUPLICATE_DISPLAY_NAME_SUFFIX`], cut so
-/// the whole stays within [`MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS`].
-pub fn duplicate_display_name(source: &OrgEnvironment) -> String {
-    let room =
-        MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS - DUPLICATE_DISPLAY_NAME_SUFFIX.chars().count();
-    let shown: String = source.shown_name().chars().take(room).collect();
-    format!("{shown}{DUPLICATE_DISPLAY_NAME_SUFFIX}")
+/// The display name of an Environment a Duplicate creates: one that passed
+/// the display name rule. Reads as the text it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgEnvironmentDisplayName(String);
+
+impl OrgEnvironmentDisplayName {
+    /// What a duplicate of `source` shows. `sent` is the display name the
+    /// caller asked for, normalised as [`normalize_display_name`] does; with
+    /// none it is what `source` shows plus
+    /// [`DUPLICATE_DISPLAY_NAME_SUFFIX`], cut so the whole stays within
+    /// [`MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS`]. Either is refused
+    /// ([`OrgEnvironmentError::Invalid`]) when it breaks the display name
+    /// rule.
+    pub fn for_duplicate(
+        sent: Option<&str>,
+        source: &OrgEnvironment,
+    ) -> Result<Self, OrgEnvironmentError> {
+        let display_name = normalize_display_name(sent).unwrap_or_else(|| {
+            let room = MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS
+                - DUPLICATE_DISPLAY_NAME_SUFFIX.chars().count();
+            let shown: String = source.shown_name().chars().take(room).collect();
+            format!("{shown}{DUPLICATE_DISPLAY_NAME_SUFFIX}")
+        });
+        validate_org_environment_display_name(&display_name)?;
+        Ok(Self(display_name))
+    }
+}
+
+impl std::ops::Deref for OrgEnvironmentDisplayName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for OrgEnvironmentDisplayName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// What a whole-Environment write requires of the stored Environment
@@ -188,7 +217,7 @@ pub enum WritePrecondition {
 /// name, ADR-0071 §10) would strand it. The one exception is `.` / `..`:
 /// a client normalises those path segments away, so an Environment so named
 /// could be created but never addressed again.
-pub fn validate_org_environment_name(name: &str) -> Result<(), OrgEnvironmentError> {
+fn validate_org_environment_name(name: &str) -> Result<(), OrgEnvironmentError> {
     let invalid = |m: String| Err(OrgEnvironmentError::Invalid(m));
     if name.is_empty() {
         return invalid("environment name must not be empty".into());
@@ -214,15 +243,39 @@ pub fn validate_org_environment_name(name: &str) -> Result<(), OrgEnvironmentErr
 /// its Steps get no token.
 pub const RESERVED_ORG_ENVIRONMENT_NAME: &str = "none";
 
-/// Refuse [`RESERVED_ORG_ENVIRONMENT_NAME`] as a new Environment's name.
-pub fn refuse_reserved_org_environment_name(name: &str) -> Result<(), OrgEnvironmentError> {
-    if name == RESERVED_ORG_ENVIRONMENT_NAME {
-        return Err(OrgEnvironmentError::Invalid(format!(
-            "environment name `{name}` is reserved: a step's OIDC subject says `env/{name}` \
-             when no Environment admits the step"
-        )));
+/// A name a new Environment may take: one that passed the name rule and is
+/// not [`RESERVED_ORG_ENVIRONMENT_NAME`]. What a create checks and what a
+/// Duplicate names its copy. Reads as the text it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewOrgEnvironmentName(String);
+
+impl NewOrgEnvironmentName {
+    /// `name` as a new Environment's name, or
+    /// [`OrgEnvironmentError::Invalid`]: the name rule first, then the
+    /// reserved name.
+    pub fn parse(name: &str) -> Result<Self, OrgEnvironmentError> {
+        validate_org_environment_name(name)?;
+        if name == RESERVED_ORG_ENVIRONMENT_NAME {
+            return Err(OrgEnvironmentError::Invalid(format!(
+                "environment name `{name}` is reserved: a step's OIDC subject says `env/{name}` \
+                 when no Environment admits the step"
+            )));
+        }
+        Ok(Self(name.to_string()))
     }
-    Ok(())
+}
+
+impl std::ops::Deref for NewOrgEnvironmentName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for NewOrgEnvironmentName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// Errors from [`OrgEnvironment`] validation and the [`OrgEnvironmentStore`].
@@ -241,7 +294,7 @@ pub enum OrgEnvironmentError {
     /// Nothing changed.
     #[error("{0}")]
     InUse(String),
-    /// An `…_expecting` write found the stored value changed since the
+    /// A governance change found the stored value changed since the
     /// caller read it (ADR-0073 §3 optimistic concurrency). Nothing was
     /// stored; the caller reloads and decides again.
     #[error("{0}")]
@@ -257,8 +310,8 @@ pub enum OrgEnvironmentError {
 }
 
 impl OrgEnvironmentError {
-    /// The [`Conflict`](Self::Conflict) every store answers when an
-    /// `…_expecting` write lost to a concurrent change.
+    /// The [`Conflict`](Self::Conflict) every store answers when a
+    /// governance change lost to a concurrent one.
     pub fn changed_concurrently() -> Self {
         Self::Conflict("changed concurrently; reload and retry".into())
     }
@@ -621,15 +674,41 @@ mod tests {
 
     #[test]
     fn a_duplicate_is_named_after_what_its_source_shows() {
+        let shown = |sent: Option<&str>, source: &OrgEnvironment| {
+            OrgEnvironmentDisplayName::for_duplicate(sent, source).map(|d| d.to_string())
+        };
         let mut e = env("prod");
-        assert_eq!(duplicate_display_name(&e), "prod (copy)");
+        assert_eq!(shown(None, &e), Ok("prod (copy)".into()));
+        // A blank one is none.
+        assert_eq!(shown(Some("  "), &e), Ok("prod (copy)".into()));
+        assert_eq!(shown(Some(" EU "), &e), Ok("EU".into()));
+        assert!(matches!(
+            shown(Some("a\u{202E}b"), &e),
+            Err(OrgEnvironmentError::Invalid(_))
+        ));
         e.display_name = Some("Production".into());
-        assert_eq!(duplicate_display_name(&e), "Production (copy)");
+        assert_eq!(shown(None, &e), Ok("Production (copy)".into()));
         e.display_name = Some("p".repeat(MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS));
-        let long = duplicate_display_name(&e);
+        let long = shown(None, &e).unwrap();
         assert_eq!(long.chars().count(), MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS);
         assert!(long.ends_with(" (copy)"));
-        assert_eq!(validate_org_environment_display_name(&long), Ok(()));
+    }
+
+    #[test]
+    fn a_new_name_passes_the_name_rule_and_is_not_reserved() {
+        assert_eq!(
+            &*NewOrgEnvironmentName::parse("prod/eu").unwrap(),
+            "prod/eu"
+        );
+        for bad in ["", "..", RESERVED_ORG_ENVIRONMENT_NAME] {
+            assert!(
+                matches!(
+                    NewOrgEnvironmentName::parse(bad),
+                    Err(OrgEnvironmentError::Invalid(_))
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

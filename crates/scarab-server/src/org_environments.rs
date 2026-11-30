@@ -27,15 +27,11 @@ use axum::{Extension, Json};
 use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_project::{
-    duplicate_display_name, normalize_display_name, refuse_reserved_org_environment_name,
-    validate_org_environment_display_name, validate_org_environment_name,
-};
-use scarab_project::{
-    eligibility_loosenings, overlay_loosenings, privilege_grant_loosenings, protection_loosenings,
-    DeployGovernance, EffectiveProtection, EnvironmentGovernanceStore, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
-    EnvironmentProjectRecord, EnvironmentProtectionRules, ImageGrant, Loosening, MissingGateMode,
-    OrgEnvironment, OrgEnvironmentError, WritePrecondition,
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentGovernanceChange,
+    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
+    EnvironmentProtectionRules, ImageGrant, Loosening, MissingGateMode, NewOrgEnvironmentName,
+    OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError, WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -325,7 +321,7 @@ pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
         OrgEnvironmentError::NotFound { .. } => ApiError::NotFound,
         // ADR-0071 §3, §8: a Project's overlay or grant pins the Environment.
         in_use @ OrgEnvironmentError::InUse(_) => ApiError::Conflict(in_use.to_string()),
-        // ADR-0073 §3: an `…_expecting` write lost to a concurrent change.
+        // ADR-0073 §3: a governance change lost to a concurrent one.
         OrgEnvironmentError::Conflict(m) => ApiError::Conflict(m),
         OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
         OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
@@ -506,7 +502,7 @@ pub(crate) async fn put_org_environment(
     environment.validate().map_err(org_environment_api_error)?;
     // A reserved name may not be created; an Environment that already has
     // it (created before the rule) can still be written.
-    if let Err(reserved) = refuse_reserved_org_environment_name(&environment.name) {
+    if let Err(reserved) = NewOrgEnvironmentName::parse(&environment.name) {
         let exists = store
             .get_org_environment(&environment.org, &environment.name)
             .await
@@ -689,33 +685,14 @@ async fn environment_holdings(
                 "cannot check environment `{env}` for secrets, so it is not deleted: {e}"
             ))
         };
-        for project in secrets
-            .environment_secret_projects(org, env)
-            .await
-            .map_err(cannot_check)?
-        {
-            let scope = scarab_secrets::SecretScope::EnvironmentProject {
-                org: org.to_string(),
-                project: project.clone(),
-                environment: env.to_string(),
-            };
-            let mut keys = secrets.list_scoped(&scope).await.map_err(cannot_check)?;
-            keys.sort();
-            if !keys.is_empty() {
-                holdings
-                    .secrets
-                    .push(EnvironmentProjectSecretKeysDto { project, keys });
-            }
-        }
-        let mut keys = secrets
-            .list_scoped(&scarab_secrets::SecretScope::OrgEnvironment {
-                org: org.to_string(),
-                environment: env.to_string(),
-            })
+        let (org_keys, projects) = environment_secret_keys(secrets, org, env)
             .await
             .map_err(cannot_check)?;
-        keys.sort();
-        holdings.org_secrets = keys;
+        holdings.secrets = projects
+            .into_iter()
+            .map(|(project, keys)| EnvironmentProjectSecretKeysDto { project, keys })
+            .collect();
+        holdings.org_secrets = org_keys;
     }
     Ok(holdings)
 }
@@ -926,48 +903,29 @@ pub(crate) async fn list_orphaned_secrets(
         .into_iter()
         .map(|e| e.name)
         .collect();
+    // The org's own values first, by Environment; then each Project's, by
+    // Project and Environment: the order the store lists its scopes in.
     let mut out = Vec::new();
-    for environment in secrets
-        .org_environment_secret_environments(&org)
+    for (scope, keys) in secrets
+        .secret_scopes(&org)
         .await
         .map_err(crate::secret_err)?
     {
-        if live.contains(&environment) {
-            continue;
-        }
-        let mut keys = secrets
-            .list_scoped(&environment_scope(&org, None, &environment))
-            .await
-            .map_err(crate::secret_err)?;
-        keys.sort();
-        if !keys.is_empty() {
+        let (environment, project) = match scope {
+            scarab_secrets::SecretScope::OrgEnvironment { environment, .. } => (environment, None),
+            scarab_secrets::SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } => (environment, Some(project)),
+            scarab_secrets::SecretScope::Org { .. } | scarab_secrets::SecretScope::Repo { .. } => {
+                continue
+            }
+        };
+        if !live.contains(&environment) {
             out.push(OrphanedSecretsDto {
                 environment,
-                project: None,
-                keys,
-            });
-        }
-    }
-    for (project, environment) in secrets
-        .environment_secret_scopes(&org)
-        .await
-        .map_err(crate::secret_err)?
-    {
-        if live.contains(&environment) {
-            continue;
-        }
-        let keys = secrets
-            .list_scoped(&scarab_secrets::SecretScope::EnvironmentProject {
-                org: org.clone(),
-                project: project.clone(),
-                environment: environment.clone(),
-            })
-            .await
-            .map_err(crate::secret_err)?;
-        if !keys.is_empty() {
-            out.push(OrphanedSecretsDto {
-                environment,
-                project: Some(project),
+                project,
                 keys,
             });
         }
@@ -1087,6 +1045,34 @@ fn environment_scope(org: &str, project: Option<&str>, env: &str) -> scarab_secr
     }
 }
 
+/// The keys of every secret of `env`: the org's own, then each Project's
+/// with the Project's name, by Project. Keys are sorted, and a Project is
+/// listed only when it holds one.
+async fn environment_secret_keys(
+    secrets: &dyn scarab_secrets::SecretProvider,
+    org: &str,
+    env: &str,
+) -> Result<(Vec<String>, Vec<(String, Vec<String>)>), scarab_secrets::SecretError> {
+    let mut org_keys = Vec::new();
+    let mut projects = Vec::new();
+    for (scope, keys) in secrets.secret_scopes(org).await? {
+        match scope {
+            scarab_secrets::SecretScope::OrgEnvironment { environment, .. }
+                if environment == env =>
+            {
+                org_keys = keys
+            }
+            scarab_secrets::SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } if environment == env => projects.push((project, keys)),
+            _ => {}
+        }
+    }
+    Ok((org_keys, projects))
+}
+
 /// Refuse (409) a new Environment named `name` while secrets of an earlier
 /// Environment of that name are left: the org's own or any Project's. A new
 /// Environment would otherwise take them over, and Runs in it would get
@@ -1097,23 +1083,18 @@ async fn refuse_leftover_secrets(
     org: &str,
     name: &str,
 ) -> Result<(), ApiError> {
-    let left = secrets
-        .environment_secret_projects(org, name)
+    let (org_left, left) = environment_secret_keys(secrets, org, name)
         .await
         .map_err(crate::secret_err)?;
     if !left.is_empty() {
+        let projects: Vec<String> = left.into_iter().map(|(project, _)| project).collect();
         return Err(ApiError::Conflict(format!(
             "secrets for environment `{name}` already exist (projects: {}), left from an \
              earlier environment of that name; delete them first",
-            left.join(", ")
+            projects.join(", ")
         )));
     }
-    let mut org_left = secrets
-        .list_scoped(&environment_scope(org, None, name))
-        .await
-        .map_err(crate::secret_err)?;
     if !org_left.is_empty() {
-        org_left.sort();
         return Err(ApiError::Conflict(format!(
             "the org's secrets for environment `{name}` already exist (keys: {}), left from \
              an earlier environment of that name; delete them first",
@@ -1130,37 +1111,18 @@ async fn environment_secrets(
     org: &str,
     env: &str,
 ) -> Result<Vec<(Option<String>, scarab_secrets::Secret)>, ApiError> {
-    let mut out = Vec::new();
-    let scope = environment_scope(org, None, env);
-    debug_assert!(copied_by_duplicate(&scope));
-    let mut keys = secrets
-        .list_scoped(&scope)
+    let (org_keys, projects) = environment_secret_keys(secrets, org, env)
         .await
         .map_err(crate::secret_err)?;
-    keys.sort();
-    for key in keys {
-        let secret = secrets.get(&scope, &key).await.map_err(crate::secret_err)?;
-        out.push((None, secret));
-    }
-    for project in secrets
-        .environment_secret_projects(org, env)
-        .await
-        .map_err(crate::secret_err)?
-    {
-        let scope = scarab_secrets::SecretScope::EnvironmentProject {
-            org: org.to_string(),
-            project: project.clone(),
-            environment: env.to_string(),
-        };
+    let mut out = Vec::new();
+    let held = std::iter::once((None, org_keys))
+        .chain(projects.into_iter().map(|(p, keys)| (Some(p), keys)));
+    for (project, keys) in held {
+        let scope = environment_scope(org, project.as_deref(), env);
         debug_assert!(copied_by_duplicate(&scope));
-        let mut keys = secrets
-            .list_scoped(&scope)
-            .await
-            .map_err(crate::secret_err)?;
-        keys.sort();
         for key in keys {
             let secret = secrets.get(&scope, &key).await.map_err(crate::secret_err)?;
-            out.push((Some(project.clone()), secret));
+            out.push((project.clone(), secret));
         }
     }
     Ok(out)
@@ -1249,15 +1211,11 @@ async fn duplicate_org_environment_holding(
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = governance_store(&st)?;
-    let new_name = body.name;
-    validate_org_environment_name(&new_name).map_err(org_environment_api_error)?;
-    refuse_reserved_org_environment_name(&new_name).map_err(org_environment_api_error)?;
+    let new_name = NewOrgEnvironmentName::parse(&body.name).map_err(org_environment_api_error)?;
     let source = stored_environment(store, &org, &env).await?;
-    let display_name = match normalize_display_name(body.display_name.as_deref()) {
-        Some(d) => d,
-        None => duplicate_display_name(&source),
-    };
-    validate_org_environment_display_name(&display_name).map_err(org_environment_api_error)?;
+    let display_name =
+        OrgEnvironmentDisplayName::for_duplicate(body.display_name.as_deref(), &source)
+            .map_err(org_environment_api_error)?;
     // Held to the end of this function: from the checks below through the
     // secret writes, the Environment's transaction and any cleanup. The
     // caller releases it before answering. A second
@@ -1537,24 +1495,14 @@ pub(crate) async fn put_environment_eligibility(
     eligibility.validate().map_err(org_environment_api_error)?;
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
-    step_up_unless_tightening(
-        &st,
-        &guard,
-        eligibility_loosenings(&current.eligibility, &eligibility),
-    )
-    .await?;
-    let now = st.clock.now().await.0;
-    let stored = store
-        .put_environment_eligibility_expecting(
-            &org,
-            &env,
-            &eligibility,
-            Some(&current.eligibility),
-            &principal.subject,
-            now,
-        )
-        .await
-        .map_err(org_environment_api_error)?;
+    let change = EnvironmentGovernanceChange::Eligibility {
+        org: &org,
+        environment: &env,
+        eligibility: &eligibility,
+        expected: Some(&current.eligibility),
+    };
+    step_up_unless_tightening(&st, &guard, change.loosenings()).await?;
+    let stored = changed_environment(&st, store, change, &principal.subject).await?;
     Ok(Json((&stored.eligibility).into()))
 }
 
@@ -1603,6 +1551,27 @@ async fn step_up_unless_tightening(
     guard
         .require(st, loosenings.into_iter().map(|l| l.what).collect())
         .await
+}
+
+/// Make a baseline or eligibility `change` now, as `updated_by`, and answer
+/// the Environment as stored.
+async fn changed_environment(
+    st: &AppState,
+    store: &dyn EnvironmentGovernanceStore,
+    change: EnvironmentGovernanceChange<'_>,
+    updated_by: &str,
+) -> Result<OrgEnvironment, ApiError> {
+    let now = st.clock.now().await.0;
+    store
+        .change_environment_governance(change, updated_by, now)
+        .await
+        .map_err(org_environment_api_error)?
+        .ok_or_else(|| {
+            ApiError::Db(DbError::Other(
+                "the governance store answered an Environment change without the Environment"
+                    .into(),
+            ))
+        })
 }
 
 /// A baseline (`…/protection`) body: the four rules and the approval gate
@@ -1787,19 +1756,6 @@ async fn checked_rules_with_gate(
     })
 }
 
-/// `rules` with its approvers shown by handle: what a loosening is judged
-/// over, so its words name people as they are typed. Handles are unique, so
-/// the judgement is the same as over ids.
-fn readable_rules(
-    people: &crate::people::People,
-    rules: &EnvironmentProtectionRules,
-) -> EnvironmentProtectionRules {
-    EnvironmentProtectionRules {
-        approvers: people.handles(&rules.approvers),
-        ..rules.clone()
-    }
-}
-
 /// A wait timer is a minimum wait on the Environment approval gate
 /// (ADR-0078 §4), so it needs approvers: refuse a non-zero one where the
 /// effective approvers (`approvers`) are empty. Stored data from before this
@@ -1914,27 +1870,19 @@ pub(crate) async fn put_environment_protection(
                 .map(String::as_str),
         )
         .await;
+    let change = EnvironmentGovernanceChange::Baseline {
+        org: &org,
+        environment: &env,
+        rules: &rules,
+        expected: Some(&current.protection),
+    };
     step_up_unless_tightening(
         &st,
         &guard,
-        protection_loosenings(
-            &readable_rules(&people, &current.protection),
-            &readable_rules(&people, &rules),
-        ),
+        change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
     )
     .await?;
-    let now = st.clock.now().await.0;
-    let stored = store
-        .put_environment_protection_expecting(
-            &org,
-            &env,
-            &rules,
-            Some(&current.protection),
-            &principal.subject,
-            now,
-        )
-        .await
-        .map_err(org_environment_api_error)?;
+    let stored = changed_environment(&st, store, change, &principal.subject).await?;
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok(Json(
         crate::people::shown(st.identities.as_deref(), dto).await,
@@ -2095,27 +2043,19 @@ pub(crate) async fn put_environment_project_overlay(
                 .map(String::as_str),
         )
         .await;
-    let readable = |o: &EnvironmentProjectOverlay| EnvironmentProjectOverlay {
-        rules: readable_rules(&people, &o.rules),
-        ..o.clone()
+    let change = EnvironmentGovernanceChange::ProjectOverlay {
+        overlay: &overlay,
+        expected: Some(governance.overlay.as_ref()),
     };
     step_up_unless_tightening(
         &st,
         &guard,
-        overlay_loosenings(
-            governance.overlay.as_ref().map(readable).as_ref(),
-            &readable(&overlay),
-        ),
+        change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
     )
     .await?;
     let now = st.clock.now().await.0;
     store
-        .put_environment_project_overlay_expecting(
-            &overlay,
-            Some(governance.overlay.as_ref()),
-            &principal.subject,
-            now,
-        )
+        .change_environment_governance(change, &principal.subject, now)
         .await
         .map_err(org_environment_api_error)?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
@@ -2267,20 +2207,14 @@ pub(crate) async fn put_environment_project_privilege_grant(
         privileged_images,
         permit_k8s_overlay: body.permit_k8s_overlay,
     };
-    step_up_unless_tightening(
-        &st,
-        &guard,
-        privilege_grant_loosenings(old.as_ref(), &grant),
-    )
-    .await?;
+    let change = EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+        grant: &grant,
+        expected: Some(old.as_ref()),
+    };
+    step_up_unless_tightening(&st, &guard, change.loosenings()).await?;
     let now = st.clock.now().await.0;
     store
-        .put_environment_project_privilege_grant_expecting(
-            &grant,
-            Some(old.as_ref()),
-            &principal.subject,
-            now,
-        )
+        .change_environment_governance(change, &principal.subject, now)
         .await
         .map_err(org_environment_api_error)?;
     Ok(Json((&grant).into()))

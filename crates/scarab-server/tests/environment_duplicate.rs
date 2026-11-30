@@ -10,6 +10,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -70,14 +71,11 @@ impl SecretProvider for FailingWrites {
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError> {
         self.inner.delete(scope, key).await
     }
-    async fn environment_secret_projects(
+    async fn secret_scopes(
         &self,
         org: &str,
-        environment: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        self.inner
-            .environment_secret_projects(org, environment)
-            .await
+    ) -> Result<Vec<(SecretScope, Vec<String>)>, SecretError> {
+        self.inner.secret_scopes(org).await
     }
 }
 
@@ -113,14 +111,11 @@ impl SecretProvider for PausingWrites {
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError> {
         self.inner.delete(scope, key).await
     }
-    async fn environment_secret_projects(
+    async fn secret_scopes(
         &self,
         org: &str,
-        environment: &str,
-    ) -> Result<Vec<String>, SecretError> {
-        self.inner
-            .environment_secret_projects(org, environment)
-            .await
+    ) -> Result<Vec<(SecretScope, Vec<String>)>, SecretError> {
+        self.inner.secret_scopes(org).await
     }
 }
 
@@ -172,61 +167,76 @@ async fn fixture(
     })
     .await
     .unwrap();
-    pg.put_environment_protection(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into()],
-            allowed_refs: vec!["refs/heads/main".into()],
-            wait_timer_s: 30,
-            require_reason: true,
-            approval_gate: ApprovalGateRules {
-                missing_gate: MissingGateMode::Refuse,
-                added_gate_expiry_s: Some(3600),
-                required_approvals: Some(1),
-                max_approval_age_s: 600,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into()],
+                allowed_refs: vec!["refs/heads/main".into()],
+                wait_timer_s: 30,
+                require_reason: true,
+                approval_gate: ApprovalGateRules {
+                    missing_gate: MissingGateMode::Refuse,
+                    added_gate_expiry_s: Some(3600),
+                    required_approvals: Some(1),
+                    max_approval_age_s: 600,
+                },
             },
+            expected: None,
         },
         "seed",
         2,
     )
     .await
     .unwrap();
-    pg.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec![
+                "api".into(),
+                "web*".into(),
+            ]),
+            expected: None,
+        },
         "seed",
         3,
     )
     .await
     .unwrap();
-    pg.put_environment_project_overlay(
-        &EnvironmentProjectOverlay {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "web".into(),
-            rules: EnvironmentProtectionRules {
-                approvers: vec!["bob".into()],
-                ..Default::default()
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: EnvironmentProtectionRules {
+                    approvers: vec!["bob".into()],
+                    ..Default::default()
+                },
             },
+            expected: None,
         },
         "seed",
         4,
     )
     .await
     .unwrap();
-    pg.put_environment_project_privilege_grant(
-        &EnvironmentProjectPrivilegeGrant {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "api".into(),
-            privileged_images: vec![ImageGrant {
-                image_digest: format!("sha256:{}", "a".repeat(64)),
-                privileged: true,
-                capabilities: vec![],
-            }],
-            permit_k8s_overlay: true,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &EnvironmentProjectPrivilegeGrant {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "api".into(),
+                privileged_images: vec![ImageGrant {
+                    image_digest: format!("sha256:{}", "a".repeat(64)),
+                    privileged: true,
+                    capabilities: vec![],
+                }],
+                permit_k8s_overlay: true,
+            },
+            expected: None,
         },
         "seed",
         5,
@@ -349,15 +359,15 @@ async fn snapshot(
         Err(e) => json!(e.to_string()),
     };
     let mut secrets = Vec::new();
-    for project in f
-        .secrets
-        .environment_secret_projects("acme", env)
-        .await
-        .unwrap()
-    {
-        let scope = env_scope(&project, env);
-        let mut keys = f.secrets.list_scoped(&scope).await.unwrap();
-        keys.sort();
+    for (scope, keys) in f.secrets.secret_scopes("acme").await.unwrap() {
+        let project = match &scope {
+            SecretScope::EnvironmentProject {
+                project,
+                environment,
+                ..
+            } if environment == env => project.clone(),
+            _ => continue,
+        };
         for key in keys {
             let value = f.secrets.get(&scope, &key).await.unwrap().value;
             secrets.push((format!("{project}/{key}"), value));

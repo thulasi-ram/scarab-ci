@@ -2,7 +2,11 @@
 //! and the trusted-publisher check every surface applies to a Plugin with
 //! an endpoint (ADR-0086 §8).
 
-use scarab_plugin::{image_repository, PluginManifest};
+use std::collections::BTreeMap;
+
+use scarab_plugin::{
+    AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, PluginManifest, TrustRefusal,
+};
 
 use crate::ApiError;
 
@@ -56,27 +60,74 @@ pub(crate) fn check_trusted_service(
     manifest: &PluginManifest,
     image: &str,
 ) -> Result<(), ApiError> {
-    if manifest.trust_tier().is_none() {
-        return Ok(());
-    }
-    if !image.contains("@sha256:") && !policy.dev_allow_tag {
-        return Err(ApiError::BadRequest(format!(
+    manifest
+        .check_trusted_service(image, &policy.trusted_publishers, policy.dev_allow_tag)
+        .map_err(|refusal| trust_error(refusal, manifest, image))
+}
+
+/// A [`TrustRefusal`] as the API answers it: 400 for an image that is not
+/// pinned, 403 for a publisher the operator does not list.
+fn trust_error(refusal: TrustRefusal, manifest: &PluginManifest, image: &str) -> ApiError {
+    match refusal {
+        TrustRefusal::NotPinned => ApiError::BadRequest(format!(
             "image `{image}` is not pinned by digest; a plugin with an endpoint runs as \
              `trusted_service` and only from a digest"
-        )));
-    }
-    let repository = image_repository(image);
-    let trusted = scarab_plugin::trusted_publisher(repository)
-        .is_some_and(|r| policy.trusted_publishers.iter().any(|t| *t == r));
-    if !trusted {
-        return Err(ApiError::Denied(format!(
+        )),
+        TrustRefusal::PublisherNotListed { repository } => ApiError::Denied(format!(
             "plugin `{}` registers an endpoint, so it runs as `trusted_service`, and the \
              operator has not listed its image repository `{repository}` in \
              plugins.trustedPublishers (SCARAB_PLUGIN_TRUSTED_PUBLISHERS)",
             manifest.plugin
-        )));
+        )),
     }
-    Ok(())
+}
+
+/// `image`, if its form may be installed under `policy`
+/// ([`PluginImage::parse`]); 400 otherwise.
+pub(crate) fn parse_image<'a>(
+    policy: &PluginPolicy,
+    image: &'a str,
+) -> Result<PluginImage<'a>, ApiError> {
+    PluginImage::parse(image, policy.dev_allow_tag).ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "image `{image}` is not `<repository>@sha256:<64 lowercase hex>`: a plugin is \
+             installed by digest, so what runs is the image you approved{}",
+            if policy.dev_allow_tag {
+                " (or `<repository>:<tag>` under SCARAB_DEV_PLUGIN_ALLOW_TAG)"
+            } else {
+                ""
+            }
+        ))
+    })
+}
+
+/// May `manifest` run with `image` under `policy`, and with `config` when an
+/// installation is created ([`AdmittedManifest::admit_to_run`])? 400 for a
+/// manifest rule or an image that is not pinned, 403 for a publisher the
+/// operator does not list.
+pub(crate) fn admit_to_run(
+    policy: &PluginPolicy,
+    manifest: &AdmittedManifest,
+    image: ImageToRun<'_>,
+    config: Option<&BTreeMap<String, String>>,
+) -> Result<(), ApiError> {
+    manifest
+        .admit_to_run(
+            image,
+            &policy.trusted_publishers,
+            policy.dev_allow_tag,
+            config,
+        )
+        .map_err(|refusal| match refusal {
+            AdmissionRefusal::Rule(e) => ApiError::BadRequest(e.to_string()),
+            AdmissionRefusal::Trust(t) => {
+                let image = match image {
+                    ImageToRun::Requested(image) => image.as_str(),
+                    ImageToRun::Installed(image) => image,
+                };
+                trust_error(t, manifest, image)
+            }
+        })
 }
 
 #[cfg(test)]

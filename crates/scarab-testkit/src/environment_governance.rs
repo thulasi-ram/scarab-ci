@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use scarab_project::{
-    DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceStore, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
-    EnvironmentProjectRecord, EnvironmentProtectionRules, ImageGrant, OrgEnvironment,
-    OrgEnvironmentError,
+    DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
+    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
+    EnvironmentProtectionRules, ImageGrant, NewOrgEnvironmentName, OrgEnvironment,
+    OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
 type EnvironmentKey = (String, String);
@@ -209,8 +210,173 @@ impl InMemoryEnvironmentGovernance {
     }
 }
 
+/// The four writes behind
+/// [`EnvironmentGovernanceStore::change_environment_governance`], one per
+/// kind of change. `expected` is the change's.
+impl InMemoryEnvironmentGovernance {
+    async fn put_baseline(
+        &self,
+        org: &str,
+        environment: &str,
+        protection: &EnvironmentProtectionRules,
+        expected: Option<&EnvironmentProtectionRules>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let mut state = self.state.lock().unwrap();
+        let env = state
+            .environments
+            .get_mut(&(org.to_string(), environment.to_string()))
+            .ok_or_else(|| not_found(org, environment))?;
+        if expected.is_some_and(|e| e != &env.protection) {
+            return Err(OrgEnvironmentError::changed_concurrently());
+        }
+        env.protection = protection.clone();
+        env.updated_by = updated_by.to_string();
+        env.updated_at = updated_at;
+        Ok(env.clone())
+    }
+
+    async fn put_eligibility(
+        &self,
+        org: &str,
+        environment: &str,
+        eligibility: &EnvironmentProjectEligibility,
+        expected: Option<&EnvironmentProjectEligibility>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        // Stored trimmed, as Postgres stores it.
+        let eligibility = &eligibility.normalized();
+        eligibility.validate()?;
+        let mut state = self.state.lock().unwrap();
+        let env = state
+            .environments
+            .get_mut(&(org.to_string(), environment.to_string()))
+            .ok_or_else(|| not_found(org, environment))?;
+        if expected.is_some_and(|e| sorted_eligibility(e) != sorted_eligibility(&env.eligibility)) {
+            return Err(OrgEnvironmentError::changed_concurrently());
+        }
+        env.eligibility = sorted_eligibility(eligibility);
+        env.updated_by = updated_by.to_string();
+        env.updated_at = updated_at;
+        Ok(env.clone())
+    }
+
+    async fn put_project_overlay(
+        &self,
+        overlay: &EnvironmentProjectOverlay,
+        expected: Option<Option<&EnvironmentProjectOverlay>>,
+        _updated_by: &str,
+        _updated_at: i64,
+    ) -> Result<(), OrgEnvironmentError> {
+        let mut state = self.state.lock().unwrap();
+        let Some(environment) = state
+            .environments
+            .get(&(overlay.org.clone(), overlay.environment.clone()))
+        else {
+            return Err(not_found(&overlay.org, &overlay.environment));
+        };
+        // A new overlay is only for a Project the Environment admits, as in
+        // Postgres. The unconditional write does not check.
+        if matches!(expected, Some(None)) && !environment.eligibility.admits(&overlay.project) {
+            return Err(OrgEnvironmentError::Conflict(format!(
+                "`{}` is not eligible for environment `{}`, so it has nothing to tighten",
+                overlay.project, overlay.environment
+            )));
+        }
+        let key = (
+            overlay.org.clone(),
+            overlay.environment.clone(),
+            overlay.project.clone(),
+        );
+        if let Some(expected) = expected {
+            if state.overlays.get(&key).map(overlay_values) != expected.map(overlay_values) {
+                return Err(OrgEnvironmentError::changed_concurrently());
+            }
+        }
+        // An overlay has no approval gate settings (ADR-0078 §3): Postgres
+        // stores none for it and reads back the default, so this does too.
+        let mut overlay = overlay.clone();
+        overlay.rules.approval_gate = Default::default();
+        state.overlays.insert(key, overlay);
+        Ok(())
+    }
+
+    async fn put_project_privilege_grant(
+        &self,
+        grant: &EnvironmentProjectPrivilegeGrant,
+        expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
+        _updated_by: &str,
+        _updated_at: i64,
+    ) -> Result<(), OrgEnvironmentError> {
+        let mut state = self.state.lock().unwrap();
+        if !state
+            .environments
+            .contains_key(&(grant.org.clone(), grant.environment.clone()))
+        {
+            return Err(not_found(&grant.org, &grant.environment));
+        }
+        let key = (
+            grant.org.clone(),
+            grant.environment.clone(),
+            grant.project.clone(),
+        );
+        if let Some(expected) = expected {
+            if state.grants.get(&key).map(grant_values) != expected.map(grant_values) {
+                return Err(OrgEnvironmentError::changed_concurrently());
+            }
+        }
+        state.grants.insert(key, grant.clone());
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
+    async fn change_environment_governance(
+        &self,
+        change: EnvironmentGovernanceChange<'_>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
+        match change {
+            EnvironmentGovernanceChange::Baseline {
+                org,
+                environment,
+                rules,
+                expected,
+            } => self
+                .put_baseline(org, environment, rules, expected, updated_by, updated_at)
+                .await
+                .map(Some),
+            EnvironmentGovernanceChange::Eligibility {
+                org,
+                environment,
+                eligibility,
+                expected,
+            } => self
+                .put_eligibility(
+                    org,
+                    environment,
+                    eligibility,
+                    expected,
+                    updated_by,
+                    updated_at,
+                )
+                .await
+                .map(Some),
+            EnvironmentGovernanceChange::ProjectOverlay { overlay, expected } => self
+                .put_project_overlay(overlay, expected, updated_by, updated_at)
+                .await
+                .map(|()| None),
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant { grant, expected } => self
+                .put_project_privilege_grant(grant, expected, updated_by, updated_at)
+                .await
+                .map(|()| None),
+        }
+    }
+
     async fn org_environment(
         &self,
         org: &str,
@@ -251,95 +417,6 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
             .collect())
     }
 
-    async fn put_environment_protection_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        protection: &EnvironmentProtectionRules,
-        expected: Option<&EnvironmentProtectionRules>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        let mut state = self.state.lock().unwrap();
-        let env = state
-            .environments
-            .get_mut(&(org.to_string(), environment.to_string()))
-            .ok_or_else(|| not_found(org, environment))?;
-        if expected.is_some_and(|e| e != &env.protection) {
-            return Err(OrgEnvironmentError::changed_concurrently());
-        }
-        env.protection = protection.clone();
-        env.updated_by = updated_by.to_string();
-        env.updated_at = updated_at;
-        Ok(env.clone())
-    }
-
-    async fn put_environment_eligibility_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
-        expected: Option<&EnvironmentProjectEligibility>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        // Stored trimmed, as Postgres stores it.
-        let eligibility = &eligibility.normalized();
-        eligibility.validate()?;
-        let mut state = self.state.lock().unwrap();
-        let env = state
-            .environments
-            .get_mut(&(org.to_string(), environment.to_string()))
-            .ok_or_else(|| not_found(org, environment))?;
-        if expected.is_some_and(|e| sorted_eligibility(e) != sorted_eligibility(&env.eligibility)) {
-            return Err(OrgEnvironmentError::changed_concurrently());
-        }
-        env.eligibility = sorted_eligibility(eligibility);
-        env.updated_by = updated_by.to_string();
-        env.updated_at = updated_at;
-        Ok(env.clone())
-    }
-
-    async fn put_environment_project_overlay_expecting(
-        &self,
-        overlay: &EnvironmentProjectOverlay,
-        expected: Option<Option<&EnvironmentProjectOverlay>>,
-        _updated_by: &str,
-        _updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        let mut state = self.state.lock().unwrap();
-        let Some(environment) = state
-            .environments
-            .get(&(overlay.org.clone(), overlay.environment.clone()))
-        else {
-            return Err(not_found(&overlay.org, &overlay.environment));
-        };
-        // A new overlay is only for a Project the Environment admits, as in
-        // Postgres. The unconditional write does not check.
-        if matches!(expected, Some(None)) && !environment.eligibility.admits(&overlay.project) {
-            return Err(OrgEnvironmentError::Conflict(format!(
-                "`{}` is not eligible for environment `{}`, so it has nothing to tighten",
-                overlay.project, overlay.environment
-            )));
-        }
-        let key = (
-            overlay.org.clone(),
-            overlay.environment.clone(),
-            overlay.project.clone(),
-        );
-        if let Some(expected) = expected {
-            if state.overlays.get(&key).map(overlay_values) != expected.map(overlay_values) {
-                return Err(OrgEnvironmentError::changed_concurrently());
-            }
-        }
-        // An overlay has no approval gate settings (ADR-0078 §3): Postgres
-        // stores none for it and reads back the default, so this does too.
-        let mut overlay = overlay.clone();
-        overlay.rules.approval_gate = Default::default();
-        state.overlays.insert(key, overlay);
-        Ok(())
-    }
-
     async fn delete_environment_project_overlay(
         &self,
         org: &str,
@@ -357,34 +434,6 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
                 project.to_string(),
             ))
             .is_some())
-    }
-
-    async fn put_environment_project_privilege_grant_expecting(
-        &self,
-        grant: &EnvironmentProjectPrivilegeGrant,
-        expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
-        _updated_by: &str,
-        _updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        let mut state = self.state.lock().unwrap();
-        if !state
-            .environments
-            .contains_key(&(grant.org.clone(), grant.environment.clone()))
-        {
-            return Err(not_found(&grant.org, &grant.environment));
-        }
-        let key = (
-            grant.org.clone(),
-            grant.environment.clone(),
-            grant.project.clone(),
-        );
-        if let Some(expected) = expected {
-            if state.grants.get(&key).map(grant_values) != expected.map(grant_values) {
-                return Err(OrgEnvironmentError::changed_concurrently());
-            }
-        }
-        state.grants.insert(key, grant.clone());
-        Ok(())
     }
 
     async fn delete_environment_project_privilege_grant(
@@ -456,11 +505,12 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
         &self,
         org: &str,
         from: &str,
-        to: &str,
-        display_name: Option<&str>,
+        to: &NewOrgEnvironmentName,
+        display_name: Option<&OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let to: &str = to;
         // One lock: the copy is all or nothing, as Postgres' transaction.
         let mut state = self.state.lock().unwrap();
         let source = state
@@ -470,20 +520,15 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
             .clone();
         let copy = OrgEnvironment {
             name: to.to_string(),
-            display_name: display_name.map(str::to_string),
+            display_name: display_name.map(|d| d.to_string()),
             created_at: updated_at,
             updated_at,
             updated_by: updated_by.to_string(),
             ..source
         };
-        // The name and display name only: the eligibility is copied as
-        // stored, as Postgres copies it, so a row written before a pattern
-        // rule existed does not stop a duplicate.
-        scarab_project::validate_org_environment_name(&copy.name)?;
-        scarab_project::refuse_reserved_org_environment_name(&copy.name)?;
-        if let Some(d) = &copy.display_name {
-            scarab_project::validate_org_environment_display_name(d)?;
-        }
+        // The eligibility is copied as stored, as Postgres copies it, so a
+        // row written before a pattern rule existed does not stop a
+        // duplicate.
         if state
             .environments
             .contains_key(&(org.to_string(), to.to_string()))

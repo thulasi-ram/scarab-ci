@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use crate::{
     admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules,
     EnvironmentProjectEligibility, EnvironmentProtectionRules, GrantRequest, ImageGrant,
-    OrgEnvironment, OrgEnvironmentError,
+    NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
 /// What [`EnvironmentGovernanceStore::delete_environment_cascade`] deleted
@@ -456,6 +456,49 @@ impl std::fmt::Debug for EnvironmentNameClaim {
     }
 }
 
+/// One write to an Environment's governance, with what the caller read
+/// before deciding to make it (ADR-0071 §1-3, §8; ADR-0073 §3): the baseline,
+/// the eligibility, or one Project's overlay or privilege grant.
+///
+/// `expected` is what the caller read. [`loosenings`](Self::loosenings)
+/// judges the write against it, and
+/// [`EnvironmentGovernanceStore::change_environment_governance`] writes only
+/// while it is still what is stored, so the value a write was judged against
+/// and the value it replaces are the same one. `None` expects nothing: the
+/// write is unconditional and was judged against nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentGovernanceChange<'a> {
+    /// Replace an Environment's baseline protection rules.
+    Baseline {
+        org: &'a str,
+        environment: &'a str,
+        rules: &'a EnvironmentProtectionRules,
+        expected: Option<&'a EnvironmentProtectionRules>,
+    },
+    /// Replace which Projects may deploy into an Environment. An invalid
+    /// list ([`EnvironmentProjectEligibility::validate`]) is refused.
+    /// `expected` is compared ignoring pattern order.
+    Eligibility {
+        org: &'a str,
+        environment: &'a str,
+        eligibility: &'a EnvironmentProjectEligibility,
+        expected: Option<&'a EnvironmentProjectEligibility>,
+    },
+    /// Create or replace one Project's overlay. `Some(None)` expects the
+    /// Project to hold none, `Some(Some(o))` expects `o`'s rules.
+    ProjectOverlay {
+        overlay: &'a EnvironmentProjectOverlay,
+        expected: Option<Option<&'a EnvironmentProjectOverlay>>,
+    },
+    /// Create or replace one Project's privilege grant. `Some(None)` expects
+    /// the Project to hold none, `Some(Some(g))` expects `g`'s whitelist and
+    /// overlay permission.
+    ProjectPrivilegeGrant {
+        grant: &'a EnvironmentProjectPrivilegeGrant,
+        expected: Option<Option<&'a EnvironmentProjectPrivilegeGrant>>,
+    },
+}
+
 /// Durable store for the governance half of org-level Environments (ADR-0071
 /// §2, §3, §8): baseline protection, eligibility, per-Project overlays and
 /// privilege grants. The Environment itself (name, description) is the [`OrgEnvironmentStore`](crate::OrgEnvironmentStore)'s.
@@ -468,14 +511,13 @@ impl std::fmt::Debug for EnvironmentNameClaim {
 /// Every write naming an Environment that does not exist is refused with
 /// [`OrgEnvironmentError::NotFound`].
 ///
-/// **Optimistic concurrency (ADR-0073 §3).** Each loosenable write has an
-/// `…_expecting` form taking what the caller read before deciding whether
-/// the write loosens (and so needs a step-up). `Some(old)` makes the write
-/// conditional, in the store's own transaction: if what is stored now is not
-/// `old`, nothing is written and the answer is
-/// [`OrgEnvironmentError::Conflict`] — so a concurrent change can never slip
-/// a loosening past a write that was judged a tightening. `None` writes
-/// unconditionally, exactly as the plain form (which is that, provided).
+/// **Optimistic concurrency (ADR-0073 §3).** A write that can loosen is an
+/// [`EnvironmentGovernanceChange`], which carries what the caller read
+/// before deciding whether the write loosens (and so needs a step-up). The
+/// store compares it in the write's own transaction: if what is stored now
+/// is something else, nothing is written and the answer is
+/// [`OrgEnvironmentError::Conflict`], so a concurrent change can never slip
+/// a loosening past a write that was judged a tightening.
 #[async_trait]
 pub trait EnvironmentGovernanceStore: Send + Sync {
     /// The Environment — baseline and eligibility included — read in one
@@ -508,100 +550,25 @@ pub trait EnvironmentGovernanceStore: Send + Sync {
         project: &str,
     ) -> Result<Vec<DeployGovernance>, OrgEnvironmentError>;
 
-    /// Replace an Environment's baseline protection rules. Returns the
-    /// Environment as stored.
-    async fn put_environment_protection(
+    /// Make `change`, stamped `updated_by` at `updated_at`. Refused with
+    /// [`OrgEnvironmentError::Conflict`], nothing written, unless what is
+    /// stored is what the change expects (when it expects anything).
+    ///
+    /// A new overlay (`expected: Some(None)`) is also refused with
+    /// `Conflict` when the Environment does not admit the Project, checked
+    /// in the same write so a concurrent withdrawal of eligibility cannot
+    /// slip between the check and the insert. An unconditional overlay
+    /// write does not check.
+    ///
+    /// Returns the Environment as stored for a baseline or eligibility
+    /// change, and `None` for a Project's overlay or privilege grant, which
+    /// does not read the Environment.
+    async fn change_environment_governance(
         &self,
-        org: &str,
-        environment: &str,
-        protection: &EnvironmentProtectionRules,
+        change: EnvironmentGovernanceChange<'_>,
         updated_by: &str,
         updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        self.put_environment_protection_expecting(
-            org,
-            environment,
-            protection,
-            None,
-            updated_by,
-            updated_at,
-        )
-        .await
-    }
-
-    /// [`put_environment_protection`](Self::put_environment_protection),
-    /// refused with [`OrgEnvironmentError::Conflict`] unless the stored
-    /// baseline is `expected` (when given).
-    async fn put_environment_protection_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        protection: &EnvironmentProtectionRules,
-        expected: Option<&EnvironmentProtectionRules>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError>;
-
-    /// Replace an Environment's eligibility. Refuses an invalid list
-    /// ([`EnvironmentProjectEligibility::validate`]). Returns the Environment
-    /// as stored.
-    async fn put_environment_eligibility(
-        &self,
-        org: &str,
-        environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        self.put_environment_eligibility_expecting(
-            org,
-            environment,
-            eligibility,
-            None,
-            updated_by,
-            updated_at,
-        )
-        .await
-    }
-
-    /// [`put_environment_eligibility`](Self::put_environment_eligibility),
-    /// refused with [`OrgEnvironmentError::Conflict`] unless the stored
-    /// eligibility is `expected` (when given; pattern order ignored).
-    async fn put_environment_eligibility_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
-        expected: Option<&EnvironmentProjectEligibility>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError>;
-
-    /// Create or replace one Project's overlay.
-    async fn put_environment_project_overlay(
-        &self,
-        overlay: &EnvironmentProjectOverlay,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        self.put_environment_project_overlay_expecting(overlay, None, updated_by, updated_at)
-            .await
-    }
-
-    /// [`put_environment_project_overlay`](Self::put_environment_project_overlay),
-    /// refused with [`OrgEnvironmentError::Conflict`] unless the stored
-    /// overlay is `expected` (when given): `Some(None)` expects the Project
-    /// to hold none, `Some(Some(o))` expects `o`'s rules. `Some(None)` is
-    /// also refused with `Conflict` when the Environment does not admit the
-    /// Project, checked in the same write so a concurrent withdrawal of
-    /// eligibility cannot slip between the check and the insert.
-    async fn put_environment_project_overlay_expecting(
-        &self,
-        overlay: &EnvironmentProjectOverlay,
-        expected: Option<Option<&EnvironmentProjectOverlay>>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError>;
+    ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError>;
 
     /// Remove one Project's overlay. `false` if there was none.
     async fn delete_environment_project_overlay(
@@ -610,29 +577,6 @@ pub trait EnvironmentGovernanceStore: Send + Sync {
         environment: &str,
         project: &str,
     ) -> Result<bool, OrgEnvironmentError>;
-
-    /// Create or replace one Project's privilege grant.
-    async fn put_environment_project_privilege_grant(
-        &self,
-        grant: &EnvironmentProjectPrivilegeGrant,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        self.put_environment_project_privilege_grant_expecting(grant, None, updated_by, updated_at)
-            .await
-    }
-
-    /// [`put_environment_project_privilege_grant`](Self::put_environment_project_privilege_grant),
-    /// refused with [`OrgEnvironmentError::Conflict`] unless the stored grant
-    /// is `expected` (when given): `Some(None)` expects none, `Some(Some(g))`
-    /// expects `g`'s whitelist and overlay permission.
-    async fn put_environment_project_privilege_grant_expecting(
-        &self,
-        grant: &EnvironmentProjectPrivilegeGrant,
-        expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError>;
 
     /// Remove one Project's privilege grant. `false` if there was none.
     async fn delete_environment_project_privilege_grant(
@@ -670,14 +614,14 @@ pub trait EnvironmentGovernanceStore: Send + Sync {
     ///
     /// [`OrgEnvironmentError::NotFound`] when `from` does not exist;
     /// [`OrgEnvironmentError::Conflict`] when `to` already does (nothing
-    /// changed either way); [`OrgEnvironmentError::Invalid`] for a name or
-    /// display name the rules refuse. Returns the copy as stored.
+    /// changed either way). The name and display name passed their rules
+    /// when they were parsed. Returns the copy as stored.
     async fn duplicate_environment(
         &self,
         org: &str,
         from: &str,
-        to: &str,
-        display_name: Option<&str>,
+        to: &NewOrgEnvironmentName,
+        display_name: Option<&OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError>;

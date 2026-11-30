@@ -15,6 +15,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -1079,15 +1080,17 @@ async fn governed() -> (Harness, Arc<scarab_testkit::InMemoryEnvironmentGovernan
         st.with_environment_governance(wired as Arc<dyn EnvironmentGovernanceStore>)
     });
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
-    gov.put_environment_protection_expecting(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into()],
-            allowed_refs: vec!["main".into()],
-            ..Default::default()
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into()],
+                allowed_refs: vec!["main".into()],
+                ..Default::default()
+            },
+            expected: None,
         },
-        None,
         "seed",
         0,
     )
@@ -1115,9 +1118,18 @@ async fn concurrently(
 ) {
     use scarab_project::EnvironmentGovernanceStore;
     let current = protection(gov).await;
-    gov.put_environment_protection_expecting("acme", "prod", &rules, Some(&current), "bob", 1)
-        .await
-        .unwrap();
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &rules,
+            expected: Some(&current),
+        },
+        "bob",
+        1,
+    )
+    .await
+    .unwrap();
 }
 
 /// A token raises "allow any ref" on prod's baseline; the human confirms

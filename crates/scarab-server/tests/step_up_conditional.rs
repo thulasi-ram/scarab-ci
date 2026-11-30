@@ -14,6 +14,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -117,10 +118,13 @@ async fn governed_with(
     pg.migrate().await.unwrap();
     install_named(&tdb.pool).await;
     pg.put_org_environment(&environment("prod")).await.unwrap();
-    pg.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::AllProjects,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::AllProjects,
+            expected: None,
+        },
         "seed",
         0,
     )
@@ -162,9 +166,18 @@ fn rules(approvers: &[&str], allowed_refs: &[&str]) -> EnvironmentProtectionRule
 }
 
 async fn seed_protection(pg: &PostgresDb, r: EnvironmentProtectionRules) {
-    pg.put_environment_protection("acme", "prod", &r, "seed", 0)
-        .await
-        .unwrap();
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &r,
+            expected: None,
+        },
+        "seed",
+        0,
+    )
+    .await
+    .unwrap();
 }
 
 async fn stored_protection(pg: &PostgresDb) -> EnvironmentProtectionRules {
@@ -555,13 +568,16 @@ async fn an_environment_put_needs_no_step_up_and_refuses_removed_fields() {
 }
 
 async fn seed_grant(pg: &PostgresDb, images: Vec<ImageGrant>) {
-    pg.put_environment_project_privilege_grant(
-        &EnvironmentProjectPrivilegeGrant {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "web".into(),
-            privileged_images: images,
-            permit_k8s_overlay: false,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &EnvironmentProjectPrivilegeGrant {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                privileged_images: images,
+                permit_k8s_overlay: false,
+            },
+            expected: None,
         },
         "seed",
         0,
@@ -644,12 +660,15 @@ async fn overlay_loosening_and_delete_need_a_step_up() {
     let (h, pg) = (&g.h, &g.pg);
     let (s, mut soft) = signed_in_admin(h).await;
     let uri = format!("{PROD}/projects/web/overlay");
-    pg.put_environment_project_overlay(
-        &EnvironmentProjectOverlay {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "web".into(),
-            rules: rules(&["amy", "bob"], &[]),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: rules(&["amy", "bob"], &[]),
+            },
+            expected: None,
         },
         "seed",
         0,
@@ -726,7 +745,16 @@ impl RacingGovernance {
     async fn race(&self, org: &str, environment: &str) -> Result<(), OrgEnvironmentError> {
         if self.armed.swap(false, Ordering::SeqCst) {
             self.inner
-                .put_environment_protection(org, environment, &self.concurrent, "carol", 1)
+                .change_environment_governance(
+                    EnvironmentGovernanceChange::Baseline {
+                        org,
+                        environment,
+                        rules: &self.concurrent,
+                        expected: None,
+                    },
+                    "carol",
+                    1,
+                )
                 .await?;
         }
         Ok(())
@@ -787,8 +815,8 @@ impl EnvironmentGovernanceStore for RacingGovernance {
         &self,
         org: &str,
         from: &str,
-        to: &str,
-        display_name: Option<&str>,
+        to: &scarab_project::NewOrgEnvironmentName,
+        display_name: Option<&scarab_project::OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
@@ -796,55 +824,14 @@ impl EnvironmentGovernanceStore for RacingGovernance {
             .duplicate_environment(org, from, to, display_name, updated_by, updated_at)
             .await
     }
-    async fn put_environment_protection_expecting(
+    async fn change_environment_governance(
         &self,
-        org: &str,
-        environment: &str,
-        protection: &EnvironmentProtectionRules,
-        expected: Option<&EnvironmentProtectionRules>,
+        change: EnvironmentGovernanceChange<'_>,
         updated_by: &str,
         updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+    ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
         self.inner
-            .put_environment_protection_expecting(
-                org,
-                environment,
-                protection,
-                expected,
-                updated_by,
-                updated_at,
-            )
-            .await
-    }
-    async fn put_environment_eligibility_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
-        expected: Option<&EnvironmentProjectEligibility>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        self.inner
-            .put_environment_eligibility_expecting(
-                org,
-                environment,
-                eligibility,
-                expected,
-                updated_by,
-                updated_at,
-            )
-            .await
-    }
-    async fn put_environment_project_overlay_expecting(
-        &self,
-        overlay: &EnvironmentProjectOverlay,
-        expected: Option<Option<&EnvironmentProjectOverlay>>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        self.inner
-            .put_environment_project_overlay_expecting(overlay, expected, updated_by, updated_at)
+            .change_environment_governance(change, updated_by, updated_at)
             .await
     }
     async fn delete_environment_project_overlay(
@@ -855,19 +842,6 @@ impl EnvironmentGovernanceStore for RacingGovernance {
     ) -> Result<bool, OrgEnvironmentError> {
         self.inner
             .delete_environment_project_overlay(org, environment, project)
-            .await
-    }
-    async fn put_environment_project_privilege_grant_expecting(
-        &self,
-        grant: &EnvironmentProjectPrivilegeGrant,
-        expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        self.inner
-            .put_environment_project_privilege_grant_expecting(
-                grant, expected, updated_by, updated_at,
-            )
             .await
     }
     async fn delete_environment_project_privilege_grant(
@@ -964,10 +938,13 @@ async fn governance_writes_read_the_environment_without_a_project_lens() {
     };
     let (h, pg) = (&g.h, &g.pg);
     let (s, _soft) = signed_in_admin(h).await;
-    pg.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(strings(&["web"])),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(strings(&["web"])),
+            expected: None,
+        },
         "seed",
         0,
     )
@@ -1121,7 +1098,16 @@ async fn gate_status(h: &Harness, run: &RunId) -> StepStatus {
 
 async fn require_approvers(governance: &InMemoryEnvironmentGovernance, approvers: &[&str]) {
     governance
-        .put_environment_protection("acme", "prod", &rules(approvers, &[]), "seed", 0)
+        .change_environment_governance(
+            EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules: &rules(approvers, &[]),
+                expected: None,
+            },
+            "seed",
+            0,
+        )
         .await
         .unwrap();
 }

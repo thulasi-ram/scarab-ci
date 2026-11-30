@@ -16,6 +16,7 @@
 //!
 //! Hermetic: in-memory Db, governance and forge, a fake clock and executor.
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -133,7 +134,16 @@ impl Stack {
             EnvironmentProjectEligibility::AllProjects,
         ));
         governance
-            .put_environment_protection("acme", "prod", &protection, "seed", 0)
+            .change_environment_governance(
+                EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &protection,
+                    expected: None,
+                },
+                "seed",
+                0,
+            )
             .await
             .unwrap();
         let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
@@ -159,7 +169,16 @@ impl Stack {
 
     async fn set_protection(&self, protection: EnvironmentProtectionRules) {
         self.governance
-            .put_environment_protection("acme", "prod", &protection, "seed", 0)
+            .change_environment_governance(
+                EnvironmentGovernanceChange::Baseline {
+                    org: "acme",
+                    environment: "prod",
+                    rules: &protection,
+                    expected: None,
+                },
+                "seed",
+                0,
+            )
             .await
             .unwrap();
     }
@@ -602,12 +621,24 @@ async fn the_mark_is_stored_in_the_runs_pipeline() {
 async fn the_run_names_its_environment_with_its_display_name() {
     let s = Stack::new(rules(&[ME])).await;
     // A copy of prod with a display name.
+    let prod = s
+        .governance
+        .org_environment("acme", "prod")
+        .await
+        .unwrap()
+        .unwrap();
     s.governance
         .duplicate_environment(
             "acme",
             "prod",
-            "prod-eu",
-            Some("Production (EU)"),
+            &scarab_project::NewOrgEnvironmentName::parse("prod-eu").unwrap(),
+            Some(
+                &scarab_project::OrgEnvironmentDisplayName::for_duplicate(
+                    Some("Production (EU)"),
+                    &prod,
+                )
+                .unwrap(),
+            ),
             "seed",
             1,
         )

@@ -1,0 +1,12 @@
+# Findings deslop-please reports that we keep on purpose. `just check slop`
+# reads this file: a finding listed here does not fail, a new one does.
+# Each entry says why it stays. Remove an entry when its finding is fixed.
+
+# Port crates: each holds the store and adapter traits plus their vocabulary,
+# and the one consumer of each port lives in scarab-server. Every trait method
+# is called from outside, so the crate is "shallow" by construction.
+# Clearing it would mean moving server services into these crates (the
+# identity crate is I/O-free on purpose) or splitting traits to shorten lists.
+shallow-module scarab_identity
+shallow-module scarab_identity::step_up
+shallow-module scarab_forge

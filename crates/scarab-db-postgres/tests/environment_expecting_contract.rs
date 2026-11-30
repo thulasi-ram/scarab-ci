@@ -13,6 +13,7 @@ mod common;
 
 use common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
     EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, OrgEnvironment,
@@ -35,7 +36,7 @@ fn environment(name: &str) -> OrgEnvironment {
 }
 
 #[track_caller]
-fn assert_conflict(r: Result<(), OrgEnvironmentError>, what: &str) {
+fn assert_conflict(r: Result<Option<OrgEnvironment>, OrgEnvironmentError>, what: &str) {
     assert!(
         matches!(r, Err(OrgEnvironmentError::Conflict(_))),
         "a write expecting the old {what} must be refused: {r:?}"
@@ -116,16 +117,37 @@ async fn every_overlay_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
         let project = field.replace('_', "-");
         let old = overlay(&project, base.clone());
         let new = overlay(&project, moved);
-        s.put_environment_project_overlay(&old, "amy", 1)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &old,
+                expected: None,
+            },
+            "amy",
+            1,
+        )
+        .await
+        .unwrap();
         // The concurrent write: this field alone changes.
-        s.put_environment_project_overlay(&new, "bob", 2)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &new,
+                expected: None,
+            },
+            "bob",
+            2,
+        )
+        .await
+        .unwrap();
         assert_conflict(
-            s.put_environment_project_overlay_expecting(&old, Some(Some(&old)), "amy", 3)
-                .await,
+            s.change_environment_governance(
+                EnvironmentGovernanceChange::ProjectOverlay {
+                    overlay: &old,
+                    expected: Some(Some(&old)),
+                },
+                "amy",
+                3,
+            )
+            .await,
             field,
         );
         assert_eq!(
@@ -135,9 +157,16 @@ async fn every_overlay_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
         );
         // Expecting what is stored succeeds, so the refusal above was the
         // compare on this field.
-        s.put_environment_project_overlay_expecting(&old, Some(Some(&new)), "amy", 4)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &old,
+                expected: Some(Some(&new)),
+            },
+            "amy",
+            4,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stored_overlay(s, &project).await,
             Some(old.rules),
@@ -235,15 +264,36 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             base.permit_k8s_overlay,
         );
         let new = grant(&project, images, permit);
-        s.put_environment_project_privilege_grant(&old, "amy", 1)
-            .await
-            .unwrap();
-        s.put_environment_project_privilege_grant(&new, "bob", 2)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &old,
+                expected: None,
+            },
+            "amy",
+            1,
+        )
+        .await
+        .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &new,
+                expected: None,
+            },
+            "bob",
+            2,
+        )
+        .await
+        .unwrap();
         assert_conflict(
-            s.put_environment_project_privilege_grant_expecting(&old, Some(Some(&old)), "amy", 3)
-                .await,
+            s.change_environment_governance(
+                EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                    grant: &old,
+                    expected: Some(Some(&old)),
+                },
+                "amy",
+                3,
+            )
+            .await,
             field,
         );
         assert_eq!(
@@ -251,9 +301,16 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
             Some(new.clone()),
             "{field}: a refused write changes nothing"
         );
-        s.put_environment_project_privilege_grant_expecting(&old, Some(Some(&new)), "amy", 4)
-            .await
-            .unwrap();
+        s.change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &old,
+                expected: Some(Some(&new)),
+            },
+            "amy",
+            4,
+        )
+        .await
+        .unwrap();
         assert_eq!(stored_grant(s, &project).await, Some(old), "{field}");
     }
 }
@@ -262,11 +319,13 @@ async fn every_grant_field_is_compared(s: &dyn EnvironmentGovernanceStore) {
 /// admits, checked in the write itself: the API's earlier read could be
 /// overtaken by an eligibility withdrawal.
 async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore) {
-    s.put_environment_eligibility_expecting(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
-        None,
+    s.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            expected: None,
+        },
         "amy",
         1,
     )
@@ -277,9 +336,11 @@ async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore)
         ..Default::default()
     };
     let refused = s
-        .put_environment_project_overlay_expecting(
-            &overlay("api", rules.clone()),
-            Some(None),
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectOverlay {
+                overlay: &overlay("api", rules.clone()),
+                expected: Some(None),
+            },
             "amy",
             2,
         )
@@ -289,9 +350,11 @@ async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore)
         "a new overlay for a Project the Environment does not admit: {refused:?}"
     );
     assert_eq!(stored_overlay(s, "api").await, None, "nothing was stored");
-    s.put_environment_project_overlay_expecting(
-        &overlay("web", rules.clone()),
-        Some(None),
+    s.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &overlay("web", rules.clone()),
+            expected: Some(None),
+        },
         "amy",
         3,
     )
@@ -324,10 +387,13 @@ macro_rules! contract_test {
                 let db = PostgresDb::with_pool(tdb.pool.clone());
                 db.migrate().await.unwrap();
                 db.put_org_environment(&environment("prod")).await.unwrap();
-                db.put_environment_eligibility(
-                    "acme",
-                    "prod",
-                    &EnvironmentProjectEligibility::AllProjects,
+                db.change_environment_governance(
+                    EnvironmentGovernanceChange::Eligibility {
+                        org: "acme",
+                        environment: "prod",
+                        eligibility: &EnvironmentProjectEligibility::AllProjects,
+                        expected: None,
+                    },
                     "seed",
                     1,
                 )

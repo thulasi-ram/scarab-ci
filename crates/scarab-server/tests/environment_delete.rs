@@ -12,6 +12,7 @@
 mod common;
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -67,41 +68,53 @@ async fn fixture() -> Option<Fixture> {
     })
     .await
     .unwrap();
-    pg.put_environment_eligibility(
-        "acme",
-        "prod",
-        &EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec![
+                "api".into(),
+                "web*".into(),
+            ]),
+            expected: None,
+        },
         "seed",
         2,
     )
     .await
     .unwrap();
-    pg.put_environment_project_overlay(
-        &EnvironmentProjectOverlay {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "web".into(),
-            rules: EnvironmentProtectionRules {
-                approvers: vec!["bob".into()],
-                ..Default::default()
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: EnvironmentProtectionRules {
+                    approvers: vec!["bob".into()],
+                    ..Default::default()
+                },
             },
+            expected: None,
         },
         "seed",
         3,
     )
     .await
     .unwrap();
-    pg.put_environment_project_privilege_grant(
-        &EnvironmentProjectPrivilegeGrant {
-            org: "acme".into(),
-            environment: "prod".into(),
-            project: "api".into(),
-            privileged_images: vec![ImageGrant {
-                image_digest: format!("sha256:{}", "a".repeat(64)),
-                privileged: true,
-                capabilities: vec![],
-            }],
-            permit_k8s_overlay: false,
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+            grant: &EnvironmentProjectPrivilegeGrant {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "api".into(),
+                privileged_images: vec![ImageGrant {
+                    image_digest: format!("sha256:{}", "a".repeat(64)),
+                    privileged: true,
+                    capabilities: vec![],
+                }],
+                permit_k8s_overlay: false,
+            },
+            expected: None,
         },
         "seed",
         4,
@@ -149,19 +162,16 @@ async fn fixture() -> Option<Fixture> {
 /// Every secret key of `env`, as `project/key`, sorted.
 async fn secret_keys(f: &Fixture, env: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for project in f
-        .secrets
-        .environment_secret_projects("acme", env)
-        .await
-        .unwrap()
-    {
-        for key in f
-            .secrets
-            .list_scoped(&env_scope(&project, env))
-            .await
-            .unwrap()
+    for (scope, keys) in f.secrets.secret_scopes("acme").await.unwrap() {
+        if let SecretScope::EnvironmentProject {
+            project,
+            environment,
+            ..
+        } = scope
         {
-            out.push(format!("{project}/{key}"));
+            if environment == env {
+                out.extend(keys.iter().map(|key| format!("{project}/{key}")));
+            }
         }
     }
     out.sort();

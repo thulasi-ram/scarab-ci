@@ -16,11 +16,10 @@ use serde::{Deserialize, Serialize};
 /// The org-level Environment (ADR-0071), which governs Deploy Runs.
 mod org_environment;
 pub use org_environment::{
-    duplicate_display_name, normalize_display_name, refuse_reserved_org_environment_name,
-    validate_org_environment_display_name, validate_org_environment_name, ApprovalGateRules,
-    EnvironmentProjectEligibility, EnvironmentProtectionRules, MissingGateMode, OrgEnvironment,
-    OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition, DEFAULT_MAX_APPROVAL_AGE_S,
-    DUPLICATE_DISPLAY_NAME_SUFFIX, MAX_INSTALLATION_NAME_CHARS,
+    normalize_display_name, ApprovalGateRules, EnvironmentProjectEligibility,
+    EnvironmentProtectionRules, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment,
+    OrgEnvironmentDisplayName, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition,
+    DEFAULT_MAX_APPROVAL_AGE_S, DUPLICATE_DISPLAY_NAME_SUFFIX, MAX_INSTALLATION_NAME_CHARS,
     MAX_ORG_ENVIRONMENT_DESCRIPTION_CHARS, MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS,
     RESERVED_ORG_ENVIRONMENT_NAME,
 };
@@ -31,17 +30,15 @@ pub use org_environment::{
 mod environment_governance;
 pub use environment_governance::{
     effective_protection, AllowedRefConstraint, DeployGovernance, EffectiveProtection,
-    EnvironmentCascadeDeletion, EnvironmentGovernanceStore, EnvironmentNameClaim,
-    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
+    EnvironmentCascadeDeletion, EnvironmentGovernanceChange, EnvironmentGovernanceStore,
+    EnvironmentNameClaim, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
+    EnvironmentProjectRecord,
 };
 
 /// Which Environment governance edits loosen it (ADR-0073 §3): the pure,
 /// fail-closed rules that decide whether a conditional write needs a step-up.
 mod step_up_loosening;
-pub use step_up_loosening::{
-    eligibility_loosenings, glob_subsumes, overlay_loosenings, privilege_grant_loosenings,
-    protection_loosenings, Loosening,
-};
+pub use step_up_loosening::{glob_subsumes, Loosening};
 
 /// A top-level tenant. Owns Projects. The Scarab tenancy boundary — **not**
 /// the forge's `owner` namespace (one Org may span a GitHub org *and* a

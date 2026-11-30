@@ -508,10 +508,13 @@ async fn seed_log_repo() -> LogRepo {
     })
     .await
     .expect("create Environment `crash`");
-    db.put_environment_eligibility(
-        &org,
-        LOG_ENVIRONMENT,
-        &EnvironmentProjectEligibility::AllProjects,
+    db.change_environment_governance(
+        scarab_project::EnvironmentGovernanceChange::Eligibility {
+            org: &org,
+            environment: LOG_ENVIRONMENT,
+            eligibility: &EnvironmentProjectEligibility::AllProjects,
+            expected: None,
+        },
         "e2e",
         at,
     )

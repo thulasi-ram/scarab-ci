@@ -11,11 +11,11 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use scarab_project::{
-    validate_org_environment_display_name, validate_org_environment_name, DeployGovernance,
-    EnvironmentCascadeDeletion, EnvironmentGovernanceStore, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
-    EnvironmentProjectRecord, EnvironmentProtectionRules, ImageGrant, OrgEnvironment,
-    OrgEnvironmentError,
+    DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
+    EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
+    EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
+    EnvironmentProtectionRules, ImageGrant, NewOrgEnvironmentName, OrgEnvironment,
+    OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
 use crate::org_environments::{
@@ -338,8 +338,348 @@ impl PostgresDb {
     }
 }
 
+/// The four writes behind
+/// [`EnvironmentGovernanceStore::change_environment_governance`], one per
+/// kind of change. `expected` is the change's.
+impl PostgresDb {
+    async fn put_baseline(
+        &self,
+        org: &str,
+        environment: &str,
+        protection: &EnvironmentProtectionRules,
+        expected: Option<&EnvironmentProtectionRules>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        let wait_timer_s = wait_timer_column(protection)?;
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(org_environment_store_err)?;
+        if let Some(expected) = expected {
+            // ADR-0073 §3: re-read under the row lock the UPDATE below would
+            // take anyway, so nothing can change between this compare and
+            // the write.
+            let row = lock_environment(&mut tx, org, environment).await?;
+            if &baseline_rules_from_row(&row, environment)? != expected {
+                return Err(OrgEnvironmentError::changed_concurrently());
+            }
+        }
+        let gate = &protection.approval_gate;
+        let column = |v: u32, what: &str| {
+            i32::try_from(v).map_err(|_| {
+                OrgEnvironmentError::Invalid(format!("{what} must be at most {} seconds", i32::MAX))
+            })
+        };
+        let added_gate_expiry_s = gate
+            .added_gate_expiry_s
+            .map(|v| column(v, "the added gate's expiry"))
+            .transpose()?;
+        let required_approvals = gate
+            .required_approvals
+            .map(|v| column(v, "required approvals"))
+            .transpose()?;
+        let max_approval_age_s = column(gate.max_approval_age_s, "the maximum approval age")?;
+        let row = sqlx::query(&format!(
+            "UPDATE org_environments SET
+                 approvers = $3, allowed_refs = $4, wait_timer_s = $5, require_reason = $6,
+                 updated_at = $7, updated_by = $8, missing_gate_mode = $9,
+                 added_gate_expiry_s = $10, required_approvals = $11, max_approval_age_s = $12
+             WHERE org = $1 AND name = $2
+             RETURNING {ORG_ENVIRONMENT_COLUMNS}"
+        ))
+        .bind(org)
+        .bind(environment)
+        .bind(&protection.approvers)
+        .bind(&protection.allowed_refs)
+        .bind(wait_timer_s)
+        .bind(protection.require_reason)
+        .bind(updated_at)
+        .bind(updated_by)
+        .bind(gate.missing_gate.as_str())
+        .bind(added_gate_expiry_s)
+        .bind(required_approvals)
+        .bind(max_approval_age_s)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(org_environment_store_err)?
+        .ok_or_else(|| not_found(org, environment))?;
+        let stored = stored_environment(&mut tx, &row, org, environment).await?;
+        tx.commit().await.map_err(org_environment_store_err)?;
+        Ok(stored)
+    }
+
+    async fn put_eligibility(
+        &self,
+        org: &str,
+        environment: &str,
+        eligibility: &EnvironmentProjectEligibility,
+        expected: Option<&EnvironmentProjectEligibility>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
+        // Stored trimmed: the write rules judge the trimmed patterns.
+        let eligibility = &eligibility.normalized();
+        eligibility.validate()?;
+        let (all, patterns): (bool, &[String]) = match eligibility {
+            EnvironmentProjectEligibility::AllProjects => (true, &[]),
+            EnvironmentProjectEligibility::Projects(p) => (false, p),
+        };
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(org_environment_store_err)?;
+        if let Some(expected) = expected {
+            // ADR-0073 §3: the Environment row lock is the one every
+            // eligibility replace takes first, so the patterns read under it
+            // are the ones this write replaces.
+            let row = lock_environment(&mut tx, org, environment).await?;
+            let stored = stored_environment(&mut tx, &row, org, environment).await?;
+            if normalized_eligibility(&stored.eligibility) != normalized_eligibility(expected) {
+                return Err(OrgEnvironmentError::changed_concurrently());
+            }
+        }
+        // The row update takes the Environment's lock first, so two
+        // concurrent replaces serialize and the list ends up as one of them
+        // wrote it.
+        let row = sqlx::query(&format!(
+            "UPDATE org_environments SET eligible_all_projects = $3, updated_at = $4, updated_by = $5
+             WHERE org = $1 AND name = $2
+             RETURNING {ORG_ENVIRONMENT_COLUMNS}"
+        ))
+        .bind(org)
+        .bind(environment)
+        .bind(all)
+        .bind(updated_at)
+        .bind(updated_by)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(org_environment_store_err)?
+        .ok_or_else(|| not_found(org, environment))?;
+        sqlx::query(
+            "DELETE FROM environment_project_eligibility WHERE org = $1 AND environment = $2",
+        )
+        .bind(org)
+        .bind(environment)
+        .execute(&mut *tx)
+        .await
+        .map_err(org_environment_store_err)?;
+        sqlx::query(
+            "INSERT INTO environment_project_eligibility (org, environment, project_pattern)
+             SELECT $1, $2, p FROM unnest($3::text[]) AS p",
+        )
+        .bind(org)
+        .bind(environment)
+        .bind(patterns)
+        .execute(&mut *tx)
+        .await
+        .map_err(org_environment_store_err)?;
+        let stored = stored_environment(&mut tx, &row, org, environment).await?;
+        tx.commit().await.map_err(org_environment_store_err)?;
+        Ok(stored)
+    }
+
+    async fn put_project_overlay(
+        &self,
+        overlay: &EnvironmentProjectOverlay,
+        expected: Option<Option<&EnvironmentProjectOverlay>>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<(), OrgEnvironmentError> {
+        let wait_timer_s = wait_timer_column(&overlay.rules)?;
+        match expected {
+            None => {}
+            // ADR-0073 §3. An absent row cannot be locked, so each expectation
+            // is ONE conditional statement instead: insert-if-absent, or
+            // update-if-unchanged. Either matches nothing when a concurrent
+            // write got there first.
+            //
+            // A new overlay is only for a Project the Environment admits, and
+            // that is checked in this transaction, under a share lock on the
+            // Environment's row: an eligibility write updates that row first,
+            // so a withdrawal either commits before the check, which then sees
+            // it, or waits for this insert to commit.
+            Some(None) => {
+                let mut tx = self
+                    .pool()
+                    .begin()
+                    .await
+                    .map_err(org_environment_store_err)?;
+                let row =
+                    share_lock_environment(&mut tx, &overlay.org, &overlay.environment).await?;
+                let environment =
+                    stored_environment(&mut tx, &row, &overlay.org, &overlay.environment).await?;
+                if !environment.eligibility.admits(&overlay.project) {
+                    return Err(OrgEnvironmentError::Conflict(format!(
+                        "`{}` is not eligible for environment `{}`, so it has nothing to tighten",
+                        overlay.project, overlay.environment
+                    )));
+                }
+                let inserted = overlay_write(
+                    &OVERLAYS.insert_if_absent,
+                    overlay,
+                    wait_timer_s,
+                    updated_by,
+                    updated_at,
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| write_err(e, &overlay.org, &overlay.environment))?
+                .rows_affected();
+                if inserted != 1 {
+                    return Err(OrgEnvironmentError::changed_concurrently());
+                }
+                tx.commit().await.map_err(org_environment_store_err)?;
+                return Ok(());
+            }
+            Some(Some(old)) => {
+                let old_wait_timer_s = wait_timer_column(&old.rules)?;
+                let updated = bind_overlay_rules(
+                    overlay_write(
+                        &OVERLAYS.update_if_unchanged,
+                        overlay,
+                        wait_timer_s,
+                        updated_by,
+                        updated_at,
+                    ),
+                    &old.rules,
+                    old_wait_timer_s,
+                )
+                .execute(self.pool())
+                .await
+                .map_err(org_environment_store_err)?
+                .rows_affected();
+                return if updated == 1 {
+                    Ok(())
+                } else {
+                    Err(self.missed(&overlay.org, &overlay.environment).await)
+                };
+            }
+        }
+        overlay_write(
+            &OVERLAYS.upsert,
+            overlay,
+            wait_timer_s,
+            updated_by,
+            updated_at,
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|e| write_err(e, &overlay.org, &overlay.environment))?;
+        Ok(())
+    }
+
+    async fn put_project_privilege_grant(
+        &self,
+        grant: &EnvironmentProjectPrivilegeGrant,
+        expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<(), OrgEnvironmentError> {
+        let images = serde_json::to_value(&grant.privileged_images)
+            .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
+        match expected {
+            None => {}
+            // ADR-0073 §3, as for overlays: one conditional statement each.
+            Some(None) => {
+                let inserted = grant_write(
+                    &GRANTS.insert_if_absent,
+                    grant,
+                    &images,
+                    updated_by,
+                    updated_at,
+                )
+                .execute(self.pool())
+                .await
+                .map_err(|e| write_err(e, &grant.org, &grant.environment))?
+                .rows_affected();
+                return if inserted == 1 {
+                    Ok(())
+                } else {
+                    Err(OrgEnvironmentError::changed_concurrently())
+                };
+            }
+            Some(Some(old)) => {
+                // JSONB equality: the stored whitelist was written from the
+                // same type, so equal values are equal documents.
+                let old_images = serde_json::to_value(&old.privileged_images)
+                    .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
+                let updated = bind_grant_values(
+                    grant_write(
+                        &GRANTS.update_if_unchanged,
+                        grant,
+                        &images,
+                        updated_by,
+                        updated_at,
+                    ),
+                    &old_images,
+                    old.permit_k8s_overlay,
+                )
+                .execute(self.pool())
+                .await
+                .map_err(org_environment_store_err)?
+                .rows_affected();
+                return if updated == 1 {
+                    Ok(())
+                } else {
+                    Err(self.missed(&grant.org, &grant.environment).await)
+                };
+            }
+        }
+        grant_write(&GRANTS.upsert, grant, &images, updated_by, updated_at)
+            .execute(self.pool())
+            .await
+            .map_err(|e| write_err(e, &grant.org, &grant.environment))?;
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl EnvironmentGovernanceStore for PostgresDb {
+    async fn change_environment_governance(
+        &self,
+        change: EnvironmentGovernanceChange<'_>,
+        updated_by: &str,
+        updated_at: i64,
+    ) -> Result<Option<OrgEnvironment>, OrgEnvironmentError> {
+        match change {
+            EnvironmentGovernanceChange::Baseline {
+                org,
+                environment,
+                rules,
+                expected,
+            } => self
+                .put_baseline(org, environment, rules, expected, updated_by, updated_at)
+                .await
+                .map(Some),
+            EnvironmentGovernanceChange::Eligibility {
+                org,
+                environment,
+                eligibility,
+                expected,
+            } => self
+                .put_eligibility(
+                    org,
+                    environment,
+                    eligibility,
+                    expected,
+                    updated_by,
+                    updated_at,
+                )
+                .await
+                .map(Some),
+            EnvironmentGovernanceChange::ProjectOverlay { overlay, expected } => self
+                .put_project_overlay(overlay, expected, updated_by, updated_at)
+                .await
+                .map(|()| None),
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant { grant, expected } => self
+                .put_project_privilege_grant(grant, expected, updated_by, updated_at)
+                .await
+                .map(|()| None),
+        }
+    }
     async fn org_environment(
         &self,
         org: &str,
@@ -474,235 +814,6 @@ impl EnvironmentGovernanceStore for PostgresDb {
         Ok(governance)
     }
 
-    async fn put_environment_protection_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        protection: &EnvironmentProtectionRules,
-        expected: Option<&EnvironmentProtectionRules>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        let wait_timer_s = wait_timer_column(protection)?;
-        let mut tx = self
-            .pool()
-            .begin()
-            .await
-            .map_err(org_environment_store_err)?;
-        if let Some(expected) = expected {
-            // ADR-0073 §3: re-read under the row lock the UPDATE below would
-            // take anyway, so nothing can change between this compare and
-            // the write.
-            let row = lock_environment(&mut tx, org, environment).await?;
-            if &baseline_rules_from_row(&row, environment)? != expected {
-                return Err(OrgEnvironmentError::changed_concurrently());
-            }
-        }
-        let gate = &protection.approval_gate;
-        let column = |v: u32, what: &str| {
-            i32::try_from(v).map_err(|_| {
-                OrgEnvironmentError::Invalid(format!("{what} must be at most {} seconds", i32::MAX))
-            })
-        };
-        let added_gate_expiry_s = gate
-            .added_gate_expiry_s
-            .map(|v| column(v, "the added gate's expiry"))
-            .transpose()?;
-        let required_approvals = gate
-            .required_approvals
-            .map(|v| column(v, "required approvals"))
-            .transpose()?;
-        let max_approval_age_s = column(gate.max_approval_age_s, "the maximum approval age")?;
-        let row = sqlx::query(&format!(
-            "UPDATE org_environments SET
-                 approvers = $3, allowed_refs = $4, wait_timer_s = $5, require_reason = $6,
-                 updated_at = $7, updated_by = $8, missing_gate_mode = $9,
-                 added_gate_expiry_s = $10, required_approvals = $11, max_approval_age_s = $12
-             WHERE org = $1 AND name = $2
-             RETURNING {ORG_ENVIRONMENT_COLUMNS}"
-        ))
-        .bind(org)
-        .bind(environment)
-        .bind(&protection.approvers)
-        .bind(&protection.allowed_refs)
-        .bind(wait_timer_s)
-        .bind(protection.require_reason)
-        .bind(updated_at)
-        .bind(updated_by)
-        .bind(gate.missing_gate.as_str())
-        .bind(added_gate_expiry_s)
-        .bind(required_approvals)
-        .bind(max_approval_age_s)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?
-        .ok_or_else(|| not_found(org, environment))?;
-        let stored = stored_environment(&mut tx, &row, org, environment).await?;
-        tx.commit().await.map_err(org_environment_store_err)?;
-        Ok(stored)
-    }
-
-    async fn put_environment_eligibility_expecting(
-        &self,
-        org: &str,
-        environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
-        expected: Option<&EnvironmentProjectEligibility>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        // Stored trimmed: the write rules judge the trimmed patterns.
-        let eligibility = &eligibility.normalized();
-        eligibility.validate()?;
-        let (all, patterns): (bool, &[String]) = match eligibility {
-            EnvironmentProjectEligibility::AllProjects => (true, &[]),
-            EnvironmentProjectEligibility::Projects(p) => (false, p),
-        };
-        let mut tx = self
-            .pool()
-            .begin()
-            .await
-            .map_err(org_environment_store_err)?;
-        if let Some(expected) = expected {
-            // ADR-0073 §3: the Environment row lock is the one every
-            // eligibility replace takes first, so the patterns read under it
-            // are the ones this write replaces.
-            let row = lock_environment(&mut tx, org, environment).await?;
-            let stored = stored_environment(&mut tx, &row, org, environment).await?;
-            if normalized_eligibility(&stored.eligibility) != normalized_eligibility(expected) {
-                return Err(OrgEnvironmentError::changed_concurrently());
-            }
-        }
-        // The row update takes the Environment's lock first, so two
-        // concurrent replaces serialize and the list ends up as one of them
-        // wrote it.
-        let row = sqlx::query(&format!(
-            "UPDATE org_environments SET eligible_all_projects = $3, updated_at = $4, updated_by = $5
-             WHERE org = $1 AND name = $2
-             RETURNING {ORG_ENVIRONMENT_COLUMNS}"
-        ))
-        .bind(org)
-        .bind(environment)
-        .bind(all)
-        .bind(updated_at)
-        .bind(updated_by)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?
-        .ok_or_else(|| not_found(org, environment))?;
-        sqlx::query(
-            "DELETE FROM environment_project_eligibility WHERE org = $1 AND environment = $2",
-        )
-        .bind(org)
-        .bind(environment)
-        .execute(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?;
-        sqlx::query(
-            "INSERT INTO environment_project_eligibility (org, environment, project_pattern)
-             SELECT $1, $2, p FROM unnest($3::text[]) AS p",
-        )
-        .bind(org)
-        .bind(environment)
-        .bind(patterns)
-        .execute(&mut *tx)
-        .await
-        .map_err(org_environment_store_err)?;
-        let stored = stored_environment(&mut tx, &row, org, environment).await?;
-        tx.commit().await.map_err(org_environment_store_err)?;
-        Ok(stored)
-    }
-
-    async fn put_environment_project_overlay_expecting(
-        &self,
-        overlay: &EnvironmentProjectOverlay,
-        expected: Option<Option<&EnvironmentProjectOverlay>>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        let wait_timer_s = wait_timer_column(&overlay.rules)?;
-        match expected {
-            None => {}
-            // ADR-0073 §3. An absent row cannot be locked, so each expectation
-            // is ONE conditional statement instead: insert-if-absent, or
-            // update-if-unchanged. Either matches nothing when a concurrent
-            // write got there first.
-            //
-            // A new overlay is only for a Project the Environment admits, and
-            // that is checked in this transaction, under a share lock on the
-            // Environment's row: an eligibility write updates that row first,
-            // so a withdrawal either commits before the check, which then sees
-            // it, or waits for this insert to commit.
-            Some(None) => {
-                let mut tx = self
-                    .pool()
-                    .begin()
-                    .await
-                    .map_err(org_environment_store_err)?;
-                let row =
-                    share_lock_environment(&mut tx, &overlay.org, &overlay.environment).await?;
-                let environment =
-                    stored_environment(&mut tx, &row, &overlay.org, &overlay.environment).await?;
-                if !environment.eligibility.admits(&overlay.project) {
-                    return Err(OrgEnvironmentError::Conflict(format!(
-                        "`{}` is not eligible for environment `{}`, so it has nothing to tighten",
-                        overlay.project, overlay.environment
-                    )));
-                }
-                let inserted = overlay_write(
-                    &OVERLAYS.insert_if_absent,
-                    overlay,
-                    wait_timer_s,
-                    updated_by,
-                    updated_at,
-                )
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| write_err(e, &overlay.org, &overlay.environment))?
-                .rows_affected();
-                if inserted != 1 {
-                    return Err(OrgEnvironmentError::changed_concurrently());
-                }
-                tx.commit().await.map_err(org_environment_store_err)?;
-                return Ok(());
-            }
-            Some(Some(old)) => {
-                let old_wait_timer_s = wait_timer_column(&old.rules)?;
-                let updated = bind_overlay_rules(
-                    overlay_write(
-                        &OVERLAYS.update_if_unchanged,
-                        overlay,
-                        wait_timer_s,
-                        updated_by,
-                        updated_at,
-                    ),
-                    &old.rules,
-                    old_wait_timer_s,
-                )
-                .execute(self.pool())
-                .await
-                .map_err(org_environment_store_err)?
-                .rows_affected();
-                return if updated == 1 {
-                    Ok(())
-                } else {
-                    Err(self.missed(&overlay.org, &overlay.environment).await)
-                };
-            }
-        }
-        overlay_write(
-            &OVERLAYS.upsert,
-            overlay,
-            wait_timer_s,
-            updated_by,
-            updated_at,
-        )
-        .execute(self.pool())
-        .await
-        .map_err(|e| write_err(e, &overlay.org, &overlay.environment))?;
-        Ok(())
-    }
-
     async fn delete_environment_project_overlay(
         &self,
         org: &str,
@@ -721,70 +832,6 @@ impl EnvironmentGovernanceStore for PostgresDb {
         .map_err(org_environment_store_err)?
         .rows_affected();
         Ok(deleted > 0)
-    }
-
-    async fn put_environment_project_privilege_grant_expecting(
-        &self,
-        grant: &EnvironmentProjectPrivilegeGrant,
-        expected: Option<Option<&EnvironmentProjectPrivilegeGrant>>,
-        updated_by: &str,
-        updated_at: i64,
-    ) -> Result<(), OrgEnvironmentError> {
-        let images = serde_json::to_value(&grant.privileged_images)
-            .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
-        match expected {
-            None => {}
-            // ADR-0073 §3, as for overlays: one conditional statement each.
-            Some(None) => {
-                let inserted = grant_write(
-                    &GRANTS.insert_if_absent,
-                    grant,
-                    &images,
-                    updated_by,
-                    updated_at,
-                )
-                .execute(self.pool())
-                .await
-                .map_err(|e| write_err(e, &grant.org, &grant.environment))?
-                .rows_affected();
-                return if inserted == 1 {
-                    Ok(())
-                } else {
-                    Err(OrgEnvironmentError::changed_concurrently())
-                };
-            }
-            Some(Some(old)) => {
-                // JSONB equality: the stored whitelist was written from the
-                // same type, so equal values are equal documents.
-                let old_images = serde_json::to_value(&old.privileged_images)
-                    .map_err(|e| OrgEnvironmentError::Store(e.to_string()))?;
-                let updated = bind_grant_values(
-                    grant_write(
-                        &GRANTS.update_if_unchanged,
-                        grant,
-                        &images,
-                        updated_by,
-                        updated_at,
-                    ),
-                    &old_images,
-                    old.permit_k8s_overlay,
-                )
-                .execute(self.pool())
-                .await
-                .map_err(org_environment_store_err)?
-                .rows_affected();
-                return if updated == 1 {
-                    Ok(())
-                } else {
-                    Err(self.missed(&grant.org, &grant.environment).await)
-                };
-            }
-        }
-        grant_write(&GRANTS.upsert, grant, &images, updated_by, updated_at)
-            .execute(self.pool())
-            .await
-            .map_err(|e| write_err(e, &grant.org, &grant.environment))?;
-        Ok(())
     }
 
     async fn delete_environment_project_privilege_grant(
@@ -847,16 +894,13 @@ impl EnvironmentGovernanceStore for PostgresDb {
         &self,
         org: &str,
         from: &str,
-        to: &str,
-        display_name: Option<&str>,
+        to: &NewOrgEnvironmentName,
+        display_name: Option<&OrgEnvironmentDisplayName>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        validate_org_environment_name(to)?;
-        scarab_project::refuse_reserved_org_environment_name(to)?;
-        if let Some(d) = display_name {
-            validate_org_environment_display_name(d)?;
-        }
+        let to: &str = to;
+        let display_name: Option<&str> = display_name.map(|d| &**d);
         // Each row is copied whole through `jsonb_populate_record`, with only
         // the key and the stamps replaced: a baseline, overlay or grant
         // column a later migration adds is copied without this code knowing

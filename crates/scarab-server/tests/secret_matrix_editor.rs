@@ -15,6 +15,7 @@
 
 mod common;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -536,21 +537,27 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
     })
     .await
     .unwrap();
-    pg.put_environment_eligibility(
-        ORG,
-        "qa",
-        &EnvironmentProjectEligibility::Projects(vec!["api".into()]),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: ORG,
+            environment: "qa",
+            eligibility: &EnvironmentProjectEligibility::Projects(vec!["api".into()]),
+            expected: None,
+        },
         "test",
         0,
     )
     .await
     .unwrap();
-    pg.put_environment_project_overlay(
-        &EnvironmentProjectOverlay {
-            org: ORG.into(),
-            environment: "qa".into(),
-            project: REPO.into(),
-            rules: Default::default(),
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: ORG.into(),
+                environment: "qa".into(),
+                project: REPO.into(),
+                rules: Default::default(),
+            },
+            expected: None,
         },
         "test",
         0,

@@ -26,6 +26,7 @@ use std::fmt;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+mod admission;
 mod connection;
 mod delegation;
 mod extension;
@@ -33,8 +34,10 @@ mod storage;
 mod store;
 mod upgrade;
 
+pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, TrustRefusal};
+
 pub use connection::{
-    match_read_request, rule_label, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
+    match_read_request, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
     BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch,
     ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, MAX_CONNECTION_BASE_URL_CHARS,
     MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS,
@@ -43,9 +46,9 @@ pub use connection::{
 
 pub use delegation::{
     DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle,
-    DELEGATED_CALLER_HANDLE_HEARTBEAT_STALE_MS, DELEGATED_CALLER_HANDLE_MAX_CALLS,
-    DELEGATED_CALLER_HANDLE_MAX_LIFETIME_MS, DELEGATED_CALL_JOURNAL_RETENTION_MS,
-    MAX_PLUGIN_REQUEST_ID_CHARS,
+    HandleRefusal, JournaledCall, PresentedHandle, DELEGATED_CALLER_HANDLE_HEARTBEAT_STALE_MS,
+    DELEGATED_CALLER_HANDLE_MAX_CALLS, DELEGATED_CALLER_HANDLE_MAX_LIFETIME_MS,
+    DELEGATED_CALL_JOURNAL_RETENTION_MS, MAX_PLUGIN_REQUEST_ID_CHARS,
 };
 
 pub use extension::{
@@ -480,7 +483,7 @@ impl PluginManifest {
     /// Is `image` (`<repository>@sha256:<digest>`, or `<repository>:<tag>`)
     /// one this manifest may run? Any image when the manifest names no
     /// repository; otherwise one of exactly that repository.
-    pub fn check_image(&self, image: &str) -> Result<(), PluginError> {
+    pub(crate) fn check_image(&self, image: &str) -> Result<(), PluginError> {
         match &self.image {
             Some(named) if image_repository(image) != named => Err(PluginError::ImageNotNamed {
                 image: image.to_string(),
@@ -493,7 +496,10 @@ impl PluginManifest {
     /// The installation `config` checked against the declared keys: an
     /// undeclared key is refused (it would be configuration nobody approved),
     /// and values are bounded, single-line text.
-    pub fn validate_config(&self, config: &BTreeMap<String, String>) -> Result<(), PluginError> {
+    pub(crate) fn validate_config(
+        &self,
+        config: &BTreeMap<String, String>,
+    ) -> Result<(), PluginError> {
         for (key, value) in config {
             if !self.config_keys.iter().any(|k| k == key) {
                 return Err(PluginError::InvalidConfig(format!(
@@ -671,7 +677,7 @@ fn is_query_key(key: &str) -> bool {
 
 /// Is `r` an image repository: `[host[:port]/]path`, lowercase path
 /// components of `[a-z0-9._-]`, no tag and no digest?
-pub fn is_image_repository(r: &str) -> bool {
+pub(crate) fn is_image_repository(r: &str) -> bool {
     if r.is_empty() || r.len() > 255 {
         return false;
     }

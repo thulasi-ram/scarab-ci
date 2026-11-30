@@ -12,6 +12,7 @@
 
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -1002,13 +1003,16 @@ async fn prod_permitting_overlays() -> Arc<scarab_testkit::InMemoryEnvironmentGo
         ),
     );
     governance
-        .put_environment_project_privilege_grant(
-            &EnvironmentProjectPrivilegeGrant {
-                org: "acme".into(),
-                environment: "prod".into(),
-                project: "web".into(),
-                privileged_images: vec![],
-                permit_k8s_overlay: true,
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &EnvironmentProjectPrivilegeGrant {
+                    org: "acme".into(),
+                    environment: "prod".into(),
+                    project: "web".into(),
+                    privileged_images: vec![],
+                    permit_k8s_overlay: true,
+                },
+                expected: None,
             },
             "amy",
             1,
@@ -1438,17 +1442,20 @@ async fn policy_test_renders_a_manual_runs_image_with_its_input_defaults() {
         ),
     );
     governance
-        .put_environment_project_privilege_grant(
-            &EnvironmentProjectPrivilegeGrant {
-                org: "acme".into(),
-                environment: "prod".into(),
-                project: "web".into(),
-                privileged_images: vec![ImageGrant {
-                    image_digest: digest.clone(),
-                    privileged: true,
-                    capabilities: vec![],
-                }],
-                permit_k8s_overlay: false,
+        .change_environment_governance(
+            EnvironmentGovernanceChange::ProjectPrivilegeGrant {
+                grant: &EnvironmentProjectPrivilegeGrant {
+                    org: "acme".into(),
+                    environment: "prod".into(),
+                    project: "web".into(),
+                    privileged_images: vec![ImageGrant {
+                        image_digest: digest.clone(),
+                        privileged: true,
+                        capabilities: vec![],
+                    }],
+                    permit_k8s_overlay: false,
+                },
+                expected: None,
             },
             "amy",
             1,

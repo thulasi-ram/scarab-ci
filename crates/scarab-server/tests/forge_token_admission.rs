@@ -15,6 +15,7 @@
 //!
 //! Real admission and launch decorator; in-memory Db, forge and stores.
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use scarab_engine::ports::{ExecHandle, ExecState};
@@ -589,13 +590,16 @@ async fn prod(allowed_refs: &[&str], approvers: &[&str]) -> InMemoryEnvironmentG
         "prod",
         EnvironmentProjectEligibility::AllProjects,
     );
-    g.put_environment_protection(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: approvers.iter().map(|a| a.to_string()).collect(),
-            allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
-            ..Default::default()
+    g.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: approvers.iter().map(|a| a.to_string()).collect(),
+                allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
+                ..Default::default()
+            },
+            expected: None,
         },
         "amy",
         1,
@@ -676,9 +680,18 @@ async fn write_needs_a_manual_gate_where_the_environment_has_approvers() {
         .unwrap()
         .protection;
     refusing.approval_gate.missing_gate = scarab_project::MissingGateMode::Refuse;
-    gov.put_environment_protection("acme", "prod", &refusing, "amy", 2)
-        .await
-        .unwrap();
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &refusing,
+            expected: None,
+        },
+        "amy",
+        2,
+    )
+    .await
+    .unwrap();
     let reason = refused_reason(
         &trigger(&db, &forge, AdmissionPorts::governance(Some(&gov)), &push()).await,
     );
@@ -739,9 +752,18 @@ async fn write_with_no_approval_is_refused_at_launch_and_an_excluded_one_is_admi
     .await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
     let run = out.runs[0].clone();
-    gov.put_environment_protection("acme", "prod", &with_approvers, "amy", 3)
-        .await
-        .unwrap();
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &with_approvers,
+            expected: None,
+        },
+        "amy",
+        3,
+    )
+    .await
+    .unwrap();
 
     let inner = Arc::new(FakeExecutor::new());
     let exec = stack(&db, inner.clone(), forge.clone(), |f| {
@@ -775,9 +797,18 @@ async fn without_approvers(gov: &InMemoryEnvironmentGovernance) -> EnvironmentPr
         .protection;
     let mut open = before.clone();
     open.approvers.clear();
-    gov.put_environment_protection("acme", "prod", &open, "amy", 2)
-        .await
-        .unwrap();
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &open,
+            expected: None,
+        },
+        "amy",
+        2,
+    )
+    .await
+    .unwrap();
     before
 }
 

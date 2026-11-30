@@ -3,6 +3,7 @@
 //! rejected; an administrative event is acknowledged-and-ignored. Hermetic —
 //! the HTTP boundary is driven in-process (InMemoryDb, no network).
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -1545,7 +1546,16 @@ async fn a_refusal_after_a_later_success_on_the_same_commit_is_posted_again() {
         let governance = governance.clone();
         async move {
             governance
-                .put_environment_eligibility("acme", "prod", &eligibility, "admin", 2_000)
+                .change_environment_governance(
+                    EnvironmentGovernanceChange::Eligibility {
+                        org: "acme",
+                        environment: "prod",
+                        eligibility: &eligibility,
+                        expected: None,
+                    },
+                    "admin",
+                    2_000,
+                )
                 .await
                 .expect("eligibility")
         }

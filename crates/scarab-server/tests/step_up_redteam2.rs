@@ -8,6 +8,7 @@
 
 mod step_up_harness;
 
+use scarab_project::EnvironmentGovernanceChange;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -792,15 +793,17 @@ async fn protection(gov: &InMemoryEnvironmentGovernance) -> EnvironmentProtectio
 async fn a_replay_cannot_swap_which_approver_it_removes() {
     let (h, gov) = governed().await;
     let (amy, mut soft) = amy(&h).await;
-    gov.put_environment_protection_expecting(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into(), "bob".into()],
-            allowed_refs: vec!["main".into()],
-            ..Default::default()
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into(), "bob".into()],
+                allowed_refs: vec!["main".into()],
+                ..Default::default()
+            },
+            expected: None,
         },
-        None,
         "seed",
         0,
     )
@@ -824,15 +827,17 @@ async fn a_replay_cannot_swap_which_approver_it_removes() {
     let id = b["request_id"].as_str().expect("a request").to_string();
 
     let current = protection(&gov).await;
-    gov.put_environment_protection_expecting(
-        "acme",
-        "prod",
-        &EnvironmentProtectionRules {
-            approvers: vec!["amy".into(), "carol".into()],
-            allowed_refs: vec!["main".into()],
-            ..Default::default()
+    gov.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &EnvironmentProtectionRules {
+                approvers: vec!["amy".into(), "carol".into()],
+                allowed_refs: vec!["main".into()],
+                ..Default::default()
+            },
+            expected: Some(&current),
         },
-        Some(&current),
         "bob",
         1,
     )
