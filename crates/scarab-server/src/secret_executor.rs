@@ -435,8 +435,8 @@ fn attempt_number(step: &StepRun) -> u32 {
 /// Why a `step.admit` decision refuses the launch, or `None`: the built-in
 /// re-check's own words first, as the Step's failure has said them, else
 /// each enforced Policy's attributed message.
-fn step_admit_refusal(decision: &scarab_policy::evaluate::PolicyDecision) -> Option<String> {
-    use scarab_policy::evaluate::PolicyOutcome;
+fn step_admit_refusal(decision: &scarab_policy::decision::PolicyDecision) -> Option<String> {
+    use scarab_policy::decision::PolicyOutcome;
     let builtin = decision.results.iter().find_map(|r| match &r.outcome {
         PolicyOutcome::Denied { messages }
             if r.policy_id == scarab_policy::environment_rules::LAUNCH_RECHECK_ID =>

@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::check::Diagnostic;
-use crate::evaluate::PolicyDecision;
+use crate::decision::PolicyDecision;
 use crate::ir::{compile, Level, PolicyIr};
 use crate::policy::{Checkpoint, Policy};
 
@@ -185,7 +185,7 @@ pub struct PolicyDecisionCounts {
 pub fn count_decisions<'a>(
     decisions: impl IntoIterator<Item = &'a DecisionRecord>,
 ) -> Vec<PolicyDecisionCounts> {
-    use crate::evaluate::PolicyOutcome;
+    use crate::decision::PolicyOutcome;
     use crate::policy::Mode;
     let mut out: std::collections::BTreeMap<String, PolicyDecisionCounts> = Default::default();
     for d in decisions {

@@ -819,7 +819,7 @@ both!(
 );
 
 fn allow_record(id: &str, run: &str) -> scarab_policy::store::DecisionRecord {
-    use scarab_policy::evaluate::{DecisionOutcome, PolicyDecision};
+    use scarab_policy::decision::{DecisionOutcome, PolicyDecision};
     scarab_policy::store::DecisionRecord {
         id: id.into(),
         org: "acme".into(),

@@ -5,8 +5,9 @@
 //! this binary holds one test.
 
 use scarab_policy::check::MAX_PATTERNS;
+use scarab_policy::check::MAX_POLICY_PATTERNS;
 use scarab_policy::eval::regex_compiles;
-use scarab_policy::ir::{compile, Level, MAX_POLICY_PATTERNS, MAX_RULES};
+use scarab_policy::ir::{compile, Level, MAX_RULES};
 use scarab_policy::policy::Policy;
 use serde_json::json;
 

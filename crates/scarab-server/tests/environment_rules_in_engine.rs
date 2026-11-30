@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use scarab_engine::ports::{ExecState, Executor};
 use scarab_engine::{Clock, Db, RunId, Scheduler, StepStatus};
 use scarab_forge::RepoRef;
-use scarab_policy::evaluate::{DecisionOutcome, PolicyOutcome};
+use scarab_policy::decision::{DecisionOutcome, PolicyOutcome};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::store::{DecisionRecord, NewPolicy, PolicyScope, PolicyStore};
 use scarab_project::{

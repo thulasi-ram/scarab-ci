@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use scarab_policy::check::{check, MAX_COST, MAX_DEPTH, MAX_SOURCE_LEN};
-use scarab_policy::evaluate::{evaluate, evaluate_stored, MatchContext, PolicyOutcome};
+use scarab_policy::decision::PolicyOutcome;
+use scarab_policy::evaluate::{evaluate, evaluate_stored, MatchContext};
 use scarab_policy::ir::{compile, Level, PolicyIr, Predicate, MAX_LIST, MAX_RULES, MAX_TEXT_LEN};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::run_create::{
@@ -556,7 +557,7 @@ fn redteam_long_input_strings_are_refused() {
 #[test]
 fn redteam_many_distinct_large_patterns_are_capped() {
     use scarab_policy::check::MAX_PATTERNS;
-    use scarab_policy::ir::MAX_POLICY_PATTERNS;
+    use scarab_policy::check::MAX_POLICY_PATTERNS;
     let pat = |i: usize| format!("pipeline.name.matches(\"\\\\w{{20}}{i}\")");
     let rule_of = |range: std::ops::Range<usize>| {
         format!(

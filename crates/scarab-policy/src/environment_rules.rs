@@ -4,7 +4,7 @@
 //! (`EffectiveProtection`, the Environment's baseline and each Project
 //! overlay); each checkpoint evaluates them here, and the
 //! [`PolicyResult`] each returns goes into that checkpoint's
-//! [`PolicyDecision`](crate::evaluate::PolicyDecision) next to the CEL
+//! [`PolicyDecision`](crate::decision::PolicyDecision) next to the CEL
 //! Policies' results ([`evaluate_with_builtins`](crate::evaluate::evaluate_with_builtins)).
 //!
 //! - `run.create` ([`gate_requirement`]): a Step that uses the Environment's
@@ -30,7 +30,7 @@ use scarab_pipeline::PipelineIr;
 use scarab_project::{EffectiveProtection, MissingGateMode};
 
 use crate::approval_gate as ag;
-use crate::evaluate::{PolicyOutcome, PolicyResult};
+use crate::decision::{PolicyOutcome, PolicyResult};
 use crate::ir::Level;
 use crate::policy::Mode;
 

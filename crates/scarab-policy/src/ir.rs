@@ -20,12 +20,6 @@ pub const MAX_RULES: usize = 32;
 pub const MAX_LIST: usize = 256;
 /// The longest rule message, glob or pattern.
 pub const MAX_TEXT_LEN: usize = 1024;
-/// The most distinct `matches()` patterns one Policy may use across its
-/// rules; one rule uses at most [`MAX_PATTERNS`](crate::check::MAX_PATTERNS).
-/// The checker refuses the first pattern past it, before compiling it
-/// ([`PolicyPatterns`]).
-pub const MAX_POLICY_PATTERNS: usize = 32;
-
 /// Where a Policy attaches (ADR-0075 §7). The Environment layer is not built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

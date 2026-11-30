@@ -31,7 +31,7 @@
 //! compiled once per evaluation, not once per call (`eval::evaluate_when`);
 //! `cel`'s own `matches` compiles on every call and is never the one
 //! evaluated. A rule uses at most [`MAX_PATTERNS`] distinct patterns and a
-//! Policy at most [`MAX_POLICY_PATTERNS`](crate::ir::MAX_POLICY_PATTERNS),
+//! Policy at most [`MAX_POLICY_PATTERNS`],
 //! each compiled once per Policy check ([`PolicyPatterns`]) under
 //! [`MAX_PATTERN_BYTES`], so compiling them is bounded too.
 //!
@@ -172,7 +172,7 @@ pub fn check(schema: &Schema, source: &str, expected: &Type) -> Result<Checked, 
 /// The `matches()` patterns one Policy's rules have used so far, each with
 /// its compile error if it has one. A pattern is compiled the first time any
 /// rule of the Policy uses it, and the Policy's cap
-/// ([`MAX_POLICY_PATTERNS`](crate::ir::MAX_POLICY_PATTERNS)) is applied
+/// ([`MAX_POLICY_PATTERNS`]) is applied
 /// before compiling one more, so checking a Policy compiles at most that
 /// many patterns whatever its rules repeat.
 #[derive(Debug, Default)]
@@ -301,6 +301,12 @@ pub const MAX_PATTERN_BYTES: usize = 1 << 20;
 /// when the rule is checked and again once per evaluation, and a pattern
 /// under [`MAX_PATTERN_BYTES`] can take milliseconds to compile.
 pub const MAX_PATTERNS: usize = 8;
+
+/// The most distinct `matches()` patterns one Policy may use across its
+/// rules; one rule uses at most [`MAX_PATTERNS`].
+/// The checker refuses the first pattern past it, before compiling it
+/// ([`PolicyPatterns`]).
+pub const MAX_POLICY_PATTERNS: usize = 32;
 
 /// How many `matches()` patterns this process has compiled, at check time
 /// and at evaluation: what the regression tests for one compile per pattern
@@ -792,7 +798,7 @@ impl Checker<'_> {
                         None => {
                             // Also counted before compiling: a Policy over
                             // its cap compiles no more than the cap.
-                            let cap = crate::ir::MAX_POLICY_PATTERNS;
+                            let cap = MAX_POLICY_PATTERNS;
                             if self.policy_patterns.seen.len() >= cap {
                                 return Err(self.diag(
                                     pattern,

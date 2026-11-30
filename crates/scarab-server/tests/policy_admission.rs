@@ -21,7 +21,7 @@ use tower::ServiceExt;
 
 use scarab_engine::{Db, RunId};
 use scarab_forge::{Event, RepoRef};
-use scarab_policy::evaluate::{DecisionOutcome, PolicyOutcome};
+use scarab_policy::decision::{DecisionOutcome, PolicyOutcome};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::store::{
     DecisionCursor, DecisionRecord, NewPolicy, PolicyChange, PolicyScope, PolicyStore,
@@ -774,7 +774,7 @@ async fn postgres_a_decision_that_cannot_be_written_creates_no_run() {
 // ---------------------------------------------------------------------------
 
 fn rt_record(run: &str, id: &str) -> DecisionRecord {
-    use scarab_policy::evaluate::PolicyDecision;
+    use scarab_policy::decision::PolicyDecision;
     DecisionRecord {
         id: id.into(),
         org: "acme".into(),
