@@ -1,0 +1,967 @@
+//! Launch intents: draining the outbox, launching each claimed attempt through the
+//! executor, polling it, and recording what it reached.
+
+use super::cancel::cancel_attempt_intent;
+use super::*;
+
+impl<'a> Scheduler<'a> {
+    /// Drain launch intents: launch (or adopt), poll, and settle any step whose
+    /// execution reached a terminal state — retrying per ADR-0047 policy.
+    pub async fn reconcile(&self) -> Result<(), SchedulerError> {
+        let msgs = self
+            .db
+            .claim_outbox(
+                &self.owner,
+                Some(LAUNCH_STEP),
+                self.cfg.outbox_batch,
+                self.cfg.outbox_visibility_ms,
+            )
+            .await?;
+        for msg in msgs {
+            // One driver per launch intent (git-bug 068cc0b): the work runs
+            // only while this replica holds the message's claim, and the claim
+            // is renewed while it runs. A lost claim means another replica
+            // drives the intent now; this one stops and counts nothing.
+            let Some(outcome) = self
+                .while_claimed(&msg, self.process_launch_intent(&msg))
+                .await?
+            else {
+                continue;
+            };
+            // Fault isolation + poison handling (ADR-0047): one failing
+            // message must neither stall the batch behind it nor redeliver
+            // forever. A processing error counts one failed delivery; at
+            // MAX_DELIVERY_ATTEMPTS the message is dead-lettered (never
+            // claimed again) and its run transitions to DeadLettered with
+            // diagnostics — the operator signal.
+            if let Err(e) = outcome {
+                let failures = self.db.record_outbox_failure(msg.id).await?;
+                if failures >= MAX_DELIVERY_ATTEMPTS {
+                    let mut reason = format!(
+                        "outbox message `{}` (id {}) exceeded {MAX_DELIVERY_ATTEMPTS} \
+                         failed deliveries — poison; last error: {e}",
+                        msg.kind, msg.id.0
+                    );
+                    // Each failed delivery may have created the unit and then
+                    // failed before its handle was recorded (git-bug d1b5f72).
+                    // Once the intent is dead-lettered its `launch:` key is no
+                    // longer pending, so the attempt teardown that
+                    // `dead_letter_run` writes would find no handle, retire
+                    // as "gone" and leave the unit running. Record the
+                    // deterministic handle first, with a teardown of its
+                    // own. Best-effort, like the rest
+                    // of the dead-letter (ADR-0059): a failure is reported in
+                    // the diagnostic, never a reason to skip the dead-letter.
+                    if let Err(adopt) = self.adopt_unit_of_poison_launch(&msg).await {
+                        reason.push_str(&format!(
+                            " (recording the launch's unit also failed, a step Pod may \
+                             be orphaned: {adopt})"
+                        ));
+                    }
+                    self.db.dead_letter_outbox(msg.id).await?;
+                    self.dead_letter_run(&msg.run, reason).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Run `work` on the claimed outbox message `msg` only while this replica
+    /// holds its claim (git-bug 068cc0b). Returns `None` when the claim was
+    /// lost — before `work` started, or while it ran — and `work` was not run
+    /// or was dropped; `Some` with `work`'s result otherwise.
+    ///
+    /// The bug this closes: a claim hid a message for `outbox_visibility_ms`
+    /// and nothing extended it, so a launch intent whose poll ran longer than
+    /// the window (a workspace drain is a poll, and it can take minutes) was
+    /// claimed by a second replica while the first was still inside it. Two
+    /// replicas then drove one Pod's drain. Messages later in a batch had the
+    /// same hole: they waited out their claim behind the earlier ones.
+    ///
+    /// So the claim is checked (and extended) just before `work` starts, and
+    /// renewed every third of the window while it runs. A replica that dies
+    /// stops renewing, its claim lapses within one window, and the intent is
+    /// redelivered as before. A replica paused past the window (SIGSTOP, a VM
+    /// suspend) can lose the claim to a peer; its next renewal sees that and
+    /// drops `work` at its current await point. Dropping is the same as a
+    /// crash at that point, which launch-or-adopt already tolerates (ADR-0047):
+    /// every step of `process_launch_intent` is re-derived from durable state
+    /// by whoever drives the intent next.
+    ///
+    /// A window of zero or less holds nothing (tests use it to make every
+    /// message immediately reclaimable), so there is nothing to renew.
+    async fn while_claimed<T>(
+        &self,
+        msg: &OutboxMessage,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<Option<T>, SchedulerError> {
+        let window = self.cfg.outbox_visibility_ms;
+        if window <= 0 {
+            return Ok(Some(work.await));
+        }
+        if !self
+            .db
+            .renew_outbox_claim(msg.id, &self.owner, window)
+            .await?
+        {
+            return Ok(None);
+        }
+        let every = (window / 3).max(1) as u64;
+        let renew = async {
+            loop {
+                self.clock.sleep(every).await;
+                // An error is treated like a lost claim: this replica cannot
+                // show it still holds the message, so it must not keep
+                // driving it past the window.
+                if !matches!(
+                    self.db
+                        .renew_outbox_claim(msg.id, &self.owner, window)
+                        .await,
+                    Ok(true)
+                ) {
+                    return;
+                }
+            }
+        };
+        Ok(match first_of(work, renew).await {
+            First::Left(out) => Some(out),
+            First::Right(()) => None,
+        })
+    }
+
+    /// Whether `attempt` of `step` is still the unit to launch: the Run is not
+    /// terminal, and the step is `Running` with `attempt` its latest Attempt,
+    /// still in flight (not stamped `Cancelled`/`Superseded`). See
+    /// [`process_launch_intent`](Self::process_launch_intent).
+    async fn launch_still_wanted(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<bool, SchedulerError> {
+        let steps = self.db.steps_of_run(run).await?;
+        let step_wanted = steps.iter().find(|s| &s.step == step).is_some_and(|s| {
+            s.status == StepStatus::Running
+                && s.attempts
+                    .last()
+                    .is_some_and(|a| &a.id == attempt && a.outcome == AttemptOutcome::Running)
+        });
+        if !step_wanted {
+            return Ok(false);
+        }
+        Ok(self
+            .db
+            .run_status(run)
+            .await?
+            .is_some_and(|s| !s.is_terminal()))
+    }
+
+    /// The teardown of a unit launched for an attempt that stopped being
+    /// wanted while it launched ([`process_launch_intent`](Self::process_launch_intent)),
+    /// when nothing else owes it one.
+    ///
+    /// Always writes a [`CANCEL_ATTEMPT`] naming only that attempt —
+    /// never a Run-wide teardown, which would kill the Run's live units —
+    /// keyed per attempt (`…:launch`: an attempt is launched for real at
+    /// most once).
+    ///
+    /// It is written even when the attempt is stamped `Cancelled` or
+    /// `Superseded`, whose stamping commit already carried a teardown: that
+    /// teardown waits out a pending `launch:` intent only up to its poison
+    /// ceiling and is then dead-lettered, and it can reach the ceiling
+    /// between any check made here and this launch being marked dispatched.
+    /// A launch returning after that would otherwise leave its unit running
+    /// (git-bug b9e8e9f). The cost when the first teardown does reach the
+    /// unit is one idempotent cancel of a unit already gone. Any other way
+    /// an attempt stops being wanted before its unit exists (its step
+    /// finalized without it, its Run settled) wrote no teardown at all.
+    async fn enqueue_late_launch_teardown(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<(), SchedulerError> {
+        let now = self.clock.now().await;
+        let mut msg = cancel_attempt_intent(run, step, attempt, now);
+        msg.idempotency_key.push_str(":launch");
+        self.db.enqueue_outbox(&msg).await?;
+        Ok(())
+    }
+
+    /// Record and tear down the unit an EARLIER delivery of a now-refused
+    /// launch may have created (git-bug 333d389).
+    ///
+    /// A launch can create its unit and still fail (k8s: Pod accepted, then
+    /// the Secret upsert failed, or the create response was lost), and a
+    /// replica can die between a launch and [`Db::set_attempt_handle`]. No
+    /// handle is durable then, the launch intent is redelivered — and if a
+    /// cancel, supersession or finalization landed meanwhile, the redelivery
+    /// is refused. Dispatched as-is, the attempt's teardown (which waits out
+    /// the pending `launch:` key) found no handle and retired as "gone":
+    /// the unit ran on, unowned.
+    ///
+    /// So the backend's deterministic handle ([`Executor::unit_handle`]) is
+    /// recorded as the attempt's — BEFORE the launch intent is dispatched, so
+    /// a pending attempt teardown sees it on its next pass — and a teardown
+    /// is owed exactly as for a late launch. When no unit was ever created
+    /// this costs one idempotent cancel of a missing unit.
+    async fn adopt_unit_of_refused_launch(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<(), SchedulerError> {
+        let fenced = StepRun {
+            run: run.clone(),
+            step: step.clone(),
+            status: StepStatus::Running,
+            attempts: vec![Attempt {
+                id: attempt.clone(),
+                started_at: Timestamp(0),
+                failure: None,
+                failure_detail: None,
+                outcome: AttemptOutcome::Running,
+            }],
+            needs: Vec::new(),
+            gate_kind: None,
+            key: None,
+        };
+        let Some(handle) = self.executor.unit_handle(&fenced) else {
+            return Ok(());
+        };
+        self.db
+            .set_attempt_handle(run, step, attempt, &handle.0)
+            .await?;
+        self.enqueue_late_launch_teardown(run, step, attempt).await
+    }
+
+    /// Record the unit of a launch intent about to be dead-lettered as poison
+    /// (git-bug d1b5f72), when no handle is stored yet, and owe its teardown.
+    /// See [`adopt_unit_of_refused_launch`](Self::adopt_unit_of_refused_launch),
+    /// which this calls: the same gap, reached by exhausting deliveries
+    /// instead of by a refusal. That also enqueues the attempt's `:launch`
+    /// CANCEL_ATTEMPT; `dead_letter_run` then writes the attempt's own one
+    /// too, and the second cancel of a unit already gone costs one idempotent
+    /// call.
+    async fn adopt_unit_of_poison_launch(&self, msg: &OutboxMessage) -> Result<(), SchedulerError> {
+        let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
+            .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
+        let run = RunId(intent.run);
+        let step = StepId(intent.step);
+        let attempt = AttemptId(intent.attempt);
+        if self
+            .db
+            .attempt_handle(&run, &step, &attempt)
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.adopt_unit_of_refused_launch(&run, &step, &attempt)
+            .await
+    }
+
+    /// Process one launch intent: launch-or-adopt, poll, settle. Extracted so
+    /// [`reconcile`](Self::reconcile) can fault-isolate each message
+    /// (ADR-0047 poison handling).
+    async fn process_launch_intent(&self, msg: &OutboxMessage) -> Result<(), SchedulerError> {
+        {
+            let intent: LaunchIntent = serde_json::from_value(msg.payload.clone())
+                .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
+            let run = RunId(intent.run);
+            let step = StepId(intent.step);
+            let attempt = AttemptId(intent.attempt);
+
+            // Launch-or-adopt (ADR-0047): the durable handle marker splits the
+            // two. No marker → this attempt never observably launched → launch
+            // (create-or-adopt on the deterministic fence; a crash after launch
+            // but before the marker re-runs this branch, where the fence makes
+            // it an adopt). Marker present → poll only: the backend object
+            // either still exists (re-adoption — same Attempt, same fence,
+            // supervision resumes, NO budget consumed) or is gone, which
+            // surfaces as `Lost` below — never a blind same-fence relaunch,
+            // which would make a zombie and a retry indistinguishable.
+            let supervision_key = format!("{}:{}:{}", run.0, step.0, attempt.0);
+            let handle = match self.db.attempt_handle(&run, &step, &attempt).await? {
+                Some(h) => {
+                    // First poll of a handle this instance never launched nor
+                    // polled ⇒ a control plane died and we adopted the attempt
+                    // (ADR-0047). Surface it (ADR-0056): the recovery is the
+                    // durability story, and today it is invisible. Routine
+                    // re-polls by the same instance are in `supervised` and
+                    // stay silent.
+                    let first_contact = self.supervised.first_contact(supervision_key.clone());
+                    if first_contact {
+                        let now = self.clock.now().await;
+                        self.append(
+                            &run,
+                            EventPayload::AttemptReadopted {
+                                step: step.clone(),
+                                attempt: attempt.clone(),
+                            },
+                            now,
+                        )
+                        .await?;
+                    }
+                    ExecHandle(h)
+                }
+                None => {
+                    // Launch only a unit that is still wanted (red team A2):
+                    // the step still `Running` on THIS attempt, in a Run not
+                    // terminal. A launch intent can outlive its claim — an
+                    // operator cancel, or a rerun superseding the attempt,
+                    // lands between the claim and this drain (another
+                    // replica's, or this one after a transient launch error
+                    // left the intent for redelivery) — and a cancel's
+                    // teardown that ran first found no handle and was retired
+                    // as "gone". Launched anyway, the Pod ran (a deploy acting
+                    // on its target) for a Cancelled step, never torn down
+                    // and holding nothing.
+                    if !self.launch_still_wanted(&run, &step, &attempt).await? {
+                        self.adopt_unit_of_refused_launch(&run, &step, &attempt)
+                            .await?;
+                        self.db.mark_dispatched(msg.id).await?;
+                        return Ok(());
+                    }
+                    let spec = self
+                        .db
+                        .step_spec(&run, &step)
+                        .await?
+                        .ok_or_else(|| SchedulerError::MissingSpec(step.clone()))?;
+
+                    // Workspace inputs (ADR-0007/0029/0045): the CAS roots of
+                    // the workspaces this step consumes — its explicit
+                    // `inputs:` subset or all of its `needs` — merged in
+                    // order. The executor materializes them into `/workspace`
+                    // before the step starts. Deterministic on re-drive: the
+                    // outputs are re-read from the store.
+                    let mut spec = spec;
+                    {
+                        let all = self.db.steps_of_run(&run).await?;
+                        if let Some(me) = all.iter().find(|s| s.step == step) {
+                            // The explicit `inputs:` subset (if declared) or all
+                            // needs (None). `workspace_inputs` resolves the same
+                            // way as the skip-signature, so the materialized
+                            // workspace and the signature always agree (ADR-0007).
+                            let explicit_inputs = self.db.step_inputs(&run, &step).await?;
+                            let consumed: &[StepId] =
+                                explicit_inputs.as_deref().unwrap_or(&me.needs);
+                            let mut output_of = HashMap::new();
+                            for s in &all {
+                                if let Some(o) = self.db.step_output(&run, &s.step).await? {
+                                    output_of.insert(s.step.clone(), o);
+                                }
+                            }
+                            spec.workspace_inputs = crate::workspace_inputs(
+                                &me.needs,
+                                explicit_inputs.as_deref(),
+                                &output_of,
+                            );
+                            // The steps behind those roots, in root order —
+                            // stamped so settle resolves a collision sample
+                            // against what was LAUNCHED (git-bug b6b8510):
+                            // an upstream gaining or losing an output before
+                            // settle would shift a re-derived index space.
+                            // Same function, same `output_of` as the roots.
+                            let input_steps = crate::workspace_input_steps(
+                                &me.needs,
+                                explicit_inputs.as_deref(),
+                                &output_of,
+                            );
+                            if !input_steps.is_empty() {
+                                self.db
+                                    .set_attempt_workspace_input_steps(
+                                        &run,
+                                        &step,
+                                        &attempt,
+                                        &input_steps,
+                                    )
+                                    .await?;
+                            }
+
+                            // Consumption provenance (ADR-0056): stamp which
+                            // upstream ATTEMPT this attempt builds on — the
+                            // union of its workspace inputs and its `needs`
+                            // (the `${{ outputs.* }}` interpolation sources),
+                            // resolved at this launch instant. Recorded, not
+                            // inferred: after a mid-run restart the run is a
+                            // patchwork of attempt generations.
+                            let mut upstream: Vec<&StepId> =
+                                consumed.iter().chain(me.needs.iter()).collect();
+                            upstream.sort_by(|a, b| a.0.cmp(&b.0));
+                            upstream.dedup();
+                            let mut consumed_attempts = BTreeMap::new();
+                            for up in upstream {
+                                if let Some(a) = self.db.step_evidence_attempt(&run, up).await? {
+                                    consumed_attempts.insert(up.0.clone(), a.0);
+                                }
+                            }
+                            if !consumed_attempts.is_empty() {
+                                self.db
+                                    .set_attempt_consumed(&run, &step, &attempt, &consumed_attempts)
+                                    .await?;
+                            }
+                        }
+                    }
+
+                    // Keyed directory Cache (ADR-0065 s1): resolve the cache
+                    // key from the merged input roots and look up the restore
+                    // hints. Strictly best-effort — an unresolvable key, a
+                    // missing oracle, or a lookup error DISABLES the cache
+                    // for this attempt; it never fails or delays the launch.
+                    // Deterministic on re-drive, like `workspace_inputs`:
+                    // the same inputs fold the same key.
+                    self.enrich_cache(&run, &mut spec).await;
+
+                    // Launch-time interpolation (ADR-0041): resolve
+                    // `${{ outputs.… }}` against upstream results before
+                    // launch. A bad reference fails fast — as a step-level
+                    // verdict (not a scheduler error), so the run settles as
+                    // Failed.
+                    let spec = match self.interpolate_spec(&run, &step, spec).await? {
+                        Ok(spec) => spec,
+                        // A bad `${{ … }}` reference fails the step before any Pod
+                        // is created (ADR-0041 fail-fast). The reason rides the
+                        // attempt/event grain as the failure cause (4cf03d7) — a
+                        // Pod-less failure has no logs, so this IS its evidence.
+                        // Classified `Config`, not `Step` (8de85a8): `Step`
+                        // asserts "the author's command ran and exited non-zero",
+                        // which cannot be true when no process ever started. An
+                        // unresolvable reference is exactly the `Config` contract
+                        // — pre-start, permanent, author-fixable — so it fails
+                        // fast with a developer verdict and is never auto-retried
+                        // (re-launching the identical spec can never succeed).
+                        Err(reason) => {
+                            self.finalize_step(
+                                &run,
+                                &step,
+                                &attempt,
+                                StepStatus::Failed,
+                                Some(FailureKind::Config),
+                                Some(reason),
+                            )
+                            .await?;
+                            self.db.mark_dispatched(msg.id).await?;
+                            return Ok(());
+                        }
+                    };
+
+                    // Reconstruct the fenced StepRun the executor needs. Its
+                    // key names the step in the URLs the executor hands the
+                    // step's Pod (the results sidecar's).
+                    let key = self.db.step_key(&run, &step).await?;
+                    let step_run = StepRun {
+                        run: run.clone(),
+                        step: step.clone(),
+                        status: StepStatus::Running,
+                        attempts: vec![Attempt {
+                            id: attempt.clone(),
+                            started_at: self.clock.now().await,
+                            failure: None,
+                            failure_detail: None,
+                            outcome: AttemptOutcome::Running,
+                        }],
+                        needs: Vec::new(),
+                        gate_kind: None,
+                        key,
+                    };
+                    let handle = match self.executor.launch(&step_run, &spec).await {
+                        Ok(handle) => handle,
+                        // A policy refusal (ADR-0071 §2: the Deploy Run's
+                        // Environment is gone or no longer admits its Project)
+                        // is a step verdict, not a scheduler error. Mapped
+                        // exactly like the interpolation failure above:
+                        // `Config` — pre-start, permanent until someone acts,
+                        // never auto-retried — with the reason as the
+                        // attempt's evidence. Propagating it with `?` instead
+                        // made it a per-run tick failure that spun for
+                        // `tick_failure_deadline_ms` and then dead-lettered the
+                        // whole Run with the reason buried.
+                        Err(ExecError::Refused(reason)) => {
+                            self.finalize_step(
+                                &run,
+                                &step,
+                                &attempt,
+                                StepStatus::Failed,
+                                Some(FailureKind::Config),
+                                Some(reason),
+                            )
+                            .await?;
+                            self.db.mark_dispatched(msg.id).await?;
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
+                    self.db
+                        .set_attempt_handle(&run, &step, &attempt, &handle.0)
+                        .await?;
+                    // The attempt stopped being wanted WHILE it launched
+                    // (red team A2): a cancel or supersession committed
+                    // between the check above and the handle — its teardown
+                    // may already have run and found nothing. Tear the unit
+                    // down with an intent of its own (the handle is recorded
+                    // first, so the teardown sees it) and stop supervising
+                    // it.
+                    if !self.launch_still_wanted(&run, &step, &attempt).await? {
+                        self.enqueue_late_launch_teardown(&run, &step, &attempt)
+                            .await?;
+                        self.db.mark_dispatched(msg.id).await?;
+                        return Ok(());
+                    }
+                    // We launched it — later re-polls by this instance are
+                    // routine supervision, not adoption (ADR-0056).
+                    self.supervised.first_contact(supervision_key);
+                    handle
+                }
+            };
+
+            match self.executor.poll(&handle).await? {
+                ExecState::Succeeded => {
+                    // Record the output workspace snapshot (if the backend
+                    // produced one) so dependents can materialize it, plus its
+                    // content identity so restart can ask whether the content
+                    // changed (ADR-0027, 0029, 0061 s8 — the two are different
+                    // digests, see `Executor::output_identity`).
+                    // Attempt-grain (ADR-0056): the write lands on both the
+                    // attempt's immutable evidence row and the step's
+                    // latest-evidence denormalization.
+                    //
+                    // (`outputs:` per-path publishing IS honored — by the egress
+                    // leg, which prunes the post-step snapshot with
+                    // `scarab_storage::prune_tree` before the root reaches us. This
+                    // comment used to say it was blocked on "CAS sub-tree
+                    // addressing"; that premise was false and ADR-0007's 2026-07-25
+                    // amendment records why.)
+                    if let Some(output) = self.executor.output(&handle).await? {
+                        let identity = self.executor.output_identity(&handle).await?;
+                        self.db
+                            .set_step_output(&run, &step, &attempt, &output, identity.as_deref())
+                            .await?;
+                    }
+                    // Capture the step's named results (ADR-0041) under the fence,
+                    // so a dependent can read them via `${{ outputs.<step>.… }}`.
+                    let results = self.executor.results(&handle).await?;
+                    if !results.is_empty() {
+                        self.db
+                            .set_step_results(&run, &step, &attempt, &results)
+                            .await?;
+                    }
+                    // Persist the artifacts of record the step published
+                    // (ADR-0052) — blobs are already in the object store;
+                    // this durably indexes them for list/download, keyed by
+                    // this attempt (ADR-0056: immutable per attempt).
+                    let artifacts = self.executor.artifacts(&handle).await?;
+                    if !artifacts.is_empty() {
+                        let now = self.clock.now().await;
+                        self.db
+                            .put_artifacts(&run, &step, &attempt, true, &artifacts, now)
+                            .await?;
+                    }
+                    // Keyed-cache saves (ADR-0065 s1): upsert the key→root
+                    // mapping, best-effort BOTH ways — a read or upsert
+                    // failure never fails the step (the drain already treats
+                    // cache-only bytes as unpromised). PR-context runs never
+                    // write (dbe05e5 amendment #1).
+                    self.record_cache_saves(&run, &step, &attempt, &handle)
+                        .await;
+                    // Fan-in collision evidence (ticket 2e1a458): if the
+                    // backend's fetcher reported that this step's merged
+                    // inputs overwrote paths, append the event now — the
+                    // overwrite is ADR-0007 semantics, this makes it loud.
+                    self.record_workspace_collisions(&run, &step, &attempt, &handle)
+                        .await;
+                    // Exit 0: succeed the step.
+                    self.succeed_step(&run, &step, &attempt).await?;
+                    self.db.mark_dispatched(msg.id).await?;
+                }
+                ExecState::Failed { class, cause, .. } => {
+                    // A failed attempt's artifacts are evidence — often THE
+                    // evidence (the test report of the failure a retry
+                    // recovered from). Harvest them too (ADR-0056), marked
+                    // unsuccessful so the of-record resolution skips them.
+                    let artifacts = self.executor.artifacts(&handle).await?;
+                    if !artifacts.is_empty() {
+                        let now = self.clock.now().await;
+                        self.db
+                            .put_artifacts(&run, &step, &attempt, false, &artifacts, now)
+                            .await?;
+                    }
+                    // Fan-in collision evidence (ticket 2e1a458) on
+                    // STEP-classed failures too: `Step` asserts the author's
+                    // command ran, so the fetch succeeded and its summary
+                    // exists — and a collision can be exactly why the step
+                    // failed. Infra/timeout classes are skipped: the Pod
+                    // evidence may be gone, and a pre-start failure has no
+                    // summary to read.
+                    if matches!(class, FailureClass::Step) {
+                        self.record_workspace_collisions(&run, &step, &attempt, &handle)
+                            .await;
+                    }
+                    // The process never ran: tear the unit down, as the
+                    // provisioning deadline below does. Nothing in it is
+                    // evidence, and the attempt's Secrets go with the
+                    // credential this poll took back, so a kept unit can
+                    // never start. A Pending Pod is still in the scheduler's
+                    // queue, though: once a node frees up it is placed, sits
+                    // in Init and holds its CPU and memory request until the
+                    // Run's Pod sweep, which on a small node makes every
+                    // later step Unschedulable (the demo box, 2026-11-10).
+                    if matches!(
+                        class,
+                        FailureClass::Infra {
+                            never_started: true
+                        } | FailureClass::Config
+                            | FailureClass::MissingInputs
+                    ) {
+                        let _ = self.executor.cancel(&handle).await;
+                    }
+                    // The adapter classified the failure (ADR-0047); the engine
+                    // consumes the class verbatim and applies retry policy.
+                    let kind = match class {
+                        FailureClass::Infra { never_started } => {
+                            FailureKind::Infra { never_started }
+                        }
+                        FailureClass::Step => FailureKind::Step,
+                        FailureClass::Timeout => FailureKind::Timeout,
+                        FailureClass::Config => FailureKind::Config,
+                        FailureClass::MissingInputs => FailureKind::MissingInputs,
+                    };
+                    self.settle_failed_attempt(&run, &step, &attempt, kind, cause)
+                        .await?;
+                    self.db.mark_dispatched(msg.id).await?;
+                }
+                // The backend lost a launched execution (ADR-0047): vanished
+                // Pod / dead process. Conservatively post-start — settle it
+                // (assertion-gated retry on a NEW fence, budget consumed).
+                // No artifact harvest: the backend object is gone.
+                ExecState::Lost => {
+                    self.settle_failed_attempt(&run, &step, &attempt, FailureKind::Lost, None)
+                        .await?;
+                    self.db.mark_dispatched(msg.id).await?;
+                }
+                // Not terminal yet: leave the intent claimed; the lease expires
+                // and a later reconcile re-polls (adopting via the stored
+                // handle). No duplicate effect.
+                //
+                // Engine-side deadlines (ADR-0047, git-bug cfb5edb). The
+                // attempt's `started_at` is its claim, before the unit exists,
+                // so the step's `timeout:` is measured from the first poll
+                // that saw the process running instead: waiting for a node,
+                // an image or the workspace fetch does not use it up. Until
+                // then the provisioning deadline applies, and missing it is a
+                // never-started infra failure, not a `Timeout`. The run
+                // budget is left as it is: `enforce_run_budget` sums the
+                // Run's own Running intervals, which is a different question.
+                observed @ (ExecState::Pending | ExecState::Running) => {
+                    let now = self.clock.now().await;
+                    let execution_started = if observed == ExecState::Running {
+                        Some(
+                            self.db
+                                .mark_attempt_execution_started(&run, &step, &attempt, now)
+                                .await?,
+                        )
+                    } else {
+                        self.db
+                            .attempt_execution_started(&run, &step, &attempt)
+                            .await?
+                    };
+                    let verdict = match execution_started {
+                        Some(began) => {
+                            let timeout_ms = self.step_timeout_ms(&run, &step).await?;
+                            (now.0 >= began.0 + timeout_ms + TIMEOUT_BACKSTOP_GRACE_MS)
+                                .then_some((FailureKind::Timeout, None))
+                        }
+                        None => {
+                            let claimed = self
+                                .db
+                                .attempts_of_step(&run, &step)
+                                .await?
+                                .iter()
+                                .find(|a| a.id == attempt)
+                                .map(|a| a.started_at);
+                            let deadline = i64::from(PROVISIONING_DEADLINE_SECS) * 1000;
+                            claimed.filter(|c| now.0 >= c.0 + deadline).map(|_| {
+                                (
+                                    FailureKind::Infra {
+                                        never_started: true,
+                                    },
+                                    Some(format!(
+                                        "the step did not start running within {} minutes of \
+                                         being launched (waiting for a node, pulling the image \
+                                         or fetching the workspace); its timeout was not used",
+                                        deadline / 60_000
+                                    )),
+                                )
+                            })
+                        }
+                    };
+                    if let Some((kind, cause)) = verdict {
+                        let _ = self.executor.cancel(&handle).await;
+                        self.settle_failed_attempt(&run, &step, &attempt, kind, cause)
+                            .await?;
+                        self.db.mark_dispatched(msg.id).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Settle-time cache recording (ADR-0065 s1): upsert each reported save
+    /// into the `cache_entries` mapping. **Best-effort both ways** — nothing
+    /// here may fail the step: a save is an optimisation hint, and the drain
+    /// already treats cache-only bytes as unpromised.
+    ///
+    /// Write scope: the save lands under the key the launch folded, which
+    /// carries the Run's own [`crate::CacheScope`] — never the default
+    /// branch's scope a fallback restore read from. That is what lets a pull
+    /// request save at all: it writes only `refs/pull/<n>/head`, which no
+    /// other ref's Run and no Environment-governed Run reads.
+    async fn record_cache_saves(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &ExecHandle,
+    ) {
+        let saves = match self.executor.cache_saves(handle).await {
+            Ok(Some(saves)) => saves,
+            _ => return,
+        };
+        if saves.key.is_empty() || saves.roots.is_empty() {
+            return;
+        }
+        let project = match self.db.run_project(run).await {
+            Ok(Some(p)) if !p.is_empty() => p,
+            _ => return,
+        };
+        let now = self.clock.now().await;
+        for (dir, root) in &saves.roots {
+            // Per-row best-effort: one failed upsert must not lose the rest.
+            let _ = self
+                .db
+                .cache_record(&project, &saves.key, dir, root, run, step, attempt, now)
+                .await;
+        }
+    }
+
+    /// Fan-in collision evidence (ticket 2e1a458), read at settle: the
+    /// backend's [`crate::ProvisioningReport`] (on k8s, the fetch init
+    /// container's bounded termination summary) carries declared-order root
+    /// indices; this resolves them back to step ids through the list
+    /// [`crate::workspace_input_steps`] — THE one consumption function
+    /// (consumed needs that produced an output, in order; ADR-0007's
+    /// one-function rule) — produced at LAUNCH and stamped on the attempt
+    /// (git-bug b6b8510), and appends
+    /// [`EventPayload::WorkspaceInputCollisions`]. Only an attempt with no
+    /// stamp (launched before the column existed) re-derives the list from
+    /// settle-time outputs, the pre-b6b8510 behaviour.
+    ///
+    /// Best-effort THROUGHOUT, mirroring `record_cache_saves`: every failure
+    /// path is a silent return, because collision evidence must never fail a
+    /// settle that would otherwise succeed (the Pod-log rung still exists).
+    /// A sample whose index no longer resolves is dropped; `count` stays
+    /// authoritative either way.
+    async fn record_workspace_collisions(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &ExecHandle,
+    ) {
+        let report = match self.executor.workspace_provisioning(handle).await {
+            Ok(Some(r)) if r.collisions > 0 => r,
+            _ => return,
+        };
+        let ordered = match self
+            .db
+            .attempt_workspace_input_steps(run, step, attempt)
+            .await
+        {
+            Ok(Some(launched)) => launched,
+            Ok(None) => {
+                let Ok(all) = self.db.steps_of_run(run).await else {
+                    return;
+                };
+                let Some(me) = all.iter().find(|s| s.step == *step) else {
+                    return;
+                };
+                let Ok(explicit_inputs) = self.db.step_inputs(run, step).await else {
+                    return;
+                };
+                let mut output_of = HashMap::new();
+                for s in &all {
+                    match self.db.step_output(run, &s.step).await {
+                        Ok(Some(o)) => {
+                            output_of.insert(s.step.clone(), o);
+                        }
+                        Ok(None) => {}
+                        Err(_) => return,
+                    }
+                }
+                crate::workspace_input_steps(&me.needs, explicit_inputs.as_deref(), &output_of)
+            }
+            Err(_) => return,
+        };
+        let sample: Vec<crate::WorkspaceCollision> = report
+            .sample
+            .iter()
+            .filter_map(|c| {
+                Some(crate::WorkspaceCollision {
+                    path: c.path.clone(),
+                    winner: ordered.get(c.winner)?.clone(),
+                    loser: ordered.get(c.loser)?.clone(),
+                })
+            })
+            .collect();
+        let now = self.clock.now().await;
+        let _ = self
+            .append(
+                run,
+                EventPayload::WorkspaceInputCollisions {
+                    step: step.clone(),
+                    attempt: attempt.clone(),
+                    count: report.collisions,
+                    sample,
+                },
+                now,
+            )
+            .await;
+    }
+
+    /// Launch-time cache enrichment (ADR-0065 s1): fold the cache key from
+    /// the Run's cache scope and the key files' blob hashes (resolved through
+    /// the merged input roots, last-overlay-wins — the same order the
+    /// workspace materialises in) and fill `spec.cache.{key, restore}` from
+    /// the `cache_entries` mapping. When the Run's own scope has no entry for
+    /// any declared dir and the scope names a fallback (the default
+    /// branch's), the restore comes from the fallback's key instead, named in
+    /// `fallback_key`; `key` stays the Run's own, so the save never lands in
+    /// the default branch's scope.
+    ///
+    /// **Best-effort by principle**: every early return below leaves the
+    /// cache DISABLED for this attempt (`key: None`, no restore) — a missing
+    /// oracle, an untenanted run, a key file absent from every input
+    /// (author-visible misconfiguration, surfaced by the fetcher's own log
+    /// line rather than an error), or a transient oracle/lookup failure. None
+    /// of these may fail or delay the launch; a mis-keyed cache would be
+    /// wrong, a disabled one is only slower.
+    async fn enrich_cache(&self, run: &RunId, spec: &mut StepSpec) {
+        let Some(cache) = &spec.cache else { return };
+        if cache.dirs.is_empty() || cache.key_files.is_empty() {
+            return;
+        }
+        let Some(oracle) = self.snapshots else { return };
+        // Cache rows are namespaced by the run's project (org/repo): an
+        // untenanted inline run has no namespace to save under, so its cache
+        // stays off rather than sharing a global one across tenants.
+        let project = match self.db.run_project(run).await {
+            Ok(Some(p)) if !p.is_empty() => p,
+            _ => return,
+        };
+        // No scope (no ref and no Environment, or a Run created before
+        // scopes were stored), or a failed read: the cache stays off. A Run
+        // must never fall into some other scope's entries.
+        let scope = match self.db.run_cache_scope(run).await {
+            Ok(Some(scope)) => scope,
+            _ => return,
+        };
+        let mut resolved: Vec<(String, String)> = Vec::new();
+        'files: for path in &cache.key_files {
+            // Last-overlay-wins: the LAST input root to hold the file owns
+            // it, so probe the merge order in reverse and take the first hit.
+            for root in spec.workspace_inputs.iter().rev() {
+                match oracle.file_blob_hash(root, path).await {
+                    Ok(Some(hash)) => {
+                        resolved.push((path.clone(), hash));
+                        continue 'files;
+                    }
+                    // Definitively not in this overlay — try the next-earlier.
+                    Ok(None) => continue,
+                    // Transient: NOT proof of absence. Disabling beats
+                    // mis-keying (a key folded over a partial view would
+                    // restore the wrong tree as if it were right).
+                    Err(_) => return,
+                }
+            }
+            // Absent from every input ⇒ the author keyed on a file this step
+            // never receives — cache off for the attempt, never an error.
+            return;
+        }
+        // What a scope's key restores: every authored dir it holds an entry
+        // for. Lookup failures degrade to a cold cache (key still set, so the
+        // save side records under it and the next attempt hits).
+        let (db, project_name, dirs) = (self.db, project.as_str(), &cache.dirs);
+        let lookup = |key: String| async move {
+            let rows = db
+                .cache_lookup(project_name, &key)
+                .await
+                .unwrap_or_default();
+            dirs.iter()
+                .filter_map(|dir| {
+                    rows.iter()
+                        .find(|(d, _)| d == dir)
+                        .map(|(_, root)| (dir.clone(), root.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        // The Run's own (ref) scope first, then the fallback scope (the
+        // default branch's) on a miss. All or nothing per scope: the restore
+        // reads one key, so it reads one Depot replica (that key's home).
+        let mut own = None;
+        if let Some(own_scope) = &scope.own {
+            let key = crate::cache_key(&project, own_scope, &resolved);
+            let mut restore = lookup(key.clone()).await;
+            let mut fallback_key = None;
+            if restore.is_empty() {
+                if let Some(fallback) = &scope.fallback {
+                    let candidate = crate::cache_key(&project, fallback, &resolved);
+                    restore = lookup(candidate.clone()).await;
+                    if !restore.is_empty() {
+                        fallback_key = Some(candidate);
+                    }
+                }
+            }
+            own = Some((key, restore, fallback_key));
+        }
+        // The Environment's scope (git-bug 31a2533): resolved beside the
+        // ref's, and used only once the launch finds the Step admitted by an
+        // approved Environment approval gate. No fallback.
+        let approved = match &scope.environment {
+            Some(env_scope) => {
+                let key = crate::cache_key(&project, env_scope, &resolved);
+                let restore = lookup(key.clone()).await;
+                Some(crate::CacheResolution { key, restore })
+            }
+            None => None,
+        };
+        if let Some(cache) = &mut spec.cache {
+            if let Some((key, restore, fallback_key)) = own {
+                cache.key = Some(key);
+                cache.restore = restore;
+                cache.fallback_key = fallback_key;
+            }
+            cache.approved = approved;
+        }
+    }
+
+    /// Render a step's launch spec (ADR-0041, ADR-0076) with
+    /// [`render_launch_spec`](crate::render::render_launch_spec), returning
+    /// the launchable spec — or the render error (`Ok(Err(_))`) when a
+    /// reference is bad, which the caller turns into a *step* failure
+    /// (fail-fast, not a scheduler error). A `DbError` (infra) propagates as
+    /// `Err(_)` so it retries.
+    ///
+    /// Every launched step receives its inputs as `SCARAB_PARAM_<NAME>` env
+    /// (ADR-0008): a Step written in the Pipeline file gets the Run's launch
+    /// parameters, a library Step its own bound inputs. They are added after
+    /// rendering, so a value holding `${{` reaches the step as text.
+    async fn interpolate_spec(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        spec: StepSpec,
+    ) -> Result<Result<StepSpec, String>, SchedulerError> {
+        Ok(crate::render::render_launch_spec(self.db, run, step, spec).await?)
+    }
+}

@@ -1,0 +1,363 @@
+//! Admission: starting a pending Run, promoting steps whose needs are met, and
+//! claiming ready steps with a launch intent.
+
+use super::gates::only_waits_outstanding;
+use super::services::current_service_take;
+use super::*;
+
+impl<'a> Scheduler<'a> {
+    /// Admit ready work for `run` (leader-only) and emit launch intents.
+    ///
+    /// A leader deposed while it admits (its lease taken over after it was
+    /// paused past the TTL) has its next fenced write refused with
+    /// [`DbError::NotLeader`], and one whose fenced transaction hits its
+    /// bound gets [`DbError::FenceTimeout`]; either way the leg ends quietly
+    /// — no error, no failure streak — and the run is admitted next tick, by
+    /// the new leader or by this one.
+    pub async fn admit(&self, run: &RunId) -> Result<(), SchedulerError> {
+        self.admit_leg(run).await.map(|_| ())
+    }
+
+    pub(super) async fn admit_leg(&self, run: &RunId) -> Result<Leg, SchedulerError> {
+        let Some(term) = self.leader_term().await? else {
+            return Ok(Leg::Done);
+        };
+        leader_leg(
+            self.as_leader(term.clone())
+                .admit_as_leader(&term, run)
+                .await,
+        )
+    }
+
+    async fn admit_as_leader(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+    ) -> Result<(), SchedulerError> {
+        let status = self
+            .db
+            .run_status(run)
+            .await?
+            .ok_or_else(|| SchedulerError::RunNotFound(run.clone()))?;
+        if status.is_terminal() {
+            return Ok(());
+        }
+        // Start a Pending run — subject to its concurrency group (ADR-0011,
+        // 0032). If the group's slot is held by another active run, `queue`
+        // waits (retry next tick) and `cancel-in-progress` cancels the holder
+        // first (this run then acquires once the holder releases). A run that
+        // has already started holds its slot, so we only gate on entry.
+        //
+        // Before the gate evaluation below: a run still queued has not begun,
+        // so none of its gates may start a wait (and their clocks) yet.
+        if status == RunStatus::Pending {
+            // Newest-wins (ADR-0011, 0032): this run auto-cancels older in-flight
+            // runs sharing its supersede key. Deploy runs carry no key and so
+            // never supersede or get superseded.
+            // Each is marked replaced by this run first, so the runs list can
+            // tell it from a run a person cancelled.
+            // A run this cancel did not end (it had ended, or a person
+            // cancelled it first) loses the mark again.
+            for older in self.db.superseded_by(run).await? {
+                self.supersede(&older, run).await?;
+            }
+            // Backpressure + fairness (ADR-0011, 0032): hold the run Pending if
+            // the global or its project's in-flight cap is reached. tick_all
+            // admits in priority order, so scarce capacity goes to higher-
+            // priority work first; the rest wait durably.
+            if self.db.count_in_flight_runs(None).await? >= self.cfg.global_run_cap {
+                return Ok(());
+            }
+            if let Some(cap) = self.cfg.project_run_cap {
+                if let Some(project) = self.db.run_project(run).await? {
+                    if self.db.count_running_runs(&project).await? >= cap {
+                        return Ok(());
+                    }
+                }
+            }
+            if let Some((group, policy)) = self.db.run_concurrency(run).await? {
+                if let Some(holder) = self.db.acquire_slot(leader, &group, run).await? {
+                    if policy == ConcurrencyPolicy::CancelInProgress {
+                        self.supersede(&holder, run).await?;
+                    }
+                    return Ok(()); // slot busy — wait for it to free
+                }
+            }
+            self.transition_run(run, RunStatus::Pending, RunStatus::Running)
+                .await?;
+        }
+
+        // Per-gate waits (slice b, criterion 3) — evaluated whether the run is
+        // Running or Suspended: every reached gate gets an Attempt whose
+        // `started_at` is its own clock start, and each is checked against its
+        // own timer / `gate_expires_after`. Before any promotion, so a gate
+        // that resolves now unblocks (or Skips) its dependents this same pass.
+        self.evaluate_waiting_gates(leader, run).await?;
+        // A gate whose dependents have all finished can no longer change the
+        // Run's outcome: it ends Skipped, so the Run settles now rather than
+        // suspending on it. Before the suspend check below, which would
+        // otherwise return early on that very wait.
+        self.settle_unneeded_gates(run).await?;
+
+        // A suspended run is one whose only outstanding work is gate waits.
+        // It reopens as soon as that stops being true — a gate resolved, a
+        // rerun re-armed a sibling — and admission continues in this same
+        // pass.
+        if status == RunStatus::Suspended {
+            let steps = self.db.steps_of_run(run).await?;
+            if only_waits_outstanding(&steps) {
+                return Ok(());
+            }
+            self.transition_run(run, RunStatus::Suspended, RunStatus::Running)
+                .await?;
+        }
+
+        // Opt-in run budget (ADR-0047): active time only — gate-suspended time
+        // never counts (a run suspended weeks on a gate is the wedge, not a
+        // hang). Exhaustion cancels in-flight steps and fails the run. A gate
+        // waiting while siblings still run DOES bill: the run is active.
+        if self.enforce_run_budget(run).await? {
+            return Ok(());
+        }
+
+        // Dependency-aware admission (ADR-0006, 0011): promote a Pending step to
+        // Ready only once ALL its `needs` have Succeeded — emergent parallelism
+        // falls out (steps with satisfied/empty needs promote together). If a
+        // dependency reached a terminal non-success state it can never succeed,
+        // so the dependent is Skipped and the run can settle rather than
+        // deadlock (default all-success join, ADR-0023). Richer join policies
+        // (all-complete / any-success) and gate/skip nuances are Slice 4.
+        let steps = self.db.steps_of_run(run).await?;
+        let status_by_id: HashMap<&StepId, StepStatus> =
+            steps.iter().map(|s| (&s.step, s.status)).collect();
+        let deps_satisfied = |step: &StepRun| {
+            step.needs
+                .iter()
+                .all(|d| status_by_id.get(d).copied() == Some(StepStatus::Succeeded))
+        };
+        let dep_dead = |step: &StepRun| {
+            step.needs.iter().any(|d| {
+                let s = status_by_id.get(d).copied().unwrap_or(StepStatus::Pending);
+                s.is_terminal() && s != StepStatus::Succeeded
+            })
+        };
+
+        // Gate pre-pass (ADR-0008): a waiting gate no longer suspends the whole
+        // run — it holds only the steps that need it (they stay Pending because
+        // the gate is not Succeeded), and the run suspends below only once
+        // nothing else is runnable (slice b, criterion 3). A gate whose deps
+        // can never succeed can never be approved, so skip it here: the
+        // non-gate skip loop below `continue`s past gates, so without this a
+        // dead-upstream gate lingers Pending, `advance` never sees an
+        // all-terminal DAG, and the run hangs Running until its budget (a
+        // liveness backstop) eventually fails it.
+        for step in &steps {
+            if step.status != StepStatus::Pending || !step.is_gate() {
+                continue;
+            }
+            if dep_dead(step) {
+                self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
+                    .await?;
+            }
+        }
+
+        // Outputs recorded so far — the material for each step's input signature
+        // (restart skip-if-unchanged, ADR-0027).
+        //
+        // The signature is built over each upstream's **content identity**, not
+        // its snapshot root, and that distinction is the whole of git-bug
+        // `945b1f4`: a root covers every file's mtime, so a producer re-running
+        // writes identical bytes at a new wall clock and can never reproduce it.
+        // Signing roots therefore always reports "changed" and nothing downstream
+        // is ever skipped — skip-if-unchanged looked built and was dead.
+        // `Db::step_output_identity` falls back to the root when a row carries no
+        // identity, which cascades rather than falsely skipping.
+        //
+        // The map is named for what it holds: comparison digests, NOT snapshot
+        // roots. The launch path further down builds its own from `step_output`,
+        // because materializing a workspace needs the address.
+        let mut signature_of: HashMap<StepId, String> = HashMap::new();
+        for s in &steps {
+            if let Some(id) = self.db.step_output_identity(run, &s.step).await? {
+                signature_of.insert(s.step.clone(), id);
+            }
+        }
+
+        // Shared-service readiness (ADR-0058): the current Take's service
+        // statuses, for gating opt-in steps below. Cheap when there are none.
+        let service_rows = self.db.run_services(run).await?;
+        let svc_take = current_service_take(&service_rows);
+        let service_status: HashMap<&str, crate::ServiceStatus> = service_rows
+            .iter()
+            .filter(|r| r.take == svc_take)
+            .map(|r| (r.name.as_str(), r.status))
+            .collect();
+
+        for step in &steps {
+            if step.status != StepStatus::Pending || step.is_gate() {
+                continue;
+            }
+            if deps_satisfied(step) {
+                // Shared-service readiness gate (ADR-0058): a step that `uses:` a
+                // service waits until that service is ready — a durable suspend,
+                // per-step (never a whole-run suspend like a gate). A step with no
+                // `uses:` never waits. Fail-closed: a service that is `Failed` —
+                // whether it never came up (startup ready-timeout) or died after
+                // being healthy (mid-run death) — fails its opt-in steps with an
+                // unbound-dependency diagnostic.
+                let uses = self
+                    .db
+                    .step_spec(run, &step.step)
+                    .await?
+                    .map(|s| s.uses)
+                    .unwrap_or_default();
+                if !uses.is_empty() {
+                    let failed: Vec<&str> = uses
+                        .iter()
+                        .filter(|n| {
+                            service_status.get(n.as_str()) == Some(&crate::ServiceStatus::Failed)
+                        })
+                        .map(String::as_str)
+                        .collect();
+                    if !failed.is_empty() {
+                        let reason = format!(
+                            "unbound dependency: shared service(s) {} never became ready",
+                            failed
+                                .iter()
+                                .map(|s| format!("`{s}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        self.transition_step_with(
+                            run,
+                            &step.step,
+                            StepStatus::Pending,
+                            StepStatus::Failed,
+                            vec![EventPayload::StepServicesUnready {
+                                step: step.step.clone(),
+                                reason,
+                            }],
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let all_ready = uses.iter().all(|n| {
+                        matches!(
+                            service_status.get(n.as_str()),
+                            Some(crate::ServiceStatus::Ready) | Some(crate::ServiceStatus::Running)
+                        )
+                    });
+                    if !all_ready {
+                        // Hold the step Pending — the durable readiness suspend.
+                        continue;
+                    }
+                }
+                // Skip-if-unchanged (ADR-0027): a re-armed step whose input
+                // signature matches the one it last consumed, and which produced
+                // a content-addressed output, is skipped — its prior output is
+                // carried forward rather than recomputed. The explicit restart
+                // target has its stored signature cleared, so it always re-runs;
+                // a side-effecting step (no output) has no stored output, so it
+                // never skips.
+                // Signature over the step's *consumed* inputs: its explicit
+                // `inputs:` if declared, else all its needs (implicit default) —
+                // resolved inside `input_signature`.
+                let explicit_inputs = self.db.step_inputs(run, &step.step).await?;
+                let cur =
+                    crate::input_signature(&step.needs, explicit_inputs.as_deref(), &signature_of);
+                let prev = self.db.step_input(run, &step.step).await?;
+                let unchanged =
+                    signature_of.contains_key(&step.step) && prev.as_deref() == Some(cur.as_str());
+                if unchanged {
+                    self.skip_unchanged(run, &step.step).await?;
+                } else {
+                    // Will run: record the input it consumes and promote, as one
+                    // fenced commit. A lost CAS is benign, as in
+                    // `transition_step`: nothing is written.
+                    let now = self.clock.now().await;
+                    let promoted = [event(
+                        run,
+                        EventPayload::StepTransitioned {
+                            step: step.step.clone(),
+                            from: StepStatus::Pending,
+                            to: StepStatus::Ready,
+                        },
+                        now,
+                    )];
+                    match self
+                        .db
+                        .promote_step(leader, run, &step.step, &cur, &promoted)
+                        .await
+                    {
+                        Ok(()) | Err(DbError::Conflict) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            } else if dep_dead(step) {
+                self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
+                    .await?;
+            }
+        }
+
+        // Claim ready steps (atomic ready→running) and launch each: its next
+        // Attempt, `AttemptStarted` and launch intent commit in the claim's
+        // own fenced transaction (git-bug 0f29112), so a leader deposed or
+        // stopped here leaves every step `Ready` or fully launched — never
+        // `Running` with no Attempt for the next leader to find.
+        let now = self.clock.now().await;
+        let mint = |claimed: &StepRun| -> Result<StepLaunch, DbError> {
+            let n = claimed.attempts.len() + 1;
+            let attempt = AttemptId(format!("a{n}"));
+            let intent = LaunchIntent {
+                run: claimed.run.0.clone(),
+                step: claimed.step.0.clone(),
+                attempt: attempt.0.clone(),
+            };
+            let payload = serde_json::to_value(&intent)
+                .map_err(|e| DbError::Other(format!("launch intent payload: {e}")))?;
+            Ok(StepLaunch {
+                attempt: Attempt {
+                    id: attempt.clone(),
+                    started_at: now,
+                    failure: None,
+                    failure_detail: None,
+                    outcome: AttemptOutcome::Running,
+                },
+                events: vec![event(
+                    &claimed.run,
+                    EventPayload::AttemptStarted {
+                        step: claimed.step.clone(),
+                        attempt: attempt.clone(),
+                    },
+                    now,
+                )],
+                outbox: vec![OutboxMessage {
+                    id: crate::OutboxId(0),
+                    run: claimed.run.clone(),
+                    kind: LAUNCH_STEP.to_string(),
+                    payload,
+                    idempotency_key: launch_key(&claimed.run, &claimed.step, &attempt),
+                    at: now,
+                }],
+            })
+        };
+        self.db
+            .claim_ready_steps(leader, self.cfg.outbox_batch, &mint)
+            .await?;
+
+        // Suspend only when nothing else is runnable (slice b, criterion 3):
+        // no step Ready/Running, and every outstanding step is a waiting gate
+        // or behind one. Suspended time bills no budget; the next pass reopens
+        // the run the moment a gate resolves.
+        // `steps` is this pass's snapshot: with no Pending gate in it, nothing
+        // can be waiting, so skip the re-read.
+        let any_pending_gate = steps
+            .iter()
+            .any(|s| s.is_gate() && s.status == StepStatus::Pending);
+        if any_pending_gate && only_waits_outstanding(&self.db.steps_of_run(run).await?) {
+            self.transition_run(run, RunStatus::Running, RunStatus::Suspended)
+                .await?;
+        }
+        Ok(())
+    }
+}
