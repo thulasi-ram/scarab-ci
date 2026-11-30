@@ -5,20 +5,28 @@
 
 use std::sync::Arc;
 
+use axum::http::StatusCode;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 use scarab_identity::{
-    security_event_kind as kind, ChallengePurpose, ChallengeStore, IdentityError,
-    OrgSecurityEventLog, Passkey, PasskeyStore, SecurityEvent, SecurityEventFilter, StepUpStore,
-    WebauthnChallenge, WEBAUTHN_CHALLENGE_TTL_MS,
+    security_event_kind as kind, ChallengePurpose, ChallengeStore, ConfirmationKind, IdentityError,
+    OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter,
+    StepUpConfirmation, StepUpStore, WebauthnChallenge, STEP_UP_WINDOW_MS,
+    WEBAUTHN_CHALLENGE_TTL_MS,
 };
 use scarab_secrets::Sealer;
-use scarab_webauthn::{RegistrationResponseJson, RelyingParty, WebauthnError};
+use scarab_webauthn::{
+    AuthenticationResponseJson, CoseAlgorithm, RegistrationResponseJson, RelyingParty,
+    StoredCredential, WebauthnError,
+};
 
 use super::{
-    challenge_invalid, descriptors, event, random_bytes, random_id, sent_challenge, store_err,
-    webauthn_refused, StepUpRefusalLimiter, WebauthnChallengeDto, DIGEST_KEY_LABEL, LINK_KEY_LABEL,
+    ceremony_error, challenge_invalid, descriptors, event, random_bytes, random_id, sent_challenge,
+    store_err, webauthn_refused, Mode, StepUpChallengeContext, StepUpRefusalLimiter,
+    WebauthnChallengeDto, DIGEST_KEY_LABEL, LINK_KEY_LABEL,
 };
 use crate::{ApiError, Caller, SessionFacts};
 
@@ -109,10 +117,6 @@ impl StepUpService {
             rp,
             refusals: StepUpRefusalLimiter::default(),
         }
-    }
-
-    pub fn rp(&self) -> &RelyingParty {
-        &self.rp
     }
 
     /// `HMAC-SHA256(K_digest, canonical)`: what an action confirmation is
@@ -297,6 +301,12 @@ impl StepUpService {
         }
     }
 
+    /// Append an event that must be on the log before what it records goes
+    /// ahead: the caller refuses on an error.
+    pub(crate) async fn record_or_fail(&self, event: &SecurityEvent) -> Result<(), IdentityError> {
+        self.events.append(event).await.map(|_| ())
+    }
+
     /// Append an event, best-effort: a failure is logged, never fatal.
     pub(crate) async fn record(&self, event: SecurityEvent) {
         if let Err(e) = self.events.append(&event).await {
@@ -358,7 +368,7 @@ impl StepUpService {
     /// Revoke every standing confirmation (window, unconsumed action)
     /// `passkey_id` signed. With [`revoke_for_principal`](Self::revoke_for_principal),
     /// the only way one is revoked.
-    pub(super) async fn revoke_for_passkey(&self, passkey_id: &str) -> Result<u64, IdentityError> {
+    async fn revoke_for_passkey(&self, passkey_id: &str) -> Result<u64, IdentityError> {
         self.confirmations
             .delete_standing_confirmations_for_passkey(passkey_id)
             .await
@@ -376,7 +386,7 @@ impl StepUpService {
     /// count revoked is filled in here). The event is written even when the
     /// revoke fails, and the failure returned after it; the next use of the
     /// flagged passkey revokes again.
-    pub(super) async fn flagged_as_clone(
+    async fn flagged_as_clone(
         &self,
         passkey_id: &str,
         mut event: SecurityEvent,
@@ -598,4 +608,387 @@ impl StepUpService {
             windows_revoked: revoked.map_err(store_err)?,
         })
     }
+}
+
+// Assertions and the confirmations they make.
+impl StepUpService {
+    /// The confirmation that satisfies an operation of `mode` in this
+    /// session, if one stands: a live window (left in place), or the
+    /// unconsumed action confirmation for exactly `digest`, which this
+    /// consumes — it covers one operation, once.
+    pub(crate) async fn standing_confirmation(
+        &self,
+        session_hash: &str,
+        principal: &str,
+        mode: Mode,
+        digest: &[u8; 32],
+        now: i64,
+    ) -> Result<Option<String>, ApiError> {
+        match mode {
+            Mode::Window => Ok(self
+                .confirmations
+                .live_window(session_hash, principal, now)
+                .await
+                .map_err(store_err)?
+                .map(|(id, _)| id)),
+            Mode::AlwaysAsk => self
+                .confirmations
+                .consume_action(session_hash, principal, digest, now)
+                .await
+                .map_err(store_err),
+        }
+    }
+
+    /// Record a refusal at the ceremony level (git-bug 69e06b5) — a caller
+    /// that is not a browser session, an assertion that failed verification, a
+    /// request that is not the caller's — as a best-effort, rate-limited
+    /// `step_up.refused` (mode `ceremony`). Org-less: it is the caller's own
+    /// event. `reason` must never tell a prober more than the response did.
+    pub(crate) async fn record_ceremony_refusal(
+        &self,
+        caller: &Caller,
+        reason: &str,
+        request_id: Option<&str>,
+        now: i64,
+    ) {
+        self.record_refusal(ceremony_refusal(caller, reason, request_id, now))
+            .await;
+    }
+
+    /// Verify `credential` as an assertion over `sent` by one of the caller's
+    /// OWN passkeys, and accept its signature counter with a compare-and-swap.
+    /// A counter that does not move forward flags the passkey (and records
+    /// `passkey.clone_suspected`); a flagged passkey is refused for good.
+    /// Returns the passkey that signed.
+    pub(crate) async fn verify_assertion(
+        &self,
+        caller: &Caller,
+        facts: &SessionFacts,
+        sent: &[u8; 32],
+        credential: serde_json::Value,
+        now: i64,
+    ) -> Result<Passkey, ApiError> {
+        let owner = caller.principal.subject.clone();
+        self.verify_assertion_of(caller, facts, &owner, sent, credential, now)
+            .await
+    }
+
+    /// [`verify_assertion`] for a passkey of `owner`, who need not be the
+    /// caller: an identity merge proves a passkey of the Principal it folds in
+    /// (ADR-0079 §2). The checks and the evidence recorded are the same.
+    pub(crate) async fn verify_assertion_of(
+        &self,
+        caller: &Caller,
+        facts: &SessionFacts,
+        owner: &str,
+        sent: &[u8; 32],
+        credential: serde_json::Value,
+        now: i64,
+    ) -> Result<Passkey, ApiError> {
+        let verified = self
+            .verify_assertion_once(caller, facts, owner, sent, credential, now)
+            .await;
+        // A failed assertion is a refusal too (git-bug 69e06b5). A suspected
+        // clone records its own evidence (`passkey.clone_suspected` on
+        // detection, a refusal naming the passkey on each later use); a store
+        // failure is not the caller's doing.
+        if let Err(ApiError::Ceremony { code, .. }) = &verified {
+            if *code != "clone_suspected" {
+                self.record_ceremony_refusal(caller, code, None, now).await;
+            }
+        }
+        verified
+    }
+
+    async fn verify_assertion_once(
+        &self,
+        caller: &Caller,
+        facts: &SessionFacts,
+        owner: &str,
+        sent: &[u8; 32],
+        credential: serde_json::Value,
+        now: i64,
+    ) -> Result<Passkey, ApiError> {
+        let subject = owner.to_string();
+        let resp: AuthenticationResponseJson = serde_json::from_value(credential)
+            .map_err(|_| webauthn_refused(WebauthnError::MalformedResponse))?;
+        let raw_id = URL_SAFE_NO_PAD
+            .decode(resp.raw_id.as_bytes())
+            .map_err(|_| webauthn_refused(WebauthnError::MalformedResponse))?;
+        let not_yours = if subject == caller.principal.subject {
+            "that passkey is not one of yours".to_string()
+        } else {
+            format!("that passkey is not one of `{subject}`'s")
+        };
+        let unknown = || ceremony_error(StatusCode::BAD_REQUEST, "unknown_credential", &not_yours);
+        let passkey = self
+            .passkeys
+            .get_by_credential(&raw_id)
+            .await
+            .map_err(store_err)?
+            .filter(|p| p.principal == subject)
+            .ok_or_else(unknown)?;
+        let clone_refused = || {
+            ceremony_error(
+                StatusCode::FORBIDDEN,
+                "clone_suspected",
+                "this passkey's signature counter went backwards, so it may have been cloned; it \
+                 is refused from now on — use another passkey or ask an Owner to reset yours",
+            )
+        };
+        if passkey.clone_suspected_at.is_some() {
+            // Every further use of a flagged passkey is evidence (whoever holds
+            // the copy keeps trying): a rate-limited refusal naming the passkey
+            // (redteam auth-5). The first detection is `passkey.clone_suspected`.
+            let mut ev = ceremony_refusal(caller, "clone_suspected", None, now);
+            ev.passkey_id = Some(passkey.id.clone());
+            self.record_refusal(ev).await;
+            // The revoke that followed the flag may have failed: a flagged
+            // passkey leaves nothing standing, so it runs again on every use.
+            self.revoke_for_passkey(&passkey.id)
+                .await
+                .map_err(store_err)?;
+            return Err(clone_refused());
+        }
+        let alg = CoseAlgorithm::from_id(i64::from(passkey.alg))
+            .ok_or_else(|| webauthn_refused(WebauthnError::StoredCredentialInconsistent))?;
+        // A passkey a merge moved here answers with the handle it was created
+        // under (git-bug def16bd).
+        let handle = match passkey.user_handle.as_deref() {
+            Some(h) => <[u8; 32]>::try_from(h)
+                .map_err(|_| webauthn_refused(WebauthnError::StoredCredentialInconsistent))?,
+            None => self
+                .passkeys
+                .user_handle(&subject, random_bytes())
+                .await
+                .map_err(store_err)?,
+        };
+        let stored = StoredCredential {
+            credential_id: passkey.credential_id.clone(),
+            public_key_cose: passkey.public_key_cose.clone(),
+            alg,
+            sign_count: passkey.sign_count,
+            backup_eligible: passkey.backup_eligible,
+        };
+        let passkey_event = |kind: &str, detail: serde_json::Value| {
+            let mut ev = event(kind, &subject, caller.event_label(), None, now);
+            ev.passkey_id = Some(passkey.id.clone());
+            ev.session_hash = Some(facts.id_hash.clone());
+            ev.detail = detail;
+            ev
+        };
+        let clone_event = |detail| passkey_event(kind::PASSKEY_CLONE_SUSPECTED, detail);
+        let ok = match scarab_webauthn::verify_assertion(&self.rp, sent, &stored, &handle, &resp) {
+            Ok(ok) => ok,
+            Err(WebauthnError::CloneSuspected) => {
+                self.passkeys
+                    .mark_clone(&passkey.id, now)
+                    .await
+                    .map_err(store_err)?;
+                let detail = serde_json::json!({ "stored_count": passkey.sign_count });
+                self.flagged_as_clone(&passkey.id, clone_event(detail))
+                    .await?;
+                return Err(clone_refused());
+            }
+            Err(e) => return Err(webauthn_refused(e)),
+        };
+        // A synced passkey whose counter did not move is not taken as a clone
+        // (git-bug 7c6338f), but the use is evidence: record it.
+        if ok.counter_regressed {
+            self.record(passkey_event(
+                kind::PASSKEY_COUNTER_REGRESSED,
+                serde_json::json!({
+                    "stored_count": passkey.sign_count,
+                    "presented_count": ok.new_count,
+                    "backup_eligible": true,
+                }),
+            ))
+            .await;
+        }
+        // The counter is accepted with a compare-and-swap against the count it
+        // was verified with: a use that lost a race with a concurrent use at
+        // another count is recorded, the same count twice is flagged.
+        match self
+            .passkeys
+            .record_use(
+                &passkey.id,
+                passkey.sign_count,
+                ok.new_count,
+                ok.backup_state,
+                now,
+            )
+            .await
+            .map_err(store_err)?
+        {
+            PasskeyUse::Recorded => {}
+            PasskeyUse::CloneSuspected => {
+                let detail = serde_json::json!({
+                    "stored_count": passkey.sign_count,
+                    "presented_count": ok.new_count,
+                });
+                self.flagged_as_clone(&passkey.id, clone_event(detail))
+                    .await?;
+                return Err(clone_refused());
+            }
+            PasskeyUse::NotFound => return Err(unknown()),
+        }
+        Ok(passkey)
+    }
+
+    /// Store a window or action confirmation `passkey` just signed — only while
+    /// that passkey is still the caller's and unflagged. Removal and the clone
+    /// flag each revoke (`delete_standing_confirmations_for_passkey`) AFTER they change the passkey, so
+    /// re-reading it after the insert closes the race with a concurrent removal
+    /// or flag: either their revoke sees this row, or this re-read sees their
+    /// change and revokes it here. Never a standing window for a passkey that
+    /// is gone or flagged.
+    async fn put_confirmation_while_usable(
+        &self,
+        confirmation: &StepUpConfirmation,
+        passkey: &Passkey,
+    ) -> Result<(), ApiError> {
+        self.confirmations
+            .put_confirmation(confirmation)
+            .await
+            .map_err(store_err)?;
+        let usable = self
+            .passkeys
+            .get_by_credential(&passkey.credential_id)
+            .await
+            .map_err(store_err)?
+            .is_some_and(|p| {
+                p.id == passkey.id
+                    && p.principal == confirmation.principal
+                    && p.clone_suspected_at.is_none()
+            });
+        if usable {
+            return Ok(());
+        }
+        self.revoke_for_passkey(&passkey.id)
+            .await
+            .map_err(store_err)?;
+        Err(ceremony_error(
+            StatusCode::FORBIDDEN,
+            "passkey_unusable",
+            "that passkey was removed or flagged while it was being used; nothing was confirmed",
+        ))
+    }
+
+    /// Answer a window or action challenge: consume it, verify
+    /// `credential` as an assertion by one of the caller's passkeys, record
+    /// `step_up.confirmed` and store the confirmation, which expires
+    /// [`STEP_UP_WINDOW_MS`] later and is never extended.
+    pub(crate) async fn confirm(
+        &self,
+        caller: &Caller,
+        facts: &SessionFacts,
+        challenge_id: &str,
+        credential: serde_json::Value,
+        now: i64,
+    ) -> Result<StepUpConfirmation, ApiError> {
+        let subject = caller.principal.subject.clone();
+        let (row, sent) = self
+            .take_challenge(
+                challenge_id,
+                caller,
+                facts,
+                &[ChallengePurpose::Window, ChallengePurpose::Action],
+                now,
+            )
+            .await?;
+        let passkey = self
+            .verify_assertion(caller, facts, &sent, credential, now)
+            .await?;
+        let kind_ = match row.purpose {
+            ChallengePurpose::Action => ConfirmationKind::Action,
+            _ => ConfirmationKind::Window,
+        };
+        let confirmation = StepUpConfirmation {
+            id: random_id(),
+            principal: subject.clone(),
+            session_hash: facts.id_hash.clone(),
+            passkey_id: passkey.id.clone(),
+            kind: kind_,
+            action_digest: row.action_digest.clone(),
+            request_id: None,
+            confirmed_at: now,
+            // Fixed here and never moved: activity does not extend a window.
+            expires_at: now + STEP_UP_WINDOW_MS,
+            consumed_at: None,
+        };
+        // The Org the guard resolved for the operation it was confirmed for, so
+        // the confirmation lands in that Org's log and no other.
+        let context = StepUpChallengeContext::of(&row);
+        let replaces = context
+            .as_ref()
+            .and_then(|c| c.op.as_deref())
+            .and_then(super::ops::by_id)
+            .is_some_and(|op| op.digest_without_redacted);
+        let mut ev = event(
+            kind::STEP_UP_CONFIRMED,
+            &subject,
+            caller.event_label(),
+            context.as_ref().and_then(|c| c.org.clone()),
+            now,
+        );
+        ev.op = context.as_ref().and_then(|c| c.op.clone());
+        ev.target = context
+            .as_ref()
+            .and_then(|c| c.summary.as_ref())
+            .map(|s| s.target.clone());
+        ev.confirmation_id = Some(confirmation.id.clone());
+        ev.passkey_id = Some(passkey.id.clone());
+        ev.session_hash = Some(facts.id_hash.clone());
+        ev.detail = serde_json::json!({
+            "kind": kind_.as_str(),
+            "expires_at": confirmation.expires_at,
+            "summary": context.and_then(|c| c.summary),
+        });
+        // Logged, or not made: a confirmation that cannot be recorded is never
+        // stored, so no window or action confirmation exists unlogged.
+        if let Err(e) = self.events.append(&ev).await {
+            tracing::error!(error = %e, "step_up.confirmed could not be recorded; refusing");
+            return Err(ApiError::Unavailable(
+                "the security event log is unavailable, so the step-up was not recorded".into(),
+            ));
+        }
+        self.put_confirmation_while_usable(&confirmation, &passkey)
+            .await?;
+        // An operation whose digest leaves out its redacted fields (the leak
+        // check) has one digest for every request in the session: an unspent
+        // confirmation would stand for any later one. So a new confirmation
+        // replaces the unspent one before it, and the session never holds two.
+        if let (ConfirmationKind::Action, true, Some(digest)) =
+            (kind_, replaces, confirmation.action_digest.as_deref())
+        {
+            self.confirmations
+                .delete_other_actions(&facts.id_hash, &subject, digest, &confirmation.id)
+                .await
+                .map_err(store_err)?;
+        }
+        Ok(confirmation)
+    }
+}
+
+/// The `step_up.refused` (mode `ceremony`) [`StepUpService::record_ceremony_refusal`]
+/// records.
+fn ceremony_refusal(
+    caller: &Caller,
+    reason: &str,
+    request_id: Option<&str>,
+    now: i64,
+) -> SecurityEvent {
+    let mut ev = event(
+        kind::STEP_UP_REFUSED,
+        &caller.principal.subject,
+        caller.event_label(),
+        None,
+        now,
+    );
+    ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+    if let Some(id) = request_id {
+        ev.request_id = Some(id.to_string());
+    }
+    ev.detail = serde_json::json!({ "mode": "ceremony", "reason": reason });
+    ev
 }

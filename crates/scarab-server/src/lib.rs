@@ -11932,16 +11932,9 @@ async fn confirm_identity_merge(
         .summary
         .and_then(|v| serde_json::from_value::<PendingMerge>(v).ok())
         .ok_or(ApiError::NotFound)?;
-    let passkey = step_up::ceremony::verify_assertion_of(
-        &svc,
-        &caller,
-        &facts,
-        &pending.from,
-        &sent,
-        req.credential,
-        now,
-    )
-    .await?;
+    let passkey = svc
+        .verify_assertion_of(&caller, &facts, &pending.from, &sent, req.credential, now)
+        .await?;
     let sid = facts.id.0.clone();
     match store
         .link(

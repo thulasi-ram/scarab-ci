@@ -796,7 +796,7 @@ pub(crate) async fn authorise(
     let mut ev = p.event(kind::OP_AUTHORISED, op, &summary.target, now);
     ev.confirmation_id = confirmation.clone();
     ev.detail = serde_json::json!({ "summary": summary });
-    if let Err(e) = p.svc.events.append(&ev).await {
+    if let Err(e) = p.svc.record_or_fail(&ev).await {
         tracing::error!(error = %e, op = op.id, "op.authorised could not be recorded; refusing");
         return Err(ApiError::Unavailable(
             "the security event log is unavailable, so this operation was not performed".into(),
@@ -935,27 +935,11 @@ pub(crate) async fn require(
         }
     };
 
-    match mode {
-        Mode::Window => {
-            if let Some((id, _)) = svc
-                .confirmations
-                .live_window(&session.id_hash, subject, now)
-                .await
-                .map_err(store_err)?
-            {
-                return Ok(Some(id));
-            }
-        }
-        Mode::AlwaysAsk => {
-            if let Some(id) = svc
-                .confirmations
-                .consume_action(&session.id_hash, subject, &p.digest, now)
-                .await
-                .map_err(store_err)?
-            {
-                return Ok(Some(id));
-            }
-        }
+    if let Some(id) = svc
+        .standing_confirmation(&session.id_hash, subject, mode, &p.digest, now)
+        .await?
+    {
+        return Ok(Some(id));
     }
 
     // Not satisfied: hand back a ready challenge, committed to this action

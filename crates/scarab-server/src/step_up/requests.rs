@@ -53,7 +53,7 @@ use scarab_identity::{
     STEP_UP_WINDOW_MS,
 };
 
-use super::ceremony::{browser_session, service, verify_assertion, StepUpConfirmRequest};
+use super::ceremony::{browser_session, service, StepUpConfirmRequest};
 use super::{
     challenge_invalid, event, random_id, store_err, Op, OpSummary, OrgOf, Prepared,
     StepUpMachineUse, StepUpRefusal, StepUpService, WebauthnChallengeDto,
@@ -615,7 +615,8 @@ async fn probe_refused(
     found: Option<&StepUpConfirmationRequest>,
 ) -> ApiError {
     let now = st.clock.now().await.0;
-    super::ceremony::record_ceremony_refusal(svc, caller, "request_not_found", Some(id), now).await;
+    svc.record_ceremony_refusal(caller, "request_not_found", Some(id), now)
+        .await;
     if let Some(r) = found {
         let mut ev = event(
             kind::STEP_UP_REFUSED,
@@ -808,7 +809,9 @@ pub(crate) async fn confirm_request(
     {
         return Err(challenge_invalid());
     }
-    let passkey = verify_assertion(&svc, &caller, &facts, &sent, req.credential, now).await?;
+    let passkey = svc
+        .verify_assertion(&caller, &facts, &sent, req.credential, now)
+        .await?;
 
     // Exactly once: pending → executing, only while unexpired.
     let confirmation_id = random_id();
