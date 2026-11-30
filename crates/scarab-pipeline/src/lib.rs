@@ -2397,6 +2397,56 @@ struct Work {
 }
 
 impl Work {
+    /// `step`'s matrix instances, counted against this compile's matrix
+    /// budget.
+    fn expand_step(&mut self, step: &StepSpec) -> Result<Vec<StepSpec>, String> {
+        expand_step(step, &mut self.matrix)
+    }
+
+    /// The library `written`, with source `src`, parsed once per compile,
+    /// and its content hash; or why it cannot be used.
+    fn parse(
+        &mut self,
+        written: &str,
+        src: &str,
+    ) -> Result<(std::rc::Rc<PipelineIr>, String), String> {
+        if let Some(done) = self.full.get(written) {
+            return done.clone();
+        }
+        let done = if !self.admit(written, src) {
+            Err(format!(
+                "is past the limit on library source: the libraries one Pipeline invokes may \
+                 hold {MAX_LIBRARY_SOURCE_BYTES} bytes (16 MiB) in all, each counted once"
+            ))
+        } else {
+            serde_yaml::from_str::<PipelineIr>(src)
+                .map(|ir| (std::rc::Rc::new(ir), sha256_hex(src.as_bytes())))
+                .map_err(|e| format!("failed to parse: {e}"))
+        };
+        self.full.insert(written.to_string(), done.clone());
+        done
+    }
+
+    /// The outputs the interface of the library `written` exposes (a
+    /// shallow read of its `interface:` only), read once per compile.
+    fn exposed(&mut self, written: &str, src: &str) -> Option<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Shallow {
+            #[serde(default)]
+            interface: Interface,
+        }
+        if let Some(done) = self.exposed.get(written) {
+            return done.clone();
+        }
+        let done = self
+            .admit(written, src)
+            .then(|| serde_yaml::from_str::<Shallow>(src).ok())
+            .flatten()
+            .map(|l| l.interface.output_names());
+        self.exposed.insert(written.to_string(), done.clone());
+        done
+    }
+
     /// Whether the library `written` may be read: it was, or its source
     /// `src` fits under [`MAX_LIBRARY_SOURCE_BYTES`] with those that were.
     fn admit(&mut self, written: &str, src: &str) -> bool {
@@ -2417,43 +2467,19 @@ impl LibsRef<'_> {
     /// compile, and its content hash; or why it cannot be used ("failed to
     /// parse: …").
     fn parse(&self, written: &str, src: &str) -> Result<(std::rc::Rc<PipelineIr>, String), String> {
-        let mut parsed = self.work.borrow_mut();
-        if let Some(done) = parsed.full.get(written) {
-            return done.clone();
-        }
-        let done = if !parsed.admit(written, src) {
-            Err(format!(
-                "is past the limit on library source: the libraries one Pipeline invokes may \
-                 hold {MAX_LIBRARY_SOURCE_BYTES} bytes (16 MiB) in all, each counted once"
-            ))
-        } else {
-            serde_yaml::from_str::<PipelineIr>(src)
-                .map(|ir| (std::rc::Rc::new(ir), sha256_hex(src.as_bytes())))
-                .map_err(|e| format!("failed to parse: {e}"))
-        };
-        parsed.full.insert(written.to_string(), done.clone());
-        done
+        self.work.borrow_mut().parse(written, src)
     }
 
     /// The outputs the interface of the library `written` exposes (a
     /// shallow read of its `interface:` only), read once per compile.
     fn exposed(&self, written: &str, src: &str) -> Option<Vec<String>> {
-        #[derive(Deserialize)]
-        struct Shallow {
-            #[serde(default)]
-            interface: Interface,
-        }
-        let mut parsed = self.work.borrow_mut();
-        if let Some(done) = parsed.exposed.get(written) {
-            return done.clone();
-        }
-        let done = parsed
-            .admit(written, src)
-            .then(|| serde_yaml::from_str::<Shallow>(src).ok())
-            .flatten()
-            .map(|l| l.interface.output_names());
-        parsed.exposed.insert(written.to_string(), done.clone());
-        done
+        self.work.borrow_mut().exposed(written, src)
+    }
+
+    /// `step`'s matrix instances, counted against this compile's matrix
+    /// budget ([`expand_step`]).
+    fn expand_step(&self, step: &StepSpec) -> Result<Vec<StepSpec>, String> {
+        self.work.borrow_mut().expand_step(step)
     }
 }
 
@@ -2519,7 +2545,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
                 origins.insert(step.id.as_str(), &step.origin);
             }
         }
-        match expand_step(step, &mut libs.work.borrow_mut().matrix) {
+        match libs.expand_step(step) {
             Ok(concrete) => {
                 let ids = concrete.iter().map(|s| s.id.clone()).collect();
                 if let Some(m) = &step.matrix {
@@ -3726,7 +3752,7 @@ fn inline_level(
                     level,
                     steps,
                     &exposed,
-                    &mut libs.work.borrow_mut().matrix,
+                    &libs,
                     diagnostics,
                 );
                 if step.matrix.is_some() {
@@ -3940,7 +3966,7 @@ fn inline_level(
         // the coordinate instances (id `deploy[svc=api]`, `matrix_values` set,
         // `exclude` applied); a step without a matrix yields exactly one instance
         // whose id is the step id — the single-copy path falls out for free.
-        let invoke_instances = match expand_step(step, &mut libs.work.borrow_mut().matrix) {
+        let invoke_instances = match libs.expand_step(step) {
             Ok(v) => v,
             Err(msg) => {
                 diagnostics.push(msg);
@@ -4113,7 +4139,7 @@ fn plugin_gate_nodes(
     level: &Level<'_>,
     siblings: &[StepSpec],
     exposed: &BTreeMap<String, Option<Vec<String>>>,
-    matrix_work: &mut MatrixWork,
+    libs: &LibsRef<'_>,
     diagnostics: &mut Vec<String>,
 ) -> Vec<StepSpec> {
     let (installation, gate) = target.split_once('/').unwrap_or((target, ""));
@@ -4191,7 +4217,7 @@ fn plugin_gate_nodes(
                 .map(|e| format!("library `{l}`, step `{}`: {e}", step.id)),
         );
     }
-    let instances = match expand_step(step, matrix_work) {
+    let instances = match libs.expand_step(step) {
         Ok(v) => v,
         Err(msg) => {
             diagnostics.push(msg);

@@ -1486,3 +1486,78 @@ async fn a_stored_summary_with_extra_keys_still_shows_its_target() {
     )
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// A store failure after the request began executing
+// ---------------------------------------------------------------------------
+
+/// [`world`] over a step-up store a test can make fail one call of.
+async fn failing_world() -> (Harness, Arc<Secrets>, Arc<FailingStepUp>) {
+    let secrets = Arc::new(Secrets::new());
+    let wired = secrets.clone();
+    let failing: Arc<std::sync::OnceLock<Arc<FailingStepUp>>> = Arc::default();
+    let cell = failing.clone();
+    let h = harness_on_wrapping(
+        Backend::Memory,
+        |log| log,
+        move |store| {
+            let store = FailingStepUp::over(store);
+            cell.set(store.clone()).ok().unwrap();
+            store
+        },
+        move |st| st.with_secrets(wired),
+    );
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let failing = failing.get().unwrap().clone();
+    (h, secrets, failing)
+}
+
+/// The confirmation of a request that already moved to `executing` cannot
+/// be stored. The confirm used to answer 500 there: the request stayed
+/// `executing` until the sweep, with no `request.failed`. Now nothing is
+/// replayed, and the request is settled as failed and recorded.
+#[tokio::test]
+async fn a_request_whose_confirmation_cannot_be_stored_fails_and_is_recorded() {
+    let (h, secrets, failing) = failing_world().await;
+    let (amy, mut soft) = amy_in_browser(&h).await;
+    let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
+    let id = raise(&h, &token, "v").await;
+    let (st, ch) = options(&h, &amy, &id).await;
+    assert_eq!(st, StatusCode::OK, "{ch}");
+
+    failing.fail("put_confirmation", true);
+    let (st, done) = confirm_with(&h, &amy, &mut soft, &id, &ch).await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "failed");
+    assert_eq!(secrets.puts(), 0, "nothing was replayed");
+    assert_eq!(
+        stored(&h, &id).await.state,
+        StepUpConfirmationRequestState::Failed
+    );
+    assert_eq!(h.events("request.failed").await.len(), 1);
+    assert!(
+        h.events("step_up.confirmed").await.is_empty(),
+        "no confirmation exists, so none is on the log"
+    );
+}
+
+/// The request ran, and the row could not be settled. The confirm used to
+/// answer 500 before `request.executed` was written: an operation that ran
+/// with no record of it having run. Now the event is written first.
+#[tokio::test]
+async fn a_request_that_ran_is_recorded_even_when_its_row_cannot_be_settled() {
+    let (h, secrets, failing) = failing_world().await;
+    let (amy, mut soft) = amy_in_browser(&h).await;
+    let token = pat(&h, "t1", Scope::Org("acme".into()), Role::Admin).await;
+    let id = raise(&h, &token, "v").await;
+    let (st, ch) = options(&h, &amy, &id).await;
+    assert_eq!(st, StatusCode::OK, "{ch}");
+
+    failing.fail("finish_request", true);
+    let (st, done) = confirm_with(&h, &amy, &mut soft, &id, &ch).await;
+    assert!(st.is_server_error(), "{st} {done}");
+    assert_eq!(secrets.puts(), 1, "it ran");
+    let executed = h.events("request.executed").await;
+    assert_eq!(executed.len(), 1, "and that is on the log");
+    assert_eq!(executed[0].request_id.as_deref(), Some(id.as_str()));
+}

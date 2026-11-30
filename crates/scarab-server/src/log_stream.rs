@@ -286,6 +286,12 @@ pub struct LogStream {
 }
 
 impl LogStream {
+    /// End the stream after a read failure: nothing more is sent.
+    fn end(&mut self) {
+        self.done = true;
+        self.pending.clear();
+    }
+
     /// Resolve the sources and plan the start. `Err(BadRequest)` when a
     /// cursor names an attempt outside the selection.
     pub async fn open(
@@ -830,8 +836,7 @@ pub async fn sse(
             Ok(Some(item)) => Some((item, s)),
             Ok(None) => None,
             Err(e) => {
-                s.done = true;
-                s.pending.clear();
+                s.end();
                 Some((Item::Error(format!("log storage read failed: {e}")), s))
             }
         }

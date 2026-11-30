@@ -537,8 +537,7 @@ mod tests {
 
     /// The routes PluginApi serves, as `(METHOD, path)`.
     fn plugin_api_served() -> BTreeSet<(String, &'static str)> {
-        crate::routes::plugin_api_routes()
-            .table
+        crate::routes::Routes::plugin_api_table()
             .iter()
             .map(|e| (e.method.to_string(), e.path))
             .collect()
@@ -562,7 +561,7 @@ mod tests {
             .collect();
         assert_eq!(served, expected);
 
-        let table = crate::routes::plugin_api_routes().table;
+        let table = crate::routes::Routes::plugin_api_table();
         for e in &table {
             assert!(
                 matches!(

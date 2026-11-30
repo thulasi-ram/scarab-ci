@@ -541,8 +541,8 @@ impl World {
     }
 
     fn tailer(&self, exec: Arc<dyn Executor>, logs: &Arc<LogService>, owner: &str) -> LogTailer {
-        LogTailer::new(exec, logs.clone())
-            .with_lease(self.db.clone() as Arc<dyn Db>, owner)
+        LogTailer::new(exec, logs.clone(), self.db.clone() as Arc<dyn Db>)
+            .with_owner(owner)
             .with_timing(timing())
     }
 
@@ -1992,6 +1992,7 @@ async fn the_ledger_sweeper_lets_its_lease_go_when_it_stops() {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let handle = scarab_server::log_tail::spawn_ledger_sweeper(
         w.logs(),
+        w.db.clone() as Arc<dyn Db>,
         w.forge.clone(),
         "replica-a".into(),
         async {
@@ -2033,9 +2034,13 @@ async fn a_stream_of_an_ended_unit_is_terminal_within_the_budget() {
     live.set_state(Some(LogSourceState::Running { container_id: None }));
     let mut t = timing();
     t.final_budget_ms = 50;
-    let tailer = LogTailer::new(Arc::new(GoneSource(live.clone())), logs.clone())
-        .with_lease(w.db.clone() as Arc<dyn Db>, "a")
-        .with_timing(t);
+    let tailer = LogTailer::new(
+        Arc::new(GoneSource(live.clone())),
+        logs.clone(),
+        w.db.clone() as Arc<dyn Db>,
+    )
+    .with_owner("a")
+    .with_timing(t);
     for _ in 0..200 {
         tailer.sweep().await;
         if w.state(&stream()).await == Some(LogStreamState::Closed) {
@@ -2561,8 +2566,8 @@ async fn a_crash_looping_sidecar_is_not_reopened_every_tick() {
     t.retry_backoff = Duration::from_millis(50);
     t.final_backoff = Duration::from_millis(50);
     t.final_backoff_max = Duration::from_millis(400);
-    let tailer = LogTailer::new(live.clone(), logs.clone())
-        .with_lease(w.db.clone() as Arc<dyn Db>, "a")
+    let tailer = LogTailer::new(live.clone(), logs.clone(), w.db.clone() as Arc<dyn Db>)
+        .with_owner("a")
         .with_timing(t);
     for _ in 0..20 {
         tailer.ensure_sidecar(&running(), 0);

@@ -256,10 +256,12 @@ pub struct LogTailer {
 }
 
 impl LogTailer {
-    pub fn new(executor: Arc<dyn Executor>, logs: Arc<LogService>) -> Self {
+    /// A tailer reading `executor`'s units into `logs`, holding tail leases
+    /// (ADR-0051) in `db`, the store `logs` writes to.
+    pub fn new(executor: Arc<dyn Executor>, logs: Arc<LogService>, db: Arc<dyn Db>) -> Self {
         Self {
             executor,
-            db: logs.db().clone(),
+            db,
             logs,
             owner: format!("tail-{}", uuid::Uuid::new_v4()),
             timing: TailTiming::default(),
@@ -284,10 +286,10 @@ impl LogTailer {
         self
     }
 
-    /// Take tail leases (ADR-0051) in `db` as `owner`: every read holds the
-    /// stream's lease and every row it appends is fenced on its term.
-    pub fn with_lease(mut self, db: Arc<dyn Db>, owner: impl Into<String>) -> Self {
-        self.db = db;
+    /// Take tail leases (ADR-0051) as `owner` (a fresh id by default): every
+    /// read holds the stream's lease and every row it appends is fenced on
+    /// its term.
+    pub fn with_owner(mut self, owner: impl Into<String>) -> Self {
         self.owner = owner.into();
         self
     }
@@ -1459,13 +1461,14 @@ impl Verifier {
 }
 
 /// Drain one log source into the pipeline, for tests and tools: under a tail
-/// lease this helper takes, after giving the stream's unit a ledger (with
+/// lease this helper takes in `db`, the store `logs` writes to, after giving the stream's unit a ledger (with
 /// no values) if it has none, redacted with the unit's values. Every byte
 /// is appended and a clean end completes the stream. Returns the bytes
 /// appended (after redaction).
 pub async fn pump_log_stream(
     mut chunks: Box<dyn LogChunks>,
     logs: &LogService,
+    db: &dyn Db,
     run: &RunId,
     step: &StepId,
     attempt: &AttemptId,
@@ -1482,8 +1485,7 @@ pub async fn pump_log_stream(
     };
     let resource = tail_lease_resource(run, step, attempt);
     let owner = "pump";
-    let lease = logs
-        .db()
+    let lease = db
         .lease(&resource, owner, TAIL_LEASE_TTL_MS)
         .await
         .map_err(LogError::Db)?;
@@ -1566,8 +1568,7 @@ pub async fn sweep_ledgers(
     let mut seen: HashSet<LogStreamId> = HashSet::new();
     while tokio::time::Instant::now() < deadline {
         let due = match logs
-            .db()
-            .log_units_to_purge(now, LEDGER_HARD_CAP_MS, LEDGER_SWEEP_PAGE)
+            .units_to_purge(now, LEDGER_HARD_CAP_MS, LEDGER_SWEEP_PAGE)
             .await
         {
             Ok(d) => d,
@@ -1619,10 +1620,10 @@ async fn sweep_unit(
         .await
         .unwrap_or(false);
         if revoked {
-            let _ = logs.db().mark_log_unit_revoked(&c.unit, now).await;
+            let _ = logs.mark_unit_revoked(&c.unit, now).await;
         } else if !c.past_cap {
             out.failed += 1;
-            if let Err(e) = logs.db().record_log_unit_revoke_failure(&c.unit, now).await {
+            if let Err(e) = logs.record_revoke_failure(&c.unit, now).await {
                 tracing::debug!(error = %e, "log ledger: recording a failed revocation failed");
             }
             return;
@@ -1637,24 +1638,23 @@ async fn sweep_unit(
     // At the generation the candidate was read at: one written since (a
     // late launch) holds a token this pass may not have revoked, and waits
     // for the next pass.
-    match logs.db().purge_log_unit(&c.unit, c.row.gen).await {
-        Ok(true) => {
-            out.purged += 1;
-            logs.forget_values(&c.unit);
-        }
+    match logs.purge_unit(&c.unit, c.row.gen).await {
+        Ok(true) => out.purged += 1,
         Ok(false) => {}
         Err(e) => tracing::debug!(error = %e, "log ledger: purge failed; retried"),
     }
 }
 
 /// Run the ledger sweep every [`LEDGER_SWEEP_EVERY`] while this process
-/// (`owner`) holds [`LEDGER_SWEEP_LEASE`]: one replica sweeps. Its own task,
+/// (`owner`) holds [`LEDGER_SWEEP_LEASE`] in `db`, the store `logs` writes
+/// to: one replica sweeps. Its own task,
 /// off the scheduler's tick, so a forge that does not answer delays
 /// nothing else. When `stop` resolves, a pass under way is abandoned and
 /// the lease let go, so another replica sweeps on its next turn rather
 /// than after the lease's TTL (each revocation is idempotent).
 pub fn spawn_ledger_sweeper(
     logs: Arc<LogService>,
+    db: Arc<dyn Db>,
     forge: Arc<dyn scarab_forge::ForgePort>,
     owner: String,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
@@ -1664,7 +1664,7 @@ pub fn spawn_ledger_sweeper(
         loop {
             let pass = async {
                 let held = matches!(
-                    logs.db().lease(LEDGER_SWEEP_LEASE, &owner, LEDGER_SWEEP_LEASE_TTL_MS).await,
+                    db.lease(LEDGER_SWEEP_LEASE, &owner, LEDGER_SWEEP_LEASE_TTL_MS).await,
                     Ok(l) if l.owner == owner
                 );
                 if held {
@@ -1687,7 +1687,7 @@ pub fn spawn_ledger_sweeper(
                 () = tokio::time::sleep(LEDGER_SWEEP_EVERY) => {}
             }
         }
-        if let Err(e) = logs.db().release_lease(LEDGER_SWEEP_LEASE, &owner).await {
+        if let Err(e) = db.release_lease(LEDGER_SWEEP_LEASE, &owner).await {
             tracing::warn!(error = %e, "log ledger sweep: could not let the lease go; another replica sweeps after its TTL");
         }
     })

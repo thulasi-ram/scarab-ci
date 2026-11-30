@@ -123,12 +123,6 @@ pub(crate) async fn reset_member_passkeys(
             }
         }
     }
-    let removed = svc.passkeys.remove_all(&subject).await.map_err(store_err)?;
-    let windows_revoked = svc
-        .confirmations
-        .delete_standing_confirmations_for(&subject)
-        .await
-        .map_err(store_err)?;
     let now = st.clock.now().await.0;
     let mut ev = event(
         kind::PASSKEY_RESET,
@@ -143,17 +137,13 @@ pub(crate) async fn reset_member_passkeys(
     ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
     // The event lands in this Org's log: it names no other Org the member
     // belongs to.
-    ev.detail = serde_json::json!({
-        "reset_by": caller.principal.subject,
-        "removed": removed,
-        "windows_revoked": windows_revoked,
-    });
-    svc.record(ev).await;
+    ev.detail = serde_json::json!({ "reset_by": caller.principal.subject });
+    let reset = svc.reset_passkeys(&subject, ev).await?;
     Ok(Json(PasskeyResetDto {
         subject,
         handle,
-        removed,
-        windows_revoked,
+        removed: reset.removed,
+        windows_revoked: reset.windows_revoked,
     }))
 }
 

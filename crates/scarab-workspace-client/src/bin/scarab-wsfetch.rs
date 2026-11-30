@@ -386,6 +386,13 @@ struct LegWindow {
     armed: Option<std::time::Instant>,
 }
 
+/// The window as the retry messages name it: `30s`.
+impl std::fmt::Display for LegWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}s", self.window.as_secs())
+    }
+}
+
 impl LegWindow {
     fn new(window: std::time::Duration) -> Self {
         Self {
@@ -656,16 +663,14 @@ async fn fetch(
                     let Some(sleep) = win.next_delay(std::time::Instant::now(), pause) else {
                         return Err(FetchError::Transient(format!(
                             "materialize {root}: {err} — still failing after the \
-                             {}s retry window (a Depot outage longer than this \
-                             delays the attempt into a bounded re-launch)",
-                            win.window.as_secs()
+                             {win} retry window (a Depot outage longer than this \
+                             delays the attempt into a bounded re-launch)"
                         )));
                     };
                     eprintln!(
                         "scarab-wsfetch: materialize {root}: {err} — transient, \
-                         retrying in {} ms (window {}s)",
-                        sleep.as_millis(),
-                        win.window.as_secs()
+                         retrying in {} ms (window {win})",
+                        sleep.as_millis()
                     );
                     tokio::time::sleep(sleep).await;
                     pause = next_pause(pause);
@@ -803,17 +808,15 @@ async fn flat_with_retry(
             RetryVerdict::Retry => {
                 let Some(sleep) = win.next_delay(std::time::Instant::now(), pause) else {
                     return Err(FetchError::Transient(format!(
-                        "flat manifest {root}: {err} — still failing after the {}s retry \
+                        "flat manifest {root}: {err} — still failing after the {win} retry \
                          window (a Depot outage longer than this delays the attempt into \
-                         a bounded re-launch)",
-                        win.window.as_secs()
+                         a bounded re-launch)"
                     )));
                 };
                 eprintln!(
                     "scarab-wsfetch: flat manifest {root}: {err} — transient, retrying \
-                     in {} ms (window {}s)",
-                    sleep.as_millis(),
-                    win.window.as_secs()
+                     in {} ms (window {win})",
+                    sleep.as_millis()
                 );
                 tokio::time::sleep(sleep).await;
                 pause = next_pause(pause);
@@ -1133,9 +1136,8 @@ async fn run_drain(
         };
         eprintln!(
             "scarab-wsfetch: drain: ingest {workspace}: {err} — transient, retrying \
-             the whole leg in {} ms (window {}s)",
-            sleep.as_millis(),
-            win.window.as_secs()
+             the whole leg in {} ms (window {win})",
+            sleep.as_millis()
         );
         tokio::time::sleep(sleep).await;
         ingest_pause = next_pause(ingest_pause);

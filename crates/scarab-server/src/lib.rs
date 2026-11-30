@@ -540,7 +540,7 @@ impl AppState {
     /// a passkey StepUpConfirmation, and the passkey ceremony endpoints are
     /// live.
     pub fn with_step_up(mut self, service: step_up::StepUpService) -> Self {
-        self.security_events = Some(service.events.clone());
+        self.security_events = Some(service.event_log());
         self.step_up = step_up::StepUpPolicy::Enforce(Arc::new(service));
         self
     }
@@ -11823,10 +11823,8 @@ async fn pending_merge(
     let (caller, facts) = step_up::ceremony::browser_session(st, headers, Action::Read).await?;
     let now = st.clock.now().await.0;
     let row = svc
-        .challenges
-        .peek(id, &facts.id_hash, now)
-        .await
-        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
+        .peek_challenge(id, &facts.id_hash, now)
+        .await?
         .filter(|r| {
             r.purpose == scarab_identity::ChallengePurpose::Merge
                 && r.principal == caller.principal.subject
@@ -11869,11 +11867,7 @@ async fn identity_merge(
         provider: pending.identity.provider,
         handle: pending.identity.handle,
         passkeys: passkeys.len(),
-        public_key: scarab_webauthn::request_options(
-            svc.rp(),
-            &sent,
-            &step_up::descriptors(&passkeys),
-        ),
+        public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     }))
 }
@@ -11925,29 +11919,23 @@ async fn confirm_identity_merge(
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
     let (caller, facts) = step_up::ceremony::browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
-    let (row, sent) = step_up::ceremony::consume(
-        &svc,
-        &id,
-        &caller,
-        &facts,
-        &[scarab_identity::ChallengePurpose::Merge],
-        now,
-    )
-    .await?;
+    let actor = caller.step_up_actor();
+    let (row, sent) = svc
+        .take_challenge(
+            &id,
+            &actor,
+            &facts,
+            &[scarab_identity::ChallengePurpose::Merge],
+            now,
+        )
+        .await?;
     let pending = row
         .summary
         .and_then(|v| serde_json::from_value::<PendingMerge>(v).ok())
         .ok_or(ApiError::NotFound)?;
-    let passkey = step_up::ceremony::verify_assertion_of(
-        &svc,
-        &caller,
-        &facts,
-        &pending.from,
-        &sent,
-        req.credential,
-        now,
-    )
-    .await?;
+    let passkey = svc
+        .verify_assertion_of(&actor, &facts, &pending.from, &sent, req.credential, now)
+        .await?;
     let sid = facts.id.0.clone();
     match store
         .link(
@@ -13363,6 +13351,16 @@ impl Caller {
             (None, Some(AuthVia::Cookie)) => "session:cookie".to_string(),
             (None, Some(AuthVia::Bearer)) => "session:bearer".to_string(),
             (None, None) => "dev:insecure".to_string(),
+        }
+    }
+
+    /// This caller as [`StepUpService`](step_up::StepUpService) knows it.
+    fn step_up_actor(&self) -> step_up::Actor {
+        step_up::Actor {
+            subject: self.principal.subject.clone(),
+            display_name: self.principal.display_name.clone(),
+            label: self.event_label(),
+            session_hash: self.session.as_ref().map(|s| s.id_hash.clone()),
         }
     }
 
@@ -18326,8 +18324,7 @@ pub fn router(state: AppState) -> Router {
 fn router_inner(state: AppState) -> Router {
     // The single route list lives in `routes.rs`, each route registered with
     // its ADR-0073 classification.
-    routes::governed_routes()
-        .router
+    routes::Routes::main_router()
         // ADR-0073: the step-up guard runs on every matched route, deciding
         // from the route's registered classification.
         .route_layer(axum::middleware::from_fn_with_state(

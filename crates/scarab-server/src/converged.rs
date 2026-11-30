@@ -278,7 +278,7 @@ pub fn spawn_driver(
     // Revoking and purging value ledgers is not part of the cycle: it makes
     // forge calls, and runs as a task of its own (`spawn_ledger_sweeper`).
     let tailer = logs
-        .map(|logs| LogTailer::new(executor.clone(), logs).with_lease(db.clone(), owner.clone()));
+        .map(|logs| LogTailer::new(executor.clone(), logs, db.clone()).with_owner(owner.clone()));
     // Infra observation (ADR-0068) is unconditional: unlike the log tail it needs
     // no object store, and the failures it exists to explain are exactly the ones
     // that produce no logs to store.

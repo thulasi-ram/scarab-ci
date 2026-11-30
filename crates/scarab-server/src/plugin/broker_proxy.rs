@@ -246,6 +246,17 @@ impl RequestBudget {
         self.tokens = (self.tokens + elapsed * Self::SIZE / 60.0).min(Self::SIZE);
         self.at = now;
     }
+
+    /// Whether, refilled to `now`, the budget holds a request.
+    fn has_one(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.tokens >= 1.0
+    }
+
+    /// Spend one request.
+    fn spend_one(&mut self) {
+        self.tokens -= 1.0;
+    }
 }
 
 impl InstallationPermits {
@@ -272,8 +283,7 @@ impl InstallationPermits {
                 in_flight: Arc::new(Semaphore::new(PROXY_CONCURRENCY_PER_INSTALLATION)),
                 budget: RequestBudget::full(now),
             });
-        gate.budget.refill(now);
-        if gate.budget.tokens < 1.0 {
+        if !gate.budget.has_one(now) {
             return Err(Limit::Rate);
         }
         let permit = gate
@@ -281,7 +291,7 @@ impl InstallationPermits {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Limit::Concurrency)?;
-        gate.budget.tokens -= 1.0;
+        gate.budget.spend_one();
         Ok(permit)
     }
 
@@ -881,6 +891,19 @@ struct Draft {
 }
 
 impl Draft {
+    /// The query as sent, bounded: what a refused query is journaled with.
+    fn note_query(&mut self, query: Option<&str>) {
+        self.query = query.map(|q| bounded(q, MAX_JOURNAL_QUERY_CHARS));
+    }
+
+    /// The read rule a request matched, and the upstream path and query it
+    /// is forwarded as, bounded.
+    fn note_match(&mut self, matched: &scarab_plugin::ReadRequestMatch<'_>) {
+        self.rule = Some(rule_label(matched.rule));
+        self.upstream_path = Some(bounded(&matched.upstream_path, MAX_JOURNAL_PATH_CHARS));
+        self.note_query(matched.upstream_query.as_deref());
+    }
+
     fn new(
         installation_id: &str,
         slot: &str,
@@ -1173,10 +1196,7 @@ pub(crate) async fn proxy(
             }
             Err(refusal @ ReadRequestRefusal::QueryRefused(_)) => {
                 // The query as sent: what was refused is the audit's business.
-                draft.query = req
-                    .uri()
-                    .query()
-                    .map(|q| bounded(q, MAX_JOURNAL_QUERY_CHARS));
+                draft.note_query(req.uri().query());
                 return refuse(
                     &draft,
                     Refusal::new(StatusCode::FORBIDDEN, "query", refusal.to_string()),
@@ -1189,12 +1209,7 @@ pub(crate) async fn proxy(
                 )
             }
         };
-    draft.rule = Some(rule_label(matched.rule));
-    draft.upstream_path = Some(bounded(&matched.upstream_path, MAX_JOURNAL_PATH_CHARS));
-    draft.query = matched
-        .upstream_query
-        .as_deref()
-        .map(|q| bounded(q, MAX_JOURNAL_QUERY_CHARS));
+    draft.note_match(&matched);
 
     // Never forward what cannot be journaled: from here on, every outcome
     // is journaled through this slot.
@@ -1291,7 +1306,7 @@ async fn send_upstream(
     method: axum::http::Method,
     mut headers: HeaderMap,
 ) -> Result<(PluginConnection, String, reqwest::Response), Refusal> {
-    let (connection, credential) = bound_credential(st, proxy, installation_id, slot).await?;
+    let (connection, credential) = proxy.bound_credential(st, installation_id, slot).await?;
     // Validated as visible ASCII at bind time; refuse rather than send a
     // malformed header if the store holds anything else.
     let credential = String::from_utf8(credential).map_err(|_| unusable_credential())?;
@@ -1401,88 +1416,92 @@ fn unusable_credential() -> Refusal {
         "broker: a bound credential is not a valid header value",
     )
 }
-
-/// The slot's binding and its credential's bytes. A re-bind between the
-/// two reads deletes the secret the first read names; the binding is then
-/// read once more, so a valid re-bind is not mistaken for a missing
-/// credential.
-async fn bound_credential(
-    st: &AppState,
-    proxy: &BrokerProxy,
-    installation_id: &str,
-    slot: &ConnectionSlot,
-) -> Result<(PluginConnection, Vec<u8>), Refusal> {
-    let mut reread = false;
-    loop {
-        let connection = match proxy.store.connection(installation_id, &slot.name).await {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "not bound",
-                    format!(
+impl BrokerProxy {
+    /// The slot's binding and its credential's bytes. A re-bind between the
+    /// two reads deletes the secret the first read names; the binding is then
+    /// read once more, so a valid re-bind is not mistaken for a missing
+    /// credential.
+    async fn bound_credential(
+        &self,
+        st: &AppState,
+        installation_id: &str,
+        slot: &ConnectionSlot,
+    ) -> Result<(PluginConnection, Vec<u8>), Refusal> {
+        let mut reread = false;
+        loop {
+            let connection = match self.store.connection(installation_id, &slot.name).await {
+                Ok(Some(c)) => c,
+                Ok(None) => {
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "not bound",
+                        format!(
                         "connection `{}` is not bound: an org admin has not set its destination \
-                         and credential yet",
+                             and credential yet",
                         slot.name
                     ),
-                ))
+                    ))
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "broker: connection read failed");
+                    return Err(Refusal::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "store busy",
+                        "the broker is busy; retry",
+                    )
+                    .retry_after(RETRY_AFTER_BUSY_SECS));
+                }
+            };
+            if let Some(credential) = self.cached_credential(&connection.credential_ref) {
+                return Ok((connection, credential.as_ref().clone()));
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "broker: connection read failed");
-                return Err(Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "store busy",
-                    "the broker is busy; retry",
-                )
-                .retry_after(RETRY_AFTER_BUSY_SECS));
-            }
-        };
-        if let Some(credential) = proxy.cached_credential(&connection.credential_ref) {
-            return Ok((connection, credential.as_ref().clone()));
-        }
-        let Some(secrets) = st.secrets.as_deref() else {
-            // A misconfiguration, not the Plugin's business: scrubbed to a
-            // request id on the way out.
-            return Err(Refusal::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "no secret store",
-                "broker: no secret store wired",
-            ));
-        };
-        match secrets
-            .get(
-                &plugin_connection_secret_scope(),
-                &connection.credential_ref,
-            )
-            .await
-        {
-            Ok(secret) => {
-                proxy.cache_credential(&connection.credential_ref, Arc::new(secret.value.clone()));
-                return Ok((connection, secret.value));
-            }
-            Err(scarab_secrets::SecretError::NotFound) if !reread => reread = true,
-            Err(scarab_secrets::SecretError::NotFound) => {
-                tracing::error!(
-                    installation = %installation_id,
-                    slot = %slot.name,
-                    scope = PLUGIN_CONNECTION_CREDENTIALS_ORG,
-                    "broker: a bound connection's credential is missing from the secret store"
-                );
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "credential missing",
-                    format!(
-                        "connection `{}` has no credential: an org admin must bind it again",
-                        slot.name
-                    ),
-                ));
-            }
-            Err(e) => {
+            let Some(secrets) = st.secrets.as_deref() else {
+                // A misconfiguration, not the Plugin's business: scrubbed to a
+                // request id on the way out.
                 return Err(Refusal::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "secret store",
-                    format!("broker: secret store: {e}"),
-                ))
+                    "no secret store",
+                    "broker: no secret store wired",
+                ));
+            };
+            match secrets
+                .get(
+                    &plugin_connection_secret_scope(),
+                    &connection.credential_ref,
+                )
+                .await
+            {
+                Ok(secret) => {
+                    self.cache_credential(
+                        &connection.credential_ref,
+                        Arc::new(secret.value.clone()),
+                    );
+                    return Ok((connection, secret.value));
+                }
+                Err(scarab_secrets::SecretError::NotFound) if !reread => reread = true,
+                Err(scarab_secrets::SecretError::NotFound) => {
+                    tracing::error!(
+                        installation = %installation_id,
+                        slot = %slot.name,
+                        scope = PLUGIN_CONNECTION_CREDENTIALS_ORG,
+                        "broker: a bound connection's credential is missing from the secret store"
+                    );
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "credential missing",
+                        format!(
+                            "connection `{}` has no credential: an org admin must bind it again",
+                            slot.name
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    return Err(Refusal::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "secret store",
+                        format!("broker: secret store: {e}"),
+                    ))
+                }
             }
         }
     }

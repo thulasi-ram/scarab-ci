@@ -160,8 +160,8 @@ async fn two_replicas_tail_a_step_exactly_once() {
         )
         .await
         .unwrap();
-    let tailer_a = LogTailer::new(exec.clone(), logs_a).with_lease(db.clone(), "replica-a");
-    let tailer_b = LogTailer::new(exec.clone(), logs_b).with_lease(db.clone(), "replica-b");
+    let tailer_a = LogTailer::new(exec.clone(), logs_a, db.clone()).with_owner("replica-a");
+    let tailer_b = LogTailer::new(exec.clone(), logs_b, db.clone()).with_owner("replica-b");
 
     // Both replicas' driver ticks see the same running step.
     let step = running_step();

@@ -40,25 +40,19 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Json};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use scarab_identity::{
-    security_event_kind as kind, Action, ChallengePurpose, ConfirmationKind, Principal, Role,
-    StepUpConfirmation, StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
-    StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
+    security_event_kind as kind, Action, ChallengePurpose, Principal, Role,
+    StepUpConfirmationRequest, StepUpConfirmationRequestRaiseOutcome,
     StepUpConfirmationRequestState, StepUpConfirmationRequester, STEP_UP_REQUEST_TTL_MS,
-    STEP_UP_WINDOW_MS,
 };
 
-use super::ceremony::{
-    browser_session, challenge_invalid, consume, service, verify_assertion, StepUpConfirmRequest,
-};
+use super::ceremony::{browser_session, service, StepUpConfirmRequest};
 use super::{
-    descriptors, event, random_id, store_err, Op, OpSummary, OrgOf, Prepared, StepUpMachineUse,
-    StepUpRefusal, StepUpService, WebauthnChallengeDto,
+    challenge_invalid, event, random_id, Op, OpSummary, OrgOf, Prepared, RequestBegin,
+    RequestEvidence, StepUpMachineUse, StepUpRefusal, StepUpService, WebauthnChallengeDto,
 };
 use crate::{authenticate, ApiError, AppState, AuthVia, Caller, SessionFacts};
 
@@ -214,16 +208,6 @@ pub(crate) fn requestable(op: &Op, p: &Prepared) -> Result<(), Unrequestable> {
     Ok(())
 }
 
-/// What the KEK seals.
-#[derive(Serialize, Deserialize)]
-struct SealedRequest {
-    /// The request body, base64.
-    body: String,
-    /// A Bearer session requester's session id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_id: Option<String>,
-}
-
 /// What a StepUpConfirmationRequest keeps as its `summary`: what would run
 /// (redacted) and who asked. Written once, when the request is raised; read
 /// by the confirm page and by the confirm endpoint.
@@ -256,10 +240,6 @@ impl StepUpConfirmationRequestContext {
             }
         }
     }
-}
-
-fn aad(id: &str) -> Vec<u8> {
-    format!("step-up-request:{id}").into_bytes()
 }
 
 fn requester_label(caller: &Caller) -> String {
@@ -297,7 +277,7 @@ pub(crate) async fn raise<T>(
         ev.detail["bytes"] = p.body.len().into();
         ev.detail["limit"] = op.max_request_body.into();
         svc.record_refusal(ev).await;
-        return Err(super::ceremony::ceremony(
+        return Err(super::ceremony_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request_body_too_large",
             format!(
@@ -317,16 +297,6 @@ pub(crate) async fn raise<T>(
         }
         StepUpConfirmationRequester::ApiToken { .. } => None,
     };
-    let plaintext = serde_json::to_vec(&SealedRequest {
-        body: STANDARD.encode(&p.body),
-        session_id,
-    })
-    .expect("a sealed request serializes");
-    let sealed = svc.sealer.seal(&plaintext, &aad(&id)).map_err(|e| {
-        ApiError::Unavailable(format!(
-            "could not seal the confirmation request, so none was raised: {e}"
-        ))
-    })?;
     let label = requester_label(caller);
     let session_role_cap = match &requester {
         StepUpConfirmationRequester::BearerSession { .. } => {
@@ -342,7 +312,7 @@ pub(crate) async fn raise<T>(
         method: p.method.clone(),
         path: p.path.clone(),
         query: p.query.clone(),
-        sealed: Some(sealed),
+        sealed: None,
         action_digest: p.digest.to_vec(),
         summary: StepUpConfirmationRequestContext {
             summary: summary.clone(),
@@ -364,12 +334,7 @@ pub(crate) async fn raise<T>(
     };
     // The caps are counted atomically with the insert: per credential, and
     // per human across every credential acting for them.
-    let full = match svc
-        .confirmations
-        .raise_request(&row, StepUpConfirmationRequestPendingCaps::DEFAULT, now)
-        .await
-        .map_err(store_err)?
-    {
+    let full = match svc.raise_request(row, &p.body, session_id, now).await? {
         StepUpConfirmationRequestRaiseOutcome::Raised => None,
         StepUpConfirmationRequestRaiseOutcome::RequesterFull { pending } => Some((
             pending,
@@ -592,7 +557,7 @@ async fn load_as_human(
     id: &str,
     caller: &Caller,
 ) -> Result<StepUpConfirmationRequest, ApiError> {
-    let found = svc.confirmations.get_request(id).await.map_err(store_err)?;
+    let found = svc.request(id).await?;
     match found {
         Some(r) if is_for_human(st, &caller.principal.subject, &r.for_human).await => Ok(r),
         other => Err(probe_refused(st, svc, id, caller, other.as_ref()).await),
@@ -617,7 +582,8 @@ async fn probe_refused(
     found: Option<&StepUpConfirmationRequest>,
 ) -> ApiError {
     let now = st.clock.now().await.0;
-    super::ceremony::record_ceremony_refusal(svc, caller, "request_not_found", Some(id), now).await;
+    svc.record_ceremony_refusal(&caller.step_up_actor(), "request_not_found", Some(id), now)
+        .await;
     if let Some(r) = found {
         let mut ev = event(
             kind::STEP_UP_REFUSED,
@@ -676,12 +642,7 @@ pub(crate) async fn get_request(
 ) -> Result<Json<StepUpRequestDto>, ApiError> {
     let svc = service(&st)?;
     let caller = authenticate(&st, &headers, Action::Read).await?;
-    let Some(r) = svc
-        .confirmations
-        .get_request(&id)
-        .await
-        .map_err(store_err)?
-    else {
+    let Some(r) = svc.request(&id).await? else {
         return Err(probe_refused(&st, &svc, &id, &caller, None).await);
     };
     let is_human = caller.is_browser_session()
@@ -735,7 +696,7 @@ pub(crate) async fn request_options(
     let subject = caller.principal.subject.as_str();
     let passkeys = svc.usable_passkeys(subject).await?;
     if passkeys.is_empty() {
-        return Err(super::ceremony::ceremony(
+        return Err(super::ceremony_error(
             StatusCode::BAD_REQUEST,
             "no_passkey",
             "you have no passkey; enroll one first",
@@ -760,7 +721,7 @@ pub(crate) async fn request_options(
         .await?;
     Ok(Json(WebauthnChallengeDto {
         id: row.id,
-        public_key: scarab_webauthn::request_options(svc.rp(), &sent, &descriptors(&passkeys)),
+        public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     }))
 }
@@ -794,15 +755,16 @@ pub(crate) async fn confirm_request(
     let r = load_as_human(&st, &svc, &id, &caller).await?;
     let now = st.clock.now().await.0;
     confirmable(&r, now)?;
-    let (row, sent) = consume(
-        &svc,
-        &req.challenge_id,
-        &caller,
-        &facts,
-        &[ChallengePurpose::Request],
-        now,
-    )
-    .await?;
+    let actor = caller.step_up_actor();
+    let (row, sent) = svc
+        .take_challenge(
+            &req.challenge_id,
+            &actor,
+            &facts,
+            &[ChallengePurpose::Request],
+            now,
+        )
+        .await?;
     // The challenge must have been minted for THIS request: its signature
     // commits to this request's digest and nothing else.
     if row.request_id.as_deref() != Some(id.as_str())
@@ -810,131 +772,59 @@ pub(crate) async fn confirm_request(
     {
         return Err(challenge_invalid());
     }
-    let passkey = verify_assertion(&svc, &caller, &facts, &sent, req.credential, now).await?;
+    let passkey = svc
+        .verify_assertion(&actor, &facts, &sent, req.credential, now)
+        .await?;
 
-    // Exactly once: pending → executing, only while unexpired.
-    let confirmation_id = random_id();
+    // Exactly once: pending → executing, only while unexpired. From here
+    // on the request is executing, and every path below finishes it.
     let human = caller.principal.subject.clone();
-    let r = match svc
-        .confirmations
-        .begin_execution(&id, &human, &confirmation_id, now)
-        .await
-        .map_err(store_err)?
-    {
-        StepUpConfirmationRequestBeginOutcome::Begun(r) => *r,
-        StepUpConfirmationRequestBeginOutcome::NotFound => return Err(ApiError::NotFound),
-        StepUpConfirmationRequestBeginOutcome::Expired => {
-            return Err(ApiError::Gone(
-                "this confirmation request expired (5 minutes)".into(),
-            ))
-        }
-        StepUpConfirmationRequestBeginOutcome::NotPending(state) => {
-            return Err(ApiError::Conflict(format!(
-                "this confirmation request was already confirmed (it is {})",
-                state.as_str()
-            )))
-        }
-    };
-    let confirmation = StepUpConfirmation {
-        id: confirmation_id.clone(),
-        principal: human.clone(),
-        session_hash: facts.id_hash.clone(),
-        passkey_id: passkey.id.clone(),
-        kind: ConfirmationKind::Request,
-        action_digest: Some(r.action_digest.clone()),
-        request_id: Some(id.clone()),
-        confirmed_at: now,
-        expires_at: now + STEP_UP_WINDOW_MS,
-        consumed_at: Some(now),
-    };
-    svc.confirmations
-        .put_confirmation(&confirmation)
-        .await
-        .map_err(store_err)?;
     let context = StepUpConfirmationRequestContext::of(&r);
     let requested_by = context
         .as_ref()
         .map(|c| c.requester.clone())
         .unwrap_or_default();
     let target = context.as_ref().map(|c| c.summary.target.clone());
-
-    let mut ev = event(
-        kind::STEP_UP_CONFIRMED,
-        &human,
-        caller.event_label(),
-        r.org.clone(),
-        now,
-    );
-    ev.op = Some(r.op.clone());
-    ev.target = target.clone();
-    ev.confirmation_id = Some(confirmation_id.clone());
-    ev.request_id = Some(id.clone());
-    ev.passkey_id = Some(passkey.id.clone());
-    ev.session_hash = Some(facts.id_hash.clone());
-    ev.detail = serde_json::json!({
-        "kind": ConfirmationKind::Request.as_str(),
-        "summary": r.summary,
-    });
-    // Logged, or not run: an unrecorded confirmation replays nothing.
-    let logged = match svc.events.append(&ev).await {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            tracing::error!(error = %e, request = %id, "step_up.confirmed could not be recorded; not replaying");
-            Err("the security event log is unavailable, so the request was not run".to_string())
+    let evidence = RequestEvidence {
+        requested_by: requested_by.clone(),
+        target: target.clone(),
+    };
+    let begun = match svc
+        .begin_request(&id, &actor, &facts, &passkey, &evidence, now)
+        .await?
+    {
+        RequestBegin::Begun(begun) => *begun,
+        RequestBegin::NotFound => return Err(ApiError::NotFound),
+        RequestBegin::Expired => {
+            return Err(ApiError::Gone(
+                "this confirmation request expired (5 minutes)".into(),
+            ))
+        }
+        RequestBegin::NotPending(state) => {
+            return Err(ApiError::Conflict(format!(
+                "this confirmation request was already confirmed (it is {})",
+                state.as_str()
+            )))
         }
     };
-    let mut ev = event(
-        kind::REQUEST_CONFIRMED,
-        &human,
-        caller.event_label(),
-        r.org.clone(),
-        now,
-    );
-    ev.op = Some(r.op.clone());
-    ev.target = target.clone();
-    ev.confirmation_id = Some(confirmation_id.clone());
-    ev.request_id = Some(id.clone());
-    ev.passkey_id = Some(passkey.id.clone());
-    ev.session_hash = Some(facts.id_hash.clone());
-    ev.detail = serde_json::json!({
-        "requested_via": r.requester.via(),
-        "requested_by": requested_by,
-        "confirmed_by": human,
+    let (r, confirmation_id) = (begun.request, begun.confirmation_id);
+    // What the replay may change is read from the row the swap returned, as
+    // the events above were from the row read before it: the summary is
+    // written once, at raise.
+    let context = StepUpConfirmationRequestContext::of(&r);
+    let opened = begun.opened.and_then(|opened| {
+        let requester = match &r.requester {
+            StepUpConfirmationRequester::ApiToken { id } => ReplayRequester::ApiToken(id.clone()),
+            StepUpConfirmationRequester::BearerSession { .. } => {
+                ReplayRequester::BearerSession(SessionSecret(
+                    opened
+                        .session_id
+                        .ok_or("the sealed request lost its session")?,
+                ))
+            }
+        };
+        Ok((opened.body, requester))
     });
-    svc.record(ev).await;
-
-    // Open the sealed body; then replay.
-    let opened = logged
-        .and_then(|()| {
-            r.sealed
-                .as_deref()
-                .ok_or_else(|| "the request has no sealed body".to_string())
-        })
-        .and_then(|sealed| {
-            svc.sealer
-                .open(sealed, &aad(&id))
-                .map_err(|e| format!("the sealed request could not be opened: {e}"))
-        })
-        .and_then(|plain| {
-            serde_json::from_slice::<SealedRequest>(&plain)
-                .map_err(|e| format!("the sealed request is unreadable: {e}"))
-        })
-        .and_then(|s| {
-            let body = STANDARD
-                .decode(s.body.as_bytes())
-                .map_err(|e| format!("the sealed request is unreadable: {e}"))?;
-            let requester = match &r.requester {
-                StepUpConfirmationRequester::ApiToken { id } => {
-                    ReplayRequester::ApiToken(id.clone())
-                }
-                StepUpConfirmationRequester::BearerSession { .. } => {
-                    ReplayRequester::BearerSession(SessionSecret(
-                        s.session_id.ok_or("the sealed request lost its session")?,
-                    ))
-                }
-            };
-            Ok((body, requester))
-        });
     let (status, result_body, failure) = match opened {
         Ok((body, requester)) => {
             let authority = ReplayAuthority {
@@ -971,14 +861,6 @@ pub(crate) async fn confirm_request(
         (None, None) => String::new(),
     };
     let done = st.clock.now().await.0;
-    if !svc
-        .confirmations
-        .finish_request(&id, state, result_status, Some(&result_summary), done)
-        .await
-        .map_err(store_err)?
-    {
-        tracing::error!(request = %id, "step-up request was not executing when it finished");
-    }
     let mut ev = event(
         match state {
             StepUpConfirmationRequestState::Executed => kind::REQUEST_EXECUTED,
@@ -999,7 +881,8 @@ pub(crate) async fn confirm_request(
         "requested_by": requested_by,
         "confirmed_by": human,
     });
-    svc.record(ev).await;
+    svc.finish_request(&id, state, result_status, &result_summary, ev, done)
+        .await?;
     Ok(Json(StepUpRequestResultDto {
         request_id: id,
         state: state.as_str().to_string(),

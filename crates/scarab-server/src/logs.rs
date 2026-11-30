@@ -138,6 +138,14 @@ pub(crate) struct AutomataLimits {
 }
 
 impl AutomataLimits {
+    /// One of the process's automata build slots, held while a build runs.
+    async fn build_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, PrepareError> {
+        self.builds
+            .acquire()
+            .await
+            .map_err(|e| PrepareError::Build(e.to_string()))
+    }
+
     fn new(budget_bytes: usize) -> Self {
         let budget_kib = budget_bytes.div_ceil(1024).max(1);
         Self {
@@ -280,12 +288,7 @@ impl ValueSet {
         self: &Arc<Self>,
         want: (bool, bool),
     ) -> Result<(Option<Trie>, Option<Sam>), PrepareError> {
-        let _slot = self
-            .limits
-            .builds
-            .acquire()
-            .await
-            .map_err(|e| PrepareError::Build(e.to_string()))?;
+        let _slot = self.limits.build_slot().await?;
         let build = move |values: &[Vec<u8>]| {
             (
                 want.0.then(|| Trie::build(values)),
@@ -575,10 +578,6 @@ impl LogService {
         self
     }
 
-    pub fn db(&self) -> &Arc<dyn Db> {
-        &self.db
-    }
-
     // -- value ledger ------------------------------------------------------
 
     /// The unit's value set: from the cache, else loaded from its ledger.
@@ -748,10 +747,8 @@ impl LogService {
         if !matches!(self.db.log_unit_streams_all_terminal(unit).await, Ok(true)) {
             return;
         }
-        match self.db.purge_log_unit(unit, rows.unit.gen).await {
-            Ok(true) => {
-                self.cache.lock().unwrap().remove(&unit_key(unit));
-            }
+        match self.purge_unit(unit, rows.unit.gen).await {
+            Ok(true) => {}
             Ok(false) => {
                 tracing::debug!("log ledger: a generation was written since the purge was decided; the sweep revokes and purges it");
             }
@@ -764,6 +761,105 @@ impl LogService {
     /// Drop `unit` from the process cache.
     pub fn forget_values(&self, unit: &LogStreamId) {
         self.cache.lock().unwrap().remove(&unit_key(unit));
+    }
+
+    // -- log units: launch, revocation, purge -----------------------------
+
+    /// Record how many streams `unit` has (its main stream and one per
+    /// sidecar service), before its launch writes anything the unit can
+    /// read: its ledger is purged only once each of them is terminal.
+    pub async fn record_unit_streams(&self, unit: &LogStreamId, count: i32) -> Result<(), DbError> {
+        self.db.set_log_unit_stream_count(unit, count).await
+    }
+
+    /// Record `handle` as the handle of `unit`, once the backend launched it
+    /// under a handle its launch did not know beforehand.
+    pub async fn record_unit_handle(
+        &self,
+        unit: &LogStreamId,
+        handle: &str,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        self.db
+            .write_log_unit(unit, Some(handle), 0, None, now)
+            .await
+            .map(|_| ())
+    }
+
+    /// Record that the unit behind `handle` started (first write wins). A
+    /// handle with no unit row (an earlier version launched it) has nothing
+    /// to record.
+    pub async fn record_unit_started(&self, handle: &str, at: Timestamp) -> Result<(), DbError> {
+        match self.db.log_unit_by_handle(handle).await? {
+            Some(unit) => self.db.mark_log_unit_started(&unit, at).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The unit behind `handle` while its revocation is not recorded yet:
+    /// `None` when the handle has no unit, a replica recorded the unit
+    /// revoked already, or the store could not be read.
+    pub async fn unit_to_revoke(&self, handle: &str) -> Option<LogStreamId> {
+        let unit = self.db.log_unit_by_handle(handle).await.ok()??;
+        let revoked = matches!(
+            self.db.log_unit_ledger(&unit).await,
+            Ok(Some(l)) if l.unit.revoke_attempted_at.is_some()
+        );
+        (!revoked).then_some(unit)
+    }
+
+    /// Record that every revocation of `unit`'s minted tokens succeeded.
+    pub async fn mark_unit_revoked(
+        &self,
+        unit: &LogStreamId,
+        at: Timestamp,
+    ) -> Result<(), DbError> {
+        self.db.mark_log_unit_revoked(unit, at).await
+    }
+
+    /// Record that every minted token of generation `gen` of `unit`'s
+    /// ledger ended, so it is never revoked again.
+    pub async fn mark_generation_revoked(
+        &self,
+        unit: &LogStreamId,
+        gen: i64,
+        at: Timestamp,
+    ) -> Result<(), DbError> {
+        self.db.mark_log_generation_revoked(unit, gen, at).await
+    }
+
+    /// Record a failed revocation of `unit`'s tokens by the ledger sweep: it
+    /// backs off before it is tried again.
+    pub async fn record_revoke_failure(
+        &self,
+        unit: &LogStreamId,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        self.db.record_log_unit_revoke_failure(unit, now).await
+    }
+
+    /// Up to `limit` units the ledger sweep may purge at `now`, oldest
+    /// first; a unit whose revocation is backing off is left out unless its
+    /// oldest generation is older than `hard_cap_ms`.
+    pub async fn units_to_purge(
+        &self,
+        now: Timestamp,
+        hard_cap_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::PurgeCandidate>, DbError> {
+        self.db.log_units_to_purge(now, hard_cap_ms, limit).await
+    }
+
+    /// Purge `unit`'s ledger through generation `through_gen` and drop it
+    /// from the process cache. `false` when nothing was purged: a later
+    /// generation was written since (a late launch), or the unit has no
+    /// ledger left.
+    pub async fn purge_unit(&self, unit: &LogStreamId, through_gen: i64) -> Result<bool, DbError> {
+        let purged = self.db.purge_log_unit(unit, through_gen).await?;
+        if purged {
+            self.forget_values(unit);
+        }
+        Ok(purged)
     }
 
     /// A redactor for one read of a part of `values`' unit. Its automata

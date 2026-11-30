@@ -36,28 +36,24 @@ fn step_run(id: &str) -> StepRun {
 }
 
 /// The production stack `Forge(SecretInjecting(Ledger(inner)))` over
-/// `inner`, with its value ledger in `logs`: revocation reads the tokens
+/// `inner`, with its value ledger in `ledger`: revocation reads the tokens
 /// from the ledger.
-fn stack(
-    inner: Arc<FakeExecutor>,
-    forge: Arc<FakeForge>,
-    logs: &Arc<LogService>,
-) -> Arc<dyn Executor> {
-    stack_with(inner, forge, logs, |f| f)
+fn stack(inner: Arc<FakeExecutor>, forge: Arc<FakeForge>, ledger: &Ledger) -> Arc<dyn Executor> {
+    stack_with(inner, forge, ledger, |f| f)
 }
 
 /// [`stack`], with `configure` applied to the forge layer.
 fn stack_with(
     inner: Arc<dyn Executor>,
     forge: Arc<dyn scarab_forge::ForgePort>,
-    logs: &Arc<LogService>,
+    ledger: &Ledger,
     configure: impl FnOnce(ForgeCredentialExecutor) -> ForgeCredentialExecutor,
 ) -> Arc<dyn Executor> {
-    let db = logs.db().clone();
-    let secret_logs = logs.clone();
+    let db = ledger.db.clone();
+    let secret_logs = ledger.logs.clone();
     scarab_server::build_executor_stack(
         inner,
-        logs.clone(),
+        ledger.logs.clone(),
         Arc::new(scarab_testkit::FakeClock::new(1_000)),
         move |ledger| {
             scarab_server::SecretInjectingExecutor::new(
@@ -77,9 +73,19 @@ fn stack_with(
     )
 }
 
-fn ledger_logs() -> Arc<LogService> {
+/// A value ledger: the log service and the Run store it writes to.
+struct Ledger {
+    db: Arc<dyn Db>,
+    logs: Arc<LogService>,
+}
+
+fn ledger_logs() -> Ledger {
     let db: Arc<dyn Db> = Arc::new(InMemoryDb::new());
-    Arc::new(LogService::new(Arc::new(InMemoryObjectStore::new()), db))
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    Ledger { db, logs }
 }
 
 fn token_spec(access: ForgeToken) -> StepSpec {
@@ -171,10 +177,11 @@ async fn each_launch_mints_a_credential_that_is_never_stored() {
 /// it stores `***`. A re-drive mints a new token, which is redacted too.
 #[tokio::test]
 async fn a_printed_forge_token_is_stored_redacted() {
-    let logs = ledger_logs();
+    let ledger = ledger_logs();
+    let logs = &ledger.logs;
     let inner = Arc::new(FakeExecutor::new());
     let forge = Arc::new(FakeForge::new().with_minted_tokens());
-    let exec = stack(inner.clone(), forge, &logs);
+    let exec = stack(inner.clone(), forge, &ledger);
     let spec = token_spec(ForgeToken::Read);
     let (run, step, attempt) = (
         RunId("r1".into()),
@@ -293,13 +300,13 @@ async fn a_cancelled_attempt_revokes_its_tokens_including_a_re_drives() {
 #[tokio::test]
 async fn a_forge_executor_over_a_backend_with_no_ledger_layer_revokes_what_it_minted_and_fails_the_launch(
 ) {
-    let logs = ledger_logs();
+    let Ledger { db, logs } = ledger_logs();
     let inner = Arc::new(FakeExecutor::new());
     let forge = Arc::new(FakeForge::new().with_minted_tokens());
     // SecretInjecting directly over the backend: no RedactionLedgerExecutor.
     let secret: Arc<dyn Executor> = Arc::new(scarab_server::SecretInjectingExecutor::new(
         inner.clone(),
-        logs.db().clone(),
+        db,
         Arc::new(scarab_testkit::FakeSecrets::new()),
         logs.clone(),
     ));
@@ -404,7 +411,8 @@ impl Executor for LateFirstLaunch {
 /// that revokes every token in the ledger but its own.
 #[tokio::test]
 async fn a_launch_that_returns_late_does_not_revoke_a_newer_launchs_token() {
-    let logs = ledger_logs();
+    let ledger = ledger_logs();
+    let logs = &ledger.logs;
     let fake = Arc::new(FakeExecutor::new());
     let backend = Arc::new(LateFirstLaunch {
         inner: fake.clone(),
@@ -412,7 +420,7 @@ async fn a_launch_that_returns_late_does_not_revoke_a_newer_launchs_token() {
         release: tokio::sync::Notify::new(),
     });
     let forge = Arc::new(FakeForge::new().with_minted_tokens());
-    let exec = stack_with(backend.clone(), forge.clone(), &logs, |f| f);
+    let exec = stack_with(backend.clone(), forge.clone(), &ledger, |f| f);
     let spec = token_spec(ForgeToken::Read);
     let late = tokio::spawn({
         let (exec, spec) = (exec.clone(), spec.clone());
@@ -535,11 +543,14 @@ async fn a_launch_for_a_run_with_an_http_clone_url_mints_nothing() {
         .unwrap();
     let inner = Arc::new(FakeExecutor::new());
     let forge = Arc::new(FakeForge::new().with_minted_tokens());
-    let logs = Arc::new(LogService::new(
-        Arc::new(InMemoryObjectStore::new()),
-        db.clone(),
-    ));
-    let exec = stack_with(inner.clone(), forge.clone(), &logs, |f| {
+    let ledger = Ledger {
+        db: db.clone(),
+        logs: Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            db.clone(),
+        )),
+    };
+    let exec = stack_with(inner.clone(), forge.clone(), &ledger, |f| {
         f.with_libraries(db.clone(), Arc::new(InMemoryLibraries::new()))
     });
     let err = exec
