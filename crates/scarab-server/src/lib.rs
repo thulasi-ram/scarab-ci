@@ -29,6 +29,8 @@ use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 
 // MOVED-ITEM-IMPORTS
+use crate::base::connections_config::connection_adapter;
+pub use crate::base::connections_config::connection_credential;
 use crate::base::orgs::{
     note_org, org_name_problem, rbac_scope, refuse_reserved_org, refuse_reserved_secret_org,
     resolve_typed_subject, secret_err, validate_org_name, GITHUB_API_BASE,
@@ -36,9 +38,12 @@ use crate::base::orgs::{
 pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use crate::base::run_facts::trigger_is_fork_code;
 use crate::base::run_facts::{run_status_name, step_status_name};
-use crate::connections_config::connection_adapter;
-pub use crate::connections_config::connection_credential;
 pub use crate::secret_executor::resolve_step_secrets;
+use base::policy_checkpoints;
+pub use base::{
+    config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
+    step_path,
+};
 pub use scarab_forge::is_reserved_org;
 
 /// Mint a fresh internal run id (ADR-0057 amendment). The single source of run
@@ -96,34 +101,24 @@ use scarab_identity::{Action, Principal, Session};
 /// not part of the public API.
 pub mod base;
 pub mod broker;
-pub mod config;
-pub mod connections_config;
 pub mod converged;
 pub mod depot_expiry;
 pub mod followups;
-pub mod forge_router;
 pub mod forge_token;
 pub mod infra_observer;
 pub mod libraries;
-pub mod library_fetch;
 pub mod log_ledger;
 pub mod log_stream;
 pub mod log_tail;
 pub mod logs;
-pub mod metrics;
-pub mod oauth;
-pub mod oidc;
 /// ADR-0071: the minimal org-level Environment — its admin/read API.
 pub mod org_environments;
-pub mod people;
 /// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
 /// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
 pub mod plugin;
 /// ADR-0075: the Policy API — org Policies, Project typed settings, the
 /// decision logs and the policy test API.
 pub mod policies;
-mod policy_checkpoints;
-mod redact;
 mod refused_runs;
 pub mod retention;
 mod routes;
@@ -139,7 +134,6 @@ pub use step_up::guard::RouteEntry;
 pub mod fork_run_approval;
 pub mod secret_executor;
 pub mod secret_match;
-pub mod step_path;
 pub mod step_pods;
 pub mod step_up;
 /// `--role workspace`: the ADR-0061 workspace service. Its own router, its own
@@ -3446,7 +3440,7 @@ struct StepLogsQuery {
 async fn get_step_logs(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Query(q): Query<StepLogsQuery>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
@@ -3648,7 +3642,7 @@ async fn raw_log_response(
 async fn get_step_logs_raw(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Query(q): Query<RawLogsQuery>,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
@@ -3919,7 +3913,7 @@ fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError> {
 async fn rerun_step(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;
@@ -3985,7 +3979,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
 async fn retry_step(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;
@@ -4141,7 +4135,7 @@ pub struct ExpiredInputDto {
 async fn rerun_plan(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Json<RerunPlanResponse>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;
@@ -4799,7 +4793,7 @@ pub struct AttemptQuery {
 async fn get_step_results(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Query(q): Query<AttemptQuery>,
 ) -> Result<Json<Vec<StepResultDto>>, ApiError> {
     let run = RunId(id);
@@ -4861,7 +4855,7 @@ pub struct ConsumedDto {
 async fn get_attempt_consumed(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Query(q): Query<AttemptQuery>,
 ) -> Result<Json<ConsumedDto>, ApiError> {
     let run = RunId(id);
@@ -5011,7 +5005,7 @@ async fn step_snapshot_root(
 async fn list_workspace(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Query(q): Query<WorkspacePathQuery>,
 ) -> Result<Json<WorkspaceListing>, ApiError> {
     use scarab_storage::TreeTarget;
@@ -5100,7 +5094,7 @@ async fn list_workspace(
 async fn get_workspace_file(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Query(q): Query<WorkspacePathQuery>,
 ) -> Result<Response, ApiError> {
     use scarab_storage::TreeTarget;
@@ -5169,7 +5163,7 @@ async fn attach_step(
     ws: WebSocketUpgrade,
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;
@@ -5260,7 +5254,7 @@ async fn debug_pod_step(
     ws: WebSocketUpgrade,
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;
@@ -9941,7 +9935,7 @@ pub async fn drain_forge_statuses(
             }
             Err(e) => {
                 let failures = db.record_outbox_failure(msg.id).await?;
-                crate::metrics::record_forge_status_failure();
+                crate::base::metrics::record_forge_status_failure();
                 tracing::warn!(
                     run = %msg.run.0,
                     kind = %msg.kind,
@@ -9953,7 +9947,7 @@ pub async fn drain_forge_statuses(
                 );
                 if failures >= MAX_DELIVERY_ATTEMPTS {
                     db.dead_letter_outbox(msg.id).await?;
-                    crate::metrics::record_forge_status_dead_lettered();
+                    crate::base::metrics::record_forge_status_dead_lettered();
                     tracing::error!(
                         run = %msg.run.0,
                         kind = %msg.kind,
@@ -13781,7 +13775,7 @@ async fn approve_gate(
     State(st): State<AppState>,
     Extension(guard): Extension<crate::step_up::GuardCtx>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;
@@ -14252,7 +14246,7 @@ fn gate_reject_reason(reason: &str) -> Result<&str, ApiError> {
 async fn reject_gate(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
@@ -14390,7 +14384,7 @@ impl Default for ExternalGateVerdict {
 async fn release_gate_external(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     // A plugin answering one of its own gates (ADR-0076 §7) presents its
@@ -14533,7 +14527,7 @@ pub fn results_token_message(run: &str, step: &str, attempt: &str) -> String {
 async fn ingest_step_results(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     Json(results): Json<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<StatusCode, ApiError> {
     // A Step's results are its own output: a NUL in one is replaced, not
@@ -17214,7 +17208,7 @@ async fn metrics(State(st): State<AppState>) -> Result<Response, ApiError> {
     // Process-lifetime counters for failures that leave no distinguishing state
     // in the store — a rejected commit-status post looks like an untried one
     // (ba921db). See `crate::metrics`.
-    crate::metrics::render(&mut out);
+    crate::base::metrics::render(&mut out);
     let mut resp = out.into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,

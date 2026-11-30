@@ -70,7 +70,7 @@ pub(crate) async fn step_gate_views(
         return views;
     }
     // Who resolved a gate shows by handle (ADR-0080 §3).
-    let events = crate::people::shown(st.identities.as_deref(), events.to_vec()).await;
+    let events = crate::base::people::shown(st.identities.as_deref(), events.to_vec()).await;
     for gate in steps
         .iter()
         .filter(|s| s.gate_kind.as_deref() == Some("manual") && s.status == StepStatus::Pending)

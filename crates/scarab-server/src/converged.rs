@@ -17,7 +17,7 @@ use scarab_engine::{
 };
 use scarab_forge::ForgePort;
 
-use crate::config::{STALLED_AFTER, STALL_CUTOFF};
+use crate::base::config::{STALLED_AFTER, STALL_CUTOFF};
 use crate::{InfraObserver, LogTailer};
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a

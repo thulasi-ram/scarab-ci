@@ -11,7 +11,7 @@ use scarab_plugin::{
 use crate::ApiError;
 
 /// The plugin runtime's policy as the API enforces it (from
-/// [`crate::config::PluginsConfig`]).
+/// [`crate::base::config::PluginsConfig`]).
 #[derive(Debug, Clone)]
 pub struct PluginPolicy {
     /// `SCARAB_PLUGINS=on`. Off, installs are refused; the registry, kill
@@ -28,7 +28,7 @@ pub struct PluginPolicy {
 }
 
 impl PluginPolicy {
-    pub fn from_config(c: &crate::config::PluginsConfig) -> Self {
+    pub fn from_config(c: &crate::base::config::PluginsConfig) -> Self {
         Self {
             enabled: c.enabled,
             namespace: c.namespace.clone(),
@@ -39,7 +39,7 @@ impl PluginPolicy {
 
     /// Plugins off, every default — a hand-built [`AppState`]'s policy.
     pub fn off() -> Self {
-        Self::from_config(&crate::config::PluginsConfig::off())
+        Self::from_config(&crate::base::config::PluginsConfig::off())
     }
 }
 

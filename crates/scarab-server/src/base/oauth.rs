@@ -37,7 +37,7 @@ use scarab_identity::{
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::config::OAuthConfig;
+use crate::base::config::OAuthConfig;
 
 /// Percent-encode a query value (RFC 3986: everything but unreserved).
 pub(crate) fn percent_encode(v: &str) -> String {

@@ -51,8 +51,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
-use crate::library_fetch::LibrarySource;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
 use crate::step_up::GuardCtx;
@@ -1879,7 +1879,7 @@ pub(crate) async fn list_plugin_connections(
         .map(|slot| connection_dto(slot, bound.iter().find(|c| c.slot == slot.name), &keys))
         .collect();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dtos).await,
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
     ))
 }
 
@@ -1979,15 +1979,15 @@ pub(crate) async fn put_plugin_connection(
     let keys = credential_keys(&st).await?;
     let dto = connection_dto(&slot, Some(&connection), &keys);
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
-impl crate::people::ShowsPeople for PluginConnectionDto {
+impl crate::base::people::ShowsPeople for PluginConnectionDto {
     fn refs(&self) -> Vec<&str> {
         self.updated_by.as_deref().into_iter().collect()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         if let Some(by) = &mut self.updated_by {
             people.show_one(by);
         }

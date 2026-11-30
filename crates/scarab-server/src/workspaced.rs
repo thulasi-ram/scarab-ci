@@ -19,7 +19,7 @@
 //!   record", not "no database": what lives in Postgres from here is derived,
 //!   rebuildable rows only — drain records and write ledgers, so ANY replica
 //!   can answer for a fence — while the control plane owns every table's DDL
-//!   (see [`Role::needs_durable_core`](crate::config::Role::needs_durable_core)),
+//!   (see [`Role::needs_durable_core`](crate::base::config::Role::needs_durable_core)),
 //!   so a Depot rolled ahead of it cannot half-migrate anything. The pool is
 //!   built **lazily**: a database outage must not stop a Step from reading its
 //!   inputs — content reads never touch Postgres; the fence-keyed routes fail
@@ -137,7 +137,7 @@ use scarab_storage::{
 use scarab_storage_s3::pack::{FinishedPack, PackMember, PackMemberKind, PackWriter};
 use scarab_storage_s3::S3Storage;
 
-use crate::config::{BlobAuthzMode, Config, Role, StoreConfig};
+use crate::base::config::{BlobAuthzMode, Config, Role, StoreConfig};
 
 /// How many hashes one `POST /v1/cas/have` may ask about. The client chunks;
 /// an uncapped batch is a trivially-mounted amplification.
@@ -9289,7 +9289,7 @@ mod tests {
                  VALUES ('lbw-borrower-fence', '{f}', 'lbw-b', 0)"
             ),
         ));
-        let skipped_before = crate::metrics::depot_expiry_skipped_candidates();
+        let skipped_before = crate::base::metrics::depot_expiry_skipped_candidates();
         let expired = expire_now(db, &expiry_ttls()).await;
         *crate::depot_expiry::TEST_INJECT_IN_VICTIM_TXN
             .lock()
@@ -9302,7 +9302,7 @@ mod tests {
         // The decline moved the counter. `>=` because the counter is
         // process-global and the suite runs in parallel.
         assert!(
-            crate::metrics::depot_expiry_skipped_candidates() >= skipped_before + 1,
+            crate::base::metrics::depot_expiry_skipped_candidates() >= skipped_before + 1,
             "a nominated-then-borrowed victim must count as a skipped candidate"
         );
         let (packs, _, records, _) = expiry_rows_of(db, &f).await;
@@ -10108,10 +10108,10 @@ mod tests {
             // would ever connect.
             database_url: "postgres://scarab:scarab@127.0.0.1:1/never_dialed".into(),
             namespace: "scarab".into(),
-            executor: crate::config::ExecutorKind::K8s,
+            executor: crate::base::config::ExecutorKind::K8s,
             store: StoreConfig::LocalDir(cold.path().to_string_lossy().into_owned()),
             results_egress: None,
-            workspace: Some(crate::config::WorkspaceServiceConfig {
+            workspace: Some(crate::base::config::WorkspaceServiceConfig {
                 token_secret: b"test-secret".to_vec(),
                 url: "http://127.0.0.1:0".into(),
                 data_dir: warm.path().to_string_lossy().into_owned(),
@@ -10152,8 +10152,8 @@ mod tests {
             retention_config_file: None,
             cas_concurrency: 4,
             connections: vec![],
-            plugins: crate::config::PluginsConfig::off(),
-            step_up: crate::config::StepUpMode::Off,
+            plugins: crate::base::config::PluginsConfig::off(),
+            step_up: crate::base::config::StepUpMode::Off,
             oauth_server: None,
         };
 

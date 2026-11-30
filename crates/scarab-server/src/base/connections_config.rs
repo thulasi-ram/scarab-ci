@@ -30,8 +30,8 @@ use std::sync::Arc;
 
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 
+use crate::base::config::ConnectionSpec;
 use crate::base::orgs::FORGE_CREDENTIALS_ORG;
-use crate::config::ConnectionSpec;
 use crate::{ApiError, AppState};
 
 /// Credential material supplied by the **deployment** rather than by
@@ -133,7 +133,7 @@ pub async fn resolve_connection_credential(
 ) -> Result<Vec<u8>, scarab_secrets::SecretError> {
     match overrides.material_for(conn) {
         Some(material) => Ok(material.as_bytes().to_vec()),
-        None => crate::connections_config::connection_credential(secrets, conn).await,
+        None => crate::base::connections_config::connection_credential(secrets, conn).await,
     }
 }
 

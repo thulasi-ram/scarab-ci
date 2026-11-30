@@ -622,7 +622,7 @@ fn bound_inputs(scope: Option<&serde_json::Value>) -> Vec<BoundInputDto> {
 pub(crate) async fn get_step_origin(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Json<StepOriginDto>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(&st, &run).await;

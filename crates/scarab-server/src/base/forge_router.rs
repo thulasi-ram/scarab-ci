@@ -16,7 +16,7 @@ use scarab_forge::{
     ForgeError, ForgeKind, ForgePort, ForgeRef, Permissions, RepoRef, Status, WebhookDelivery,
 };
 
-use crate::connections_config::{resolve_connection_credential, CredentialOverrides};
+use crate::base::connections_config::{resolve_connection_credential, CredentialOverrides};
 
 /// A registry-routed [`ForgePort`]. See the module docs.
 pub struct RegistryForge {

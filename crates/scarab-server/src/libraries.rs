@@ -33,12 +33,12 @@ use scarab_policy::library::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::base::orgs::rbac_scope;
-use crate::connections_config::connection_adapter;
-use crate::library_fetch::{
+use crate::base::connections_config::connection_adapter;
+use crate::base::library_fetch::{
     anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error, KnownForges,
     LibrarySource,
 };
+use crate::base::orgs::rbac_scope;
 use crate::step_up::GuardCtx;
 use crate::{authorize_scoped, ApiError, AppState};
 
@@ -172,44 +172,44 @@ pub struct TrustedSourceDto {
     pub trusted_at: i64,
 }
 
-impl crate::people::ShowsPeople for LibraryYankDto {
+impl crate::base::people::ShowsPeople for LibraryYankDto {
     fn refs(&self) -> Vec<&str> {
         vec![&self.yanked_by]
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_one(&mut self.yanked_by);
     }
 }
 
-impl crate::people::ShowsPeople for LibraryInstallationDto {
+impl crate::base::people::ShowsPeople for LibraryInstallationDto {
     fn refs(&self) -> Vec<&str> {
         let mut refs = vec![self.installed_by.as_str()];
         refs.extend(self.yanked.refs());
         refs
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_one(&mut self.installed_by);
         self.yanked.show(people);
     }
 }
 
-impl crate::people::ShowsPeople for TrustedSourceDto {
+impl crate::base::people::ShowsPeople for TrustedSourceDto {
     fn refs(&self) -> Vec<&str> {
         vec![&self.trusted_by]
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_one(&mut self.trusted_by);
     }
 }
 
-impl crate::people::ShowsPeople for OrgLibrariesDto {
+impl crate::base::people::ShowsPeople for OrgLibrariesDto {
     fn refs(&self) -> Vec<&str> {
         let mut refs = self.installations.refs();
         refs.extend(self.yanks.refs());
         refs.extend(self.trusted_sources.refs());
         refs
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         self.installations.show(people);
         self.yanks.show(people);
         self.trusted_sources.show(people);
@@ -631,10 +631,10 @@ async fn anonymous_get(st: &AppState, url: &str) -> Result<Vec<u8>, AnonError> {
         )
     })?;
     fetcher.get(url).await.map_err(|e| match e {
-        crate::library_fetch::FetchError::Refused(message) => {
+        crate::base::library_fetch::FetchError::Refused(message) => {
             AnonError::new(AnonKind::Denied, message)
         }
-        crate::library_fetch::FetchError::Failed(message) => {
+        crate::base::library_fetch::FetchError::Failed(message) => {
             AnonError::new(AnonKind::Failed, github_limit_hint(url, message))
         }
     })
@@ -867,7 +867,7 @@ pub(crate) async fn list_libraries(
         trusted_sources: trusted.iter().map(trusted_dto).collect(),
     };
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -1044,7 +1044,7 @@ pub(crate) async fn trust_library_source(
         t.grant.describe()
     );
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), trusted_dto(&t)).await,
+        crate::base::people::shown(st.identities.as_deref(), trusted_dto(&t)).await,
     ))
 }
 
@@ -1417,7 +1417,7 @@ pub(crate) async fn install_library(
     }
     let yanks = store.yanks(&org).await.map_err(store_api_error)?;
     Ok(Json(
-        crate::people::shown(
+        crate::base::people::shown(
             st.identities.as_deref(),
             installation_dto(&installed, &yanks),
         )
@@ -1535,7 +1535,7 @@ pub(crate) async fn yank_library(
         }
     }
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -1665,7 +1665,7 @@ pub(crate) async fn unyank_library(
         .ok_or(ApiError::NotFound)?;
     let dto = described_yank(store, &y).await?;
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 

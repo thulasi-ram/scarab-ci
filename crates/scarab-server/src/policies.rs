@@ -661,15 +661,15 @@ async fn versions_at(
     let versions = store.versions(id).await.map_err(store_api_error)?;
     let dtos: Vec<PolicyVersionDto> = versions.into_iter().map(Into::into).collect();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dtos).await,
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
     ))
 }
 
-impl crate::people::ShowsPeople for PolicyVersionDto {
+impl crate::base::people::ShowsPeople for PolicyVersionDto {
     fn refs(&self) -> Vec<&str> {
         vec![&self.author]
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_one(&mut self.author);
     }
 }

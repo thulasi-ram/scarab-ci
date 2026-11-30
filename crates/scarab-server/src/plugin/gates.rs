@@ -393,7 +393,7 @@ pub struct PluginGateNote {
 pub async fn note_on_broker(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let installation = authenticate(&st, &headers).await?;
@@ -444,7 +444,7 @@ pub async fn note_on_broker(
 pub async fn release_on_broker(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::step_path::RunStep { run: id, step }: crate::step_path::RunStep,
+    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     release(&st, &headers, &id, &step, &body).await

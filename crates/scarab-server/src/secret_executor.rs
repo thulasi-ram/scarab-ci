@@ -185,7 +185,8 @@ pub(crate) async fn ensure_deploy_still_admitted(
             // Approver lists compare as ids, whichever form each was stored
             // in (ADR-0080 §3).
             let protection =
-                crate::people::canonical_protection(identities, &g.effective_protection()).await;
+                crate::base::people::canonical_protection(identities, &g.effective_protection())
+                    .await;
             let tenant = (ctx.org.as_str(), ctx.project.as_str());
             return step_admit(
                 db,
@@ -296,7 +297,7 @@ async fn step_admit(
                 // as ids, the set it met is still the set now.
                 let met = match scarab_engine::environment_approval_met(&events, &gate) {
                     Some(m) => Some((
-                        crate::people::canonical_approver_set(identities, &m.approvers).await,
+                        crate::base::people::canonical_approver_set(identities, &m.approvers).await,
                         m.required,
                     )),
                     None => None,
@@ -338,7 +339,7 @@ async fn step_admit(
         };
     };
     // A Policy reads approvers by handle, with the ids beside them (ADR-0080).
-    let people = crate::people::People::lookup(
+    let people = crate::base::people::People::lookup(
         identities,
         gates
             .iter()
@@ -463,7 +464,7 @@ fn step_admit_input(
     step: &StepRun,
     spec: Option<(&scarab_pipeline::PipelineIr, &scarab_pipeline::StepSpec)>,
     gates: &[scarab_policy::environment_rules::UpstreamGateFacts],
-    people: &crate::people::People,
+    people: &crate::base::people::People,
     now_ms: i64,
 ) -> Result<serde_json::Value, String> {
     use scarab_policy::run_create as rc;
@@ -582,7 +583,7 @@ impl SecretInjectingExecutor {
             logs,
             oidc: None,
             issuer_url: String::new(),
-            oidc_max_ttl_secs: crate::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
+            oidc_max_ttl_secs: crate::base::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
             governance: None,
             libraries: None,
             clock: Arc::new(crate::SystemClock),
@@ -702,7 +703,7 @@ impl SecretInjectingExecutor {
     }
 
     /// Cap a step OIDC token's lifetime at `secs` (default
-    /// [`DEFAULT_OIDC_TOKEN_MAX_TTL_SECS`](crate::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS)).
+    /// [`DEFAULT_OIDC_TOKEN_MAX_TTL_SECS`](crate::base::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS)).
     pub fn with_oidc_token_max_ttl(mut self, secs: u32) -> Self {
         self.oidc_max_ttl_secs = secs;
         self

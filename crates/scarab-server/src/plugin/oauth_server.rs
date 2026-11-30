@@ -8,7 +8,7 @@
 //! - **Clients** are public and identified only by a Client ID Metadata
 //!   Document: `client_id` is an https URL, fetched (no redirects, public
 //!   addresses only, size and time caps, no credentials: the library
-//!   fetcher, [`crate::library_fetch::HttpsFetcher`]) only from a host an
+//!   fetcher, [`crate::base::library_fetch::HttpsFetcher`]) only from a host an
 //!   org admin listed ([`scarab_identity::OAuthClientMetadataHost`]). Its
 //!   `client_id` must equal the URL, it may not declare a shared-secret auth
 //!   method, and `redirect_uri` must be one of its `redirect_uris` exactly.

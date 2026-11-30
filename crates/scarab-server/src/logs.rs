@@ -40,8 +40,8 @@ use scarab_secrets::Sealer;
 use scarab_storage::ObjectStore;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::config::AUTOMATA_BUDGET_BYTES;
-use crate::redact::{Core, Sam, Trie};
+use crate::base::config::AUTOMATA_BUDGET_BYTES;
+use crate::base::redact::{Core, Sam, Trie};
 
 /// Errors from the log pipeline's reads.
 #[derive(Debug, thiserror::Error)]

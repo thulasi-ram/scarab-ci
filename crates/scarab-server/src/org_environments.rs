@@ -356,7 +356,7 @@ pub(crate) async fn list_org_environments(
         .map_err(org_environment_api_error)?;
     let dtos: Vec<OrgEnvironmentDto> = environments.iter().map(Into::into).collect();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dtos).await,
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
     ))
 }
 
@@ -393,7 +393,7 @@ pub(crate) async fn get_org_environment(
     let dto: OrgEnvironmentDto = (&environment).into();
     Ok((
         etag_header(&environment),
-        Json(crate::people::shown(st.identities.as_deref(), dto).await),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
     ))
 }
 
@@ -557,7 +557,7 @@ pub(crate) async fn put_org_environment(
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok((
         etag_header(&stored),
-        Json(crate::people::shown(st.identities.as_deref(), dto).await),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
     ))
 }
 
@@ -1379,7 +1379,7 @@ async fn duplicate_org_environment_holding(
     Ok((
         StatusCode::CREATED,
         Json(
-            crate::people::shown(
+            crate::base::people::shown(
                 st.identities.as_deref(),
                 DuplicateOrgEnvironmentResponse {
                     environment: (&created).into(),
@@ -1810,7 +1810,7 @@ pub(crate) async fn get_environment_protection(
         .ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProtectionRulesDto = (&environment.protection).into();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -1890,7 +1890,7 @@ pub(crate) async fn put_environment_protection(
     let stored = changed_environment(&st, store, change, &principal.subject).await?;
     let dto: OrgEnvironmentDto = (&stored).into();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -1923,7 +1923,7 @@ pub(crate) async fn list_environment_projects(
         .map_err(org_environment_api_error)?;
     let dtos: Vec<EnvironmentProjectDto> = records.iter().map(Into::into).collect();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dtos).await,
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
     ))
 }
 
@@ -1959,7 +1959,7 @@ pub(crate) async fn get_environment_project_overlay(
     let overlay = governance.overlay.as_ref().ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProjectOverlayDto = overlay.into();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -2065,7 +2065,7 @@ pub(crate) async fn put_environment_project_overlay(
         .map_err(org_environment_api_error)?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
     Ok(Json(
-        crate::people::shown(st.identities.as_deref(), dto).await,
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
@@ -2260,73 +2260,73 @@ pub(crate) async fn delete_environment_project_privilege_grant(
     }
 }
 
-impl crate::people::ShowsPeople for EnvironmentProtectionRulesDto {
+impl crate::base::people::ShowsPeople for EnvironmentProtectionRulesDto {
     fn refs(&self) -> Vec<&str> {
         self.approvers.iter().map(String::as_str).collect()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_all(&mut self.approvers);
     }
 }
 
-impl crate::people::ShowsPeople for EffectiveProtectionDto {
+impl crate::base::people::ShowsPeople for EffectiveProtectionDto {
     fn refs(&self) -> Vec<&str> {
         self.approvers.iter().map(String::as_str).collect()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_all(&mut self.approvers);
     }
 }
 
-impl crate::people::ShowsPeople for OrgEnvironmentDto {
+impl crate::base::people::ShowsPeople for OrgEnvironmentDto {
     fn refs(&self) -> Vec<&str> {
         let mut refs = self.protection.refs();
         refs.push(&self.updated_by);
         refs
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         self.protection.show(people);
         people.show_one(&mut self.updated_by);
     }
 }
 
-impl crate::people::ShowsPeople for ProjectEnvironmentDto {
+impl crate::base::people::ShowsPeople for ProjectEnvironmentDto {
     fn refs(&self) -> Vec<&str> {
         let mut refs = self.baseline.refs();
         refs.extend(self.overlay.refs());
         refs.extend(self.effective.refs());
         refs
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         self.baseline.show(people);
         self.overlay.show(people);
         self.effective.show(people);
     }
 }
 
-impl crate::people::ShowsPeople for EnvironmentProjectOverlayDto {
+impl crate::base::people::ShowsPeople for EnvironmentProjectOverlayDto {
     fn refs(&self) -> Vec<&str> {
         self.approvers.iter().map(String::as_str).collect()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         people.show_all(&mut self.approvers);
     }
 }
 
-impl crate::people::ShowsPeople for EnvironmentProjectDto {
+impl crate::base::people::ShowsPeople for EnvironmentProjectDto {
     fn refs(&self) -> Vec<&str> {
         self.overlay.refs()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         self.overlay.show(people);
     }
 }
 
-impl crate::people::ShowsPeople for DuplicateOrgEnvironmentResponse {
+impl crate::base::people::ShowsPeople for DuplicateOrgEnvironmentResponse {
     fn refs(&self) -> Vec<&str> {
         self.environment.refs()
     }
-    fn show(&mut self, people: &crate::people::People) {
+    fn show(&mut self, people: &crate::base::people::People) {
         self.environment.show(people);
     }
 }

@@ -269,7 +269,7 @@ pub fn spawn_expiry(
                      left for the rowless reclaimer (git-bug 6499fb1)"
                 ),
                 Err(e) => {
-                    crate::metrics::record_depot_expiry_pass_skipped();
+                    crate::base::metrics::record_depot_expiry_pass_skipped();
                     tracing::error!(
                         error = %e,
                         "depot expiry: pass failed — nothing further was deleted \
@@ -346,7 +346,7 @@ pub enum ExpiryPass {
 }
 
 /// One pass's declined-candidate accumulator, recorded into
-/// [`crate::metrics::record_depot_expiry_candidates_skipped`] on DROP — so
+/// [`crate::base::metrics::record_depot_expiry_candidates_skipped`] on DROP — so
 /// EVERY exit from the pass records it: the normal return, the 40P01 aborts,
 /// and the hard-error `?`/`return Err` paths alike. A decline that happened
 /// is evidence regardless of how the pass ended.
@@ -360,7 +360,7 @@ impl SkippedCandidates {
 
 impl Drop for SkippedCandidates {
     fn drop(&mut self) {
-        crate::metrics::record_depot_expiry_candidates_skipped(self.0);
+        crate::base::metrics::record_depot_expiry_candidates_skipped(self.0);
     }
 }
 
@@ -397,7 +397,7 @@ async fn expire_pass(
     .bind(ws_cutoff)
     .fetch_one(db)
     .await?;
-    crate::metrics::set_depot_expiry_floor_held(floor_held);
+    crate::base::metrics::set_depot_expiry_floor_held(floor_held);
 
     let mut expired = 0u32;
     // Nominated candidates the pass declined without expiring (the victim
@@ -483,7 +483,7 @@ async fn expire_pass(
             Ok(true) => expired += 1,
             Ok(false) => skipped.bump(),
             Err(e) if is_deadlock(&e) => {
-                crate::metrics::record_depot_expiry_pass_skipped();
+                crate::base::metrics::record_depot_expiry_pass_skipped();
                 tracing::warn!(
                     fence_key = %fence,
                     "depot expiry: deadlock (40P01) in a victim transaction — pass \
@@ -526,7 +526,7 @@ async fn expire_pass(
                 Ok(true) => expired += 1,
                 Ok(false) => skipped.bump(),
                 Err(e) if is_deadlock(&e) => {
-                    crate::metrics::record_depot_expiry_pass_skipped();
+                    crate::base::metrics::record_depot_expiry_pass_skipped();
                     tracing::warn!(
                         fence_key = %fence,
                         "depot expiry: deadlock (40P01) in a victim transaction — pass \
@@ -677,7 +677,7 @@ async fn expire_one_fence(
         .await?;
     tx.commit().await?;
 
-    crate::metrics::record_depot_fence_expired();
+    crate::base::metrics::record_depot_fence_expired();
     tracing::info!(
         fence_key = %fence_key,
         packs = pack_keys.len(),

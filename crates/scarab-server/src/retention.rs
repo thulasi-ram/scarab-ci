@@ -617,12 +617,12 @@ pub async fn sweep_cas(
         // forever — a phantom tear to whoever scrapes it (ticket 231040a).
         // This hides nothing: the current leader re-reports on its own next
         // pass, and an operator aggregates `max` across replicas.
-        crate::metrics::set_cas_gc_cold_residue(0, 0);
-        crate::metrics::set_cas_gc_depot_probe_failed(false);
-        crate::metrics::set_cas_gc_leader(false);
+        crate::base::metrics::set_cas_gc_cold_residue(0, 0);
+        crate::base::metrics::set_cas_gc_depot_probe_failed(false);
+        crate::base::metrics::set_cas_gc_leader(false);
         return Ok(CasSweepReport::default());
     }
-    crate::metrics::set_cas_gc_leader(true);
+    crate::base::metrics::set_cas_gc_leader(true);
     let now = clock.now().await;
 
     // --- Mark. ---------------------------------------------------------
@@ -761,7 +761,7 @@ pub async fn sweep_cas(
     // on, the failure is logged, and the probe-failed gauge (set per leader
     // pass, like the residue gauges) tells the scraper these alarms may be
     // pack-durable false positives rather than real torn cold.
-    crate::metrics::set_cas_gc_depot_probe_failed(false);
+    crate::base::metrics::set_cas_gc_depot_probe_failed(false);
     let mut durable_in_packs: std::collections::HashSet<String> = std::collections::HashSet::new();
     if let Some(depot) = depot {
         let mut blob_hexes = Vec::new();
@@ -796,7 +796,7 @@ pub async fn sweep_cas(
                     );
                 }
                 Err(e) => {
-                    crate::metrics::set_cas_gc_depot_probe_failed(true);
+                    crate::base::metrics::set_cas_gc_depot_probe_failed(true);
                     tracing::warn!(
                         error = %e,
                         "cas gc: depot durable-index probe failed — torn-durability detection \
@@ -894,7 +894,10 @@ pub async fn sweep_cas(
     }
     // Gauge-like, SET per pass rather than accumulated, so a repaired cold
     // tier is visible as the value returning to zero.
-    crate::metrics::set_cas_gc_cold_residue(residue.len() as u64, suppressed_residue.len() as u64);
+    crate::base::metrics::set_cas_gc_cold_residue(
+        residue.len() as u64,
+        suppressed_residue.len() as u64,
+    );
 
     if swept > 0 {
         tracing::info!(swept, marked = marked.len(), "cas gc pass complete");
