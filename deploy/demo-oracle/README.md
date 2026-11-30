@@ -230,7 +230,7 @@ dies the same way.
 ### Retention is shorter than the default
 
 Set through `scarab.extraEnv` (the chart has no stanza for these; the names are
-`SCARAB_RETENTION_*` from `crates/scarab-server/src/base/config.rs`):
+`SCARAB_RETENTION_*` from `crates/scarab-server/src/base/config/mod.rs`):
 
 | class | here | chart/server default |
 |---|---|---|

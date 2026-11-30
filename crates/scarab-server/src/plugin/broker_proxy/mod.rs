@@ -1,0 +1,906 @@
+//! The CredentialBroker's read proxy (ADR-0072 §5, MMP slice d3):
+//! `GET|HEAD /_scarab/plugin/v1/connections/{slot}/{*path}`.
+//!
+//! For each request a Plugin sends, the broker
+//!
+//! 1. takes one of the installation's [`PROXY_CONCURRENCY_PER_INSTALLATION`]
+//!    permits — in authentication, before any store or secret read, so a
+//!    flood is turned away (429) without touching either;
+//! 2. checks it against the manifest's **read rules**
+//!    ([`scarab_plugin::match_read_request`]: decoded before matching, `*` =
+//!    one segment, traversal and encoded separators refused, and only the
+//!    query keys the matched rule lists, each once);
+//! 3. reserves a slot in the journal queue — full, it refuses (503): it
+//!    never forwards what it cannot journal;
+//! 4. adds the credential — `Authorization: Bearer <secret>` — to an
+//!    **allowlist** of the Plugin's headers ([`REQUEST_HEADERS`]); the
+//!    Plugin's own `Authorization` (its ServiceAccount token) is not on it,
+//!    so it never leaves the cluster;
+//! 5. forwards the matched path and query, re-encoded canonically, to the
+//!    PluginConnection's admin-bound `base_url`; and
+//! 6. journals it, off the request path: a `head` row through the reserved
+//!    slot when the response head arrives, an `end` row when the body ends.
+//!
+//! **The destination is always the admin-bound `base_url`.** The upstream
+//! URL is built from the binding and the matched, re-encoded path and query
+//! only — never from the request's authority, its `Host` header or anything
+//! else a Plugin sends — so a Plugin cannot aim the credential at a host of
+//! its choosing. That is the core property of brokered mode (ADR-0072 §6).
+//!
+//! The rest follows from the Plugin being an untrusted caller:
+//!
+//! - **headers are allowlisted both ways**: a Plugin cannot steer the
+//!   upstream's method, path or identity with a header the upstream honours
+//!   (`X-HTTP-Method-Override`, `X-Original-URL`, grpc-gateway's
+//!   `Grpc-Metadata-Token`, Kubernetes' `Impersonate-User`), and gets back
+//!   only [`RESPONSE_HEADERS`] — never a session or anything carrying the
+//!   credential;
+//! - **response bodies are read for the credential**: a body that holds it
+//!   is cut before the chunk that completes it, however the chunks split
+//!   it, and no `Accept-Encoding` goes upstream so a body is never
+//!   compressed past reading (a compressed one is refused);
+//! - **destinations are pinned**: the bound host is resolved once per
+//!   connection and only an address that is not link-local or loopback is
+//!   connected to;
+//! - **no request body** (a read carries none) and **no redirects** — a 3xx
+//!   is handed back, never followed, so an upstream cannot bounce the
+//!   credential elsewhere;
+//! - a custom CA is the **only** trust anchor for its connection, and there
+//!   is no skip-verify;
+//! - responses **stream**, and every stream re-checks the kill switch (and
+//!   its binding) every [`KILL_RECHECK_INTERVAL`]: a kill, an uninstall, a
+//!   re-bind or an unbind cuts a stream already open within that interval,
+//!   not when it happens to end — and a cut stream always ends in an error,
+//!   never a clean end the Plugin could take for the whole response.
+
+mod journal;
+mod limits;
+mod stream;
+mod upstream;
+
+pub use journal::BrokerJournalDrain;
+pub(crate) use upstream::upstream_client;
+
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::header::{self, HeaderMap, HeaderValue};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Extension;
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+// Tokio's clock, so a test can pause and advance it past a cache's limits.
+use tokio::time::Instant;
+
+use scarab_plugin::{
+    match_read_request, BrokerJournalEntry, ConnectionSlot, InstallationState, PluginCapability,
+    PluginConnection, PluginStore, ReadRequestMatch, ReadRequestRefusal,
+};
+
+use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
+use crate::plugin::store::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
+use crate::AppState;
+
+use crate::plugin::broker_proxy::journal::{write_journal, Draft};
+use crate::plugin::broker_proxy::limits::{IdleCache, InstallationPermits, Limit};
+use crate::plugin::broker_proxy::stream::{body_stream, response_is_encoded, Pump};
+use crate::plugin::broker_proxy::upstream::{
+    denied_destination, denied_destination_refusal, forwardable_request_headers,
+    forwardable_response_headers, has_body, split_connection_path, upstream_address_allowed,
+    upstream_client_with, upstream_url,
+};
+
+/// How often an open response stream re-reads the kill switch and its
+/// binding. A kill reaches an open stream within this long.
+pub const KILL_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long one re-check may take. A re-check that times out or fails to
+/// read counts as unreadable; [`KILL_RECHECK_UNREADABLE_TO_CUT`] in a row
+/// cut the stream. A read that *says* killed or re-bound cuts at once.
+pub const KILL_RECHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub const KILL_RECHECK_UNREADABLE_TO_CUT: u32 = 2;
+
+/// Proxied requests one installation may have in flight in this process. A
+/// reporter needs one long watch stream plus a few short reads.
+pub const PROXY_CONCURRENCY_PER_INSTALLATION: usize = 16;
+
+/// Proxied requests one installation may start per minute in this process,
+/// refilled evenly (a token bucket of this size). A reporter's steady
+/// traffic is a few reads a second.
+pub const PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION: u32 = 600;
+
+/// Proxied requests every installation together may have in flight in this
+/// process.
+pub const PROXY_CONCURRENCY_TOTAL: usize = 256;
+
+/// The journal queue between requests and the writer (the default of
+/// [`AppState::broker_journal_queue`]).
+pub const JOURNAL_QUEUE: usize = 4096;
+
+/// Upstream connect timeout, and how long the upstream has to send its
+/// response head. There is no total timeout: a watch stream is meant to stay
+/// open, and the kill re-check is what bounds it.
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+const UPSTREAM_HEADERS_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many entries the writer folds into one INSERT.
+const JOURNAL_BATCH: usize = 256;
+
+/// How much of a request's path, query and slot the journal keeps.
+const MAX_JOURNAL_PATH_CHARS: usize = 2048;
+
+const MAX_JOURNAL_QUERY_CHARS: usize = 2048;
+
+const MAX_JOURNAL_SLOT_CHARS: usize = 63;
+
+const RETRY_AFTER_TOO_MANY_SECS: u64 = 1;
+
+const RETRY_AFTER_BUSY_SECS: u64 = 5;
+
+/// Why a stream is cut when the upstream's body holds the credential.
+const CREDENTIAL_IN_BODY: &str = "cut: the upstream response held the credential";
+
+/// Response chunks buffered between the upstream and the Plugin.
+const STREAM_BUFFER_CHUNKS: usize = 16;
+
+/// An upstream client unused this long is dropped; the next request for its
+/// CA builds a new one.
+const CLIENT_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// A bound credential is read from the secret store again once its cached
+/// value is this old, used or not. A re-bind or an unbind drops the cached
+/// value at once; this limit covers a secret rotated or deleted in the
+/// store itself, which the broker is not told about. A secret gone from the
+/// store is refused (`credential missing`) from the next read on, never
+/// served from the old value.
+pub const CREDENTIAL_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// The Plugin's headers that may travel upstream — content negotiation,
+/// conditional reads and an identifying agent, nothing that could change
+/// what the upstream does or as whom. (No `Range` or `Cache-Control`: the
+/// Argo CD reporter needs neither. No `Accept-Encoding`, deliberately: the
+/// broker reads every response body for the credential, and cannot read a
+/// compressed one.)
+pub const REQUEST_HEADERS: [&str; 5] = [
+    "accept",
+    "accept-language",
+    "if-none-match",
+    "if-modified-since",
+    "user-agent",
+];
+
+/// The upstream's headers that may travel back: what describes the body and
+/// its caching, and `retry-after`. Not `set-cookie` or any other session, not
+/// `location` or `www-authenticate` (they can name the bound URL and realm).
+pub const RESPONSE_HEADERS: [&str; 10] = [
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "etag",
+    "last-modified",
+    "cache-control",
+    "date",
+    "vary",
+    "retry-after",
+    "expires",
+];
+
+/// The route's path, as `broker::router` registers it.
+pub fn route_path() -> String {
+    format!("{BROKER_PREFIX}/connections/{{slot}}/{{*path}}")
+}
+
+/// Marks a response as the upstream's own: the broker's 500-scrubber
+/// (`broker::scrub_internal_errors`) passes it through, since its body is the
+/// vendor's, not an internal error of Scarab's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UpstreamResponse;
+
+/// One of an installation's [`PROXY_CONCURRENCY_PER_INSTALLATION`] permits
+/// and one of the broker's [`PROXY_CONCURRENCY_TOTAL`], taken in
+/// authentication and held until the response stream ends.
+#[derive(Clone)]
+pub(crate) struct ProxyPermit(
+    #[allow(dead_code)] Arc<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+);
+
+/// What the proxy route shares across requests: the registry on the
+/// broker's pool, the journal queue, the per-installation permits and the
+/// upstream clients (one per distinct CA).
+pub struct BrokerProxy {
+    store: Arc<dyn PluginStore>,
+    journal: Option<mpsc::Sender<BrokerJournalEntry>>,
+    /// Refusals not journaled because the queue was over half full.
+    refusals_unjournaled: AtomicU64,
+    permits: Mutex<InstallationPermits>,
+    /// The broker-wide in-flight limit.
+    total: Arc<Semaphore>,
+    clients: Mutex<IdleCache<reqwest::Client>>,
+    /// Bound credentials by `credential_ref`, so a request does not read
+    /// the secret store each time; each is read again once it is
+    /// [`CREDENTIAL_MAX_AGE`] old.
+    credentials: Mutex<IdleCache<Arc<Vec<u8>>>>,
+    /// Whether upstream connections may go to loopback (tests only).
+    loopback_allowed: bool,
+}
+
+impl BrokerProxy {
+    /// A proxy over `store`, with a `journal_queue`-entry journal queue and
+    /// its writer spawned on the current Tokio runtime. Without a runtime
+    /// there is no writer, and the proxy refuses every request (503): it
+    /// never forwards what it cannot journal.
+    pub fn spawn(store: Arc<dyn PluginStore>, journal_queue: usize) -> Arc<Self> {
+        Self::spawn_with_drain(store, journal_queue, false).0
+    }
+
+    /// [`spawn`](Self::spawn), and the handle that writes the queued
+    /// journal at shutdown (`None` without a runtime). `loopback_allowed`
+    /// lets upstream connections go to loopback, for a test's fake upstream.
+    pub fn spawn_with_drain(
+        store: Arc<dyn PluginStore>,
+        journal_queue: usize,
+        loopback_allowed: bool,
+    ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
+        let mut drain = None;
+        let journal = tokio::runtime::Handle::try_current().ok().map(|rt| {
+            let (tx, rx) = mpsc::channel(journal_queue.max(2));
+            let (stop, stopped) = oneshot::channel();
+            let writer = rt.spawn(write_journal(store.clone(), rx, stopped));
+            drain = Some(BrokerJournalDrain { stop, writer });
+            tx
+        });
+        if journal.is_none() {
+            tracing::error!(
+                "broker: no Tokio runtime for the journal writer; the read proxy is off"
+            );
+        }
+        let proxy = Arc::new(Self {
+            store,
+            journal,
+            refusals_unjournaled: AtomicU64::new(0),
+            permits: Mutex::new(InstallationPermits::default()),
+            total: Arc::new(Semaphore::new(PROXY_CONCURRENCY_TOTAL)),
+            clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
+            credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
+            loopback_allowed,
+        });
+        (proxy, drain)
+    }
+
+    /// The broker-wide permit first, so a request the broker is too busy
+    /// for spends none of its installation's budget.
+    fn try_permit(&self, installation_id: &str) -> Result<ProxyPermit, Limit> {
+        let total = self
+            .total
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Limit::Total)?;
+        let own = self
+            .permits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_take(installation_id, Instant::now())?;
+        Ok(ProxyPermit(Arc::new((own, total))))
+    }
+
+    /// One of `installation_id`'s permits and one of the broker's, for a
+    /// PluginApi call (ADR-0086 §4): the same budget the read proxy spends,
+    /// so a plugin's delegated calls and its proxied reads share one limit.
+    /// `None` when the installation or the broker is at its limit; nothing is
+    /// journaled here (the delegated-call journal records the refusal).
+    pub(crate) fn try_plugin_api_permit(&self, installation_id: &str) -> Option<ProxyPermit> {
+        self.try_permit(installation_id).ok()
+    }
+
+    fn cached_credential(&self, credential_ref: &str) -> Option<Arc<Vec<u8>>> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(credential_ref, Instant::now())
+    }
+
+    fn cache_credential(&self, credential_ref: &str, value: Arc<Vec<u8>>) {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(credential_ref.to_string(), value, Instant::now());
+    }
+
+    /// Drop a credential whose binding is gone (re-bound or unbound).
+    fn forget_credential(&self, credential_ref: &str) {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(credential_ref);
+    }
+
+    /// A slot in the journal queue, held until the request's row is sent
+    /// through it — so that row cannot be dropped. `None` = full.
+    fn reserve_journal(&self) -> Option<mpsc::OwnedPermit<BrokerJournalEntry>> {
+        self.journal.clone()?.try_reserve_owned().ok()
+    }
+
+    /// Journal a refusal — while the queue is under half full. Past that,
+    /// refusals are counted and logged instead, so a flood of them can never
+    /// take the room a forwarded request needs to be journaled.
+    fn journal_refusal(&self, entry: BrokerJournalEntry) {
+        let Some(tx) = &self.journal else {
+            return;
+        };
+        if tx.capacity() > tx.max_capacity() / 2 && tx.try_send(entry).is_ok() {
+            return;
+        }
+        let unjournaled = self.refusals_unjournaled.fetch_add(1, Ordering::Relaxed) + 1;
+        // Logged at 1, 2, 4, 8, …: a flood is visible without flooding the log.
+        if unjournaled.is_power_of_two() {
+            tracing::warn!(
+                unjournaled,
+                "broker: journal queue over half full; refusals are counted, not journaled"
+            );
+        }
+    }
+
+    /// Journal a stream's `end` row; never waits. Its `head` row went
+    /// through a reserved slot, so a full queue costs only the byte count
+    /// and how it ended.
+    fn journal_end(&self, entry: BrokerJournalEntry) {
+        let Some(tx) = &self.journal else {
+            return;
+        };
+        match tx.try_send(entry) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => tracing::info!(
+                "broker: the journal was closed for shutdown; an open stream's end row was not \
+                 written"
+            ),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::error!("broker: journal queue full; an end row was dropped")
+            }
+        }
+    }
+
+    /// The upstream client for a connection's CA (one per distinct CA).
+    fn client(&self, ca_pem: Option<&str>) -> Result<reqwest::Client, String> {
+        let key = ca_pem.map_or_else(
+            || "-".to_string(),
+            |pem| {
+                Sha256::digest(pem.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            },
+        );
+        let now = Instant::now();
+        let mut clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(client) = clients.get(&key, now) {
+            return Ok(client);
+        }
+        let client = upstream_client_with(ca_pem, self.loopback_allowed)?;
+        clients.insert(key, client.clone(), now);
+        Ok(client)
+    }
+
+    /// Is the stream still allowed to run: the installation enabled, and
+    /// the connection still bound to the credential it started with?
+    async fn still_authorised(
+        &self,
+        installation_id: &str,
+        slot: &str,
+        credential_ref: &str,
+    ) -> Result<(), Recheck> {
+        match self.store.installation_by_id(installation_id).await {
+            Ok(Some(i)) if i.held_by_the_runtime() => {
+                return Err(Recheck::Decided(
+                    "cut: the plugin runtime held the installation",
+                ))
+            }
+            Ok(Some(i)) if i.state == InstallationState::Enabled => {}
+            Ok(_) => {
+                return Err(Recheck::Decided(
+                    "cut: the installation was killed or uninstalled",
+                ))
+            }
+            Err(_) => {
+                return Err(Recheck::Unreadable(
+                    "cut: the kill switch could not be read",
+                ))
+            }
+        }
+        match self.store.connection(installation_id, slot).await {
+            Ok(Some(c)) if c.credential_ref == credential_ref => Ok(()),
+            Ok(_) => {
+                self.forget_credential(credential_ref);
+                Err(Recheck::Decided(
+                    "cut: the connection was re-bound or unbound",
+                ))
+            }
+            Err(_) => Err(Recheck::Unreadable("cut: the connection could not be read")),
+        }
+    }
+}
+
+/// Why a stream's re-check did not pass.
+enum Recheck {
+    /// The store says stop: killed, uninstalled, re-bound or unbound.
+    Decided(&'static str),
+    /// The store could not say. Not proof the stream may go on, nor that it
+    /// must stop: [`KILL_RECHECK_UNREADABLE_TO_CUT`] in a row cut it.
+    Unreadable(&'static str),
+}
+
+/// Take one of the installation's proxy permits, before anything reads the
+/// store or a secret (`broker::authenticate`). Over the installation's
+/// in-flight or per-minute limit the request (`method uri_path`) is refused
+/// with a 429, over the broker-wide limit with a 503 — journaled like any
+/// refusal.
+pub(crate) async fn take_permit(
+    st: &AppState,
+    proxy: &BrokerProxy,
+    installation_id: &str,
+    method: &str,
+    uri_path: &str,
+) -> Result<ProxyPermit, Response> {
+    let limit = match proxy.try_permit(installation_id) {
+        Ok(permit) => return Ok(permit),
+        Err(limit) => limit,
+    };
+    let started = Instant::now();
+    let (slot, path) = split_connection_path(uri_path).unwrap_or(("", String::new()));
+    let draft = Draft::new(
+        installation_id,
+        slot,
+        method,
+        &path,
+        st.clock.now().await.0,
+        started,
+    );
+    let refusal = match limit {
+        Limit::Concurrency => Refusal::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "concurrency",
+            format!(
+                "at most {PROXY_CONCURRENCY_PER_INSTALLATION} broker requests per installation \
+                 at once"
+            ),
+        )
+        .retry_after(RETRY_AFTER_TOO_MANY_SECS),
+        Limit::Rate => Refusal::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate",
+            format!(
+                "at most {PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION} broker requests per \
+                 installation per minute"
+            ),
+        )
+        .retry_after(RETRY_AFTER_TOO_MANY_SECS),
+        Limit::Total => Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "broker busy",
+            "the broker is busy; retry",
+        )
+        .retry_after(RETRY_AFTER_BUSY_SECS),
+    };
+    proxy.journal_refusal(draft.refused(refusal.status, refusal.reason));
+    Err(refusal.respond())
+}
+
+/// Why the broker refused a request: journaled (as `reason`), then answered.
+struct Refusal {
+    status: StatusCode,
+    reason: &'static str,
+    message: String,
+    retry_after: Option<u64>,
+}
+
+impl Refusal {
+    fn new(status: StatusCode, reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            reason,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    fn retry_after(mut self, secs: u64) -> Self {
+        self.retry_after = Some(secs);
+        self
+    }
+
+    fn respond(self) -> Response {
+        let mut resp = (self.status, self.message).into_response();
+        if let Some(secs) = self.retry_after {
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        resp
+    }
+}
+
+/// `GET|HEAD /_scarab/plugin/v1/connections/{slot}/{*path}` — authenticated,
+/// kill-switch-checked and holding one of the installation's permits
+/// (`broker::authenticate`) before it runs.
+pub(crate) async fn proxy(
+    State(st): State<AppState>,
+    Extension(proxy): Extension<Arc<BrokerProxy>>,
+    Extension(PluginCaller(installation)): Extension<PluginCaller>,
+    Extension(permit): Extension<ProxyPermit>,
+    req: Request,
+) -> Response {
+    let started = Instant::now();
+    let started_at = st.clock.now().await.0;
+    let Some((slot_raw, raw_path)) = split_connection_path(req.uri().path()) else {
+        return (StatusCode::NOT_FOUND, "no such broker route").into_response();
+    };
+    let mut draft = Draft::new(
+        &installation.id,
+        slot_raw,
+        req.method().as_str(),
+        &raw_path,
+        started_at,
+        started,
+    );
+    // Until a journal slot is reserved, a refusal is journaled while the
+    // queue is under half full, and counted past that.
+    let refuse = |draft: &Draft, refusal: Refusal| {
+        proxy.journal_refusal(draft.refused(refusal.status, refusal.reason));
+        refusal.respond()
+    };
+
+    if !installation.manifest.has(PluginCapability::UseConnection) {
+        return refuse(
+            &draft,
+            Refusal::new(
+                StatusCode::FORBIDDEN,
+                "capability",
+                format!(
+                    "plugin installation `{}` was not approved for use_connection",
+                    installation.name
+                ),
+            ),
+        );
+    }
+    let Some(slot) = installation
+        .manifest
+        .connections
+        .iter()
+        .find(|s| s.name == slot_raw)
+    else {
+        let message = format!(
+            "plugin installation `{}` declares no connection slot `{}`",
+            installation.name, draft.slot
+        );
+        return refuse(
+            &draft,
+            Refusal::new(StatusCode::NOT_FOUND, "unknown slot", message),
+        );
+    };
+    if has_body(req.headers()) {
+        return refuse(
+            &draft,
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "request body",
+                "a read carries no request body; the broker forwards none (ADR-0072 §5)",
+            ),
+        );
+    }
+    let matched =
+        match match_read_request(slot, req.method().as_str(), &raw_path, req.uri().query()) {
+            Ok(m) => m,
+            Err(refusal @ ReadRequestRefusal::MethodNotAllowed(_)) => {
+                let mut resp = refuse(
+                    &draft,
+                    Refusal::new(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        "method",
+                        format!("{refusal}; write rules are not available (ADR-0072 MMP)"),
+                    ),
+                );
+                resp.headers_mut()
+                    .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+                return resp;
+            }
+            Err(refusal @ ReadRequestRefusal::QueryRefused(_)) => {
+                // The query as sent: what was refused is the audit's business.
+                draft.note_query(req.uri().query());
+                return refuse(
+                    &draft,
+                    Refusal::new(StatusCode::FORBIDDEN, "query", refusal.to_string()),
+                );
+            }
+            Err(refusal) => {
+                return refuse(
+                    &draft,
+                    Refusal::new(StatusCode::FORBIDDEN, "no read rule", refusal.to_string()),
+                )
+            }
+        };
+    draft.note_match(&matched);
+
+    // Never forward what cannot be journaled: from here on, every outcome
+    // is journaled through this slot.
+    let Some(journal_slot) = proxy.reserve_journal() else {
+        tracing::error!(installation = %installation.id, slot = %slot.name,
+            "broker: journal queue full; refusing a read it could not journal");
+        return Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "journal full",
+            "the broker is busy; retry",
+        )
+        .retry_after(RETRY_AFTER_BUSY_SECS)
+        .respond();
+    };
+    let headers = forwardable_request_headers(req.headers());
+    let method = req.method().clone();
+    // The request body (none, checked above) is dropped here, never read.
+    drop(req);
+
+    let (connection, credential, upstream) = match send_upstream(
+        &st,
+        &proxy,
+        &installation.id,
+        slot,
+        &matched,
+        method,
+        headers,
+    )
+    .await
+    {
+        Ok(sent) => sent,
+        Err(refusal) => {
+            journal_slot.send(draft.refused(refusal.status, refusal.reason));
+            return refusal.respond();
+        }
+    };
+
+    let status = upstream.status();
+    let response_headers = forwardable_response_headers(upstream.headers(), credential.as_bytes());
+    journal_slot.send(draft.head(status));
+
+    let cut = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(STREAM_BUFFER_CHUNKS);
+    let pump = Pump {
+        proxy: proxy.clone(),
+        installation_id: installation.id.clone(),
+        slot: slot.name.clone(),
+        credential_ref: connection.credential_ref.clone(),
+        credential: credential.into_bytes(),
+        cut: cut.clone(),
+        unreadable: AtomicU32::new(0),
+    };
+    tokio::spawn(async move {
+        let _permit = permit;
+        let (bytes, end) = pump.run(upstream, tx).await;
+        pump.proxy.journal_end(draft.end(status, bytes, end));
+    });
+
+    let mut resp = Response::new(Body::from_stream(body_stream(rx, cut)));
+    *resp.status_mut() = status;
+    *resp.headers_mut() = response_headers;
+    resp.extensions_mut().insert(UpstreamResponse);
+    resp
+}
+
+/// The bound connection, its credential, and the upstream's response head —
+/// or why not.
+async fn send_upstream(
+    st: &AppState,
+    proxy: &BrokerProxy,
+    installation_id: &str,
+    slot: &ConnectionSlot,
+    matched: &ReadRequestMatch<'_>,
+    method: axum::http::Method,
+    mut headers: HeaderMap,
+) -> Result<(PluginConnection, String, reqwest::Response), Refusal> {
+    let (connection, credential) = proxy.bound_credential(st, installation_id, slot).await?;
+    // Validated as visible ASCII at bind time; refuse rather than send a
+    // malformed header if the store holds anything else.
+    let credential = String::from_utf8(credential).map_err(|_| unusable_credential())?;
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {credential}"))
+        .map_err(|_| unusable_credential())?;
+    bearer.set_sensitive(true);
+
+    let url = upstream_url(
+        &connection,
+        &matched.upstream_path,
+        matched.upstream_query.as_deref(),
+    )
+    .map_err(|e| {
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "destination",
+            format!("broker: {e}"),
+        )
+    })?;
+    // An IP literal never reaches the resolver: check it here.
+    if let Some(ip) = url.host_str().and_then(|h| {
+        h.trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .ok()
+    }) {
+        if !upstream_address_allowed(ip, proxy.loopback_allowed) {
+            tracing::warn!(installation = %installation_id, slot = %slot.name, %ip,
+                "broker: the bound destination is an address the broker does not connect to");
+            return Err(denied_destination_refusal(&slot.name));
+        }
+    }
+    let client = proxy.client(connection.ca_pem.as_deref()).map_err(|e| {
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "client",
+            format!(
+                "broker: upstream client for connection `{}`: {e}",
+                slot.name
+            ),
+        )
+    })?;
+    headers.insert(header::AUTHORIZATION, bearer);
+
+    match tokio::time::timeout(
+        UPSTREAM_HEADERS_TIMEOUT,
+        client.request(method, url).headers(headers).send(),
+    )
+    .await
+    {
+        Ok(Ok(resp)) => {
+            // Deliberate: no Accept-Encoding goes upstream and an encoded
+            // body is refused, because the broker reads every body for the
+            // credential and cannot read a compressed one. An encoded body
+            // here is an upstream that ignored the missing header.
+            if response_is_encoded(resp.headers()) {
+                tracing::warn!(installation = %installation_id, slot = %slot.name,
+                    "broker: the upstream encoded its response; refused");
+                return Err(Refusal::new(
+                    StatusCode::BAD_GATEWAY,
+                    "encoded body",
+                    format!(
+                        "connection `{}`: the upstream compressed its response, which the broker \
+                         cannot check; the broker asks for none",
+                        slot.name
+                    ),
+                ));
+            }
+            Ok((connection, credential, resp))
+        }
+        Ok(Err(e)) if denied_destination(&e) => {
+            tracing::warn!(installation = %installation_id, slot = %slot.name, error = %e,
+                "broker: the bound destination resolves only to addresses the broker does not \
+                 connect to");
+            Err(denied_destination_refusal(&slot.name))
+        }
+        Ok(Err(e)) => {
+            // The error text names the bound URL: an operator's business,
+            // not the Plugin's.
+            tracing::warn!(installation = %installation_id, slot = %slot.name, error = %e,
+                "broker: upstream request failed");
+            Err(Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream unreachable",
+                format!(
+                    "connection `{}`: the upstream could not be reached",
+                    slot.name
+                ),
+            ))
+        }
+        Err(_) => Err(Refusal::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "upstream timeout",
+            format!(
+                "connection `{}`: the upstream sent no response within {}s",
+                slot.name,
+                UPSTREAM_HEADERS_TIMEOUT.as_secs()
+            ),
+        )),
+    }
+}
+
+fn unusable_credential() -> Refusal {
+    Refusal::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "credential unusable",
+        "broker: a bound credential is not a valid header value",
+    )
+}
+
+impl BrokerProxy {
+    /// The slot's binding and its credential's bytes. A re-bind between the
+    /// two reads deletes the secret the first read names; the binding is then
+    /// read once more, so a valid re-bind is not mistaken for a missing
+    /// credential.
+    async fn bound_credential(
+        &self,
+        st: &AppState,
+        installation_id: &str,
+        slot: &ConnectionSlot,
+    ) -> Result<(PluginConnection, Vec<u8>), Refusal> {
+        let mut reread = false;
+        loop {
+            let connection = match self.store.connection(installation_id, &slot.name).await {
+                Ok(Some(c)) => c,
+                Ok(None) => {
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "not bound",
+                        format!(
+                        "connection `{}` is not bound: an org admin has not set its destination \
+                             and credential yet",
+                        slot.name
+                    ),
+                    ))
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "broker: connection read failed");
+                    return Err(Refusal::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "store busy",
+                        "the broker is busy; retry",
+                    )
+                    .retry_after(RETRY_AFTER_BUSY_SECS));
+                }
+            };
+            if let Some(credential) = self.cached_credential(&connection.credential_ref) {
+                return Ok((connection, credential.as_ref().clone()));
+            }
+            let Some(secrets) = st.secrets.as_deref() else {
+                // A misconfiguration, not the Plugin's business: scrubbed to a
+                // request id on the way out.
+                return Err(Refusal::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "no secret store",
+                    "broker: no secret store wired",
+                ));
+            };
+            match secrets
+                .get(
+                    &plugin_connection_secret_scope(),
+                    &connection.credential_ref,
+                )
+                .await
+            {
+                Ok(secret) => {
+                    self.cache_credential(
+                        &connection.credential_ref,
+                        Arc::new(secret.value.clone()),
+                    );
+                    return Ok((connection, secret.value));
+                }
+                Err(scarab_secrets::SecretError::NotFound) if !reread => reread = true,
+                Err(scarab_secrets::SecretError::NotFound) => {
+                    tracing::error!(
+                        installation = %installation_id,
+                        slot = %slot.name,
+                        scope = PLUGIN_CONNECTION_CREDENTIALS_ORG,
+                        "broker: a bound connection's credential is missing from the secret store"
+                    );
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "credential missing",
+                        format!(
+                            "connection `{}` has no credential: an org admin must bind it again",
+                            slot.name
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    return Err(Refusal::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "secret store",
+                        format!("broker: secret store: {e}"),
+                    ))
+                }
+            }
+        }
+    }
+}

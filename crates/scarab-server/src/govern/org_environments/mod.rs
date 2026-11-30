@@ -1,0 +1,631 @@
+//! Org-level Environments (ADR-0071): the admin and read API for the
+//! [`OrgEnvironment`] — a name and a description — and its
+//! EnvironmentProjectEligibility.
+//!
+//! Since c-full c2 an OrgEnvironment is what admits Deploy Runs
+//! (`resolve_governance`), so what is written here decides who may deploy
+//! and under which rules:
+//!
+//! - `…/eligibility` — which Projects may deploy at all (ADR-0071 §2);
+//! - `…/protection` — the baseline every Project's Deploy Runs obey (§1);
+//! - `…/projects/{project}/overlay` — one Project's tighten-only overlay (§3);
+//! - `…/projects/{project}/privilege-grant` — one Project's privileges (§8).
+//!
+//! The whole-Environment PUT never touches the baseline or the eligibility —
+//! each has its own write — so the c-min form cannot reset either by
+//! omission.
+//!
+//! Reads need Read on the Org and writes Administer on the Org: "org admins
+//! administer Environments" until the RBAC Environment scope lands (ADR-0071
+//! §7, MLP). The one exception is a Project's own overlay, which that
+//! Project's admins write too: it can only tighten their own deploys.
+
+pub(crate) mod delete;
+pub(crate) mod duplicate;
+pub(crate) mod governance;
+
+pub use delete::{
+    DeleteOrgEnvironmentQuery, EnvironmentDeleteBlockersDto, EnvironmentProjectSecretKeysDto,
+    OrphanedSecretsDto,
+};
+pub use duplicate::{
+    DuplicateCopiedDto, DuplicateNotCopiedDto, DuplicateOrgEnvironmentRequest,
+    DuplicateOrgEnvironmentResponse, DuplicatePolicyDto, DuplicatedSecretsDto,
+};
+pub use governance::{
+    EnvironmentEligibilityDto, EnvironmentProjectDto, EnvironmentProjectOverlayDto,
+    PutApprovalGateRules, PutEnvironmentProjectOverlayRequest,
+    PutEnvironmentProjectPrivilegeGrantRequest, PutEnvironmentProtectionRequest,
+};
+
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::Json;
+use scarab_engine::DbError;
+use scarab_identity::Action;
+use scarab_project::{
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentNameClaim,
+    EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
+    ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentError,
+    WritePrecondition,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::base::orgs::rbac_scope;
+use crate::{authorize_scoped, ApiError, AppState};
+
+use crate::govern::org_environments::duplicate::refuse_leftover_secrets;
+
+/// An org-level Environment in its minimal shape (MMP step 1).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrgEnvironmentDto {
+    pub org: String,
+    /// The key pipeline YAML and the OIDC subject use. Fixed once created.
+    pub name: String,
+    /// What people see in place of the name; `null` shows the name.
+    pub display_name: Option<String>,
+    pub description: String,
+    /// The baseline every Project's Deploy Runs obey. Read-only here:
+    /// written through `…/protection`, never by the whole-Environment PUT.
+    pub protection: EnvironmentProtectionRulesDto,
+    /// Which Projects may deploy here. Read-only here: written through
+    /// `…/eligibility`.
+    pub eligibility: EnvironmentEligibilityDto,
+    /// Unix-ms.
+    pub created_at: i64,
+    /// Unix-ms.
+    pub updated_at: i64,
+    /// Who last wrote it (a Principal's handle).
+    pub updated_by: String,
+}
+
+impl From<&OrgEnvironment> for OrgEnvironmentDto {
+    fn from(e: &OrgEnvironment) -> Self {
+        Self {
+            org: e.org.clone(),
+            name: e.name.clone(),
+            display_name: e.display_name.clone(),
+            description: e.description.clone(),
+            protection: (&e.protection).into(),
+            eligibility: (&e.eligibility).into(),
+            created_at: e.created_at,
+            updated_at: e.updated_at,
+            updated_by: e.updated_by.clone(),
+        }
+    }
+}
+
+/// `PUT /v1/orgs/{org}/environments/{env}`: the whole Environment, replaced.
+/// An omitted optional field takes its default — it does not keep the stored
+/// value. Unknown fields are refused, so a misspelt field — or a removed one
+/// (`deployment_deadline_ms`, `deployment_sources`) — is a 4xx rather
+/// than silently ignored.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PutOrgEnvironmentRequest {
+    /// What people see in place of the name. Omitted, empty or blank shows
+    /// the name. Changing it never needs a step-up: the name, which pipelines
+    /// and cloud trust policies refer to, stays.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Free text; omitted = empty.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Protection rules as one layer holds them — an Environment's baseline or a
+/// Project's overlay.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EnvironmentProtectionRulesDto {
+    /// Principal handles (stored as ids). Every one must approve
+    /// (AND), unless the baseline's `approval_gate.required_approvals` says
+    /// how many of its own must.
+    pub approvers: Vec<String>,
+    /// Ref globs a deploy's symbolic ref must match; empty = any ref.
+    pub allowed_refs: Vec<String>,
+    /// Seconds: a minimum wait on the Environment approval gate, counted on
+    /// the gate's wait clock. It does nothing where the
+    /// effective approvers are empty; a client shows that from `approvers`
+    /// (here, or `effective.approvers` for a Project).
+    pub wait_timer_s: u32,
+    /// A human dispatch must carry a reason.
+    pub require_reason: bool,
+    /// The Environment approval gate's settings. Present on a
+    /// baseline only: an overlay has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_gate: Option<ApprovalGateRulesDto>,
+}
+
+impl From<&EnvironmentProtectionRules> for EnvironmentProtectionRulesDto {
+    /// A baseline's rules, approval gate settings included.
+    fn from(r: &EnvironmentProtectionRules) -> Self {
+        Self {
+            approval_gate: Some((&r.approval_gate).into()),
+            ..Self::overlay(r)
+        }
+    }
+}
+
+impl EnvironmentProtectionRulesDto {
+    /// An overlay's rules: the four it has, no approval gate settings.
+    pub(crate) fn overlay(r: &EnvironmentProtectionRules) -> Self {
+        Self {
+            approvers: r.approvers.clone(),
+            allowed_refs: r.allowed_refs.clone(),
+            wait_timer_s: r.wait_timer_s,
+            require_reason: r.require_reason,
+            approval_gate: None,
+        }
+    }
+}
+
+/// What Run creation does when a Step that uses the Environment's authority
+/// has no `manual` gate upstream.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MissingGateModeDto {
+    /// Add one Environment approval gate in front of those Steps.
+    #[default]
+    Add,
+    /// Refuse the Run, naming the Steps and the YAML to add.
+    Refuse,
+}
+
+impl From<MissingGateMode> for MissingGateModeDto {
+    fn from(m: MissingGateMode) -> Self {
+        match m {
+            MissingGateMode::Add => Self::Add,
+            MissingGateMode::Refuse => Self::Refuse,
+        }
+    }
+}
+
+impl From<MissingGateModeDto> for MissingGateMode {
+    fn from(m: MissingGateModeDto) -> Self {
+        match m {
+            MissingGateModeDto::Add => Self::Add,
+            MissingGateModeDto::Refuse => Self::Refuse,
+        }
+    }
+}
+
+/// An Environment's settings for its Environment approval gate: the `manual` gate that has a Step using the Environment's
+/// authority after it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ApprovalGateRulesDto {
+    /// `add` (default) or `refuse`.
+    pub missing_gate_mode: MissingGateModeDto,
+    /// Seconds before the gate the Environment adds expires; absent = it
+    /// waits until approved or rejected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_gate_expiry_s: Option<u32>,
+    /// How many of the baseline's approvers must approve; absent = every
+    /// one. A Project overlay's approvers are each required as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_approvals: Option<u32>,
+    /// Seconds an approval stays good for: a Step that uses the
+    /// Environment's authority is refused at launch once its approval gate
+    /// released longer ago than this. Default 86400 (24 hours).
+    pub max_approval_age_s: u32,
+}
+
+impl From<&scarab_project::ApprovalGateRules> for ApprovalGateRulesDto {
+    fn from(r: &scarab_project::ApprovalGateRules) -> Self {
+        Self {
+            missing_gate_mode: r.missing_gate.into(),
+            added_gate_expiry_s: r.added_gate_expiry_s,
+            required_approvals: r.required_approvals,
+            max_approval_age_s: r.max_approval_age_s,
+        }
+    }
+}
+
+/// The rules admission enforces for one Project in one Environment: the
+/// baseline merged with the Project's overlay, computed by the
+/// server so no client re-implements the merge.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EffectiveProtectionDto {
+    /// Baseline approvers, then the overlay's not already listed — all required.
+    pub approvers: Vec<String>,
+    /// One list per layer (baseline first, then overlay): a ref must match
+    /// **every** non-empty layer. Never pre-intersected — `[main]` and
+    /// `[tags/*]` intersect to `[]`, which would read as "any ref".
+    pub allowed_ref_layers: Vec<Vec<String>>,
+    /// The longer of the two layers' wait timers. It does nothing when
+    /// `approvers` is empty.
+    pub wait_timer_s: u32,
+    pub require_reason: bool,
+    /// The baseline's approval gate settings.
+    pub approval_gate: ApprovalGateRulesDto,
+}
+
+impl From<&EffectiveProtection> for EffectiveProtectionDto {
+    fn from(e: &EffectiveProtection) -> Self {
+        Self {
+            approvers: e.approvers.clone(),
+            allowed_ref_layers: e.allowed_refs.layers().to_vec(),
+            wait_timer_s: e.wait_timer_s,
+            require_reason: e.require_reason,
+            approval_gate: (&e.approval_gate).into(),
+        }
+    }
+}
+
+/// One entry of a privilege whitelist.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageGrantDto {
+    /// `sha256:…` — the digest a step's image must be pinned to
+    /// (`repo@sha256:…`). Matched exactly.
+    pub image_digest: String,
+    /// May run as a privileged container.
+    #[serde(default)]
+    pub privileged: bool,
+    /// The Linux capabilities it may add.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+impl From<&ImageGrant> for ImageGrantDto {
+    fn from(g: &ImageGrant) -> Self {
+        Self {
+            image_digest: g.image_digest.clone(),
+            privileged: g.privileged,
+            capabilities: g.capabilities.clone(),
+        }
+    }
+}
+
+/// The privileges one Project holds within one Environment.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EnvironmentProjectPrivilegeGrantDto {
+    pub privileged_images: Vec<ImageGrantDto>,
+    pub permit_k8s_overlay: bool,
+}
+
+impl From<&EnvironmentProjectPrivilegeGrant> for EnvironmentProjectPrivilegeGrantDto {
+    fn from(g: &EnvironmentProjectPrivilegeGrant) -> Self {
+        Self {
+            privileged_images: g.privileged_images.iter().map(Into::into).collect(),
+            permit_k8s_overlay: g.permit_k8s_overlay,
+        }
+    }
+}
+
+/// An org-level Environment as one Project sees it: the read
+/// model behind `GET /v1/repos/{org}/{repo}/environments`, which once
+/// returned the repo's own per-repo environments.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectEnvironmentDto {
+    pub name: String,
+    /// What people see in place of the name; `null` shows the name.
+    pub display_name: Option<String>,
+    /// Whether this Project may deploy here now (EnvironmentProjectEligibility).
+    /// `false` only for an Environment the Project still holds an overlay or
+    /// grant in after an admin made it ineligible.
+    pub eligible: bool,
+    /// The Environment's baseline, set by an org admin.
+    pub baseline: EnvironmentProtectionRulesDto,
+    /// This Project's tighten-only overlay, if it has one.
+    pub overlay: Option<EnvironmentProtectionRulesDto>,
+    /// What admission enforces: the baseline merged with the overlay.
+    pub effective: EffectiveProtectionDto,
+    /// This Project's privileges here, if an admin granted any.
+    pub privilege_grant: Option<EnvironmentProjectPrivilegeGrantDto>,
+}
+
+impl From<&DeployGovernance> for ProjectEnvironmentDto {
+    fn from(g: &DeployGovernance) -> Self {
+        Self {
+            name: g.environment.name.clone(),
+            display_name: g.environment.display_name.clone(),
+            eligible: g.eligible,
+            baseline: (&g.environment.protection).into(),
+            overlay: g
+                .overlay
+                .as_ref()
+                .map(|o| EnvironmentProtectionRulesDto::overlay(&o.rules)),
+            effective: (&g.effective_protection()).into(),
+            privilege_grant: g.privilege_grant.as_ref().map(Into::into),
+        }
+    }
+}
+
+/// An [`OrgEnvironmentError`] as the API answers it.
+pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
+    match e {
+        OrgEnvironmentError::Invalid(m) => ApiError::BadRequest(m),
+        OrgEnvironmentError::NotFound { .. } => ApiError::NotFound,
+        // ADR-0071 §3, §8: a Project's overlay or grant pins the Environment.
+        in_use @ OrgEnvironmentError::InUse(_) => ApiError::Conflict(in_use.to_string()),
+        // ADR-0073 §3: a governance change lost to a concurrent one.
+        OrgEnvironmentError::Conflict(m) => ApiError::Conflict(m),
+        OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
+        OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
+    }
+}
+
+/// The org's Environments, by name. Read on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/environments",
+    params(("org" = String, Path, description = "org")),
+    summary = "List an org's Environments",
+    responses(
+        (status = 200, body = [OrgEnvironmentDto]),
+        (status = 403, description = "no Read on the org"),
+        (status = 404, description = "org Environments not configured")
+    )
+)]
+pub(crate) async fn list_org_environments(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<Vec<OrgEnvironmentDto>>, ApiError> {
+    let scope = rbac_scope(&org, None);
+    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
+    let environments = store
+        .list_org_environments(&org)
+        .await
+        .map_err(org_environment_api_error)?;
+    let dtos: Vec<OrgEnvironmentDto> = environments.iter().map(Into::into).collect();
+    Ok(Json(
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
+    ))
+}
+
+/// One Environment. Read on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/environments/{env}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("env" = String, Path, description = "environment name")
+    ),
+    summary = "One org Environment",
+    responses(
+        (status = 200, body = OrgEnvironmentDto, headers(
+            ("ETag" = String, description = "the Environment's entity tag, for `If-Match` on its PUT")
+        )),
+        (status = 403, description = "no Read on the org"),
+        (status = 404, description = "no such Environment, or not configured")
+    )
+)]
+pub(crate) async fn get_org_environment(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, env)): Path<(String, String)>,
+) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
+    let scope = rbac_scope(&org, None);
+    authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
+    let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
+    let environment = store
+        .get_org_environment(&org, &env)
+        .await
+        .map_err(org_environment_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let dto: OrgEnvironmentDto = (&environment).into();
+    Ok((
+        etag_header(&environment),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
+    ))
+}
+
+/// The `ETag` response header for `env`.
+fn etag_header(env: &OrgEnvironment) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    if let Ok(v) = axum::http::HeaderValue::from_str(&env.etag()) {
+        h.insert(axum::http::header::ETAG, v);
+    }
+    h
+}
+
+/// The whole-Environment PUT's precondition (git-bug 66cce00): `If-None-Match:
+/// *` creates only, `If-Match: <etag>` replaces only the Environment the
+/// client read. Neither: create or replace, as before. Both, or an
+/// `If-None-Match` other than `*`, is refused 400.
+fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, ApiError> {
+    let header = |name: axum::http::HeaderName| -> Result<Option<String>, ApiError> {
+        headers
+            .get(&name)
+            .map(|v| {
+                v.to_str()
+                    .map(|s| s.trim().to_string())
+                    .map_err(|_| ApiError::BadRequest(format!("`{name}` is not text")))
+            })
+            .transpose()
+    };
+    let if_match = header(axum::http::header::IF_MATCH)?;
+    let if_none_match = header(axum::http::header::IF_NONE_MATCH)?;
+    match (if_match, if_none_match) {
+        (None, None) => Ok(WritePrecondition::Any),
+        (None, Some(n)) if n == "*" => Ok(WritePrecondition::Absent),
+        (None, Some(_)) => Err(ApiError::BadRequest(
+            "`If-None-Match` takes only `*` here (create only)".into(),
+        )),
+        // A list of tags, or `*` (any stored Environment). Our tags never
+        // hold a comma, so splitting on it is exact.
+        (Some(m), None) => Ok(WritePrecondition::Matches(
+            m.split(',')
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect(),
+        )),
+        (Some(_), Some(_)) => Err(ApiError::BadRequest(
+            "send `If-Match` (replace) or `If-None-Match: *` (create), not both".into(),
+        )),
+    }
+}
+
+/// Create or replace an Environment: its display name and description.
+/// Administer on the Org
+/// (ADR-0071 §7: org admins administer Environments).
+///
+/// A create takes the same claim on the name a Duplicate holds, and is
+/// refused (409) while a Duplicate to that name is in progress: that
+/// Duplicate has checked the name is free and may be writing secrets under
+/// it, and its cleanup deletes what it wrote by name. A create is also
+/// refused (409) while secrets an earlier Environment of the name left are
+/// stored, the org's or any Project's. A replace of an existing Environment
+/// takes no claim.
+#[utoipa::path(
+    put,
+    path = "/v1/orgs/{org}/environments/{env}",
+    request_body = PutOrgEnvironmentRequest,
+    summary = "Create or replace an org Environment",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("env" = String, Path, description = "environment name"),
+        ("If-Match" = Option<String>, Header, description = "replace only the Environment whose `ETag` this is"),
+        ("If-None-Match" = Option<String>, Header, description = "`*`: create only")
+    ),
+    responses(
+        (status = 200, body = OrgEnvironmentDto, headers(
+            ("ETag" = String, description = "the Environment's entity tag as stored")
+        )),
+        (status = 400, description = "invalid name, display name or description, an unknown field, or a malformed precondition"),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "org Environments not configured"),
+        (status = 409, description = "a create while a duplicate to the name is in progress, a create over secrets an earlier environment of the name left, or a concurrent write won"),
+        (status = 412, description = "`If-Match` or `If-None-Match: *` did not hold; reload")
+    )
+)]
+pub(crate) async fn put_org_environment(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, env)): Path<(String, String)>,
+    Json(body): Json<PutOrgEnvironmentRequest>,
+) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
+    let scope = rbac_scope(&org, None);
+    let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let precondition = write_precondition(&headers)?;
+    let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
+    let now = st.clock.now().await.0;
+    let environment = OrgEnvironment {
+        org,
+        name: env,
+        display_name: normalize_display_name(body.display_name.as_deref()),
+        description: body.description.unwrap_or_default(),
+        // Ignored by the store (it keeps or defaults the stored ones): the
+        // baseline and the eligibility have their own writes, ADR-0071 §1-2.
+        protection: EnvironmentProtectionRules::default(),
+        eligibility: EnvironmentProjectEligibility::default(),
+        // Used only on create; a replace keeps the stored one.
+        created_at: now,
+        updated_at: now,
+        updated_by: principal.subject,
+    };
+    environment.validate().map_err(org_environment_api_error)?;
+    // A reserved name may not be created; an Environment that already has
+    // it (created before the rule) can still be written.
+    if let Err(reserved) = NewOrgEnvironmentName::parse(&environment.name) {
+        let exists = store
+            .get_org_environment(&environment.org, &environment.name)
+            .await
+            .map_err(org_environment_api_error)?
+            .is_some();
+        if !exists {
+            return Err(org_environment_api_error(reserved));
+        }
+    }
+    // Held through the write and released before the answer. Only a create
+    // claims: a Duplicate never writes under a name that exists.
+    let claim = match st.environment_governance.as_deref() {
+        Some(governance)
+            if store
+                .get_org_environment(&environment.org, &environment.name)
+                .await
+                .map_err(org_environment_api_error)?
+                .is_none() =>
+        {
+            let Some(claim) = governance
+                .claim_environment_name(&environment.org, &environment.name)
+                .await
+                .map_err(org_environment_api_error)?
+            else {
+                return Err(ApiError::Conflict(format!(
+                    "a duplicate to environment `{}` is in progress; retry when it has finished",
+                    environment.name
+                )));
+            };
+            Some(claim)
+        }
+        _ => None,
+    };
+    let creating = claim.is_some();
+    let stored = async {
+        // A create (the claim is held) must not take over secrets an earlier
+        // Environment of the name left behind.
+        if let (true, Some(secrets)) = (creating, st.secrets.as_deref()) {
+            refuse_leftover_secrets(secrets, &environment.org, &environment.name).await?;
+        }
+        crate::base::orgs::note_org(&st, &environment.org).await?;
+        store
+            .put_org_environment_if(&environment, &precondition)
+            .await
+            .map_err(org_environment_api_error)
+    }
+    .await;
+    release_claim(claim).await;
+    let stored = stored?;
+    let dto: OrgEnvironmentDto = (&stored).into();
+    Ok((
+        etag_header(&stored),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
+    ))
+}
+
+/// Free a handler's claim on an Environment name, and wait until it is
+/// free, before the handler answers: a caller's next request on the name
+/// must not find it still held. See [`EnvironmentNameClaim`].
+pub(crate) async fn release_claim(claim: Option<EnvironmentNameClaim>) {
+    if let Some(claim) = claim {
+        claim.release().await;
+    }
+}
+
+impl crate::base::people::ShowsPeople for EnvironmentProtectionRulesDto {
+    fn refs(&self) -> Vec<&str> {
+        self.approvers.iter().map(String::as_str).collect()
+    }
+    fn show(&mut self, people: &crate::base::people::People) {
+        people.show_all(&mut self.approvers);
+    }
+}
+
+impl crate::base::people::ShowsPeople for EffectiveProtectionDto {
+    fn refs(&self) -> Vec<&str> {
+        self.approvers.iter().map(String::as_str).collect()
+    }
+    fn show(&mut self, people: &crate::base::people::People) {
+        people.show_all(&mut self.approvers);
+    }
+}
+
+impl crate::base::people::ShowsPeople for OrgEnvironmentDto {
+    fn refs(&self) -> Vec<&str> {
+        let mut refs = self.protection.refs();
+        refs.push(&self.updated_by);
+        refs
+    }
+    fn show(&mut self, people: &crate::base::people::People) {
+        self.protection.show(people);
+        people.show_one(&mut self.updated_by);
+    }
+}
+
+impl crate::base::people::ShowsPeople for ProjectEnvironmentDto {
+    fn refs(&self) -> Vec<&str> {
+        let mut refs = self.baseline.refs();
+        refs.extend(self.overlay.refs());
+        refs.extend(self.effective.refs());
+        refs
+    }
+    fn show(&mut self, people: &crate::base::people::People) {
+        self.baseline.show(people);
+        self.overlay.show(people);
+        self.effective.show(people);
+    }
+}

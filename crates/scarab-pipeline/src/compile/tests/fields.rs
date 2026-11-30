@@ -1,0 +1,415 @@
+//! Step fields: secrets, security, placement and retention profiles.
+
+use super::{compile, errors, parse_error};
+use crate::ir::PipelineIr;
+use crate::step::{
+    default_profile, profile_named, validate_profile_registry, PlacementProfile, RetentionProfile,
+    SecretRef, MAX_STEP_TIMEOUT_SECS,
+};
+use crate::validate::checks::{mentions_shell_var, secret_env_warnings};
+use crate::validate::lint::lint;
+use serde_json::json;
+
+/// git-bug bcf2c11: `secrets:` mixes bare names (a file only) with
+/// `{ name, env: true }` entries (a file and an env var). A bare-name list
+/// serializes as it did before the map form existed.
+#[test]
+fn secrets_accept_names_and_env_entries_mixed() {
+    let ir = compile(
+        "steps:\n  - id: s\n    image: busybox\n    secrets: [DB_PASSWORD, { name: ARGOCD_AUTH_TOKEN, env: true }, { name: plain-file }]\n",
+    );
+    assert_eq!(
+        ir.steps[0].secrets,
+        vec![
+            SecretRef::file("DB_PASSWORD"),
+            SecretRef::file_and_env("ARGOCD_AUTH_TOKEN"),
+            SecretRef::file("plain-file"),
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&ir.steps[0].secrets).unwrap(),
+        json!(["DB_PASSWORD", { "name": "ARGOCD_AUTH_TOKEN", "env": true }, "plain-file"])
+    );
+    // A stored IR written with bare names reads back as file-only.
+    let old: Vec<SecretRef> = serde_json::from_value(json!(["A", "b-c"])).unwrap();
+    assert_eq!(old, vec![SecretRef::file("A"), SecretRef::file("b-c")]);
+}
+
+#[test]
+fn bad_secret_entries_are_refused() {
+    for (entry, expect) in [
+        ("forge-token", "would replace /scarab/secrets/forge-token"),
+        (
+            "forge-username",
+            "would replace /scarab/secrets/forge-username",
+        ),
+        ("\"../etc\"", "cannot be a file name"),
+        ("\"a/b\"", "cannot be a file name"),
+        ("\".hidden\"", "cannot be a file name"),
+        ("\"\"", "cannot be a file name"),
+        (
+            "{ name: db-pass, env: true }",
+            "is not an environment variable name",
+        ),
+        (
+            "{ name: SCARAB_RUN, env: true }",
+            "Scarab sets `SCARAB_RUN` itself",
+        ),
+        ("{ name: MODE, env: true }", "`env:` also sets `MODE`"),
+    ] {
+        let e = errors(&format!(
+            "steps:\n  - {{ id: s, image: busybox, env: [[MODE, x]], secrets: [{entry}] }}\n"
+        ));
+        assert!(e.iter().any(|d| d.contains(expect)), "{entry}: {e:?}");
+    }
+    let e = errors("steps:\n  - { id: s, image: busybox, secrets: [A, { name: A, env: true }] }\n");
+    assert!(
+        e.iter().any(|d| d.contains("`A` is listed more than once")),
+        "{e:?}"
+    );
+    for entry in [
+        "{ name: A, env: yes-please }",
+        "{ name: A, file: true }",
+        "{ env: true }",
+        "[A]",
+    ] {
+        parse_error(&format!(
+            "steps:\n  - {{ id: s, image: busybox, secrets: [{entry}] }}\n"
+        ));
+    }
+}
+
+/// `scarab validate` / lint: a command that reads `$NAME` for a secret
+/// that is a file only gets a warning; `env: true` and a name the
+/// command does not read get none.
+#[test]
+fn a_command_reading_a_file_only_secret_as_env_warns() {
+    let ir = compile(
+        "steps:\n  - id: s\n    image: busybox\n    secrets: [TOKEN, { name: ARGO, env: true }, OTHER]\n    command: [sh, -c, 'curl -H \"x: ${TOKEN}\" && argocd --auth $ARGO && echo $OTHERS']\n",
+    );
+    let w = secret_env_warnings(&ir);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].contains("reads `$TOKEN`") && w[0].contains("{ name: TOKEN, env: true }"),
+        "{w:?}"
+    );
+    assert!(lint(&ir).iter().any(|l| l.contains("reads `$TOKEN`")));
+    assert!(mentions_shell_var("a $TOKEN", "TOKEN"));
+    assert!(mentions_shell_var("${TOKEN:-x}", "TOKEN"));
+    assert!(!mentions_shell_var("$TOKENS ${TOKEN_2}", "TOKEN"));
+    assert!(!mentions_shell_var("cat /scarab/secrets/TOKEN", "TOKEN"));
+}
+
+/// Zero, misplaced, and duplicated values are refused at authoring time,
+/// each with its own diagnostic.
+#[test]
+fn zero_misplaced_and_duplicate_fields_are_refused() {
+    let cases = [
+        (
+            "budget: 0\nsteps: [{id: a, image: alpine}]",
+            "`budget` must be greater than zero",
+        ),
+        (
+            "concurrency: {group: ''}\nsteps: [{id: a, image: alpine}]",
+            "group must not be empty",
+        ),
+        (
+            "steps: [{id: a, image: alpine, timeout: 0}]",
+            "`timeout` must be greater than zero",
+        ),
+        (
+            "steps: [{id: a, image: alpine, gate_expires_after: 60}]",
+            "only valid on a gate step",
+        ),
+        (
+            "steps: [{id: g, gate: manual, timeout: 60}]",
+            "must not set `timeout`",
+        ),
+        (
+            "steps: [{id: g, gate: manual, gate_expires_after: 0}]",
+            "`gate_expires_after` must be greater",
+        ),
+        (
+            "steps: [{id: g, gate: manual, results: [r]}]",
+            "must not declare `results`",
+        ),
+        (
+            "steps: [{id: a, image: alpine, results: [r, r]}]",
+            "declared twice",
+        ),
+        (
+            "steps: [{id: a, image: alpine, results: ['a/b']}]",
+            "non-empty file stem",
+        ),
+    ];
+    for (yaml, want) in cases {
+        let errs = errors(yaml);
+        assert!(errs.iter().any(|e| e.contains(want)), "{yaml}: {errs:?}");
+    }
+}
+
+/// The timeout ceiling (ticket 16a7768 item 3): a step past 23h would
+/// outlive its own 24h-capped workspace drain token — refused at
+/// authoring time. The ceiling itself is valid: the token still keeps its
+/// full post-timeout grace there.
+#[test]
+fn a_timeout_past_the_drain_token_ceiling_is_refused_and_the_ceiling_is_not() {
+    let ds = errors(&format!(
+        "steps: [{{ id: a, image: busybox, timeout: {} }}]",
+        MAX_STEP_TIMEOUT_SECS + 1
+    ));
+    assert!(
+        ds.iter()
+            .any(|d| d.contains("at most") && d.contains("drain")),
+        "the refusal must say WHY (the drain credential), got: {ds:?}"
+    );
+    let ir = compile(&format!(
+        "steps: [{{ id: a, image: busybox, timeout: {MAX_STEP_TIMEOUT_SECS} }}]"
+    ));
+    assert_eq!(ir.steps[0].timeout, Some(MAX_STEP_TIMEOUT_SECS));
+}
+
+#[test]
+fn optional_name_parses_and_defaults_to_none() {
+    let named = compile(
+        r#"
+            name: Continuous Integration
+            steps:
+              - id: build
+                image: ghcr.io/acme/build@sha256:aaaa
+            "#,
+    );
+    assert_eq!(named.name.as_deref(), Some("Continuous Integration"));
+
+    let unnamed = compile(
+        r#"
+            steps:
+              - id: build
+                image: ghcr.io/acme/build@sha256:aaaa
+            "#,
+    );
+    assert_eq!(
+        unnamed.name, None,
+        "absent name → caller falls back to the file name"
+    );
+}
+
+#[test]
+fn step_security_request_parses_and_round_trips() {
+    let ir = compile(
+        r#"
+            ir_version: 1
+            steps:
+              - id: deploy
+                image: ghcr.io/acme/deployer@sha256:aaaa
+                security:
+                  run_as_root: true
+                  privileged: true
+                  add_capabilities: [NET_ADMIN]
+            "#,
+    );
+    let sec = ir.steps[0].security.as_ref().unwrap();
+    assert!(sec.run_as_root && sec.privileged);
+    assert_eq!(sec.add_capabilities, vec!["NET_ADMIN".to_string()]);
+    // A baseline step omits `security` entirely (skipped on serialize).
+    let ir2 = compile("steps: [{ id: a, image: busybox }]");
+    assert!(ir2.steps[0].security.is_none());
+    let json = serde_json::to_string(&ir2).unwrap();
+    assert!(!json.contains("security"));
+}
+
+/// git-bug 1a20384: `security.run_as_user` parses and round-trips. A
+/// non-zero uid is no grant; `0` is the `run-as-root` request.
+#[test]
+fn step_run_as_user_parses_and_zero_is_the_run_as_root_request() {
+    let ir = compile("steps: [{ id: a, image: busybox, security: { run_as_user: 1000 } }]");
+    let sec = ir.steps[0].security.as_ref().unwrap();
+    assert_eq!(sec.run_as_user, Some(1000));
+    assert!(!sec.run_as_root && !sec.runs_as_root());
+    assert!(sec.is_baseline(), "a non-zero uid is not a grant");
+    let json = serde_json::to_string(&ir).unwrap();
+    assert!(json.contains("\"run_as_user\":1000"), "{json}");
+    let back: PipelineIr = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.steps[0].security, ir.steps[0].security);
+
+    let ir = compile("steps: [{ id: a, image: busybox, security: { run_as_user: 0 } }]");
+    let sec = ir.steps[0].security.as_ref().unwrap();
+    assert!(sec.runs_as_root(), "uid 0 is root");
+    assert!(!sec.is_baseline(), "uid 0 asks for the run-as-root grant");
+
+    let err = parse_error("steps: [{ id: a, image: x, security: { run_as_user: -1 } }]");
+    assert!(!err.is_empty());
+}
+
+/// git-bug 1a20384: a non-zero `run_as_user` beside `run_as_root: true`
+/// contradicts it and does not compile; `run_as_user: 0` beside it is the
+/// same request and compiles as root. A uid on a gate does not compile.
+#[test]
+fn run_as_user_cannot_contradict_run_as_root_or_be_set_on_a_gate() {
+    let ir =
+        compile("steps: [{ id: a, image: x, security: { run_as_root: true, run_as_user: 0 } }]");
+    let sec = ir.steps[0].security.as_ref().unwrap();
+    assert!(sec.runs_as_root(), "the agreeing pair is root");
+    assert_eq!(sec.non_root_uid(), None);
+    let errs =
+        errors("steps: [{ id: a, image: x, security: { run_as_root: true, run_as_user: 1000 } }]");
+    assert!(
+        errs.iter().any(|e| e.starts_with("step `a`: ")
+            && e.contains("contradicts `security.run_as_root: true`")),
+        "{errs:?}"
+    );
+    let errs = errors("steps: [{ id: g, gate: manual, security: { run_as_user: 1000 } }]");
+    assert!(
+        errs.iter().any(|e| e.contains("must not set `security`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn placement_fields_parse_and_round_trip() {
+    let ir = compile(
+        r#"
+            ir_version: 1
+            steps:
+              - id: heavy
+                image: busybox
+                placement_profiles: [arm64, critical]
+                resources: { cpu_millis: 8000, memory_mib: 16384 }
+                k8s_overlay:
+                  spec:
+                    schedulerName: my-scheduler
+            "#,
+    );
+    let s = &ir.steps[0];
+    assert_eq!(
+        s.placement_profiles,
+        vec!["arm64".to_string(), "critical".to_string()]
+    );
+    assert_eq!(s.resources.cpu_millis, Some(8000));
+    assert_eq!(s.resources.memory_mib, Some(16384));
+    assert_eq!(
+        s.k8s_overlay.as_ref().unwrap()["spec"]["schedulerName"],
+        json!("my-scheduler")
+    );
+    // A step with no placement omits the fields on serialize.
+    let bare = compile("steps: [{ id: a, image: busybox }]");
+    let json = serde_json::to_string(&bare).unwrap();
+    assert!(!json.contains("placement_profiles"));
+    assert!(!json.contains("k8s_overlay"));
+}
+
+#[test]
+fn k8s_overlay_must_be_a_mapping() {
+    let errs = errors("steps: [{ id: a, image: busybox, k8s_overlay: [1, 2] }]");
+    assert!(errs
+        .iter()
+        .any(|e| e.contains("`k8s_overlay` must be a mapping")));
+}
+
+#[test]
+fn empty_placement_profile_name_is_rejected() {
+    let errs = errors(r#"steps: [{ id: a, image: busybox, placement_profiles: ["", "x"] }]"#);
+    assert!(errs.iter().any(|e| e.contains("empty profile name")));
+}
+
+/// ADR-0065 s2: the pipeline-level `retention_profile:` NAME rides into
+/// the IR untouched (that is how it reaches `runs.ir` for sweep-time
+/// resolution), is omitted from the serialized IR when absent, and an
+/// empty name is rejected (it would silently resolve as "no profile").
+#[test]
+fn retention_profile_rides_into_the_ir_and_an_empty_name_is_rejected() {
+    let ir = compile(
+        r#"
+            retention_profile: keep-longer
+            steps: [{ id: a, image: busybox }]
+            "#,
+    );
+    assert_eq!(ir.retention_profile.as_deref(), Some("keep-longer"));
+    let json = serde_json::to_string(&ir).unwrap();
+    assert!(
+        json.contains(r#""retention_profile":"keep-longer""#),
+        "the name must survive into the stored IR: {json}"
+    );
+    let bare = compile("steps: [{ id: a, image: busybox }]");
+    assert!(
+        !serde_json::to_string(&bare)
+            .unwrap()
+            .contains("retention_profile"),
+        "absent means absent — no null key in every stored IR"
+    );
+    let errs = errors("retention_profile: \"\"\nsteps: [{ id: a, image: busybox }]");
+    assert!(errs.iter().any(|e| e.contains("retention_profile")));
+}
+
+/// The shared named-registry machinery (ADR-0065 consequence): one
+/// helper serves both operator profile kinds — lookup, the default flag,
+/// and registry validation (empty/duplicate names, two defaults).
+#[test]
+fn the_shared_profile_registry_helper_serves_both_profile_kinds() {
+    let placement = vec![
+        PlacementProfile {
+            name: "arm64".into(),
+            default: false,
+            k8s: None,
+            registry_auth_only: false,
+        },
+        PlacementProfile {
+            name: "big".into(),
+            default: true,
+            k8s: None,
+            registry_auth_only: false,
+        },
+    ];
+    assert_eq!(
+        profile_named(&placement, "arm64").map(|p| &*p.name),
+        Some("arm64")
+    );
+    assert!(profile_named(&placement, "nope").is_none());
+    assert_eq!(default_profile(&placement).map(|p| &*p.name), Some("big"));
+    assert!(validate_profile_registry(&placement, "placement").is_ok());
+
+    let retention = vec![
+        RetentionProfile {
+            name: "keep".into(),
+            default: true,
+            ..Default::default()
+        },
+        RetentionProfile {
+            name: "keep".into(),
+            default: true,
+            ..Default::default()
+        },
+    ];
+    let err = validate_profile_registry(&retention, "retention")
+        .expect_err("duplicate names must be refused");
+    assert!(
+        err.contains("retention"),
+        "the message names the registry: {err}"
+    );
+}
+
+#[test]
+fn gate_may_not_request_security() {
+    let errs = errors(
+        r#"
+            steps:
+              - id: g
+                gate: manual
+                security: { privileged: true }
+            "#,
+    );
+    assert!(errs.iter().any(|e| e.contains("must not set `security`")));
+}
+
+#[test]
+fn empty_capability_name_is_rejected() {
+    let errs = errors(
+        r#"
+            steps:
+              - id: s
+                image: busybox
+                security: { add_capabilities: [""] }
+            "#,
+    );
+    assert!(errs.iter().any(|e| e.contains("non-empty capability")));
+}

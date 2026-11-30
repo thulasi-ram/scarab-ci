@@ -1,0 +1,435 @@
+//! A unit's redaction values: the generations of mounted values a log is
+//! redacted against, their size limits, and the automata built from them
+//! under the server-wide build budget.
+
+use std::sync::{Arc, Weak};
+
+use scarab_engine::MountedValue;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+#[cfg(test)]
+use crate::base::config::AUTOMATA_BUDGET_BYTES;
+use crate::base::redact::{Sam, Trie};
+
+/// The secret values of one unit, as its ledger holds them at generation
+/// `gen`: the union of every generation `1..=gen`. Built only from a loaded
+/// ledger (there is no empty default).
+pub struct ValueSet {
+    pub(super) gen: i64,
+    entries: Vec<MountedValue>,
+    pub(super) values: Vec<Vec<u8>>,
+    generations: Vec<LedgerGeneration>,
+    /// The bytes of `values`, added up.
+    value_bytes: usize,
+    /// The redaction automata while a reader holds them, shared with a
+    /// later load of the same generation ([`ValueSet::keep_automata_of`]).
+    cells: Arc<Cells>,
+    /// The process's limits on building and keeping automata.
+    limits: Arc<AutomataLimits>,
+}
+
+impl std::fmt::Debug for ValueSet {
+    // No value bytes: a value set is printed in traces.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValueSet")
+            .field("gen", &self.gen)
+            .field("values", &self.values.len())
+            .field("value_bytes", &self.value_bytes)
+            .finish()
+    }
+}
+
+/// The automata of a value set, held weakly: they live while a reader (a
+/// [`StreamRedactor`], a failure cause being redacted) holds them, and are
+/// freed with their share of the budget when the last one ends. The
+/// value cache keeps the values, not the automata.
+#[derive(Default)]
+struct Cells {
+    trie: tokio::sync::Mutex<Weak<Built<Trie>>>,
+    sam: tokio::sync::Mutex<Weak<Built<Sam>>>,
+}
+
+/// A built automaton and its share of the process budget, freed together.
+pub(crate) struct Built<T> {
+    pub(super) value: Arc<T>,
+    _budget: OwnedSemaphorePermit,
+}
+
+/// How many value sets the process builds automata for at once.
+pub const CONCURRENT_BUILDS: usize = 2;
+
+/// The process's limits on the redaction automata. A build first reserves
+/// the most its automata can take (52 bytes per value byte) from the
+/// budget, waiting while the budget is full, then takes one of
+/// [`CONCURRENT_BUILDS`] build slots, which bounds the memory a build uses
+/// only while it runs. Nothing is ever redacted without its automata.
+pub(crate) struct AutomataLimits {
+    /// KiB of built automata.
+    pub(super) budget: Arc<Semaphore>,
+    budget_kib: usize,
+    pub(super) builds: Semaphore,
+}
+
+impl AutomataLimits {
+    /// One of the process's automata build slots, held while a build runs.
+    async fn build_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, PrepareError> {
+        self.builds
+            .acquire()
+            .await
+            .map_err(|e| PrepareError::Build(e.to_string()))
+    }
+
+    pub(super) fn new(budget_bytes: usize) -> Self {
+        let budget_kib = budget_bytes.div_ceil(1024).max(1);
+        Self {
+            budget: Arc::new(Semaphore::new(budget_kib)),
+            budget_kib,
+            builds: Semaphore::new(CONCURRENT_BUILDS),
+        }
+    }
+
+    /// Reserve `bytes` of the budget, waiting for room. A reservation over
+    /// the whole budget takes the whole budget.
+    async fn reserve(&self, bytes: usize) -> Result<OwnedSemaphorePermit, PrepareError> {
+        let kib = bytes.div_ceil(1024).clamp(1, self.budget_kib);
+        self.budget
+            .clone()
+            .acquire_many_owned(kib as u32)
+            .await
+            .map_err(|e| PrepareError::Build(e.to_string()))
+    }
+}
+
+/// The most bytes a built trie of `n` value bytes keeps: at most `n + 1`
+/// nodes of 21 bytes (an offset, an edge byte and target, the failure
+/// link, `best` and `pend`).
+fn trie_bound(n: usize) -> usize {
+    21 * n + 64
+}
+
+/// The most bytes a built suffix automaton of `n` value bytes keeps: at
+/// most `2n` states of 8 bytes and `3n` transitions of 5.
+fn sam_bound(n: usize) -> usize {
+    31 * n + 64
+}
+
+/// One generation of a unit's ledger as loaded: the values one launch
+/// mounted, and when its minted forge tokens were revoked (so they are not
+/// revoked again).
+#[derive(Debug, Clone)]
+pub struct LedgerGeneration {
+    pub gen: i64,
+    pub revoked_at: Option<i64>,
+    pub entries: Vec<MountedValue>,
+}
+
+impl LedgerGeneration {
+    /// The minted forge tokens in this generation, once each.
+    pub fn minted_forge_tokens(&self) -> Vec<&MountedValue> {
+        minted_once(&self.entries)
+    }
+}
+
+fn minted_once(entries: &[MountedValue]) -> Vec<&MountedValue> {
+    let mut out: Vec<&MountedValue> = Vec::new();
+    for e in entries {
+        if e.kind == scarab_engine::MountedValueKind::ForgeToken
+            && e.minted == Some(true)
+            && !out.iter().any(|o| o.value == e.value)
+        {
+            out.push(e);
+        }
+    }
+    out
+}
+
+impl ValueSet {
+    /// A set of one generation `gen` holding `entries`.
+    #[cfg(test)]
+    pub(super) fn new(gen: i64, entries: Vec<MountedValue>) -> Self {
+        Self::from_generations(
+            gen,
+            vec![LedgerGeneration {
+                gen,
+                revoked_at: None,
+                entries,
+            }],
+            Arc::new(AutomataLimits::new(AUTOMATA_BUDGET_BYTES)),
+        )
+    }
+
+    pub(super) fn from_generations(
+        gen: i64,
+        generations: Vec<LedgerGeneration>,
+        limits: Arc<AutomataLimits>,
+    ) -> Self {
+        let entries: Vec<MountedValue> = generations
+            .iter()
+            .flat_map(|g| g.entries.iter().cloned())
+            .collect();
+        // One pass with a set (a `contains` per value was quadratic: 87,381
+        // distinct 3-byte values took about 30 s on an async worker). The
+        // size the cap checks is known here, before any automaton work.
+        let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+        let mut values: Vec<Vec<u8>> = Vec::new();
+        for e in &entries {
+            if !e.value.is_empty() && seen.insert(e.value.as_slice()) {
+                values.push(e.value.clone());
+            }
+        }
+        drop(seen);
+        let value_bytes = values.iter().map(Vec::len).sum();
+        Self {
+            gen,
+            entries,
+            values,
+            generations,
+            value_bytes,
+            cells: Arc::default(),
+            limits,
+        }
+    }
+
+    /// Share `other`'s automata (while a reader holds them) when it is the
+    /// same generation with the same values.
+    pub(super) fn keep_automata_of(&mut self, other: &ValueSet) {
+        if other.gen == self.gen && other.values == self.values {
+            self.cells = other.cells.clone();
+        }
+    }
+
+    /// The bytes of every value, added up.
+    pub fn value_bytes(&self) -> usize {
+        self.value_bytes
+    }
+
+    pub(super) fn check_size(&self) -> Result<(), ValuesTooLarge> {
+        if self.value_bytes > MAX_VALUE_BYTES {
+            return Err(ValuesTooLarge {
+                bytes: self.value_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Build the automata `want` asks for (trie, suffix automaton) in one
+    /// of the process's build slots: on a blocking thread when the values
+    /// are over 16 KiB, else here. A build that did not finish (a panic,
+    /// the runtime shutting down) is an error: nothing is built inline on
+    /// an async worker in its place.
+    async fn build(
+        self: &Arc<Self>,
+        want: (bool, bool),
+    ) -> Result<(Option<Trie>, Option<Sam>), PrepareError> {
+        let _slot = self.limits.build_slot().await?;
+        let build = move |values: &[Vec<u8>]| {
+            (
+                want.0.then(|| Trie::build(values)),
+                want.1.then(|| Sam::build(values)),
+            )
+        };
+        if self.value_bytes <= BUILD_INLINE_BYTES {
+            return Ok(build(&self.values));
+        }
+        let set = self.clone();
+        tokio::task::spawn_blocking(move || build(&set.values))
+            .await
+            .map_err(|e| PrepareError::Build(format!("the automata build did not finish: {e}")))
+    }
+
+    /// The trie, built (within the budget) if no reader holds it. What
+    /// [`redact_text_with`] needs.
+    pub(crate) async fn text_automaton(self: &Arc<Self>) -> Result<Arc<Built<Trie>>, PrepareError> {
+        self.check_size()?;
+        let mut cell = self.cells.trie.lock().await;
+        if let Some(t) = cell.upgrade() {
+            return Ok(t);
+        }
+        let budget = self.limits.reserve(trie_bound(self.value_bytes)).await?;
+        let (trie, _) = self.build((true, false)).await?;
+        let built = Arc::new(Built {
+            value: Arc::new(trie.expect("asked for")),
+            _budget: budget,
+        });
+        *cell = Arc::downgrade(&built);
+        Ok(built)
+    }
+
+    /// The trie and the suffix automaton, built (within the budget) if no
+    /// reader holds them. Both are reserved in one wait, so two readers
+    /// never each hold half of what they need while the budget is full.
+    pub(super) async fn stream_automata(
+        self: &Arc<Self>,
+    ) -> Result<(Arc<Built<Trie>>, Arc<Built<Sam>>), PrepareError> {
+        self.check_size()?;
+        // Always the trie's lock first, as in `text_automaton`.
+        let mut tcell = self.cells.trie.lock().await;
+        let mut scell = self.cells.sam.lock().await;
+        let (t, s) = (tcell.upgrade(), scell.upgrade());
+        if let (Some(t), Some(s)) = (&t, &s) {
+            return Ok((t.clone(), s.clone()));
+        }
+        let n = self.value_bytes;
+        let need_t = if t.is_none() { trie_bound(n) } else { 0 };
+        let need_s = if s.is_none() { sam_bound(n) } else { 0 };
+        let budget = self.limits.reserve(need_t + need_s).await?;
+        let (trie, sam) = self.build((t.is_none(), s.is_none())).await?;
+        // Each built automaton keeps its own share of the reservation, so
+        // either can be freed first.
+        let mut budget = Some(budget);
+        let t = match t {
+            Some(t) => t,
+            None => {
+                let own = if s.is_none() {
+                    let b = budget.as_mut().expect("not taken yet");
+                    let share = need_t.div_ceil(1024).min(b.num_permits());
+                    b.split(share).expect("the share is within the reservation")
+                } else {
+                    budget.take().expect("not taken yet")
+                };
+                let built = Arc::new(Built {
+                    value: Arc::new(trie.expect("asked for")),
+                    _budget: own,
+                });
+                *tcell = Arc::downgrade(&built);
+                built
+            }
+        };
+        let s = match s {
+            Some(s) => s,
+            None => {
+                let built = Arc::new(Built {
+                    value: Arc::new(sam.expect("asked for")),
+                    _budget: budget.take().expect("the rest of the reservation"),
+                });
+                *scell = Arc::downgrade(&built);
+                built
+            }
+        };
+        Ok((t, s))
+    }
+
+    /// Which automata a reader holds now: (trie, suffix automaton). Only
+    /// when no build or wait holds the cell (a locked cell panics).
+    #[cfg(test)]
+    pub(super) fn built(&self) -> (bool, bool) {
+        fn alive<T>(c: &tokio::sync::Mutex<Weak<T>>) -> bool {
+            c.try_lock()
+                .expect("no build or wait holds the cell")
+                .strong_count()
+                > 0
+        }
+        (alive(&self.cells.trie), alive(&self.cells.sam))
+    }
+
+    /// Whether `other` shares this set's automata.
+    #[cfg(test)]
+    pub(super) fn shares_automata_with(&self, other: &ValueSet) -> bool {
+        Arc::ptr_eq(&self.cells, &other.cells)
+    }
+
+    /// Each generation, oldest first.
+    pub fn generations(&self) -> &[LedgerGeneration] {
+        &self.generations
+    }
+
+    /// The oldest generation that holds `value`, if any.
+    pub fn generation_holding(&self, value: &[u8]) -> Option<i64> {
+        self.generations
+            .iter()
+            .find(|g| g.entries.iter().any(|e| e.value == value))
+            .map(|g| g.gen)
+    }
+
+    /// The ledger generation this set is.
+    pub fn gen(&self) -> i64 {
+        self.gen
+    }
+
+    /// Every value to redact.
+    pub fn values(&self) -> &[Vec<u8>] {
+        &self.values
+    }
+
+    /// Every entry, with its kind (forge tokens carry their repository and
+    /// whether they were minted).
+    pub fn entries(&self) -> &[MountedValue] {
+        &self.entries
+    }
+
+    /// The minted forge tokens in the ledger, once each: what is revoked.
+    pub fn minted_forge_tokens(&self) -> Vec<&MountedValue> {
+        minted_once(&self.entries)
+    }
+}
+
+/// The most value bytes (every value of a unit, added up) a log is
+/// redacted with. A unit over it has its log not stored
+/// ([`NotStoredReason::ValuesTooLarge`]) and its failure causes replaced
+/// with [`CAUSE_NOT_STORED`]: a value is never redacted in part.
+///
+/// Why 256 KiB: the automata keep at most 52 bytes per value byte (21 for
+/// the trie, at most 31 for the suffix automaton at 2 states and 3
+/// transitions per byte; 44 measured on random bytes), so at most 13 MiB
+/// per unit being read, and about 36 MiB while the suffix automaton is
+/// built (its lookup map). A PEM key is about 3 KiB, a kubeconfig under
+/// 10 KiB, the Mozilla CA bundle about 220 KiB.
+pub const MAX_VALUE_BYTES: usize = 256 * 1024;
+
+/// A value set over this many bytes is built on a blocking thread, not on
+/// an async worker.
+const BUILD_INLINE_BYTES: usize = 16 * 1024;
+
+/// A unit's values are over [`MAX_VALUE_BYTES`]: nothing is redacted with
+/// them and nothing they cover is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the unit's secret values are {bytes} bytes in all, over the {MAX_VALUE_BYTES} bytes a log is redacted with")]
+pub struct ValuesTooLarge {
+    pub bytes: usize,
+}
+
+/// Why a value set has no automata for a reader.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PrepareError {
+    /// Over [`MAX_VALUE_BYTES`], for every replica: the log is not stored.
+    #[error(transparent)]
+    TooLarge(#[from] ValuesTooLarge),
+    /// The build did not finish here (a panic, the runtime shutting down):
+    /// local to this replica, the read is retried.
+    #[error("{0}")]
+    Build(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use scarab_engine::MountedValue;
+
+    use super::*;
+    use scarab_engine::MountedValueKind;
+
+    /// The minted forge tokens of a ledger, once each.
+    #[test]
+    fn minted_tokens_are_listed_once() {
+        let token = |v: &str, minted| MountedValue {
+            kind: MountedValueKind::ForgeToken,
+            value: v.as_bytes().to_vec(),
+            repo: None,
+            minted: Some(minted),
+        };
+        let s = ValueSet::new(
+            2,
+            vec![
+                token("t1", true),
+                token("t2", true),
+                token("t1", true),
+                token("ll", false),
+            ],
+        );
+        let minted: Vec<_> = s
+            .minted_forge_tokens()
+            .iter()
+            .map(|m| m.value.clone())
+            .collect();
+        assert_eq!(minted, vec![b"t1".to_vec(), b"t2".to_vec()]);
+    }
+}

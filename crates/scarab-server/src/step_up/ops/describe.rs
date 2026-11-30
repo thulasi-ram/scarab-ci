@@ -1,0 +1,468 @@
+//! What the confirmation page shows of a change: an operation's summary,
+//! its body flattened to leaves, long values cut, invisible characters
+//! escaped and redacted fields hidden.
+
+use serde_json::Value;
+
+use crate::step_up::ops::{Op, OpInput, OpSummary};
+
+/// How long one rendered value may be in a summary line before it is shown
+/// as head…tail.
+const MAX_CHANGE_VALUE: usize = 200;
+
+/// How much of each end of a long value is shown.
+const CHANGE_VALUE_END: usize = 96;
+
+/// The default description: the label; the target from [`Op::target`]; one
+/// `field = value` line per body leaf (nested objects flattened to
+/// `a.b = c`, sorted, redacted fields already `(hidden)`; a key that is not
+/// plain `[A-Za-z0-9_-]+` is quoted, so `{"a.b": x}` and `{"a": {"b": y}}`
+/// never render under one path); for a URL value — however the handler's
+/// WHATWG parser would accept it spelled — the URL as the handler will use
+/// it, in full, and a `field host = …` line in its ASCII (punycode) form; and
+/// one `?key = value` line per query parameter the target does not already
+/// name. Every value is escaped ([`escape_invisible`]) so no control, bidi or
+/// invisible character reaches the human, and a long value keeps its end
+/// visible (a URL is never cut).
+pub fn describe_generic(op: &Op, input: &OpInput) -> OpSummary {
+    let target: Vec<String> = op.target.iter().filter_map(|s| input.source(s)).collect();
+    let mut changes = Vec::new();
+    if let Value::Object(map) = &input.body {
+        flatten(map, "", &mut changes);
+    }
+    let named: Vec<&str> = op
+        .target
+        .iter()
+        .filter_map(|s| s.strip_prefix("query:"))
+        .collect();
+    for (k, v) in &input.query {
+        if !named.contains(&k.as_str()) {
+            leaf_lines(&format!("?{}", render_key(k)), v, &mut changes);
+        }
+    }
+    OpSummary {
+        operation: op.label.to_string(),
+        target: escape_invisible(&target.join("/")),
+        changes,
+    }
+}
+
+/// The first 12 characters of a content hash, as refusals name a version.
+fn short_hash(h: &str) -> String {
+    h.chars().take(12).collect()
+}
+
+/// `library.install`: the library by its Pipeline name and the org,
+/// `lib:acme::scarab-libs::deploy-helm in acme`, and the version change first
+/// (`version = 5d1e0c7a9b3f → 0c4e7b2a91f5`), then the grants the new version
+/// gets from its source's trust when `carry_grants` names any
+/// (`grants carried to this version = forge_credentials`), then
+/// the full hashes. The handler puts a `fetched at = main → 1a2b3c4` line
+/// (for an upgrade, `fetched at = v1.1.0 → 9f8e7d6 to v1.2.0 → 1a2b3c4`)
+/// right after the version change, read from the stored version
+/// (`GuardCtx::require_noting`).
+pub fn describe_library_install(op: &Op, input: &OpInput) -> OpSummary {
+    let generic = describe_generic(op, input);
+    let (Some(org), Some(name)) = (input.param("org"), input.body_str("/name")) else {
+        return generic;
+    };
+    let new = input.body_str("/content_hash").unwrap_or_default();
+    let version = match input.body_str("/replaces") {
+        Some(old) => format!("version = {} → {}", short_hash(&old), short_hash(&new)),
+        None => format!("version = {} (nothing installed before)", short_hash(&new)),
+    };
+    let mut changes = vec![escape_invisible(&version)];
+    if let Some(Value::Array(grants)) = input.body.pointer("/carry_grants") {
+        if !grants.is_empty() {
+            let names: Vec<String> = grants
+                .iter()
+                .map(|g| {
+                    g.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| g.to_string())
+                })
+                .collect();
+            changes.push(escape_invisible(&format!(
+                "grants carried to this version = {}",
+                names.join(", ")
+            )));
+        }
+    }
+    changes.extend(generic.changes);
+    OpSummary {
+        operation: generic.operation,
+        target: escape_invisible(&format!("lib:{name} in {org}")),
+        changes,
+    }
+}
+
+/// `library.unyank`: the version and the org, `version 5d1e0c7a9b3f in acme`.
+pub fn describe_library_unyank(op: &Op, input: &OpInput) -> OpSummary {
+    let generic = describe_generic(op, input);
+    let (Some(org), Some(hash)) = (input.param("org"), input.param("hash")) else {
+        return generic;
+    };
+    OpSummary {
+        operation: generic.operation,
+        target: escape_invisible(&format!("version {} in {org}", short_hash(hash))),
+        changes: vec![escape_invisible(&format!("content_hash = {hash}"))],
+    }
+}
+
+/// `secret.match`: the org only. The pasted text is never part of a
+/// summary, not even redacted: nothing about it is shown, stored with the
+/// request or written to an event.
+pub fn describe_secret_match(op: &Op, input: &OpInput) -> OpSummary {
+    OpSummary {
+        operation: op.label.to_string(),
+        target: escape_invisible(input.param("org").unwrap_or_default()),
+        changes: Vec::new(),
+    }
+}
+
+/// One line per leaf of `map`, keys sorted, under `prefix`.
+fn flatten(map: &serde_json::Map<String, Value>, prefix: &str, out: &mut Vec<String>) {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    for k in keys {
+        let key = format!("{prefix}{}", render_key(k));
+        match &map[k] {
+            Value::Object(inner) if !inner.is_empty() => flatten(inner, &format!("{key}."), out),
+            Value::String(s) => leaf_lines(&key, s, out),
+            other => out.push(format!("{key} = {}", long_value(&other.to_string()))),
+        }
+    }
+}
+
+/// One path segment of a flattened key: bare when it is `[A-Za-z0-9_-]+`,
+/// else quoted (`"a.b"`, with `\` and `"` escaped) — so a key holding the
+/// `.` separator, a space (`"base_url host"`) or a leading `?` can never
+/// pass for a nested path, a host line or a query line.
+fn render_key(k: &str) -> String {
+    let bare = !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if bare {
+        k.to_string()
+    } else {
+        format!("\"{}\"", escape_invisible(k).replace('"', "\\\""))
+    }
+}
+
+/// The line(s) for one string value: a URL in full plus its host, anything
+/// else head…tail when long.
+fn leaf_lines(key: &str, v: &str, out: &mut Vec<String>) {
+    // What `normalize_connection_base_url` (and any WHATWG consumer) would
+    // accept: surrounding whitespace trimmed, the scheme in any case.
+    let trimmed = v.trim();
+    if let Ok(url) = reqwest::Url::parse(trimmed) {
+        if matches!(url.scheme(), "http" | "https") {
+            let host = url.host_str().unwrap_or_default();
+            let mut notes = Vec::new();
+            if !url.username().is_empty() || url.password().is_some() {
+                notes.push("URL carries userinfo");
+            }
+            if host.split('.').any(|l| l.starts_with("xn--")) {
+                notes.push("internationalized host: check every character");
+            }
+            let note = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join("; "))
+            };
+            out.push(format!("{key} = {}", escape_invisible(url.as_str())));
+            out.push(format!("{key} host = {}{note}", escape_invisible(host)));
+            return;
+        }
+    }
+    let lower = trimmed.get(..8).unwrap_or(trimmed).to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        // Not a URL the parser accepts (so no handler will use it), but it
+        // reads like one: still never cut, and its host still shown.
+        out.push(format!("{key} = {}", escape_invisible(v)));
+        let (host, userinfo) = url_host(trimmed);
+        let note = if userinfo {
+            " (URL carries userinfo)"
+        } else {
+            ""
+        };
+        out.push(format!("{key} host = {}{note}", escape_invisible(host)));
+    } else {
+        out.push(format!("{key} = {}", long_value(v)));
+    }
+}
+
+/// The host of an `http(s)://` URL (the authority after its last `@`, port
+/// stripped) and whether the authority carries userinfo. Parsed by hand: the
+/// fallback for a URL-looking value the WHATWG parser refuses.
+pub(crate) fn url_host(url: &str) -> (&str, bool) {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host_port, userinfo) = match authority.rsplit_once('@') {
+        Some((_, h)) => (h, true),
+        None => (authority, false),
+    };
+    let host = if host_port.starts_with('[') {
+        host_port.find(']').map_or(host_port, |i| &host_port[..=i])
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    (host, userinfo)
+}
+
+/// `v` escaped; over [`MAX_CHANGE_VALUE`] characters, its first and last
+/// [`CHANGE_VALUE_END`] characters and its length — the end of a value is
+/// where a padded host or a swapped suffix would hide.
+fn long_value(v: &str) -> String {
+    let n = v.chars().count();
+    if n <= MAX_CHANGE_VALUE {
+        return escape_invisible(v);
+    }
+    let head: String = v.chars().take(CHANGE_VALUE_END).collect();
+    let tail: String = v.chars().skip(n - CHANGE_VALUE_END).collect();
+    format!(
+        "{}…{} ({} bytes)",
+        escape_invisible(&head),
+        escape_invisible(&tail),
+        v.len()
+    )
+}
+
+/// Does `c` render as nothing, or rearrange or break the text around it?
+/// Every control (Cc), format (Cf), line- and paragraph-separator (Zl, Zp)
+/// character, plus the other default-ignorable code points (variation
+/// selectors, Hangul fillers, the combining grapheme joiner) — enumerated by
+/// hand (Unicode 15.1) rather than pulling in a Unicode-properties crate.
+/// The CLI's `sanitize` mirrors this set.
+pub fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// `s` with every [`is_invisible`] character written as `\u{XXXX}` and every
+/// `\` as `\\` — so the escaping is unambiguous (a literal `\u{202E}` typed
+/// by a user reads `\\u{202E}`, never like the real character) and what the
+/// human reads is what runs.
+pub fn escape_invisible(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if is_invisible(c) {
+            out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The marker a redacted field reads as.
+pub const HIDDEN: &str = "(hidden)";
+
+/// `body` with every pointer of `redact` replaced by [`HIDDEN`].
+pub fn redact(body: &Value, redact: &[&str]) -> Value {
+    let mut out = body.clone();
+    for ptr in redact {
+        if let Some(v) = out.pointer_mut(ptr) {
+            *v = Value::String(HIDDEN.into());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::step_up::ops::catalog::{
+        BINDING_PUT, CONNECTION_DELETE, LIBRARY_INSTALL, LIBRARY_UNYANK, RUN_READ, SECRET_DELETE,
+        SECRET_MATCH, SECRET_PUT,
+    };
+    use crate::step_up::ops::tests::input;
+    use crate::step_up::ops::OpInput;
+    use serde_json::json;
+    use serde_json::Value;
+
+    #[test]
+    fn a_redacted_field_never_reaches_the_summary() {
+        let body = json!({"org": "acme", "repo": "web", "name": "DB_PASSWORD", "value": "hunter2"});
+        let s = SECRET_PUT.summary(&input(redact(&body, SECRET_PUT.redact)));
+        assert_eq!(s.operation, "Write a secret");
+        assert_eq!(s.target, "acme/web/DB_PASSWORD");
+        let all = format!("{s:?}");
+        assert!(!all.contains("hunter2"), "{all}");
+        assert!(s.changes.contains(&"value = (hidden)".to_string()));
+    }
+
+    #[test]
+    fn a_match_check_summary_names_the_org_and_nothing_of_the_text() {
+        let i = OpInput {
+            method: "POST".into(),
+            path: "/v1/orgs/acme/secrets/match".into(),
+            params: vec![("org".into(), "acme".into())],
+            query: vec![],
+            body: redact(
+                &json!({"text": "PASTE-CANARY-1", "extra": "PASTE-CANARY-2"}),
+                SECRET_MATCH.redact,
+            ),
+        };
+        let s = SECRET_MATCH.summary(&i);
+        assert_eq!(s.operation, "Check a value against secrets");
+        assert_eq!(s.target, "acme");
+        assert!(s.changes.is_empty());
+        assert!(!format!("{s:?}").contains("PASTE-CANARY"));
+    }
+
+    #[test]
+    fn a_library_upgrade_names_the_library_and_the_version_change() {
+        let (old, new) = (
+            "5d1e0c7a9b3f".repeat(5) + "abcd",
+            "0c4e7b2a91f5".repeat(5) + "abcd",
+        );
+        let name = "acme::scarab-libs::deploy-helm";
+        let mut i = input(json!({ "name": name, "content_hash": new, "replaces": old }));
+        i.params = vec![("org".into(), "acme".into())];
+        let s = LIBRARY_INSTALL.summary(&i);
+        assert_eq!(s.operation, "Install or upgrade a library");
+        assert_eq!(s.target, "lib:acme::scarab-libs::deploy-helm in acme");
+        assert_eq!(s.changes[0], "version = 5d1e0c7a9b3f → 0c4e7b2a91f5");
+        assert!(
+            s.changes.contains(&format!("content_hash = {new}")),
+            "{:?}",
+            s.changes
+        );
+
+        assert!(
+            !s.changes.iter().any(|c| c.starts_with("grants carried")),
+            "{:?}",
+            s.changes
+        );
+
+        // An upgrade that carries a grant to the new version
+        // says so right after the version change.
+        i.body = json!({
+            "name": name,
+            "content_hash": new,
+            "replaces": old,
+            "carry_grants": ["build_sandbox", "forge_credentials", "registry_credential"]
+        });
+        let s = LIBRARY_INSTALL.summary(&i);
+        assert_eq!(
+            s.changes[1],
+            "grants carried to this version = build_sandbox, forge_credentials, registry_credential"
+        );
+
+        i.body = json!({ "name": name, "content_hash": new });
+        let s = LIBRARY_INSTALL.summary(&i);
+        assert_eq!(
+            s.changes[0],
+            "version = 0c4e7b2a91f5 (nothing installed before)"
+        );
+
+        let mut u = input(Value::Null);
+        u.params = vec![("org".into(), "acme".into()), ("hash".into(), old.clone())];
+        let s = LIBRARY_UNYANK.summary(&u);
+        assert_eq!(s.target, "version 5d1e0c7a9b3f in acme");
+        assert_eq!(s.changes, vec![format!("content_hash = {old}")]);
+    }
+
+    #[test]
+    fn long_values_are_cut_on_a_char_boundary() {
+        let body = json!({"x": "é".repeat(300)});
+        let s = describe_generic(&RUN_READ, &input(body));
+        assert!(s.changes[0].contains('…'), "{:?}", s.changes);
+        assert!(s.changes[0].ends_with("(600 bytes)"), "{:?}", s.changes);
+    }
+
+    fn changes(body: Value) -> Vec<String> {
+        describe_generic(&RUN_READ, &input(body)).changes
+    }
+
+    #[test]
+    fn a_long_url_is_shown_in_full_with_its_host() {
+        let url = format!("https://{}attacker.net/", "a".repeat(300));
+        let c = changes(json!({ "base_url": url }));
+        assert!(c[0].contains("attacker.net"), "{c:?}");
+        assert!(c
+            .iter()
+            .any(|l| l == &format!("base_url host = {}attacker.net", "a".repeat(300))));
+    }
+
+    #[test]
+    fn a_long_plain_value_keeps_its_end_visible() {
+        let v = format!("{}TAIL", "x".repeat(300));
+        let c = changes(json!({ "name": v }));
+        assert!(c[0].contains("TAIL"), "{c:?}");
+    }
+
+    #[test]
+    fn a_bidi_override_is_escaped() {
+        let c = changes(json!({ "name": "evil\u{202E}txt.exe" }));
+        assert!(c[0].contains("\\u{202E}"), "{c:?}");
+        assert!(!c[0].contains('\u{202E}'), "{c:?}");
+        let mut op_input = input(Value::Null);
+        op_input.params = vec![("org".into(), "a\u{1b}[31mb".into())];
+        let s = describe_generic(&BINDING_PUT, &op_input);
+        assert!(!s.target.contains('\u{1b}'), "{}", s.target);
+        assert!(s.target.contains("\\u{001B}"), "{}", s.target);
+    }
+
+    #[test]
+    fn userinfo_cannot_disguise_a_url_s_host() {
+        let url = format!(
+            "https://hooks.acme.example{}@evil.example/x",
+            "z".repeat(190)
+        );
+        let c = changes(json!({ "base_url": url }));
+        assert!(
+            c.iter()
+                .any(|l| l == "base_url host = evil.example (URL carries userinfo)"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn a_nested_body_is_flattened_to_its_leaves() {
+        assert_eq!(changes(json!({"a": {"b": "c"}})), vec!["a.b = c"]);
+    }
+
+    #[test]
+    fn query_parameters_are_shown_unless_the_target_names_them() {
+        let mut i = input(Value::Null);
+        i.query = vec![
+            ("org".into(), "acme".into()),
+            ("unbind_repos".into(), "true".into()),
+        ];
+        let c = describe_generic(&CONNECTION_DELETE, &i).changes;
+        assert_eq!(c, vec!["?org = acme", "?unbind_repos = true"]);
+        let c = describe_generic(&SECRET_DELETE, &i).changes;
+        assert_eq!(c, vec!["?unbind_repos = true"], "org is a target source");
+    }
+}

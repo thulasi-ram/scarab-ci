@@ -10,7 +10,7 @@
 //! (`reclaim_orphan_packs_once`, git-bug ad79c90) collects them behind its
 //! two-observation grace, at least one cadence later. This module is the ONE
 //! licensed deleter of committed pack rows — see the STOP LINE above
-//! `pack_reclaim_pass` in `workspaced.rs`.
+//! `pack_reclaim_pass` in `workspaced`.
 //!
 //! **The deletion contract** (defined by git-bug ec294b7): fence F is
 //! deletable when its run is terminal and past the pack-retention TTL and not

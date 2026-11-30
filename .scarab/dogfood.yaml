@@ -1,7 +1,7 @@
 # Kitchen-sink dogfood pipeline — a believable lint -> test -> build -> deploy
 # flow that exercises most of Scarab's authoring surface AND actually runs green
 # on this repo, so it doubles as the local dogfood target. It is also validated
-# in CI by `dogfood_sample_compiles` in crates/scarab-pipeline/src/lib.rs, so it
+# in CI by `dogfood_sample_compiles` in crates/scarab-pipeline/src/compile/tests/schema.rs, so it
 # is guaranteed to compile to IR. Read it as a tour of the DSL you can watch run.
 #
 # Every step is REAL: the commands run against this workspace, the build builds a

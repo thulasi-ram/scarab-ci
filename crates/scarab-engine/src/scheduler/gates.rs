@@ -1,0 +1,1247 @@
+//! Gates: releasing, rejecting and approving them, plugin gates, and the scheduler's
+//! evaluation of waiting gates.
+
+use super::run_status::{ensure_creation_finished, reopen};
+use super::*;
+
+/// Release a gate `step`: mark it Succeeded and resume its suspended run so the
+/// DAG continues (ADR-0008, 0011). Needs only the [`Db`] + [`Clock`] ports (no
+/// executor), so the API role calls it directly. Exactly-once — a second
+/// release finds the step already terminal (a no-op) and resumes nothing.
+///
+/// The gate must be **reached** — every need Succeeded — or this is
+/// [`RerunError::GateNotReached`]: releasing it earlier would run its
+/// dependents before, or beside, the work it guards. Its open wait is closed
+/// `Succeeded` and the verdict journalled ([`resolve_gate`]). A reached gate
+/// with **no** open Attempt — a run suspended before gate Attempts existed, or
+/// one the scheduler has not visited since its needs finished — still
+/// releases: the Attempt is minted already closed, its `started_at` derived
+/// exactly as [`wait_began_at`] would have.
+///
+/// The run reopens `Suspended → Running` only when something is runnable
+/// after the release; one that leaves only other gate waits stays suspended.
+pub async fn release_gate(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+) -> Result<(), RerunError> {
+    ensure_creation_finished(db, run).await?;
+    // The target must be a known gate step.
+    let steps = db.steps_of_run(run).await?;
+    let Some(gate) = steps.iter().find(|s| &s.step == step && s.is_gate()) else {
+        return Err(RerunError::StepNotFound(step.clone()));
+    };
+    if gate.status == StepStatus::Pending && !gate_reached(gate, &steps) {
+        return Err(RerunError::GateNotReached { step: step.clone() });
+    }
+
+    let verdict = GateVerdict {
+        passed: true,
+        reason: "released".to_string(),
+        expired: false,
+    };
+    // Already resolved (or never gated) — exactly-once: do not resume again.
+    if !resolve_gate(db, clock, run, gate, &verdict, None, None, None).await? {
+        return Ok(());
+    }
+    reopen_if_runnable(db, clock, run).await
+}
+
+/// Reject gate `step`: fail its wait **with a reason** (slice b, criterion 3;
+/// ADR-0070 §9 "a rejected approval asks again"). Returns whether this call
+/// resolved it (`false`: a racing resolver got there first).
+///
+/// Any gate kind can be rejected ([`RerunError::NotARejectableGate`] for a
+/// plain step). Only while it waits: `Pending`
+/// ([`RerunError::GateNotPending`]) and reached
+/// ([`RerunError::GateNotReached`]).
+///
+/// The wait's Attempt fails with [`FailureKind::Gate`] and the detail
+/// `rejected by {by}: {reason}`; `GateResolved { passed: false, reason, by }`
+/// and `StepTransitioned → Failed` are journalled. The gate's dependents are
+/// Skipped on the next pass and the Run settles `Failed` — a verdict, never
+/// `DeadLettered`, never auto-retried. The wait's approvals stay in the log;
+/// a [`retry_step`] of the gate opens a new wait with a fresh clock and none
+/// of them.
+pub async fn reject_gate(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    by: &str,
+    reason: &str,
+    via: Option<DelegationTrail>,
+) -> Result<bool, RerunError> {
+    ensure_creation_finished(db, run).await?;
+    let steps = db.steps_of_run(run).await?;
+    let Some(gate) = steps.iter().find(|s| &s.step == step) else {
+        return Err(RerunError::StepNotFound(step.clone()));
+    };
+    if !matches!(
+        gate.gate_kind.as_deref(),
+        Some("manual") | Some("timer") | Some("external") | Some("plugin")
+    ) {
+        return Err(RerunError::NotARejectableGate(step.clone()));
+    }
+    if gate.status != StepStatus::Pending {
+        return Err(RerunError::GateNotPending {
+            step: step.clone(),
+            status: gate.status,
+        });
+    }
+    if !gate_reached(gate, &steps) {
+        return Err(RerunError::GateNotReached { step: step.clone() });
+    }
+    let verdict = GateVerdict {
+        passed: false,
+        reason: reason.to_string(),
+        expired: false,
+    };
+    let resolved = resolve_gate(
+        db,
+        clock,
+        run,
+        gate,
+        &verdict,
+        Some(by.to_string()),
+        via,
+        None,
+    )
+    .await?;
+    if resolved {
+        reopen_if_runnable(db, clock, run).await?;
+    }
+    Ok(resolved)
+}
+
+/// A plugin's answer to one of its gates (ADR-0076 §7).
+#[derive(Debug, Clone)]
+pub struct PluginGateVerdict {
+    /// `true` releases the gate with `outputs`; `false` fails it with
+    /// `reason`.
+    pub passed: bool,
+    /// Why the gate failed (required, already bounded, when `passed` is
+    /// false).
+    pub reason: Option<String>,
+    /// The outputs of a release, checked here against what the gate
+    /// declares.
+    pub outputs: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Why a plugin's answer to a gate was not taken (ADR-0076 §7).
+#[derive(Debug, thiserror::Error)]
+pub enum PluginGateError {
+    /// No such gate for this releaser: an unknown step, a gate of another
+    /// kind (a manual gate never takes a plugin's answer), or a plugin gate
+    /// another installation releases. One answer for all of them, so a
+    /// plugin learns nothing about gates that are not its own.
+    #[error("no such plugin gate")]
+    NotFound,
+    /// The gate is not waiting on this answer: not reached, already
+    /// resolved, or `attempt` is not its open wait (superseded or retried).
+    #[error("the gate is not waiting on this answer: {0}")]
+    NotWaiting(String),
+    /// The wait passed its `gate_expires_after`; the scheduler fails it.
+    #[error("the gate expired {0}s after its needs finished; it can no longer be released")]
+    Expired(i64),
+    /// The outputs do not match what the gate declares.
+    #[error("{0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
+/// Whether `step` of `run` is a gate of kind `plugin` that `releaser`
+/// (`plugin:<installation>`) releases (ADR-0076 §7). The caller decides
+/// this before any other check on the gate, and answers "no such gate" when
+/// it is false, so a plugin learns nothing about gates that are not its own:
+/// not their kind, state, expiry, library or Environment. The caller checks
+/// the Run's org.
+pub async fn releases_plugin_gate(
+    db: &dyn Db,
+    run: &RunId,
+    step: &StepId,
+    releaser: &str,
+) -> Result<bool, DbError> {
+    let is_plugin_gate = db
+        .steps_of_run(run)
+        .await?
+        .iter()
+        .any(|s| &s.step == step && s.gate_kind.as_deref() == Some("plugin"));
+    Ok(is_plugin_gate && db.gate_releaser(run, step).await?.as_deref() == Some(releaser))
+}
+
+/// Resolve plugin gate `step` of `run` as `releaser` (`plugin:<installation>`)
+/// answering its wait `attempt` (ADR-0076 §7). The machine path: no
+/// approval, no step-up. Taken only when the gate is of kind `plugin`, names
+/// `releaser`, is reached and still waits on `attempt`, and has not passed
+/// its expiry; a release's outputs must be exactly what the gate declares,
+/// of their types. The verdict is journalled `by` the releaser and fenced on
+/// `attempt`, so an answer to a superseded or retried wait is dropped.
+/// Returns whether this call resolved the gate (`false`: a racing resolver
+/// got there first). The caller checks the Run's org.
+pub async fn resolve_plugin_gate(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    releaser: &str,
+    attempt: &AttemptId,
+    verdict: PluginGateVerdict,
+) -> Result<bool, PluginGateError> {
+    let steps = db.steps_of_run(run).await?;
+    let Some(gate) = steps
+        .iter()
+        .find(|s| &s.step == step && s.gate_kind.as_deref() == Some("plugin"))
+    else {
+        return Err(PluginGateError::NotFound);
+    };
+    if !releases_plugin_gate(db, run, step, releaser).await? {
+        return Err(PluginGateError::NotFound);
+    }
+    if gate.status != StepStatus::Pending {
+        return Err(PluginGateError::NotWaiting(format!(
+            "it is {:?}",
+            gate.status
+        )));
+    }
+    if !gate_reached(gate, &steps) {
+        return Err(PluginGateError::NotWaiting("it is not reached yet".into()));
+    }
+    let open = open_gate_attempt(gate)
+        .ok_or_else(|| PluginGateError::NotWaiting("it has no open wait".into()))?;
+    if &open.id != attempt {
+        return Err(PluginGateError::NotWaiting(format!(
+            "its open wait is `{}`, not `{}`",
+            open.id.0, attempt.0
+        )));
+    }
+    let now = clock.now().await;
+    let expiry = db
+        .run_ir(run)
+        .await?
+        .as_ref()
+        .and_then(|ir| crate::render::ir_step(ir, step))
+        .and_then(|s| s.get("gate_expires_after"))
+        .and_then(|t| t.as_i64());
+    if let Some(secs) = expiry {
+        if now.0 >= open.started_at.0.saturating_add(secs.saturating_mul(1000)) {
+            return Err(PluginGateError::Expired(secs));
+        }
+    }
+    let (reason, outputs) = if verdict.passed {
+        let declared = crate::render::gate_declared_outputs(db, run, step)
+            .await?
+            .ok_or(PluginGateError::NotFound)?;
+        let outputs = scarab_pipeline::check_gate_outputs(&declared, &verdict.outputs)
+            .map_err(PluginGateError::Invalid)?;
+        (format!("released by {releaser}"), Some(outputs))
+    } else {
+        let reason = verdict
+            .reason
+            .filter(|r| !r.trim().is_empty())
+            .ok_or_else(|| PluginGateError::Invalid("a fail needs a reason".into()))?;
+        (reason, None)
+    };
+    let res = GateResolution {
+        passed: verdict.passed,
+        reason,
+        expired: false,
+        by: Some(releaser.to_string()),
+        via: None,
+        fence: Some(attempt.clone()),
+        legacy_started_at: now,
+        at: now,
+        outputs,
+    };
+    let resolved = db.resolve_gate_wait(run, step, &res).await?.is_some();
+    if resolved {
+        reopen_if_runnable(db, clock, run)
+            .await
+            .map_err(|e| match e {
+                RerunError::Db(e) => PluginGateError::Db(e),
+                other => PluginGateError::NotWaiting(other.to_string()),
+            })?;
+    }
+    Ok(resolved)
+}
+
+/// Store `releaser`'s note on plugin gate `step` of `run`: why its open wait
+/// `attempt` is not answered yet (git-bug 9f76ee1). The same ownership and
+/// wait checks as [`resolve_plugin_gate`] (a gate that is not the caller's
+/// is [`PluginGateError::NotFound`]; a closed or superseded wait is
+/// [`PluginGateError::NotWaiting`]), and nothing else: a note never moves
+/// the gate. The caller checks the Run's org and the note's size.
+pub async fn note_plugin_gate(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    releaser: &str,
+    attempt: &AttemptId,
+    note: &str,
+) -> Result<(), PluginGateError> {
+    let steps = db.steps_of_run(run).await?;
+    let Some(gate) = steps
+        .iter()
+        .find(|s| &s.step == step && s.gate_kind.as_deref() == Some("plugin"))
+    else {
+        return Err(PluginGateError::NotFound);
+    };
+    if !releases_plugin_gate(db, run, step, releaser).await? {
+        return Err(PluginGateError::NotFound);
+    }
+    if gate.status != StepStatus::Pending || !gate_reached(gate, &steps) {
+        return Err(PluginGateError::NotWaiting("it has no open wait".into()));
+    }
+    let open = open_gate_attempt(gate)
+        .ok_or_else(|| PluginGateError::NotWaiting("it has no open wait".into()))?;
+    if &open.id != attempt {
+        return Err(PluginGateError::NotWaiting(format!(
+            "its open wait is `{}`, not `{}`",
+            open.id.0, attempt.0
+        )));
+    }
+    let now = clock.now().await;
+    if !db.set_gate_wait_note(run, step, attempt, note, now).await? {
+        return Err(PluginGateError::NotWaiting("it has no open wait".into()));
+    }
+    Ok(())
+}
+
+/// Reopen a `Suspended` run once something besides gate waits is outstanding
+/// (a gate just resolved). A run that still has only gate waits stays
+/// suspended — it bills no budget — and the next tick reopens it if needed.
+async fn reopen_if_runnable(db: &dyn Db, clock: &dyn Clock, run: &RunId) -> Result<(), RerunError> {
+    if db.run_status(run).await? == Some(RunStatus::Suspended)
+        && !only_waits_outstanding(&db.steps_of_run(run).await?)
+    {
+        reopen(db, clock, run, RunStatus::Suspended, RunStatus::Running).await?;
+    }
+    Ok(())
+}
+
+/// Is gate `gate` **reached** — has every one of its needs Succeeded?
+fn gate_reached(gate: &StepRun, steps: &[StepRun]) -> bool {
+    gate.needs.iter().all(|n| {
+        steps
+            .iter()
+            .any(|s| &s.step == n && s.status == StepStatus::Succeeded)
+    })
+}
+
+/// How one gate wait resolved (slice b, criterion 3).
+struct GateVerdict {
+    /// `true` → the gate step goes `Succeeded`; `false` → `Failed` with
+    /// [`FailureKind::Gate`].
+    passed: bool,
+    /// The human line journalled on `GateResolved` (and, on a failure, the
+    /// Attempt's `failure_detail`).
+    reason: String,
+    /// The failure is a `gate_expires_after` deadline — also emit the legacy
+    /// `GateExpired` fact.
+    expired: bool,
+}
+
+/// Whether `step`, a Step of a stored IR read as JSON, is a Fork Run approval
+/// gate (ADR-0086 §9): an `origin` link of that kind. Never an Environment
+/// approval gate (`StepSpec::counts_as_environment_approval_gate`).
+pub(super) fn is_fork_run_approval_gate(step: &serde_json::Value) -> bool {
+    step.get("origin")
+        .and_then(|o| o.as_array())
+        .into_iter()
+        .flatten()
+        .any(|link| {
+            link.get("kind").and_then(|k| k.as_str())
+                == Some(scarab_pipeline::FORK_RUN_APPROVAL_GATE_KIND)
+        })
+}
+
+/// A gate's settings that live only in the run's IR (see
+/// `Scheduler::gate_settings`).
+#[derive(Debug, Clone, Default)]
+struct GateSettings {
+    /// `gate_expires_after`, seconds.
+    expires_after_secs: Option<i64>,
+    /// A `manual` gate that may be an Environment approval gate (ADR-0078):
+    /// marked one, or of a Run created before the mark existed, and never a
+    /// Fork Run approval gate. Its approvals may have met the rules with a
+    /// wait timer still running.
+    environment_approval: bool,
+}
+
+/// The gate's open wait: its last Attempt while that Attempt is still
+/// `Running`. A gate's step status stays `Pending` while it waits, so the open
+/// Attempt — not the status — is what distinguishes "waiting" from "not yet
+/// reached". `None` for a non-gate step.
+pub(super) fn open_gate_attempt(step: &StepRun) -> Option<&Attempt> {
+    if !step.is_gate() {
+        return None;
+    }
+    step.attempts
+        .last()
+        .filter(|a| a.outcome == AttemptOutcome::Running)
+}
+
+/// Is `kind` a **re-arm** of gate `step` — the boundary between two wait
+/// episodes? The gate itself went back to `Pending` (a Retry/Rerun of a
+/// resolved gate), its still-open Attempt was superseded (a Rerun of an
+/// upstream, or of the gate, while it waited), or a Rerun named it in its
+/// invalidation set — which also covers a gate that was reached but had no
+/// Attempt yet, so neither of the other two was written for it.
+fn is_gate_rearm(kind: &EventPayload, step: &StepId) -> bool {
+    match kind {
+        EventPayload::StepTransitioned {
+            step: s,
+            to: StepStatus::Pending,
+            ..
+        } => s == step,
+        EventPayload::AttemptSuperseded { step: s, .. } => s == step,
+        EventPayload::RunRerunRequested { invalidated, .. } => invalidated.contains(step),
+        _ => false,
+    }
+}
+
+/// The distinct principals who approved gate `step` **in its current wait**,
+/// in approval order (ADR-0037; ADR-0070 §9 "a rejected approval asks
+/// again"). Only `GateApproved` events appended after the gate's latest re-arm
+/// count — by event *position*, never by time, so two facts in the same
+/// millisecond still order correctly. An approval given to a wait that expired
+/// and was retried does not carry into the retry.
+///
+/// The single definition both the engine's dedup and the server's quorum read.
+pub fn gate_approvers(events: &[EventKind], step: &StepId) -> Vec<String> {
+    let from = events
+        .iter()
+        .rposition(|e| is_gate_rearm(&e.kind, step))
+        .map_or(0, |i| i + 1);
+    let mut seen: Vec<String> = Vec::new();
+    for e in &events[from..] {
+        if let EventPayload::GateApproved { step: s, by, .. } = &e.kind {
+            if s == step && !seen.contains(by) {
+                seen.push(by.clone());
+            }
+        }
+    }
+    seen
+}
+
+/// What an Environment approval gate's current wait recorded when its
+/// approvals met the Environment's rules (ADR-0078 §4): see
+/// [`EventPayload::EnvironmentApprovalMet`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentApproval {
+    pub approvers: Vec<String>,
+    pub required: Option<u32>,
+    /// Unix ms: the earliest the gate releases.
+    pub release_at: i64,
+}
+
+/// The latest [`EnvironmentApproval`] of gate `step` since its latest re-arm
+/// (so of its current wait, or of the wait that released it), by event
+/// position like [`gate_approvers`]. `None` when its approvals have not met
+/// the rules in that wait, or it released before this record existed.
+pub fn environment_approval_met(
+    events: &[EventKind],
+    step: &StepId,
+) -> Option<EnvironmentApproval> {
+    let from = events
+        .iter()
+        .rposition(|e| is_gate_rearm(&e.kind, step))
+        .map_or(0, |i| i + 1);
+    events[from..].iter().rev().find_map(|e| match &e.kind {
+        EventPayload::EnvironmentApprovalMet {
+            step: s,
+            approvers,
+            required,
+            release_at,
+        } if s == step => Some(EnvironmentApproval {
+            approvers: approvers.clone(),
+            required: *required,
+            release_at: *release_at,
+        }),
+        _ => None,
+    })
+}
+
+/// When gate `step` last passed: the time of its latest `GateResolved {
+/// passed: true }`, or of a `GateReleased` journalled before verdicts were.
+/// `None` when it never passed.
+pub fn gate_released_at(events: &[EventKind], step: &StepId) -> Option<Timestamp> {
+    events.iter().rev().find_map(|e| match &e.kind {
+        EventPayload::GateResolved {
+            step: s,
+            passed: true,
+            ..
+        }
+        | EventPayload::GateReleased { step: s }
+            if s == step =>
+        {
+            Some(e.at)
+        }
+        _ => None,
+    })
+}
+
+/// When gate `gate`'s current wait began — the per-gate clock start (slice b,
+/// criterion 3), never later than `now`: the later of
+///
+/// - its needs' finishes, taken **per need**: each need's latest finish
+///   (`StepTransitioned → Succeeded`, `GateReleased`, or
+///   `GateResolved { passed: true }`) since that need's own latest re-arm to
+///   `Pending`. A need with no such finish in the log — it is Succeeded in
+///   the rows, but its finish event was never written (a crash between a CAS
+///   and its journal) — counts as `now`, so the clock can only ever start
+///   late, never early: a wait is never shortened;
+/// - the latest **re-arm** of the gate itself (see [`is_gate_rearm`]), so a
+///   Retry/Rerun starts a fresh clock;
+/// - for a gate with **no** needs only, the run's first `→ Running`.
+///
+/// A pure function of the event log, computed once when the gate's Attempt
+/// is minted and then frozen on `Attempt::started_at` — so it survives a
+/// crash and is identical on every re-tick. `now` when the log holds none of
+/// these (a hand-seeded run).
+pub fn wait_began_at(events: &[EventKind], gate: &StepRun, now: Timestamp) -> Timestamp {
+    let mut first_running: Option<i64> = None;
+    let mut rearmed: Option<i64> = None;
+    let mut finished: HashMap<&StepId, Option<i64>> =
+        gate.needs.iter().map(|n| (n, None)).collect();
+    for e in events {
+        let at = e.at.0;
+        match &e.kind {
+            EventPayload::RunTransitioned {
+                to: RunStatus::Running,
+                ..
+            } => {
+                first_running.get_or_insert(at);
+            }
+            EventPayload::StepTransitioned {
+                step,
+                to: StepStatus::Succeeded,
+                ..
+            }
+            | EventPayload::GateReleased { step }
+            | EventPayload::GateResolved {
+                step, passed: true, ..
+            } => {
+                if let Some(f) = finished.get_mut(step) {
+                    *f = Some(f.map_or(at, |l| l.max(at)));
+                }
+            }
+            // A need re-armed: its earlier finish belongs to an earlier episode.
+            EventPayload::StepTransitioned {
+                step,
+                to: StepStatus::Pending,
+                ..
+            } => {
+                if let Some(f) = finished.get_mut(step) {
+                    *f = None;
+                }
+            }
+            _ => {}
+        }
+        if is_gate_rearm(&e.kind, &gate.step) {
+            rearmed = Some(rearmed.map_or(at, |l| l.max(at)));
+        }
+    }
+    let needs_finished = if gate.needs.is_empty() {
+        first_running
+    } else if finished.values().any(Option::is_none) {
+        Some(now.0)
+    } else {
+        finished.values().flatten().copied().max()
+    };
+    let start = match (needs_finished, rearmed) {
+        (Some(f), Some(r)) => f.max(r),
+        (Some(t), None) | (None, Some(t)) => t,
+        (None, None) => now.0,
+    };
+    Timestamp(start.min(now.0))
+}
+
+/// Resolve gate `gate` per `verdict` — the ONE place a gate wait ends, shared
+/// by the scheduler's per-gate evaluation (`fence = Some(open attempt)`) and
+/// the API's [`release_gate`] / [`reject_gate`] (`fence = None`). A thin
+/// wrapper over [`Db::resolve_gate_wait`], which does all of it in one
+/// transaction: close the wait's Attempt (or, unfenced with none open, mint
+/// one already closed), CAS the gate `Pending → Succeeded|Failed`, and journal
+/// [`gate_resolution_events`](crate::gate_resolution_events). A racing
+/// resolver, a superseded or cancelled fence, or a gate no longer `Pending`
+/// writes nothing.
+///
+/// Returns whether this call resolved it.
+#[allow(clippy::too_many_arguments)] // the verdict's arguments plus who decided and how
+async fn resolve_gate(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    gate: &StepRun,
+    verdict: &GateVerdict,
+    by: Option<String>,
+    via: Option<DelegationTrail>,
+    fence: Option<AttemptId>,
+) -> Result<bool, DbError> {
+    let now = clock.now().await;
+    // Only an unfenced resolve can mint a closed Attempt; it gets the clock
+    // start the scheduler would have frozen on the wait.
+    let legacy_started_at = match fence {
+        Some(_) => now,
+        None => wait_began_at(&db.events(run).await?, gate, now),
+    };
+    let res = GateResolution {
+        passed: verdict.passed,
+        reason: verdict.reason.clone(),
+        expired: verdict.expired,
+        by,
+        via,
+        fence,
+        legacy_started_at,
+        at: now,
+        outputs: None,
+    };
+    Ok(db.resolve_gate_wait(run, &gate.step, &res).await?.is_some())
+}
+
+/// Close a gate's still-open wait as `Superseded` (no Pod to tear down — a
+/// gate launches none). Used when the wait's premise is gone: an upstream (or
+/// the gate itself) was re-armed while it waited. The `AttemptSuperseded`
+/// event is a re-arm boundary ([`is_gate_rearm`]), so the next wait is a new
+/// Attempt with a fresh clock and its own approvals. It is appended in the
+/// same transaction, and only when this call closed the wait: `false` means
+/// the wait had already ended (a concurrent resolve or cancel).
+pub(super) async fn supersede_gate_attempt(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    attempt: &AttemptId,
+    by: Option<&str>,
+    via: Option<&DelegationTrail>,
+) -> Result<bool, DbError> {
+    let now = clock.now().await;
+    let event = EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::AttemptSuperseded {
+            step: step.clone(),
+            attempt: attempt.clone(),
+            by: by.map(str::to_string),
+            via: via.cloned(),
+        },
+        at: now,
+    };
+    db.close_running_attempt(run, step, attempt, AttemptOutcome::Superseded, Some(&event))
+        .await
+}
+
+/// Stamp a cancelled gate's open wait `Cancelled`, so a gate cancelled while
+/// waiting never shows a forever-`running` Attempt. A no-op for a non-gate or
+/// a gate with no open wait. Call it AFTER the step's cancel CAS: it reads the
+/// Attempts fresh, so a wait minted concurrently (before the CAS — the mint
+/// holds the step row) is seen and closed, and one attempted after it finds
+/// the gate `Cancelled` and mints nothing.
+pub(super) async fn cancel_open_gate_attempt(
+    db: &dyn Db,
+    run: &RunId,
+    step: &StepRun,
+) -> Result<(), DbError> {
+    if !step.is_gate() {
+        return Ok(());
+    }
+    let attempts = db.attempts_of_step(run, &step.step).await?;
+    if let Some(a) = attempts
+        .last()
+        .filter(|a| a.outcome == AttemptOutcome::Running)
+    {
+        db.close_running_attempt(run, &step.step, &a.id, AttemptOutcome::Cancelled, None)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The reason journalled on `StepSkipped` for a gate whose dependents have all
+/// finished, so its verdict can no longer change the Run (git-bug 2c37802).
+pub const GATE_NO_LONGER_NEEDED: &str = "no longer needed: every step that needs it has finished";
+
+/// Whether gate `step`'s current `Skipped` is the "no longer needed" skip:
+/// its latest move to `Skipped` is the one journalled with a `StepSkipped`
+/// carrying [`GATE_NO_LONGER_NEEDED`], and no re-arm follows it. A re-arm is
+/// a transition to `Pending`, or a rerun whose `invalidated` names the gate.
+/// A later skip without a `StepSkipped` (a dead upstream) is not this skip.
+fn skipped_as_unneeded(events: &[EventKind], step: &StepId) -> bool {
+    // The unneeded skip journals `StepSkipped` and then its transition, so a
+    // transition to `Skipped` is that skip only when the step's previous
+    // event is that `StepSkipped`.
+    let mut skipped_without_reason = false;
+    for e in events.iter().rev() {
+        match &e.kind {
+            EventPayload::StepSkipped { step: s, reason } if s == step => {
+                return reason == GATE_NO_LONGER_NEEDED;
+            }
+            EventPayload::StepTransitioned { step: s, to, .. } if s == step => {
+                if skipped_without_reason || *to != StepStatus::Skipped {
+                    return false;
+                }
+                skipped_without_reason = true;
+            }
+            EventPayload::RunRerunRequested { invalidated, .. } if invalidated.contains(step) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Suspend predicate (slice b, criterion 3): the run may suspend iff at least
+/// one step is **waiting** — a gate that is Pending with every need
+/// Succeeded — no step is `Ready`/`Running`, and every other non-terminal
+/// step is transitively behind a waiting one. A step held for any other
+/// reason — a `uses:` readiness hold, a Pending step a dead upstream will
+/// Skip next pass — keeps the run `Running`: only a gate wait is a
+/// near-zero-cost durable wait (re-evaluated every pass, Suspended or not).
+pub(super) fn only_waits_outstanding(steps: &[StepRun]) -> bool {
+    let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
+    let succeeded = |id: &StepId| by_id.get(id).map(|s| s.status) == Some(StepStatus::Succeeded);
+    let waiting: std::collections::HashSet<&StepId> = steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Pending && s.needs.iter().all(succeeded) && s.is_gate())
+        .map(|s| &s.step)
+        .collect();
+    if waiting.is_empty() {
+        return false;
+    }
+    let mut memo: HashMap<&StepId, bool> = HashMap::new();
+    for s in steps {
+        if s.status.is_terminal() || waiting.contains(&s.step) {
+            continue;
+        }
+        if s.status != StepStatus::Pending {
+            return false; // Ready or Running: real work is in flight.
+        }
+        if !behind_waiting_gate(&s.step, &by_id, &waiting, &mut memo) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Is `id` transitively behind a waiting gate — some need is one, or is a
+/// non-terminal step that itself is? Memoised; a (never-valid) cycle reads as
+/// "not behind", which keeps the run Running rather than wrongly suspending.
+fn behind_waiting_gate<'a>(
+    id: &'a StepId,
+    by_id: &HashMap<&'a StepId, &'a StepRun>,
+    waiting: &std::collections::HashSet<&'a StepId>,
+    memo: &mut HashMap<&'a StepId, bool>,
+) -> bool {
+    if let Some(&b) = memo.get(id) {
+        return b;
+    }
+    memo.insert(id, false);
+    let Some(step) = by_id.get(id).copied() else {
+        return false;
+    };
+    let behind = step.needs.iter().any(|n| {
+        waiting.contains(n)
+            || by_id.get(n).is_some_and(|ns| {
+                !ns.status.is_terminal() && behind_waiting_gate(&ns.step, by_id, waiting, memo)
+            })
+    });
+    memo.insert(id, behind);
+    behind
+}
+
+/// Record a single approval against a `manual` gate `step` by principal `by`
+/// (ADR-0037). This is **append-only**: it emits a [`GateApproved`] event and
+/// does *not* transition the step or resume the run — accumulation toward a
+/// quorum and the decision to [`release_gate`] belong to the policy layer
+/// (the server, which knows the environment's approver rules).
+///
+/// Idempotent per `(step, by)`: a repeat approval from the same principal is a
+/// no-op, so a retried request never inflates the approver count.
+///
+/// [`GateApproved`]: EventPayload::GateApproved
+pub async fn record_gate_approval(
+    db: &dyn Db,
+    clock: &dyn Clock,
+    run: &RunId,
+    step: &StepId,
+    by: &str,
+    via: Option<DelegationTrail>,
+) -> Result<(), RerunError> {
+    ensure_creation_finished(db, run).await?;
+    // The target must be a known step (404 otherwise) ...
+    let steps = db.steps_of_run(run).await?;
+    let Some(gate) = steps.iter().find(|s| &s.step == step) else {
+        return Err(RerunError::StepNotFound(step.clone()));
+    };
+    // ... that is a `manual` gate (timer/external gates are released by other
+    // means, ADR-0034). A step that exists but isn't a manual gate is a
+    // distinct 409, not a 404.
+    if gate.gate_kind.as_deref() != Some("manual") {
+        return Err(RerunError::NotAManualGate(step.clone()));
+    }
+    // ... and is currently awaiting approval. A skipped/cancelled/failed/
+    // already-released gate is terminal and cannot be reopened; recording an
+    // approval on it would forge a phantom `GateApproved` while releasing
+    // nothing. Reject
+    // so the API returns 409 and the durable log stays honest.
+    if gate.status != StepStatus::Pending {
+        return Err(RerunError::GateNotPending {
+            step: step.clone(),
+            status: gate.status,
+        });
+    }
+    // ... and is reached: an approval counts toward a wait, and there is no
+    // wait until every need has Succeeded.
+    if !gate_reached(gate, &steps) {
+        return Err(RerunError::GateNotReached { step: step.clone() });
+    }
+
+    // Best-effort dedup: skip if this principal already approved this gate's
+    // CURRENT wait (an approval of an earlier, expired-then-retried wait does
+    // not count — [`gate_approvers`]). The authoritative dedup is
+    // distinct-subject counting at read time, so a race here is harmless — it
+    // can only append a duplicate the reader collapses.
+    let already = gate_approvers(&db.events(run).await?, step)
+        .iter()
+        .any(|b| b == by);
+    if already {
+        return Ok(());
+    }
+
+    let now = clock.now().await;
+    db.append_event(&EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::GateApproved {
+            step: step.clone(),
+            by: by.to_string(),
+            via,
+        },
+        at: now,
+    })
+    .await?;
+    Ok(())
+}
+
+impl<'a> Scheduler<'a> {
+    /// Evaluate **every** reached gate of `run` against its own clock (slice b,
+    /// criterion 3) — called at the top of admission for a Running *and* a
+    /// Suspended run, replacing the run-level `suspended_at` arithmetic (which
+    /// found ONE gate and timed it from when the whole run suspended).
+    ///
+    /// For each `Pending` gate:
+    ///
+    /// - **not reached** (a need is not Succeeded) — nothing to do, except
+    ///   closing a stale open Attempt left by a re-arm of its upstream (its
+    ///   wait's premise is gone; the next wait is a new Attempt);
+    /// - **reached** — ensure it has an open Attempt (mint `a{n}` with
+    ///   `started_at` = [`wait_began_at`], frozen), then ask
+    ///   [`gate_verdict`](Self::gate_verdict) and, on a decision, resolve it
+    ///   via the shared exactly-once path.
+    ///
+    /// A terminal gate is never re-evaluated. The gate step stays `Pending`
+    /// throughout its wait.
+    pub(super) async fn evaluate_waiting_gates(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+    ) -> Result<(), SchedulerError> {
+        let steps = self.db.steps_of_run(run).await?;
+        if !steps
+            .iter()
+            .any(|s| s.is_gate() && s.status == StepStatus::Pending)
+        {
+            return Ok(());
+        }
+        let status_by_id: HashMap<&StepId, StepStatus> =
+            steps.iter().map(|s| (&s.step, s.status)).collect();
+        // The event log is read at most once per pass, and only to mint; the
+        // IR at most once, and only once a reached gate needs its settings.
+        let mut events: Option<Vec<EventKind>> = None;
+        let mut settings: Option<HashMap<String, GateSettings>> = None;
+        for gate in steps
+            .iter()
+            .filter(|s| s.is_gate() && s.status == StepStatus::Pending)
+        {
+            let reached = gate
+                .needs
+                .iter()
+                .all(|d| status_by_id.get(d).copied() == Some(StepStatus::Succeeded));
+            if !reached {
+                if let Some(a) = open_gate_attempt(gate) {
+                    supersede_gate_attempt(self.db, self.clock, run, &gate.step, &a.id, None, None)
+                        .await?;
+                }
+                continue;
+            }
+            let attempt = match open_gate_attempt(gate) {
+                Some(a) => a.clone(),
+                None => {
+                    if events.is_none() {
+                        events = Some(self.db.events(run).await?);
+                    }
+                    let now = self.clock.now().await;
+                    let started = wait_began_at(events.as_deref().unwrap_or_default(), gate, now);
+                    // `None`: the gate left `Pending` under us (a release, a
+                    // reject, a cancel) — nothing to wait on.
+                    match self
+                        .db
+                        .open_gate_wait(leader, run, &gate.step, started, now)
+                        .await?
+                    {
+                        Some(a) => a,
+                        None => continue,
+                    }
+                }
+            };
+            // A plugin gate's inputs render once, when it is reached
+            // (ADR-0076 §7), and are stored on this wait before the plugin
+            // can list it. One that does not render fails the gate with the
+            // reason.
+            if gate.gate_kind.as_deref() == Some("plugin")
+                && self
+                    .db
+                    .gate_wait_inputs(run, &gate.step, &attempt.id)
+                    .await?
+                    .is_none()
+            {
+                match crate::render::render_gate_inputs(self.db, run, &gate.step, &gate.needs)
+                    .await?
+                {
+                    Ok(inputs) => {
+                        self.db
+                            .set_gate_wait_inputs(leader, run, &gate.step, &attempt.id, &inputs)
+                            .await?;
+                    }
+                    Err(reason) => {
+                        let verdict = GateVerdict {
+                            passed: false,
+                            reason: format!("its inputs do not render: {reason}"),
+                            expired: false,
+                        };
+                        resolve_gate(
+                            self.db,
+                            self.clock,
+                            run,
+                            gate,
+                            &verdict,
+                            None,
+                            None,
+                            Some(attempt.id.clone()),
+                        )
+                        .await?;
+                        continue;
+                    }
+                }
+            }
+            if settings.is_none() {
+                settings = Some(self.gate_settings(run).await?);
+            }
+            let gate_settings = settings
+                .as_ref()
+                .and_then(|m| m.get(gate.step.0.as_str()).cloned())
+                .unwrap_or_default();
+            // An Environment approval gate whose approvals met the rules
+            // before its wait timer ran out (ADR-0078 §4): when it may
+            // release.
+            let approval_release_at = if gate_settings.environment_approval {
+                if events.is_none() {
+                    events = Some(self.db.events(run).await?);
+                }
+                environment_approval_met(events.as_deref().unwrap_or_default(), &gate.step)
+                    .map(|m| m.release_at)
+            } else {
+                None
+            };
+            let now = self.clock.now().await;
+            if let Some(mut verdict) = self
+                .gate_verdict(
+                    run,
+                    gate,
+                    &attempt,
+                    &gate_settings,
+                    approval_release_at,
+                    now,
+                )
+                .await?
+            {
+                // A pass is the executor's to refuse (ADR-0076 §6: a gate
+                // from a yanked library version), as a launch is: the gate
+                // fails with the reason instead of releasing.
+                if verdict.passed {
+                    if let Some(refusal) = self.executor.gate_refusal(gate).await? {
+                        verdict = GateVerdict {
+                            passed: false,
+                            reason: format!("the gate cannot release: {refusal}"),
+                            expired: false,
+                        };
+                    }
+                }
+                // Fenced on THIS wait: a wait superseded or cancelled since the
+                // snapshot takes no verdict.
+                resolve_gate(
+                    self.db,
+                    self.clock,
+                    run,
+                    gate,
+                    &verdict,
+                    None,
+                    None,
+                    Some(attempt.id.clone()),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gates whose verdict can no longer change the Run (git-bug 2c37802).
+    ///
+    /// - In a Run that already has a failure (a Step `Failed` or
+    ///   `Cancelled`), a `Pending` gate (waiting, or not yet reached) with at
+    ///   least one dependent, all of them terminal, ends `Skipped` with the
+    ///   reason [`GATE_NO_LONGER_NEEDED`]; its open wait, if any, is closed
+    ///   `Cancelled`. No approval can matter, so the Run settles Failed at
+    ///   once. A leaf gate (no dependents) keeps waiting: its verdict is the
+    ///   Run's outcome. So does a gate whose dependents are terminal only
+    ///   because `when:` excluded them, in a Run with no failure: it is a
+    ///   sign-off, and someone is asked (git-bug 0130969).
+    /// - A gate skipped that way goes back to `Pending` once a dependent is
+    ///   no longer terminal (a rerun of the failed sibling re-armed it), so
+    ///   the dependent waits on the gate again instead of being skipped for
+    ///   a gate nobody refused. A gate `Skipped` for any other reason (a dead
+    ///   upstream, a `when:` exclusion) is left alone.
+    pub(super) async fn settle_unneeded_gates(&self, run: &RunId) -> Result<(), SchedulerError> {
+        let steps = self.db.steps_of_run(run).await?;
+        if !steps.iter().any(StepRun::is_gate) {
+            return Ok(());
+        }
+        let run_has_failure = steps
+            .iter()
+            .any(|s| matches!(s.status, StepStatus::Failed | StepStatus::Cancelled));
+        let mut events: Option<Vec<EventKind>> = None;
+        for gate in steps.iter().filter(|s| s.is_gate()) {
+            let mut dependents = steps.iter().filter(|s| s.needs.contains(&gate.step));
+            let Some(first) = dependents.next() else {
+                continue; // a leaf gate: its verdict is the outcome
+            };
+            let all_finished =
+                first.status.is_terminal() && dependents.all(|d| d.status.is_terminal());
+            match gate.status {
+                StepStatus::Pending if all_finished && run_has_failure => {
+                    let now = self.clock.now().await;
+                    let cancelled = AttemptStamp::Outcome(AttemptOutcome::Cancelled);
+                    let stamp = open_gate_attempt(gate).map(|a| (&a.id, &cancelled));
+                    let journal = [
+                        EventPayload::StepSkipped {
+                            step: gate.step.clone(),
+                            reason: GATE_NO_LONGER_NEEDED.to_string(),
+                        },
+                        EventPayload::StepTransitioned {
+                            step: gate.step.clone(),
+                            from: StepStatus::Pending,
+                            to: StepStatus::Skipped,
+                        },
+                    ]
+                    .map(|kind| event(run, kind, now));
+                    // Fenced on the Attempt read: a wait opened or closed
+                    // since is a Conflict, and the next pass decides again.
+                    match self
+                        .db
+                        .commit_step_transition(
+                            run,
+                            &gate.step,
+                            StepStatus::Pending,
+                            StepStatus::Skipped,
+                            AttemptFrontier::Is(gate.attempts.last().map(|a| &a.id)),
+                            stamp,
+                            &journal,
+                            &[],
+                        )
+                        .await
+                    {
+                        Ok(()) | Err(DbError::Conflict) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                StepStatus::Skipped if !all_finished => {
+                    if events.is_none() {
+                        events = Some(self.db.events(run).await?);
+                    }
+                    if skipped_as_unneeded(events.as_deref().unwrap_or_default(), &gate.step) {
+                        self.transition_step(
+                            run,
+                            &gate.step,
+                            StepStatus::Skipped,
+                            StepStatus::Pending,
+                        )
+                        .await?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The decision, if any, for a waiting gate at `now` — measured from ITS
+    /// Attempt's frozen `started_at`, never from the run's suspension.
+    ///
+    /// 1. The kind's own verdict first (so a timer that elapses at the same
+    ///    instant as its deadline passes): `timer` passes at
+    ///    `started_at + gate_after`. `manual` and `external` pass only by an
+    ///    explicit [`release_gate`] — except an Environment approval gate
+    ///    whose approvals already met the rules, which passes at
+    ///    `approval_release_at`, when its wait timer runs out (ADR-0078 §4).
+    ///    A `deployment` gate — possible only in a
+    ///    Run created before ADR-0074 removed the Deployment record — fails
+    ///    at once, its reason saying why: nothing can pass it any more.
+    /// 2. Then **expiry**, for any kind with `gate_expires_after`: failed at
+    ///    `started_at + gate_expires_after`.
+    async fn gate_verdict(
+        &self,
+        run: &RunId,
+        gate: &StepRun,
+        attempt: &Attempt,
+        settings: &GateSettings,
+        approval_release_at: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Option<GateVerdict>, SchedulerError> {
+        let started = attempt.started_at.0;
+        match gate.gate_kind.as_deref() {
+            Some("manual") => {
+                if approval_release_at.is_some_and(|at| now.0 >= at) {
+                    return Ok(Some(GateVerdict {
+                        passed: true,
+                        reason: "approved; the Environment's wait timer ran out".to_string(),
+                        expired: false,
+                    }));
+                }
+            }
+            Some("timer") => {
+                if let Some(wait_secs) = self.db.gate_timer_seconds(run, &gate.step).await? {
+                    if now.0 >= started.saturating_add(wait_secs.saturating_mul(1000)) {
+                        return Ok(Some(GateVerdict {
+                            passed: true,
+                            reason: format!(
+                                "timer elapsed ({wait_secs}s after its needs finished)"
+                            ),
+                            expired: false,
+                        }));
+                    }
+                }
+            }
+            Some("deployment") => {
+                return Ok(Some(GateVerdict {
+                    passed: false,
+                    reason: "this gate waited on the Deployment record, which Scarab no \
+                             longer keeps (ADR-0074); wait for your CD tool in a step instead"
+                        .to_string(),
+                    expired: false,
+                }));
+            }
+            _ => {}
+        }
+        if let Some(expiry_secs) = settings.expires_after_secs {
+            if now.0 >= started.saturating_add(expiry_secs.saturating_mul(1000)) {
+                return Ok(Some(GateVerdict {
+                    passed: false,
+                    reason: format!("not released within {expiry_secs}s of its needs finishing"),
+                    expired: true,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every gate's opt-in `gate_expires_after` (seconds) from the stored IR,
+    /// keyed by step id — one IR read for all of a pass's gates.
+    async fn gate_settings(
+        &self,
+        run: &RunId,
+    ) -> Result<HashMap<String, GateSettings>, SchedulerError> {
+        let Some(ir) = self.db.run_ir(run).await? else {
+            return Ok(HashMap::new());
+        };
+        Ok(ir
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let id = s.get("id").and_then(|i| i.as_str())?;
+                let settings = GateSettings {
+                    expires_after_secs: s
+                        .get("gate_expires_after")
+                        .and_then(|t| t.as_u64())
+                        .map(|secs| secs as i64),
+                    environment_approval: s.get("gate").and_then(|g| g.as_str()) == Some("manual")
+                        && s.get("environment_approval_gate").and_then(|m| m.as_bool())
+                            != Some(false)
+                        && !is_fork_run_approval_gate(s),
+                };
+                Some((id.to_string(), settings))
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(kind: EventPayload) -> EventKind {
+        event(&RunId("r".into()), kind, Timestamp(0))
+    }
+
+    fn unneeded_skip(gate: &StepId) -> [EventKind; 2] {
+        [
+            ev(EventPayload::StepSkipped {
+                step: gate.clone(),
+                reason: GATE_NO_LONGER_NEEDED.to_string(),
+            }),
+            ev(EventPayload::StepTransitioned {
+                step: gate.clone(),
+                from: StepStatus::Pending,
+                to: StepStatus::Skipped,
+            }),
+        ]
+    }
+
+    /// Review CC-5 (git-bug 2c37802): a rerun re-arms the gate through
+    /// `RunRerunRequested` alone, and a dead upstream then skips it with no
+    /// `StepSkipped`. That latest skip is not the "no longer needed" one, so
+    /// the gate is not re-armed for it (a spurious Skipped→Pending pair).
+    #[test]
+    fn only_the_latest_skip_counts_as_unneeded() {
+        let gate = StepId("approve".into());
+        let mut events = unneeded_skip(&gate).to_vec();
+        assert!(skipped_as_unneeded(&events, &gate));
+
+        events.push(ev(EventPayload::RunRerunRequested {
+            target: StepId("build".into()),
+            invalidated: vec![StepId("build".into()), gate.clone()],
+            by: None,
+            widened: vec![],
+            via: None,
+        }));
+        assert!(!skipped_as_unneeded(&events, &gate), "a rerun re-armed it");
+
+        events.push(ev(EventPayload::StepTransitioned {
+            step: gate.clone(),
+            from: StepStatus::Pending,
+            to: StepStatus::Skipped,
+        }));
+        assert!(
+            !skipped_as_unneeded(&events, &gate),
+            "a dead upstream skipped it"
+        );
+
+        events.extend(unneeded_skip(&gate));
+        assert!(skipped_as_unneeded(&events, &gate));
+    }
+}

@@ -1,0 +1,381 @@
+//! Teardown intents: cancelling the units of cancelled and superseded attempts
+//! until they are gone.
+
+use super::*;
+
+/// What one pass of a teardown message over its units reached (git-bug
+/// f22056d; review correctness LOW `cancel_until_gone`). A genuine failure
+/// outranks a unit still terminating, which outranks every unit gone.
+enum TeardownPass {
+    /// Every unit is gone: the message is retired.
+    Gone,
+    /// Every cancel was delivered, but the unit behind this handle is still
+    /// terminating (a k8s Pod in its grace): retried, not a failure.
+    StillTerminating(String),
+    /// A named attempt has no unit recorded yet, but its launch intent (this
+    /// key) is still pending — a unit may be being created right now:
+    /// retried, not a failure.
+    Launching(String),
+    /// A cancel (or a shared-service teardown) the backend refused.
+    Failed(ExecError),
+}
+
+impl TeardownPass {
+    /// Fold one unit's [`Scheduler::cancel_until_gone`] answer in.
+    fn absorb(&mut self, unit: Result<bool, ExecError>, handle: &ExecHandle) {
+        match unit {
+            Ok(true) => {}
+            Ok(false) => {
+                if matches!(self, Self::Gone) {
+                    *self = Self::StillTerminating(handle.0.clone());
+                }
+            }
+            Err(e) => *self = Self::Failed(e),
+        }
+    }
+
+    /// Fold in an attempt whose launch (intent `launch`) is still in flight.
+    fn launching(&mut self, launch: &str) {
+        if matches!(self, Self::Gone) {
+            *self = Self::Launching(launch.to_string());
+        }
+    }
+}
+
+impl<'a> Scheduler<'a> {
+    /// Drain cancel-teardown intents (ADR-0054): every [`CANCEL_ATTEMPT`]
+    /// tears down exactly the attempts it names
+    /// ([`drain_attempt_teardowns`](Self::drain_attempt_teardowns)), and
+    /// every [`CANCEL_SERVICES`] (and a legacy [`CANCEL_RUN`]) the cancelled
+    /// Run's shared services (ADR-0058),
+    /// which are not steps and so are reached by no attempt intent and by no
+    /// later tick. A message is retired only once everything it names reached
+    /// the desired end state; a genuinely failed teardown is retried rather
+    /// than silently orphaning the unit (see
+    /// [`settle_teardown`](Self::settle_teardown)).
+    ///
+    /// Nothing here reads "the step's latest attempt" at drain time (red team
+    /// R2-E1): a cancel's intent still pending when the Run is rerun would
+    /// otherwise tear down the rerun's fresh, live attempt.
+    pub async fn reconcile_cancellations(&self) -> Result<(), SchedulerError> {
+        self.drain_attempt_teardowns(CANCEL_ATTEMPT).await?;
+        // The services intent's own kind first, then `cancel_run`: an older
+        // binary's null-payload cancel, or a services row written before
+        // CANCEL_SERVICES existed (git-bug aaa559c). One body serves both.
+        let mut msgs = self
+            .db
+            .claim_outbox(
+                &self.owner,
+                Some(CANCEL_SERVICES),
+                self.cfg.outbox_batch,
+                self.cfg.outbox_visibility_ms,
+            )
+            .await?;
+        msgs.extend(
+            self.db
+                .claim_outbox(
+                    &self.owner,
+                    Some(CANCEL_RUN),
+                    self.cfg.outbox_batch,
+                    self.cfg.outbox_visibility_ms,
+                )
+                .await?,
+        );
+        for msg in msgs {
+            // Per-MESSAGE fault isolation (ADR-0059): the body's own `?` sites
+            // (the db reads) would otherwise abort the whole tick for every run,
+            // and a permanently failing one — a poison row — would stall the
+            // fleet on every cycle forever.
+            let processed = async {
+                let mut outcome = TeardownPass::Gone;
+                // Rolling upgrade: a `cancel_run` written by an older binary
+                // has a `null` payload and was its cancel's ONLY teardown of
+                // step units. Honour it for what that cancel provably stopped
+                // — attempts stamped `Cancelled` — never an attempt still
+                // `Running` (a rerun's), which is what made the run-scoped
+                // drain unsafe. Every Cancelled attempt, not only the latest:
+                // a rerun admitted before this drain makes a2 the latest, and
+                // the cancelled a1 was then never torn down (git-bug
+                // aaa559c). A Cancelled attempt of an earlier cancel costs one
+                // idempotent cancel of a unit already gone.
+                if msg.payload.is_null() {
+                    for step in self.db.steps_of_run(&msg.run).await? {
+                        for a in step
+                            .attempts
+                            .iter()
+                            .filter(|a| a.outcome == AttemptOutcome::Cancelled)
+                        {
+                            if let Some(h) =
+                                self.db.attempt_handle(&msg.run, &step.step, &a.id).await?
+                            {
+                                let h = ExecHandle(h);
+                                let gone = self.cancel_until_gone(&h).await;
+                                outcome.absorb(gone, &h);
+                            }
+                        }
+                    }
+                }
+                // Run-scoped shared services (ADR-0058) are NOT steps — they
+                // live in `run_services`, not `steps_of_run` — so no attempt
+                // intent reaches them. Without this an operator cancel tore
+                // down every step Pod and left the run's services running
+                // forever: `reconcile_services`' terminal-teardown arm only
+                // visits runs in the ACTIVE set, and a cancelled run has
+                // already left it, so no later tick would collect them. The
+                // concurrency auto-cancel (`cancel_run`) also tries
+                // `teardown_services` inline, once, and writes this same
+                // intent so a failed try is retried here.
+                //
+                // Deliberately not that helper: it `?`s on an executor error,
+                // which would abort the message body and fall through to
+                // `abandon_poison_message`, bypassing `settle_teardown` — the
+                // accounting that retries a genuinely failed teardown. Folding
+                // the error into `outcome` keeps the promise in this function's
+                // doc comment.
+                //
+                // Take-scoped (git-bug 8335544): once the Run is live again
+                // (rerun), only the Takes this cancel stopped are torn down;
+                // a later Take is the rerun's own. A Run still terminal keeps
+                // nothing alive, so every Take goes — which also covers a
+                // rerun that birthed a Take between the cancel's read and its
+                // commit. A payload without `through_take` (an older binary)
+                // keeps the old run-wide drain.
+                let through_take = msg.payload.get("through_take").and_then(|t| t.as_i64());
+                let reopened = self
+                    .db
+                    .run_status(&msg.run)
+                    .await?
+                    .is_some_and(|s| !s.is_terminal());
+                for svc in self.db.run_services(&msg.run).await? {
+                    if svc.status.is_terminal() {
+                        continue;
+                    }
+                    if reopened && through_take.is_some_and(|t| svc.take > t) {
+                        continue;
+                    }
+                    if let Some(h) = &svc.handle {
+                        if let Err(e) = self.executor.teardown_service(&ExecHandle(h.clone())).await
+                        {
+                            // Leave the row non-terminal so the retried message
+                            // re-attempts it. Marking `TornDown` optimistically
+                            // would lose the Pod permanently — the very bug this
+                            // closes, just moved.
+                            outcome.absorb(Err(e), &ExecHandle(h.clone()));
+                            continue;
+                        }
+                    }
+                    self.db
+                        .set_run_service(
+                            None,
+                            &msg.run,
+                            svc.take,
+                            &svc.name,
+                            crate::ServiceStatus::TornDown,
+                            None,
+                        )
+                        .await?;
+                }
+                self.settle_teardown(&msg, outcome).await
+            }
+            .await;
+            if let Err(e) = processed {
+                self.abandon_poison_message(&msg, &e).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Drain supersede-teardown intents (ADR-0056 amendment): a Rerun re-armed
+    /// in-flight descendants, so each superseded attempt's Pod is cancelled
+    /// (SIGTERM + grace) to stop it orphaning. Scoped to the named attempts —
+    /// the run stays alive and the re-armed steps relaunch under fresh fences.
+    pub async fn reconcile_supersessions(&self) -> Result<(), SchedulerError> {
+        self.drain_attempt_teardowns(SUPERSEDE_TEARDOWN).await
+    }
+
+    /// Drain one kind of attempt-scoped teardown ([`CANCEL_ATTEMPT`],
+    /// [`SUPERSEDE_TEARDOWN`]): tear down the unit of each attempt the
+    /// payload names — exactly those, never another attempt of the same step
+    /// — until every one is gone.
+    ///
+    /// An attempt with no recorded handle has no unit yet. It is gone only if
+    /// its launch can no longer create one: while its `launch:` intent is
+    /// still pending a launch may be creating the unit right now (its
+    /// still-wanted check passed before the cancel), so the teardown is
+    /// retried until the launch settles — after which the handle is recorded
+    /// (and torn down here) or the launch was refused. Retired early as
+    /// "gone", the teardown ended while that launch went on to create a live
+    /// Pod (red team A2, R2-E2b).
+    async fn drain_attempt_teardowns(&self, kind: &str) -> Result<(), SchedulerError> {
+        let msgs = self
+            .db
+            .claim_outbox(
+                &self.owner,
+                Some(kind),
+                self.cfg.outbox_batch,
+                self.cfg.outbox_visibility_ms,
+            )
+            .await?;
+        for msg in msgs {
+            // Per-MESSAGE fault isolation (ADR-0059). A malformed payload is the
+            // sharp case: `BadPayload` is permanent, so propagating it aborted
+            // every later run's tick on this and every future cycle — one
+            // un-deserializable row could wedge the whole fleet indefinitely.
+            let processed = async {
+                let payload: AttemptTeardown = serde_json::from_value(msg.payload.clone())
+                    .map_err(|e| SchedulerError::BadPayload(e.to_string()))?;
+                // Tear down every named unit, remembering whether any cancel
+                // genuinely failed (an already-gone unit is `Ok`). A later
+                // reconcile re-cancels the already-gone ones harmlessly and
+                // retries only those still up.
+                let mut outcome = TeardownPass::Gone;
+                for item in payload.attempts {
+                    let step = StepId(item.step);
+                    let attempt = AttemptId(item.attempt);
+                    match self.db.attempt_handle(&msg.run, &step, &attempt).await? {
+                        Some(h) => {
+                            let h = ExecHandle(h);
+                            let gone = self.cancel_until_gone(&h).await;
+                            outcome.absorb(gone, &h);
+                        }
+                        None => {
+                            let launch = launch_key(&msg.run, &step, &attempt);
+                            if self.db.outbox_key_pending(&launch).await? {
+                                outcome.launching(&launch);
+                            }
+                        }
+                    }
+                }
+                self.settle_teardown(&msg, outcome).await
+            }
+            .await;
+            if let Err(e) = processed {
+                self.abandon_poison_message(&msg, &e).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancel the unit behind `handle` and answer whether it is **gone**
+    /// ([`Executor::torn_down`]), so a teardown message is retired only then
+    /// (git-bug f22056d). While it is still terminating (`Ok(false)`: a k8s
+    /// Pod in its grace) the message stays pending through the same retry
+    /// and poison ceiling as a failed cancel: a unit that never goes is
+    /// abandoned with a `TeardownAbandoned` diagnostic after
+    /// [`MAX_DELIVERY_ATTEMPTS`]. `Err` is a
+    /// cancel (or check) the backend genuinely refused.
+    async fn cancel_until_gone(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        self.executor.cancel(handle).await?;
+        self.executor.torn_down(handle).await
+    }
+
+    /// Count one failed *processing* attempt of a teardown message and, at
+    /// [`MAX_DELIVERY_ATTEMPTS`], retire it as poison with a diagnostic on the
+    /// run's event log (ADR-0047's ceiling, ADR-0059's isolation).
+    ///
+    /// Distinct from [`settle_teardown`](Self::settle_teardown), which handles
+    /// the *cancel outcome*: this is for errors in the surrounding work (a db
+    /// read, an un-deserializable payload). Like `settle_teardown` it never
+    /// touches the run's own state — teardown is resource hygiene, and fencing
+    /// already keeps durable state correct whether or not a stale Pod dies. The
+    /// `?` sites here are deliberate: failing to *record* a failure is
+    /// infrastructural, not per-run poison (ADR-0059 decision 2).
+    async fn abandon_poison_message(
+        &self,
+        msg: &OutboxMessage,
+        e: &SchedulerError,
+    ) -> Result<(), SchedulerError> {
+        let failures = self.db.record_outbox_failure(msg.id).await?;
+        if failures >= MAX_DELIVERY_ATTEMPTS {
+            self.db.dead_letter_outbox(msg.id).await?;
+            let now = self.clock.now().await;
+            self.append(
+                &msg.run,
+                EventPayload::Raw(serde_json::json!({
+                    "event": "TeardownAbandoned",
+                    "outbox_kind": msg.kind,
+                    "outbox_id": msg.id.0,
+                    "reason": format!(
+                        "teardown message could not be processed {MAX_DELIVERY_ATTEMPTS} times \
+                         and was abandoned; the backend unit may be orphaned (fencing keeps run \
+                         state correct): {e}"
+                    ),
+                })),
+                now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Retire a Pod-teardown outbox message iff the teardown reached its desired
+    /// end state, otherwise leave it to be retried — closing the orphan-Pod leak
+    /// (git-bug fd6e6d4). Shared by [`reconcile_cancellations`](Self::reconcile_cancellations)
+    /// and [`reconcile_supersessions`](Self::reconcile_supersessions).
+    ///
+    /// `cancel` returns `Ok` both when it tore the Pod down AND when the Pod was
+    /// already gone (the k8s adapter folds a `404` into `Ok`; the local backend
+    /// `Ok`s an absent process) — either way the goal (no live Pod) is met, so
+    /// the message is dispatched. A genuine `Err` (a transient k8s API error /
+    /// throttling — the Pod may still be running) must NOT retire the message:
+    /// leaving it un-dispatched lets a later reconcile re-serve it once the claim
+    /// lease lapses and retry the teardown, rather than discarding the failure
+    /// and orphaning the Pod. The retry rides the same delivery-attempt/poison
+    /// ceiling as launch intents (ADR-0047): at [`MAX_DELIVERY_ATTEMPTS`] the
+    /// message dead-letters (stops redelivering) and a diagnostic lands on the
+    /// run's event log, so an unreachable backend can't spin teardown forever.
+    /// A unit that is merely still terminating ([`TeardownPass::StillTerminating`])
+    /// is retried the same way, and its diagnostic says so rather than calling
+    /// it a failed teardown. Teardown is idempotent, so a redelivery after a partial success re-cancels
+    /// the already-gone Pods harmlessly. The run's own state is never touched —
+    /// this is pure resource hygiene; fencing already keeps the durable state
+    /// correct whether or not the stale Pod dies.
+    async fn settle_teardown(
+        &self,
+        msg: &OutboxMessage,
+        outcome: TeardownPass,
+    ) -> Result<(), SchedulerError> {
+        let why = match outcome {
+            TeardownPass::Gone => {
+                self.db.mark_dispatched(msg.id).await?;
+                return Ok(());
+            }
+            // Every cancel was delivered; the unit is just not gone yet. Not
+            // a failed teardown, but it rides the same ceiling so that it
+            // stays bounded — and if it never goes, the diagnostic says what
+            // was actually observed.
+            TeardownPass::StillTerminating(handle) => format!(
+                "`{handle}` was still terminating after {MAX_DELIVERY_ATTEMPTS} checks — every \
+                 cancel was accepted, but the backend never reported the unit gone (a \
+                 termination grace longer than the retry window, or an unreachable node); \
+                 the teardown is abandoned, so the unit may still be running (fencing keeps run state correct)"
+            ),
+            TeardownPass::Launching(launch) => format!(
+                "`{launch}` was still pending after {MAX_DELIVERY_ATTEMPTS} checks — an attempt \
+                 to tear down had no unit recorded while its launch could still create one; \
+                 the teardown is abandoned, so a unit that launch creates may run on (fencing keeps run state correct)"
+            ),
+            TeardownPass::Failed(e) => format!(
+                "Pod teardown failed {MAX_DELIVERY_ATTEMPTS} times and was abandoned; the \
+                 backend unit may be orphaned (fencing keeps run state correct): {e}"
+            ),
+        };
+        let failures = self.db.record_outbox_failure(msg.id).await?;
+        if failures >= MAX_DELIVERY_ATTEMPTS {
+            self.db.dead_letter_outbox(msg.id).await?;
+            let now = self.clock.now().await;
+            self.append(
+                &msg.run,
+                EventPayload::Raw(serde_json::json!({
+                    "event": "TeardownAbandoned",
+                    "outbox_kind": msg.kind,
+                    "outbox_id": msg.id.0,
+                    "reason": why,
+                })),
+                now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}

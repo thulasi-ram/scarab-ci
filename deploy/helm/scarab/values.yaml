@@ -1,5 +1,5 @@
 # Default values for the scarab chart.
-# Every stanza maps to scarab-server's env-driven config (see crates/scarab-server/src/base/config.rs).
+# Every stanza maps to scarab-server's env-driven config (see crates/scarab-server/src/base/config/).
 
 image:
   repository: ghcr.io/thulasi-ram/scarab-server

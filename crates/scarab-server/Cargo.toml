@@ -42,7 +42,7 @@ sha2 = { workspace = true }
 # ledgers) live in the control plane's Postgres and the Depot reads/writes
 # them directly — connects yes, migrates never. The control-plane roles keep
 # going through `scarab-db-postgres`; this is the data plane's own, deliberately
-# thin, SQL surface (`workspaced.rs` only).
+# thin, SQL surface (`workspaced` only).
 sqlx = { workspace = true }
 # git-bug cba7165: the Depot's warm-tier LRU key is the file's mtime, and a
 # warm HIT refreshes it (coarsely, at most once per grain) via `utimensat` —

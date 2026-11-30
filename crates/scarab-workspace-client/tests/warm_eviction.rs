@@ -24,7 +24,7 @@ mod common;
 
 const SECRET: &[u8] = b"warm-eviction-secret";
 
-/// The real router on a real port — the same shape as `drain_roundtrip.rs`'s
+/// The real router on a real port — the same shape as `drain_roundtrip/`'s
 /// harness, minus the counting middleware, plus direct access to the warm
 /// tempdir (the sweep's territory) and the pool (the sweep's classifier).
 struct Harness {

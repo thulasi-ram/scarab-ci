@@ -6,7 +6,7 @@
 //! the file A produced. Also covers per-path publishing (`outputs:`, ADR-0007):
 //! pruning a snapshot to the declared paths, its order-independence, and its
 //! fail-closed diagnostics. The real cluster path (init-container fetch +
-//! egress snapshot) lives in `scarab-executor-k8s/tests/cluster.rs`.
+//! egress snapshot) lives in `scarab-executor-k8s/tests/cluster/`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -81,7 +81,7 @@ async fn output_workspace_flows_to_dependent_input() {
 }
 
 // The real cluster path (init container fetches the input snapshot, egress
-// snapshots the output) lives in `scarab-executor-k8s/tests/cluster.rs` —
+// snapshots the output) lives in `scarab-executor-k8s/tests/cluster/` —
 // `workspace_flows_from_a_to_b_through_the_cas` and friends, run by the `kind`
 // CI tier. An empty placeholder used to sit here claiming build_pod still needed
 // that wiring; it has been wired since, so the placeholder was a lie.

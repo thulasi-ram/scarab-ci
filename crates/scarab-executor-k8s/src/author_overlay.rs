@@ -26,7 +26,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{list_merge, ListMerge, MergeAt, STEP_CONTAINER};
+use crate::names::STEP_CONTAINER;
+use crate::strategic_merge::{list_merge, ListMerge, MergeAt};
 
 /// Every field an author's `k8s_overlay` may set, with the reason it is safe.
 /// A listed field takes any value beneath it (a few have extra checks, in

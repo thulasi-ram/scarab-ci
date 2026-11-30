@@ -1,0 +1,830 @@
+//! The engine's `Executor` port for [`K8sExecutor`].
+
+use super::{adopt_conflict, ignore_missing, K8sExecutor, CANCEL_GRACE_SECS};
+use crate::admission::{
+    admission_policy_refusal, dry_run_create, overlay_may_be_refused, overlay_refusal, DryRun,
+};
+use crate::drain::DriveErr;
+use crate::executor::logs::container_log_state;
+use crate::names::{
+    pod_name, unit_secret_names, ANNOTATION_ARTIFACTS, ANNOTATION_CACHE_KEY,
+    ANNOTATION_CACHE_ROOTS, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_ROOT, SERVICE_POD_CONTAINER,
+    STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+};
+use crate::overlay::{apply_placement, PlacementError};
+use crate::pod::build_pod;
+use crate::pod::services::{build_network_policy, build_service, build_service_pod};
+use crate::pod::workspace::{
+    egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
+};
+use crate::status::settle::{
+    pod_results_delivery_failure, results_settled_state, settled_state, workspace_leg, WorkspaceLeg,
+};
+use crate::status::{
+    latest_warning_message, pod_infra_condition, pod_scheduled_at, unix_now_secs,
+    with_unschedulable_grace, workspace_fetch_terminated,
+};
+use async_trait::async_trait;
+use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::api::networking::v1::NetworkPolicy;
+use kube::api::{Api, DeleteParams, PostParams};
+use scarab_engine::ports::{
+    ExecHandle, ExecState, FailureClass, LogChunks, LogFrom, LogSourceRef, LogSourceState,
+};
+use scarab_engine::{ExecError, Executor, InfraCondition, RunId, StepRun, StepSpec};
+
+impl K8sExecutor {
+    /// The most recent `Warning` Event about `pod`, as a bounded message — the
+    /// text `kubectl describe pod` prints under Events, and the only place
+    /// `FailedScheduling` / `FailedMount` / `FailedCreatePodSandBox` detail
+    /// exists. The Pod object itself does not carry it.
+    ///
+    /// Read on the observer's cadence and only when the Pod's own status left
+    /// the message blank, so this is not a per-tick cost on healthy steps. The
+    /// caller treats every error here as "no message" — a missing RBAC grant
+    /// must degrade the diagnosis, never the run.
+    ///
+    /// `scheduled_at` is when the Pod was bound to a node, if it has been:
+    /// see [`latest_warning_message`] for why events before it are dropped.
+    async fn pod_warning_event(
+        &self,
+        pod: &str,
+        scheduled_at: Option<k8s_openapi::jiff::Timestamp>,
+    ) -> Result<Option<String>, ExecError> {
+        use k8s_openapi::api::core::v1::Event;
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let events: Api<Event> = Api::namespaced(client, &self.namespace);
+        // Events are namespaced and keyed to the object they describe; the field
+        // selector keeps this to the one Pod rather than listing the namespace.
+        let params = kube::api::ListParams::default()
+            .fields(&format!("involvedObject.name={pod}"))
+            .limit(64);
+        let list = events
+            .list(&params)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        Ok(latest_warning_message(list.items, scheduled_at))
+    }
+}
+
+#[async_trait]
+impl Executor for K8sExecutor {
+    async fn launch(&self, step: &StepRun, spec: &StepSpec) -> Result<ExecHandle, ExecError> {
+        let pods = self.pods()?;
+        let name = pod_name(step);
+
+        // ADR-0061 s3-feed, fail-closed and BEFORE any Pod exists: a Step with
+        // input snapshots is provisioned by the fetcher talking to the workspace
+        // service, and there is no control-plane feed to fall back on. Refusing
+        // here (rather than creating a Pod whose `/workspace` would silently be
+        // empty) is the whole point — an empty workspace does not fail, it
+        // produces a wrong answer, and a wrong answer in the durable record is
+        // the one thing this product may not do (CONTEXT.md §2).
+        workspace_feed_is_satisfiable(
+            spec,
+            self.workspace_cas.is_some(),
+            self.workspace_fetch.as_ref(),
+        )
+        .map_err(ExecError::Launch)?;
+        sandbox_is_launchable(spec).map_err(ExecError::Launch)?;
+
+        // Re-attach: if the Pod already exists (a prior launch we may not have
+        // observed completing), adopt it instead of creating a duplicate.
+        let existing = pods
+            .get_opt(&name)
+            .await
+            .map_err(|e| ExecError::Launch(e.to_string()))?;
+        if let Some(pod) = existing {
+            return self.adopt(&pods, pod, step, spec).await;
+        }
+
+        let pod = build_pod(
+            &name,
+            &self.namespace,
+            step,
+            spec,
+            self.results_egress.as_ref(),
+            self.default_step_timeout_secs,
+            self.workspace_cas.is_some(),
+            self.workspace_fetch.as_ref(),
+        );
+        // ADR-0055: stamp the baseline, merge the named PlacementProfiles + the
+        // governed k8s_overlay, and apply requested resources — fallible because a
+        // named profile might not exist in the registry (fail-closed).
+        // A refusal of the step author's overlay is the step's to fail with
+        // (`Refused` → a `Config` failure naming the field), not a launch
+        // error the scheduler retries until it dead-letters the Run.
+        // Kept to ask the API server, if it refuses the Pod, whether the
+        // step's overlay is the cause (below).
+        let unplaced = spec.k8s_overlay.is_some().then(|| pod.clone());
+        let pod = apply_placement(pod, &step.step.0, spec, &self.placement)
+            .map_err(PlacementError::into_exec_error)?;
+        let pod = with_unschedulable_grace(pod, self.unschedulable_grace_secs);
+        match pods.create(&PostParams::default(), &pod).await {
+            Ok(created) => {
+                self.ensure_step_secrets(&name, &created, step, spec)
+                    .await?;
+                Ok(ExecHandle(name))
+            }
+            // A concurrent launcher (or a re-drive) won the create race — the
+            // Pod now exists. Adopt it, but still upsert its Secrets: the create
+            // winner may have created the Pod and not (yet) provisioned them,
+            // and a Pod that mounts a Secret which never appears stays in
+            // FailedMount forever. Fetch the live Pod so the Secrets are
+            // owner-referenced to it, mirroring the re-attach path above.
+            Err(kube::Error::Api(ae)) if ae.code == 409 => {
+                match pods
+                    .get_opt(&name)
+                    .await
+                    .map_err(|e| ExecError::Launch(e.to_string()))?
+                {
+                    Some(pod) => self.adopt(&pods, pod, step, spec).await,
+                    None => Ok(ExecHandle(name)),
+                }
+            }
+            // An overlay that keeps to the author's fields can still make a
+            // Pod the API server refuses (a label value it does not accept, a
+            // memory request above the limit, a field Pod Security or a
+            // LimitRange denies with a 403). Ask it twice with dry runs: the
+            // same Pod is denied again (the denial was not of the moment) and
+            // the Pod without the overlay passes (the overlay is the cause).
+            // Then the step fails with the API's reason instead of a launch
+            // error the scheduler retries until the Run dead-letters. A
+            // denial gone by the dry run (a ServiceAccount not there yet, a
+            // webhook that answers per call) and an invalid operator
+            // baseline or profile (its dry run fails too) stay launch errors.
+            // A Pod the chart's step Pod admission policy refuses (git-bug
+            // 07f0de3) fails the step the same way: the refusal is permanent,
+            // so a retry would only dead-letter the Run.
+            Err(e) => {
+                if let Some(refused) = admission_policy_refusal(&e) {
+                    return Err(refused);
+                }
+                let refusal = match (&e, unplaced) {
+                    (kube::Error::Api(ae), Some(unplaced))
+                        if overlay_may_be_refused(ae.code, &ae.message) =>
+                    {
+                        let again = dry_run_create(&pods, &pod).await;
+                        // Only a Pod denied again is worth the second request.
+                        let passes_without = match again {
+                            DryRun::Denied { .. } => Some(
+                                self.passes_without_overlay(&pods, unplaced, &step.step.0, spec)
+                                    .await,
+                            ),
+                            _ => None,
+                        };
+                        overlay_refusal(ae.code, &ae.message, Some(&again), passes_without)
+                    }
+                    _ => None,
+                };
+                Err(refusal.unwrap_or_else(|| ExecError::Launch(e.to_string())))
+            }
+        }
+    }
+
+    async fn poll(&self, handle: &ExecHandle) -> Result<ExecState, ExecError> {
+        let pods = self.pods()?;
+        match pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?
+        {
+            Some(pod) => {
+                // Workspace orchestration (ADR-0029/0045): feed the init
+                // container / snapshot the finished workspace. Both legs are
+                // idempotent and derive ALL state from the Pod itself, so an
+                // adopted Pod after a control-plane restart resumes cleanly.
+                if self.workspace_cas.is_some() {
+                    // Decided BEFORE any exec into the egress (git-bug
+                    // 0440e6a): past the sidecar reporting ceiling an egress
+                    // still showing `running` is a lost node, so every exec
+                    // into it fails, and `drive_workspace`'s Transient return
+                    // kept `settled_state`'s ceiling verdict unreachable — the
+                    // Pod errored on every poll until its Run dead-lettered.
+                    // Skip straight to that verdict, which owns what a lost
+                    // node forfeits: no root, or declared artifacts never
+                    // harvested, is the retried Infra failure — never green.
+                    let now = unix_now_secs();
+                    if workspace_leg(&pod, now) == WorkspaceLeg::PastCeiling {
+                        return Ok(settled_state(&pod, self.artifact_store.is_some(), now));
+                    }
+                    match self.drive_workspace(&pods, &pod).await {
+                        Ok(()) => {}
+                        // Permanent and author-fixable (ADR-0007): the step ran and
+                        // exited 0, but did not honor its declared `outputs:`
+                        // contract. Retrying the identical spec cannot fix it, so
+                        // fail fast with a developer verdict (`Config`) rather than
+                        // burn the infra retry budget and dead-letter as an
+                        // operator problem it is not. The Pod is left for its logs.
+                        Err(DriveErr::OutputContract(msg)) => {
+                            eprintln!("scarab-executor: {msg} (pod {})", handle.0);
+                            // Terminal verdict: nothing more is owed from the
+                            // workspace, so release the egress sidecar before
+                            // reporting it (e10cf7e). This bail happens BEFORE
+                            // drive_workspace's own release, and the sidecar
+                            // ignores SIGTERM by design — without the touch it
+                            // loops forever and the Pod stays phase-Running,
+                            // holding node resources and its emptyDir, matched
+                            // by no reaper. Releasing forfeits nothing: the Pod
+                            // terminates and is kept for its logs exactly like
+                            // the normal failed path — deliberately NOT an
+                            // executor.cancel from the scheduler, which would
+                            // delete the Pod and destroy the logs. Best-effort,
+                            // and best-effort is ALL there is: this return is a
+                            // terminal verdict, the scheduler settles the
+                            // Attempt and marks it dispatched, and NO later
+                            // poll re-enters this arm — so this exec is the one
+                            // and only release attempt. If it fails, the
+                            // SIGTERM-proof sidecar strands the Pod
+                            // phase-Running until an operator acts (the error
+                            // log below names the remedy). The failure must
+                            // never mask or alter the classification. Artifact
+                            // harvest is skipped on this arm because drive
+                            // bailed before it — pre-existing, out of scope
+                            // here.
+                            if let Err(e) = self.release_egress_sidecar(&pods, &handle.0).await {
+                                tracing::error!(
+                                    pod = %handle.0,
+                                    container = WORKSPACE_EGRESS_CONTAINER,
+                                    marker = %egress_done_marker(),
+                                    error = %e,
+                                    "egress release failed on a terminal verdict — this was \
+                                     the ONLY attempt (the verdict settles and no poll \
+                                     re-enters this arm), so the SIGTERM-proof sidecar now \
+                                     strands the Pod phase-Running until an operator acts: \
+                                     `kubectl exec` a `touch` of the marker in the egress \
+                                     container, or delete the Pod (forfeiting its logs)"
+                                );
+                            }
+                            return Ok(ExecState::Failed {
+                                exit_code: None,
+                                class: FailureClass::Config,
+                                cause: Some(msg),
+                            });
+                        }
+                        // The step's evidence could not be made durable and
+                        // never will be / took too long (ADR-0064, 4cf03d7).
+                        // Through the NORMAL Failed path — like OutputContract
+                        // above, NOT `ExecError::Other` — so it presents as a
+                        // prompt, legible infra failure carrying its cause,
+                        // never as a step-budget timeout. Post-start: the step
+                        // DID run, so the author-gated `retry:` budget is the
+                        // at-least-once bound (ADR-0047).
+                        Err(DriveErr::EvidenceLost { cause }) => {
+                            eprintln!(
+                                "scarab-executor: evidence lost for pod {}: {cause}",
+                                handle.0
+                            );
+                            // Same terminal-verdict release as the
+                            // OutputContract arm above (e10cf7e): the
+                            // escalation clock has ended, nothing more is owed
+                            // from the workspace, and leaving the SIGTERM-proof
+                            // sidecar waiting strands the Pod phase-Running
+                            // forever. Best-effort, and — as above — this is
+                            // the ONE attempt: the verdict settles, no poll
+                            // re-enters this arm, so a failed exec here leaves
+                            // the Pod stranded until an operator touches the
+                            // marker or deletes it (the error log names the
+                            // remedy). The release never masks or alters the
+                            // classification.
+                            if let Err(e) = self.release_egress_sidecar(&pods, &handle.0).await {
+                                tracing::error!(
+                                    pod = %handle.0,
+                                    container = WORKSPACE_EGRESS_CONTAINER,
+                                    marker = %egress_done_marker(),
+                                    error = %e,
+                                    "egress release failed on a terminal verdict — this was \
+                                     the ONLY attempt (the verdict settles and no poll \
+                                     re-enters this arm), so the SIGTERM-proof sidecar now \
+                                     strands the Pod phase-Running until an operator acts: \
+                                     `kubectl exec` a `touch` of the marker in the egress \
+                                     container, or delete the Pod (forfeiting its logs)"
+                                );
+                            }
+                            return Ok(ExecState::Failed {
+                                exit_code: None,
+                                class: FailureClass::Infra {
+                                    never_started: false,
+                                },
+                                cause: Some(cause),
+                            });
+                        }
+                        Err(DriveErr::Transient(e)) => {
+                            // Logged here because the scheduler re-drives a
+                            // transient silently: a drain that can never be
+                            // read back otherwise wedges the step to its
+                            // backstop with no trace of why (git-bug 021b6bc).
+                            tracing::warn!(
+                                pod = %handle.0,
+                                cause = %e,
+                                "workspace settle is transient; re-driving next poll"
+                            );
+                            return Err(ExecError::Other(format!("workspace: {e}")));
+                        }
+                    }
+                    // The settle (workspace snapshot + artifact harvest) runs in
+                    // the egress NATIVE sidecar and patches the durable Pod
+                    // annotations that output()/artifacts() read. A native
+                    // sidecar does NOT gate the Pod phase, so a workspace Pod
+                    // reports its terminal phase the instant the step exits —
+                    // BEFORE the settle has patched them, which would let the
+                    // scheduler read an empty artifact set exactly once and index
+                    // nothing (98ea804 for Succeeded, a28a173 for the step's own
+                    // Failed). drive_workspace touches egress-done only AFTER
+                    // patching, so the sidecar terminating is the settle-complete
+                    // signal: re-read and withhold those two verdicts while their
+                    // settle products are outstanding (see `settled_state`).
+                    // Every other verdict passes through verbatim so infra
+                    // failures are never masked; the scheduler re-polls next tick
+                    // and drives settle to done (deterministic, no sleeps).
+                    let pod = match pods
+                        .get_opt(&handle.0)
+                        .await
+                        .map_err(|e| ExecError::Other(e.to_string()))?
+                    {
+                        Some(pod) => pod,
+                        None => return Ok(ExecState::Lost),
+                    };
+                    return Ok(settled_state(
+                        &pod,
+                        self.artifact_store.is_some(),
+                        unix_now_secs(),
+                    ));
+                }
+                // No workspace settle, but the results-egress drain may
+                // still be owed (ADR-0042): withhold `Succeeded` until it
+                // finished (see `results_draining`), bounded by
+                // `results_drain_overdue` (git-bug f02588d).
+                Ok(results_settled_state(&pod, unix_now_secs()))
+            }
+            // The Pod is gone (evicted, GC'd, node lost) — the backend lost it.
+            None => Ok(ExecState::Lost),
+        }
+    }
+
+    /// The step's output workspace: the CAS root ingested at egress — pruned to
+    /// the step's declared `outputs:` paths when it has any (ADR-0007) — recorded
+    /// as a Pod annotation (durable with the Pod across restarts).
+    async fn output(&self, handle: &ExecHandle) -> Result<Option<String>, ExecError> {
+        if self.workspace_cas.is_none() {
+            return Ok(None);
+        }
+        let pods = self.pods()?;
+        let pod = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        Ok(pod.and_then(|p| {
+            p.metadata
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get(ANNOTATION_WS_ROOT))
+                .filter(|v| !v.is_empty())
+                .cloned()
+        }))
+    }
+
+    /// The published snapshot's content identity (ADR-0061 s8), from the sibling
+    /// Pod annotation the drain leg wrote in the same patch as the root.
+    async fn output_identity(&self, handle: &ExecHandle) -> Result<Option<String>, ExecError> {
+        if self.workspace_cas.is_none() {
+            return Ok(None);
+        }
+        let pods = self.pods()?;
+        let pod = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        Ok(pod.and_then(|p| {
+            p.metadata
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get(ANNOTATION_WS_IDENTITY))
+                .filter(|v| !v.is_empty())
+                .cloned()
+        }))
+    }
+
+    /// The step's cache saves (ADR-0065 s1): the launch-stamped key plus the
+    /// drain-reported dir → subtree-root map, both off Pod annotations
+    /// (durable with the Pod across restarts, so an adopted Pod's settle
+    /// upserts under the same key). `None` when either half is absent — a
+    /// step with no cache, a disabled key, or a drain that saved nothing.
+    async fn cache_saves(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<Option<scarab_engine::CacheSaves>, ExecError> {
+        if self.workspace_cas.is_none() {
+            return Ok(None);
+        }
+        let pods = self.pods()?;
+        let pod = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        Ok(pod.and_then(|p| {
+            let annotations = p.metadata.annotations.as_ref()?;
+            let key = annotations
+                .get(ANNOTATION_CACHE_KEY)
+                .filter(|v| !v.is_empty())?
+                .clone();
+            let roots: std::collections::BTreeMap<String, String> =
+                serde_json::from_str(annotations.get(ANNOTATION_CACHE_ROOTS)?).ok()?;
+            if roots.is_empty() {
+                return None;
+            }
+            Some(scarab_engine::CacheSaves { key, roots })
+        }))
+    }
+
+    /// The fan-in collision summary the fetch init container left in its
+    /// termination message (ticket 2e1a458), parsed back into the engine's
+    /// [`scarab_engine::ProvisioningReport`]. Best-effort BY CONTRACT: Pod
+    /// gone ⇒ `None`; message absent (a single-root fetch writes none, and so
+    /// do old wsfetch images) ⇒ `None`; malformed where a summary was
+    /// expected (kubelet truncation, garbage) ⇒ `None` + a warn — collision
+    /// evidence must never fail a settle that would otherwise succeed.
+    async fn gate_refusal(
+        &self,
+        _gate: &scarab_engine::StepRun,
+    ) -> Result<Option<String>, scarab_engine::ExecError> {
+        Ok(None)
+    }
+
+    /// Delete the per-Pod Secrets of `handle`'s unit by name, never reading
+    /// them: the names this version writes and the names an earlier version
+    /// wrote. The forge tokens to revoke come from the value ledger. A
+    /// failed delete is logged; the owner reference still removes the Secret
+    /// with its Pod.
+    async fn delete_unit_secrets(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let secrets: Api<k8s_openapi::api::core::v1::Secret> =
+            Api::namespaced(client, &self.namespace);
+        for name in unit_secret_names(&handle.0) {
+            match secrets.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(kube::Error::Api(ae)) if ae.code == 404 => {}
+                Err(e) => tracing::warn!(
+                    unit = %handle.0,
+                    secret = %name,
+                    error = %e,
+                    "deleting a unit Secret failed; it is removed with its Pod"
+                ),
+            }
+        }
+        Ok(())
+    }
+
+    async fn log_source_state(&self, src: &LogSourceRef) -> Result<LogSourceState, ExecError> {
+        let (pod, container, restartable) = match src {
+            LogSourceRef::Step(step) => (pod_name(step), STEP_CONTAINER.to_string(), false),
+            LogSourceRef::Sidecar { step, container } => (pod_name(step), container.clone(), true),
+            LogSourceRef::Service(handle) => {
+                (handle.0.clone(), SERVICE_POD_CONTAINER.to_string(), true)
+            }
+        };
+        let found = self
+            .pods()?
+            .get_opt(&pod)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        Ok(match found {
+            None => LogSourceState::Gone,
+            Some(p) => container_log_state(&p, &container, restartable),
+        })
+    }
+
+    async fn infra_condition(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<Option<InfraCondition>, ExecError> {
+        let pods = self.pods()?;
+        let Some(pod) = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?
+        else {
+            // A Pod that is gone is not a condition — the step either finished
+            // or was torn down, and `poll` owns that verdict.
+            return Ok(None);
+        };
+        let Some(condition) = pod_infra_condition(&pod) else {
+            return Ok(None);
+        };
+        // The Pod's own status often carries the reason but no message —
+        // `Unschedulable` with nothing after the colon, `ContainerCreating`
+        // forever. The sentence an operator needs is then only in the Event
+        // stream (`FailedScheduling` enumerating the nodes, `FailedMount`
+        // naming the volume), which is what `kubectl describe` reads and the
+        // Pod object does not carry.
+        //
+        // Strictly best-effort, and deliberately not fatal: the Role may not
+        // grant `list` on events, events are TTL'd out after an hour, and a
+        // condition with no message still beats no condition at all.
+        if condition.message.is_some() {
+            return Ok(Some(condition));
+        }
+        let scheduled_at = pod_scheduled_at(&pod);
+        Ok(Some(
+            match self.pod_warning_event(&handle.0, scheduled_at).await {
+                Ok(Some(message)) => InfraCondition {
+                    message: Some(message),
+                    ..condition
+                },
+                Ok(None) => condition,
+                Err(e) => {
+                    tracing::debug!(
+                        pod = %handle.0, error = %e,
+                        "could not read Pod events for the infra condition; \
+                         reporting the Pod-derived reason alone"
+                    );
+                    condition
+                }
+            },
+        ))
+    }
+
+    /// The results-egress sidecar's failed delivery ([`pod_results_delivery_failure`],
+    /// git-bug `0cb5895`), read from the Pod at settle. Pod gone ⇒ `None`:
+    /// nothing proves the delivery failed, so the author-facing reason stands.
+    async fn results_delivery_failure(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<Option<String>, ExecError> {
+        let pods = self.pods()?;
+        let pod = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        // A Pod already gone cannot say whether its sidecar delivered:
+        // "could not check", never "delivered" (which would blame the author).
+        let pod = pod.ok_or_else(|| {
+            ExecError::Other(format!("the step's Pod `{}` is already gone", handle.0))
+        })?;
+        Ok(pod_results_delivery_failure(&pod, unix_now_secs()))
+    }
+
+    async fn workspace_provisioning(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<Option<scarab_engine::ProvisioningReport>, ExecError> {
+        if self.workspace_cas.is_none() {
+            return Ok(None);
+        }
+        let pods = self.pods()?;
+        let pod = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        let Some(pod) = pod else { return Ok(None) };
+        let Some(t) = workspace_fetch_terminated(&pod) else {
+            return Ok(None);
+        };
+        let Some(message) = t.message.as_deref().filter(|m| !m.trim().is_empty()) else {
+            return Ok(None);
+        };
+        match scarab_workspace_client::parse_termination_summary(message) {
+            Some(summary) => Ok(Some(scarab_engine::ProvisioningReport {
+                collisions: summary.collisions,
+                sample: summary
+                    .sample
+                    .into_iter()
+                    .map(|s| scarab_engine::ProvisioningCollision {
+                        path: s.p,
+                        winner: s.w,
+                        loser: s.l,
+                    })
+                    .collect(),
+            })),
+            None => {
+                // An exit-5 cause is deliberately plain text (not a summary),
+                // and an old image writes nothing — only a SUCCEEDED fetch
+                // whose message does not parse is worth a warn.
+                if t.exit_code == 0 {
+                    tracing::warn!(
+                        pod = %handle.0,
+                        "unparseable workspace fetch termination summary — \
+                         fan-in collision evidence dropped for this attempt"
+                    );
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// The artifacts the step published (ADR-0052), from the Pod annotation
+    /// the harvest recorded (durable with the Pod across restarts).
+    async fn artifacts(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<Vec<scarab_engine::ArtifactMeta>, ExecError> {
+        if self.artifact_store.is_none() {
+            return Ok(Vec::new());
+        }
+        let pods = self.pods()?;
+        let pod = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?;
+        Ok(pod
+            .and_then(|p| {
+                p.metadata
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| a.get(ANNOTATION_ARTIFACTS))
+                    .and_then(|v| serde_json::from_str(v).ok())
+            })
+            .unwrap_or_default())
+    }
+
+    async fn cancel(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+        let pods = self.pods()?;
+        // Graceful: SIGTERM, then SIGKILL after the grace period (ADR-0020).
+        let params = DeleteParams {
+            grace_period_seconds: Some(CANCEL_GRACE_SECS as u32),
+            ..DeleteParams::default()
+        };
+        match pods.delete(&handle.0, &params).await {
+            Ok(_) => Ok(()),
+            // Already gone is success for cancel.
+            Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(()),
+            Err(e) => Err(ExecError::Other(e.to_string())),
+        }
+    }
+
+    /// The deterministic fence-named Pod (`pod_name`) — the Pod a launch
+    /// creates or adopts, whether or not that launch returned `Ok`.
+    fn unit_handle(&self, step: &StepRun) -> Option<ExecHandle> {
+        Some(ExecHandle(pod_name(step)))
+    }
+
+    /// Gone = the Pod object no longer exists. A deleted Pod keeps running
+    /// through its termination grace (up to `CANCEL_GRACE_SECS`) with a
+    /// `deletionTimestamp` set — still acting on whatever it deploys to — so
+    /// "delete accepted" is not "torn down" (git-bug f22056d).
+    async fn torn_down(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        let pods = self.pods()?;
+        pods.get_opt(&handle.0)
+            .await
+            .map(|pod| pod.is_none())
+            .map_err(|e| ExecError::Other(e.to_string()))
+    }
+
+    // `results` intentionally uses the port default (empty): on k8s the egress
+    // **sidecar** (see `build_pod`/`egress_sidecar`, ADR-0042) writes results
+    // straight to Postgres via the fence-scoped results API, so the orchestrator
+    // reads them from the store — not back through this method. (A
+    // `restartPolicy: Never` Pod is gone after completion and the log stream is
+    // best-effort, so post-hoc scraping is not an option; hence the sidecar.)
+    // `poll` withholds `Succeeded` until that sidecar has terminated
+    // (`results_draining`), so the store holds the results before the
+    // orchestrator reads them on the terminal verdict.
+
+    /// Open a live tail of the step Pod's stdout/stderr via the k8s log endpoint
+    /// (ADR-0013): `follow: true` on the deterministic `{run, step, attempt}` Pod,
+    /// pinned to the `step` container so the egress sidecar's output never mixes
+    /// in. The control plane drains the returned [`LogChunks`] into the log
+    /// pipeline. Best-effort: if the Pod's log is not yet available (still Pending,
+    /// container not started) this errors and the caller retries on a later tick.
+    async fn log_stream(
+        &self,
+        step: &StepRun,
+        from: LogFrom,
+    ) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
+        let LogFrom::Start = from;
+        self.open_ledger_log(&pod_name(step), STEP_CONTAINER).await
+    }
+
+    /// Open a live tail of ONE of the step Pod's sidecar containers (ADR-0058
+    /// evidence) — identical to [`log_stream`](Self::log_stream) but pinned to
+    /// `container` (a `service-{i}` sidecar) instead of the main `step` container,
+    /// so a step's sidecar output is captured as its own stream. Same
+    /// deterministic `{run, step, attempt}` Pod (`pod_name`); best-effort like the
+    /// step tail (a Pod/container not yet started errors and is retried later).
+    async fn sidecar_log_stream(
+        &self,
+        step: &StepRun,
+        container: &str,
+        from: LogFrom,
+    ) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
+        let LogFrom::Start = from;
+        self.open_ledger_log(&pod_name(step), container).await
+    }
+
+    /// Provision a shared service (ADR-0058): create the service Pod, the cluster
+    /// DNS Service, and the opt-in-scoped NetworkPolicy. Idempotent — a 409 on any
+    /// object means a prior launch created it, so we adopt rather than fail. The
+    /// handle is the service Pod name (what readiness/teardown address).
+    ///
+    /// NOTE: this executor uses ONE fixed namespace for every Take (there is no
+    /// namespace-per-Take substrate here). Per-Take isolation is therefore carried
+    /// by the resource NAME: `service_resource_name` folds the `take`, so a
+    /// Rerun's fresh instance is a distinct Pod/NetworkPolicy that never collides
+    /// with the prior Take's still-terminating one. The durable per-Take instancing
+    /// is mirrored at the engine layer (`RunService` keyed `{run, take}`).
+    async fn launch_service(
+        &self,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        spec: &scarab_pipeline::ServiceSpec,
+    ) -> Result<ExecHandle, ExecError> {
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
+        let services: Api<Service> = Api::namespaced(client.clone(), &self.namespace);
+        let netpols: Api<NetworkPolicy> = Api::namespaced(client, &self.namespace);
+
+        // Take-scope the Pod / NetworkPolicy so a Rerun's fresh Take never collides
+        // with the prior (still-terminating) Take in this single-namespace executor
+        // (see `service_resource_name`). The k8s Service keeps the stable declared
+        // DNS name (`<name>:<port>`) — it is deliberately NOT Take-scoped, and its
+        // `{run, name}` selector converges on whichever Take's Pod is currently
+        // live as the stale one drains.
+        let pod = build_service_pod(&run.0, name, take, &self.namespace, spec);
+        let handle = pod.metadata.name.clone().unwrap_or_default();
+        // Ignore 409 (adopt existing) on every object — launch is idempotent.
+        // A denial by the step Pod admission policy is the service's
+        // `Refused`, with the policy's reason (git-bug 07f0de3).
+        let created = pods.create(&PostParams::default(), &pod).await;
+        if let Some(refused) = created.as_ref().err().and_then(admission_policy_refusal) {
+            return Err(refused);
+        }
+        adopt_conflict(created)?;
+        adopt_conflict(
+            services
+                .create(
+                    &PostParams::default(),
+                    &build_service(&run.0, name, &self.namespace, &spec.ports),
+                )
+                .await,
+        )?;
+        adopt_conflict(
+            netpols
+                .create(
+                    &PostParams::default(),
+                    &build_network_policy(&run.0, name, take, &self.namespace, &spec.ports),
+                )
+                .await,
+        )?;
+        Ok(ExecHandle(handle))
+    }
+
+    /// A shared service is ready when its Pod reports the `Ready` condition
+    /// `True` (its readiness probe has passed) — the readiness-gate signal.
+    async fn service_ready(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
+        let pods = self.pods()?;
+        let Some(pod) = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?
+        else {
+            return Ok(false);
+        };
+        let ready = pod
+            .status
+            .and_then(|s| s.conditions)
+            .map(|cs| cs.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
+            .unwrap_or(false);
+        Ok(ready)
+    }
+
+    /// Tear down a shared service's Pod, Service, and NetworkPolicy (ADR-0058).
+    /// Idempotent: a 404 (already gone) is success. The Service and NetworkPolicy
+    /// share the Pod's resource name except the Service, which is named for the
+    /// declared service — recovered from the Pod's `scarab.io/service` label.
+    async fn teardown_service(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
+        let netpols: Api<NetworkPolicy> = Api::namespaced(client.clone(), &self.namespace);
+        let services: Api<Service> = Api::namespaced(client, &self.namespace);
+        let dp = DeleteParams::default();
+        // Recover the declared service name (the Service object's name) from the
+        // Pod label before deleting the Pod.
+        let svc_name = pods
+            .get_opt(&handle.0)
+            .await
+            .map_err(|e| ExecError::Other(e.to_string()))?
+            .and_then(|p| p.metadata.labels)
+            .and_then(|l| l.get("scarab.io/service").cloned());
+        ignore_missing(pods.delete(&handle.0, &dp).await)?;
+        ignore_missing(netpols.delete(&handle.0, &dp).await)?;
+        if let Some(sn) = svc_name {
+            ignore_missing(services.delete(&sn, &dp).await)?;
+        }
+        Ok(())
+    }
+
+    /// Best-effort live tail of a shared service's Pod logs (ADR-0058 evidence):
+    /// the service Pod's `service` container, `follow: true` — the same k8s log
+    /// machinery step logs use ([`log_stream`](Self::log_stream)), addressed by
+    /// the launch `handle` (the service Pod name). Errors (Pod still Pending / no
+    /// log yet) are the caller's to retry; the tail is never load-bearing.
+    async fn service_log_stream(
+        &self,
+        handle: &ExecHandle,
+        from: LogFrom,
+    ) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
+        let LogFrom::Start = from;
+        self.open_ledger_log(&handle.0, SERVICE_POD_CONTAINER).await
+    }
+}

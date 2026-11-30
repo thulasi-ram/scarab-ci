@@ -50,7 +50,7 @@ ADR-0017, CONTEXT.md §8.
    get minimal coverage; anything touching Pod specs, sidecars, fences,
    log tailing, or teardown needs coverage that reaches a real apiserver
    (kind tier) or, at minimum, the pod-spec unit suite in
-   `scarab-executor-k8s/src/lib.rs`.
+   `scarab-executor-k8s/src/pod/tests.rs`.
 8. **Fixtures are cost, not coverage.** When counting or reporting LOC,
    exclude `.workspaces/` worktrees, `scarab-testkit`, and repeated
    `StepSpec` builders. Push shared fixtures into `scarab-testkit`.

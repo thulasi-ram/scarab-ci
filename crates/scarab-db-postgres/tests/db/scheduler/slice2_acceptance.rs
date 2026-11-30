@@ -10,7 +10,7 @@
 //!   4. Rerun C: C and its descendant D re-run; its sibling B does not.
 //!
 //! Real Pods doing the workspace I/O are the k8s executor's live tier
-//! (`crates/scarab-executor-k8s/tests/cluster.rs`). Skips cleanly when
+//! (`crates/scarab-executor-k8s/tests/cluster/`). Skips cleanly when
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::sync::atomic::{AtomicU32, Ordering};

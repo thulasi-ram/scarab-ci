@@ -1,7 +1,7 @@
 //! Webhook redelivery (ADR-0083) on Postgres, where a `run.create` Policy's
 //! allow decision, the Run's first row and the delivery outcome are written
 //! in one transaction by the policy store: the path the in-memory cases in
-//! `triggers/webhook.rs` cannot reach; and a pull request Run's head branch read back
+//! `triggers/webhook/` cannot reach; and a pull request Run's head branch read back
 //! through the runs list. Skips cleanly when `SCARAB_TEST_DATABASE_URL` is
 //! unset.
 

@@ -25,7 +25,7 @@
 //!   it is a read-and-repair handle: Browse, the GC mark walk and the
 //!   rerun-widening oracle read through it, falling through to cold and
 //!   backfilling warm.
-//! - the **Depot's own** instance (`crates/scarab-server/src/depot/workspaced.rs`):
+//! - the **Depot's own** instance (`crates/scarab-server/src/depot/workspaced/`):
 //!   warm = `S3Storage::local(dir)`, its own volume; cold = the bucket. The
 //!   Depot's DURABLE writes are packs (`workspaced`'s `PackSession`), a
 //!   separate mechanism that never routes through this type.
@@ -164,7 +164,7 @@ static WARM_READ_FAILED: AtomicU64 = AtomicU64::new(0);
 /// out from [`WARM_WRITE_FAILED`] because it is the one warm failure with an
 /// obvious operator action (grow the volume, or lower the warm budget's
 /// low-water headroom). The Depot's LRU sweep (git-bug cba7165,
-/// `scarab-server`'s `workspaced.rs`) evicts ahead of this, so a climbing
+/// `scarab-server`'s `workspaced`) evicts ahead of this, so a climbing
 /// counter now means the sweep cannot keep up with the fill rate — or the
 /// budget is set above what the volume actually holds.
 static WARM_FULL: AtomicU64 = AtomicU64::new(0);
@@ -522,7 +522,7 @@ impl ObjectStore for TieredObjectStore {
 /// mtime on a hit (coarsely, once per grain), which makes `mtime`
 /// least-recently-**used** rather than least-recently-written, and its sweep
 /// lives beside the routes that own the warm directory
-/// (`scarab-server`'s `workspaced.rs`) rather than behind this port. The trait
+/// (`scarab-server`'s `workspaced`) rather than behind this port. The trait
 /// stays as the record of the shape considered, in case a second warm-tier
 /// implementation ever needs a shared seam.
 ///

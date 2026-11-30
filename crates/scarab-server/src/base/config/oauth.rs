@@ -1,0 +1,252 @@
+//! Login providers (ADR-0049, ADR-0069) and the OAuth authorization server
+//! for plugin endpoints (ADR-0086 §7).
+
+use serde::Deserialize;
+
+use crate::base::config::connections::is_provider_id;
+use crate::base::config::error::ConfigError;
+use crate::base::config::Redacted;
+
+/// The forge-agnostic OAuth/OIDC login provider (ADR-0049): explicit
+/// endpoints work identically for GitHub, Forgejo, and any OIDC issuer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    /// The provider's authorization endpoint the browser is redirected to.
+    pub authorize_url: String,
+    /// The token endpoint the code is exchanged at.
+    pub token_url: String,
+    /// The userinfo endpoint the access token is presented to; its `sub` (or
+    /// `login`/`id`) becomes the Principal subject.
+    pub userinfo_url: String,
+    /// The OIDC issuer (`iss`) this provider mints `id_token`s as, if it is one
+    /// (`SCARAB_OAUTH_ISSUER`). `Some` = **OIDC mode**: a returned `id_token` is
+    /// verified against the issuer's JWKS (found via `{issuer}/.well-known/
+    /// openid-configuration`) plus `iss`/`aud`/`exp`/`nonce`, and its claims win
+    /// over userinfo; an invalid one fails the login. `None` = plain OAuth2
+    /// (GitHub/Forgejo token mode): `id_token` is neither expected nor trusted,
+    /// userinfo is the identity.
+    pub oidc_issuer: Option<String>,
+    /// Space-separated scopes for the authorize redirect (may be empty).
+    pub scopes: String,
+    /// Entries granted `Owner` at login (bootstrap until scoped RBAC, C2);
+    /// everyone else authenticates as `Viewer`. An entry matches the Principal
+    /// subject **or** a provider-VERIFIED `email` claim — with a real OIDC
+    /// issuer `sub` is an opaque per-client id, so subject-only bootstrap would
+    /// mean pasting UUIDs before anyone can administer anything.
+    pub owners: Vec<String>,
+    /// This provider's stable id (ADR-0069): the prefix of the Principal ids it
+    /// mints and the key its identities are stored under. Changing it orphans
+    /// every identity already pinned, so it is a deliberate, named knob
+    /// (`SCARAB_OAUTH_PROVIDER_ID`, default `default`).
+    pub provider_id: String,
+    /// Mint ids exactly as before ADR-0069 — the bare `sub` → `login` → `id`
+    /// string — so an upgraded deployment's bindings, tokens and approver
+    /// entries keep resolving. The single-provider `SCARAB_OAUTH_*` variables
+    /// set it; at most one provider may.
+    pub unqualified_ids: bool,
+    /// What the login page's button says.
+    pub name: String,
+    /// The forge instance this provider's identities ARE accounts on
+    /// (ADR-0069 §5): equal to that forge's `ForgeConnection.base_url`
+    /// (`https://api.github.com`, or a Forgejo web host), trailing `/` trimmed.
+    /// `None` = not a forge (an OIDC IdP); a forge import can then never be
+    /// signed into through it.
+    pub forge_url: Option<String>,
+}
+
+/// One entry of `SCARAB_OAUTH_PROVIDERS[_FILE]` (ADR-0069 §4), as written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOAuthProvider {
+    id: String,
+    name: Option<String>,
+    client_id: String,
+    /// The secret inline, or…
+    client_secret: Option<String>,
+    /// …the name of the env var holding it (how Helm injects a `secretKeyRef`
+    /// without the secret ever entering a ConfigMap).
+    client_secret_env: Option<String>,
+    authorize_url: String,
+    token_url: String,
+    userinfo_url: String,
+    issuer: Option<String>,
+    #[serde(default)]
+    scopes: String,
+    forge_url: Option<String>,
+    #[serde(default)]
+    unqualified_ids: bool,
+}
+
+/// Every configured login provider (ADR-0069 §4): the legacy single-provider
+/// `SCARAB_OAUTH_*` set (if any) first, then `SCARAB_OAUTH_PROVIDERS` (inline
+/// YAML/JSON list, wins) or `SCARAB_OAUTH_PROVIDERS_FILE`. The install-wide
+/// `SCARAB_OAUTH_OWNERS` is attached to each. Refuses what would make one
+/// typed string mean two people: duplicate ids, two `unqualified_ids`
+/// providers, two providers claiming one forge, or a bare-email owner entry
+/// that more than one provider could satisfy.
+pub(super) fn oauth_providers(
+    legacy: Option<OAuthConfig>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Vec<OAuthConfig>, ConfigError> {
+    let bad = |m: String| ConfigError::InvalidOAuthProviders(m);
+    let mut out: Vec<OAuthConfig> = legacy.into_iter().collect();
+
+    let raw = match env("SCARAB_OAUTH_PROVIDERS").filter(|v| !v.trim().is_empty()) {
+        Some(inline) => Some((inline, "SCARAB_OAUTH_PROVIDERS".to_string())),
+        None => match env("SCARAB_OAUTH_PROVIDERS_FILE").filter(|v| !v.is_empty()) {
+            Some(path) => Some((
+                std::fs::read_to_string(&path).map_err(|e| {
+                    bad(format!(
+                        "cannot read SCARAB_OAUTH_PROVIDERS_FILE {path}: {e}"
+                    ))
+                })?,
+                format!("SCARAB_OAUTH_PROVIDERS_FILE {path}"),
+            )),
+            None => None,
+        },
+    };
+    if let Some((raw, source)) = raw {
+        // YAML is a superset of JSON, so one parser accepts both shapes.
+        let entries: Vec<RawOAuthProvider> =
+            serde_yaml::from_str(&raw).map_err(|e| bad(format!("{source}: {e}")))?;
+        for e in entries {
+            if !is_provider_id(&e.id) {
+                return Err(bad(format!(
+                    "{source}: provider id `{}` — want lowercase letters, digits and `-`, \
+                     and not `plugin` (reserved for PluginPrincipals, ADR-0072 §3)",
+                    e.id
+                )));
+            }
+            let client_secret = match (e.client_secret, e.client_secret_env) {
+                (Some(s), None) if !s.is_empty() => s,
+                (None, Some(var)) => env(&var).filter(|v| !v.is_empty()).ok_or_else(|| {
+                    bad(format!(
+                        "{source}: provider `{}` names client_secret_env `{var}`, which is unset",
+                        e.id
+                    ))
+                })?,
+                _ => {
+                    return Err(bad(format!(
+                        "{source}: provider `{}` needs exactly one of client_secret / client_secret_env",
+                        e.id
+                    )))
+                }
+            };
+            out.push(OAuthConfig {
+                name: e.name.unwrap_or_else(|| e.id.clone()),
+                provider_id: e.id,
+                client_id: e.client_id,
+                client_secret,
+                authorize_url: e.authorize_url,
+                token_url: e.token_url,
+                userinfo_url: e.userinfo_url,
+                oidc_issuer: e.issuer.filter(|v| !v.is_empty()),
+                scopes: e.scopes,
+                owners: Vec::new(),
+                forge_url: e
+                    .forge_url
+                    .filter(|v| !v.is_empty())
+                    .map(|u| u.trim_end_matches('/').to_string()),
+                unqualified_ids: e.unqualified_ids,
+            });
+        }
+    }
+
+    for (i, p) in out.iter().enumerate() {
+        for q in &out[..i] {
+            if q.provider_id == p.provider_id {
+                return Err(bad(format!(
+                    "provider id `{}` is configured twice",
+                    p.provider_id
+                )));
+            }
+            if q.unqualified_ids && p.unqualified_ids {
+                return Err(bad(format!(
+                    "`{}` and `{}` are both unqualified_ids — two providers minting bare ids \
+                     could each produce `alice` for a different person",
+                    q.provider_id, p.provider_id
+                )));
+            }
+            if p.forge_url.is_some() && q.forge_url == p.forge_url {
+                return Err(bad(format!(
+                    "`{}` and `{}` both claim forge_url {} — an imported forge account \
+                     must resolve to exactly one provider",
+                    q.provider_id,
+                    p.provider_id,
+                    p.forge_url.as_deref().unwrap_or_default()
+                )));
+            }
+        }
+    }
+
+    let owners: Vec<String> = env("SCARAB_OAUTH_OWNERS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if out.len() > 1 {
+        if let Some(o) = owners.iter().find(|o| o.contains('@') && !o.contains(':')) {
+            return Err(bad(format!(
+                "SCARAB_OAUTH_OWNERS entry `{o}` is a bare email, but {} providers are \
+                 configured — any of them asserting it verified would mint an Owner. \
+                 Qualify it as `<provider>:{o}`",
+                out.len()
+            )));
+        }
+    }
+    for p in &mut out {
+        p.owners = owners.clone();
+    }
+    Ok(out)
+}
+
+/// The OAuth authorization server's settings (ADR-0086 §7).
+#[derive(Debug, Clone)]
+pub struct OAuthServerConfig {
+    /// `SCARAB_OAUTH_REFRESH_KEY`: the HMAC key refresh secrets are derived
+    /// with, the same on every replica, at least [`MIN_OAUTH_REFRESH_KEY_BYTES`].
+    pub refresh_key: Redacted,
+}
+
+/// The shortest refresh key accepted.
+pub const MIN_OAUTH_REFRESH_KEY_BYTES: usize = 32;
+
+impl OAuthServerConfig {
+    /// `SCARAB_OAUTH_SERVER` (`on` | `off`, default off) and, when on,
+    /// `SCARAB_OAUTH_REFRESH_KEY`.
+    pub(super) fn resolve(
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, ConfigError> {
+        let set = |k: &str| {
+            env(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        match set("SCARAB_OAUTH_SERVER").as_deref() {
+            None | Some("off") => Ok(None),
+            Some("on") => {
+                let key = set("SCARAB_OAUTH_REFRESH_KEY").ok_or_else(|| {
+                    ConfigError::InvalidOAuthServer(
+                        "SCARAB_OAUTH_SERVER=on needs SCARAB_OAUTH_REFRESH_KEY".into(),
+                    )
+                })?;
+                if key.len() < MIN_OAUTH_REFRESH_KEY_BYTES {
+                    return Err(ConfigError::InvalidOAuthServer(format!(
+                        "SCARAB_OAUTH_REFRESH_KEY must be at least {MIN_OAUTH_REFRESH_KEY_BYTES} \
+                         bytes"
+                    )));
+                }
+                Ok(Some(OAuthServerConfig {
+                    refresh_key: Redacted::new(&key),
+                }))
+            }
+            Some(other) => Err(ConfigError::InvalidOAuthServer(format!(
+                "SCARAB_OAUTH_SERVER must be `on` or `off`, got {other:?}"
+            ))),
+        }
+    }
+}

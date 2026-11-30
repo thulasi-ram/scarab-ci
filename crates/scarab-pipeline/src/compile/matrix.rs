@@ -1,0 +1,406 @@
+//! Static matrix expansion (ADR-0023): matrix inputs and the concrete steps a
+//! matrixed step becomes.
+
+use crate::cel;
+use crate::compile::bind::Level;
+use crate::compile::limits::{
+    ir_too_large, json_len, too_many_steps, MAX_COMPILED_IR_BYTES, MAX_COMPILED_STEPS,
+    MAX_MATRIX_COMBINATIONS, MAX_MATRIX_COMBINATIONS_PER_COMPILE, MAX_MATRIX_EXCLUDES,
+    MAX_MATRIX_EXCLUDE_CHECKS,
+};
+use crate::ir::SIDECAR_LOG_SEPARATOR;
+use crate::scope::{BoundValue, ScopeInputs};
+use crate::step::{
+    matrix_input_name, CoordinatePlacement, Matrix, MatrixDimension, PlacementProfiles, StepSpec,
+};
+use crate::validate::interface::MATRIX_INPUT_VALUE_FORBIDDEN;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The matrix work one compile has done, against
+/// [`MAX_MATRIX_COMBINATIONS_PER_COMPILE`] and
+/// [`MAX_MATRIX_EXCLUDE_CHECKS`].
+#[derive(Default)]
+pub(crate) struct MatrixWork {
+    combinations: usize,
+    checks: usize,
+}
+
+/// Resolve each dimension of a library Step's `matrix` written as
+/// `${{ inputs.<name> }}` from the invocation's bindings at `level`: the
+/// caller's literal `with:` value or the input's default, a string split on
+/// commas and whitespace into the dimension's values. `Ok(None)` when no
+/// dimension is written that way; `Err` after pushing why it cannot be
+/// resolved. A caller's template is refused: it has a value only when a
+/// Step launches, and a matrix expands when the Pipeline compiles.
+pub(crate) fn resolve_matrix_inputs(
+    step: &StepSpec,
+    matrix: &Matrix,
+    level: &Level<'_>,
+    label: &str,
+    diagnostics: &mut Vec<String>,
+) -> Result<Option<Matrix>, ()> {
+    if !matrix
+        .dimensions
+        .values()
+        .any(|d| matches!(d, MatrixDimension::Input(_)))
+    {
+        return Ok(None);
+    }
+    let at = format!("library `{label}`, step `{}`", step.id);
+    let declared = level.library.map_or(&[][..], |(_, d)| d);
+    let bindings = match &level.scope.inputs {
+        ScopeInputs::Bound(b) => Some(b),
+        ScopeInputs::Run => None,
+    };
+    let before = diagnostics.len();
+    let mut out = matrix.clone();
+    for (dim, values) in &mut out.dimensions {
+        let MatrixDimension::Input(text) = values else {
+            continue;
+        };
+        let Some(name) = matrix_input_name(text) else {
+            diagnostics.push(format!(
+                "{at}: matrix dimension `{dim}` is `{}`; a dimension is a list of values, or \
+                 exactly `${{{{ inputs.<name> }}}}` to take its values from an input",
+                cel::shown(text)
+            ));
+            continue;
+        };
+        let reads = format!("{at}: matrix dimension `{dim}` reads `inputs.{name}`");
+        let Some(param) = declared.iter().find(|p| p.name == name) else {
+            diagnostics.push(format!(
+                "{reads}, which library `{label}` does not declare in `interface.inputs`"
+            ));
+            continue;
+        };
+        // An installed library is checked with its defaults: without one,
+        // the matrix has no values to check.
+        if param.default.is_none() {
+            diagnostics.push(format!(
+                "{reads}, which has no default; an input that a matrix reads needs a default, so \
+                 the library is checked with real values when it is installed"
+            ));
+            continue;
+        }
+        let value = match bindings.and_then(|b| b.get(&name)).map(|b| &b.value) {
+            Some(BoundValue::Literal(v)) => v,
+            Some(BoundValue::Template(t)) => {
+                diagnostics.push(format!(
+                    "{reads}, which the caller's `with:` binds to the template `{}`; a matrix \
+                     expands when the Pipeline compiles and a template has a value only when a \
+                     Step launches, so write the values in `with.{name}` as text",
+                    cel::shown(t)
+                ));
+                continue;
+            }
+            // Not set and no default, or a value that does not convert
+            // (also reported with the caller's `with:`).
+            None => {
+                diagnostics.push(format!(
+                    "{reads}, which has no value: the caller's `with:` does not set it (or sets \
+                     a value that does not convert) and it has no default"
+                ));
+                continue;
+            }
+        };
+        let serde_json::Value::String(list) = value else {
+            diagnostics.push(format!(
+                "{reads}, which is `{value}`, not text; declare it as a `string` and list the \
+                 values separated by commas or spaces"
+            ));
+            continue;
+        };
+        // The first problem only: the text may be long. The number of
+        // values is bounded when the matrix expands.
+        if list.contains("${{") {
+            diagnostics.push(format!(
+                "{reads}, whose value holds `${{{{`; a matrix expands when the Pipeline compiles, \
+                 so write the values as text"
+            ));
+            continue;
+        }
+        let dim_before = diagnostics.len();
+        let mut resolved: Vec<String> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for v in list
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|v| !v.is_empty())
+        {
+            if let Some(c) = v
+                .chars()
+                .find(|c| MATRIX_INPUT_VALUE_FORBIDDEN.contains(c) || c.is_control())
+            {
+                diagnostics.push(format!(
+                    "{reads}, whose value `{}` holds `{}`; a value from an input may not hold \
+                     `[`, `]`, `,`, `=`, `{SIDECAR_LOG_SEPARATOR}` or a control character, which \
+                     would break the Step's id or a `placement_profiles` key",
+                    cel::shown(&v.escape_debug().to_string()),
+                    c.escape_debug()
+                ));
+                break;
+            }
+            if v.contains(SIDECAR_LOG_SEPARATOR) {
+                diagnostics.push(format!(
+                    "{reads}, whose value `{}` holds `{SIDECAR_LOG_SEPARATOR}`, which Scarab \
+                     uses to name a Step's sidecar logs; a Step id may not contain it",
+                    cel::shown(v)
+                ));
+                break;
+            }
+            if !seen.insert(v) {
+                diagnostics.push(format!("{reads}, which names `{}` twice", cel::shown(v)));
+                break;
+            }
+            resolved.push(v.to_string());
+        }
+        if resolved.is_empty() && diagnostics.len() == dim_before {
+            diagnostics.push(format!(
+                "{reads}, which names no value; list at least one, separated by commas or spaces"
+            ));
+        }
+        *values = MatrixDimension::Values(resolved);
+    }
+    if diagnostics.len() > before {
+        Err(())
+    } else {
+        Ok(Some(out))
+    }
+}
+
+/// Expand one authored step into its concrete instances.
+///
+/// A step without a matrix yields itself (with an explicitly cleared `matrix`).
+/// A step with a matrix yields the cartesian product of its dimensions; each
+/// instance gets a deterministic id `id[k1=v1,k2=v2]` (keys sorted) and its
+/// coordinate recorded in [`StepSpec::matrix_values`].
+pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<StepSpec>, String> {
+    let Some(matrix) = &step.matrix else {
+        let mut base = step.clone();
+        base.matrix = None;
+        return Ok(vec![base]);
+    };
+
+    if matrix.dimensions.is_empty() {
+        return Err(format!("step `{}`: matrix has no dimensions", step.id));
+    }
+    // A dimension written as text was resolved when its library was
+    // inlined; one left here is not in a library.
+    let mut dimensions: BTreeMap<&String, &Vec<String>> = BTreeMap::new();
+    for (dim, values) in &matrix.dimensions {
+        let values = match values {
+            MatrixDimension::Values(v) => v,
+            MatrixDimension::Input(text) => {
+                return Err(match matrix_input_name(text) {
+                    Some(_) => format!(
+                        "step `{}`: matrix dimension `{dim}` is `{}`; only a library \
+                         Step's matrix may take its values from an input (the invoke's \
+                         `with:` value or the input's default), so list the values here",
+                        step.id,
+                        cel::shown(text)
+                    ),
+                    None => format!(
+                        "step `{}`: matrix dimension `{dim}` is `{}`; a dimension is a list \
+                         of values",
+                        step.id,
+                        cel::shown(text)
+                    ),
+                });
+            }
+        };
+        if values.is_empty() {
+            return Err(format!(
+                "step `{}`: matrix dimension `{dim}` has no values",
+                step.id
+            ));
+        }
+        dimensions.insert(dim, values);
+    }
+    // Refuse a product over the bound before building it. The cap on Steps
+    // applies to the combinations `exclude` keeps, below.
+    let combinations = dimensions
+        .values()
+        .try_fold(1usize, |n, v| n.checked_mul(v.len()));
+    if combinations.is_none_or(|n| n > MAX_MATRIX_COMBINATIONS) {
+        return Err(format!(
+            "step `{}`: the matrix has more than {MAX_MATRIX_COMBINATIONS} combinations before \
+             `exclude`; the limit is {MAX_MATRIX_COMBINATIONS}",
+            step.id
+        ));
+    }
+
+    let n = combinations.unwrap_or(0);
+    // Every matrix of the compile (a library's, each time it is inlined)
+    // counts against one bound.
+    work.combinations = work.combinations.saturating_add(n);
+    if work.combinations > MAX_MATRIX_COMBINATIONS_PER_COMPILE {
+        return Err(format!(
+            "step `{}`: the pipeline's matrices have more than \
+             {MAX_MATRIX_COMBINATIONS_PER_COMPILE} combinations in all before `exclude`, \
+             counting a library's each time it is inlined; the limit is \
+             {MAX_MATRIX_COMBINATIONS_PER_COMPILE}",
+            step.id
+        ));
+    }
+    if matrix.exclude.len() > MAX_MATRIX_EXCLUDES {
+        return Err(format!(
+            "step `{}`: the matrix has {} `exclude` predicates; the limit is \
+             {MAX_MATRIX_EXCLUDES}",
+            step.id,
+            matrix.exclude.len()
+        ));
+    }
+    work.checks = work
+        .checks
+        .saturating_add(n.saturating_mul(matrix.exclude.len()));
+    if work.checks > MAX_MATRIX_EXCLUDE_CHECKS {
+        return Err(format!(
+            "step `{}`: the pipeline's matrices need more than {MAX_MATRIX_EXCLUDE_CHECKS} \
+             `exclude` checks in all (each matrix's combinations times its predicates, counting \
+             a library's each time it is inlined); the limit is {MAX_MATRIX_EXCLUDE_CHECKS}",
+            step.id
+        ));
+    }
+
+    // A combination is a number: each dimension's value index, in the
+    // (sorted) dimension order, the last changing fastest. Nothing is copied
+    // per combination until the kept ones are known to fit.
+    let dims: Vec<(&String, &Vec<String>)> = dimensions.into_iter().collect();
+    let mut stride = vec![1usize; dims.len()];
+    for k in (0..dims.len().saturating_sub(1)).rev() {
+        stride[k] = stride[k + 1] * dims[k + 1].1.len();
+    }
+    let index = |c: usize, k: usize| (c / stride[k]) % dims[k].1.len();
+    let values: Vec<Vec<std::sync::Arc<String>>> = dims
+        .iter()
+        .map(|(_, v)| v.iter().map(|s| std::sync::Arc::new(s.clone())).collect())
+        .collect();
+
+    // Drop combinations excluded by a CEL predicate (evaluated against the
+    // combination's own coordinate, each dimension bound as a variable). A
+    // predicate is parsed once and evaluated once per distinct value of the
+    // dimensions it reads, among the combinations still kept.
+    let mut keep = vec![true; n];
+    for pred in &matrix.exclude {
+        let reads = cel::reads(pred).map_err(|e| format!("step `{}`: {e}", step.id))?;
+        let read: BTreeSet<&str> = reads.iter().map(|r| r.var.as_str()).collect();
+        let mut fixed = Vec::new();
+        let mut varying = Vec::new();
+        for (k, (name, v)) in dims.iter().enumerate() {
+            if !read.contains(name.as_str()) {
+                continue;
+            }
+            if v.len() == 1 {
+                fixed.push((name.as_str(), values[k][0].clone()));
+            } else {
+                varying.push(k);
+            }
+        }
+        // A point: the read dimensions' value indexes, the last fastest.
+        let point = |c: usize| {
+            varying
+                .iter()
+                .fold(0usize, |p, &k| p * dims[k].1.len() + index(c, k))
+        };
+        let size: usize = varying.iter().map(|&k| dims[k].1.len()).product();
+        let mut wanted = vec![false; size];
+        let mut points = Vec::new();
+        for c in (0..n).filter(|&c| keep[c]) {
+            let p = point(c);
+            if !wanted[p] {
+                wanted[p] = true;
+                points.push(p);
+            }
+        }
+        let read_dims: Vec<cel::Dim<'_>> = varying
+            .iter()
+            .map(|&k| cel::Dim {
+                name: dims[k].0,
+                values: &values[k],
+            })
+            .collect();
+        let excluded = cel::eval_bool_product(pred, &fixed, &read_dims, &points)
+            .map_err(|e| format!("step `{}`: {e}", step.id))?;
+        let mut table = vec![false; size];
+        for (p, out) in points.into_iter().zip(excluded) {
+            table[p] = out;
+        }
+        for (c, k) in keep.iter_mut().enumerate() {
+            if *k && table[point(c)] {
+                *k = false;
+            }
+        }
+    }
+    let kept: Vec<usize> = (0..n).filter(|&c| keep[c]).collect();
+    if kept.len() > MAX_COMPILED_STEPS {
+        return Err(too_many_steps(&format!("step `{}`", step.id)));
+    }
+    // Each kept combination is a copy of the Step plus its coordinate,
+    // written three times (id, `matrix_values`, the scope's `matrix`):
+    // refuse before copying.
+    let each = json_len(step, MAX_COMPILED_IR_BYTES).unwrap_or(usize::MAX);
+    let coordinate_len = |c: usize| -> usize {
+        (0..dims.len())
+            .map(|k| dims[k].0.len() + dims[k].1[index(c, k)].len() + 8)
+            .sum()
+    };
+    let total = kept.iter().try_fold(0usize, |t, &c| {
+        let next = t
+            .saturating_add(each)
+            .saturating_add(coordinate_len(c).saturating_mul(3));
+        (next <= MAX_COMPILED_IR_BYTES).then_some(next)
+    });
+    if total.is_none() {
+        return Err(ir_too_large(&format!("step `{}`", step.id)));
+    }
+    let coordinates: Vec<BTreeMap<String, String>> = kept
+        .iter()
+        .map(|&c| {
+            (0..dims.len())
+                .map(|k| (dims[k].0.clone(), dims[k].1[index(c, k)].clone()))
+                .collect()
+        })
+        .collect();
+    let places = |p: &CoordinatePlacement, coord: &BTreeMap<String, String>| {
+        p.coordinate.iter().all(|(k, v)| coord.get(k) == Some(v))
+    };
+    // Coordinate keys of the invoke's `placement_profiles` (checked at
+    // inlining, so at most one places each instance): one that places no
+    // kept instance was emptied by `exclude`.
+    for p in &matrix.placement {
+        if !coordinates.iter().any(|coord| places(p, coord)) {
+            return Err(format!(
+                "step `{}`: `placement_profiles` key `{}` places no instance: `exclude` removes \
+                 every instance it names",
+                step.id, p.key
+            ));
+        }
+    }
+
+    Ok(coordinates
+        .into_iter()
+        .map(|coord| {
+            let suffix = coord
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut instance = step.clone();
+            instance.id = format!("{}[{suffix}]", step.id);
+            instance.matrix = None;
+            // An instance a coordinate key names runs on that key's
+            // profiles; any other keeps the Step's list (a plain key's).
+            if let Some(p) = matrix.placement.iter().find(|p| places(p, &coord)) {
+                instance.placement_profiles = PlacementProfiles::List(p.profiles.clone());
+            }
+            // Merge onto any coordinate the step already carries (an invoke
+            // step's coordinate propagated onto an inlined library step, ADR-0038)
+            // rather than replacing it; for an ordinary step the map starts empty.
+            instance.matrix_values.extend(coord.clone());
+            // A library Step's `matrix` is its own coordinate only (ADR-0076).
+            if let Some(scope) = &mut instance.scope {
+                scope.matrix = coord;
+            }
+            instance
+        })
+        .collect())
+}

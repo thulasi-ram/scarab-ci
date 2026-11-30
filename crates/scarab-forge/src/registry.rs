@@ -1,0 +1,548 @@
+//! The forge connection registry: connections, the adapters built from them,
+//! repo bindings, org assignment and delivery pins.
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ForgeError;
+use crate::forge_kind::ForgeKind;
+use crate::port::ForgePort;
+use crate::refs::RepoRef;
+
+/// A configured link between Scarab and a forge account (ADR-0046, CONTEXT
+/// §4.5): a GitHub App installation and a Forgejo connection are both
+/// instances. It owns a set of [`RepoRef`]s (persisted by the
+/// [`ForgeConnectionStore`]) and is the **seam** that resolves a `RepoRef` to
+/// its governed Project and supplies credentials.
+///
+/// Holds a credential **reference** (`credential_ref`, a `SecretProvider`
+/// handle), never secret bytes — the material (GitHub App PEM / Forgejo
+/// token) is resolved at use-time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeConnection {
+    pub id: String,
+    pub kind: ForgeKind,
+    /// The API base URL — adapter config even for GitHub (GHES), e.g.
+    /// `https://api.github.com` or a self-hosted Forgejo host.
+    pub base_url: String,
+    /// The handle under which the credential material lives in
+    /// `SecretProvider`. Opaque here; resolved at use-time by the composition
+    /// root. Never plaintext.
+    pub credential_ref: String,
+    /// The Org this connection serves (git-bug 19b0a45): the forge owner or
+    /// account whose repositories it binds. Scarab's Org *is* that owner, so
+    /// every binding through the connection has `org == repo.owner ==
+    /// conn.org`. `None` = **unassigned**: a legacy row whose bindings span
+    /// several owners, or a GitHub installation not yet attached to an Org.
+    /// Only a global admin may act on an unassigned connection.
+    #[serde(default)]
+    pub org: Option<String>,
+    /// The GitHub App installation this connection is (`github-install-N`).
+    /// Once the connection serves an Org, tokens are minted from this
+    /// installation only and enumeration lists only its repositories. An
+    /// unassigned connection is not pinned to it: a legacy row may hold
+    /// repositories of other installations, and each repo's installation is
+    /// looked up. `None` for every other kind.
+    #[serde(default)]
+    pub installation_id: Option<u64>,
+    /// The forge's immutable id of the account the connection serves: a
+    /// GitHub installation's `account.id`, recorded from its installation
+    /// delivery (git-bug 19b0a45). A login can be renamed and then taken by
+    /// someone else; this id cannot, so an installation joins an existing
+    /// Org only when a connection already serving it has the same id.
+    /// `None` = not known (every other kind, and rows from before it was
+    /// recorded).
+    #[serde(default)]
+    pub account_id: Option<u64>,
+    /// The account's login (a GitHub installation's `account.login`), for
+    /// display only. Updated on every installation delivery, so a renamed
+    /// account shows its current name. Never used to decide anything: a login
+    /// can be renamed and then taken by someone else, so the org check uses
+    /// `account_id`. `None` = not known yet (every other kind, and rows from
+    /// before it was recorded).
+    #[serde(default)]
+    pub account_login: Option<String>,
+}
+
+/// The GitHub App installation id a `github-install-<id>` connection id
+/// names (git-bug 19b0a45); `None` for any other id.
+pub fn installation_id_of(connection_id: &str) -> Option<u64> {
+    let digits = connection_id.strip_prefix("github-install-")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Construct the vendor adapter that serves one [`ForgeConnection`] — the
+/// **connection-scoped** counterpart to routing a call by its repo.
+///
+/// Repo-routed resolution (`repo → registry → connection → adapter`) cannot
+/// answer a connection-scoped question, and the questions onboarding asks are
+/// exactly those: *which repos does this credential reach* and *register a
+/// webhook on this repo* both apply to a connection with **nothing bound yet** —
+/// there is no repo to route through until binding has already happened.
+///
+/// The implementation is composition-root glue (it knows every adapter crate and
+/// where credentials live), so only its shape lives in this pure crate.
+#[async_trait]
+pub trait ForgeAdapters: Send + Sync {
+    async fn adapter_for_connection(
+        &self,
+        conn: &ForgeConnection,
+    ) -> Result<std::sync::Arc<dyn ForgePort>, ForgeError>;
+
+    /// An adapter that authenticates as the GitHub App itself, not as one of
+    /// its installations, when the server runs in App mode; `None` otherwise
+    /// (token mode, or no GitHub App configured). It answers questions about
+    /// the App before any installation exists, such as the page it is
+    /// installed from ([`ForgePort::describe_capabilities`]).
+    async fn github_app(&self) -> Result<Option<std::sync::Arc<dyn ForgePort>>, ForgeError> {
+        Ok(None)
+    }
+}
+
+/// The result of resolving a [`RepoRef`] through the registry: which
+/// connection (forge, base URL, credential handle) serves it, and which
+/// governed Project owns it (ADR-0046: `ForgeConnection` resolves
+/// `RepoRef` → Project).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRepo {
+    pub connection: ForgeConnection,
+    /// The owning Project's natural key (org, project) — the project name is
+    /// its repo's forge name, 1:1 in v1.
+    pub org: String,
+    pub project: String,
+    /// Unix-ms since when the serving connection has not reached the repo
+    /// (the GitHub App's installation stopped covering it), or `None`. The
+    /// binding and its Project stay; nothing is read from or posted to the
+    /// forge for it until the mark clears.
+    pub unreachable_since: Option<i64>,
+}
+
+/// What deciding a connection's Org rests on (git-bug 19b0a45), read by
+/// [`ForgeConnectionStore::assign_connection_org`] while it holds the
+/// connection and the Org, so nothing it reports changes before the write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgAssignView {
+    /// The connection, as it stands.
+    pub conn: ForgeConnection,
+    /// Every repo bound through it, with the Org it is homed in.
+    pub bindings: Vec<(RepoRef, String)>,
+    /// The other connections that serve the Org: assigned to it, or
+    /// unassigned and holding a repo homed in it.
+    pub servers: Vec<ForgeConnection>,
+    /// The Org is in the Org list ([`ForgeConnectionStore::list_orgs`]).
+    pub org_exists: bool,
+}
+
+/// The Org list a store without an Org table can derive (git-bug 19b0a45):
+/// each connection's `org` and each binding's.
+pub async fn derived_orgs<S: ForgeConnectionStore + ?Sized>(
+    store: &S,
+) -> Result<std::collections::BTreeSet<String>, RegistryError> {
+    let mut orgs = std::collections::BTreeSet::new();
+    for conn in store.list_connections().await? {
+        if let Some(org) = &conn.org {
+            orgs.insert(org.clone());
+        }
+        for repo in store.repos_of(&conn.id).await? {
+            if let Some(resolved) = store.resolve(&repo).await? {
+                orgs.insert(resolved.org);
+            }
+        }
+    }
+    Ok(orgs)
+}
+
+/// Errors from the connection registry store.
+#[derive(Debug, thiserror::Error)]
+pub enum RegistryError {
+    #[error("registry store error: {0}")]
+    Store(String),
+    /// A repo may not be bound into a reserved Org ([`is_reserved_org`]).
+    #[error(
+        "`{0}` is a reserved org name (`_`-prefixed names are Scarab's own): it cannot own a \
+         bound repo"
+    )]
+    ReservedOrg(String),
+    /// A connection serves one Org, and a repo bound through it must be owned
+    /// by that Org (`org == repo.owner == conn.org`, git-bug 19b0a45).
+    #[error(
+        "connection `{connection}` serves org `{connection_org}`; `{owner}/{name}` is owned by \
+         `{owner}` and cannot be bound through it"
+    )]
+    OrgMismatch {
+        connection: String,
+        connection_org: String,
+        owner: String,
+        name: String,
+    },
+    /// The repo is bound through another connection that serves an Org. A
+    /// bind moves a repo only off an unassigned connection (git-bug
+    /// 19b0a45), never off one that serves an Org, its own Org's included:
+    /// an admin unbinds it there first.
+    #[error(
+        "`{owner}/{name}` is already bound through connection `{connection}`; a repository \
+         moves only off a connection that does not serve its owner's org"
+    )]
+    BoundElsewhere {
+        owner: String,
+        name: String,
+        connection: String,
+    },
+}
+
+/// Org names Scarab keeps for itself: every `_`-prefixed name. Its own
+/// credential scopes live there (`_forge`, `_plugin_connections`), so no
+/// Project is homed in one — it would inherit those secrets (git-bug
+/// 97223c7). [`ForgeConnectionStore::bind_repo`] refuses one on every path.
+pub fn is_reserved_org(org: &str) -> bool {
+    org.starts_with('_')
+}
+
+/// What the store found when a try of a webhook delivery began
+/// ([`ForgeConnectionStore::begin_delivery_try`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryTry {
+    /// This try inserted the delivery row; it holds the lease. `at` is when
+    /// the delivery arrived (unix ms, the store's clock); `token` names this
+    /// try's lease for [`ForgeConnectionStore::end_delivery_try`].
+    First { at: i64, token: String },
+    /// A later try of an unfinished delivery; it took the lease. `pins` is
+    /// what an earlier try pinned, if any.
+    Again {
+        at: i64,
+        pins: Option<DeliveryPins>,
+        token: String,
+    },
+    /// The delivery is finished: a replay.
+    Finished,
+    /// Another try holds the lease.
+    Held,
+}
+
+/// What a delivery is pinned to on its first try (ADR-0083 §1, §5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryPins {
+    /// The commit every try reads `.scarab/` at.
+    pub config_sha: String,
+    /// The ref or pull request the delivery is about (`HeadScope::key`), for
+    /// the head rule; `None` for a delivery the rule does not apply to.
+    pub head_scope: Option<String>,
+    /// The scope's commit when the delivery arrived.
+    pub head_sha: Option<String>,
+}
+
+/// Durable store for [`ForgeConnection`]s and the [`RepoRef`]s they own —
+/// the repo/Project **registry** (ADR-0046). Persistence is an adapter
+/// (Postgres); this port keeps the pure crate I/O-free. In v1 a `RepoRef`
+/// (`owner`/`name`) is globally unique across connections, so
+/// [`resolve`](ForgeConnectionStore::resolve) is deterministic; multi-host
+/// coordinate collisions are deferred with multi-forge Orgs.
+#[async_trait]
+pub trait ForgeConnectionStore: Send + Sync {
+    /// Create or replace a connection (upsert by id).
+    async fn put_connection(&self, conn: &ForgeConnection) -> Result<(), RegistryError>;
+
+    /// Fetch a connection by id.
+    async fn get_connection(&self, id: &str) -> Result<Option<ForgeConnection>, RegistryError>;
+
+    /// All configured connections.
+    async fn list_connections(&self) -> Result<Vec<ForgeConnection>, RegistryError>;
+
+    /// Remove a connection (and the repo bindings it owns). Idempotent.
+    async fn delete_connection(&self, id: &str) -> Result<(), RegistryError>;
+
+    /// Bind a repo owned by `connection_id` to its governed Project
+    /// `(org, project)`. Upserts: re-binding an existing repo re-homes it.
+    /// Refuses a reserved `org` ([`RegistryError::ReservedOrg`]) — the one
+    /// check every bind path (manual bind, re-sync, installation sync,
+    /// declarative connections) goes through. Do not override.
+    async fn bind_repo(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        org: &str,
+        project: &str,
+    ) -> Result<(), RegistryError> {
+        if is_reserved_org(org) {
+            return Err(RegistryError::ReservedOrg(org.to_string()));
+        }
+        // An assigned connection binds only its own Org's repos, into that
+        // Org. An unassigned one (legacy, global admins only) is not checked.
+        if let Some(conn) = self.get_connection(connection_id).await? {
+            if let Some(conn_org) = conn.org {
+                if repo.owner != conn_org || org != conn_org {
+                    return Err(RegistryError::OrgMismatch {
+                        connection: connection_id.to_string(),
+                        connection_org: conn_org,
+                        owner: repo.owner.clone(),
+                        name: repo.name.clone(),
+                    });
+                }
+            }
+        }
+        self.upsert_repo_binding(connection_id, repo, org, project)
+            .await
+    }
+
+    /// The adapter's raw upsert behind [`bind_repo`](Self::bind_repo). Call
+    /// `bind_repo`, never this.
+    ///
+    /// Re-binding a repo bound through another connection moves it only when
+    /// that connection does not serve the repo's owner (it is unassigned, or
+    /// serves another Org and holds the repo by mistake); otherwise it
+    /// answers [`BoundElsewhere`](RegistryError::BoundElsewhere) and changes
+    /// nothing. When `connection_id` serves an Org, a repo of another owner
+    /// is refused ([`OrgMismatch`](RegistryError::OrgMismatch)). The checks
+    /// and the write are one step, so two concurrent binds of an unbound repo
+    /// cannot both win, and a bind cannot race an
+    /// [`assign_connection_org`](Self::assign_connection_org).
+    /// An implementation also records `org` (and a connection's `org`) in its
+    /// Org list ([`list_orgs`](Self::list_orgs)).
+    async fn upsert_repo_binding(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        org: &str,
+        project: &str,
+    ) -> Result<(), RegistryError>;
+
+    /// Remove a repo binding. Idempotent.
+    async fn unbind_repo(&self, connection_id: &str, repo: &RepoRef) -> Result<(), RegistryError>;
+
+    /// Mark `repo`, bound through `connection_id`, unreachable since `at`
+    /// (unix ms): the forge says the connection no longer reaches it. The
+    /// binding and its Project stay. An existing mark keeps its earlier
+    /// time. No-op when the repo is not bound through `connection_id`.
+    async fn mark_repo_unreachable(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        at: i64,
+    ) -> Result<(), RegistryError>;
+
+    /// Clear the mark [`mark_repo_unreachable`](Self::mark_repo_unreachable)
+    /// set: the forge reaches the repo again. No-op when the repo is not
+    /// bound through `connection_id` or is not marked. A bind
+    /// ([`upsert_repo_binding`](Self::upsert_repo_binding)) clears it too.
+    async fn clear_repo_unreachable(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+    ) -> Result<(), RegistryError>;
+
+    /// The repos a connection owns.
+    async fn repos_of(&self, connection_id: &str) -> Result<Vec<RepoRef>, RegistryError>;
+
+    /// How many repos a connection owns: [`repos_of`](Self::repos_of)'s
+    /// length, without the list. The connections list shows this count, and
+    /// a connection can hold thousands of repos, so Postgres counts in SQL.
+    async fn repo_count_of(&self, connection_id: &str) -> Result<u64, RegistryError> {
+        Ok(self.repos_of(connection_id).await?.len() as u64)
+    }
+
+    /// Resolve a forge coordinate to its owning Project + serving connection —
+    /// *which forge, which base URL, which credentials* (ADR-0046). `None` for
+    /// an unregistered repo (its webhooks are dropped).
+    async fn resolve(&self, repo: &RepoRef) -> Result<Option<ResolvedRepo>, RegistryError>;
+
+    /// Begin a try of webhook delivery `delivery_id` of `forge` (ADR-0046,
+    /// ADR-0083 §7), with the store's clock:
+    ///
+    /// * no row: insert it unfinished, leased for `lease_ms`, and answer
+    ///   [`DeliveryTry::First`];
+    /// * a finished row: [`DeliveryTry::Finished`] (a replay, acknowledged
+    ///   without processing);
+    /// * an unfinished row whose lease is free or expired: take the lease
+    ///   and answer [`DeliveryTry::Again`] with what the first try pinned;
+    /// * an unfinished row another try holds: [`DeliveryTry::Held`].
+    async fn begin_delivery_try(
+        &self,
+        forge: ForgeKind,
+        delivery_id: &str,
+        lease_ms: i64,
+    ) -> Result<DeliveryTry, RegistryError>;
+
+    /// Store what a delivery is pinned to (ADR-0083 §1, §5) unless a try
+    /// stored it first, and answer what is stored. Every try reads
+    /// `.scarab/` at the answered `config_sha`.
+    async fn pin_delivery(
+        &self,
+        forge: ForgeKind,
+        delivery_id: &str,
+        pins: &DeliveryPins,
+    ) -> Result<DeliveryPins, RegistryError>;
+
+    /// End a try begun with [`begin_delivery_try`](Self::begin_delivery_try):
+    /// clear its lease, and mark the delivery finished when `finished` (every
+    /// Pipeline decided). Only while `token` still names the lease: a try
+    /// whose lease lapsed and was taken by a later try changes nothing, and
+    /// the later try's lease stands. An unfinished delivery is processed
+    /// again by its next redelivery.
+    async fn end_delivery_try(
+        &self,
+        forge: ForgeKind,
+        delivery_id: &str,
+        token: &str,
+        finished: bool,
+    ) -> Result<(), RegistryError>;
+
+    /// Unix-ms of the most recent delivery recorded for `forge`, if any — a
+    /// liveness signal for the Settings connection health readout (ADR-0060).
+    ///
+    /// Defaults to `None` = *unknown*, which is what a store that keeps no
+    /// delivery history can honestly say. `None` therefore never means "the
+    /// webhook is broken"; the UI must render it as unknown, not as a fault.
+    async fn last_delivery_at(&self, _forge: ForgeKind) -> Result<Option<i64>, RegistryError> {
+        Ok(None)
+    }
+
+    /// Record which source **owns** a connection (ADR-0060 part D): `true` = it
+    /// was provisioned from the server's declarative `connections:` config,
+    /// `false` = it belongs to the DB (created through the API/UI, or by the
+    /// GitHub installation webhook).
+    ///
+    /// Ownership is persisted rather than inferred because it is the only way a
+    /// later boot can tell "the row *I* provisioned last time" from "a row a
+    /// human created" — the distinction the single-owner rule rests on.
+    ///
+    /// Defaults to a no-op, which is what a store that tracks no ownership can
+    /// honestly do: it then reports every connection as DB-owned.
+    async fn set_connection_owned_by_config(
+        &self,
+        _id: &str,
+        _owned: bool,
+    ) -> Result<(), RegistryError> {
+        Ok(())
+    }
+
+    /// Every Org Scarab knows of, sorted (git-bug 19b0a45): the Org record
+    /// that `/v1/me` and the connection routes authorize against.
+    ///
+    /// The default derives it from the registry (each connection's `org` and
+    /// each binding's), which is what a store without an Org table can say.
+    /// Postgres keeps an `orgs` table, so an Org outlives its last binding.
+    async fn list_orgs(&self) -> Result<Vec<String>, RegistryError> {
+        Ok(derived_orgs(self).await?.into_iter().collect())
+    }
+
+    /// Put `org` in the Org list (git-bug 19b0a45), before anything keyed by
+    /// it is first written: a role binding, a secret, an Environment, a
+    /// Policy, a Plugin or a library, an API token. An Org then exists as
+    /// soon as anything in it does, so an installation of a same-named
+    /// account cannot join it by name. A reserved (`_`-prefixed) or empty
+    /// name is ignored. Idempotent.
+    ///
+    /// Defaults to a no-op: a store without an Org table derives its list.
+    async fn record_org(&self, _org: &str) -> Result<(), RegistryError> {
+        Ok(())
+    }
+
+    /// Record the forge account on connection `id` from an installation
+    /// delivery: its login always (it may have been renamed), its id when the
+    /// delivery carries one (a known id is never cleared). Leaves the other
+    /// fields alone. No-op for a missing connection.
+    async fn set_connection_account(
+        &self,
+        id: &str,
+        account_id: Option<u64>,
+        account_login: &str,
+    ) -> Result<(), RegistryError> {
+        if let Some(conn) = self.get_connection(id).await? {
+            self.put_connection(&ForgeConnection {
+                account_id: account_id.or(conn.account_id),
+                account_login: Some(account_login.to_string()),
+                ..conn
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Assign connection `id` to Org `org` if `decide` finds no reason
+    /// against it (git-bug 19b0a45). `decide` is asked about an
+    /// [`OrgAssignView`] read while the store holds the connection and the
+    /// Org, and the write happens under the same hold: two assigns to one
+    /// Org, or an assign and a bind through the connection or into the Org,
+    /// run one after the other, so a check cannot pass against a state that
+    /// is gone by the time of the write.
+    ///
+    /// `Ok(Ok(conn))` = assigned (`conn` as written); `Ok(Err(reason))` =
+    /// refused, nothing changed. A missing connection is a store error.
+    ///
+    /// The default reads and writes without holding anything, which is
+    /// enough for a single-process store; Postgres overrides it.
+    async fn assign_connection_org(
+        &self,
+        id: &str,
+        org: &str,
+        decide: &(dyn for<'v> Fn(&'v OrgAssignView) -> Option<String> + Send + Sync),
+    ) -> Result<Result<ForgeConnection, String>, RegistryError> {
+        let conn = self
+            .get_connection(id)
+            .await?
+            .ok_or_else(|| RegistryError::Store(format!("no connection `{id}`")))?;
+        let mut bindings = Vec::new();
+        for repo in self.repos_of(id).await? {
+            let homed = self
+                .resolve(&repo)
+                .await?
+                .map(|r| r.org)
+                .unwrap_or_else(|| repo.owner.clone());
+            bindings.push((repo, homed));
+        }
+        let mut servers = Vec::new();
+        for c in self.list_connections().await? {
+            if c.id == id {
+                continue;
+            }
+            let serves = match c.org.as_deref() {
+                Some(o) => o == org,
+                None => {
+                    let mut homed_here = false;
+                    for repo in self.repos_of(&c.id).await? {
+                        if let Some(r) = self.resolve(&repo).await? {
+                            if r.org == org && r.connection.id == c.id {
+                                homed_here = true;
+                                break;
+                            }
+                        }
+                    }
+                    homed_here
+                }
+            };
+            if serves {
+                servers.push(c);
+            }
+        }
+        let org_exists = self.list_orgs().await?.iter().any(|o| o == org);
+        let view = OrgAssignView {
+            conn,
+            bindings,
+            servers,
+            org_exists,
+        };
+        if let Some(reason) = decide(&view) {
+            return Ok(Err(reason));
+        }
+        let assigned = ForgeConnection {
+            org: Some(org.to_string()),
+            ..view.conn
+        };
+        self.put_connection(&assigned).await?;
+        self.record_org(org).await?;
+        Ok(Ok(assigned))
+    }
+
+    /// The ids of connections currently owned by configuration (ADR-0060 part D)
+    /// — the set the API renders read-only ("managed by configuration") and the
+    /// set boot provisioning is allowed to overwrite.
+    ///
+    /// Defaults to empty: a store that keeps no ownership says "none are
+    /// config-owned", so everything stays editable rather than silently frozen.
+    async fn config_owned_connection_ids(&self) -> Result<Vec<String>, RegistryError> {
+        Ok(Vec::new())
+    }
+}

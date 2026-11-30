@@ -1,0 +1,1379 @@
+//! Plugins (ADR-0072, MMP slice d1): the org-admin API for
+//! PluginInstallations — fetch a manifest to review, install, uninstall, the
+//! kill switch.
+//!
+//! What a plugin itself calls lives on the CredentialBroker's own listener
+//! ([`crate::serve::broker`]), never here: this module is the public API.
+//!
+//! Slice d3 adds **PluginConnections** (ADR-0072 §5): per manifest connection
+//! slot, an admin binds the one destination (`base_url`) and credential the
+//! broker may use for it. The credential is write-only — written through to
+//! the SecretProvider under a server-minted key, never readable back by any
+//! endpoint — and every bind replaces destination and credential together,
+//! so a destination is never re-aimed with a credential entered for another.
+//!
+//! **Every plugin installs the same way**, whoever published it: an org
+//! admin reads its PluginManifest from a git source pinned to a commit
+//! (`POST …/plugin-fetch`, which installs nothing), reviews what it asks for,
+//! and installs it by image **digest** with the manifest hash they reviewed
+//! (`POST …/plugins`, a step-up). The server reads the source again at
+//! install and refuses when it no longer has that hash, so what runs is what
+//! the admin approved. No plugin is installed or trusted by default, Scarab's
+//! own Argo CD plugin included. Every route needs Administer on the Org.
+//!
+//! **Upgrades** (ADR-0072 §10, amended 2026-11-10) read a new manifest the same
+//! way (`POST …/plugins/{name}/upgrade-fetch`, by default the recorded
+//! source's file at a new commit), show what it adds, removes and keeps
+//! against the installed one, and apply it (`POST …/plugins/{name}/upgrade`)
+//! only if the installed manifest is still the one the admin compared
+//! against. A new image digest is new code and needs a step-up, as an install
+//! does, and so does a manifest that asks for more; only a same-or-narrower
+//! manifest on the installed image is exempt. The server decides.
+//! A manifest may name its image repository; an install or upgrade with an
+//! image of another repository is refused.
+
+mod dto;
+
+pub use dto::{
+    BrokerJournalEntryDto, BrokerJournalPage, BrokerJournalPhaseDto, BrokerJournalQuery,
+    ConnectionSlotDto, FetchPluginManifestRequest, FetchPluginUpgradeRequest,
+    FetchedPluginManifestDto, FetchedPluginUpgradeDto, GateDefinitionDto, GateFieldDto,
+    InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, ManifestDiffDto,
+    ManifestDiffGroupDto, PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto,
+    PluginManifestDto, PluginStorageDto, PluginStorageRequest, PutPluginConnectionRequest,
+    RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto, UpgradePluginRequest,
+};
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::{Extension, Json};
+use scarab_engine::DbError;
+use scarab_identity::Action;
+use scarab_plugin::{
+    image_repository, validate_installation_name, AdmittedManifest, BrokerJournalFilter,
+    ConnectionSlot, ImageToRun, InstallationState, ManifestDiff, PluginCapability,
+    PluginConnection, PluginConnectionAuthScheme, PluginInstallation, PluginManifest,
+    PluginStorage, PluginStoreError, PluginUpgrade, RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS,
+    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+};
+use sha2::{Digest, Sha256};
+
+use crate::base::library_fetch::LibrarySource;
+use crate::base::orgs::rbac_scope;
+use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
+use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
+use crate::step_up::GuardCtx;
+use crate::{authorize_scoped, ApiError, AppState};
+
+use crate::plugin::admin::dto::{
+    broker_journal_dto, connection_dto, installation_dto, installation_view,
+    BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
+};
+
+/// Check a manifest's endpoint registrations against this server
+/// (ADR-0086 §4): every ApiOperation an endpoint operation `may` use exists
+/// and is one a DelegatedCallerHandle can be given ([`ops::delegable`]).
+fn check_endpoint_operations(manifest: &PluginManifest) -> Result<(), String> {
+    for (name, operation) in manifest.endpoint_operations() {
+        for id in &operation.may {
+            let Some(op) = crate::step_up::ops::by_id(id) else {
+                return Err(format!(
+                    "endpoint operation `{name}` may use `{id}`, which is not an operation"
+                ));
+            };
+            if let Err(why) = crate::step_up::ops::delegable(op) {
+                return Err(format!(
+                    "endpoint operation `{name}` may use `{id}`, which a plugin can never use \
+                     for a caller: {why}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A server-minted installation id: 10 random lowercase hex characters. It
+/// names the ServiceAccount, so it is unguessable and never reused.
+fn mint_installation_id() -> String {
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    bytes[..5].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 an installation records for its manifest: of the manifest
+/// as serde writes it, so the file's layout does not change it.
+pub fn manifest_sha256(manifest: &PluginManifest) -> String {
+    let bytes = serde_json::to_vec(manifest).expect("a manifest serializes");
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The gates `plugin:<installation>/<gate>` resolves to in `org` (ADR-0076
+/// §7): each gate declared by an installation whose approved manifest asks
+/// for `resolve_gates`, keyed `<installation>/<gate>`. A killed installation's
+/// gates still resolve: its gates wait, and expire, as any other's do.
+pub(crate) async fn gates_for_compile(
+    store: &dyn scarab_plugin::PluginStore,
+    org: &str,
+) -> Result<std::collections::BTreeMap<String, scarab_pipeline::PluginGateDef>, DbError> {
+    let installations = store
+        .installations(org)
+        .await
+        .map_err(|e| DbError::Other(format!("plugin store: {e}")))?;
+    let mut out = std::collections::BTreeMap::new();
+    for i in installations
+        .iter()
+        .filter(|i| i.org == org && i.manifest.has(PluginCapability::ResolveGates))
+    {
+        for (gate, def) in &i.manifest.gates {
+            out.insert(
+                format!("{}/{gate}", i.name),
+                scarab_pipeline::PluginGateDef {
+                    interface: def.interface.clone(),
+                    manifest_sha256: i.manifest_sha256.clone(),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The bound form of an admin's base URL: an absolute `http(s)` URL with a
+/// host and no userinfo, query or fragment, without a trailing `/` — the
+/// broker appends the matched path to it.
+fn normalize_connection_base_url(raw: &str) -> Result<String, ApiError> {
+    let raw = raw.trim();
+    let bad = |why: &str| {
+        Err(ApiError::BadRequest(format!(
+            "base_url {why}; it is `https://host[:port][/prefix]`"
+        )))
+    };
+    if raw.chars().count() > MAX_CONNECTION_BASE_URL_CHARS {
+        return bad(&format!(
+            "is longer than {MAX_CONNECTION_BASE_URL_CHARS} characters"
+        ));
+    }
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return bad("is not an absolute URL");
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return bad("must be http or https");
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return bad("needs a host");
+    }
+    // Userinfo would be a second credential beside the bound one; a query or
+    // fragment would be glued onto every request in ways nobody reads.
+    if !url.username().is_empty() || url.password().is_some() {
+        return bad("must not carry a user or password");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return bad("must not carry a query or fragment");
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// The credential as the broker will send it: a bearer token, so visible
+/// ASCII with no spaces — which also keeps it from ever splitting a header.
+fn check_connection_credential(raw: &str) -> Result<String, ApiError> {
+    let token = raw.trim();
+    if token.is_empty() {
+        return Err(ApiError::BadRequest("credential is required".into()));
+    }
+    if token.len() > MAX_CONNECTION_CREDENTIAL_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "credential is longer than {MAX_CONNECTION_CREDENTIAL_BYTES} bytes"
+        )));
+    }
+    if !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(ApiError::BadRequest(
+            "a bearer credential is visible ASCII with no spaces".into(),
+        ));
+    }
+    Ok(token.to_string())
+}
+
+/// A CA bundle an upstream client can actually be built with, for an
+/// `https` destination only (a CA means nothing over plain http).
+fn check_connection_ca(raw: Option<&str>, base_url: &str) -> Result<Option<String>, ApiError> {
+    let Some(pem) = raw.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    if !base_url.starts_with("https://") {
+        return Err(ApiError::BadRequest(
+            "ca_pem applies to an https base_url only".into(),
+        ));
+    }
+    if pem.len() > MAX_CONNECTION_CA_PEM_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "ca_pem is larger than {MAX_CONNECTION_CA_PEM_BYTES} bytes"
+        )));
+    }
+    crate::plugin::broker_proxy::upstream_client(Some(pem))
+        .map_err(|e| ApiError::BadRequest(format!("ca_pem: {e}")))?;
+    Ok(Some(format!("{pem}\n")))
+}
+
+/// A fresh credential key: `pc-<uuid>`. Server-minted, so an admin can never
+/// point a connection at another connection's secret.
+fn mint_connection_credential_ref() -> String {
+    format!("pc-{}", uuid::Uuid::new_v4().simple())
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+async fn org_admin(st: &AppState, headers: &HeaderMap, org: &str) -> Result<String, ApiError> {
+    let scope = rbac_scope(org, None);
+    Ok(
+        authorize_scoped(st, headers, Action::Administer, Some(&scope))
+            .await?
+            .subject,
+    )
+}
+
+fn store(st: &AppState) -> Result<&dyn scarab_plugin::PluginStore, ApiError> {
+    st.plugins.as_deref().ok_or(ApiError::NotFound)
+}
+
+/// Reads a manifest from `source` and checks it: it parses as a
+/// PluginManifest, every rule of the manifest holds, and it asks only for
+/// capabilities this Scarab admits. Returns the source as read, the file and
+/// the manifest.
+async fn read_manifest(
+    st: &AppState,
+    org: &str,
+    source: &str,
+    connection: Option<&str>,
+) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
+    let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
+    let content = crate::govern::libraries::read_source(st, org, &src, connection).await?;
+    let manifest: PluginManifest = if src.path.ends_with(".json") {
+        serde_json::from_str(&content).map_err(|e| e.to_string())
+    } else {
+        serde_yaml::from_str(&content).map_err(|e| e.to_string())
+    }
+    .map_err(|e| ApiError::BadRequest(format!("{src} is not a plugin manifest: {e}")))?;
+    let manifest = AdmittedManifest::admit(manifest)
+        .map_err(|e| ApiError::BadRequest(format!("{src} cannot be installed: {e}")))?;
+    check_endpoint_operations(&manifest)
+        .map_err(|e| ApiError::BadRequest(format!("{src} cannot be installed: {e}")))?;
+    Ok((src, content, manifest))
+}
+
+/// Read a plugin's manifest from a git source pinned to a commit, check it,
+/// and return what it asks for, to review before installing. Stores and
+/// installs nothing. Administer on the Org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugin-fetch",
+    params(("org" = String, Path, description = "org")),
+    request_body = FetchPluginManifestRequest,
+    summary = "Fetch a plugin manifest to review before installing",
+    responses(
+        (status = 200, body = FetchedPluginManifestDto),
+        (status = 400, description = "a bad source, a fetch that failed, or a file that is not an admissible plugin manifest"),
+        (status = 403, description = "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 404, description = "plugins not configured")
+    )
+)]
+pub(crate) async fn fetch_plugin_manifest(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(body): Json<FetchPluginManifestRequest>,
+) -> Result<Json<FetchedPluginManifestDto>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
+    let store = store(&st)?;
+    let (src, content, manifest) =
+        read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
+    let installed = store
+        .installations(&org)
+        .await
+        .map_err(plugin_store_api_error)?
+        .into_iter()
+        .filter(|i| i.plugin == manifest.plugin)
+        .map(|i| InstalledPluginManifestDto {
+            name: i.name,
+            image: i.image,
+            manifest_sha256: i.manifest_sha256,
+        })
+        .collect();
+    Ok(Json(FetchedPluginManifestDto {
+        source: src.to_string(),
+        content,
+        manifest_sha256: manifest_sha256(&manifest),
+        manifest: (&*manifest).into(),
+        installed,
+    }))
+}
+
+/// The org's PluginInstallations, by name. Administer on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/plugins",
+    params(("org" = String, Path, description = "org")),
+    summary = "List an org's plugin installations",
+    responses(
+        (status = 200, body = [PluginInstallationDto]),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "plugins not configured")
+    )
+)]
+pub(crate) async fn list_plugins(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<Vec<PluginInstallationDto>>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    let installations = store(&st)?
+        .installations(&org)
+        .await
+        .map_err(plugin_store_api_error)?;
+    let mut out = Vec::with_capacity(installations.len());
+    for installation in &installations {
+        out.push(installation_view(&st, installation).await);
+    }
+    Ok(Json(out))
+}
+
+/// Install a plugin, pinned by image digest, with the manifest an admin
+/// reviewed (`POST …/plugin-fetch`). Every plugin installs this way. Needs a
+/// step-up. Administer on the Org.
+///
+/// Refused while `SCARAB_PLUGINS=off` (409), and when the source no longer
+/// reads as the reviewed manifest (409).
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins",
+    params(("org" = String, Path, description = "org")),
+    request_body = InstallPluginRequest,
+    summary = "Install a plugin from a reviewed manifest",
+    responses(
+        (status = 201, body = PluginInstallationDto),
+        (status = 400, description = "invalid name, image, source, manifest, config or storage"),
+        (status = 403, description = "not an org admin, no step-up, a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 404, description = "plugins not configured"),
+        (status = 409, description = "the name is taken or retired, plugins are off, or the manifest is not the one reviewed")
+    )
+)]
+pub(crate) async fn install_plugin(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(body): Json<InstallPluginRequest>,
+) -> Result<(StatusCode, Json<PluginInstallationDto>), ApiError> {
+    let approved_by = org_admin(&st, &headers, &org).await?;
+    crate::base::orgs::refuse_reserved_org(&org, "have a plugin installed")?;
+    let store = store(&st)?;
+    if !st.plugin_policy.enabled {
+        return Err(ApiError::Conflict(
+            "plugins are off on this Scarab (SCARAB_PLUGINS=off); an installation could \
+             never run"
+                .into(),
+        ));
+    }
+    validate_installation_name(&body.name).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let image = parse_image(&st.plugin_policy, &body.image)?;
+    // The admin approves (digest, manifest): read the manifest again and
+    // install it only if it is the one they reviewed.
+    let (src, _, manifest) =
+        read_manifest(&st, &org, &body.source, body.connection.as_deref()).await?;
+    let sha = manifest_sha256(&manifest);
+    if sha != body.manifest_sha256 {
+        return Err(ApiError::Conflict(format!(
+            "the manifest at {} now has hash {sha}, not the {} you reviewed; fetch it again \
+             and review what it asks for",
+            body.source.trim(),
+            body.manifest_sha256
+        )));
+    }
+    admit_to_run(
+        &st.plugin_policy,
+        &manifest,
+        ImageToRun::Requested(image),
+        Some(&body.config),
+    )?;
+    let manifest = manifest.into_manifest();
+    let storage = body
+        .storage
+        .as_ref()
+        .map(PluginStorageRequest::validated)
+        .transpose()?;
+    crate::base::orgs::note_org(&st, &org).await?;
+    let now = st.clock.now().await.0;
+    let mut installation = PluginInstallation {
+        id: mint_installation_id(),
+        org,
+        name: body.name,
+        plugin: manifest.plugin.clone(),
+        image: body.image,
+        manifest_sha256: sha,
+        manifest,
+        source: Some(src.to_string()),
+        source_connection: body.connection,
+        config: body.config,
+        state: InstallationState::Enabled,
+        state_version: 0,
+        runtime_status: RuntimeStatus::Pending,
+        runtime_message: String::new(),
+        probe_passed_at: None,
+        approved_by,
+        approved_at: now,
+        killed_by: None,
+        killed_at: None,
+        storage,
+    };
+    // A 40-bit id collides about never; when it does, mint again rather
+    // than fail an admin's install.
+    let mut attempts = 0;
+    let stored = loop {
+        match store.install(&installation).await {
+            Err(PluginStoreError::IdTaken) if attempts < 3 => {
+                attempts += 1;
+                installation.id = mint_installation_id();
+            }
+            other => break other.map_err(plugin_store_api_error)?,
+        }
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(installation_view(&st, &stored).await),
+    ))
+}
+
+/// One installation. Administer on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/plugins/{name}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    summary = "One plugin installation",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn get_plugin(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    let installation = store(&st)?
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(installation_view(&st, &installation).await))
+}
+
+/// One installation, by its server-minted id: what the settings page's URL
+/// carries. Administer on the Org. An id of another org's installation is
+/// not found here.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/plugin-installations/{id}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("id" = String, Path, description = "installation id (10 hex)")
+    ),
+    summary = "One plugin installation, by id",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no installation with this id in the org, or plugins not configured")
+    )
+)]
+pub(crate) async fn get_plugin_by_id(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, id)): Path<(String, String)>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    let installation = store(&st)?
+        .installation_by_id(&id)
+        .await
+        .map_err(plugin_store_api_error)?
+        .filter(|i| i.org == org)
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(installation_dto(&installation)))
+}
+
+/// Uninstall. Removes its connections (and their credentials), and retires
+/// the name in this org for good. Administer on the Org.
+#[utoipa::path(
+    delete,
+    path = "/v1/orgs/{org}/plugins/{name}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    summary = "Uninstall a plugin; its name is retired",
+    responses(
+        (status = 200, body = UninstalledPluginDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn uninstall_plugin(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+) -> Result<Json<UninstalledPluginDto>, ApiError> {
+    let by = org_admin(&st, &headers, &org).await?;
+    let now = st.clock.now().await.0;
+    // Its id, for the delegated caller handles that go with it.
+    let installation_id = store(&st)?
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .map(|i| i.id);
+    let removed = store(&st)?
+        .uninstall(&org, &name, &by, now)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    if let Some(id) = &installation_id {
+        delete_delegated_caller_handles(&st, id, "uninstalled").await;
+        // Every connected app's grant for its endpoints goes with it.
+        crate::plugin::oauth_server::revoke_installation_grants(&st, id).await;
+    }
+    // Its connections went with it; their credentials live in another store.
+    for credential_ref in &removed.connection_credential_refs {
+        delete_connection_credential(&st, credential_ref).await;
+    }
+    Ok(Json(UninstalledPluginDto { name }))
+}
+
+async fn set_state(
+    st: &AppState,
+    headers: &HeaderMap,
+    org: &str,
+    name: &str,
+    state: InstallationState,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    let by = org_admin(st, headers, org).await?;
+    let now = st.clock.now().await.0;
+    let installation = store(st)?
+        .set_installation_state(org, name, state, &by, now)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    if state == InstallationState::Killed {
+        tracing::warn!(
+            org,
+            installation = name,
+            by,
+            "plugin installation killed (ADR-0072 §10)"
+        );
+        delete_delegated_caller_handles(st, &installation.id, "killed").await;
+    }
+    Ok(Json(installation_view(&st, &installation).await))
+}
+
+/// The kill switch (ADR-0072 §10): from the next request on, nothing the
+/// installation sends the broker is accepted. Administer on the Org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins/{name}/kill",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    summary = "Kill a plugin installation at once",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn kill_plugin(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    set_state(&st, &headers, &org, &name, InstallationState::Killed).await
+}
+
+/// Undo a kill. Administer on the Org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins/{name}/enable",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    summary = "Re-enable a killed plugin installation",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn enable_plugin(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    // A `trusted_service` plugin is re-enabled only while its publisher is
+    // still listed (ADR-0086 §8).
+    org_admin(&st, &headers, &org).await?;
+    if let Some(current) = store(&st)?
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+    {
+        check_trusted_service(&st.plugin_policy, &current.manifest, &current.image)?;
+    }
+    set_state(&st, &headers, &org, &name, InstallationState::Enabled).await
+}
+
+/// Delete every DelegatedCallerHandle of installation `id` (ADR-0086 §11):
+/// it was killed, uninstalled, or upgraded. Best-effort:
+/// PluginApi refuses a killed or uninstalled installation's calls anyway,
+/// and a handle lives at most ten minutes.
+async fn delete_delegated_caller_handles(st: &AppState, id: &str, why: &str) {
+    let Some(store) = st.delegated_calls.as_deref() else {
+        return;
+    };
+    match scarab_plugin::DelegatedCallStore::delete_installation_delegated_caller_handles(store, id)
+        .await
+    {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            installation = id,
+            handles = n,
+            why,
+            "delegated caller handles deleted"
+        ),
+        Err(e) => {
+            tracing::warn!(installation = id, why, error = %e, "delegated caller handles not deleted")
+        }
+    }
+}
+
+/// The installed manifest against `new`, and why the upgrade needs a
+/// step-up: each thing the new manifest asks for that the installed one did
+/// not, and a new image. A new digest is new code (ADR-0072 §10), so any
+/// image other than the installed one is confirmed like an install, whatever
+/// the manifest; a move to another repository says so. `image: None` judges
+/// an upgrade that keeps the installed image. Decided here, from what the
+/// server holds and reads, never from the client.
+fn upgrade_step_up_reasons(
+    current: &PluginInstallation,
+    new: &PluginManifest,
+    image: Option<&str>,
+) -> (ManifestDiff, Vec<String>) {
+    let diff = ManifestDiff::between(&current.manifest, new);
+    let mut reasons = diff.widenings();
+    if let Some(image) = image.filter(|i| *i != current.image) {
+        let (was, now) = (image_repository(&current.image), image_repository(image));
+        if was != now {
+            reasons.push(format!("moves the image from `{was}` to `{now}`"));
+        } else {
+            reasons.push(format!(
+                "runs new code: image `{image}` instead of `{}`",
+                current.image
+            ));
+        }
+    }
+    (diff, reasons)
+}
+
+/// The manifest an upgrade-fetch reads: `source` as given, or the recorded
+/// source's file at `commit`, with the connection to read it through.
+fn upgrade_source(
+    current: &PluginInstallation,
+    body: &FetchPluginUpgradeRequest,
+) -> Result<(String, Option<String>), ApiError> {
+    let given = |c: &Option<String>| {
+        c.as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(String::from)
+    };
+    if let Some(source) = given(&body.source) {
+        return Ok((source, given(&body.connection)));
+    }
+    let Some(commit) = given(&body.commit) else {
+        return Err(ApiError::BadRequest(
+            "name the new manifest: a `source`, or a `commit` to read the recorded source at"
+                .into(),
+        ));
+    };
+    let Some(recorded) = &current.source else {
+        return Err(ApiError::BadRequest(format!(
+            "installation `{}` has no recorded source (it was installed before sources were \
+             recorded); give the full `source` of the new manifest",
+            current.name
+        )));
+    };
+    let src = LibrarySource::parse_manifest(recorded).map_err(ApiError::BadRequest)?;
+    let source = format!(
+        "{}/{}/{}//{}@{commit}",
+        src.host, src.owner, src.repo, src.path
+    );
+    let connection = given(&body.connection).or_else(|| current.source_connection.clone());
+    Ok((source, connection))
+}
+
+/// Read the manifest an upgrade would install and compare it with the
+/// installed one: what it adds, removes and keeps, and whether the upgrade
+/// needs a step-up. Stores nothing. Administer on the Org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins/{name}/upgrade-fetch",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    request_body = FetchPluginUpgradeRequest,
+    summary = "Fetch a plugin manifest to review an upgrade against the installed one",
+    responses(
+        (status = 200, body = FetchedPluginUpgradeDto),
+        (status = 400, description = "no source or commit, a bad source or image, a fetch that failed, a file that is not an admissible plugin manifest, another plugin's manifest, or an image the manifest does not name"),
+        (status = 403, description = "not an org admin, a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn fetch_plugin_upgrade(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+    Json(body): Json<FetchPluginUpgradeRequest>,
+) -> Result<Json<FetchedPluginUpgradeDto>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    let store = store(&st)?;
+    let current = store
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let image = body
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|i| !i.is_empty());
+    let image = image
+        .map(|image| parse_image(&st.plugin_policy, image))
+        .transpose()?;
+    let (source, connection) = upgrade_source(&current, &body)?;
+    let (src, content, manifest) = read_manifest(&st, &org, &source, connection.as_deref()).await?;
+    same_plugin(&current, &manifest)?;
+    // The trust check is made here too, so an admin learns before the
+    // upgrade that this image cannot run the new manifest as
+    // `trusted_service`.
+    admit_to_run(
+        &st.plugin_policy,
+        &manifest,
+        match image {
+            Some(image) => ImageToRun::Requested(image),
+            None => ImageToRun::Installed(&current.image),
+        },
+        None,
+    )?;
+    let (diff, reasons) =
+        upgrade_step_up_reasons(&current, &manifest, image.map(|image| image.as_str()));
+    Ok(Json(FetchedPluginUpgradeDto {
+        source: src.to_string(),
+        connection,
+        content,
+        manifest_sha256: manifest_sha256(&manifest),
+        manifest: (&*manifest).into(),
+        current_manifest_sha256: current.manifest_sha256,
+        current_image: current.image,
+        diff: (&diff).into(),
+        needs_step_up: !reasons.is_empty(),
+        step_up_reasons: reasons,
+    }))
+}
+
+/// An upgrade keeps the installation's plugin: another plugin's manifest is
+/// another installation.
+fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Result<(), ApiError> {
+    if manifest.plugin != current.plugin {
+        return Err(ApiError::BadRequest(format!(
+            "the manifest is plugin `{}`, but installation `{}` runs `{}`; install it as a new \
+             plugin instead",
+            manifest.plugin, current.name, current.plugin
+        )));
+    }
+    Ok(())
+}
+
+/// Upgrade an installation to a new image and the manifest an admin reviewed
+/// (`…/upgrade-fetch`), keeping its id, name, config, storage, state and
+/// connections. A config key or connection slot the new manifest does not
+/// declare is dropped (a dropped binding's credential is deleted). The
+/// version replaced is recorded. Administer on the Org.
+///
+/// A new image digest is new code and is confirmed like an install, whatever
+/// the manifest; so is a manifest that asks for more.
+/// Only a same-or-narrower manifest on the installed image needs no step-up.
+/// The server decides from the installed installation and the manifest it
+/// reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
+/// 409 when the installed manifest is no longer `expected_current_sha256`,
+/// and when the source no longer reads as `manifest_sha256`.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/plugins/{name}/upgrade",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    request_body = UpgradePluginRequest,
+    summary = "Upgrade a plugin installation to a reviewed manifest and image",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 400, description = "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"),
+        (status = 403, description = "not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 404, description = "no such installation, or plugins not configured"),
+        (status = 409, description = "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest")
+    )
+)]
+pub(crate) async fn upgrade_plugin(
+    State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+    Json(body): Json<UpgradePluginRequest>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    let by = org_admin(&st, &headers, &org).await?;
+    let store = store(&st)?;
+    if !st.plugin_policy.enabled {
+        return Err(ApiError::Conflict(
+            "plugins are off on this Scarab (SCARAB_PLUGINS=off); an upgraded installation \
+             could never run"
+                .into(),
+        ));
+    }
+    let image = parse_image(&st.plugin_policy, &body.image)?;
+    let current = store
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    if current.manifest_sha256 != body.expected_current_sha256 {
+        return Err(ApiError::Conflict(format!(
+            "installation `{name}` now runs manifest {}, not the {} you compared against; \
+             review the upgrade again",
+            current.manifest_sha256, body.expected_current_sha256
+        )));
+    }
+    let connection = body
+        .connection
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let (src, _, manifest) = read_manifest(&st, &org, &body.source, connection).await?;
+    let sha = manifest_sha256(&manifest);
+    if sha != body.manifest_sha256 {
+        return Err(ApiError::Conflict(format!(
+            "the manifest at {} now has hash {sha}, not the {} you reviewed; fetch it again \
+             and review what it changes",
+            body.source.trim(),
+            body.manifest_sha256
+        )));
+    }
+    same_plugin(&current, &manifest)?;
+    admit_to_run(
+        &st.plugin_policy,
+        &manifest,
+        ImageToRun::Requested(image),
+        None,
+    )?;
+    let manifest = manifest.into_manifest();
+    let (_, reasons) = upgrade_step_up_reasons(&current, &manifest, Some(&body.image));
+    if reasons.is_empty() {
+        guard.exempt("a same-or-narrower manifest on the installed image");
+    } else {
+        guard.require(&st, reasons).await?;
+    }
+    let now = st.clock.now().await.0;
+    let upgraded = store
+        .upgrade_installation(
+            &org,
+            &name,
+            &body.expected_current_sha256,
+            &PluginUpgrade {
+                image: body.image.clone(),
+                manifest,
+                manifest_sha256: sha,
+                source: src.to_string(),
+                source_connection: connection.map(String::from),
+                approved_by: by.clone(),
+                approved_at: now,
+                step_up_ref: guard.confirmation_id(),
+            },
+        )
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    for credential_ref in &upgraded.connection_credential_refs {
+        delete_connection_credential(&st, credential_ref).await;
+    }
+    // Every upgrade ends the handles the old approval held: a new digest
+    // is new code, and a new manifest can drop or narrow the operations a
+    // handle was minted for.
+    delete_delegated_caller_handles(&st, &current.id, "upgraded").await;
+    tracing::warn!(
+        org,
+        installation = name,
+        by,
+        image = body.image,
+        manifest_sha256 = upgraded.installation.manifest_sha256,
+        "plugin installation upgraded (ADR-0072 §10)"
+    );
+    Ok(Json(installation_view(&st, &upgraded.installation).await))
+}
+
+fn describe_storage(s: &PluginStorage) -> String {
+    format!("claim `{}` at `{}`", s.claim, s.mount_path)
+}
+
+/// Set the installation's storage (ADR-0074 §7): the PersistentVolumeClaim,
+/// made by an operator in the plugin namespace and annotated for this
+/// installation, that the runtime mounts read-write into its Pod. Scarab does
+/// not create, back up or read it. Administer on the Org.
+///
+/// Adding storage to an installation that has none needs no step-up; moving
+/// it to another claim or path does (window), since that
+/// re-aims what the plugin reads and writes.
+#[utoipa::path(
+    put,
+    path = "/v1/orgs/{org}/plugins/{name}/storage",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    request_body = PluginStorageRequest,
+    summary = "Set a plugin installation's storage claim",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 400, description = "invalid claim or mount path"),
+        (status = 403, description = "not an org admin, or a step-up is required"),
+        (status = 404, description = "no such installation, or plugins not configured"),
+        (status = 409, description = "the storage changed meanwhile")
+    )
+)]
+pub(crate) async fn put_plugin_storage(
+    State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+    Json(body): Json<PluginStorageRequest>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    let by = org_admin(&st, &headers, &org).await?;
+    let storage = body.validated()?;
+    let store = store(&st)?;
+    let current = store
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    match &current.storage {
+        None => guard.exempt("adds storage to an installation that has none"),
+        Some(was) if *was == storage => guard.exempt("unchanged"),
+        Some(was) => {
+            guard
+                .require(
+                    &st,
+                    vec![format!(
+                        "storage moves from {} to {}",
+                        describe_storage(was),
+                        describe_storage(&storage)
+                    )],
+                )
+                .await?
+        }
+    }
+    let updated = store
+        .set_installation_storage(&org, &name, Some(&storage), current.storage.as_ref())
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    tracing::info!(
+        org,
+        installation = name,
+        by,
+        claim = storage.claim,
+        mount_path = storage.mount_path,
+        "plugin installation storage set (ADR-0074 §7)"
+    );
+    Ok(Json(installation_view(&st, &updated).await))
+}
+
+/// Remove the installation's storage: the runtime stops mounting the claim.
+/// The claim and its data stay in the cluster; Scarab never deletes them.
+/// Administer on the Org.
+#[utoipa::path(
+    delete,
+    path = "/v1/orgs/{org}/plugins/{name}/storage",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    summary = "Stop mounting a plugin installation's storage claim",
+    responses(
+        (status = 200, body = PluginInstallationDto),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured"),
+        (status = 409, description = "the storage changed meanwhile")
+    )
+)]
+pub(crate) async fn delete_plugin_storage(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+) -> Result<Json<PluginInstallationDto>, ApiError> {
+    let by = org_admin(&st, &headers, &org).await?;
+    let store = store(&st)?;
+    let current = store
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let Some(was) = &current.storage else {
+        return Ok(Json(installation_view(&st, &current).await));
+    };
+    let updated = store
+        .set_installation_storage(&org, &name, None, Some(was))
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    tracing::info!(
+        org,
+        installation = name,
+        by,
+        claim = was.claim,
+        "plugin installation storage removed (ADR-0074 §7); the claim is left as it is"
+    );
+    Ok(Json(installation_view(&st, &updated).await))
+}
+
+/// An installation in `org` and the manifest slot `slot` of it, or 404.
+async fn installation_and_slot(
+    st: &AppState,
+    org: &str,
+    name: &str,
+    slot: &str,
+) -> Result<(PluginInstallation, ConnectionSlot), ApiError> {
+    let installation = store(st)?
+        .installation(org, name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let slot = installation
+        .manifest
+        .connections
+        .iter()
+        .find(|s| s.name == slot)
+        .cloned()
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "plugin installation `{name}` declares no connection slot `{slot}`"
+            ))
+        })?;
+    Ok((installation, slot))
+}
+
+/// The keys present in the connection-credential scope — names only, never
+/// a value — so a binding whose secret went missing reads "not set".
+async fn credential_keys(st: &AppState) -> Result<std::collections::BTreeSet<String>, ApiError> {
+    match st.secrets.as_deref() {
+        Some(secrets) => Ok(secrets
+            .list_scoped(&plugin_connection_secret_scope())
+            .await
+            .map_err(crate::base::orgs::secret_err)?
+            .into_iter()
+            .collect()),
+        None => Ok(Default::default()),
+    }
+}
+
+/// Delete a credential no binding references any more. Best effort: a
+/// failure leaves an unreachable secret (logged), never a broken binding.
+async fn delete_connection_credential(st: &AppState, credential_ref: &str) {
+    if let Some(secrets) = st.secrets.as_deref() {
+        if let Err(e) = secrets
+            .delete(&plugin_connection_secret_scope(), credential_ref)
+            .await
+        {
+            tracing::warn!(credential_ref, error = %e,
+                "plugin connection: an unreferenced credential could not be deleted");
+        }
+    }
+}
+
+/// An installation's connection slots and what is bound to each, in
+/// manifest order — never a credential. Administer on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/plugins/{name}/connections",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name")
+    ),
+    summary = "A plugin's connection slots and their bindings",
+    responses(
+        (status = 200, body = [PluginConnectionDto]),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn list_plugin_connections(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+) -> Result<Json<Vec<PluginConnectionDto>>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    let store = store(&st)?;
+    let installation = store
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let bound = store
+        .connections(&installation.id)
+        .await
+        .map_err(plugin_store_api_error)?;
+    let keys = credential_keys(&st).await?;
+    let dtos: Vec<PluginConnectionDto> = installation
+        .manifest
+        .connections
+        .iter()
+        .map(|slot| connection_dto(slot, bound.iter().find(|c| c.slot == slot.name), &keys))
+        .collect();
+    Ok(Json(
+        crate::base::people::shown(st.identities.as_deref(), dtos).await,
+    ))
+}
+
+/// Bind a connection slot to its destination and credential (ADR-0072 §5),
+/// replacing any previous binding whole. Administer on the Org.
+///
+/// The credential is written through to the secret store under a fresh
+/// server-minted key and is never readable back; the previous binding's
+/// credential is deleted once the new binding is stored. A response stream
+/// the plugin has open on the old binding is cut within seconds.
+#[utoipa::path(
+    put,
+    path = "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name"),
+        ("slot" = String, Path, description = "the manifest's connection slot")
+    ),
+    request_body = PutPluginConnectionRequest,
+    summary = "Bind a plugin connection's destination and credential",
+    responses(
+        (status = 200, body = PluginConnectionDto),
+        (status = 400, description = "unknown slot, or a malformed base URL, credential or CA"),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins or the secret store not configured")
+    )
+)]
+pub(crate) async fn put_plugin_connection(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name, slot)): Path<(String, String, String)>,
+    Json(body): Json<PutPluginConnectionRequest>,
+) -> Result<Json<PluginConnectionDto>, ApiError> {
+    let by = org_admin(&st, &headers, &org).await?;
+    let store = store(&st)?;
+    // No secret store, no write-through target: refusing is the only honest
+    // answer, as for forge connections (ADR-0060 part D).
+    let secrets = st.secrets.as_deref().ok_or(ApiError::NotFound)?;
+    let (installation, slot) = installation_and_slot(&st, &org, &name, &slot).await?;
+    if !slot
+        .auth_schemes
+        .iter()
+        .any(|s| s == PluginConnectionAuthScheme::Bearer.as_str())
+    {
+        return Err(ApiError::BadRequest(format!(
+            "connection slot `{}` allows no scheme the broker can inject",
+            slot.name
+        )));
+    }
+    let base_url = normalize_connection_base_url(&body.base_url)?;
+    let credential = check_connection_credential(&body.credential)?;
+    let ca_pem = check_connection_ca(body.ca_pem.as_deref(), &base_url)?;
+
+    // Secret first, row second: a failure in between leaves an orphan
+    // secret (deleted below), never a binding whose credential never landed.
+    let credential_ref = mint_connection_credential_ref();
+    secrets
+        .put(
+            &plugin_connection_secret_scope(),
+            scarab_secrets::Secret {
+                key: credential_ref.clone(),
+                value: credential.into_bytes(),
+            },
+        )
+        .await
+        .map_err(crate::base::orgs::secret_err)?;
+    let connection = PluginConnection {
+        installation_id: installation.id.clone(),
+        slot: slot.name.clone(),
+        base_url,
+        auth_scheme: PluginConnectionAuthScheme::Bearer,
+        credential_ref: credential_ref.clone(),
+        ca_pem,
+        updated_by: by.clone(),
+        updated_at: st.clock.now().await.0,
+    };
+    let previous = match store.put_connection(&connection).await {
+        Ok(previous) => previous,
+        Err(e) => {
+            delete_connection_credential(&st, &credential_ref).await;
+            return Err(plugin_store_api_error(e));
+        }
+    };
+    if let Some(previous) = previous {
+        delete_connection_credential(&st, &previous).await;
+    }
+    // The destination is part of the authority: who aimed it where is the
+    // audit line worth keeping.
+    tracing::warn!(
+        org,
+        installation = %installation.name,
+        slot = %slot.name,
+        base_url = %connection.base_url,
+        by,
+        "plugin connection bound (ADR-0072 §5)"
+    );
+    let keys = credential_keys(&st).await?;
+    let dto = connection_dto(&slot, Some(&connection), &keys);
+    Ok(Json(
+        crate::base::people::shown(st.identities.as_deref(), dto).await,
+    ))
+}
+
+/// Unbind a connection slot and delete its credential. The broker answers
+/// the plugin's requests on it with 409 from then on, and cuts a response
+/// stream already open within seconds. Administer on the Org.
+#[utoipa::path(
+    delete,
+    path = "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name"),
+        ("slot" = String, Path, description = "the manifest's connection slot")
+    ),
+    summary = "Unbind a plugin connection and delete its credential",
+    responses(
+        (status = 204, description = "unbound"),
+        (status = 400, description = "unknown slot"),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation or binding, or plugins not configured")
+    )
+)]
+pub(crate) async fn delete_plugin_connection(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name, slot)): Path<(String, String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let by = org_admin(&st, &headers, &org).await?;
+    let (installation, slot) = installation_and_slot(&st, &org, &name, &slot).await?;
+    let removed = store(&st)?
+        .delete_connection(&installation.id, &slot.name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    delete_connection_credential(&st, &removed.credential_ref).await;
+    tracing::warn!(
+        org,
+        installation = %installation.name,
+        slot = %slot.name,
+        by,
+        "plugin connection unbound (ADR-0072 §5)"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An installation's broker journal, newest first: each request its plugin
+/// sent to the CredentialBroker, forwarded or refused, from the last 14 days.
+/// Administer on the Org.
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org}/plugins/{name}/broker-journal",
+    params(
+        ("org" = String, Path, description = "org"),
+        ("name" = String, Path, description = "installation name"),
+        BrokerJournalQuery
+    ),
+    summary = "A plugin's broker journal, newest first",
+    responses(
+        (status = 200, body = BrokerJournalPage),
+        (status = 400, description = "an unreadable query parameter"),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "no such installation, or plugins not configured")
+    )
+)]
+pub(crate) async fn plugin_broker_journal(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((org, name)): Path<(String, String)>,
+    Query(q): Query<BrokerJournalQuery>,
+) -> Result<Json<BrokerJournalPage>, ApiError> {
+    org_admin(&st, &headers, &org).await?;
+    let store = store(&st)?;
+    let installation = store
+        .installation(&org, &name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)?;
+    let limit = q
+        .limit
+        .unwrap_or(BROKER_JOURNAL_DEFAULT_LIMIT)
+        .clamp(1, BROKER_JOURNAL_MAX_LIMIT) as usize;
+    // One row past the page says whether an older page exists.
+    let mut records = store
+        .broker_journal(
+            &installation.id,
+            &BrokerJournalFilter {
+                limit: limit + 1,
+                before: q.before,
+                phase: q.phase.map(Into::into),
+                denied_only: q.denied.unwrap_or(false),
+            },
+        )
+        .await
+        .map_err(plugin_store_api_error)?;
+    let more = records.len() > limit;
+    records.truncate(limit);
+    let next_before = more.then(|| records.last().map(|r| r.id)).flatten();
+    Ok(Json(BrokerJournalPage {
+        entries: records.into_iter().map(broker_journal_dto).collect(),
+        next_before,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use scarab_plugin::PluginManifest;
+
+    use super::*;
+
+    /// The fixture copy of the Argo CD plugin's manifest is admissible like
+    /// any other. The plugin's own repository checks the file it ships.
+    #[test]
+    fn the_argocd_fixture_manifest_is_admitted() {
+        let m: PluginManifest = serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap();
+        assert_eq!(scarab_plugin::admit_for_mmp(&m), Ok(()));
+    }
+
+    #[test]
+    fn minted_ids_are_installation_ids() {
+        for _ in 0..32 {
+            assert!(scarab_plugin::is_installation_id(&mint_installation_id()));
+        }
+    }
+}
