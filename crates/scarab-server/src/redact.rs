@@ -51,6 +51,18 @@ pub(crate) struct Trie {
 }
 
 impl Trie {
+    /// The length of the longest value that ends at `node`'s string (0 if
+    /// none).
+    fn value_ending_at(&self, node: u32) -> u32 {
+        self.best[node as usize]
+    }
+
+    /// The length of the longest suffix of `node`'s string that may still
+    /// grow into a value: what stays held back while more bytes may come.
+    fn pending_at(&self, node: u32) -> u32 {
+        self.pend[node as usize]
+    }
+
     /// Build the trie of the non-empty `values`. Sorted insertion: the
     /// children of a node are made in byte order, so a counting sort by
     /// parent gives each node its edges sorted. Breadth-first for the
@@ -577,7 +589,7 @@ impl Core {
                 }
             }
         }
-        let m = self.trie.best[self.node as usize];
+        let m = self.trie.value_ending_at(self.node);
         if m > 0 {
             self.add_back(self.k - u64::from(m), self.k);
         }
@@ -699,7 +711,7 @@ impl Core {
         if self.lead.is_some() {
             return Vec::new();
         }
-        let h = self.k - u64::from(self.trie.pend[self.node as usize]);
+        let h = self.k - u64::from(self.trie.pending_at(self.node));
         self.emit(h)
     }
 
@@ -716,7 +728,7 @@ impl Core {
             }
         }
         if confirmed {
-            let p = u64::from(self.trie.pend[self.node as usize]);
+            let p = u64::from(self.trie.pending_at(self.node));
             if p > 0 {
                 self.add_back(self.k - p, self.k);
             }

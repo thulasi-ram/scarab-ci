@@ -138,6 +138,14 @@ pub(crate) struct AutomataLimits {
 }
 
 impl AutomataLimits {
+    /// One of the process's automata build slots, held while a build runs.
+    async fn build_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>, PrepareError> {
+        self.builds
+            .acquire()
+            .await
+            .map_err(|e| PrepareError::Build(e.to_string()))
+    }
+
     fn new(budget_bytes: usize) -> Self {
         let budget_kib = budget_bytes.div_ceil(1024).max(1);
         Self {
@@ -280,12 +288,7 @@ impl ValueSet {
         self: &Arc<Self>,
         want: (bool, bool),
     ) -> Result<(Option<Trie>, Option<Sam>), PrepareError> {
-        let _slot = self
-            .limits
-            .builds
-            .acquire()
-            .await
-            .map_err(|e| PrepareError::Build(e.to_string()))?;
+        let _slot = self.limits.build_slot().await?;
         let build = move |values: &[Vec<u8>]| {
             (
                 want.0.then(|| Trie::build(values)),
