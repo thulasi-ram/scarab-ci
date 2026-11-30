@@ -582,7 +582,7 @@ async fn probe_refused(
     found: Option<&StepUpConfirmationRequest>,
 ) -> ApiError {
     let now = st.clock.now().await.0;
-    svc.record_ceremony_refusal(caller, "request_not_found", Some(id), now)
+    svc.record_ceremony_refusal(&caller.step_up_actor(), "request_not_found", Some(id), now)
         .await;
     if let Some(r) = found {
         let mut ev = event(
@@ -755,10 +755,11 @@ pub(crate) async fn confirm_request(
     let r = load_as_human(&st, &svc, &id, &caller).await?;
     let now = st.clock.now().await.0;
     confirmable(&r, now)?;
+    let actor = caller.step_up_actor();
     let (row, sent) = svc
         .take_challenge(
             &req.challenge_id,
-            &caller,
+            &actor,
             &facts,
             &[ChallengePurpose::Request],
             now,
@@ -772,7 +773,7 @@ pub(crate) async fn confirm_request(
         return Err(challenge_invalid());
     }
     let passkey = svc
-        .verify_assertion(&caller, &facts, &sent, req.credential, now)
+        .verify_assertion(&actor, &facts, &sent, req.credential, now)
         .await?;
 
     // Exactly once: pending → executing, only while unexpired. From here
@@ -789,7 +790,7 @@ pub(crate) async fn confirm_request(
         target: target.clone(),
     };
     let begun = match svc
-        .begin_request(&id, &caller, &facts, &passkey, &evidence, now)
+        .begin_request(&id, &actor, &facts, &passkey, &evidence, now)
         .await?
     {
         RequestBegin::Begun(begun) => *begun,

@@ -11919,10 +11919,11 @@ async fn confirm_identity_merge(
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
     let (caller, facts) = step_up::ceremony::browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
+    let actor = caller.step_up_actor();
     let (row, sent) = svc
         .take_challenge(
             &id,
-            &caller,
+            &actor,
             &facts,
             &[scarab_identity::ChallengePurpose::Merge],
             now,
@@ -11933,7 +11934,7 @@ async fn confirm_identity_merge(
         .and_then(|v| serde_json::from_value::<PendingMerge>(v).ok())
         .ok_or(ApiError::NotFound)?;
     let passkey = svc
-        .verify_assertion_of(&caller, &facts, &pending.from, &sent, req.credential, now)
+        .verify_assertion_of(&actor, &facts, &pending.from, &sent, req.credential, now)
         .await?;
     let sid = facts.id.0.clone();
     match store
@@ -13350,6 +13351,16 @@ impl Caller {
             (None, Some(AuthVia::Cookie)) => "session:cookie".to_string(),
             (None, Some(AuthVia::Bearer)) => "session:bearer".to_string(),
             (None, None) => "dev:insecure".to_string(),
+        }
+    }
+
+    /// This caller as [`StepUpService`](step_up::StepUpService) knows it.
+    fn step_up_actor(&self) -> step_up::Actor {
+        step_up::Actor {
+            subject: self.principal.subject.clone(),
+            display_name: self.principal.display_name.clone(),
+            label: self.event_label(),
+            session_hash: self.session.as_ref().map(|s| s.id_hash.clone()),
         }
     }
 

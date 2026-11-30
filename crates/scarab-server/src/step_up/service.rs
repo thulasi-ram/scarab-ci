@@ -31,7 +31,7 @@ use super::{
     store_err, webauthn_refused, Mode, StepUpChallengeContext, StepUpRefusalLimiter,
     WebauthnChallengeDto, DIGEST_KEY_LABEL, LINK_KEY_LABEL,
 };
-use crate::{ApiError, Caller, SessionFacts};
+use crate::{ApiError, SessionFacts};
 
 /// Everything enforcement needs: the step-up stores, the KEK sealer (and the
 /// digest key derived from it) and the relying party.
@@ -292,7 +292,7 @@ impl StepUpService {
     }
 
     /// Append a `step_up.refused` event, best-effort and rate-limited per
-    /// refusal key ([`refusal_key`]: org, subject, caller, operation,
+    /// refusal key ([`refusal_key`]: org, subject, actor, operation,
     /// `detail.reason`, `detail.probed_by`) — so one caller
     /// hammering one refusal cannot grow the append-only log, while every
     /// distinct refusal is still on it: at most [`REFUSALS_PER_WINDOW`]
@@ -316,6 +316,23 @@ impl StepUpService {
             tracing::error!(error = %e, kind = %event.kind, "OrgSecurityEventLog append failed");
         }
     }
+}
+
+/// Who a ceremony is for, as the service knows them: the Principal, how
+/// the events about them name the caller, and the session they act in.
+/// [`Caller::step_up_actor`](crate::Caller) makes one; the service never
+/// sees a `Caller` (its grant, its roles), so nothing here can decide by
+/// them.
+#[derive(Debug, Clone)]
+pub(crate) struct Actor {
+    /// The Principal id.
+    pub(crate) subject: String,
+    pub(crate) display_name: Option<String>,
+    /// The `caller` column of an OrgSecurityEventLog row (`session:cookie`,
+    /// `api_token:<id>`, …).
+    pub(crate) label: String,
+    /// The hash of the session they act in, if any.
+    pub(crate) session_hash: Option<String>,
 }
 
 /// What a passkey reset removed.
@@ -350,7 +367,7 @@ impl StepUpService {
     pub(crate) async fn take_challenge(
         &self,
         id: &str,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         purposes: &[ChallengePurpose],
         now: i64,
@@ -361,7 +378,7 @@ impl StepUpService {
             .await
             .map_err(store_err)?
             .ok_or_else(challenge_invalid)?;
-        if row.principal != caller.principal.subject || !purposes.contains(&row.purpose) {
+        if row.principal != actor.subject || !purposes.contains(&row.purpose) {
             return Err(challenge_invalid());
         }
         let sent = sent_challenge(&row).ok_or_else(challenge_invalid)?;
@@ -405,13 +422,13 @@ impl StepUpService {
     /// an authenticator is not enrolled twice).
     pub(crate) async fn registration_options(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         label: String,
         held: &[Passkey],
         now: i64,
     ) -> Result<WebauthnChallengeDto, ApiError> {
-        let subject = caller.principal.subject.as_str();
+        let subject = actor.subject.as_str();
         let (row, sent) = self
             .mint_challenge(
                 subject,
@@ -429,8 +446,7 @@ impl StepUpService {
             .user_handle(subject, random_bytes())
             .await
             .map_err(store_err)?;
-        let display = caller
-            .principal
+        let display = actor
             .display_name
             .clone()
             .unwrap_or_else(|| subject.to_string());
@@ -455,7 +471,7 @@ impl StepUpService {
     /// between revoked) and the answer is 503.
     pub(crate) async fn enroll(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         challenge_id: &str,
         credential: serde_json::Value,
@@ -464,7 +480,7 @@ impl StepUpService {
         let (row, sent) = self
             .take_challenge(
                 challenge_id,
-                caller,
+                actor,
                 facts,
                 &[ChallengePurpose::Register],
                 now,
@@ -485,7 +501,7 @@ impl StepUpService {
                 "this passkey is already registered".into(),
             ));
         }
-        let subject = caller.principal.subject.clone();
+        let subject = actor.subject.clone();
         let first = self.usable_passkeys(&subject).await?.is_empty();
         let passkey = Passkey {
             id: random_id(),
@@ -514,7 +530,7 @@ impl StepUpService {
         let mut ev = event(
             kind::PASSKEY_ENROLLED,
             &subject,
-            caller.event_label(),
+            actor.label.clone(),
             None,
             now,
         );
@@ -649,12 +665,12 @@ impl StepUpService {
     /// event. `reason` must never tell a prober more than the response did.
     pub(crate) async fn record_ceremony_refusal(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         reason: &str,
         request_id: Option<&str>,
         now: i64,
     ) {
-        self.record_refusal(ceremony_refusal(caller, reason, request_id, now))
+        self.record_refusal(ceremony_refusal(actor, reason, request_id, now))
             .await;
     }
 
@@ -665,14 +681,14 @@ impl StepUpService {
     /// Returns the passkey that signed.
     pub(crate) async fn verify_assertion(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         sent: &[u8; 32],
         credential: serde_json::Value,
         now: i64,
     ) -> Result<Passkey, ApiError> {
-        let owner = caller.principal.subject.clone();
-        self.verify_assertion_of(caller, facts, &owner, sent, credential, now)
+        let owner = actor.subject.clone();
+        self.verify_assertion_of(actor, facts, &owner, sent, credential, now)
             .await
     }
 
@@ -681,7 +697,7 @@ impl StepUpService {
     /// (ADR-0079 §2). The checks and the evidence recorded are the same.
     pub(crate) async fn verify_assertion_of(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         owner: &str,
         sent: &[u8; 32],
@@ -689,7 +705,7 @@ impl StepUpService {
         now: i64,
     ) -> Result<Passkey, ApiError> {
         let verified = self
-            .verify_assertion_once(caller, facts, owner, sent, credential, now)
+            .verify_assertion_once(actor, facts, owner, sent, credential, now)
             .await;
         // A failed assertion is a refusal too (git-bug 69e06b5). A suspected
         // clone records its own evidence (`passkey.clone_suspected` on
@@ -697,7 +713,7 @@ impl StepUpService {
         // failure is not the caller's doing.
         if let Err(ApiError::Ceremony { code, .. }) = &verified {
             if *code != "clone_suspected" {
-                self.record_ceremony_refusal(caller, code, None, now).await;
+                self.record_ceremony_refusal(actor, code, None, now).await;
             }
         }
         verified
@@ -705,7 +721,7 @@ impl StepUpService {
 
     async fn verify_assertion_once(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         owner: &str,
         sent: &[u8; 32],
@@ -718,7 +734,7 @@ impl StepUpService {
         let raw_id = URL_SAFE_NO_PAD
             .decode(resp.raw_id.as_bytes())
             .map_err(|_| webauthn_refused(WebauthnError::MalformedResponse))?;
-        let not_yours = if subject == caller.principal.subject {
+        let not_yours = if subject == actor.subject {
             "that passkey is not one of yours".to_string()
         } else {
             format!("that passkey is not one of `{subject}`'s")
@@ -743,7 +759,7 @@ impl StepUpService {
             // Every further use of a flagged passkey is evidence (whoever holds
             // the copy keeps trying): a rate-limited refusal naming the passkey
             // (redteam auth-5). The first detection is `passkey.clone_suspected`.
-            let mut ev = ceremony_refusal(caller, "clone_suspected", None, now);
+            let mut ev = ceremony_refusal(actor, "clone_suspected", None, now);
             ev.passkey_id = Some(passkey.id.clone());
             self.record_refusal(ev).await;
             // The revoke that followed the flag may have failed: a flagged
@@ -774,7 +790,7 @@ impl StepUpService {
             backup_eligible: passkey.backup_eligible,
         };
         let passkey_event = |kind: &str, detail: serde_json::Value| {
-            let mut ev = event(kind, &subject, caller.event_label(), None, now);
+            let mut ev = event(kind, &subject, actor.label.clone(), None, now);
             ev.passkey_id = Some(passkey.id.clone());
             ev.session_hash = Some(facts.id_hash.clone());
             ev.detail = detail;
@@ -883,24 +899,24 @@ impl StepUpService {
     /// [`STEP_UP_WINDOW_MS`] later and is never extended.
     pub(crate) async fn confirm(
         &self,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         challenge_id: &str,
         credential: serde_json::Value,
         now: i64,
     ) -> Result<StepUpConfirmation, ApiError> {
-        let subject = caller.principal.subject.clone();
+        let subject = actor.subject.clone();
         let (row, sent) = self
             .take_challenge(
                 challenge_id,
-                caller,
+                actor,
                 facts,
                 &[ChallengePurpose::Window, ChallengePurpose::Action],
                 now,
             )
             .await?;
         let passkey = self
-            .verify_assertion(caller, facts, &sent, credential, now)
+            .verify_assertion(actor, facts, &sent, credential, now)
             .await?;
         let kind_ = match row.purpose {
             ChallengePurpose::Action => ConfirmationKind::Action,
@@ -930,7 +946,7 @@ impl StepUpService {
         let mut ev = event(
             kind::STEP_UP_CONFIRMED,
             &subject,
-            caller.event_label(),
+            actor.label.clone(),
             context.as_ref().and_then(|c| c.org.clone()),
             now,
         );
@@ -976,19 +992,19 @@ impl StepUpService {
 /// The `step_up.refused` (mode `ceremony`) [`StepUpService::record_ceremony_refusal`]
 /// records.
 fn ceremony_refusal(
-    caller: &Caller,
+    actor: &Actor,
     reason: &str,
     request_id: Option<&str>,
     now: i64,
 ) -> SecurityEvent {
     let mut ev = event(
         kind::STEP_UP_REFUSED,
-        &caller.principal.subject,
-        caller.event_label(),
+        &actor.subject,
+        actor.label.clone(),
         None,
         now,
     );
-    ev.session_hash = caller.session.as_ref().map(|s| s.id_hash.clone());
+    ev.session_hash = actor.session_hash.clone();
     if let Some(id) = request_id {
         ev.request_id = Some(id.to_string());
     }
@@ -1088,7 +1104,7 @@ impl StepUpService {
         self.confirmations.get_request(id).await.map_err(store_err)
     }
 
-    /// Confirm request `id` for the caller, who answered its challenge with
+    /// Confirm request `id` for the actor, who answered its challenge with
     /// `passkey`: move it pending → executing exactly once (only while
     /// unexpired), store the `request` confirmation, record
     /// `step_up.confirmed` and `request.confirmed`, and open the sealed
@@ -1101,14 +1117,14 @@ impl StepUpService {
     pub(crate) async fn begin_request(
         &self,
         id: &str,
-        caller: &Caller,
+        actor: &Actor,
         facts: &SessionFacts,
         passkey: &Passkey,
         evidence: &RequestEvidence,
         now: i64,
     ) -> Result<RequestBegin, ApiError> {
         let confirmation_id = random_id();
-        let human = caller.principal.subject.clone();
+        let human = actor.subject.clone();
         let r = match self
             .confirmations
             .begin_execution(id, &human, &confirmation_id, now)
@@ -1135,7 +1151,7 @@ impl StepUpService {
             consumed_at: Some(now),
         };
         let request_event = |kind: &str| {
-            let mut ev = event(kind, &human, caller.event_label(), r.org.clone(), now);
+            let mut ev = event(kind, &human, actor.label.clone(), r.org.clone(), now);
             ev.op = Some(r.op.clone());
             ev.target = evidence.target.clone();
             ev.confirmation_id = Some(confirmation_id.clone());

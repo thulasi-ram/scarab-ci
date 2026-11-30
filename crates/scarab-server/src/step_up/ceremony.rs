@@ -150,8 +150,13 @@ pub(crate) async fn browser_session(
     if !caller.is_browser_session() {
         if let Some(svc) = st.step_up.service() {
             let now = st.clock.now().await.0;
-            svc.record_ceremony_refusal(&caller, "browser_session_required", None, now)
-                .await;
+            svc.record_ceremony_refusal(
+                &caller.step_up_actor(),
+                "browser_session_required",
+                None,
+                now,
+            )
+            .await;
         }
         return Err(ceremony_error(
             StatusCode::FORBIDDEN,
@@ -320,7 +325,7 @@ pub(crate) async fn passkey_registration_options(
             .await?;
     }
     let dto = svc
-        .registration_options(&caller, &facts, label, all, now)
+        .registration_options(&caller.step_up_actor(), &facts, label, all, now)
         .await?;
     Ok(Json(dto))
 }
@@ -347,7 +352,13 @@ pub(crate) async fn passkey_registration(
     let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let passkey = svc
-        .enroll(&caller, &facts, &req.challenge_id, req.credential, now)
+        .enroll(
+            &caller.step_up_actor(),
+            &facts,
+            &req.challenge_id,
+            req.credential,
+            now,
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(PasskeyDto::from(&passkey))))
 }
@@ -460,7 +471,13 @@ pub(crate) async fn step_up_confirm(
     let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let confirmation = svc
-        .confirm(&caller, &facts, &req.challenge_id, req.credential, now)
+        .confirm(
+            &caller.step_up_actor(),
+            &facts,
+            &req.challenge_id,
+            req.credential,
+            now,
+        )
         .await?;
     Ok(Json(StepUpConfirmResponse {
         confirmation_id: confirmation.id,
