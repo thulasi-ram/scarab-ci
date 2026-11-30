@@ -39,7 +39,7 @@ use std::sync::Arc;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Request, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -784,6 +784,7 @@ pub(crate) async fn request_options(
 )]
 pub(crate) async fn confirm_request(
     State(st): State<AppState>,
+    Extension(replay_router): Extension<ReplayRouter>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(req): Json<StepUpConfirmRequest>,
@@ -949,7 +950,7 @@ pub(crate) async fn confirm_request(
                 for_human: human.clone(),
                 role_cap: r.session_role_cap,
             };
-            let (status, bytes) = replay(&st, authority, &r, body).await;
+            let (status, bytes) = replay(&st, replay_router, authority, &r, body).await;
             let text = String::from_utf8_lossy(&bytes).into_owned();
             let body = serde_json::from_slice(&bytes)
                 .unwrap_or_else(|_| serde_json::Value::String(text.clone()));
@@ -1018,9 +1019,16 @@ fn cut(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// Builds the router a confirmed request is replayed through. The main
+/// router carries it as an extension ([`crate::router`]), so a confirmation
+/// replays through the router that served it.
+#[derive(Clone, Copy)]
+pub struct ReplayRouter(pub fn(AppState) -> axum::Router);
+
 /// Run the stored request through the real router, under [`REPLAY`].
 async fn replay(
     st: &AppState,
+    ReplayRouter(router): ReplayRouter,
     authority: ReplayAuthority,
     r: &StepUpConfirmationRequest,
     body: Vec<u8>,
@@ -1044,7 +1052,7 @@ async fn replay(
             )
         }
     };
-    let router = crate::router(st.clone());
+    let router = router(st.clone());
     let resp = match REPLAY.scope(Arc::new(authority), router.oneshot(req)).await {
         Ok(resp) => resp,
         Err(never) => match never {},

@@ -22,18 +22,9 @@ use axum::http::Method;
 use axum::routing::MethodRouter;
 use axum::Router;
 
+use crate::step_up::guard::RouteEntry;
 use crate::step_up::ops::{self, Op};
 use crate::{libraries as lib, org_environments as oe, policies as pol, AppState};
-
-/// One registered (method, path) and how it is governed.
-#[derive(Debug, Clone)]
-pub struct RouteEntry {
-    pub method: Method,
-    /// The axum path pattern (`/v1/orgs/{org}/bindings`) — what
-    /// `MatchedPath` reports for a request.
-    pub path: &'static str,
-    pub op: &'static Op,
-}
 
 /// The router under construction plus its classification table, built in
 /// lockstep so neither can have an entry the other lacks.

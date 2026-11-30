@@ -141,11 +141,15 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .router
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::step_up::guard::guard,
+            |State(st): State<AppState>, req: Request, next: Next| {
+                crate::step_up::guard::guard(crate::route_table(), st, req, next)
+            },
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::plugin_api::authenticate_delegated_call,
+            |State(st): State<AppState>, req: Request, next: Next| {
+                crate::plugin_api::authenticate_delegated_call(crate::route_table(), st, req, next)
+            },
         ));
     if let Some(proxy) = shared_proxy {
         plugin_api = plugin_api.layer(Extension(proxy));

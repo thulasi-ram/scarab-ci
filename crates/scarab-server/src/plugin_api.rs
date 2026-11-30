@@ -63,7 +63,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -323,7 +323,8 @@ async fn refuse_journaled(
 /// The PluginApi middleware: steps 1 to 7 of the module notes. A route
 /// layer, so the route is matched and its operation known before it runs.
 pub(crate) async fn authenticate_delegated_call(
-    State(st): State<AppState>,
+    table: &'static [crate::RouteEntry],
+    st: AppState,
     req: Request,
     next: Next,
 ) -> Response {
@@ -398,8 +399,7 @@ pub(crate) async fn authenticate_delegated_call(
         return unauthorized("the handle's token was not granted for this installation's endpoint");
     }
     let matched = req.extensions().get::<MatchedPath>().map(|m| m.as_str());
-    let Some(op) = crate::step_up::guard::route_entry(crate::route_table(), req.method(), matched)
-        .map(|e| e.op)
+    let Some(op) = crate::step_up::guard::route_entry(table, req.method(), matched).map(|e| e.op)
     else {
         return operation_not_granted(None).into_response();
     };

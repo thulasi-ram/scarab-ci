@@ -127,7 +127,8 @@ pub mod run_origin;
 pub mod schedules;
 #[doc(hidden)]
 pub mod test_support;
-pub use routes::{route_table, RouteEntry};
+pub use routes::route_table;
+pub use step_up::guard::RouteEntry;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;
 pub mod secret_executor;
@@ -18339,7 +18340,11 @@ fn router_inner(state: AppState) -> Router {
         // from the route's registered classification.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            step_up::guard::guard,
+            |State(st): State<AppState>,
+             req: axum::extract::Request,
+             next: axum::middleware::Next| {
+                step_up::guard::guard(route_table(), st, req, next)
+            },
         ))
         // The embedded web UI (ADR-0054): a GET or HEAD no API route claimed
         // falls through here — a real file from dist/, else index.html (SPA
@@ -18347,6 +18352,8 @@ fn router_inner(state: AppState) -> Router {
         // for any other method, it answers a JSON 404 instead ([`serve_ui`]).
         // Same-origin by construction: no CORS anywhere.
         .fallback(serve_ui)
+        // A confirmed step-up request replays through this same router.
+        .layer(Extension(step_up::requests::ReplayRouter(router_inner)))
         // Request-id correlation on every route (ADR-0053).
         .layer(axum::middleware::from_fn(request_id_middleware))
         .with_state(state)

@@ -28,7 +28,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{MatchedPath, Request};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -38,7 +38,18 @@ use scarab_identity::{security_event_kind as kind, Action, Scope};
 
 use super::ops::{self, Class, Op, OpInput, OrgOf, ProjectOf};
 use super::{GuardCtx, Prepared, Ticket};
-use crate::{authenticate, route_table, run_scope, AppState, Caller, RouteEntry};
+use crate::{authenticate, run_scope, AppState, Caller};
+
+/// One registered (method, path) and how it is governed: the guard's lookup
+/// record. `crate::routes` fills the table, one entry per route it registers.
+#[derive(Debug, Clone)]
+pub struct RouteEntry {
+    pub method: Method,
+    /// The axum path pattern (`/v1/orgs/{org}/bindings`) — what
+    /// `MatchedPath` reports for a request.
+    pub path: &'static str,
+    pub op: &'static Op,
+}
 
 /// The body limit the guard buffers within: axum's default
 /// `DefaultBodyLimit` (2 MiB), which the handlers' extractors apply too.
@@ -78,12 +89,18 @@ pub(crate) fn route_entry<'t>(
     })
 }
 
-/// The middleware, over [`route_table`].
+/// The middleware, over `table` (the router's route table, handed in where
+/// the router is assembled).
 ///
 /// It also scopes the request for API token counting: the guard and the
 /// handler may both authenticate a token, and the request counts once.
-pub(crate) async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    crate::count_token_use_once(guard_with(route_table(), st, req, next)).await
+pub(crate) async fn guard(
+    table: &'static [RouteEntry],
+    st: AppState,
+    req: Request,
+    next: Next,
+) -> Response {
+    crate::count_token_use_once(guard_with(table, st, req, next)).await
 }
 
 /// [`guard`] over an explicit table — so a test can prove an unclassified
