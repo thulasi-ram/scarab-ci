@@ -154,6 +154,12 @@ pub fn route_table() -> &'static [RouteEntry] {
 
 /// The single route list, registered on `routes`.
 fn route_list(routes: Routes) -> Routes {
+    use crate::api::auth::identities::{
+        begin_link_identity, confirm_identity_merge, identity_merge, unlink_identity,
+    };
+    use crate::api::auth::login::{
+        auth_providers, login, logout, oauth_callback, oauth_login_redirect,
+    };
     use crate::api::runs::attach::{attach_step, debug_pod_step};
     use crate::api::runs::browse::{
         download_artifact, get_attempt_consumed, get_step_results, get_workspace_file,
