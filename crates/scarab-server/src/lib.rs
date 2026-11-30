@@ -38,12 +38,18 @@ use crate::base::orgs::{
 pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use crate::base::run_facts::trigger_is_fork_code;
 use crate::base::run_facts::{run_status_name, step_status_name};
+use crate::govern::gate_rules::{
+    event_field_message, forge_token_message, gate_reject_reason, gate_release_governance,
+    library_yanked_message, not_eligible_message, policy_denied_message, refuse_yanked_step,
+    sandbox_message, unknown_environment_message, RejectGateRequest,
+};
 pub use crate::secret_executor::resolve_step_secrets;
 use base::policy_checkpoints;
 pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
     step_path,
 };
+pub use govern::{libraries, org_environments};
 pub use logs::log_stream;
 pub use scarab_forge::is_reserved_org;
 
@@ -106,13 +112,11 @@ pub mod converged;
 pub mod depot_expiry;
 pub mod followups;
 pub mod forge_token;
+pub mod govern;
 pub mod infra_observer;
-pub mod libraries;
 pub mod log_ledger;
 pub mod log_tail;
 pub mod logs;
-/// ADR-0071: the minimal org-level Environment — its admin/read API.
-pub mod org_environments;
 /// Plugins (ADR-0072, ADR-0086): installations, the CredentialBroker's own
 /// listener, PluginApi, endpoints and their OAuth server, the runtime loop.
 pub mod plugin;
@@ -8605,52 +8609,6 @@ fn admission_refusal_message(refusal: &AdmissionRefusal, org: &str, project: &st
     }
 }
 
-fn event_field_message(messages: &[String]) -> String {
-    format!(
-        "this Run reads a trigger value it cannot use: {}",
-        messages.join("; ")
-    )
-}
-
-fn forge_token_message(messages: &[String]) -> String {
-    format!(
-        "this Run asks for a forge credential it may not have: {}",
-        messages.join("; ")
-    )
-}
-
-fn sandbox_message(messages: &[String]) -> String {
-    format!(
-        "this Run asks for a sandbox it may not have: {}",
-        messages.join("; ")
-    )
-}
-
-fn library_yanked_message(messages: &[String]) -> String {
-    format!("this Run uses a yanked library: {}", messages.join("; "))
-}
-
-fn policy_denied_message(decision_id: &str, messages: &[String]) -> String {
-    format!(
-        "a run.create Policy refused this Run (decision {decision_id}): {}",
-        messages.join("; ")
-    )
-}
-
-fn unknown_environment_message(org: &str, project: &str, environment: &str) -> String {
-    format!(
-        "environment `{environment}` does not exist in org `{org}`: an org admin must create \
-         it and make `{project}` eligible for `{environment}` (ADR-0071)"
-    )
-}
-
-fn not_eligible_message(org: &str, project: &str, environment: &str) -> String {
-    format!(
-        "project `{project}` may not deploy to environment `{environment}` in org `{org}`: an \
-         org admin must make `{project}` eligible for `{environment}` (ADR-0071)"
-    )
-}
-
 impl From<TriggerError> for DispatchError {
     fn from(e: TriggerError) -> Self {
         match e {
@@ -14188,34 +14146,6 @@ async fn approve_gate(
         .into_response())
 }
 
-/// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct RejectGateRequest {
-    /// The human reason, journalled on the gate's verdict and its Attempt.
-    /// Required: 1 to 1024 bytes once trimmed.
-    pub reason: String,
-}
-
-/// The longest gate-reject reason accepted, in bytes (after trimming).
-const GATE_REJECT_REASON_MAX_BYTES: usize = 1024;
-
-/// A reject reason, trimmed and bounded (1..=1024 bytes), or a 400. A NUL
-/// is refused too: Postgres cannot store it, so it would fail the write.
-fn gate_reject_reason(reason: &str) -> Result<&str, ApiError> {
-    let reason = reason.trim();
-    if reason.is_empty() || reason.len() > GATE_REJECT_REASON_MAX_BYTES {
-        return Err(ApiError::BadRequest(format!(
-            "reason is required: 1 to {GATE_REJECT_REASON_MAX_BYTES} bytes"
-        )));
-    }
-    if reason.contains('\0') {
-        return Err(ApiError::BadRequest(
-            "reason contains a NUL character".into(),
-        ));
-    }
-    Ok(reason)
-}
-
 /// Reject a waiting gate: fail it with a reason.
 ///
 /// For any gate — `manual`, `timer` or `external` — that is pending and
@@ -14282,46 +14212,6 @@ fn gate_reject_outcome(res: Result<bool, RerunError>) -> Result<(), ApiError> {
         false => Err(ApiError::Conflict(
             "the gate is no longer awaiting a verdict".into(),
         )),
-    }
-}
-
-/// The governing Environment's effective rules for releasing a Deploy Run's
-/// gate, resolved NOW (ADR-0071 §2-3) — shared by every path that releases a
-/// gate by request (`approve_gate`, `release_gate_external`) so neither can
-/// drift into "no rules, release".
-///
-/// Fail-closed: a gate is the last point before the deploy proceeds, so an
-/// Environment that no longer exists, or no longer admits this Project, holds
-/// it with a 409 whose message starts with `held`. `Ok(None)` = a plain gate
-/// (no deploy context) or a hand-built state with no governance store, which
-/// releases as it always did.
-///
-/// Timer gates release inside the engine with no request to hold; the engine
-/// asks [`Executor::gate_refusal`](scarab_engine::ports::Executor::gate_refusal)
-/// first, and `SecretInjectingExecutor` answers it with the same Environment
-/// check, so the gate fails with the reason.
-async fn gate_release_governance(
-    st: &AppState,
-    ctx: Option<&scarab_engine::DeployContext>,
-    held: &str,
-) -> Result<Option<scarab_project::EffectiveProtection>, ApiError> {
-    let (Some(c), Some(store)) = (ctx, st.environment_governance.as_ref()) else {
-        return Ok(None);
-    };
-    let governance = store
-        .deploy_governance(&c.org, &c.project, &c.environment)
-        .await
-        .map_err(org_environments::org_environment_api_error)?;
-    match governance {
-        None => Err(ApiError::Conflict(format!(
-            "{held}: {}",
-            unknown_environment_message(&c.org, &c.project, &c.environment)
-        ))),
-        Some(g) if !g.eligible => Err(ApiError::Conflict(format!(
-            "{held}: {}",
-            not_eligible_message(&c.org, &c.project, &c.environment)
-        ))),
-        Some(g) => Ok(Some(g.effective_protection())),
     }
 }
 
@@ -14465,24 +14355,6 @@ async fn release_gate_external(
             | RerunError::WhenExcluded(_)),
         ) => Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
-    }
-}
-
-/// 409 when `step` of `run` was inlined from a library version yanked in
-/// the run's org (ADR-0076 §6), naming the version and the reason after
-/// `refused` (what does not happen: "the gate cannot release").
-async fn refuse_yanked_step(
-    st: &AppState,
-    run: &RunId,
-    step: &StepId,
-    refused: &str,
-) -> Result<(), ApiError> {
-    match libraries::stored_step_yank_refusal(st.db.as_ref(), st.libraries.as_deref(), run, &step.0)
-        .await
-    {
-        Ok(None) => Ok(()),
-        Ok(Some(refusal)) => Err(ApiError::Conflict(format!("{refused}: {refusal}"))),
-        Err(e) => Err(ApiError::Db(DbError::Other(e))),
     }
 }
 

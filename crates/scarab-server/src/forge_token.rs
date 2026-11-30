@@ -605,7 +605,7 @@ impl ForgeCredentialExecutor {
         let Some((db, libraries)) = &self.libraries else {
             return Ok(());
         };
-        match crate::libraries::stored_step_yank_refusal(
+        match crate::govern::libraries::stored_step_yank_refusal(
             db.as_ref(),
             Some(libraries.as_ref()),
             &step.run,

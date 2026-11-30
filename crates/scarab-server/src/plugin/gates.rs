@@ -331,7 +331,9 @@ pub(crate) async fn release(
     let req: PluginGateRelease = serde_json::from_slice(body)
         .map_err(|e| ApiError::BadRequest(format!("bad gate release body: {e}")))?;
     let reason = match (req.passed, req.reason.as_deref()) {
-        (false, r) => Some(crate::gate_reject_reason(r.unwrap_or_default())?.to_string()),
+        (false, r) => {
+            Some(crate::govern::gate_rules::gate_reject_reason(r.unwrap_or_default())?.to_string())
+        }
         (true, _) => None,
     };
     if req.passed {
@@ -339,9 +341,15 @@ pub(crate) async fn release(
         // same checks an external gate's token release makes. A fail only
         // stops the Run, so it skips them.
         let ctx = st.db.run_deploy_context(&run).await?;
-        crate::gate_release_governance(st, ctx.as_ref(), "the gate cannot release").await?;
+        crate::govern::gate_rules::gate_release_governance(
+            st,
+            ctx.as_ref(),
+            "the gate cannot release",
+        )
+        .await?;
         // ADR-0076 §6: never one inlined from a yanked library version.
-        crate::refuse_yanked_step(st, &run, &step, "the gate cannot release").await?;
+        crate::govern::gate_rules::refuse_yanked_step(st, &run, &step, "the gate cannot release")
+            .await?;
     }
     let resolved = scarab_engine::resolve_plugin_gate(
         st.db.as_ref(),

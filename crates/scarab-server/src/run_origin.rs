@@ -363,7 +363,7 @@ async fn yanks_of(
     let yanks = store
         .yanked(&org, &hashes)
         .await
-        .map_err(crate::libraries::store_api_error)?;
+        .map_err(crate::govern::libraries::store_api_error)?;
     Ok(yanks
         .into_iter()
         .map(|y| (y.content_hash.clone(), y))

@@ -628,7 +628,7 @@ impl SecretInjectingExecutor {
     /// before the yank is refused as well. This is where `step.admit`
     /// (ADR-0075 §3) will decide; the check is a PolicyInvariant there.
     async fn ensure_not_yanked(&self, step: &StepRun) -> Result<(), ExecError> {
-        match crate::libraries::stored_step_yank_refusal(
+        match crate::govern::libraries::stored_step_yank_refusal(
             self.db.as_ref(),
             self.libraries.as_deref(),
             &step.run,

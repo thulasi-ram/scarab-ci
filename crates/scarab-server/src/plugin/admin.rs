@@ -976,7 +976,7 @@ async fn read_manifest(
     connection: Option<&str>,
 ) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
-    let content = crate::libraries::read_source(st, org, &src, connection).await?;
+    let content = crate::govern::libraries::read_source(st, org, &src, connection).await?;
     let manifest: PluginManifest = if src.path.ends_with(".json") {
         serde_json::from_str(&content).map_err(|e| e.to_string())
     } else {
