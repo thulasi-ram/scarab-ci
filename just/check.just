@@ -86,3 +86,22 @@ conformance cel_rust:
     mkdir -p "$(dirname "$out")"
     python3 -I crates/scarab-policy/tests/conformance/extract.py "{{cel_rust}}/conformance/tests/gen" > "$out"
     SCARAB_CEL_CONFORMANCE_CASES="$out" cargo test -p scarab-policy --test conformance -- --ignored --nocapture
+
+# Architectural lints (github.com/deterministic-machines/deslop-please:
+# module-cycle, tangle, field-leak, shallow-module, wide-directory, long-file).
+# Two passes, because a run from the repository root reads only the Cargo
+# workspace and finds no TypeScript: the Rust workspace, then the web UI from
+# its own directory. Both passes run and the recipe fails if either reports.
+# Not part of `all` or CI: the tree has existing findings and CI does not
+# install the binary. Install with `cargo install deslop-please`.
+[doc('Architectural lints (deslop-please) on the Rust workspace and the web UI')]
+slop:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    command -v deslop-please >/dev/null || { echo "error: deslop-please not found; run 'cargo install deslop-please'" >&2; exit 2; }
+    status=0
+    echo "==> Rust workspace"
+    deslop-please --lang rust || status=1
+    echo "==> ui/scarab-web-ui"
+    (cd ui/scarab-web-ui && deslop-please --lang ts) || status=1
+    exit $status

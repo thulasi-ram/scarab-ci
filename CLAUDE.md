@@ -63,6 +63,15 @@ If a recipe is missing for something you need to test, **add/extend a recipe**
 rather than running the raw commands ad hoc — that keeps the next run
 reproducible.
 
+## Code structure — deslop-please
+
+-  Run [`deslop-please`](https://github.com/deterministic-machines/deslop-please) to check for sloppy code structure: `just check slop` (it checks the Rust workspace and `ui/scarab-web-ui`; a bare run from the root skips the web UI).
+-  Errors flagged by `deslop-please` must be fixed from first principles, don't do mechanical moves to hide them.
+    - `module-cycle` & `tangle`: what is the intended layer of abstraction? Which module should be at which layer?
+    - `field-leak` & `shallow-module`: Why we have these fields/functions at all? What are the patterns of use? Can they be hidden behind a narrow interface? Don't fix each leak one at a time, fix them holistically.
+    - Draw a diagram to help user understand the before and proposed after structure.
+-  The tree already has findings. Fix the ones your change adds or touches; propose fixes for the others to the user rather than refactoring unrelated code.
+
 ## Writing docs
 
 Any prose (docs site, READMEs, ADRs, CONTEXT.md, UI copy) follows
