@@ -7,7 +7,7 @@ walking skeleton) is complete and green. Read `CONTEXT.md` and the cited ADRs be
 - `cargo check --workspace` green; **42 test suites pass, 0 failures, 0 warnings**.
 - Working: `POST /v1/runs` (inline 1 step) → durable run/step → scheduler admits → executor
   launches a Pod → logs (SSE + compressed object-store blobs + PG offset index) → terminal →
-  **crash-safe exactly-once resume** (`crates/scarab-db-postgres/tests/crash_resume.rs`).
+  **crash-safe exactly-once resume** (`crates/scarab-db-postgres/tests/db/durability/crash_resume.rs`).
 - Converged binary boots and drives runs end-to-end in-process (`server::converged`).
 - Dev harness: `just up && just demo` (compose + kind + MinIO) — needs Docker/kind.
 

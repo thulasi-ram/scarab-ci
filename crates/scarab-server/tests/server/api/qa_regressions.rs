@@ -1,7 +1,7 @@
 //! API-level regression pins for two verified bugs from the 2026-07-23 QA
 //! sweep, fixed in a1a009b ("guard gate approvals + attribute operator
 //! cancels"). The engine-level guards live in
-//! `scarab-db-postgres/tests/gate_cancel_guards_inmemory.rs`; these tests pin
+//! `scarab-db-postgres/tests/db/gates/cancel_guards_inmemory.rs`; these tests pin
 //! the HTTP surface — status codes and the handler's principal plumbing —
 //! through the real router (FakeAuthenticator for identity, InMemoryDb for
 //! durable state).

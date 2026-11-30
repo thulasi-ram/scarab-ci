@@ -12,7 +12,7 @@
 //!
 //! Test-mode auth is disabled, so every approver is the `anonymous` principal;
 //! we drive `admits` with that subject. Multi-distinct-approver accumulation is
-//! covered at the engine level (`scarab-db-postgres/tests/gate.rs`).
+//! covered at the engine level (`scarab-db-postgres/tests/db/gates/gate.rs`).
 //! Skips cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::sync::Arc;

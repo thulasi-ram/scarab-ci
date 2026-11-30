@@ -1,0 +1,13 @@
+//! The scarab-db-postgres integration tests, built as one test binary: each
+//! directory below is an area, each file in it a test module.
+
+mod common;
+
+mod contracts;
+mod durability;
+mod gates;
+mod identity;
+mod migrations;
+mod scheduler;
+mod services;
+mod stores;

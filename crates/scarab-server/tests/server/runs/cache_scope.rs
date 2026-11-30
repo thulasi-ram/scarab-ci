@@ -4,7 +4,7 @@
 //! an Environment-governed Run that is not a pull request also gets
 //! `env:<name>`, which a Step uses once an approved approval gate admits it. The scheduler's
 //! side (the key folds the scope, the restore falls back, the save never
-//! does) is proved in `scarab-db-postgres/tests/cache_inmemory.rs`.
+//! does) is proved in `scarab-db-postgres/tests/db/stores/cache_inmemory.rs`.
 //!
 //! Hermetic: a FakeForge serves the pipeline, InMemoryDb is the store.
 

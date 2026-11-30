@@ -3498,7 +3498,7 @@ async fn image_pull_failure_fails_the_attempt_fast() {
 /// descendant's Pod down for real — the engine-side supersede path
 /// (`rerun_step` enqueues a scoped `SUPERSEDE_TEARDOWN`;
 /// `reconcile_supersessions` cancels the named handle) is unit-tested over
-/// `FakeExecutor` in `scarab-db-postgres/tests/rerun_supersede_inmemory.rs`,
+/// `FakeExecutor` in `scarab-db-postgres/tests/db/scheduler/rerun_supersede_inmemory.rs`,
 /// but the bug was a REAL Pod left running, so this drives the same engine
 /// path against the live cluster: the descendant's sleeper Pod must be GONE
 /// from the namespace afterwards, not orphaned burning resources.

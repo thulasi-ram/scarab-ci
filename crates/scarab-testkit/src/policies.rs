@@ -1,5 +1,5 @@
 //! [`InMemoryPolicies`]: the `PolicyStore` port (ADR-0075) without Postgres.
-//! The parity suite in `scarab-db-postgres/tests/policies_contract.rs` holds
+//! The parity suite in `scarab-db-postgres/tests/db/contracts/policies.rs` holds
 //! it to the Postgres adapter's semantics.
 
 use std::collections::BTreeMap;

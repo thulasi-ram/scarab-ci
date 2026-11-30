@@ -801,7 +801,7 @@ mod tests {
     }
 
     /// The fakes the server suite runs on hold the Postgres contract
-    /// (`crates/scarab-db-postgres/tests/step_up.rs` pins the SQL).
+    /// (`crates/scarab-db-postgres/tests/db/identity/step_up.rs` pins the SQL).
     #[tokio::test]
     async fn the_fakes_keep_single_use_expiry_and_the_counter_cas() {
         let pk = InMemoryPasskeys::new();

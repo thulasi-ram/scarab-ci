@@ -180,7 +180,7 @@ async fn ingest_produces_the_recorded_tree_hashes() {
 /// can never reproduce its own root, so every dependent is always invalidated.
 ///
 /// Nothing in the suite could catch that. The engine's own restart test
-/// (`scarab-db-postgres/tests/restart.rs`) drives a `FakeExecutor` whose output
+/// (`scarab-db-postgres/tests/db/scheduler/restart.rs`) drives a `FakeExecutor` whose output
 /// hash is a **string it was handed**, so it is deterministic by construction and
 /// green over a broken system. `fidelity.rs` re-ingests *the same directory*, so
 /// the mtimes never move. This is the missing case, through the real CAS: same
