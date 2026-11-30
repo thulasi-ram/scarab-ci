@@ -6,15 +6,18 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use scarab_identity::{
     security_event_kind as kind, ChallengePurpose, ChallengeStore, ConfirmationKind, IdentityError,
     OrgSecurityEventLog, Passkey, PasskeyStore, PasskeyUse, SecurityEvent, SecurityEventFilter,
-    StepUpConfirmation, StepUpStore, WebauthnChallenge, STEP_UP_WINDOW_MS,
+    StepUpConfirmation, StepUpConfirmationRequest, StepUpConfirmationRequestBeginOutcome,
+    StepUpConfirmationRequestPendingCaps, StepUpConfirmationRequestRaiseOutcome,
+    StepUpConfirmationRequestState, StepUpStore, WebauthnChallenge, STEP_UP_WINDOW_MS,
     WEBAUTHN_CHALLENGE_TTL_MS,
 };
 use scarab_secrets::Sealer;
@@ -33,12 +36,12 @@ use crate::{ApiError, Caller, SessionFacts};
 /// Everything enforcement needs: the step-up stores, the KEK sealer (and the
 /// digest key derived from it) and the relying party.
 pub struct StepUpService {
-    pub(super) passkeys: Arc<dyn PasskeyStore>,
-    pub(super) challenges: Arc<dyn ChallengeStore>,
-    pub(super) confirmations: Arc<dyn StepUpStore>,
-    pub(super) events: Arc<dyn OrgSecurityEventLog>,
+    passkeys: Arc<dyn PasskeyStore>,
+    challenges: Arc<dyn ChallengeStore>,
+    confirmations: Arc<dyn StepUpStore>,
+    events: Arc<dyn OrgSecurityEventLog>,
     /// Seals a StepUpConfirmationRequest's body at rest (ADR-0073 C5).
-    pub(super) sealer: Arc<dyn Sealer>,
+    sealer: Arc<dyn Sealer>,
     digest_key: [u8; 32],
     link_key: [u8; 32],
     rp: RelyingParty,
@@ -991,4 +994,241 @@ fn ceremony_refusal(
     }
     ev.detail = serde_json::json!({ "mode": "ceremony", "reason": reason });
     ev
+}
+
+/// What the KEK seals for a StepUpConfirmationRequest.
+#[derive(Serialize, Deserialize)]
+struct SealedRequest {
+    /// The request body, base64.
+    body: String,
+    /// A Bearer session requester's session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+}
+
+/// The additional data a request's seal is bound to: its id, so a sealed
+/// body cannot be moved to another request.
+fn request_aad(id: &str) -> Vec<u8> {
+    format!("step-up-request:{id}").into_bytes()
+}
+
+/// What [`StepUpService::begin_request`] found.
+pub(crate) enum RequestBegin {
+    /// It moved pending → executing, here and only here.
+    Begun(Box<BegunRequest>),
+    NotFound,
+    Expired,
+    /// Already confirmed: it is in this state.
+    NotPending(StepUpConfirmationRequestState),
+}
+
+/// A request that is now `executing`: whatever happens next, it must reach
+/// [`StepUpService::finish_request`].
+pub(crate) struct BegunRequest {
+    pub(crate) request: StepUpConfirmationRequest,
+    /// The `request`-kind StepUpConfirmation the human made.
+    pub(crate) confirmation_id: String,
+    /// What to replay, or why nothing may be: the confirmation could not be
+    /// stored or recorded, or the sealed body does not open.
+    pub(crate) opened: Result<OpenedRequest, String>,
+}
+
+/// A request's body as it was raised. No `Debug`: the session id is a
+/// bearer credential.
+pub(crate) struct OpenedRequest {
+    pub(crate) body: Vec<u8>,
+    /// A Bearer session requester's session id.
+    pub(crate) session_id: Option<String>,
+}
+
+/// What the events of a confirmed request say about it, read by the
+/// handler from the request's stored summary.
+pub(crate) struct RequestEvidence {
+    /// Who asked: `API token “ci-bot” (<id>)` or `a CLI session (Bearer)`.
+    pub(crate) requested_by: String,
+    pub(crate) target: Option<String>,
+}
+
+// StepUpConfirmationRequests: raise, read, begin (confirm) and finish.
+impl StepUpService {
+    /// Seal `body` (and a Bearer session's id) into `request` and store it,
+    /// counted against the pending caps atomically with the insert.
+    pub(crate) async fn raise_request(
+        &self,
+        mut request: StepUpConfirmationRequest,
+        body: &[u8],
+        session_id: Option<String>,
+        now: i64,
+    ) -> Result<StepUpConfirmationRequestRaiseOutcome, ApiError> {
+        let plaintext = serde_json::to_vec(&SealedRequest {
+            body: STANDARD.encode(body),
+            session_id,
+        })
+        .expect("a sealed request serializes");
+        let sealed = self
+            .sealer
+            .seal(&plaintext, &request_aad(&request.id))
+            .map_err(|e| {
+                ApiError::Unavailable(format!(
+                    "could not seal the confirmation request, so none was raised: {e}"
+                ))
+            })?;
+        request.sealed = Some(sealed);
+        self.confirmations
+            .raise_request(&request, StepUpConfirmationRequestPendingCaps::DEFAULT, now)
+            .await
+            .map_err(store_err)
+    }
+
+    /// The request `id`, whoever asks: the handler decides who may see it.
+    pub(crate) async fn request(
+        &self,
+        id: &str,
+    ) -> Result<Option<StepUpConfirmationRequest>, ApiError> {
+        self.confirmations.get_request(id).await.map_err(store_err)
+    }
+
+    /// Confirm request `id` for the caller, who answered its challenge with
+    /// `passkey`: move it pending → executing exactly once (only while
+    /// unexpired), store the `request` confirmation, record
+    /// `step_up.confirmed` and `request.confirmed`, and open the sealed
+    /// body.
+    ///
+    /// Logged, or not run: if the confirmation cannot be stored or
+    /// `step_up.confirmed` cannot be written, the body is not opened and
+    /// [`BegunRequest::opened`] says why. A request that began always comes
+    /// back as [`RequestBegin::Begun`], so the handler finishes it.
+    pub(crate) async fn begin_request(
+        &self,
+        id: &str,
+        caller: &Caller,
+        facts: &SessionFacts,
+        passkey: &Passkey,
+        evidence: &RequestEvidence,
+        now: i64,
+    ) -> Result<RequestBegin, ApiError> {
+        let confirmation_id = random_id();
+        let human = caller.principal.subject.clone();
+        let r = match self
+            .confirmations
+            .begin_execution(id, &human, &confirmation_id, now)
+            .await
+            .map_err(store_err)?
+        {
+            StepUpConfirmationRequestBeginOutcome::Begun(r) => *r,
+            StepUpConfirmationRequestBeginOutcome::NotFound => return Ok(RequestBegin::NotFound),
+            StepUpConfirmationRequestBeginOutcome::Expired => return Ok(RequestBegin::Expired),
+            StepUpConfirmationRequestBeginOutcome::NotPending(state) => {
+                return Ok(RequestBegin::NotPending(state))
+            }
+        };
+        let confirmation = StepUpConfirmation {
+            id: confirmation_id.clone(),
+            principal: human.clone(),
+            session_hash: facts.id_hash.clone(),
+            passkey_id: passkey.id.clone(),
+            kind: ConfirmationKind::Request,
+            action_digest: Some(r.action_digest.clone()),
+            request_id: Some(id.to_string()),
+            confirmed_at: now,
+            expires_at: now + STEP_UP_WINDOW_MS,
+            consumed_at: Some(now),
+        };
+        let request_event = |kind: &str| {
+            let mut ev = event(kind, &human, caller.event_label(), r.org.clone(), now);
+            ev.op = Some(r.op.clone());
+            ev.target = evidence.target.clone();
+            ev.confirmation_id = Some(confirmation_id.clone());
+            ev.request_id = Some(id.to_string());
+            ev.passkey_id = Some(passkey.id.clone());
+            ev.session_hash = Some(facts.id_hash.clone());
+            ev
+        };
+        // Stored, then logged, or not run. The row is born consumed (it
+        // never stands), so it is not re-checked against the passkey as a
+        // window or action confirmation is.
+        let stored = match self.confirmations.put_confirmation(&confirmation).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                tracing::error!(error = %e, request = %id, "the request's confirmation could not be stored; not replaying");
+                Err("the confirmation could not be stored, so the request was not run".to_string())
+            }
+        };
+        let logged = match stored {
+            Ok(()) => {
+                let mut ev = request_event(kind::STEP_UP_CONFIRMED);
+                ev.detail = serde_json::json!({
+                    "kind": ConfirmationKind::Request.as_str(),
+                    "summary": r.summary,
+                });
+                self.events.append(&ev).await.map(|_| ()).map_err(|e| {
+                    tracing::error!(error = %e, request = %id, "step_up.confirmed could not be recorded; not replaying");
+                    "the security event log is unavailable, so the request was not run".to_string()
+                })
+            }
+            Err(why) => Err(why),
+        };
+        let mut ev = request_event(kind::REQUEST_CONFIRMED);
+        ev.detail = serde_json::json!({
+            "requested_via": r.requester.via(),
+            "requested_by": evidence.requested_by,
+            "confirmed_by": human,
+        });
+        self.record(ev).await;
+
+        let opened = logged
+            .and_then(|()| {
+                r.sealed
+                    .as_deref()
+                    .ok_or_else(|| "the request has no sealed body".to_string())
+            })
+            .and_then(|sealed| {
+                self.sealer
+                    .open(sealed, &request_aad(id))
+                    .map_err(|e| format!("the sealed request could not be opened: {e}"))
+            })
+            .and_then(|plain| {
+                serde_json::from_slice::<SealedRequest>(&plain)
+                    .map_err(|e| format!("the sealed request is unreadable: {e}"))
+            })
+            .and_then(|s| {
+                let body = STANDARD
+                    .decode(s.body.as_bytes())
+                    .map_err(|e| format!("the sealed request is unreadable: {e}"))?;
+                Ok(OpenedRequest {
+                    body,
+                    session_id: s.session_id,
+                })
+            });
+        Ok(RequestBegin::Begun(Box::new(BegunRequest {
+            request: r,
+            confirmation_id,
+            opened,
+        })))
+    }
+
+    /// Settle an executing request as `state` (executed or failed) and
+    /// record `event` (the `request.executed` / `request.failed` the handler
+    /// built). The event is written even when the row cannot be settled —
+    /// the operation ran or was refused either way — and that failure is
+    /// returned after it.
+    pub(crate) async fn finish_request(
+        &self,
+        id: &str,
+        state: StepUpConfirmationRequestState,
+        result_status: Option<i32>,
+        result_summary: &str,
+        event: SecurityEvent,
+        done: i64,
+    ) -> Result<(), ApiError> {
+        let finished = self
+            .confirmations
+            .finish_request(id, state, result_status, Some(result_summary), done)
+            .await;
+        if let Ok(false) = finished {
+            tracing::error!(request = %id, "step-up request was not executing when it finished");
+        }
+        self.record(event).await;
+        finished.map(|_| ()).map_err(store_err)
+    }
 }

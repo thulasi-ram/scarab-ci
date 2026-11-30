@@ -37,8 +37,8 @@ use scarab_identity::{
 };
 use scarab_webauthn::{CredentialDescriptor, WebauthnError};
 
-pub(crate) use service::PasskeyStanding;
 pub use service::StepUpService;
+pub(crate) use service::{PasskeyStanding, RequestBegin, RequestEvidence};
 
 pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, StepUpMachineUse};
 
