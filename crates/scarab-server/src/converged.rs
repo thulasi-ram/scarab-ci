@@ -17,6 +17,7 @@ use scarab_engine::{
 };
 use scarab_forge::ForgePort;
 
+use crate::config::{STALLED_AFTER, STALL_CUTOFF};
 use crate::{InfraObserver, LogTailer};
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a
@@ -370,32 +371,6 @@ impl CycleInputs {
         .await
     }
 }
-
-/// How long a driver cycle may go without progress before it is cut off
-/// (git-bug afa9f07), unless `SCARAB_DRIVER_STALL_CUTOFF_SECS` says
-/// otherwise. Progress is the scheduler asking for its lease (it does for
-/// each Run's leader legs) or the cycle entering its next part, so a slow
-/// cycle over many Runs is never cut; one stuck on a call that never
-/// returns is.
-pub const STALL_CUTOFF: Duration = Duration::from_secs(60);
-
-/// How long a replica's driver may go without progress before `/livez`
-/// fails (git-bug afa9f07), unless `SCARAB_DRIVER_STALLED_AFTER_SECS` says
-/// otherwise: three lease TTLs, so a stuck cycle is cut off at
-/// [`STALL_CUTOFF`] first, and a driver that is still stuck after that is
-/// restarted.
-pub const STALLED_AFTER: Duration = Duration::from_secs(90);
-
-/// The smallest stall cutoff a setting may ask for: one scheduler lease
-/// TTL. A working leader asks for its lease more often than this.
-pub const MIN_STALL_CUTOFF_SECS: u64 = 30;
-
-/// How much longer than the stall cutoff `/livez` must wait: one lease TTL,
-/// so a cycle that is cut off and starts again is not also restarted.
-pub const MIN_STALLED_AFTER_MARGIN_SECS: u64 = 30;
-
-/// The largest either limit may be: an hour.
-pub const MAX_DRIVER_LIMIT_SECS: u64 = 3_600;
 
 /// How often the driver checks a running cycle for progress.
 const PROGRESS_CHECK: Duration = Duration::from_secs(1);

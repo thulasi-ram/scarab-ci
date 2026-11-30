@@ -96,7 +96,7 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
     let pulse = driver.pulse();
     assert!(pulse.held(), "the driver's scheduler holds the lease");
     assert!(pulse.asks() > 0);
-    assert_eq!(driver.stalled(converged::STALLED_AFTER), None);
+    assert_eq!(driver.stalled(scarab_server::config::STALLED_AFTER), None);
 
     // And the API reflects it.
     let resp = app
@@ -147,14 +147,14 @@ async fn livez_fails_for_a_stalled_driver() {
     driver.pulse().record(false);
     assert_eq!(get("/livez").await.0, StatusCode::OK);
     // A replica waiting to take over whose driver made no progress since.
-    tokio::time::advance(converged::STALLED_AFTER + Duration::from_secs(1)).await;
+    tokio::time::advance(scarab_server::config::STALLED_AFTER + Duration::from_secs(1)).await;
     let (status, body) = get("/livez").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.contains("does not hold the scheduler lease"), "{body}");
     // The lease holder: live after it asks, stalled without progress.
     driver.pulse().record(true);
     assert_eq!(get("/livez").await.0, StatusCode::OK);
-    tokio::time::advance(converged::STALLED_AFTER + Duration::from_secs(1)).await;
+    tokio::time::advance(scarab_server::config::STALLED_AFTER + Duration::from_secs(1)).await;
     let (status, body) = get("/livez").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.contains("holds the scheduler lease"), "{body}");

@@ -1398,7 +1398,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         broker_peer,
                         broker_port,
                         probe_image: config.plugins.probe_image.clone().unwrap_or_else(|| {
-                            scarab_plugin_k8s::probe::DEFAULT_PROBE_IMAGE.to_string()
+                            scarab_plugin_k8s::probe_protocol::DEFAULT_PROBE_IMAGE.to_string()
                         }),
                         placement: config.plugins.placement.clone(),
                         owner: config.plugins.owner.clone(),

@@ -3,8 +3,9 @@
 //! costs a call at 2 whatever the pattern. The count is process-wide, so this
 //! binary holds one test.
 
+use scarab_policy::decision::PolicyOutcome;
 use scarab_policy::eval::regex_compiles;
-use scarab_policy::evaluate::{evaluate, MatchContext, PolicyOutcome};
+use scarab_policy::evaluate::{evaluate, MatchContext};
 use scarab_policy::ir::{compile, Level, Predicate};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::run_create::{TriggerKind, MAX_ORIGIN, MAX_STEPS, SCHEMA_VERSION};

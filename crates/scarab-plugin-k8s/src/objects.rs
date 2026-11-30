@@ -27,6 +27,7 @@ use scarab_plugin::{
     PLUGIN_ENV_ENDPOINT_PORT, PLUGIN_STORAGE_OWNER_ANNOTATION, RESERVED_CONFIG_KEY_PREFIX,
 };
 
+use crate::probe_protocol::{self_check_script, PROBE_CANARY_PORT};
 use crate::{BrokerPeer, LABEL_INSTALLATION, LABEL_MANAGED_BY, LABEL_PLUGIN_WORKLOAD, MANAGED_BY};
 
 /// The baseline's NetworkPolicy names.
@@ -56,9 +57,6 @@ pub const LABEL_PROBE_ROLE: &str = "scarab.io/isolation-probe-role";
 pub const PROBE_ROLE_CANARY: &str = "canary";
 pub const PROBE_ROLE_CONTROL: &str = "control";
 pub const PROBE_ROLE_PLUGIN: &str = "plugin";
-/// The port the canary listens on.
-pub const PROBE_CANARY_PORT: u16 = 8080;
-
 /// Where the cluster's DNS lives. Every mainstream distribution (kind, k3s,
 /// EKS, GKE, AKS) runs CoreDNS/kube-dns in `kube-system` labelled
 /// `k8s-app=kube-dns`. Only the probe's CONTROL Pod is allowed to it — its
@@ -532,7 +530,7 @@ fn needs_api_token(installation: &PluginInstallation) -> bool {
 /// list every Service's address), and only the broker token mounted.
 ///
 /// Before the Plugin starts, the isolation self-check initContainer
-/// ([`crate::probe::self_check_container`], `probe_image`) proves THIS Pod's
+/// ([`self_check_container`], `probe_image`) proves THIS Pod's
 /// network on THIS node: broker reachable, nothing else. `broker_url` is the
 /// broker as a Pod dials it — by IP, since a Plugin has no DNS.
 pub fn deployment(
@@ -638,10 +636,7 @@ pub fn deployment(
         automount_service_account_token: Some(false),
         enable_service_links: Some(false),
         security_context: Some(restricted_pod_security_context()),
-        init_containers: Some(vec![crate::probe::self_check_container(
-            probe_image,
-            broker_url,
-        )]),
+        init_containers: Some(vec![self_check_container(probe_image, broker_url)]),
         containers: vec![Container {
             name: "plugin".to_string(),
             image: Some(installation.image.clone()),
@@ -780,6 +775,63 @@ pub fn storage_claim_waiting(
     })
 }
 
+/// The self-check initContainer's name, as `workload_state` looks for it.
+pub const SELF_CHECK_CONTAINER: &str = "isolation-self-check";
+
+/// The Plugin Pod's self-check initContainer (ADR-0072 §9): the namespace
+/// probe proves ONE node, once, for its own probe Pod; this proves the
+/// Plugin's own Pod, on its own node, before the Plugin runs. It gets the
+/// broker URL and nothing else — no config, no token (and no `CANARY_IP`,
+/// so it never checks a canary that is not there).
+pub fn self_check_container(image: &str, broker_url: &str) -> Container {
+    Container {
+        name: SELF_CHECK_CONTAINER.to_string(),
+        image: Some(image.to_string()),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        command: Some(vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            self_check_script(),
+        ]),
+        env: Some(vec![env("BROKER_URL", broker_url.trim_end_matches('/'))]),
+        security_context: Some(restricted_container_security_context()),
+        // The verdict lines become the termination message the runtime
+        // shows when the check keeps failing.
+        termination_message_policy: Some("FallbackToLogsOnError".to_string()),
+        resources: Some(probe_resources()),
+        ..Default::default()
+    }
+}
+
+/// The resources of every probe container (the namespace probe's Pods and
+/// the self-check): cpu and memory requests and limits, so a namespace that
+/// requires them (a Kyverno require-resource-limits policy) admits the Pod.
+pub(crate) fn probe_resources() -> ResourceRequirements {
+    let quantity = |q: &str| Quantity(q.to_string());
+    ResourceRequirements {
+        requests: Some(BTreeMap::from([
+            ("cpu".to_string(), quantity("10m")),
+            ("memory".to_string(), quantity("16Mi")),
+        ])),
+        limits: Some(BTreeMap::from([
+            (
+                "cpu".to_string(),
+                quantity(crate::objects::PLUGIN_CPU_LIMIT),
+            ),
+            ("memory".to_string(), quantity("64Mi")),
+        ])),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn env(name: &str, value: &str) -> EnvVar {
+    EnvVar {
+        name: name.to_string(),
+        value: Some(value.to_string()),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,7 +908,7 @@ mod tests {
         let init = &pod_spec(&d).init_containers.as_ref().unwrap()[0];
         assert_eq!(
             init.command.as_ref().unwrap()[2],
-            crate::probe::self_check_script().replace('$', "$$")
+            self_check_script().replace('$', "$$")
         );
     }
 
@@ -1274,7 +1326,7 @@ mod tests {
         let pod = pod_spec(&d);
         let init = pod.init_containers.as_ref().unwrap();
         assert_eq!(init.len(), 1);
-        assert_eq!(init[0].name, crate::probe::SELF_CHECK_CONTAINER);
+        assert_eq!(init[0].name, SELF_CHECK_CONTAINER);
         assert_eq!(init[0].image.as_deref(), Some(PROBE_IMAGE));
         let env: Vec<_> = init[0]
             .env

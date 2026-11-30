@@ -2,7 +2,8 @@
 //! expected, and the ones the checker must refuse with a useful message.
 
 use scarab_policy::check::{check, Diagnostic, MAX_COST};
-use scarab_policy::evaluate::{evaluate, MatchContext, PolicyOutcome};
+use scarab_policy::decision::PolicyOutcome;
+use scarab_policy::evaluate::{evaluate, MatchContext};
 use scarab_policy::ir::{compile, Level, PolicyIr};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::run_create::{

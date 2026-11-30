@@ -20,7 +20,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use scarab_identity::{Role, Scope};
-use scarab_policy::evaluate::{DecisionOutcome, PolicyDecision, PolicyOutcome, PolicyResult};
+use scarab_policy::decision::{DecisionOutcome, PolicyDecision, PolicyOutcome, PolicyResult};
 use scarab_policy::gate_resolve::{self as gr, GateResolveInput};
 use scarab_policy::ir::Level;
 use scarab_policy::policy::{Checkpoint, Mode};

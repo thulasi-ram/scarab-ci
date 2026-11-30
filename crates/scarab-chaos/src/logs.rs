@@ -40,10 +40,11 @@ use object_store::{path::Path as ObjPath, ObjectStore as _, ObjectStoreExt as _}
 use rand::{Rng as _, SeedableRng as _};
 use serde::{Deserialize, Serialize};
 
-use crate::check::{Facts, Finding, Severity};
 use crate::env::Api;
+use crate::fault::{Fault, Trigger};
+use crate::finding::{Finding, Severity};
 use crate::pods::{PodView, Views};
-use crate::scenario::Trigger;
+use crate::rows::AttemptRow;
 use crate::time::now_ms;
 
 /// The step that prints the counted lines.
@@ -572,7 +573,12 @@ pub fn check_lines(run: &str, text: &str, lines: u32, every: u32) -> Result<usiz
 /// LG1, LG2 and LG3 over `l`, with the Attempts and the faults from `f`.
 /// Returns the findings, what each invariant looked at, and why the scenario
 /// does not count as a test (empty when it does).
-pub fn evaluate(f: &Facts, l: &LogFacts) -> (Vec<Finding>, BTreeMap<String, usize>, Vec<String>) {
+pub fn evaluate(
+    attempts: &[AttemptRow],
+    faults: &[Fault],
+    expected_runs: usize,
+    l: &LogFacts,
+) -> (Vec<Finding>, BTreeMap<String, usize>, Vec<String>) {
     let mut findings = Vec::new();
     let mut checked = BTreeMap::new();
     let mut why = Vec::new();
@@ -642,7 +648,7 @@ pub fn evaluate(f: &Facts, l: &LogFacts) -> (Vec<Finding>, BTreeMap<String, usiz
     let mut whole = 0;
     let mut placeholders = 0;
     let want_placeholders = l.lines.checked_div(l.every).unwrap_or(0) as usize;
-    for a in f.attempts.iter().filter(|a| a.step == l.step) {
+    for a in attempts.iter().filter(|a| a.step == l.step) {
         lg1 += 1;
         let name = format!("run {} step {} attempt {}", a.run, a.step, a.attempt);
         let Some(s) = stream_of(&a.run, &a.step, &a.attempt) else {
@@ -789,7 +795,7 @@ pub fn evaluate(f: &Facts, l: &LogFacts) -> (Vec<Finding>, BTreeMap<String, usiz
     checked.insert("LG3".into(), lg3);
 
     // Exercised: a writer after the kill stored rows of the target stream.
-    for t in f.faults.iter().filter_map(|x| x.trigger.as_ref()) {
+    for t in faults.iter().filter_map(|x| x.trigger.as_ref()) {
         let Some(att) = &t.attempt else { continue };
         let terms: BTreeSet<i64> = stream_of(&t.run, &t.step, att)
             .map(|s| {
@@ -823,7 +829,7 @@ pub fn evaluate(f: &Facts, l: &LogFacts) -> (Vec<Finding>, BTreeMap<String, usiz
              never printed, so LG3 could not have found it"
         ));
     }
-    let runs = f.expected_runs;
+    let runs = expected_runs;
     for (inv, n, what) in [
         ("LG1", lg1, "the counting stream of every Run"),
         ("LG3", lg3, "every Run's log prefix and API log"),

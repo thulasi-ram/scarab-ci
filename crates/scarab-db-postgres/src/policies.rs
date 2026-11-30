@@ -13,7 +13,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 
-use scarab_policy::evaluate::{DecisionOutcome, PolicyDecision, PolicyResult};
+use scarab_policy::decision::{DecisionOutcome, PolicyDecision, PolicyResult};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::store::{
     decision_page_limit, DecisionCursor, DecisionFilter, DecisionRecord, NewPolicy, PolicyChange,

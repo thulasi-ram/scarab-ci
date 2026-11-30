@@ -8,7 +8,8 @@
 //! (approvals missing, the wait timer still running) holds the gate.
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
-use scarab_policy::evaluate::{evaluate_with_builtins, MatchContext, PolicyDecision, PolicyResult};
+use scarab_policy::decision::{PolicyDecision, PolicyResult};
+use scarab_policy::evaluate::{evaluate_with_builtins, MatchContext};
 use scarab_policy::gate_resolve::{self as gr, GateResolveInput};
 use scarab_policy::policy::Checkpoint;
 use scarab_policy::run_create::{self as rc, Org, Project, TriggerKind};

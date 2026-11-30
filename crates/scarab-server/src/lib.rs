@@ -7977,9 +7977,9 @@ fn environment_approval_ir(
 ) -> Result<
     (
         scarab_pipeline::PipelineIr,
-        Option<scarab_policy::evaluate::PolicyResult>,
+        Option<scarab_policy::decision::PolicyResult>,
     ),
-    (AdmissionRefusal, scarab_policy::evaluate::PolicyResult),
+    (AdmissionRefusal, scarab_policy::decision::PolicyResult),
 > {
     let RunGovernance::Governed { environment, .. } = gov else {
         return Ok((ir.clone(), None));
@@ -7998,7 +7998,7 @@ fn environment_approval_ir(
             result,
         )),
         (_, result) => {
-            if let Some(scarab_policy::evaluate::PolicyOutcome::GateAdded { gate, fronts }) =
+            if let Some(scarab_policy::decision::PolicyOutcome::GateAdded { gate, fronts }) =
                 result.as_ref().map(|r| &r.outcome)
             {
                 tracing::info!(
@@ -8292,7 +8292,7 @@ async fn consult_run_create(
     now: scarab_engine::Timestamp,
     params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
     event_facts: &serde_json::Map<String, serde_json::Value>,
-    builtins: Vec<scarab_policy::evaluate::PolicyResult>,
+    builtins: Vec<scarab_policy::decision::PolicyResult>,
 ) -> Result<Result<RunRow, AdmissionRefusal>, TriggerError> {
     use scarab_policy::evaluate::evaluate_with_builtins;
     use scarab_policy::policy::Checkpoint;
@@ -14234,7 +14234,7 @@ async fn approve_gate(
                 .await
                 .map_err(ApiError::Db)?;
         }
-        if release.result.outcome != scarab_policy::evaluate::PolicyOutcome::Passed {
+        if release.result.outcome != scarab_policy::decision::PolicyOutcome::Passed {
             // The scheduler releases the gate when the timer runs out.
             return Ok((
                 StatusCode::ACCEPTED,

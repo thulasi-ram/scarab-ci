@@ -18,6 +18,7 @@
 //! Everything below is a compiling skeleton — method bodies are stubs.
 
 pub mod delivery;
+pub mod lease;
 pub mod logstore;
 pub mod ports;
 pub mod render;
@@ -29,19 +30,19 @@ pub use delivery::{
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
     UNFINISHED_CREATION_BOUND_MS,
 };
+pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::ledger_revoke_backoff_ms;
 pub use logstore::{
     marker_text, registry_secret_values, tail_lease_resource, LogAppendError, LogBody, LogLease,
     LogLedgerRows, LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter,
     MountedRepo, MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
-    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration, LEDGER_HARD_CAP_MS,
+    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
     LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
     PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    Clock, Db, Executor, LeaderTerm, LogChunks, LogFrom, LogSourceRef, LogSourceState,
-    RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots, LEADER_TX_BOUND_MS,
-    SCHEDULER_LEASE,
+    Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
+    SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
 };
 pub use scheduler::{
     cancel_run_request, environment_approval_met, fail_run_creation, gate_approvers,

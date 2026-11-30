@@ -8,7 +8,8 @@ mod common;
 
 use common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_policy::evaluate::{evaluate, MatchContext, PolicyOutcome, PolicyResult};
+use scarab_policy::decision::{PolicyOutcome, PolicyResult};
+use scarab_policy::evaluate::{evaluate, MatchContext};
 use scarab_policy::ir::{compile, Level};
 use scarab_policy::policy::{Checkpoint, Mode, Policy};
 use scarab_policy::run_create::{self, TriggerKind};

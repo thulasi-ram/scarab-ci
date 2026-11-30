@@ -64,8 +64,11 @@ use kube::api::{Api as KubeApi, ListParams};
 use object_store::{path::Path as ObjPath, ObjectStoreExt as _};
 use serde::{Deserialize, Serialize};
 
+use crate::fault::Fault;
+use crate::finding::{Finding, Severity};
 use crate::pods::{self, PodRecord};
-use crate::scenario::{Fault, Kind, Scenario};
+use crate::rows::{AttemptRow, EventRow, LiveObject, PackRow, RunRow, SnapshotCheck, StepRow};
+use crate::scenario::{Kind, Scenario};
 use crate::time::now_ms;
 
 /// How old an uncommitted pack row of a recorded fence may be: the Depot's
@@ -77,23 +80,6 @@ pub const LINGER_BOUND_MS: i64 = 60_000;
 type Interval = (Option<i64>, Option<i64>);
 /// A pack member's byte range: (pack key, offset, length).
 type RangeKey = (String, i64, i64);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Severity {
-    /// The invariant does not hold: the verdict is FAIL.
-    Fail,
-    /// Reported, not counted: a known slow path or an ADR open question.
-    Warn,
-    Info,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Finding {
-    pub invariant: String,
-    pub severity: Severity,
-    pub detail: String,
-}
 
 /// The verdict's outcome. `just test chaos` exits 0, 1 and 3 for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,71 +135,6 @@ pub struct SnapshotSummary {
 }
 
 // --- facts --------------------------------------------------------------------
-
-#[derive(Debug, Clone, Default)]
-pub struct RunRow {
-    pub id: String,
-    pub status: String,
-    pub creating: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct EventRow {
-    pub run: String,
-    pub seq: i64,
-    pub at: i64,
-    pub payload: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AttemptRow {
-    pub run: String,
-    pub step: String,
-    pub attempt: String,
-    pub outcome: Option<String>,
-    pub output_snapshot: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct StepRow {
-    pub run: String,
-    pub step: String,
-    pub status: String,
-    pub output_snapshot: Option<String>,
-    pub evidence_attempt: Option<String>,
-}
-
-/// The result of walking one green Attempt's snapshot closure.
-#[derive(Debug, Clone, Default)]
-pub struct SnapshotCheck {
-    pub run: String,
-    pub step: String,
-    pub attempt: String,
-    pub root: String,
-    pub objects: usize,
-    pub bytes: u64,
-    pub problems: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PackRow {
-    pub pack_key: String,
-    pub fence_key: String,
-    pub committed: bool,
-    /// Unix seconds (`depot_packs.created_at`).
-    pub created_at: i64,
-    pub bytes: i64,
-    /// HEAD result: `Ok(size)` or the error.
-    pub object: Result<u64, String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct LiveObject {
-    pub kind: String,
-    pub name: String,
-    pub run: Option<String>,
-    pub phase: Option<String>,
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -1240,7 +1161,8 @@ pub fn evaluate(f: &Facts) -> Verdict {
     // LG1-LG3: kill-tailer's stored logs.
     let mut logs_why = Vec::new();
     if let Some(l) = &f.logs {
-        let (found, counts, why) = crate::logs::evaluate(f, l);
+        let (found, counts, why) =
+            crate::logs::evaluate(&f.attempts, &f.faults, f.expected_runs, l);
         findings.extend(found);
         checked.extend(counts);
         logs_why = why;
@@ -2204,7 +2126,7 @@ mod tests {
             fired_at_ms: 0,
             resumed_at_ms: Some(held_s * 1000),
             landing: Some(crate::scenario::classify(Kind::MidDrain, 0, Some(-1), None)),
-            pause: Some(crate::scenario::NodePause {
+            pause: Some(crate::fault::NodePause {
                 grace_secs: 600,
                 floor_secs: 30,
                 planned_secs: 240,

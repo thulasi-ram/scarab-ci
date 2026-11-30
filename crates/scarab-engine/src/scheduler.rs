@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ports::{ExecHandle, ExecState, FailureClass, LeaderTerm, StepLaunch, SCHEDULER_LEASE};
+use crate::lease::LeaderTerm;
+use crate::ports::{ExecHandle, ExecState, FailureClass, StepLaunch, SCHEDULER_LEASE};
 
 /// The bounded auto-retry budget for **never-started infra** failures
 /// (ADR-0047): the step's main process never ran, so no side effect is

@@ -54,9 +54,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use scarab_engine::{DbError, RunId};
 use scarab_identity::Action;
-use scarab_policy::evaluate::{
-    evaluate, evaluate_stored, MatchContext, PolicyDecision, PolicyOutcome, PolicyResult,
-};
+use scarab_policy::decision::{PolicyDecision, PolicyOutcome, PolicyResult};
+use scarab_policy::evaluate::{evaluate, evaluate_stored, MatchContext};
 use scarab_policy::ir::{check_policy, compile, Level, Predicate, RuleIr};
 use scarab_policy::policy::{Checkpoint, Mode, Policy};
 use scarab_policy::run_create::{self, TriggerKind};
@@ -1891,7 +1890,7 @@ pub(crate) async fn policy_test(
     if let Some(why) = &refusal {
         let mut messages = vec![why.clone()];
         messages.extend(decision.messages().iter().cloned());
-        decision.outcome = scarab_policy::evaluate::DecisionOutcome::Deny { messages };
+        decision.outcome = scarab_policy::decision::DecisionOutcome::Deny { messages };
     }
     Ok(Json(PolicyTestResponse {
         decision,

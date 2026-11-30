@@ -87,6 +87,14 @@ const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Units per leg of one pending-final-read pass.
 const PENDING_PAGE: u32 = 64;
 
+/// How long a unit's ledger may be kept, measured from its oldest
+/// generation, once the unit is not running: the longest step timeout, the
+/// provisioning deadline and an hour.
+const LEDGER_HARD_CAP_MS: i64 = (scarab_pipeline::MAX_STEP_TIMEOUT_SECS as i64
+    + scarab_engine::PROVISIONING_DEADLINE_SECS as i64
+    + 3600)
+    * 1000;
+
 /// Timing of the read state machine. [`TailTiming::default`] is production;
 /// tests shorten it.
 #[derive(Debug, Clone, Copy)]
@@ -1559,7 +1567,7 @@ pub async fn sweep_ledgers(
     while tokio::time::Instant::now() < deadline {
         let due = match logs
             .db()
-            .log_units_to_purge(now, scarab_engine::LEDGER_HARD_CAP_MS, LEDGER_SWEEP_PAGE)
+            .log_units_to_purge(now, LEDGER_HARD_CAP_MS, LEDGER_SWEEP_PAGE)
             .await
         {
             Ok(d) => d,

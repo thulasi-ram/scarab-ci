@@ -17,7 +17,7 @@ use tower::ServiceExt;
 use scarab_engine::Db;
 use scarab_forge::{Event, RepoRef};
 use scarab_identity::{Role, Scope};
-use scarab_policy::evaluate::{DecisionOutcome, PolicyDecision};
+use scarab_policy::decision::{DecisionOutcome, PolicyDecision};
 use scarab_policy::policy::{Checkpoint, Policy};
 use scarab_policy::store::{
     DecisionCursor, DecisionRecord, NewPolicy, PolicyChange, PolicyScope, PolicyStore,

@@ -13,24 +13,12 @@ use std::time::Duration;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api as KubeApi, DeleteParams, ListParams, LogParams};
 
-use crate::env::{Api, TERMINAL_RUN_STATUSES};
+use crate::env::{fence_pack_rows, log, Stack, TERMINAL_RUN_STATUSES};
+use crate::fault::{Fault, NodePause, Trigger};
 use crate::node::Node;
 use crate::pods::{self, PodView, Views};
-use crate::scenario::{classify, Fault, Kind, NodePause, Scenario, Trigger};
+use crate::scenario::{classify, Kind, Scenario};
 use crate::time::now_ms;
-
-pub struct Stack {
-    pub api: Api,
-    pub kube: kube::Client,
-    /// The release namespace: the servers, the Depot, Postgres, MinIO.
-    pub namespace: String,
-    /// The namespace the executor launches step Pods into (the server's
-    /// `SCARAB_NAMESPACE`; the chart's default is `<release namespace>-steps`).
-    pub step_namespace: String,
-    /// The release name: Depot Pods are `<release>-workspace-<n>`.
-    pub release: String,
-    pub pg: sqlx::PgPool,
-}
 
 /// How long to wait for the trigger before giving up on the fault.
 const TRIGGER_TIMEOUT: Duration = Duration::from_secs(600);
@@ -746,21 +734,6 @@ async fn all_terminal(stack: &Stack, runs: &[String]) -> bool {
     true
 }
 
-/// `depot_packs` rows staged for the drain fence of (run, step, attempt).
-pub(crate) async fn fence_pack_rows(
-    pg: &sqlx::PgPool,
-    run: &str,
-    step: &str,
-    attempt: &str,
-) -> Option<i64> {
-    let fence = scarab_workspace_client::drain_fence_key(run, step, attempt);
-    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM depot_packs WHERE fence_key = $1")
-        .bind(fence)
-        .fetch_one(pg)
-        .await
-        .ok()
-}
-
 /// Lines from every server and Depot Pod's log in the last `since_secs`
 /// that mention any of `needles`, prefixed with the Pod name.
 async fn release_log_lines(pods: &KubeApi<Pod>, since_secs: i64, needles: &[&str]) -> String {
@@ -791,10 +764,6 @@ async fn release_log_lines(pods: &KubeApi<Pod>, since_secs: i64, needles: &[&str
         }
     }
     out
-}
-
-pub fn log(msg: &str) {
-    eprintln!("scarab-chaos [{}]: {msg}", now_ms());
 }
 
 /// `<root>/<UTC-ish stamp>-<kind>-s<seed>`: one directory per scenario run.

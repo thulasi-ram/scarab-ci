@@ -6,10 +6,13 @@
 pub mod cache;
 pub mod check;
 pub mod env;
+pub mod fault;
+pub mod finding;
 pub mod logs;
 pub mod nemesis;
 pub mod node;
 pub mod pods;
+pub mod rows;
 pub mod scenario;
 pub mod servers;
 pub mod time;

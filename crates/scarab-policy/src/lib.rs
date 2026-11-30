@@ -7,7 +7,7 @@
 //! - [`ir`]: Policy IR and [`compile`](ir::compile), which validates a
 //!   Policy for its level and type-checks its CEL.
 //! - [`evaluate`](mod@evaluate): the evaluator, producing a
-//!   [`PolicyDecision`](evaluate::PolicyDecision) with its PolicySetDigest.
+//!   [`PolicyDecision`](decision::PolicyDecision) with its PolicySetDigest.
 //! - [`store`]: the `PolicyStore` port.
 //! - [`library`]: the `LibraryStore` port (ADR-0076) and the yank
 //!   PolicyInvariant.
@@ -29,6 +29,7 @@
 
 pub mod approval_gate;
 pub mod check;
+pub mod decision;
 pub mod environment_rules;
 pub mod eval;
 pub mod evaluate;

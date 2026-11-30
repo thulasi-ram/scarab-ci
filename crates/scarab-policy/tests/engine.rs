@@ -3,9 +3,9 @@
 //! given as JSON, the form a PolicyDecision stores.
 
 use scarab_policy::check::check;
+use scarab_policy::decision::{DecisionOutcome, PolicyDecision, PolicyOutcome};
 use scarab_policy::evaluate::{
-    evaluate, evaluate_stored, policy_set_digest, DecisionOutcome, MatchContext, PolicyDecision,
-    PolicyOutcome, PLUGINS_DEFAULT_ID,
+    evaluate, evaluate_stored, policy_set_digest, MatchContext, PLUGINS_DEFAULT_ID,
 };
 use scarab_policy::ir::{compile, Level, PolicyIr, Predicate};
 use scarab_policy::policy::{Checkpoint, Policy};
