@@ -26,6 +26,7 @@ mod leases;
 mod logs;
 mod retention;
 mod run_creation;
+mod run_facts;
 mod store;
 
 /// A log stream's (or unit's) key in the in-memory state.

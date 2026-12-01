@@ -43,6 +43,7 @@ pub mod stores {
     pub use crate::ports::GateStore;
     pub use crate::ports::JournalStore;
     pub use crate::ports::RetentionStore;
+    pub use crate::ports::RunFactStore;
 }
 
 pub use delivery::{

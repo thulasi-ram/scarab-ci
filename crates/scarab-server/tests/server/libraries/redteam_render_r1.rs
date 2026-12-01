@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use scarab_engine::ports::{ExecHandle, ExecState};
+use scarab_engine::stores::*;
 use scarab_engine::{Db, RunId, Scheduler, StepId};
 use scarab_forge::RepoRef;
 use scarab_server::{dispatch_run, DispatchKind};

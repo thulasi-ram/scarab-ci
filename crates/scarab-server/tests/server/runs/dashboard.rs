@@ -11,7 +11,7 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt; // oneshot
 
 use scarab_engine::stores::*;
-use scarab_engine::{Db, RunId, Timestamp};
+use scarab_engine::{RunId, Timestamp};
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, RepoRef};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};

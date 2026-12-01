@@ -125,6 +125,7 @@ pub trait Db:
     + JournalStore
     + EvidenceStore
     + AdmissionStore
+    + RunFactStore
 {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
@@ -158,73 +159,6 @@ pub trait Db:
         at: Timestamp,
     ) -> Result<(), DbError>;
 
-    /// Store the compiled Pipeline IR on a run so it is self-describing (the
-    /// "what to run" travels with the run, surviving a control-plane upgrade —
-    /// ADR-0022). Overwrites any prior value.
-    async fn store_run_ir(&self, run: &RunId, ir: &serde_json::Value) -> Result<(), DbError>;
-
-    /// The compiled IR stored on a run, or `None` if unset / the run is unknown.
-    async fn run_ir(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError>;
-
-    /// Record a run's **resolved launch parameters** (ADR-0043) — the fully
-    /// typed `name → value` map produced by
-    /// `scarab_pipeline::params::resolve_params` at creation. Frozen for the life
-    /// of the run so a re-launched step re-derives byte-identical interpolation
-    /// (restart determinism, ADR-0027). Overwrites any prior value.
-    async fn set_run_params(
-        &self,
-        run: &RunId,
-        params: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<(), DbError>;
-
-    /// A run's resolved launch parameters, or an empty map if it has none (or the
-    /// run is unknown).
-    async fn run_params(
-        &self,
-        run: &RunId,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
-
-    /// Record the `event` values a Run's templates may read (ADR-0076 §9):
-    /// the trigger's allowlisted fields that passed their check, fixed when
-    /// the Run is created so every launch, rerun and retry renders the same
-    /// values. Overwrites any prior value.
-    async fn set_run_event_facts(
-        &self,
-        run: &RunId,
-        facts: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<(), DbError>;
-
-    /// A Run's stored `event` values, or an empty map if it has none (a Run
-    /// created before they were stored, or an unknown Run).
-    async fn run_event_facts(
-        &self,
-        run: &RunId,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, DbError>;
-
-    /// Record a run's **deploy context** (ADR-0037) — set once at creation for a
-    /// run whose pipeline declared an `environment:`. Lets gate-approval-time
-    /// admission look up the environment's protection rules directly.
-    async fn set_run_deploy_context(
-        &self,
-        run: &RunId,
-        ctx: &crate::DeployContext,
-    ) -> Result<(), DbError>;
-
-    /// A run's deploy context, or `None` for an ordinary (non-deploy) run.
-    async fn run_deploy_context(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<crate::DeployContext>, DbError>;
-
-    /// Mark a run a **deploy Run** (ADR-0074 §2) — set once at creation when
-    /// its pipeline or a Step is marked `deploy: true`. `steps` are the marked
-    /// Steps (empty when only the pipeline is marked). A display/filter marker:
-    /// nothing schedules on it.
-    async fn mark_deploy_run(&self, run: &RunId, steps: &[StepId]) -> Result<(), DbError>;
-
-    /// The Steps of a run marked `deploy: true`; empty for an unmarked run.
-    async fn deploy_steps_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError>;
-
     /// Admission's promotion of one step (ADR-0027): record the input
     /// `signature` it will consume ([`set_step_input`](EvidenceStore::set_step_input))
     /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
@@ -243,115 +177,6 @@ pub trait Db:
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError>;
-
-    /// Stamp the run's owning tenant `(org, project)` (ADR-0049): resolved
-    /// from the trigger's repo at creation; untenanted runs (inline dev
-    /// submissions) never call this and stay visible to global roles only.
-    async fn set_run_tenant(&self, run: &RunId, org: &str, project: &str) -> Result<(), DbError>;
-
-    /// The run's owning tenant, if stamped.
-    async fn run_tenant(&self, run: &RunId) -> Result<Option<(String, String)>, DbError>;
-
-    /// [`Self::run_tenant`] for many runs in one round trip: each stamped run
-    /// maps to its `(org, project)`; an unknown or unstamped run is absent. For
-    /// a read that annotates a list, where one query per run grows with
-    /// history.
-    async fn run_tenants(
-        &self,
-        runs: &[RunId],
-    ) -> Result<std::collections::HashMap<RunId, (String, String)>, DbError>;
-
-    /// Allocate and stamp this run's **per-repo run number** (ADR-0057
-    /// amendment), returning the assigned `#N`. Called once, right after the
-    /// tenant is known (that is where `(org, project)` first exist). Backed by a
-    /// per-repo counter bumped atomically, so concurrent creations for the same
-    /// repo get distinct, monotonic numbers. Untenanted inline runs never call
-    /// this and keep a `None` number.
-    async fn allocate_run_number(
-        &self,
-        run: &RunId,
-        org: &str,
-        project: &str,
-    ) -> Result<i64, DbError>;
-
-    /// The run's per-repo run number, if allocated. Read by the run-detail view;
-    /// the runs list reads it off the summary row instead.
-    async fn run_number(&self, run: &RunId) -> Result<Option<i64>, DbError>;
-
-    /// Stamp the run's **origin** — the trigger facts it was born from, resolved
-    /// from the normalized `Event` at creation (beside the tenant stamp). Passed
-    /// as discrete, independently-nullable values (never a bundle): `trigger_kind`
-    /// is always known; `actor`/`git_ref`/`sha`/`pr_number`/`pr_base`/`pr_head`
-    /// are `None` for the trigger kinds that lack them (a cron run has no
-    /// actor/ref/sha; only a PR has a number, a base and a head branch). Surfaced
-    /// by the runs list; carries no scheduling authority.
-    #[allow(clippy::too_many_arguments)]
-    async fn set_run_origin(
-        &self,
-        run: &RunId,
-        trigger_kind: &str,
-        actor: Option<&str>,
-        git_ref: Option<&str>,
-        sha: Option<&str>,
-        pr_number: Option<i64>,
-        pr_base: Option<&str>,
-        pr_head: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// The run's PR **base** branch (`origin_pr_base`, ADR-0057), if stamped. A
-    /// discrete origin fact for the run-detail `base ← head` display; the runs
-    /// list reads it off the summary row instead.
-    async fn run_pr_base(&self, run: &RunId) -> Result<Option<String>, DbError>;
-
-    /// The run's PR **head** branch (`origin_pr_head`), if stamped: the
-    /// run-detail side of the `head → base` display; the runs list reads it
-    /// off the summary row instead.
-    async fn run_pr_head(&self, run: &RunId) -> Result<Option<String>, DbError>;
-
-    /// Stamp the bare name of the pipeline this run executed (the `.scarab`
-    /// selection), for display on the runs list + run detail. Set at creation
-    /// for trigger/dispatch runs; inline runs never call it.
-    async fn set_run_pipeline(&self, run: &RunId, pipeline: &str) -> Result<(), DbError>;
-
-    /// The run's pipeline name, if stamped.
-    async fn run_pipeline(&self, run: &RunId) -> Result<Option<String>, DbError>;
-
-    /// Record the Pipeline file the run was created from: its path, the YAML
-    /// as read, and the commit it was read at. Set at creation for trigger,
-    /// dispatch, cron and follow-up runs; inline runs never call it.
-    async fn set_run_pipeline_source(
-        &self,
-        run: &RunId,
-        source: &crate::RunPipelineSource,
-    ) -> Result<(), DbError>;
-
-    /// The Pipeline file the run was created from, or `None` for an inline
-    /// run, a run created before it was recorded, or an unknown run.
-    async fn run_pipeline_source(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<crate::RunPipelineSource>, DbError>;
-
-    /// Stamp the run **Headline** (ADR-0057) — the one human line that says what
-    /// this run is about (a push's commit subject; later a PR title / dispatch
-    /// reason), already subject-only + capped by the caller. Display/audit only,
-    /// never load-bearing. Set at creation for triggers that carry a headline.
-    async fn set_run_trigger_title(&self, run: &RunId, title: &str) -> Result<(), DbError>;
-
-    /// The run's Headline, if stamped.
-    async fn run_trigger_title(&self, run: &RunId) -> Result<Option<String>, DbError>;
-
-    /// Stamp how the Run's start arrived when a PrincipalToken made it
-    /// (ADR-0086 §6): the dispatch or inline creation's DelegationTrail. Set
-    /// once at creation; a Run started from a session or by the forge has none.
-    async fn set_run_origin_via(
-        &self,
-        run: &RunId,
-        via: &crate::DelegationTrail,
-    ) -> Result<(), DbError>;
-
-    /// The DelegationTrail the Run's start recorded, if any.
-    async fn run_origin_via(&self, run: &RunId) -> Result<Option<crate::DelegationTrail>, DbError>;
 
     /// Create the durable [`RunService`] row for a shared service (ADR-0058),
     /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
@@ -662,6 +487,188 @@ pub trait Db:
 
     /// Current run counts by status token (ADR-0053 metrics gauge).
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
+}
+
+/// A Run's facts, each written once at creation and read for the life of
+/// the Run: its compiled IR, parameters, event values, deploy context,
+/// tenant, run number, origin, Pipeline and Headline.
+#[async_trait]
+pub trait RunFactStore: Send + Sync {
+    /// Store the compiled Pipeline IR on a run so it is self-describing (the
+    /// "what to run" travels with the run, surviving a control-plane upgrade —
+    /// ADR-0022). Overwrites any prior value.
+    async fn store_run_ir(&self, run: &RunId, ir: &serde_json::Value) -> Result<(), DbError>;
+
+    /// The compiled IR stored on a run, or `None` if unset / the run is unknown.
+    async fn run_ir(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError>;
+
+    /// Record a run's **resolved launch parameters** (ADR-0043) — the fully
+    /// typed `name → value` map produced by
+    /// `scarab_pipeline::params::resolve_params` at creation. Frozen for the life
+    /// of the run so a re-launched step re-derives byte-identical interpolation
+    /// (restart determinism, ADR-0027). Overwrites any prior value.
+    async fn set_run_params(
+        &self,
+        run: &RunId,
+        params: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError>;
+
+    /// A run's resolved launch parameters, or an empty map if it has none (or the
+    /// run is unknown).
+    async fn run_params(
+        &self,
+        run: &RunId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
+
+    /// Record the `event` values a Run's templates may read (ADR-0076 §9):
+    /// the trigger's allowlisted fields that passed their check, fixed when
+    /// the Run is created so every launch, rerun and retry renders the same
+    /// values. Overwrites any prior value.
+    async fn set_run_event_facts(
+        &self,
+        run: &RunId,
+        facts: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), DbError>;
+
+    /// A Run's stored `event` values, or an empty map if it has none (a Run
+    /// created before they were stored, or an unknown Run).
+    async fn run_event_facts(
+        &self,
+        run: &RunId,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, DbError>;
+
+    /// Record a run's **deploy context** (ADR-0037) — set once at creation for a
+    /// run whose pipeline declared an `environment:`. Lets gate-approval-time
+    /// admission look up the environment's protection rules directly.
+    async fn set_run_deploy_context(
+        &self,
+        run: &RunId,
+        ctx: &crate::DeployContext,
+    ) -> Result<(), DbError>;
+
+    /// A run's deploy context, or `None` for an ordinary (non-deploy) run.
+    async fn run_deploy_context(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<crate::DeployContext>, DbError>;
+
+    /// Mark a run a **deploy Run** (ADR-0074 §2) — set once at creation when
+    /// its pipeline or a Step is marked `deploy: true`. `steps` are the marked
+    /// Steps (empty when only the pipeline is marked). A display/filter marker:
+    /// nothing schedules on it.
+    async fn mark_deploy_run(&self, run: &RunId, steps: &[StepId]) -> Result<(), DbError>;
+
+    /// The Steps of a run marked `deploy: true`; empty for an unmarked run.
+    async fn deploy_steps_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError>;
+
+    /// Stamp the run's owning tenant `(org, project)` (ADR-0049): resolved
+    /// from the trigger's repo at creation; untenanted runs (inline dev
+    /// submissions) never call this and stay visible to global roles only.
+    async fn set_run_tenant(&self, run: &RunId, org: &str, project: &str) -> Result<(), DbError>;
+
+    /// The run's owning tenant, if stamped.
+    async fn run_tenant(&self, run: &RunId) -> Result<Option<(String, String)>, DbError>;
+
+    /// [`Self::run_tenant`] for many runs in one round trip: each stamped run
+    /// maps to its `(org, project)`; an unknown or unstamped run is absent. For
+    /// a read that annotates a list, where one query per run grows with
+    /// history.
+    async fn run_tenants(
+        &self,
+        runs: &[RunId],
+    ) -> Result<std::collections::HashMap<RunId, (String, String)>, DbError>;
+
+    /// Allocate and stamp this run's **per-repo run number** (ADR-0057
+    /// amendment), returning the assigned `#N`. Called once, right after the
+    /// tenant is known (that is where `(org, project)` first exist). Backed by a
+    /// per-repo counter bumped atomically, so concurrent creations for the same
+    /// repo get distinct, monotonic numbers. Untenanted inline runs never call
+    /// this and keep a `None` number.
+    async fn allocate_run_number(
+        &self,
+        run: &RunId,
+        org: &str,
+        project: &str,
+    ) -> Result<i64, DbError>;
+
+    /// The run's per-repo run number, if allocated. Read by the run-detail view;
+    /// the runs list reads it off the summary row instead.
+    async fn run_number(&self, run: &RunId) -> Result<Option<i64>, DbError>;
+
+    /// Stamp the run's **origin** — the trigger facts it was born from, resolved
+    /// from the normalized `Event` at creation (beside the tenant stamp). Passed
+    /// as discrete, independently-nullable values (never a bundle): `trigger_kind`
+    /// is always known; `actor`/`git_ref`/`sha`/`pr_number`/`pr_base`/`pr_head`
+    /// are `None` for the trigger kinds that lack them (a cron run has no
+    /// actor/ref/sha; only a PR has a number, a base and a head branch). Surfaced
+    /// by the runs list; carries no scheduling authority.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_run_origin(
+        &self,
+        run: &RunId,
+        trigger_kind: &str,
+        actor: Option<&str>,
+        git_ref: Option<&str>,
+        sha: Option<&str>,
+        pr_number: Option<i64>,
+        pr_base: Option<&str>,
+        pr_head: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// The run's PR **base** branch (`origin_pr_base`, ADR-0057), if stamped. A
+    /// discrete origin fact for the run-detail `base ← head` display; the runs
+    /// list reads it off the summary row instead.
+    async fn run_pr_base(&self, run: &RunId) -> Result<Option<String>, DbError>;
+
+    /// The run's PR **head** branch (`origin_pr_head`), if stamped: the
+    /// run-detail side of the `head → base` display; the runs list reads it
+    /// off the summary row instead.
+    async fn run_pr_head(&self, run: &RunId) -> Result<Option<String>, DbError>;
+
+    /// Stamp the bare name of the pipeline this run executed (the `.scarab`
+    /// selection), for display on the runs list + run detail. Set at creation
+    /// for trigger/dispatch runs; inline runs never call it.
+    async fn set_run_pipeline(&self, run: &RunId, pipeline: &str) -> Result<(), DbError>;
+
+    /// The run's pipeline name, if stamped.
+    async fn run_pipeline(&self, run: &RunId) -> Result<Option<String>, DbError>;
+
+    /// Record the Pipeline file the run was created from: its path, the YAML
+    /// as read, and the commit it was read at. Set at creation for trigger,
+    /// dispatch, cron and follow-up runs; inline runs never call it.
+    async fn set_run_pipeline_source(
+        &self,
+        run: &RunId,
+        source: &crate::RunPipelineSource,
+    ) -> Result<(), DbError>;
+
+    /// The Pipeline file the run was created from, or `None` for an inline
+    /// run, a run created before it was recorded, or an unknown run.
+    async fn run_pipeline_source(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<crate::RunPipelineSource>, DbError>;
+
+    /// Stamp the run **Headline** (ADR-0057) — the one human line that says what
+    /// this run is about (a push's commit subject; later a PR title / dispatch
+    /// reason), already subject-only + capped by the caller. Display/audit only,
+    /// never load-bearing. Set at creation for triggers that carry a headline.
+    async fn set_run_trigger_title(&self, run: &RunId, title: &str) -> Result<(), DbError>;
+
+    /// The run's Headline, if stamped.
+    async fn run_trigger_title(&self, run: &RunId) -> Result<Option<String>, DbError>;
+
+    /// Stamp how the Run's start arrived when a PrincipalToken made it
+    /// (ADR-0086 §6): the dispatch or inline creation's DelegationTrail. Set
+    /// once at creation; a Run started from a session or by the forge has none.
+    async fn set_run_origin_via(
+        &self,
+        run: &RunId,
+        via: &crate::DelegationTrail,
+    ) -> Result<(), DbError>;
+
+    /// The DelegationTrail the Run's start recorded, if any.
+    async fn run_origin_via(&self, run: &RunId) -> Result<Option<crate::DelegationTrail>, DbError>;
 }
 
 /// Admission (ADR-0011, ADR-0032): concurrency groups and their slots,
