@@ -43,9 +43,9 @@ use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
 use scarab_project::{
-    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentProjectEligibility,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, MissingGateMode,
-    NewOrgEnvironmentName, OrgEnvironment, WritePrecondition,
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentNameClaim,
+    EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
+    ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment, WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -53,10 +53,18 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::govern::org_environments::release_claim;
 use crate::govern::state::GovernState;
 
 use crate::api::org_environments::duplicate::refuse_leftover_secrets;
+
+/// Free a handler's claim on an Environment name, and wait until it is
+/// free, before the handler answers: a caller's next request on the name
+/// must not find it still held. See [`EnvironmentNameClaim`].
+pub(crate) async fn release_claim(claim: Option<EnvironmentNameClaim>) {
+    if let Some(claim) = claim {
+        claim.release().await;
+    }
+}
 
 /// An org-level Environment in its minimal shape (MMP step 1).
 #[derive(Debug, Serialize, ToSchema)]

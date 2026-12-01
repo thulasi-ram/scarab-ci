@@ -3,7 +3,7 @@
 //! The admin and read API is `api::org_environments`.
 
 use scarab_engine::DbError;
-use scarab_project::{EnvironmentNameClaim, EnvironmentProtectionRules, OrgEnvironmentError};
+use scarab_project::{EnvironmentProtectionRules, OrgEnvironmentError};
 
 use crate::base::error::ApiError;
 use crate::base::orgs::resolve_typed_subject;
@@ -21,15 +21,6 @@ impl From<OrgEnvironmentError> for ApiError {
             OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
             OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
-    }
-}
-
-/// Free a handler's claim on an Environment name, and wait until it is
-/// free, before the handler answers: a caller's next request on the name
-/// must not find it still held. See [`EnvironmentNameClaim`].
-pub(crate) async fn release_claim(claim: Option<EnvironmentNameClaim>) {
-    if let Some(claim) = claim {
-        claim.release().await;
     }
 }
 

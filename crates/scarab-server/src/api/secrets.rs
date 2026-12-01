@@ -9,11 +9,11 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::org_environments::release_claim;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::base::people;
-use crate::govern::org_environments;
 use crate::state::AppState;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
@@ -251,7 +251,7 @@ pub(crate) async fn put_secret(
             .map_err(secret_err)
     }
     .await;
-    org_environments::release_claim(claim).await;
+    release_claim(claim).await;
     written?;
     Ok(StatusCode::NO_CONTENT)
 }
