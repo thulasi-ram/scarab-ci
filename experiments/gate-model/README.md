@@ -11,7 +11,10 @@ model of the code as it was then also found four gaps that were not in
 git-bug or covered by the engine's tests (G1 to G4 below). They were filed as
 04ff087, 21006b9, ee1ac2c and 9f602b4, reproduced as engine tests and fixed
 on 2026-12-01. Each is now a seeded-bug flag like the five, and the fixed
-model passes with every flag off and no exemption. The verdict is at the end.
+model passes with every flag off and no exemption. A review of those fixes
+found two more (G5, G6), which the model did not find until it was given a
+property for each; they are fixed and seeded the same way. The verdict is at
+the end.
 
 ## Run it
 
@@ -80,6 +83,7 @@ the model adds it the way `add_fork_run_approval_gate` does.
 | S4 creator | `build`, `docs` (build, `when:` false), `report` (docs) | none |
 | S5 creator | `build`, `test` (build, uses `db`), `lint` (root, uses `db`) | `db` |
 | S6 creator | `build`, `test` (build, may fail) | none |
+| S7 creator | `build`, `test` (build, uses `db`), `lint` (root, uses `db`, may fail) | `db` |
 
 S2 is the IR of the engine's own test
 `a_service_used_outside_the_fork_gate_starts_at_run_start`: `lint` has no gate
@@ -87,7 +91,7 @@ upstream. Run creation never writes that IR. Another release or a hand-written
 IR can, and `fork_approval_hold` documents what it does with one.
 
 **Properties** (all `always`). P1 to P4 are the ticket's. P5 to P7 were added
-for the seeded bugs.
+for the seeded bugs, P8 and P9 for the review of the G1 to G4 fixes.
 
 | Property | Meaning |
 |---|---|
@@ -98,6 +102,8 @@ for the seeded bugs.
 | P5 | A `when:`-excluded Step never runs |
 | P6 | A service fails its readiness deadline only after it could have been starting for longer than the deadline |
 | P7 | A launched service does not stay `Starting` past its deadline |
+| P8 | No Step is Skipped only because a gate was Skipped as no longer needed: nobody refused that gate |
+| P9 | A Run that is not settled, in which the scheduler has nothing to do and only a gate's approver can move it, meets the suspend predicate (`only_waits_outstanding`) |
 
 Until the G1 to G4 fixes, P4 exempted a Run whose latest Rerun stopped
 partway. The fixed model passes without that exemption.
@@ -109,10 +115,10 @@ every flag off:
 | Property | Reached in |
 |---|---|
 | R1 a Step runs in a later Take after a new release | every scenario |
-| R2 a Retry runs a Step again | S1, S2, S5, S6 |
-| R3 a service fails its readiness deadline | S1, S2, S5 (the scenarios with services) |
-| R4 a gate is skipped as unneeded | S1, S2, S5, S6 |
-| R5 a gate skipped as unneeded goes back to Pending | S2, S5 |
+| R2 a Retry runs a Step again | S1, S2, S5, S6, S7 |
+| R3 a service fails its readiness deadline | S1, S2, S5, S7 (the scenarios with services) |
+| R4 a gate is skipped as unneeded | S1, S2, S5, S6, S7 |
+| R5 a gate skipped as unneeded goes back to Pending | S1, S2, S5, S6, S7 |
 
 S3 and S4 have no Step that can fail, so R2, R4 and R5 cannot happen there.
 
@@ -136,6 +142,13 @@ one", `rerun.rs`). A per-Run reading would not catch bug 3.
 - A Rerun or Retry of a gate, a Rerun of a Running Step, mid-run service death,
   the service launch errors, plugin and timer gates.
 - One fork gate per Run, as Run creation writes it (S2 included).
+- `Admit` and a Rerun are each one move. In the scheduler a pass reads the
+  Steps more than once, and a Rerun commits each re-arm on its own, so a
+  Rerun's re-arm can land between a pass's `settle_unneeded_gates` and its
+  admission. The model cannot reach that order; the engine test
+  `a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it` builds
+  it. `RerunPartial` covers a pass after the gate's re-arm and before the
+  rest.
 - Time is a tick count with a deadline of 1 tick, and the scheduler polls
   before more time passes.
 
@@ -173,6 +186,15 @@ Added with the G1 to G4 fixes (by function name, on `batch/2026-12-01`):
 | `retry_allowed`: refused when a re-armed Step uses a torn-down service | `uses_torn_down_service`, `RerunError::ServicesTornDown` | `rerun.rs`, `mod.rs` |
 | `when_excluded`: the `when:` skips of Run creation | `when_excluded` over the event log; `plan_rerun_over` applies it for a Rerun and a Retry | `rerun.rs` |
 
+Added with the review of those fixes:
+
+| Model | Scheduler | Where |
+|---|---|---|
+| `held_by`: a gate's dependents and, for a fork gate, every Step it is upstream of | `GateHolds::held_by`, read by `settle_unneeded_gates` | `gates.rs` |
+| `admit`: a gate skipped as unneeded is not refused; what is behind it waits | `GateHolds::need_refused`, `GateHolds::fork_hold` | `gates.rs`, `admit.rs` |
+| `admit`: a Step whose service was torn down fails | the unbound-dependency branch of `admit_as_leader` | `admit.rs` |
+| `only_waits_outstanding` | `GateHolds::only_waits_outstanding` | `gates.rs` |
+
 ## The seeded bugs
 
 Each flag in `Flags` puts back the pre-fix branch, read from the fix's diff:
@@ -189,8 +211,10 @@ Each flag in `Flags` puts back the pre-fix branch, read from the fix's diff:
 | 6 (extra) fork gate counts as an Environment gate | a14ca619 | an unmarked fork gate counts as one |
 | G1 rerun re-arming no gate births services (04ff087) | 270eb82e | a Rerun births the next Take's services whatever its plan |
 | G2 `when:` exclusion read from statuses (21006b9) | 442cbce9 | `when_excluded` needs every need `Succeeded`, and a Retry applies no `when:` rule |
-| G3 retry waits on a torn-down service (ee1ac2c) | c0235ee6 | a Retry is accepted whatever services it needs |
+| G3 retry waits on a torn-down service (ee1ac2c) | c0235ee6, f55fec95 | a Retry is accepted whatever services it needs, and admission holds a Step whose service was torn down |
 | G4 admission ignores an upstream gate (9f602b4) | 270eb82e | admission reads only a Step's direct `needs`; the service hold alone holds it |
+| G5 unneeded gate skips a Step behind it (9f602b4) | f55fec95 | `settle_unneeded_gates` reads a gate's direct dependents only, and admission Skips a Step behind a gate skipped as unneeded |
+| G6 suspend check ignores an upstream gate (438c98c) | f55fec95 | `only_waits_outstanding` reads only a Step's direct `needs` |
 
 ## Results
 
@@ -199,15 +223,18 @@ one thread, breadth-first):
 
 | Scenario | States | Max depth | Time |
 |---|---|---|---|
-| S1 | 3,998 | 20 | 68 ms |
-| S2 | 5,234 | 22 | 62 ms |
+| S1 | 4,429 | 24 | 75 ms |
+| S2 | 5,234 | 22 | 66 ms |
 | S3 | 82 | 12 | 0.6 ms |
-| S4 | 164 | 10 | 1.4 ms |
-| S5 | 5,373 | 26 | 89 ms |
-| S6 | 211 | 14 | 2.0 ms |
+| S4 | 164 | 10 | 1.7 ms |
+| S5 | 5,224 | 26 | 95 ms |
+| S6 | 258 | 17 | 3.3 ms |
+| S7 | 7,205 | 26 | 133 ms |
 
 The state spaces grew from 1,124 (S1), 366 (S2) and 948 (S5) states, because
-the human moves the gap switches used to withhold are now explored.
+the human moves the gap switches used to withhold are now explored. S1 and
+S6 grew again with the G5 fix: a gate that used to be skipped as unneeded,
+with a Step behind it skipped too, now waits, and what follows is explored.
 
 One flag at a time, stopping at the first failed property. "States" is the
 number of states visited when the violation was reached; the checker is
@@ -220,15 +247,17 @@ finds it.
 | 1 | yes | S1 | P2 (ticket) | 3 | 0.04 ms | 1 |
 | 2a | yes | S4 | P1 (ticket) and P5 | 83 | 0.6 ms | 5 |
 | 2b | yes | S4 | P5 | 82 | 0.5 ms | 6 |
-| 3 | yes | S5 | P4 (ticket) | 947 | 12 ms | 12 |
+| 3 | no, since the G5 fix | | | | | |
 | 4a | yes | S5 | P6 | 356 | 4.4 ms | 9 |
 | 4b | yes | S2 | P7 | 39 | 0.5 ms | 5 |
-| 5 | yes | S2 | P4 (ticket) | 5 | 0.06 ms | 2 |
+| 5 | yes | S2 | P9, then P4 (ticket) | 1 | 0.02 ms | 0 |
 | 6 (extra) | by construction | S3 | P3 (ticket) | 2 | 0.05 ms | 1 |
 | G1 | yes | S1 | P2 (ticket) | 37 | 0.3 ms | 4 |
 | G2 | yes | S4 | P5 | 98 | 0.7 ms | 6 |
 | G3 | yes | S1 | P4 (ticket) | 1,057 | 13 ms | 9 |
-| G4 | yes | S5 | P4 (ticket) | 382 | 4.4 ms | 9 |
+| G4 | yes | S5 | P4 (ticket) | 59 | 0.8 ms | 6 |
+| G5 | yes | S6 | P8 | 116 | 0.5 ms | 9 |
+| G6 | yes | S6 | P9 | 11 | 0.06 ms | 4 |
 
 Two of the counterexamples, as the checker prints them:
 
@@ -250,9 +279,15 @@ Notes on how each bug was found:
   the fork gate and the target (S3), that gate holds the target after a
   partial Rerun, and the bug does not show. Since the G4 fix, admission also
   holds a Step behind a waiting fork gate, so the bug no longer breaks P1: a
-  test runs while the gate waits. It is found through P4 instead, in S1 and
-  S5: after a partial Rerun and a Rerun of `test`, the gate is released and
-  nothing re-arms `build` in front of it.
+  test runs while the gate waits. Until the G5 fix it was found through P4:
+  after a partial Rerun, the gate was skipped as unneeded and, with only a
+  `Succeeded` gate re-armed, a Rerun of `test` left it Skipped and `test`
+  waiting behind it. Since the G5 fix a Step behind a gate skipped as
+  unneeded puts the gate back to `Pending`, so its flag alone breaks no
+  property. `each_seeded_bug_is_found` checks that it stays that way.
+- Bug 5 now fails P9 in its initial state too: `lint`, outside the gate, is
+  held for a service the flag holds, while only the gate's approver can
+  act.
 - The ticket's four invariants caught bugs 1, 2a, 3, 5 and 6. Bugs 2b, 4a and
   4b needed P5 to P7, which were written knowing what those bugs do. P5 states
   the rule in the ADR (a Rerun does not evaluate `when:`); P6 and P7 state the
@@ -345,6 +380,48 @@ upstream. Fix: one rule for both (`fork_gates_upstream`): behind a fork gate
 a Step starts only while every such gate upstream of it has Succeeded, and is
 Skipped once one ended otherwise. Test:
 `a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch`.
+
+## G5 and G6, found in review of those fixes
+
+Two reviewers read the G1 to G4 fixes on 2026-12-01 and found two more
+gaps. Each is a flag, found by a property added for it (P8, P9), and fixed
+in f55fec95. Scenario S7 is the reviewers' case: one branch fails, the
+other waits for a service.
+
+**G5 (9f602b4): a pass between a Rerun's writes skipped a Step behind the
+re-armed gate.**
+
+```text
+Release(fork-run-approval) -> ReconcileServices -> ServiceReady(db) -> Admit
+  -> Finish(build, ok) -> RerunPartial(build) -> Finish(lint, fail) -> Admit   # S7: test Skipped
+```
+
+A Rerun re-arms the fork gate in its own commit before the rest, and the
+store has no transaction across those writes. A pass in between saw every
+dependent of the gate terminal and a failure in the Run, skipped the gate as
+no longer needed, and admission skipped `test`, on the other branch, for it.
+After the Rerun the gate went back to `Pending`, `test` stayed Skipped, and
+the Run could end green without it. Re-arming the rest before the gate
+would start fork code on the old release (P1), so the gate stays first, and
+each state in between is made safe: a gate is needed while any Step it holds
+can still run (a fork gate holds every Step it is upstream of), and a Step
+behind a gate skipped as unneeded waits instead of being Skipped. Tests:
+`a_pass_inside_a_rerun_never_skips_a_step_behind_the_re_armed_gate`,
+`a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it`.
+
+**G6 (438c98c): a Step held only by a re-armed fork gate kept the Run
+Running.**
+
+```text
+Release(fork-run-approval) -> Admit -> Finish(build, ok) -> RerunPartial(build)
+  # S6: test Pending behind the waiting gate; the Run does not suspend
+```
+
+The suspend check read only a Step's direct `needs`, so a Step whose needs
+had Succeeded but whose fork gate upstream waited again kept the Run
+Running, and a `budget:` billed the wait. Fix: the suspend check reads the
+same hold as admission (`GateHolds`). Test:
+`a_step_behind_a_re_armed_fork_gate_lets_the_run_suspend`.
 
 ## Effort
 

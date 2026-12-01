@@ -90,7 +90,8 @@ pub struct Flags {
     pub bug6_fork_gate_counts_as_env_gate: bool,
     /// G3 (ee1ac2c): a Retry is accepted while a Step it re-arms uses a
     /// shared service the settled Run tore down (no
-    /// `RerunError::ServicesTornDown`).
+    /// `RerunError::ServicesTornDown`), and admission holds a Step whose
+    /// service is torn down instead of failing it.
     pub g3_retry_uses_torn_down_service: bool,
     /// G1 (04ff087): a Rerun births the next Take's services even when its
     /// plan re-arms no fork gate and has no Step outside every gate that
@@ -104,6 +105,14 @@ pub struct Flags {
     /// is `Skipped` with every need `Succeeded`, and a Retry applies no
     /// `when:` rule.
     pub g2_when_excluded_from_statuses: bool,
+    /// G5 (9f602b4, review): `settle_unneeded_gates` reads a fork gate's
+    /// direct dependents only, so it skips the gate while a Step on another
+    /// branch behind it can still run, and admission Skips the Steps behind
+    /// a gate skipped as no longer needed.
+    pub g5_unneeded_reads_direct_dependents: bool,
+    /// G6 (438c98c): the suspend check reads only a Step's direct `needs`,
+    /// so a Step held only by a fork gate upstream keeps the Run Running.
+    pub g6_suspend_reads_direct_needs: bool,
 }
 
 impl Flags {
@@ -122,6 +131,8 @@ impl Flags {
             ("G2 when: exclusion read from statuses", Flags { g2_when_excluded_from_statuses: true, ..f() }),
             ("G3 retry waits on a torn-down service", Flags { g3_retry_uses_torn_down_service: true, ..f() }),
             ("G4 admission ignores an upstream gate", Flags { g4_admit_ignores_upstream_gate: true, ..f() }),
+            ("G5 unneeded gate skips a Step behind it", Flags { g5_unneeded_reads_direct_dependents: true, ..f() }),
+            ("G6 suspend check ignores an upstream gate", Flags { g6_suspend_reads_direct_needs: true, ..f() }),
         ]
     }
 }
@@ -197,6 +208,9 @@ pub mod ghost {
     pub const FAILED_EARLY: u16 = 1 << 4;
     /// Not a violation: a gate skipped as unneeded went back to Pending.
     pub const UNNEEDED_REARMED: u16 = 1 << 5;
+    /// A Step was Skipped for a gate skipped as no longer needed: nobody
+    /// refused it, and it had something behind it to run.
+    pub const SKIPPED_BEHIND_UNNEEDED: u16 = 1 << 6;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -454,11 +468,10 @@ impl GateModel {
         // settle_unneeded_gates
         let run_has_failure = st.steps.iter().any(|r| r.status == Status::Failed);
         for g in (0..n).filter(|&g| self.is_gate(g)) {
-            let deps: Vec<usize> = (0..n).filter(|&d| self.ir[d].needs.contains(&g)).collect();
-            if deps.is_empty() {
-                continue;
+            if !(0..n).any(|d| self.ir[d].needs.contains(&g)) {
+                continue; // a leaf gate
             }
-            let all_finished = deps.iter().all(|&d| st.steps[d].status.terminal());
+            let all_finished = members(self.held_by(g)).all(|d| st.steps[d].status.terminal());
             match st.steps[g].status {
                 Status::Pending if all_finished && run_has_failure => {
                     st.steps[g].status = Status::Skipped;
@@ -473,16 +486,27 @@ impl GateModel {
             }
         }
         let snapshot: Vec<Status> = st.steps.iter().map(|r| r.status).collect();
+        // A gate skipped as no longer needed is not refused: what is behind
+        // it waits, and the next pass puts it back to Pending. G5's flag
+        // puts back the skip; `strict` is the fixed rule, for the ghost.
+        let unneeded: Vec<bool> = st.steps.iter().map(|r| r.unneeded).collect();
+        let strict = |d: usize| snapshot[d].terminal() && snapshot[d] != Status::Succeeded && !unneeded[d];
+        let refused = |d: usize| {
+            strict(d) || (self.flags.g5_unneeded_reads_direct_dependents && unneeded[d])
+        };
         let deps_satisfied = |i: usize| self.ir[i].needs.iter().all(|&d| snapshot[d] == Status::Succeeded);
-        let dep_dead = |i: usize| {
-            self.ir[i]
-                .needs
-                .iter()
-                .any(|&d| snapshot[d].terminal() && snapshot[d] != Status::Succeeded)
+        let dep_dead = |i: usize| self.ir[i].needs.iter().any(|&d| refused(d));
+        // Skipped only for a gate skipped as unneeded: the fixed rule would
+        // not have skipped it.
+        let only_unneeded = |i: usize, gates: u16| {
+            !self.ir[i].needs.iter().any(|&d| strict(d)) && !members(gates).any(strict)
         };
         // Gate pre-pass: a gate behind a dead need is Skipped.
         for g in (0..n).filter(|&g| self.is_gate(g)) {
             if snapshot[g] == Status::Pending && dep_dead(g) {
+                if only_unneeded(g, 0) {
+                    st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
+                }
                 st.steps[g].status = Status::Skipped;
                 st.steps[g].unneeded = false;
             }
@@ -497,7 +521,10 @@ impl GateModel {
             let mut gate_waits = false;
             if !self.flags.g4_admit_ignores_upstream_gate {
                 let up = Self::upstream_in(&self.ir, i) & self.fork_gates();
-                if members(up).any(|g| snapshot[g].terminal() && snapshot[g] != Status::Succeeded) {
+                if members(up).any(refused) {
+                    if only_unneeded(i, up) {
+                        st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
+                    }
                     st.steps[i].status = Status::Skipped;
                     continue;
                 }
@@ -505,7 +532,13 @@ impl GateModel {
             }
             if deps_satisfied(i) && !gate_waits {
                 let uses = &self.ir[i].uses;
-                if uses.iter().any(|&s| st.svcs[s].phase == Phase::Failed) {
+                // Fail closed on a service that failed or, unless G3's flag
+                // puts back the hold, was torn down.
+                let gone = |p: Phase| {
+                    p == Phase::Failed
+                        || (p == Phase::TornDown && !self.flags.g3_retry_uses_torn_down_service)
+                };
+                if uses.iter().any(|&s| gone(st.svcs[s].phase)) {
                     st.steps[i].status = Status::Failed;
                     continue;
                 }
@@ -522,9 +555,75 @@ impl GateModel {
                 }
                 st.steps[i].status = Status::Running;
             } else if dep_dead(i) {
+                if only_unneeded(i, 0) {
+                    st.ghost |= ghost::SKIPPED_BEHIND_UNNEEDED;
+                }
                 st.steps[i].status = Status::Skipped;
             }
         }
+    }
+
+    /// The Steps gate `g` holds (`held_by`, gates.rs): its dependents and,
+    /// for a fork gate, every Step it is upstream of. A gate is needed while
+    /// one of them is not terminal. G5's flag puts back direct dependents
+    /// only.
+    fn held_by(&self, g: usize) -> u16 {
+        let direct = (0..self.n())
+            .filter(|&d| self.ir[d].needs.contains(&g))
+            .fold(0, |m, d| m | bit(d));
+        if self.ir[g].kind != Kind::ForkGate || self.flags.g5_unneeded_reads_direct_dependents {
+            return direct;
+        }
+        (0..self.n())
+            .filter(|&d| Self::upstream_in(&self.ir, d) & bit(g) != 0)
+            .fold(direct, |m, d| m | bit(d))
+    }
+
+    /// `only_waits_outstanding` (gates.rs): some gate waits, nothing runs,
+    /// and every other Step not terminal is behind a waiting gate, through
+    /// non-terminal `needs` or a fork gate upstream that has not Succeeded.
+    /// G6's flag puts back the direct `needs` alone.
+    pub fn only_waits_outstanding(&self, st: &State) -> bool {
+        let n = self.n();
+        let waiting: Vec<bool> = (0..n).map(|g| self.gate_waiting(st, g)).collect();
+        if !waiting.iter().any(|w| *w) {
+            return false;
+        }
+        // Behind a waiting gate through non-terminal needs (a DAG: a fixed
+        // point over the topological order is enough).
+        let mut behind = vec![false; n];
+        for _ in 0..n {
+            for i in 0..n {
+                behind[i] = self.ir[i].needs.iter().any(|&d| {
+                    waiting[d] || (!st.steps[d].status.terminal() && behind[d])
+                });
+            }
+        }
+        (0..n).all(|i| {
+            let s = st.steps[i].status;
+            if s.terminal() || waiting[i] {
+                return true;
+            }
+            if s != Status::Pending {
+                return false;
+            }
+            let fork_held = !self.flags.g6_suspend_reads_direct_needs
+                && members(Self::upstream_in(&self.ir, i) & self.fork_gates())
+                    .any(|g| st.steps[g].status != Status::Succeeded);
+            behind[i] || fork_held
+        })
+    }
+
+    /// Whether the scheduler has nothing left to do and only a gate's
+    /// approver can move the Run: the state in which it suspends.
+    pub fn only_gate_actions(&self, st: &State) -> bool {
+        if Self::run_terminal(st) {
+            return false;
+        }
+        let mut acts = Vec::new();
+        self.actions(st, &mut acts);
+        let gate_action = |a: &Action| matches!(a, Action::Release(_) | Action::Reject(_) | Action::Expire(_));
+        acts.iter().any(gate_action) && acts.iter().all(|a| gate_action(a) || a.is_human())
     }
 
     // ------------------------------------------------------------ services
@@ -947,6 +1046,13 @@ impl Model for GateModel {
                 s.svcs
                     .iter()
                     .all(|v| v.phase != Phase::Launched || v.startable <= m.deadline + 1)
+            }),
+            // Added with the review of the G1 to G4 fixes.
+            Property::always("P8 no Step is skipped for a gate skipped as unneeded", |_: &GateModel, s: &State| {
+                s.ghost & ghost::SKIPPED_BEHIND_UNNEEDED == 0
+            }),
+            Property::always("P9 a Run left with only gate waits suspends", |m: &GateModel, s: &State| {
+                !m.only_gate_actions(s) || m.only_waits_outstanding(s)
             }),
             // Reachability: states the switches and exemptions must leave
             // reachable, so that a pass is not a pass over a pruned space.

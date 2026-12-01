@@ -94,6 +94,18 @@ pub fn scenarios() -> Vec<Scenario> {
             services: vec!["db"],
             placement: Placement::Creator,
         },
+        // S5 with a `lint` that may fail: a Rerun of it re-arms the gate
+        // while `test`, on the other branch, may still wait for `db`.
+        Scenario {
+            name: "S7 creator: one branch fails, the other waits for a service",
+            steps: vec![
+                step("build", Work, &[], &[]),
+                step("test", Work, &[0], &[0]),
+                can_fail(step("lint", Work, &[], &[0])),
+            ],
+            services: vec!["db"],
+            placement: Placement::Creator,
+        },
         // A chain with no gate between the fork gate and the target, and no
         // services.
         Scenario {
@@ -254,13 +266,19 @@ mod tests {
         assert_ne!(st.ghost & ghost::SVC_BEFORE_RELEASE, 0);
     }
 
+    /// Every seeded bug is found, except bug 3: since the G5 fix a gate is
+    /// needed while anything behind it can run, and a Step behind a gate
+    /// skipped as no longer needed waits for it, so a partial Rerun that
+    /// leaves the gate Pending no longer hangs the Run. Its flag alone
+    /// breaks no property; the test fails if that changes.
     #[test]
     fn each_seeded_bug_is_found() {
         for (bug, flags) in Flags::all() {
             let found = scenarios()
                 .iter()
                 .any(|sc| !check(model(sc, flags), true).failures.is_empty());
-            assert!(found, "not found: {bug}");
+            let masked = bug.starts_with("3 ");
+            assert_eq!(found, !masked, "{bug}: found {found}");
         }
     }
 }
