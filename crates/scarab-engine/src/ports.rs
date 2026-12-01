@@ -114,7 +114,7 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 #[async_trait]
 pub trait Db:
-    Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreationStore + CacheStore
+    Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreationStore + CacheStore + GateStore
 {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
@@ -614,93 +614,6 @@ pub trait Db:
     /// runs waiting for approval must not stop the project's other runs.
     async fn count_running_runs(&self, project: &str) -> Result<u32, DbError>;
 
-    /// Mark a step as a gate of `kind` (`manual`/`timer`/`external`) — a durable
-    /// suspend point that launches no Pod (ADR-0008). For a `timer` gate,
-    /// `timer_seconds` is the wait after which the run auto-releases; `None` for
-    /// other kinds.
-    async fn set_step_gate(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        kind: &str,
-        timer_seconds: Option<i64>,
-    ) -> Result<(), DbError>;
-
-    /// The wait (seconds) of a `timer` gate, or `None` if the step is not a timer
-    /// gate (or is unknown). Read at admission to decide auto-release.
-    async fn gate_timer_seconds(&self, run: &RunId, step: &StepId) -> Result<Option<i64>, DbError>;
-
-    /// Name the Principal that may release gate `step` (ADR-0076 §7): for a
-    /// `plugin` gate, `plugin:<installation>`. Written at Run creation, once.
-    async fn set_gate_releaser(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        releaser: &str,
-    ) -> Result<(), DbError>;
-
-    /// The Principal that may release gate `step`, if one is named.
-    async fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// Store `inputs` on gate `step`'s wait `attempt` (ADR-0076 §7: a plugin
-    /// gate's inputs, rendered when it is reached). Only while `attempt` is
-    /// still `Running` and holds none: a wait's inputs are written once.
-    /// Returns whether they were stored.
-    ///
-    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
-    /// transaction.
-    async fn set_gate_wait_inputs(
-        &self,
-        leader: &LeaderTerm,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        inputs: &serde_json::Value,
-    ) -> Result<bool, DbError>;
-
-    /// The inputs stored on gate `step`'s wait `attempt`, if any.
-    async fn gate_wait_inputs(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<serde_json::Value>, DbError>;
-
-    /// Store `note` on gate `step`'s wait `attempt` while that wait is open
-    /// (the Attempt `Running`), replacing any earlier note: why the releasing
-    /// plugin has not answered yet, shown on the Run page. Not journalled;
-    /// not leader-fenced (a plugin's API call writes it). Returns whether the
-    /// wait was open.
-    async fn set_gate_wait_note(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        note: &str,
-        at: Timestamp,
-    ) -> Result<bool, DbError>;
-
-    /// The note last stored on gate `step`'s wait `attempt`, and when.
-    async fn gate_wait_note(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<(String, Timestamp)>, DbError>;
-
-    /// The open waits of `plugin` gates released by `releaser` in Runs of org
-    /// `org` (ADR-0076 §7): the gate `Pending`, its last Attempt `Running`
-    /// with its inputs stored. Ordered by [`PendingGateKey`], those after
-    /// `after`, at most `limit`. The org is the Run's tenant org: a Run with
-    /// none is in no org's list.
-    async fn pending_plugin_gates(
-        &self,
-        org: &str,
-        releaser: &str,
-        after: Option<&crate::PendingGateKey>,
-        limit: u32,
-    ) -> Result<Vec<crate::PendingGateWait>, DbError>;
-
     /// Create the durable [`RunService`] row for a shared service (ADR-0058),
     /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
     /// a re-create (crash resume, re-tick) is a no-op, never a second instance.
@@ -1018,42 +931,6 @@ pub trait Db:
     /// Append one entry to the run's append-only event log.
     async fn append_event(&self, event: &EventKind) -> Result<(), DbError>;
 
-    /// Open gate `step`'s wait (slice b, criterion 3), atomically: with the
-    /// step row locked, `None` when the gate is no longer `Pending`; the open
-    /// Attempt as-is when its last Attempt is still `Running` (no write);
-    /// otherwise mint `a{n+1}` `Running` with `started_at` (clamped to no
-    /// later than `at`) and append its `AttemptStarted` at `at` — in one
-    /// transaction. The step-row lock is what serialises a mint against a
-    /// concurrent [`resolve_gate_wait`](Db::resolve_gate_wait) or cancel: a
-    /// mint can never land on a gate that already resolved.
-    ///
-    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
-    /// transaction.
-    async fn open_gate_wait(
-        &self,
-        leader: &LeaderTerm,
-        run: &RunId,
-        step: &StepId,
-        started_at: Timestamp,
-        at: Timestamp,
-    ) -> Result<Option<Attempt>, DbError>;
-
-    /// End gate `step`'s wait per `res`, in ONE transaction: lock the step
-    /// row (`None` unless it is `Pending`); close the fenced Attempt
-    /// (`res.fence = Some(a)`: only while `a` is still `Running`, else `None`
-    /// and nothing is written) or, unfenced, whichever Attempt is `Running` —
-    /// minting one already closed when none is; CAS the step to
-    /// `Succeeded|Failed`; and append
-    /// [`gate_resolution_events`](crate::gate_resolution_events). Returns the
-    /// closed Attempt's id when this call resolved the gate. A crash leaves
-    /// either all of it or none of it.
-    async fn resolve_gate_wait(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        res: &crate::GateResolution,
-    ) -> Result<Option<AttemptId>, DbError>;
-
     /// Close `attempt` with `outcome` only while it is still `Running`, and
     /// then (same transaction) append `event` when given. Returns whether it
     /// was closed: `false` means someone else already ended it (a concurrent
@@ -1148,6 +1025,134 @@ pub trait Db:
     /// name-then-attempt ordered. The name-addressed of-record resolution
     /// (latest successful version per name) is the caller's projection.
     async fn artifacts_of_run(&self, run: &RunId) -> Result<Vec<crate::ArtifactRecord>, DbError>;
+}
+
+/// Gates (ADR-0008, ADR-0076 §7): which steps are gates and who may release
+/// them, and each gate wait's open, inputs, note and resolution.
+#[async_trait]
+pub trait GateStore: Send + Sync {
+    /// Mark a step as a gate of `kind` (`manual`/`timer`/`external`) — a durable
+    /// suspend point that launches no Pod (ADR-0008). For a `timer` gate,
+    /// `timer_seconds` is the wait after which the run auto-releases; `None` for
+    /// other kinds.
+    async fn set_step_gate(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        kind: &str,
+        timer_seconds: Option<i64>,
+    ) -> Result<(), DbError>;
+
+    /// The wait (seconds) of a `timer` gate, or `None` if the step is not a timer
+    /// gate (or is unknown). Read at admission to decide auto-release.
+    async fn gate_timer_seconds(&self, run: &RunId, step: &StepId) -> Result<Option<i64>, DbError>;
+
+    /// Name the Principal that may release gate `step` (ADR-0076 §7): for a
+    /// `plugin` gate, `plugin:<installation>`. Written at Run creation, once.
+    async fn set_gate_releaser(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        releaser: &str,
+    ) -> Result<(), DbError>;
+
+    /// The Principal that may release gate `step`, if one is named.
+    async fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// Store `inputs` on gate `step`'s wait `attempt` (ADR-0076 §7: a plugin
+    /// gate's inputs, rendered when it is reached). Only while `attempt` is
+    /// still `Running` and holds none: a wait's inputs are written once.
+    /// Returns whether they were stored.
+    ///
+    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
+    /// transaction.
+    async fn set_gate_wait_inputs(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        inputs: &serde_json::Value,
+    ) -> Result<bool, DbError>;
+
+    /// The inputs stored on gate `step`'s wait `attempt`, if any.
+    async fn gate_wait_inputs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<serde_json::Value>, DbError>;
+
+    /// Store `note` on gate `step`'s wait `attempt` while that wait is open
+    /// (the Attempt `Running`), replacing any earlier note: why the releasing
+    /// plugin has not answered yet, shown on the Run page. Not journalled;
+    /// not leader-fenced (a plugin's API call writes it). Returns whether the
+    /// wait was open.
+    async fn set_gate_wait_note(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        note: &str,
+        at: Timestamp,
+    ) -> Result<bool, DbError>;
+
+    /// The note last stored on gate `step`'s wait `attempt`, and when.
+    async fn gate_wait_note(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<(String, Timestamp)>, DbError>;
+
+    /// The open waits of `plugin` gates released by `releaser` in Runs of org
+    /// `org` (ADR-0076 §7): the gate `Pending`, its last Attempt `Running`
+    /// with its inputs stored. Ordered by [`PendingGateKey`], those after
+    /// `after`, at most `limit`. The org is the Run's tenant org: a Run with
+    /// none is in no org's list.
+    async fn pending_plugin_gates(
+        &self,
+        org: &str,
+        releaser: &str,
+        after: Option<&crate::PendingGateKey>,
+        limit: u32,
+    ) -> Result<Vec<crate::PendingGateWait>, DbError>;
+
+    /// Open gate `step`'s wait (slice b, criterion 3), atomically: with the
+    /// step row locked, `None` when the gate is no longer `Pending`; the open
+    /// Attempt as-is when its last Attempt is still `Running` (no write);
+    /// otherwise mint `a{n+1}` `Running` with `started_at` (clamped to no
+    /// later than `at`) and append its `AttemptStarted` at `at` — in one
+    /// transaction. The step-row lock is what serialises a mint against a
+    /// concurrent [`resolve_gate_wait`](GateStore::resolve_gate_wait) or cancel: a
+    /// mint can never land on a gate that already resolved.
+    ///
+    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
+    /// transaction.
+    async fn open_gate_wait(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        started_at: Timestamp,
+        at: Timestamp,
+    ) -> Result<Option<Attempt>, DbError>;
+
+    /// End gate `step`'s wait per `res`, in ONE transaction: lock the step
+    /// row (`None` unless it is `Pending`); close the fenced Attempt
+    /// (`res.fence = Some(a)`: only while `a` is still `Running`, else `None`
+    /// and nothing is written) or, unfenced, whichever Attempt is `Running` —
+    /// minting one already closed when none is; CAS the step to
+    /// `Succeeded|Failed`; and append
+    /// [`gate_resolution_events`](crate::gate_resolution_events). Returns the
+    /// closed Attempt's id when this call resolved the gate. A crash leaves
+    /// either all of it or none of it.
+    async fn resolve_gate_wait(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        res: &crate::GateResolution,
+    ) -> Result<Option<AttemptId>, DbError>;
 }
 
 /// Retention (ADR-0050): the sweeps' work lists and deletes for log

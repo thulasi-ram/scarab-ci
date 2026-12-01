@@ -18,6 +18,7 @@ use crate::clock::FakeClock;
 
 mod cache;
 mod connections;
+mod gates;
 mod leases;
 mod logs;
 mod retention;
@@ -677,7 +678,7 @@ impl InMemoryDb {
     /// Arm a one-shot gate-resolve race (test seam for the b1-fix re-arm
     /// ordering): the next [`close_running_attempt`](Db::close_running_attempt)
     /// targeting gate `step` is preceded, under the same lock, by a passing
-    /// unfenced [`resolve_gate_wait`](Db::resolve_gate_wait) at `at` — a
+    /// unfenced [`resolve_gate_wait`](scarab_engine::stores::GateStore::resolve_gate_wait) at `at` — a
     /// release that landed between a rerun's snapshot (gate waiting) and its
     /// supersede of that wait.
     pub fn arm_gate_resolve_race(&self, step: &StepId, at: Timestamp) {
@@ -812,7 +813,7 @@ fn check_step_transition_locked(
     Ok(())
 }
 
-/// [`Db::resolve_gate_wait`] under the caller's lock — shared by the port and
+/// [`GateStore::resolve_gate_wait`](scarab_engine::stores::GateStore::resolve_gate_wait) under the caller's lock — shared by the port and
 /// the [`InMemoryDb::arm_gate_resolve_race`] seam.
 fn resolve_gate_wait_locked(
     st: &mut InMemoryState,

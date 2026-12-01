@@ -38,6 +38,7 @@ pub mod stores {
     pub use crate::logstore::LogStore;
     pub use crate::ports::CacheStore;
     pub use crate::ports::Db;
+    pub use crate::ports::GateStore;
     pub use crate::ports::RetentionStore;
 }
 
@@ -541,7 +542,7 @@ pub enum AttemptFrontier<'a> {
     Is(Option<&'a AttemptId>),
 }
 
-/// How one gate wait ends — the verdict a [`Db::resolve_gate_wait`] writes in
+/// How one gate wait ends — the verdict a [`GateStore::resolve_gate_wait`](crate::stores::GateStore::resolve_gate_wait) writes in
 /// ONE transaction: the open Attempt closed, the gate step's `Pending →
 /// Succeeded|Failed` CAS, and the events of [`gate_resolution_events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
