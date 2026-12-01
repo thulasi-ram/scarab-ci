@@ -6,7 +6,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
-    EnvironmentProtectionRules, OrgEnvironment, OrgEnvironmentStore,
+    EnvironmentProtectionRules, NewEnvironmentProjectEligibility, OrgEnvironment,
+    OrgEnvironmentStore,
 };
 
 /// Give `project` the overlay `rules` over Environment `name`, replacing any
@@ -45,7 +46,10 @@ pub async fn seed_project_overlay(
                 EnvironmentGovernanceChange::Eligibility {
                     org,
                     environment: name,
-                    eligibility: &EnvironmentProjectEligibility::Projects(projects),
+                    eligibility: &NewEnvironmentProjectEligibility::parse(
+                        EnvironmentProjectEligibility::Projects(projects),
+                    )
+                    .unwrap(),
                     expected: None,
                 },
                 "test",

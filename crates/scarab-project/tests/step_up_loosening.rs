@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use scarab_project::{
     glob_subsumes, EnvironmentGovernanceChange, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, Loosening,
+    ImageGrant, Loosening, NewEnvironmentProjectEligibility,
 };
 
 // Each rule, as the loosenings of the change that replaces `old` with `new`.
@@ -43,7 +43,8 @@ fn eligibility_loosenings(
     EnvironmentGovernanceChange::Eligibility {
         org: "acme",
         environment: "prod",
-        eligibility: new,
+        eligibility: &NewEnvironmentProjectEligibility::parse(new.clone())
+            .expect("a list the write rules admit"),
         expected: Some(old),
     }
     .loosenings()
@@ -399,7 +400,10 @@ proptest! {
         fills in prop::collection::vec("[abc/]{0,3}|\\*", 1..4),
         tail in "[abc*]{0,4}",
     ) {
-        let new: Vec<String> = picks.iter().map(|p| narrow(&old[p.index(old.len())], &fills)).collect();
+        let mut new: Vec<String> = picks.iter().map(|p| narrow(&old[p.index(old.len())], &fills)).collect();
+        // A write lists each pattern once.
+        new.sort();
+        new.dedup();
         let o = EnvironmentProjectEligibility::Projects(old.clone());
         let n = EnvironmentProjectEligibility::Projects(new.clone());
         prop_assert!(eligibility_loosenings(&o, &n).is_empty());

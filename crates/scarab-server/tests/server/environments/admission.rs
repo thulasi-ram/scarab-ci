@@ -26,7 +26,7 @@ use scarab_engine::{
 use scarab_forge::{Event, RepoRef};
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant,
-    ImageGrant,
+    ImageGrant, NewEnvironmentProjectEligibility,
 };
 use scarab_secrets::{SecretProvider, SecretScope};
 use scarab_server::{
@@ -622,7 +622,10 @@ async fn approve_gate_refuses_to_release_once_the_project_is_ineligible() {
             EnvironmentGovernanceChange::Eligibility {
                 org: "acme",
                 environment: "prod",
-                eligibility: &EnvironmentProjectEligibility::Projects(vec!["checkout".into()]),
+                eligibility: &NewEnvironmentProjectEligibility::parse(
+                    EnvironmentProjectEligibility::Projects(vec!["checkout".into()]),
+                )
+                .unwrap(),
                 expected: None,
             },
             "amy",

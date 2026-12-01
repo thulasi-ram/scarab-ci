@@ -32,7 +32,8 @@ use scarab_engine::{
 use scarab_forge::StatusState;
 use scarab_identity::{api_token_hash, ApiToken, ApiTokenStore, PasskeyStore, Role, Scope};
 use scarab_project::{
-    EnvironmentGovernanceStore, EnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentStore,
+    EnvironmentGovernanceStore, EnvironmentProjectEligibility, NewEnvironmentProjectEligibility,
+    OrgEnvironment, OrgEnvironmentStore,
 };
 use scarab_server::drain_forge_statuses;
 use scarab_testkit::{
@@ -187,7 +188,10 @@ impl World {
             EnvironmentGovernanceChange::Eligibility {
                 org: ORG,
                 environment: ENV,
-                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                eligibility: &NewEnvironmentProjectEligibility::parse(
+                    EnvironmentProjectEligibility::AllProjects,
+                )
+                .unwrap(),
                 expected: None,
             },
             "amy",

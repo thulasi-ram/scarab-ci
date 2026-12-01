@@ -184,24 +184,29 @@ pub struct GateRelease {
 
 /// The release rules of an Environment approval gate at `gate.resolve`
 /// (ADR-0078 §1, §4): the ref is allowed and the approvals meet the
-/// Environment's approvers and required count (`EffectiveProtection::admits`),
+/// Environment's approvers and required count (`EffectiveProtection::release`),
 /// and the wait timer, counted from the start of the gate's current wait,
 /// has run out. Approvals given before the timer runs out count.
 pub fn gate_release(f: GateReleaseFacts<'_>) -> GateRelease {
     let release = |outcome| builtin(GATE_RELEASE_ID, "environment-approval-release", outcome);
-    if let Err(violations) = f.protection.admits(f.git_ref, f.approvals) {
-        return GateRelease {
-            result: release(PolicyOutcome::Requires {
-                messages: violations,
-            }),
-            met: None,
-        };
-    }
-    let timer_s = f.protection.effective_wait_timer_s();
-    let release_at = f
-        .wait_began_ms
-        .saturating_add(i64::from(timer_s).saturating_mul(1000));
-    let (approvers, required) = f.protection.approver_set();
+    let scarab_project::Release {
+        release_at,
+        timer_s,
+        approver_set: (approvers, required),
+    } = match f
+        .protection
+        .release(f.git_ref, f.approvals, f.wait_began_ms)
+    {
+        Ok(released) => released,
+        Err(violations) => {
+            return GateRelease {
+                result: release(PolicyOutcome::Requires {
+                    messages: violations,
+                }),
+                met: None,
+            }
+        }
+    };
     let outcome = if f.now_ms < release_at {
         PolicyOutcome::Requires {
             messages: vec![format!(

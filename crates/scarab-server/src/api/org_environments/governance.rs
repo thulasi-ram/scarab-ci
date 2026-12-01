@@ -9,7 +9,7 @@ use scarab_identity::Action;
 use scarab_project::{
     EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    ImageGrant, Loosening, OrgEnvironment,
+    ImageGrant, Loosening, NewEnvironmentProjectEligibility, OrgEnvironment,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -127,10 +127,9 @@ pub(crate) async fn put_environment_eligibility(
             ))
         }
         (false, _) => EnvironmentProjectEligibility::Projects(body.projects),
-    }
+    };
     // Patterns are stored trimmed; the rules and the loosening judge that.
-    .normalized();
-    eligibility.validate()?;
+    let eligibility = NewEnvironmentProjectEligibility::parse(eligibility)?;
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     let change = EnvironmentGovernanceChange::Eligibility {

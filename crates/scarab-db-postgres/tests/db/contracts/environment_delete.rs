@@ -11,7 +11,8 @@ use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     EnvironmentCascadeDeletion, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore,
+    ImageGrant, NewEnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentError,
+    OrgEnvironmentStore,
 };
 use scarab_testkit::InMemoryEnvironmentGovernance;
 
@@ -64,10 +65,10 @@ async fn seed(s: &dyn EnvironmentGovernanceStore) {
             EnvironmentGovernanceChange::Eligibility {
                 org: "acme",
                 environment: env,
-                eligibility: &EnvironmentProjectEligibility::Projects(vec![
-                    "api".into(),
-                    "web*".into(),
-                ]),
+                eligibility: &NewEnvironmentProjectEligibility::parse(
+                    EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+                )
+                .unwrap(),
                 expected: None,
             },
             "seed",

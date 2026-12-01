@@ -20,8 +20,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_identity::{Role, Scope};
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, OrgEnvironment,
-    OrgEnvironmentStore,
+    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant,
+    NewEnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentStore,
 };
 use scarab_secrets::{SecretProvider, SecretScope};
 use scarab_testkit::FakeSecrets;
@@ -69,10 +69,10 @@ async fn fixture() -> Option<Fixture> {
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec![
-                "api".into(),
-                "web*".into(),
-            ]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+            )
+            .unwrap(),
             expected: None,
         },
         "seed",

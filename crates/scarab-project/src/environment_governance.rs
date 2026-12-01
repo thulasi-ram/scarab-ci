@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use crate::{
     admit_grants_against_whitelist, glob_match, AdmittedGrants, ApprovalGateRules,
     EnvironmentProjectEligibility, EnvironmentProtectionRules, GrantRequest, ImageGrant,
-    NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
+    NewEnvironmentProjectEligibility, NewOrgEnvironmentName, OrgEnvironment,
+    OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
 /// What [`EnvironmentGovernanceStore::delete_environment_cascade`] deleted
@@ -205,11 +206,53 @@ impl EffectiveProtection {
         self.allowed_refs.is_unrestricted()
     }
 
+    /// Whether a Run may be created here (ADR-0037, ADR-0057 §3), checked
+    /// in this order:
+    ///
+    /// 1. The allowed refs, given the event's symbolic ref if it has one
+    ///    (`Event::protection_ref`). An event with **no** symbolic ref (cron,
+    ///    comment, upstream) is admitted only where refs are unrestricted —
+    ///    **fail-closed**.
+    /// 2. The `require_reason` guardrail: a human dispatch (`manual`/`api`)
+    ///    with no non-blank reason is refused; every other trigger is exempt.
+    pub fn admit_run(
+        &self,
+        protection_ref: Option<&str>,
+        is_human_dispatch: bool,
+        has_reason: bool,
+    ) -> Result<(), RunRefusal> {
+        if !self.admits_protection_ref(protection_ref) {
+            return Err(RunRefusal::RefNotAllowed);
+        }
+        self.admits_reason(is_human_dispatch, has_reason)
+            .map_err(RunRefusal::ReasonRequired)
+    }
+
+    /// Whether an approval gate may release a deploy from `git_ref` carrying
+    /// `approvals`, its wait having begun at `wait_began_ms` (ADR-0078 §1,
+    /// §4): the ref is allowed and every required approver approved, or
+    /// every violation. Released, it says when the wait timer runs out and
+    /// the approver set the release is recorded with.
+    pub fn release(
+        &self,
+        git_ref: &str,
+        approvals: &[String],
+        wait_began_ms: i64,
+    ) -> Result<Release, Vec<String>> {
+        self.admits(git_ref, approvals)?;
+        let timer_s = self.effective_wait_timer_s();
+        Ok(Release {
+            release_at: wait_began_ms.saturating_add(i64::from(timer_s).saturating_mul(1000)),
+            timer_s,
+            approver_set: self.approver_set(),
+        })
+    }
+
     /// The allowed-refs check at Run creation (ADR-0037), given the event's
     /// symbolic ref if it has one (`Event::protection_ref`). An event with
     /// **no** symbolic ref (cron, comment, upstream) is admitted only where
     /// refs are unrestricted — **fail-closed**.
-    pub fn admits_protection_ref(&self, protection_ref: Option<&str>) -> bool {
+    pub(crate) fn admits_protection_ref(&self, protection_ref: Option<&str>) -> bool {
         match protection_ref {
             Some(git_ref) => self.ref_allowed(git_ref),
             None => self.unrestricted_refs(),
@@ -219,7 +262,7 @@ impl EffectiveProtection {
     /// Whether a deploy from `git_ref` carrying `approvals` may proceed: the
     /// ref is allowed and every required approver approved. Returns every
     /// violation (empty = admitted).
-    pub fn admits(&self, git_ref: &str, approvals: &[String]) -> Result<(), Vec<String>> {
+    pub(crate) fn admits(&self, git_ref: &str, approvals: &[String]) -> Result<(), Vec<String>> {
         let mut violations = Vec::new();
         if !self.ref_allowed(git_ref) {
             violations.push(format!("ref `{git_ref}` is not allowed to deploy here"));
@@ -272,7 +315,7 @@ impl EffectiveProtection {
     }
 
     /// The wait timer that applies: none without approvers (ADR-0078 §4).
-    pub fn effective_wait_timer_s(&self) -> u32 {
+    fn effective_wait_timer_s(&self) -> u32 {
         if self.approvers.is_empty() {
             0
         } else {
@@ -292,7 +335,7 @@ impl EffectiveProtection {
     /// The `require_reason` guardrail (ADR-0057 §3): a human dispatch
     /// (`manual`/`api`) with no non-blank reason is blocked; every other
     /// trigger is exempt.
-    pub fn admits_reason(
+    pub(crate) fn admits_reason(
         &self,
         is_human_dispatch: bool,
         has_reason: bool,
@@ -305,6 +348,27 @@ impl EffectiveProtection {
             Ok(())
         }
     }
+}
+
+/// Why [`EffectiveProtection::admit_run`] refused a Run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunRefusal {
+    /// The event's ref may not deploy here.
+    RefNotAllowed,
+    /// A human dispatch carried no reason; the violations say so.
+    ReasonRequired(Vec<String>),
+}
+
+/// An approval gate's release, from [`EffectiveProtection::release`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// When the wait timer runs out (unix ms): the gate releases from then.
+    pub release_at: i64,
+    /// The wait timer that applied, in seconds.
+    pub timer_s: u32,
+    /// The approver set the release is recorded with
+    /// ([`EffectiveProtection::approver_set`]).
+    pub approver_set: (Vec<String>, Option<u32>),
 }
 
 /// Everything admission needs to decide one Project's Deploy Run into one
@@ -422,12 +486,6 @@ type ReleaseClaim =
     Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
 impl EnvironmentNameClaim {
-    /// A claim kept by `held` and released by dropping it, for a store
-    /// whose drop frees the claim before it returns.
-    pub fn new(held: impl std::any::Any + Send) -> Self {
-        Self::released_by(move || async move { drop(held) })
-    }
-
     /// A claim released by running `release`, which returns once the claim
     /// is free. Dropping the claim unreleased drops `release`, and what it
     /// captured must free the claim on drop.
@@ -475,13 +533,14 @@ pub enum EnvironmentGovernanceChange<'a> {
         rules: &'a EnvironmentProtectionRules,
         expected: Option<&'a EnvironmentProtectionRules>,
     },
-    /// Replace which Projects may deploy into an Environment. An invalid
-    /// list ([`EnvironmentProjectEligibility::validate`]) is refused.
-    /// `expected` is compared ignoring pattern order.
+    /// Replace which Projects may deploy into an Environment with a list
+    /// the write rules already admitted
+    /// ([`NewEnvironmentProjectEligibility::parse`]). `expected` is compared
+    /// ignoring pattern order.
     Eligibility {
         org: &'a str,
         environment: &'a str,
-        eligibility: &'a EnvironmentProjectEligibility,
+        eligibility: &'a NewEnvironmentProjectEligibility,
         expected: Option<&'a EnvironmentProjectEligibility>,
     },
     /// Create or replace one Project's overlay. `Some(None)` expects the

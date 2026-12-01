@@ -25,7 +25,8 @@ use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};
 use scarab_project::{
     ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, MissingGateMode, OrgEnvironment, OrgEnvironmentStore,
+    ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility, OrgEnvironment,
+    OrgEnvironmentStore,
 };
 use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 use scarab_testkit::{FakeSecrets, InMemoryPolicies};
@@ -191,10 +192,10 @@ async fn fixture(
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec![
-                "api".into(),
-                "web*".into(),
-            ]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+            )
+            .unwrap(),
             expected: None,
         },
         "seed",

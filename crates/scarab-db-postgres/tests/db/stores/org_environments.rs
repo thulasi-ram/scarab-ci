@@ -140,7 +140,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
     use scarab_project::{
         ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
         EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-        ImageGrant, MissingGateMode,
+        ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility,
     };
 
     let Some((tdb, db)) = migrated().await else {
@@ -246,7 +246,7 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &two,
+            eligibility: &NewEnvironmentProjectEligibility::parse(two.clone()).unwrap(),
             expected: Some(&EnvironmentProjectEligibility::Projects(vec![])),
         },
         "amy",
@@ -259,7 +259,10 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
             EnvironmentGovernanceChange::Eligibility {
                 org: "acme",
                 environment: "prod",
-                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                eligibility: &NewEnvironmentProjectEligibility::parse(
+                    EnvironmentProjectEligibility::AllProjects,
+                )
+                .unwrap(),
                 expected: Some(&EnvironmentProjectEligibility::Projects(vec!["web".into()])),
             },
             "amy",
@@ -271,7 +274,10 @@ async fn an_expecting_write_refuses_when_the_stored_value_moved() {
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            )
+            .unwrap(),
             expected: Some(&EnvironmentProjectEligibility::Projects(vec![
                 "api".into(),
                 "web".into(),
@@ -503,6 +509,7 @@ async fn a_write_that_loses_a_serialization_race_is_a_conflict() {
 async fn an_overlay_insert_waits_for_an_eligibility_withdrawal_and_is_refused() {
     use scarab_project::{
         EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
+        NewEnvironmentProjectEligibility,
     };
     let Some((tdb, db)) = migrated().await else {
         return;
@@ -514,7 +521,10 @@ async fn an_overlay_insert_waits_for_an_eligibility_withdrawal_and_is_refused() 
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            )
+            .unwrap(),
             expected: None,
         },
         "amy",

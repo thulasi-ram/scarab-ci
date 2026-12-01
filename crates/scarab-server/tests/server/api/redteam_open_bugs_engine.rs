@@ -33,7 +33,8 @@ use scarab_engine::{
     StepRun, StepSpec, StepStatus, Timestamp, LAUNCH_STEP, RUN_STATUS_CHANGED,
 };
 use scarab_project::{
-    EnvironmentGovernanceStore, EnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentStore,
+    EnvironmentGovernanceStore, EnvironmentProjectEligibility, NewEnvironmentProjectEligibility,
+    OrgEnvironment, OrgEnvironmentStore,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -94,7 +95,10 @@ impl World {
             EnvironmentGovernanceChange::Eligibility {
                 org: ORG,
                 environment: ENV,
-                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                eligibility: &NewEnvironmentProjectEligibility::parse(
+                    EnvironmentProjectEligibility::AllProjects,
+                )
+                .unwrap(),
                 expected: None,
             },
             "amy",

@@ -414,7 +414,9 @@ steps:
 /// does not keep the earlier Run's `success`.
 #[tokio::test]
 async fn a_refusal_after_a_later_success_on_the_same_commit_is_posted_again() {
-    use scarab_project::{EnvironmentGovernanceStore, EnvironmentProjectEligibility};
+    use scarab_project::{
+        EnvironmentGovernanceStore, EnvironmentProjectEligibility, NewEnvironmentProjectEligibility,
+    };
     let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
     enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
     let checkout_only = EnvironmentProjectEligibility::Projects(vec!["checkout".into()]);
@@ -453,7 +455,8 @@ async fn a_refusal_after_a_later_success_on_the_same_commit_is_posted_again() {
                     EnvironmentGovernanceChange::Eligibility {
                         org: "acme",
                         environment: "prod",
-                        eligibility: &eligibility,
+                        eligibility: &NewEnvironmentProjectEligibility::parse(eligibility.clone())
+                            .unwrap(),
                         expected: None,
                     },
                     "admin",
