@@ -113,11 +113,13 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 ///
-/// `Db` is the sum of twelve sub-traits, one per aggregate. They are facets
-/// of one store, all implemented on one type (`PostgresDb`, and the
-/// in-memory fake), and the engine holds `&dyn Db`. Each method keeps its
-/// own transaction on Postgres and takes the state lock once on the fake;
-/// the split moves no write into or out of a transaction.
+/// `Db` is the sum of twelve sub-traits, mostly one per aggregate (Runs,
+/// Steps, Gates, logs …); a few group what one caller needs, such as the
+/// retention sweeps and the leases. They are facets of one store, all
+/// implemented on one type (`PostgresDb`, and the in-memory fake), and the
+/// engine holds `&dyn Db`. A sub-trait does not make its methods atomic
+/// together: each method is as atomic as its own implementation, and some
+/// run several statements outside one transaction.
 ///
 /// A method that writes several aggregates belongs to the sub-trait of the
 /// aggregate whose invariant it defends: [`StepStore::claim_ready_steps`]

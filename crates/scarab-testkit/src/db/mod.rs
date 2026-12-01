@@ -1,8 +1,9 @@
 //! InMemoryDb: the in-process stand-in for the durable store, as the
 //! engine's `Db` port and the forge's `ForgeConnectionStore`. This module
-//! holds its state and records, its inherent methods and test seams, and
-//! the helpers several of its store impls share; each sub-trait of `Db` is
-//! implemented in its own child module.
+//! holds its state and records, its inherent methods (seeding, fault
+//! injection, interleaving hooks) and the helpers several of its store
+//! impls share; each sub-trait of `Db` is implemented in its own child
+//! module.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
