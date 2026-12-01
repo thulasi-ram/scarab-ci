@@ -288,9 +288,9 @@ pub(crate) async fn release(
     let req: PluginGateRelease = serde_json::from_slice(body)
         .map_err(|e| ApiError::BadRequest(format!("bad gate release body: {e}")))?;
     let reason = match (req.passed, req.reason.as_deref()) {
-        (false, r) => {
-            Some(crate::api::runs::gates::gate_reject_reason(r.unwrap_or_default())?.to_string())
-        }
+        (false, r) => Some(
+            crate::govern::gate_release::gate_reject_reason(r.unwrap_or_default())?.to_string(),
+        ),
         (true, _) => None,
     };
     if req.passed {
