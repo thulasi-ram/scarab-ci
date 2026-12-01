@@ -1139,7 +1139,8 @@ pub trait GateStore: Send + Sync {
 
     /// The gate waits of tenanted Runs, in org `org` when given, that ended
     /// failed at or after `since` ([`GateFailure`]): rejections, plugin and
-    /// external fails, expiries. Newest first (by the verdict's `at`, then
+    /// external fails, expiries (marked `expired`), and the gates the
+    /// scheduler failed for another reason. Newest first (by the verdict's `at`, then
     /// run id, step id, attempt id), at most `limit`.
     ///
     /// [`GateFailure`]: crate::GateFailure

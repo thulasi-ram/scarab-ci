@@ -441,9 +441,9 @@ fn route_list(routes: Routes) -> Routes {
             crate::api::runs::gate_lists::list_waiting_gates,
         )
         .get(
-            "/v1/gates/rejected",
+            "/v1/gates/failed",
             &ops::RUN_READ,
-            crate::api::runs::gate_lists::list_rejected_gates,
+            crate::api::runs::gate_lists::list_failed_gates,
         )
         .get("/v1/runs/{id}", &ops::RUN_READ, get_run)
         .get("/v1/runs/{id}/events", &ops::RUN_READ, get_events)

@@ -1,8 +1,8 @@
 //! The dashboard's gate lists (git-bug ffedf7e): `GET /v1/gates/waiting` and
-//! `GET /v1/gates/rejected`, cross-org, listing only the Runs the caller may
+//! `GET /v1/gates/failed`, cross-org, listing only the Runs the caller may
 //! read, with who rejected each gate and the DelegationTrail when a token or
-//! a plugin installation acted for that person; and the Run page's gate
-//! view carrying the same trail.
+//! a plugin installation acted for that person, and the gates that expired;
+//! and the Run page's gate view carrying the same trail.
 //!
 //! Hermetic: the in-memory stores, a `FakeForge` and a `FakeExecutor` (the
 //! external ports), the real router, engine and authorization. bob is a
@@ -50,6 +50,16 @@ steps:
   - { id: ship, image: busybox, command: ["true"], deploy: true, needs: [approve] }
 "#;
 
+/// A gate that expires a minute after its needs finish.
+const EXPIRING_YAML: &str = r#"
+on:
+  manual: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: approve, gate: manual, needs: [build], gate_expires_after: 60 }
+  - { id: ship, image: busybox, command: ["true"], needs: [approve] }
+"#;
+
 struct World {
     h: Harness,
     governance: Arc<InMemoryEnvironmentGovernance>,
@@ -93,6 +103,7 @@ async fn at_gate(w: &World, org: &str, repo: &str, pipeline: &str, title: &str) 
     let forge = FakeForge::new()
         .with_file(".scarab/plain.yaml", PLAIN_YAML)
         .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
+        .with_file(".scarab/expiring.yaml", EXPIRING_YAML)
         .with_commit(
             "refs/heads/main",
             "1234567890abcdef1234567890abcdef12345678",
@@ -280,12 +291,12 @@ async fn the_waiting_list_holds_the_gates_of_the_repositories_the_caller_may_rea
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
-/// The rejected list holds the rejections of the window (7 days unless
+/// The failed list holds the rejections of the window (7 days unless
 /// `since` says otherwise, at most 30), who made each, and the trail when a
 /// token or a plugin installation acted for that person, with the window's
 /// totals. The Run page's gate view carries the same trail.
 #[tokio::test]
-async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
+async fn the_failed_list_says_who_rejected_each_gate_and_through_what() {
     let w = world().await;
     let web = at_gate(&w, "acme", "web", "plain", "fix the login page").await;
     let docs = at_gate(&w, "acme", "docs", "plain", "new guide").await;
@@ -340,10 +351,11 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     .unwrap();
 
     // The default window: the last 7 days.
-    let (st, page) = w.h.cookie("GET", "/v1/gates/rejected", None, &bob).await;
+    let (st, page) = w.h.cookie("GET", "/v1/gates/failed", None, &bob).await;
     assert_eq!(st, StatusCode::OK, "{page}");
     assert_eq!(run_ids(&page), vec![deploy.0.clone(), web.0.clone()]);
     assert_eq!(page["total"], 2, "{page}");
+    assert_eq!(page["expired_total"], 0, "{page}");
     assert_eq!(page["agent_total"], 1, "{page}");
     assert_eq!(page["latest_agent"]["run_id"], deploy.0.as_str(), "{page}");
 
@@ -353,7 +365,8 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     assert_eq!(g["kind"], "manual", "{g}");
     assert_eq!(g["project"], "web", "{g}");
     assert_eq!(g["run_title"], "fix the login page", "{g}");
-    assert!(g["rejected_at"].as_i64().is_some(), "{g}");
+    assert_eq!(g["outcome"], "rejected", "{g}");
+    assert!(g["failed_at"].as_i64().is_some(), "{g}");
     assert!(
         g.get("via").is_none(),
         "a session's rejection has no trail: {g}"
@@ -375,7 +388,7 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     let (st, page) =
         w.h.cookie(
             "GET",
-            &format!("/v1/gates/rejected?since={since}"),
+            &format!("/v1/gates/failed?since={since}"),
             None,
             &bob,
         )
@@ -404,14 +417,14 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     let (st, b) =
         w.h.cookie(
             "GET",
-            &format!("/v1/gates/rejected?since={too_far}"),
+            &format!("/v1/gates/failed?since={too_far}"),
             None,
             &bob,
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
     let (st, page) =
-        w.h.cookie("GET", "/v1/gates/rejected?org=globex", None, &bob)
+        w.h.cookie("GET", "/v1/gates/failed?org=globex", None, &bob)
             .await;
     assert_eq!(st, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 0, "{page}");
@@ -436,6 +449,74 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     assert_eq!(resolution["passed"], false, "{resolution}");
     assert_eq!(resolution["by"], "amy", "{resolution}");
     assert_eq!(resolution["via"]["token_name"], "ci-bot", "{resolution}");
+}
+
+/// A gate nobody released within its `gate_expires_after` is listed with
+/// the outcome `expired`, no `by` and the reason the expiry records, and
+/// counts in `total` and `expired_total`. A plugin failing its own gate and
+/// an external gate's token failing it are not a person's rejection and are
+/// not listed.
+#[tokio::test]
+async fn the_failed_list_holds_expired_gates_but_not_a_system_s_fail() {
+    let w = world().await;
+    let expiring = at_gate(&w, "acme", "web", "expiring", "slow review").await;
+    let by_plugin = at_gate(&w, "acme", "web", "plain", "plugin says no").await;
+    let by_external = at_gate(&w, "acme", "web", "plain", "ticket closed").await;
+    for (run, by) in [
+        (&by_plugin, "plugin:inst-1"),
+        (&by_external, "external:approve"),
+    ] {
+        scarab_engine::reject_gate(
+            w.h.db.as_ref(),
+            w.h.clock.as_ref() as &dyn Clock,
+            run,
+            &StepId("approve".into()),
+            by,
+            "failed by a system",
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    // A minute and a second on, the scheduler expires the waiting gate.
+    w.h.clock.advance(61_000);
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(
+        w.h.db.as_ref(),
+        w.h.clock.as_ref() as &dyn Clock,
+        &exec,
+        "sched",
+    );
+    for _ in 0..4 {
+        sched.tick(&expiring).await.unwrap();
+    }
+    assert_eq!(
+        w.h.db.run_status(&expiring).await.unwrap(),
+        Some(RunStatus::Failed)
+    );
+
+    let bob = w.h.browser_session(scoped("bob")).await;
+    let (st, page) = w.h.cookie("GET", "/v1/gates/failed", None, &bob).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(run_ids(&page), vec![expiring.0.clone()], "{page}");
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(page["expired_total"], 1, "{page}");
+    assert_eq!(page["agent_total"], 0, "{page}");
+    assert!(page["latest_agent"].is_null(), "{page}");
+
+    let g = row(&page, &expiring);
+    assert_eq!(g["outcome"], "expired", "{g}");
+    assert_eq!(g["kind"], "manual", "{g}");
+    assert_eq!(g["step"], "approve", "{g}");
+    assert_eq!(g["run_title"], "slow review", "{g}");
+    assert_eq!(
+        g["reason"], "not released within 60s of its needs finishing",
+        "{g}"
+    );
+    assert!(g["failed_at"].as_i64().is_some(), "{g}");
+    assert!(g.get("by").is_none_or(Value::is_null), "{g}");
+    assert!(g.get("via").is_none_or(Value::is_null), "{g}");
 }
 
 /// An agent reading for bob with an API token limited to `run.read` sees
@@ -476,7 +557,7 @@ async fn a_token_limited_to_run_read_reads_both_lists() {
     // The token is a Viewer, but the gate waits on bob, who may decide it.
     assert_eq!(row(&page, &web)["can_act"], true, "{page}");
     let (st, page) =
-        w.h.bearer("GET", "/v1/gates/rejected", None, &plaintext)
+        w.h.bearer("GET", "/v1/gates/failed", None, &plaintext)
             .await;
     assert_eq!(st, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 0, "{page}");

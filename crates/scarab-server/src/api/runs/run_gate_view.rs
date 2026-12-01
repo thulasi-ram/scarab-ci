@@ -11,7 +11,7 @@
 //!
 //! A rejection a token or a plugin installation made for a person carries
 //! its **DelegationTrail** ([`DelegationTrailDto`]), the same shape the gate
-//! lists (`GET /v1/gates/rejected`) use.
+//! lists (`GET /v1/gates/failed`) use.
 //!
 //! Cheap by construction: the caller reads the run's journal once and hands it
 //! in; the view walks it only when the run has a gate.

@@ -1,17 +1,19 @@
 //! The gate lists of a person's dashboard (git-bug ffedf7e): the gates
-//! waiting for a decision, and the gates rejected recently, across every org
-//! the caller may read.
+//! waiting for a decision, and the gates rejected or expired recently,
+//! across every org the caller may read.
 //!
 //! - `GET /v1/gates/waiting`: the open waits of the gates a person decides
 //!   ([`WAITING_KINDS`]: `manual` gates, Environment and Fork Run approval
 //!   gates among them). Timer, external and plugin gates wait on a clock, an
 //!   outside system or a plugin; a person may still reject one from its
 //!   Run's page.
-//! - `GET /v1/gates/rejected?since=`: the gate waits a person rejected
-//!   ([`listed_as_rejection`]), from a session or through a token or plugin
-//!   installation acting for them (the DelegationTrail), in a window of at
-//!   most 30 days. A plugin answering its own gate, an external gate's
-//!   token and an expiry are not rejections by a person and are left out.
+//! - `GET /v1/gates/failed?since=`: the gate waits that failed in a window
+//!   of at most 30 days and are listed ([`listed_failure`]): the ones a
+//!   person rejected, from a session or through a token or plugin
+//!   installation acting for them (the DelegationTrail), and the ones that
+//!   expired. A plugin answering its own gate with a fail and an external
+//!   gate's token releasing it with `passed: false` are left out, as are
+//!   the gates the scheduler failed for another reason.
 //!
 //! Both are cross-org, like `GET /v1/runs`, because the dashboard that shows
 //! them lists Runs of every org; `org` narrows one to one org. A row is
@@ -57,23 +59,43 @@ pub const GATE_LIST_MAX_LIMIT: u32 = 200;
 const SCAN_MAX: u32 = 1000;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// The rejected list's window when `since` is not given: 7 days.
-pub const REJECTED_DEFAULT_WINDOW_MS: i64 = 7 * DAY_MS;
+/// The failed list's window when `since` is not given: 7 days.
+pub const FAILED_DEFAULT_WINDOW_MS: i64 = 7 * DAY_MS;
 /// The widest window `since` may ask for: 30 days. Each request reads the
-/// whole window for its totals, and the dashboard polls it; older
-/// rejections stay on each Run's page.
-pub const REJECTED_MAX_WINDOW_MS: i64 = 30 * DAY_MS;
+/// whole window for its totals, and the dashboard polls it; older failed
+/// gates stay on each Run's page.
+pub const FAILED_MAX_WINDOW_MS: i64 = 30 * DAY_MS;
 
 /// The gate kinds the waiting list holds: the ones a person approves.
 /// Adding `timer`, `external` and `plugin` lists every gate a person may
 /// reject.
 const WAITING_KINDS: &[&str] = &["manual"];
 
-/// Whether a failed gate verdict is listed as a rejection: one a person
-/// made. `f.by.as_deref().is_none_or(..)` would list expiries as well.
-fn listed_as_rejection(f: &GateFailure) -> bool {
-    f.by.as_deref()
+/// How a listed failed gate ended: `rejected` by a person, or `expired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateFailureOutcome {
+    Rejected,
+    Expired,
+}
+
+/// Whether the failed list holds `f`, and as what: an expiry, or a
+/// rejection a person made (directly or through a token or plugin acting
+/// for them). A plugin's fail of its own gate and an external gate's token
+/// are not a person's; to list them too, drop the `rejected_by_a_person`
+/// check, which lists every verdict with a `by`.
+fn listed_failure(f: &GateFailure) -> Option<GateFailureOutcome> {
+    if f.expired {
+        Some(GateFailureOutcome::Expired)
+    } else if f
+        .by
+        .as_deref()
         .is_some_and(scarab_engine::rejected_by_a_person)
+    {
+        Some(GateFailureOutcome::Rejected)
+    } else {
+        None
+    }
 }
 
 /// `GET /v1/gates/waiting` query.
@@ -88,14 +110,14 @@ pub struct WaitingGatesQuery {
     pub limit: Option<u32>,
 }
 
-/// `GET /v1/gates/rejected` query.
+/// `GET /v1/gates/failed` query.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
-pub struct RejectedGatesQuery {
+pub struct FailedGatesQuery {
     /// Only this org's gates. Must not be empty.
     pub org: Option<String>,
-    /// The window's start (Unix ms): rejections at or after it. Default 7
-    /// days ago; at most 30 days ago.
+    /// The window's start (Unix ms): gates that failed at or after it.
+    /// Default 7 days ago; at most 30 days ago.
     pub since: Option<i64>,
     /// The `next` cursor of the previous page.
     pub after: Option<String>,
@@ -210,9 +232,9 @@ pub struct GateWaitsPage {
     pub next: Option<String>,
 }
 
-/// One gate a person rejected.
+/// One gate a person rejected, or that expired.
 #[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct GateRejectionDto {
+pub struct GateFailureDto {
     #[serde(flatten)]
     pub run: GateRunDto,
     /// The gate's step id.
@@ -223,35 +245,43 @@ pub struct GateRejectionDto {
     /// As on a waiting gate: `manual`, `environment_approval`,
     /// `fork_approval`, `timer`, `external` or `plugin`.
     pub kind: String,
-    /// The wait's Attempt the rejection closed.
+    /// The wait's Attempt the rejection or expiry closed.
     pub attempt: String,
-    /// When it was rejected (Unix ms).
-    pub rejected_at: i64,
-    /// The reason given.
+    /// `rejected` (a person rejected it) or `expired` (nobody released it
+    /// within its `gate_expires_after`).
+    pub outcome: GateFailureOutcome,
+    /// When it failed (Unix ms).
+    pub failed_at: i64,
+    /// The reason given, or for an expiry the reason it records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Who rejected it: the person's handle.
+    /// Who rejected it: the person's handle. Absent for an expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// When a token or a plugin installation rejected it for `by`, which.
-    /// Absent for a rejection from the person's own session.
+    /// Absent for a rejection from the person's own session and for an
+    /// expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<DelegationTrailDto>,
 }
 
-/// A page of rejected gates, newest first, and the window's totals.
+/// A page of rejected and expired gates, newest first, and the window's
+/// totals.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct GateRejectionsPage {
-    pub gates: Vec<GateRejectionDto>,
+pub struct GateFailuresPage {
+    pub gates: Vec<GateFailureDto>,
     /// The window's start (Unix ms).
     pub since: i64,
-    /// How many gates were rejected in the window, every page together.
+    /// How many gates were rejected or expired in the window, every page
+    /// together.
     pub total: u32,
+    /// How many of those expired.
+    pub expired_total: u32,
     /// How many of those a token or a plugin installation rejected for a
     /// person.
     pub agent_total: u32,
     /// The newest of those, or null.
-    pub latest_agent: Option<GateRejectionDto>,
+    pub latest_agent: Option<GateFailureDto>,
     /// The window held more failed gates than one request reads (1000): the
     /// list and its totals cover the newest of them only.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -609,33 +639,34 @@ async fn approvals(
     })
 }
 
-/// The gates a person rejected in the Runs the caller may read, since
-/// `since` (default 7 days ago, at most 30), newest first: who rejected
-/// each, and, when a token or a plugin installation acted for that person,
-/// which (`via`). `total`, `agent_total` and `latest_agent` cover the whole
+/// The gates a person rejected and the gates that expired in the Runs the
+/// caller may read, since `since` (default 7 days ago, at most 30), newest
+/// first: each one's `outcome`, who rejected it, and, when a token or a
+/// plugin installation acted for that person, which (`via`). `total`,
+/// `expired_total`, `agent_total` and `latest_agent` cover the whole
 /// window. Paged by a cursor.
 #[utoipa::path(
     get,
-    path = "/v1/gates/rejected",
-    params(RejectedGatesQuery),
+    path = "/v1/gates/failed",
+    params(FailedGatesQuery),
     responses(
-        (status = 200, description = "a page of rejected gates and the window's totals", body = GateRejectionsPage),
+        (status = 200, description = "a page of rejected and expired gates and the window's totals", body = GateFailuresPage),
         (status = 400, description = "`org` present but empty, `since` more than 30 days ago, or a bad cursor"),
         (status = 401, description = "not signed in")
     )
 )]
-pub(crate) async fn list_rejected_gates(
+pub(crate) async fn list_failed_gates(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<RejectedGatesQuery>,
-) -> Result<Json<GateRejectionsPage>, ApiError> {
+    Query(q): Query<FailedGatesQuery>,
+) -> Result<Json<GateFailuresPage>, ApiError> {
     let caller = authenticate(&st, &headers, Action::Read).await?;
     let org = org_of(q.org.as_deref())?;
     let limit = limit_of(q.limit);
     let after = q.after.as_deref().map(ListKey::decode).transpose()?;
     let now = st.clock.now().await.0;
-    let earliest = now - REJECTED_MAX_WINDOW_MS;
-    let since = q.since.unwrap_or(now - REJECTED_DEFAULT_WINDOW_MS);
+    let earliest = now - FAILED_MAX_WINDOW_MS;
+    let since = q.since.unwrap_or(now - FAILED_DEFAULT_WINDOW_MS);
     if since < earliest {
         return Err(ApiError::BadRequest(format!(
             "`since` may be at most 30 days ago (no earlier than {earliest})"
@@ -649,42 +680,52 @@ pub(crate) async fn list_rejected_gates(
     let mut access = Access::new(&st, &caller);
     let mut listed = Vec::new();
     for f in failures.into_iter().take(SCAN_MAX as usize) {
-        if listed_as_rejection(&f) && access.reads(&f.label).await? {
-            listed.push(f);
+        if let Some(outcome) = listed_failure(&f) {
+            if access.reads(&f.label).await? {
+                listed.push((f, outcome));
+            }
         }
     }
-    listed.sort_by_key(failure_key);
-    let total = u32::try_from(listed.len()).unwrap_or(u32::MAX);
-    let agent_total =
-        u32::try_from(listed.iter().filter(|f| f.via.is_some()).count()).unwrap_or(u32::MAX);
-    let latest_agent = listed.iter().find(|f| f.via.is_some()).cloned();
-    let (rows, next) = page(listed, failure_key, after.as_ref(), limit);
+    let key = |(f, _): &(GateFailure, GateFailureOutcome)| failure_key(f);
+    listed.sort_by_key(key);
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let total = count(listed.len());
+    let expired_total = count(
+        listed
+            .iter()
+            .filter(|(_, o)| *o == GateFailureOutcome::Expired)
+            .count(),
+    );
+    let agent_total = count(listed.iter().filter(|(f, _)| f.via.is_some()).count());
+    let latest_agent = listed.iter().find(|(f, _)| f.via.is_some()).cloned();
+    let (rows, next) = page(listed, key, after.as_ref(), limit);
 
     let people = st
         .people(
             rows.iter()
                 .chain(latest_agent.iter())
-                .filter_map(|f| f.by.as_deref()),
+                .filter_map(|(f, _)| f.by.as_deref()),
         )
         .await;
     let mut specs = RunSteps::default();
     let mut trails = TrailNames::default();
     let mut gates = Vec::with_capacity(rows.len());
-    for f in rows {
+    for (f, outcome) in rows {
         let by = people.handle_opt(f.by.as_deref());
-        gates.push(rejection_dto(&st, &mut specs, &mut trails, f, by).await?);
+        gates.push(failure_dto(&st, &mut specs, &mut trails, f, outcome, by).await?);
     }
     let latest_agent = match latest_agent {
-        Some(f) => {
+        Some((f, outcome)) => {
             let by = people.handle_opt(f.by.as_deref());
-            Some(rejection_dto(&st, &mut specs, &mut trails, f, by).await?)
+            Some(failure_dto(&st, &mut specs, &mut trails, f, outcome, by).await?)
         }
         None => None,
     };
-    Ok(Json(GateRejectionsPage {
+    Ok(Json(GateFailuresPage {
         gates,
         since,
         total,
+        expired_total,
         agent_total,
         latest_agent,
         truncated,
@@ -692,13 +733,14 @@ pub(crate) async fn list_rejected_gates(
     }))
 }
 
-async fn rejection_dto(
+async fn failure_dto(
     st: &AppState,
     specs: &mut RunSteps,
     trails: &mut TrailNames,
     f: GateFailure,
+    outcome: GateFailureOutcome,
     by: Option<String>,
-) -> Result<GateRejectionDto, ApiError> {
+) -> Result<GateFailureDto, ApiError> {
     let spec = specs.spec(st, &f.run, &f.step).await?;
     let kind = shown_kind(
         f.gate_kind.as_deref().unwrap_or("manual"),
@@ -709,13 +751,14 @@ async fn rejection_dto(
         Some(trail) => Some(trails.dto(st, trail).await),
         None => None,
     };
-    Ok(GateRejectionDto {
+    Ok(GateFailureDto {
         run: GateRunDto::new(&f.run, &f.label),
         step: f.step.0,
         key: f.key,
         kind,
         attempt: f.attempt.0,
-        rejected_at: f.at.0,
+        outcome,
+        failed_at: f.at.0,
         reason: f.reason,
         by,
         via,

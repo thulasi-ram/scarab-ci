@@ -1,8 +1,8 @@
 //! The two reads behind the dashboard's gate lists (git-bug ffedf7e), the
 //! same in both stores: `open_gate_waits` (pending gate steps with an open
 //! wait in a Run still going, newest first) and `gate_failures_since` (failed gate verdicts in a
-//! window, newest first, with who failed each and its DelegationTrail), each
-//! with the Run's label, tenanted Runs only.
+//! window, newest first, with who failed each, its DelegationTrail and
+//! whether it expired), each with the Run's label, tenanted Runs only.
 
 use super::*;
 use scarab_engine::{DelegationTrail, EventKind, EventPayload, EVENT_VERSION};
@@ -178,6 +178,16 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
         100,
     )
     .await;
+    db.append_event(&EventKind {
+        version: EVENT_VERSION,
+        run: other.clone(),
+        kind: EventPayload::GateExpired {
+            step: StepId("approve".into()),
+        },
+        at: Timestamp(50),
+    })
+    .await
+    .unwrap();
     verdict(db, &other, "approve", false, None, None, 50).await;
     verdict(db, &web, "soak", true, None, None, 200).await;
     verdict(db, &web, "later", false, Some("bob"), None, 5).await;
@@ -187,15 +197,23 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
         .gate_failures_since(None, Timestamp(40), 10)
         .await
         .unwrap();
-    let got: Vec<(&str, &str, i64, Option<&str>)> = failures
+    let got: Vec<(&str, &str, i64, Option<&str>, bool)> = failures
         .iter()
-        .map(|f| (f.run.0.as_str(), f.step.0.as_str(), f.at.0, f.by.as_deref()))
+        .map(|f| {
+            (
+                f.run.0.as_str(),
+                f.step.0.as_str(),
+                f.at.0,
+                f.by.as_deref(),
+                f.expired,
+            )
+        })
         .collect();
     assert_eq!(
         got,
         vec![
-            ("r-web", "approve", 100, Some("bob")),
-            ("r-globex", "approve", 50, None),
+            ("r-web", "approve", 100, Some("bob"), false),
+            ("r-globex", "approve", 50, None, true),
         ]
     );
     let rejected = &failures[0];

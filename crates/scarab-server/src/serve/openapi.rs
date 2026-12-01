@@ -35,8 +35,8 @@ use crate::api::runs::create::{
     CreateRunRequest, CreateRunResponse, DispatchRequest, PipelineDto, StepDto,
 };
 use crate::api::runs::gate_lists::{
-    GateApprovalsDto, GatePluginDto, GateRejectionDto, GateRejectionsPage, GateRunDto, GateWaitDto,
-    GateWaitsPage,
+    GateApprovalsDto, GateFailureDto, GateFailureOutcome, GateFailuresPage, GatePluginDto,
+    GateRunDto, GateWaitDto, GateWaitsPage,
 };
 use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto, RejectGateRequest};
 use crate::api::runs::read::{
@@ -534,7 +534,7 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::catalog::pipeline_interface,
         api::runs::read::list_runs,
         api::runs::gate_lists::list_waiting_gates,
-        api::runs::gate_lists::list_rejected_gates,
+        api::runs::gate_lists::list_failed_gates,
         api::forge::repos::list_projects,
         api::runs::read::list_repo_runs,
         api::runs::read::get_run,
@@ -611,8 +611,9 @@ impl utoipa::Modify for StepUpResponses {
         GateWaitsPage,
         GateApprovalsDto,
         GatePluginDto,
-        GateRejectionDto,
-        GateRejectionsPage,
+        GateFailureDto,
+        GateFailureOutcome,
+        GateFailuresPage,
         StepServiceDto,
         AttemptDto,
         ServiceStatusDto,

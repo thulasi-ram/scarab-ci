@@ -176,7 +176,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ("POST", "/v1/runs", "run.create", "NG"),
     ("GET", "/v1/runs", "run.read", "READ"),
     ("GET", "/v1/gates/waiting", "run.read", "READ"),
-    ("GET", "/v1/gates/rejected", "run.read", "READ"),
+    ("GET", "/v1/gates/failed", "run.read", "READ"),
     ("GET", "/v1/runs/{id}", "run.read", "READ"),
     ("GET", "/v1/runs/{id}/events", "run.read", "READ"),
     ("GET", "/v1/runs/{id}/logs", "step.logs.read", "READ"),

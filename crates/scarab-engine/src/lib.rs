@@ -657,7 +657,9 @@ pub struct GateWait {
 /// `by` names who failed it: a person (the reject route, from a session or
 /// from a token or plugin installation acting for that person, `via`), a
 /// plugin answering its own gate (`plugin:<installation>`) or an external
-/// gate's token (`external:<step>`); `None` for an expiry.
+/// gate's token (`external:<step>`); `None` when the scheduler failed it:
+/// an expiry (`expired`), or a gate whose inputs did not render or whose
+/// release was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateFailure {
     pub run: RunId,
@@ -672,6 +674,9 @@ pub struct GateFailure {
     pub reason: Option<String>,
     pub by: Option<String>,
     pub via: Option<DelegationTrail>,
+    /// The wait outlived its `gate_expires_after`: a `GateExpired` for the
+    /// step was journalled with the verdict.
+    pub expired: bool,
     pub label: GateRunLabel,
 }
 

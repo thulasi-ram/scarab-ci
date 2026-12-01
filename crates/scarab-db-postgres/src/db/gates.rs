@@ -273,8 +273,16 @@ impl GateStore for PostgresDb {
     ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
         // The first two conditions are the predicate of
         // `events_gate_failed_idx`, written as it is so the planner uses it.
+        // An expiry's verdict is journalled with a `GateExpired` for its step
+        // at the same `at`, earlier in the Run's log (`gate_resolution_events`).
         let rows = sqlx::query(&format!(
-            "SELECT e.run_id, e.at, e.payload, s.step_key, s.gate_kind, {label}
+            "SELECT e.run_id, e.at, e.payload, s.step_key, s.gate_kind, {label},
+                    EXISTS (
+                      SELECT 1 FROM events x
+                      WHERE x.run_id = e.run_id AND x.seq < e.seq AND x.at = e.at
+                        AND x.payload->'GateExpired'->>'step'
+                            = e.payload->'GateResolved'->>'step'
+                    ) AS expired
              FROM events e
              JOIN runs r ON r.id = e.run_id
              LEFT JOIN step_runs s
@@ -321,6 +329,7 @@ impl GateStore for PostgresDb {
                 reason,
                 by,
                 via,
+                expired: r.get("expired"),
                 label: gate_run_label(&r),
             });
         }

@@ -537,7 +537,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/gates/rejected": {
+    "/v1/gates/failed": {
         parameters: {
             query?: never;
             header?: never;
@@ -545,13 +545,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The gates a person rejected in the Runs the caller may read, since
-         *     `since` (default 7 days ago, at most 30), newest first: who rejected
-         *     each, and, when a token or a plugin installation acted for that person,
-         *     which (`via`). `total`, `agent_total` and `latest_agent` cover the whole
+         * The gates a person rejected and the gates that expired in the Runs the
+         *     caller may read, since `since` (default 7 days ago, at most 30), newest
+         *     first: each one's `outcome`, who rejected it, and, when a token or a
+         *     plugin installation acted for that person, which (`via`). `total`,
+         *     `expired_total`, `agent_total` and `latest_agent` cover the whole
          *     window. Paged by a cursor.
          */
-        get: operations["list_rejected_gates"];
+        get: operations["list_failed_gates"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4275,6 +4276,77 @@ export interface components {
             /** @description What the plugin returns when it releases the gate. */
             outputs: components["schemas"]["GateFieldDto"][];
         };
+        /** @description One gate a person rejected, or that expired. */
+        GateFailureDto: components["schemas"]["GateRunDto"] & {
+            /** @description The wait's Attempt the rejection or expiry closed. */
+            attempt: string;
+            /** @description Who rejected it: the person's handle. Absent for an expiry. */
+            by?: string | null;
+            /**
+             * Format: int64
+             * @description When it failed (Unix ms).
+             */
+            failed_at: number;
+            /** @description The gate's step key, while the step is on record. */
+            key?: string | null;
+            /**
+             * @description As on a waiting gate: `manual`, `environment_approval`,
+             *     `fork_approval`, `timer`, `external` or `plugin`.
+             */
+            kind: string;
+            /**
+             * @description `rejected` (a person rejected it) or `expired` (nobody released it
+             *     within its `gate_expires_after`).
+             */
+            outcome: components["schemas"]["GateFailureOutcome"];
+            /** @description The reason given, or for an expiry the reason it records. */
+            reason?: string | null;
+            /** @description The gate's step id. */
+            step: string;
+            via?: null | components["schemas"]["DelegationTrailDto"];
+        };
+        /**
+         * @description How a listed failed gate ended: `rejected` by a person, or `expired`.
+         * @enum {string}
+         */
+        GateFailureOutcome: "rejected" | "expired";
+        /**
+         * @description A page of rejected and expired gates, newest first, and the window's
+         *     totals.
+         */
+        GateFailuresPage: {
+            /**
+             * Format: int32
+             * @description How many of those a token or a plugin installation rejected for a
+             *     person.
+             */
+            agent_total: number;
+            /**
+             * Format: int32
+             * @description How many of those expired.
+             */
+            expired_total: number;
+            gates: components["schemas"]["GateFailureDto"][];
+            latest_agent?: null | components["schemas"]["GateFailureDto"];
+            /** @description Pass as `after` for the next page; absent on the last. */
+            next?: string | null;
+            /**
+             * Format: int64
+             * @description The window's start (Unix ms).
+             */
+            since: number;
+            /**
+             * Format: int32
+             * @description How many gates were rejected or expired in the window, every page
+             *     together.
+             */
+            total: number;
+            /**
+             * @description The window held more failed gates than one request reads (1000): the
+             *     list and its totals cover the newest of them only.
+             */
+            truncated?: boolean;
+        };
         /** @description One input or output of a gate definition, with its type. */
         GateFieldDto: {
             name: string;
@@ -4305,58 +4377,6 @@ export interface components {
         GatePluginDto: {
             /** @description The plugin installation's name. */
             name: string;
-        };
-        /** @description One gate a person rejected. */
-        GateRejectionDto: components["schemas"]["GateRunDto"] & {
-            /** @description The wait's Attempt the rejection closed. */
-            attempt: string;
-            /** @description Who rejected it: the person's handle. */
-            by?: string | null;
-            /** @description The gate's step key, while the step is on record. */
-            key?: string | null;
-            /**
-             * @description As on a waiting gate: `manual`, `environment_approval`,
-             *     `fork_approval`, `timer`, `external` or `plugin`.
-             */
-            kind: string;
-            /** @description The reason given. */
-            reason?: string | null;
-            /**
-             * Format: int64
-             * @description When it was rejected (Unix ms).
-             */
-            rejected_at: number;
-            /** @description The gate's step id. */
-            step: string;
-            via?: null | components["schemas"]["DelegationTrailDto"];
-        };
-        /** @description A page of rejected gates, newest first, and the window's totals. */
-        GateRejectionsPage: {
-            /**
-             * Format: int32
-             * @description How many of those a token or a plugin installation rejected for a
-             *     person.
-             */
-            agent_total: number;
-            gates: components["schemas"]["GateRejectionDto"][];
-            latest_agent?: null | components["schemas"]["GateRejectionDto"];
-            /** @description Pass as `after` for the next page; absent on the last. */
-            next?: string | null;
-            /**
-             * Format: int64
-             * @description The window's start (Unix ms).
-             */
-            since: number;
-            /**
-             * Format: int32
-             * @description How many gates were rejected in the window, every page together.
-             */
-            total: number;
-            /**
-             * @description The window held more failed gates than one request reads (1000): the
-             *     list and its totals cover the newest of them only.
-             */
-            truncated?: boolean;
         };
         /** @description How a gate's wait resolved: its `GateResolved` journal entry. */
         GateResolutionDto: {
@@ -8280,14 +8300,14 @@ export interface operations {
             };
         };
     };
-    list_rejected_gates: {
+    list_failed_gates: {
         parameters: {
             query?: {
                 /** @description Only this org's gates. Must not be empty. */
                 org?: string;
                 /**
-                 * @description The window's start (Unix ms): rejections at or after it. Default 7
-                 *     days ago; at most 30 days ago.
+                 * @description The window's start (Unix ms): gates that failed at or after it.
+                 *     Default 7 days ago; at most 30 days ago.
                  */
                 since?: number;
                 /** @description The `next` cursor of the previous page. */
@@ -8301,13 +8321,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description a page of rejected gates and the window's totals */
+            /** @description a page of rejected and expired gates and the window's totals */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GateRejectionsPage"];
+                    "application/json": components["schemas"]["GateFailuresPage"];
                 };
             };
             /** @description `org` present but empty, `since` more than 30 days ago, or a bad cursor */

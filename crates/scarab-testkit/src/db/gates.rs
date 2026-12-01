@@ -261,6 +261,11 @@ impl InMemoryState {
                 continue;
             }
             let rec = self.steps.get(&(e.run.clone(), step.clone()));
+            let expired = self.events.iter().any(|x| {
+                x.run == e.run
+                    && x.at == e.at
+                    && matches!(&x.kind, scarab_engine::EventPayload::GateExpired { step: s } if s == step)
+            });
             out.push(scarab_engine::GateFailure {
                 run: e.run.clone(),
                 step: step.clone(),
@@ -271,6 +276,7 @@ impl InMemoryState {
                 reason: reason.clone(),
                 by: by.clone(),
                 via: via.clone(),
+                expired,
                 label,
             });
         }

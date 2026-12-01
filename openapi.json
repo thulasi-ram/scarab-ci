@@ -1008,13 +1008,13 @@
         ]
       }
     },
-    "/v1/gates/rejected": {
+    "/v1/gates/failed": {
       "get": {
         "tags": [
           "api::runs::gate_lists"
         ],
-        "summary": "The gates a person rejected in the Runs the caller may read, since\n`since` (default 7 days ago, at most 30), newest first: who rejected\neach, and, when a token or a plugin installation acted for that person,\nwhich (`via`). `total`, `agent_total` and `latest_agent` cover the whole\nwindow. Paged by a cursor.",
-        "operationId": "list_rejected_gates",
+        "summary": "The gates a person rejected and the gates that expired in the Runs the\ncaller may read, since `since` (default 7 days ago, at most 30), newest\nfirst: each one's `outcome`, who rejected it, and, when a token or a\nplugin installation acted for that person, which (`via`). `total`,\n`expired_total`, `agent_total` and `latest_agent` cover the whole\nwindow. Paged by a cursor.",
+        "operationId": "list_failed_gates",
         "parameters": [
           {
             "name": "org",
@@ -1028,7 +1028,7 @@
           {
             "name": "since",
             "in": "query",
-            "description": "The window's start (Unix ms): rejections at or after it. Default 7\ndays ago; at most 30 days ago.",
+            "description": "The window's start (Unix ms): gates that failed at or after it.\nDefault 7 days ago; at most 30 days ago.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -1058,11 +1058,11 @@
         ],
         "responses": {
           "200": {
-            "description": "a page of rejected gates and the window's totals",
+            "description": "a page of rejected and expired gates and the window's totals",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GateRejectionsPage"
+                  "$ref": "#/components/schemas/GateFailuresPage"
                 }
               }
             }
@@ -12648,6 +12648,151 @@
           }
         }
       },
+      "GateFailureDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GateRunDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "step",
+              "kind",
+              "attempt",
+              "outcome",
+              "failed_at"
+            ],
+            "properties": {
+              "attempt": {
+                "type": "string",
+                "description": "The wait's Attempt the rejection or expiry closed."
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Who rejected it: the person's handle. Absent for an expiry."
+              },
+              "failed_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "When it failed (Unix ms)."
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The gate's step key, while the step is on record."
+              },
+              "kind": {
+                "type": "string",
+                "description": "As on a waiting gate: `manual`, `environment_approval`,\n`fork_approval`, `timer`, `external` or `plugin`."
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/GateFailureOutcome",
+                "description": "`rejected` (a person rejected it) or `expired` (nobody released it\nwithin its `gate_expires_after`)."
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The reason given, or for an expiry the reason it records."
+              },
+              "step": {
+                "type": "string",
+                "description": "The gate's step id."
+              },
+              "via": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DelegationTrailDto",
+                    "description": "When a token or a plugin installation rejected it for `by`, which.\nAbsent for a rejection from the person's own session and for an\nexpiry."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One gate a person rejected, or that expired."
+      },
+      "GateFailureOutcome": {
+        "type": "string",
+        "description": "How a listed failed gate ended: `rejected` by a person, or `expired`.",
+        "enum": [
+          "rejected",
+          "expired"
+        ]
+      },
+      "GateFailuresPage": {
+        "type": "object",
+        "description": "A page of rejected and expired gates, newest first, and the window's\ntotals.",
+        "required": [
+          "gates",
+          "since",
+          "total",
+          "expired_total",
+          "agent_total"
+        ],
+        "properties": {
+          "agent_total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of those a token or a plugin installation rejected for a\nperson.",
+            "minimum": 0
+          },
+          "expired_total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of those expired.",
+            "minimum": 0
+          },
+          "gates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GateFailureDto"
+            }
+          },
+          "latest_agent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GateFailureDto",
+                "description": "The newest of those, or null."
+              }
+            ]
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` for the next page; absent on the last."
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The window's start (Unix ms)."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many gates were rejected or expired in the window, every page\ntogether.",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The window held more failed gates than one request reads (1000): the\nlist and its totals cover the newest of them only."
+          }
+        }
+      },
       "GateFieldDto": {
         "type": "object",
         "description": "One input or output of a gate definition, with its type.",
@@ -12723,131 +12868,6 @@
           "name": {
             "type": "string",
             "description": "The plugin installation's name."
-          }
-        }
-      },
-      "GateRejectionDto": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/GateRunDto"
-          },
-          {
-            "type": "object",
-            "required": [
-              "step",
-              "kind",
-              "attempt",
-              "rejected_at"
-            ],
-            "properties": {
-              "attempt": {
-                "type": "string",
-                "description": "The wait's Attempt the rejection closed."
-              },
-              "by": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "Who rejected it: the person's handle."
-              },
-              "key": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "The gate's step key, while the step is on record."
-              },
-              "kind": {
-                "type": "string",
-                "description": "As on a waiting gate: `manual`, `environment_approval`,\n`fork_approval`, `timer`, `external` or `plugin`."
-              },
-              "reason": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "The reason given."
-              },
-              "rejected_at": {
-                "type": "integer",
-                "format": "int64",
-                "description": "When it was rejected (Unix ms)."
-              },
-              "step": {
-                "type": "string",
-                "description": "The gate's step id."
-              },
-              "via": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/components/schemas/DelegationTrailDto",
-                    "description": "When a token or a plugin installation rejected it for `by`, which.\nAbsent for a rejection from the person's own session."
-                  }
-                ]
-              }
-            }
-          }
-        ],
-        "description": "One gate a person rejected."
-      },
-      "GateRejectionsPage": {
-        "type": "object",
-        "description": "A page of rejected gates, newest first, and the window's totals.",
-        "required": [
-          "gates",
-          "since",
-          "total",
-          "agent_total"
-        ],
-        "properties": {
-          "agent_total": {
-            "type": "integer",
-            "format": "int32",
-            "description": "How many of those a token or a plugin installation rejected for a\nperson.",
-            "minimum": 0
-          },
-          "gates": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/GateRejectionDto"
-            }
-          },
-          "latest_agent": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/GateRejectionDto",
-                "description": "The newest of those, or null."
-              }
-            ]
-          },
-          "next": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pass as `after` for the next page; absent on the last."
-          },
-          "since": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The window's start (Unix ms)."
-          },
-          "total": {
-            "type": "integer",
-            "format": "int32",
-            "description": "How many gates were rejected in the window, every page together.",
-            "minimum": 0
-          },
-          "truncated": {
-            "type": "boolean",
-            "description": "The window held more failed gates than one request reads (1000): the\nlist and its totals cover the newest of them only."
           }
         }
       },
