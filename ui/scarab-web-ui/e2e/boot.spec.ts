@@ -32,3 +32,21 @@ test("app boots at / and renders the dashboard with no console errors", async ({
   // fails the test on the boot-breakage escape class.
   expect(errors).toEqual([]);
 });
+
+test("a guessed repository tab address moves to the tab; any other unmatched address says not found", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+
+  // The repository's tabs live in the query.
+  await page.goto("/acme/scarab/settings");
+  await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
+
+  // Not a tab, and deeper than any route: a page that says so, never blank.
+  for (const path of ["/acme/scarab/nope", "/acme/scarab/runs/x/extra", "/a/b/c/d/e"]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { name: /Page not found/ })).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});

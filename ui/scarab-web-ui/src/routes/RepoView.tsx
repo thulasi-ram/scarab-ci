@@ -161,6 +161,11 @@ const TABS: [Tab, string][] = [
   ["settings", "Settings"],
 ];
 
+/** Whether `t` names one of the repository page's tabs (`?tab=`). */
+export function isRepoTab(t: string): t is Tab {
+  return TABS.some(([k]) => k === t);
+}
+
 // A run is "live" (still accruing wall time) until it reaches a terminal status.
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "dead_lettered"]);
 const isLive = (status: string) => !TERMINAL.has(status);
@@ -224,7 +229,7 @@ export default function RepoView() {
   const [search, setSearch] = useSearchParams();
   const tab = (): Tab => {
     const t = one(search.tab);
-    return TABS.some(([k]) => k === t) ? (t as Tab) : "runs";
+    return isRepoTab(t) ? t : "runs";
   };
   // A tab switch is a navigation (pushes history, so Back returns to the
   // previous tab); a filter tweak replaces the entry so Back doesn't replay
