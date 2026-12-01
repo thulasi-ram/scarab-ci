@@ -678,7 +678,7 @@ impl<'a> Scheduler<'a> {
     /// End `Failed` every run left mid-creation longer than the bound
     /// (git-bug ccbf7fe). A server that stops between
     /// [`RunCreationStore::begin_run_creation`](crate::stores::RunCreationStore::begin_run_creation) and its finish or fail leaves the run
-    /// `Pending` and out of [`Db::active_runs`]: nothing schedules it, and its
+    /// `Pending` and out of [`RunStore::active_runs`](crate::stores::RunStore::active_runs): nothing schedules it, and its
     /// rerun and gate actions refuse it. Leader-only, so replicas do not race
     /// on the same run; idempotent, because a failed run is no longer
     /// `Pending` and a lost CAS ([`DbError::Conflict`]) means a peer — or the

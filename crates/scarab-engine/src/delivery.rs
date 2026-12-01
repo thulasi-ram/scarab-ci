@@ -174,7 +174,7 @@ pub struct HeadQuery {
 }
 
 /// Run creation (ADR-0083): a Run's first row, the creation that keeps it
-/// out of [`active_runs`](crate::Db::active_runs) until it
+/// out of [`active_runs`](crate::stores::RunStore::active_runs) until it
 /// finishes, a webhook delivery's outcome for each Pipeline file, and the
 /// refused creations.
 #[async_trait]
@@ -190,7 +190,7 @@ pub trait RunCreationStore: Send + Sync {
     ) -> Result<(), DbError>;
 
     /// Create a new run in `Pending`, as [`create_run`](RunCreationStore::create_run) does,
-    /// but left out of [`active_runs`](Db::active_runs) until
+    /// but left out of [`active_runs`](crate::stores::RunStore::active_runs) until
     /// [`finish_run_creation`](RunCreationStore::finish_run_creation). For a caller that
     /// writes the run's params, policy and steps in separate calls: a
     /// scheduler tick between two of them would otherwise admit the run half
@@ -207,7 +207,7 @@ pub trait RunCreationStore: Send + Sync {
     ) -> Result<(), DbError>;
 
     /// Make a run from [`begin_run_creation`](RunCreationStore::begin_run_creation) visible
-    /// to [`active_runs`](Db::active_runs): a compare-and-set on a run still
+    /// to [`active_runs`](crate::stores::RunStore::active_runs): a compare-and-set on a run still
     /// creating, still `Pending` and not replaced (ADR-0083 §4). `false` when
     /// the run was ended (the creation sweep, a failed write) or replaced by
     /// a redelivery while it was being written: nothing changes, and the

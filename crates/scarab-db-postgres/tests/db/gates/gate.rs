@@ -9,7 +9,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    record_gate_approval, release_gate, Db, EventPayload, RunId, RunStatus, Scheduler, StepId,
+    record_gate_approval, release_gate, EventPayload, RunId, RunStatus, Scheduler, StepId,
     StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor};

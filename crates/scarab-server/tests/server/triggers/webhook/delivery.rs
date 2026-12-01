@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use tower::ServiceExt;
 
-use scarab_engine::Db;
+use scarab_engine::stores::*;
 use scarab_server::router;
 use scarab_testkit::{FakeForge, InMemoryDb};
 

@@ -751,7 +751,7 @@ const TERMINAL_STREAMS: &str = "(SELECT count(*) FROM log_streams s
 /// The guarded run-status CAS on any executor: `true` iff the row was in
 /// `from` and is now `to`. Zero rows means a concurrent/duplicate writer
 /// already moved it. Moving a run OUT of a terminal status (a reopen) bumps
-/// its `reopen_generation` ([`Db::run_reopen_generation`]) and clears its
+/// its `reopen_generation` ([`RunStore::run_reopen_generation`](scarab_engine::stores::RunStore::run_reopen_generation)) and clears its
 /// `superseded_by` ([`AdmissionStore::set_run_superseded_by`](scarab_engine::stores::AdmissionStore::set_run_superseded_by)) in the same write.
 async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,

@@ -127,7 +127,14 @@ pub trait Db:
     + AdmissionStore
     + RunFactStore
     + StepStore
+    + RunStore
 {
+}
+
+/// Runs: each Run's status and guarded transitions, the run lists the API
+/// reads, and the Run's shared services.
+#[async_trait]
+pub trait RunStore: Send + Sync {
     /// Create the durable [`RunService`] row for a shared service (ADR-0058),
     /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
     /// a re-create (crash resume, re-tick) is a no-op, never a second instance.
@@ -176,15 +183,15 @@ pub trait Db:
     /// rerun or retry of a settled run); `0` for a run never reopened, or
     /// unknown. The guarded run-status CAS bumps it in the same write that
     /// moves the run out of a terminal status
-    /// ([`record_transition`](Db::record_transition),
-    /// [`commit_run_transition`](Db::commit_run_transition)).
+    /// ([`record_transition`](RunStore::record_transition),
+    /// [`commit_run_transition`](RunStore::commit_run_transition)).
     ///
     /// Outbox idempotency keys are unique forever, so a status post that
     /// may recur on one run — the second `Succeeded` after a `Failed` rerun
     /// — is keyed to this generation (red team A7), and carries it, so the
     /// forge-status drainer can drop a redelivered post an older generation
     /// left behind (red team R2-E5). A run transition commits only against
-    /// the generation its caller read ([`commit_run_transition`](Db::commit_run_transition)),
+    /// the generation its caller read ([`commit_run_transition`](RunStore::commit_run_transition)),
     /// so the generation a post names is the one its transition happened in.
     async fn run_reopen_generation(&self, run: &RunId) -> Result<u64, DbError>;
 
@@ -235,8 +242,8 @@ pub trait Db:
 
     /// One run transition as ONE commit (review correctness F4, the run-level
     /// residual of git-bug 586187a): the guarded `from → to` CAS (exactly
-    /// [`record_transition`](Db::record_transition), and ALSO requiring the
-    /// run's [`reopen generation`](Db::run_reopen_generation) still to be
+    /// [`record_transition`](RunStore::record_transition), and ALSO requiring the
+    /// run's [`reopen generation`](RunStore::run_reopen_generation) still to be
     /// `generation`, the one the caller read — so a run cancelled, rerun and
     /// back in `from` between the read and the commit is a
     /// [`DbError::Conflict`], never a status post or intent keyed to a

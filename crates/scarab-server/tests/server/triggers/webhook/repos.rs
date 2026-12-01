@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use scarab_engine::Db;
+use scarab_engine::stores::*;
 use scarab_testkit::{FakeForge, InMemoryDb};
 
 use crate::triggers::webhook::{

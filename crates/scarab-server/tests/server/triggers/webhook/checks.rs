@@ -8,7 +8,6 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 use scarab_engine::stores::*;
-use scarab_engine::Db;
 use scarab_forge::ForgePort;
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeForge, InMemoryDb, InMemoryObjectStore};

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, ConcurrencyPolicy, Db, DbError, EventKind, FailureKind,
-    LogChunkMeta, OutboxId, OutboxMessage, RunId, RunStatus, RunSummary, ServiceStatus, StepId,
-    StepRun, StepSpec, StepStatus, Timestamp,
+    LogChunkMeta, OutboxId, OutboxMessage, RunId, RunStatus, ServiceStatus, StepId, StepRun,
+    StepSpec, StepStatus, Timestamp,
 };
 
 use crate::clock::FakeClock;
@@ -27,6 +27,7 @@ mod logs;
 mod retention;
 mod run_creation;
 mod run_facts;
+mod runs;
 mod steps;
 mod store;
 
@@ -73,11 +74,6 @@ fn holds_leader_term(st: &InMemoryState, leader: &LeaderTerm) -> Result<(), DbEr
         Some((owner, _, term)) if owner == leader.owner() && *term == leader.term() => Ok(()),
         _ => Err(DbError::NotLeader),
     }
-}
-
-/// [`holds_leader_term`] when the write is a leader's; a no-op otherwise.
-fn holds_leader_term_if(st: &InMemoryState, leader: Option<&LeaderTerm>) -> Result<(), DbError> {
-    leader.map_or(Ok(()), |l| holds_leader_term(st, l))
 }
 
 // ---------------------------------------------------------------------------
@@ -177,72 +173,6 @@ struct AttemptEvidenceRec {
     workspace_input_steps: Option<Vec<StepId>>,
 }
 
-/// Build a [`RunSummary`] from the in-memory state, projecting the stored
-/// origin facts — the fake's counterpart to the postgres `run_summary_from_row`.
-/// The fake has no clock at transition time, so duration is reported as zero
-/// (`updated_at == created_at`).
-fn fake_run_summary(st: &InMemoryState, run: &RunId, status: RunStatus) -> RunSummary {
-    let created = st.run_created.get(run).copied().unwrap_or(Timestamp(0));
-    // Ordered by when each moved to `Failed`, then by id, as Postgres orders
-    // by `step_runs.updated_at`.
-    let mut failed: Vec<(u64, StepId)> =
-        if matches!(status, RunStatus::Failed | RunStatus::DeadLettered) {
-            st.steps
-                .iter()
-                .filter(|((r, _), rec)| r == run && rec.status == Some(StepStatus::Failed))
-                .map(|((_, step), rec)| (rec.status_changed, step.clone()))
-                .collect()
-        } else {
-            Vec::new()
-        };
-    failed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1 .0.cmp(&b.1 .0)));
-    let environment_approval_gates: Vec<StepId> =
-        match (status, st.run_deploy.contains_key(run), st.run_ir.get(run)) {
-            (RunStatus::Suspended, true, Some(ir)) => ir["steps"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|s| {
-                    s["gate"] == "manual"
-                        && s["environment_approval_gate"] != serde_json::Value::Bool(false)
-                        && !s["origin"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|o| o["kind"] == scarab_pipeline::FORK_RUN_APPROVAL_GATE_KIND)
-                })
-                .filter_map(|s| s["id"].as_str().map(|id| StepId(id.to_string())))
-                .collect(),
-            _ => Vec::new(),
-        };
-    let origin = st.run_origin.get(run);
-    RunSummary {
-        run: run.clone(),
-        status,
-        created_at: created,
-        updated_at: created,
-        tenant: st.run_tenant.get(run).cloned(),
-        trigger_kind: origin.map(|o| o.0.clone()),
-        actor: origin.and_then(|o| o.1.clone()),
-        git_ref: origin.and_then(|o| o.2.clone()),
-        sha: origin.and_then(|o| o.3.clone()),
-        pr_number: origin.and_then(|o| o.4),
-        pr_base: origin.and_then(|o| o.5.clone()),
-        pr_head: origin.and_then(|o| o.6.clone()),
-        run_number: st.run_number.get(run).copied(),
-        pipeline: st.run_pipeline.get(run).cloned(),
-        trigger_title: st.run_trigger_title.get(run).cloned(),
-        environment: st.run_deploy.get(run).map(|d| d.environment.clone()),
-        deploy: st.deploy_runs.contains_key(run),
-        replaced_by: (status == RunStatus::Cancelled)
-            .then(|| st.run_superseded_by.get(run).cloned())
-            .flatten(),
-        failed_step: failed.first().map(|(_, step)| step.clone()),
-        failed_steps: failed.len() as u32,
-        environment_approval_gates,
-    }
-}
-
 /// One webhook delivery row (mirrors `webhook_deliveries`, ADR-0083 §7).
 struct DeliveryRow {
     at: i64,
@@ -259,7 +189,7 @@ struct InMemoryState {
     events: Vec<EventKind>,
     /// Current run statuses — the "state table" the real store keeps.
     runs: HashMap<RunId, RunStatus>,
-    /// Per-run reopen generation ([`Db::run_reopen_generation`]); absent = 0.
+    /// Per-run reopen generation ([`RunStore::run_reopen_generation`](scarab_engine::stores::RunStore::run_reopen_generation)); absent = 0.
     run_reopen_generations: HashMap<RunId, u64>,
     /// Compiled IR stored per run (self-describing runs, ADR-0022).
     run_ir: HashMap<RunId, serde_json::Value>,

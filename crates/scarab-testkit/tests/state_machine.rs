@@ -9,8 +9,7 @@
 
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Clock, Db, DbError, EventPayload, FailureKind, Run, RunId, RunStatus, StepId, StepRun,
-    StepStatus,
+    Clock, DbError, EventPayload, FailureKind, Run, RunId, RunStatus, StepId, StepRun, StepStatus,
 };
 use scarab_testkit::{FakeClock, InMemoryDb};
 

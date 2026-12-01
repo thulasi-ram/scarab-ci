@@ -8,7 +8,7 @@ use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState};
 use scarab_engine::stores::*;
-use scarab_engine::{Db, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp};
+use scarab_engine::{RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp};
 use scarab_testkit::{FakeClock, FakeExecutor};
 
 fn spec() -> StepSpec {

@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use scarab_engine::stores::*;
-use scarab_engine::{Db, EventPayload, RunId};
+use scarab_engine::{EventPayload, RunId};
 use scarab_forge::{PullRequestOrigin, RepoRef};
 use scarab_project::EnvironmentProtectionRules;
 use scarab_server::{dispatch_run, AdmissionPorts, DispatchError, DispatchKind};

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
-use scarab_engine::{Clock, Db, EventPayload, RunId, RunStatus, Scheduler, StepStatus};
+use scarab_engine::{Clock, EventPayload, RunId, RunStatus, Scheduler, StepStatus};
 use scarab_forge::RepoRef;
 use scarab_server::{dispatch_run, DispatchKind};
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb};

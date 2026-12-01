@@ -4,7 +4,7 @@
 
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
-use scarab_engine::{Db, RunId, RunStatus, RunSummary, Scheduler};
+use scarab_engine::{RunId, RunStatus, RunSummary, Scheduler};
 use scarab_forge::{Event, RepoRef};
 use scarab_server::followups::drain_followups;
 use scarab_server::{trigger_run_from_event, trigger_runs_from_event, AdmissionPorts};

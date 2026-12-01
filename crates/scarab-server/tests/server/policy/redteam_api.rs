@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use scarab_engine::Db;
+use scarab_engine::stores::*;
 use scarab_forge::{Event, RepoRef};
 use scarab_identity::{Role, Scope};
 use scarab_policy::decision::{DecisionOutcome, PolicyDecision};

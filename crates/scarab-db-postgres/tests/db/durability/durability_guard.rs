@@ -22,8 +22,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Db, EventPayload, FailureKind, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
-    Timestamp,
+    EventPayload, FailureKind, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor};
 

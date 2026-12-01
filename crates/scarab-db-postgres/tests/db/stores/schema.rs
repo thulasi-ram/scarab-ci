@@ -7,8 +7,8 @@ use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, Db, DbError, EventPayload, FailureKind, Run, RunId,
-    RunStatus, StepId, StepStatus, Timestamp, EVENT_VERSION,
+    Attempt, AttemptId, AttemptOutcome, DbError, EventPayload, FailureKind, Run, RunId, RunStatus,
+    StepId, StepStatus, Timestamp, EVENT_VERSION,
 };
 use sqlx::Row;
 

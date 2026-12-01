@@ -5,7 +5,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
-use scarab_engine::{Db, RunId, RunStatus, Timestamp};
+use scarab_engine::{RunId, RunStatus, Timestamp};
 
 #[tokio::test]
 async fn list_runs_orders_newest_first_and_honors_limit() {
