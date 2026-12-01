@@ -309,9 +309,9 @@ pub trait RunStore: Send + Sync {
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
 }
 
-/// A Run's facts, each written once at creation and read for the life of
-/// the Run: its compiled IR, parameters, event values, deploy context,
-/// tenant, run number, origin, Pipeline and Headline.
+/// A Run's facts, set when the Run is created and read for the rest of its
+/// life: its compiled IR, parameters, event values, deploy context, tenant,
+/// run number, origin, Pipeline and Headline.
 #[async_trait]
 pub trait RunFactStore: Send + Sync {
     /// Store the compiled Pipeline IR on a run so it is self-describing (the
@@ -766,6 +766,8 @@ pub trait StepStore: Send + Sync {
     /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
     /// an operator sees WHY, not just which retry policy applied; `None` writes
     /// NULL (the class alone is the whole story).
+    ///
+    /// [`AttemptOutcome::Failed`]: crate::AttemptOutcome::Failed
     async fn set_attempt_failure(
         &self,
         run: &RunId,
@@ -780,6 +782,8 @@ pub trait StepStore: Send + Sync {
     /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](Self::set_attempt_failure)
     /// does not cover. `Failed` is recorded through `set_attempt_failure` (which
     /// also carries the classification).
+    ///
+    /// [`AttemptOutcome`]: crate::AttemptOutcome
     async fn set_attempt_outcome(
         &self,
         run: &RunId,
@@ -1105,6 +1109,8 @@ pub trait GateStore: Send + Sync {
     /// with its inputs stored. Ordered by [`PendingGateKey`], those after
     /// `after`, at most `limit`. The org is the Run's tenant org: a Run with
     /// none is in no org's list.
+    ///
+    /// [`PendingGateKey`]: crate::PendingGateKey
     async fn pending_plugin_gates(
         &self,
         org: &str,
