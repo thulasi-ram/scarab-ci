@@ -8,114 +8,98 @@ use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, DbError, EventKind, RunId, StepId, StepStatus, Timestamp,
 };
 
-use super::{
-    attempt_number, attempt_order_key, holds_leader_term, resolve_gate_wait_locked, InMemoryDb,
-};
+use super::{attempt_number, attempt_order_key, InMemoryDb, InMemoryState};
 
-#[async_trait]
-impl GateStore for InMemoryDb {
-    async fn set_step_gate(
-        &self,
+impl InMemoryState {
+    fn set_step_gate(
+        &mut self,
         run: &RunId,
         step: &StepId,
         kind: &str,
         timer_seconds: Option<i64>,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) {
+        if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
             rec.gate_kind = Some(kind.to_string());
             rec.gate_timer_seconds = timer_seconds;
         }
         Ok(())
     }
 
-    async fn gate_timer_seconds(&self, run: &RunId, step: &StepId) -> Result<Option<i64>, DbError> {
+    fn gate_timer_seconds(&self, run: &RunId, step: &StepId) -> Result<Option<i64>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.gate_timer_seconds))
     }
 
-    async fn set_gate_releaser(
-        &self,
+    fn set_gate_releaser(
+        &mut self,
         run: &RunId,
         step: &StepId,
         releaser: &str,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) {
+        if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
             rec.gate_releaser = Some(releaser.to_string());
         }
         Ok(())
     }
 
-    async fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+    fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.gate_releaser.clone()))
     }
 
-    async fn set_gate_wait_inputs(
-        &self,
+    fn set_gate_wait_inputs(
+        &mut self,
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         inputs: &serde_json::Value,
     ) -> Result<bool, DbError> {
-        let mut st = self.state.lock().unwrap();
-        holds_leader_term(&st, leader)?;
-        let running = st
+        self.holds_leader_term(leader)?;
+        let running = self
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.attempts.iter().find(|a| &a.id == attempt))
             .is_some_and(|a| a.outcome == AttemptOutcome::Running);
         let key = (run.clone(), step.clone(), attempt.clone());
-        if !running || st.gate_inputs.contains_key(&key) {
+        if !running || self.gate_inputs.contains_key(&key) {
             return Ok(false);
         }
-        st.gate_inputs.insert(key, inputs.clone());
+        self.gate_inputs.insert(key, inputs.clone());
         Ok(true)
     }
 
-    async fn gate_wait_inputs(
+    fn gate_wait_inputs(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
     ) -> Result<Option<serde_json::Value>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .gate_inputs
             .get(&(run.clone(), step.clone(), attempt.clone()))
             .cloned())
     }
 
-    async fn set_gate_wait_note(
-        &self,
+    fn set_gate_wait_note(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         note: &str,
         at: Timestamp,
     ) -> Result<bool, DbError> {
-        let mut st = self.state.lock().unwrap();
-        let running = st
+        let running = self
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.attempts.iter().find(|a| &a.id == attempt))
             .is_some_and(|a| a.outcome == AttemptOutcome::Running);
         if running {
-            st.gate_notes.insert(
+            self.gate_notes.insert(
                 (run.clone(), step.clone(), attempt.clone()),
                 (note.to_string(), at),
             );
@@ -123,32 +107,28 @@ impl GateStore for InMemoryDb {
         Ok(running)
     }
 
-    async fn gate_wait_note(
+    fn gate_wait_note(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
     ) -> Result<Option<(String, Timestamp)>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .gate_notes
             .get(&(run.clone(), step.clone(), attempt.clone()))
             .cloned())
     }
 
-    async fn pending_plugin_gates(
+    fn pending_plugin_gates(
         &self,
         org: &str,
         releaser: &str,
         after: Option<&scarab_engine::PendingGateKey>,
         limit: u32,
     ) -> Result<Vec<scarab_engine::PendingGateWait>, DbError> {
-        let st = self.state.lock().unwrap();
         let mut out: Vec<scarab_engine::PendingGateWait> = Vec::new();
-        for ((run, step), rec) in &st.steps {
-            if st.run_tenant.get(run).map(|(o, _)| o.as_str()) != Some(org)
+        for ((run, step), rec) in &self.steps {
+            if self.run_tenant.get(run).map(|(o, _)| o.as_str()) != Some(org)
                 || rec.gate_kind.as_deref() != Some("plugin")
                 || rec.gate_releaser.as_deref() != Some(releaser)
                 || rec.status != Some(StepStatus::Pending)
@@ -160,7 +140,7 @@ impl GateStore for InMemoryDb {
                 .iter()
                 .filter(|a| a.outcome == AttemptOutcome::Running)
             {
-                let Some(inputs) = st
+                let Some(inputs) = self
                     .gate_inputs
                     .get(&(run.clone(), step.clone(), a.id.clone()))
                 else {
@@ -183,8 +163,8 @@ impl GateStore for InMemoryDb {
             .collect())
     }
 
-    async fn open_gate_wait(
-        &self,
+    fn open_gate_wait(
+        &mut self,
         leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
@@ -192,9 +172,8 @@ impl GateStore for InMemoryDb {
         at: Timestamp,
     ) -> Result<Option<Attempt>, DbError> {
         // One lock = the Postgres transaction with the step row locked.
-        let mut st = self.state.lock().unwrap();
-        holds_leader_term(&st, leader)?;
-        let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) else {
+        self.holds_leader_term(leader)?;
+        let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {
             return Ok(None);
         };
         if rec.status != Some(StepStatus::Pending) {
@@ -217,7 +196,7 @@ impl GateStore for InMemoryDb {
             outcome: AttemptOutcome::Running,
         };
         rec.attempts.push(attempt.clone());
-        st.events.push(EventKind {
+        self.events.push(EventKind {
             version: scarab_engine::EVENT_VERSION,
             run: run.clone(),
             kind: scarab_engine::EventPayload::AttemptStarted {
@@ -228,6 +207,101 @@ impl GateStore for InMemoryDb {
         });
         Ok(Some(attempt))
     }
+}
+
+#[async_trait]
+impl GateStore for InMemoryDb {
+    async fn set_step_gate(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        kind: &str,
+        timer_seconds: Option<i64>,
+    ) -> Result<(), DbError> {
+        self.state().set_step_gate(run, step, kind, timer_seconds)
+    }
+
+    async fn gate_timer_seconds(&self, run: &RunId, step: &StepId) -> Result<Option<i64>, DbError> {
+        self.state().gate_timer_seconds(run, step)
+    }
+
+    async fn set_gate_releaser(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        releaser: &str,
+    ) -> Result<(), DbError> {
+        self.state().set_gate_releaser(run, step, releaser)
+    }
+
+    async fn gate_releaser(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+        self.state().gate_releaser(run, step)
+    }
+
+    async fn set_gate_wait_inputs(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        inputs: &serde_json::Value,
+    ) -> Result<bool, DbError> {
+        self.state()
+            .set_gate_wait_inputs(leader, run, step, attempt, inputs)
+    }
+
+    async fn gate_wait_inputs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<serde_json::Value>, DbError> {
+        self.state().gate_wait_inputs(run, step, attempt)
+    }
+
+    async fn set_gate_wait_note(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        note: &str,
+        at: Timestamp,
+    ) -> Result<bool, DbError> {
+        self.state()
+            .set_gate_wait_note(run, step, attempt, note, at)
+    }
+
+    async fn gate_wait_note(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<(String, Timestamp)>, DbError> {
+        self.state().gate_wait_note(run, step, attempt)
+    }
+
+    async fn pending_plugin_gates(
+        &self,
+        org: &str,
+        releaser: &str,
+        after: Option<&scarab_engine::PendingGateKey>,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::PendingGateWait>, DbError> {
+        self.state()
+            .pending_plugin_gates(org, releaser, after, limit)
+    }
+
+    async fn open_gate_wait(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        started_at: Timestamp,
+        at: Timestamp,
+    ) -> Result<Option<Attempt>, DbError> {
+        self.state()
+            .open_gate_wait(leader, run, step, started_at, at)
+    }
 
     async fn resolve_gate_wait(
         &self,
@@ -235,7 +309,6 @@ impl GateStore for InMemoryDb {
         step: &StepId,
         res: &scarab_engine::GateResolution,
     ) -> Result<Option<AttemptId>, DbError> {
-        let mut st = self.state.lock().unwrap();
-        Ok(resolve_gate_wait_locked(&mut st, run, step, res))
+        Ok(self.state().resolve_gate_wait(run, step, res))
     }
 }

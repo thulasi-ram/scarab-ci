@@ -5,104 +5,87 @@ use async_trait::async_trait;
 use scarab_engine::stores::EvidenceStore;
 use scarab_engine::{AttemptId, DbError, RunId, StepId, StepStatus, Timestamp};
 
-use super::{attempt_order_key, InMemoryDb};
+use super::{attempt_order_key, InMemoryDb, InMemoryState};
 
-#[async_trait]
-impl EvidenceStore for InMemoryDb {
-    async fn set_step_output(
-        &self,
+impl InMemoryState {
+    fn set_step_output(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         snapshot: &str,
         identity: Option<&str>,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        let rec = st
+        let rec = self
             .steps
             .get_mut(&(run.clone(), step.clone()))
             .ok_or(DbError::Conflict)?;
         rec.output = Some(snapshot.to_string());
         rec.output_identity = identity.map(str::to_string);
         rec.evidence_attempt = Some(attempt.clone());
-        st.attempt_evidence
+        self.attempt_evidence
             .entry((run.clone(), step.clone(), attempt.clone()))
             .or_default()
             .output = Some(snapshot.to_string());
         Ok(())
     }
 
-    async fn attempt_output(
+    fn attempt_output(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
     ) -> Result<Option<String>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .attempt_evidence
             .get(&(run.clone(), step.clone(), attempt.clone()))
             .and_then(|e| e.output.clone()))
     }
 
-    async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+    fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.output.clone()))
     }
 
-    async fn step_output_identity(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<Option<String>, DbError> {
+    fn step_output_identity(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
         // Same fallback the Postgres adapter does with COALESCE: no recorded
         // identity means compare by the root (ADR-0061 s8).
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.output_identity.clone().or_else(|| r.output.clone())))
     }
 
-    async fn set_step_results(
-        &self,
+    fn set_step_results(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         results: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        let rec = st
+        let rec = self
             .steps
             .get_mut(&(run.clone(), step.clone()))
             .ok_or(DbError::Conflict)?;
         rec.results = results.clone();
         rec.evidence_attempt = Some(attempt.clone());
-        st.attempt_evidence
+        self.attempt_evidence
             .entry((run.clone(), step.clone(), attempt.clone()))
             .or_default()
             .results = results.clone();
         Ok(())
     }
 
-    async fn ingest_attempt_results(
-        &self,
+    fn ingest_attempt_results(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         results: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        let rec = st
+        let rec = self
             .steps
             .get_mut(&(run.clone(), step.clone()))
             .ok_or(DbError::Conflict)?;
@@ -114,175 +97,142 @@ impl EvidenceStore for InMemoryDb {
         }
         rec.results = results.clone();
         rec.evidence_attempt = Some(attempt.clone());
-        st.attempt_evidence
+        self.attempt_evidence
             .entry((run.clone(), step.clone(), attempt.clone()))
             .or_default()
             .results = results.clone();
         Ok(())
     }
 
-    async fn attempt_results(
+    fn attempt_results(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
     ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .attempt_evidence
             .get(&(run.clone(), step.clone(), attempt.clone()))
             .map(|e| e.results.clone())
             .unwrap_or_default())
     }
 
-    async fn step_evidence_attempt(
+    fn step_evidence_attempt(
         &self,
         run: &RunId,
         step: &StepId,
     ) -> Result<Option<AttemptId>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.evidence_attempt.clone()))
     }
 
-    async fn set_attempt_consumed(
-        &self,
+    fn set_attempt_consumed(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         consumed: &std::collections::BTreeMap<String, String>,
     ) -> Result<(), DbError> {
-        self.state
-            .lock()
-            .unwrap()
-            .attempt_evidence
+        self.attempt_evidence
             .entry((run.clone(), step.clone(), attempt.clone()))
             .or_default()
             .consumed = consumed.clone();
         Ok(())
     }
 
-    async fn attempt_consumed(
+    fn attempt_consumed(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
     ) -> Result<std::collections::BTreeMap<String, String>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .attempt_evidence
             .get(&(run.clone(), step.clone(), attempt.clone()))
             .map(|e| e.consumed.clone())
             .unwrap_or_default())
     }
 
-    async fn set_attempt_workspace_input_steps(
-        &self,
+    fn set_attempt_workspace_input_steps(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
         steps: &[StepId],
     ) -> Result<(), DbError> {
-        self.state
-            .lock()
-            .unwrap()
-            .attempt_evidence
+        self.attempt_evidence
             .entry((run.clone(), step.clone(), attempt.clone()))
             .or_default()
             .workspace_input_steps = Some(steps.to_vec());
         Ok(())
     }
 
-    async fn attempt_workspace_input_steps(
+    fn attempt_workspace_input_steps(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
     ) -> Result<Option<Vec<StepId>>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .attempt_evidence
             .get(&(run.clone(), step.clone(), attempt.clone()))
             .and_then(|e| e.workspace_input_steps.clone()))
     }
 
-    async fn step_results(
+    fn step_results(
         &self,
         run: &RunId,
         step: &StepId,
     ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .map(|r| r.results.clone())
             .unwrap_or_default())
     }
 
-    async fn set_step_input(
-        &self,
+    fn set_step_input(
+        &mut self,
         run: &RunId,
         step: &StepId,
         signature: Option<&str>,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) {
+        if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
             rec.input = signature.map(|s| s.to_string());
         }
         Ok(())
     }
 
-    async fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+    fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.input.clone()))
     }
 
-    async fn set_step_inputs(
-        &self,
+    fn set_step_inputs(
+        &mut self,
         run: &RunId,
         step: &StepId,
         inputs: &[StepId],
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) {
+        if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
             rec.explicit_inputs = Some(inputs.to_vec());
         }
         Ok(())
     }
 
-    async fn step_inputs(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<Option<Vec<StepId>>, DbError> {
+    fn step_inputs(&self, run: &RunId, step: &StepId) -> Result<Option<Vec<StepId>>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .steps
             .get(&(run.clone(), step.clone()))
             .and_then(|r| r.explicit_inputs.clone()))
     }
 
-    async fn put_artifacts(
-        &self,
+    fn put_artifacts(
+        &mut self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
@@ -290,9 +240,8 @@ impl EvidenceStore for InMemoryDb {
         artifacts: &[scarab_engine::ArtifactMeta],
         at: Timestamp,
     ) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
         for a in artifacts {
-            st.artifacts.insert(
+            self.artifacts.insert(
                 (run.clone(), a.name.clone(), step.clone(), attempt.clone()),
                 scarab_engine::ArtifactRecord {
                     meta: a.clone(),
@@ -306,12 +255,8 @@ impl EvidenceStore for InMemoryDb {
         Ok(())
     }
 
-    async fn artifacts_of_run(
-        &self,
-        run: &RunId,
-    ) -> Result<Vec<scarab_engine::ArtifactRecord>, DbError> {
-        let st = self.state.lock().unwrap();
-        let mut out: Vec<_> = st
+    fn artifacts_of_run(&self, run: &RunId) -> Result<Vec<scarab_engine::ArtifactRecord>, DbError> {
+        let mut out: Vec<_> = self
             .artifacts
             .iter()
             .filter(|((r, _, _, _), _)| r == run)
@@ -325,5 +270,178 @@ impl EvidenceStore for InMemoryDb {
             ))
         });
         Ok(out)
+    }
+}
+
+#[async_trait]
+impl EvidenceStore for InMemoryDb {
+    async fn set_step_output(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        snapshot: &str,
+        identity: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.state()
+            .set_step_output(run, step, attempt, snapshot, identity)
+    }
+
+    async fn attempt_output(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<String>, DbError> {
+        self.state().attempt_output(run, step, attempt)
+    }
+
+    async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+        self.state().step_output(run, step)
+    }
+
+    async fn step_output_identity(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<String>, DbError> {
+        self.state().step_output_identity(run, step)
+    }
+
+    async fn set_step_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        results: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError> {
+        self.state().set_step_results(run, step, attempt, results)
+    }
+
+    async fn ingest_attempt_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        results: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError> {
+        self.state()
+            .ingest_attempt_results(run, step, attempt, results)
+    }
+
+    async fn attempt_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError> {
+        self.state().attempt_results(run, step, attempt)
+    }
+
+    async fn step_evidence_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<AttemptId>, DbError> {
+        self.state().step_evidence_attempt(run, step)
+    }
+
+    async fn set_attempt_consumed(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        consumed: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), DbError> {
+        self.state()
+            .set_attempt_consumed(run, step, attempt, consumed)
+    }
+
+    async fn attempt_consumed(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<std::collections::BTreeMap<String, String>, DbError> {
+        self.state().attempt_consumed(run, step, attempt)
+    }
+
+    async fn set_attempt_workspace_input_steps(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        steps: &[StepId],
+    ) -> Result<(), DbError> {
+        self.state()
+            .set_attempt_workspace_input_steps(run, step, attempt, steps)
+    }
+
+    async fn attempt_workspace_input_steps(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<Vec<StepId>>, DbError> {
+        self.state()
+            .attempt_workspace_input_steps(run, step, attempt)
+    }
+
+    async fn step_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError> {
+        self.state().step_results(run, step)
+    }
+
+    async fn set_step_input(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        signature: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.state().set_step_input(run, step, signature)
+    }
+
+    async fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+        self.state().step_input(run, step)
+    }
+
+    async fn set_step_inputs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        inputs: &[StepId],
+    ) -> Result<(), DbError> {
+        self.state().set_step_inputs(run, step, inputs)
+    }
+
+    async fn step_inputs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<Vec<StepId>>, DbError> {
+        self.state().step_inputs(run, step)
+    }
+
+    async fn put_artifacts(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        succeeded: bool,
+        artifacts: &[scarab_engine::ArtifactMeta],
+        at: Timestamp,
+    ) -> Result<(), DbError> {
+        self.state()
+            .put_artifacts(run, step, attempt, succeeded, artifacts, at)
+    }
+
+    async fn artifacts_of_run(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<scarab_engine::ArtifactRecord>, DbError> {
+        self.state().artifacts_of_run(run)
     }
 }

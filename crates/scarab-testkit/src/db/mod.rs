@@ -37,49 +37,39 @@ fn log_key(s: &scarab_engine::LogStreamId) -> (RunId, StepId, AttemptId) {
     (s.run.clone(), s.step.clone(), s.attempt.clone())
 }
 
-/// The stream's `log_streams` row, created from its stored rows when
-/// missing.
-fn mem_stream_row(
-    st: &mut InMemoryState,
-    key: &(RunId, StepId, AttemptId),
-    _now: Timestamp,
-) -> scarab_engine::LogStreamRow {
-    if let Some(s) = st.log_streams.get(key) {
-        return s.clone();
-    }
-    let rows = st.logs.get(key).map(Vec::as_slice).unwrap_or_default();
-    let row = scarab_engine::LogStreamRow {
-        next_seq: rows.iter().map(|c| c.seq + 1).max().unwrap_or(0),
-        byte_len: rows
-            .iter()
-            .map(|c| c.byte_offset + c.len)
-            .max()
-            .unwrap_or(0),
-        part_start_seq: 0,
-        state: scarab_engine::LogStreamState::Open,
-        pruned: false,
-        final_since: None,
-    };
-    st.log_streams.insert(key.clone(), row.clone());
-    row
-}
-
-/// The in-memory leader fence (git-bug aaf4e3e): `leader` still holds its
-/// lease term, or [`DbError::NotLeader`]. Called with the state lock held, so
-/// the check and the write after it are one step, as the postgres fenced
-/// transaction is, and a takeover (`lease`, under the same lock) is ordered
-/// before or after it, never between. There are no lock waits here, so a
-/// fenced write never times out ([`DbError::FenceTimeout`] is postgres-only).
-fn holds_leader_term(st: &InMemoryState, leader: &LeaderTerm) -> Result<(), DbError> {
-    match st.leases.get(leader.resource()) {
-        Some((owner, _, term)) if owner == leader.owner() && *term == leader.term() => Ok(()),
-        _ => Err(DbError::NotLeader),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // InMemoryDb — in-process durable store stand-in
 // ---------------------------------------------------------------------------
+
+/// The one-shot crash of [`InMemoryDb::fail_next_event_append`]: armed with
+/// a payload predicate, it fails the first event write that matches and is
+/// spent.
+#[derive(Default)]
+struct EventAppendFailure(Option<fn(&scarab_engine::EventPayload) -> bool>);
+
+impl EventAppendFailure {
+    fn arm(&mut self, matches: fn(&scarab_engine::EventPayload) -> bool) {
+        self.0 = Some(matches);
+    }
+
+    fn armed(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// `Err` when one of `events` matches the armed predicate (the write
+    /// fails, nothing may land), which spends it.
+    fn take(&mut self, events: &[EventKind]) -> Result<(), DbError> {
+        if let Some(matches) = self.0 {
+            if events.iter().any(|e| matches(&e.kind)) {
+                self.0 = None;
+                return Err(DbError::Other(
+                    "injected: event append failed (crash between CAS and journal)".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// One outbox row: the message plus its claim/dispatch flags.
 struct OutboxEntry {
@@ -350,7 +340,7 @@ struct InMemoryState {
     ///
     /// [`append_event`]: scarab_engine::stores::JournalStore::append_event
     /// [`commit_step_transition`]: scarab_engine::stores::StepStore::commit_step_transition
-    event_append_failure: Option<fn(&scarab_engine::EventPayload) -> bool>,
+    event_append_failure: EventAppendFailure,
     /// Test-only one-shot interleaving (slice b1-fix): when armed for a gate,
     /// the next [`close_running_attempt`] on it
     /// first resolves the gate (pass, unfenced, at the armed instant) — a
@@ -389,10 +379,7 @@ impl InMemoryDb {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         Self {
-            state: Mutex::new(InMemoryState {
-                log_store_epoch: epoch,
-                ..InMemoryState::default()
-            }),
+            state: Mutex::new(InMemoryState::new(epoch)),
             interleave: Mutex::new(None),
             clock: Mutex::new(None),
         }
@@ -404,6 +391,13 @@ impl InMemoryDb {
     /// on one database.
     pub fn use_clock(&self, clock: Arc<FakeClock>) {
         *self.clock.lock().unwrap() = Some(clock);
+    }
+
+    /// The state, locked. Take it after any
+    /// [`interleave_point`](Self::interleave_point): the hook calls back into
+    /// this store, and the lock is a std `Mutex`.
+    fn state(&self) -> std::sync::MutexGuard<'_, InMemoryState> {
+        self.state.lock().unwrap()
     }
 
     /// Now, unix ms, on the store's clock.
@@ -420,15 +414,7 @@ impl InMemoryDb {
     /// Let the lease of the try processing a delivery lapse (test seam,
     /// ADR-0083 §7): the next try of it takes the lease.
     pub fn expire_delivery_try(&self, forge: scarab_forge::ForgeKind, delivery_id: &str) {
-        if let Some(row) = self
-            .state
-            .lock()
-            .unwrap()
-            .webhook_deliveries
-            .get_mut(&(forge.as_str().to_string(), delivery_id.to_string()))
-        {
-            row.try_until = Some(i64::MIN);
-        }
+        self.state().expire_delivery_try(forge, delivery_id);
     }
 
     /// The delivery row of `delivery_id`, as `(unfinished, try held, pins)`,
@@ -438,12 +424,7 @@ impl InMemoryDb {
         forge: scarab_forge::ForgeKind,
         delivery_id: &str,
     ) -> Option<(bool, bool, Option<scarab_forge::DeliveryPins>)> {
-        self.state
-            .lock()
-            .unwrap()
-            .webhook_deliveries
-            .get(&(forge.as_str().to_string(), delivery_id.to_string()))
-            .map(|r| (r.unfinished, r.try_until.is_some(), r.pins.clone()))
+        self.state().delivery_row(forge, delivery_id)
     }
 
     /// Fail the next [`record_delivery_refusal`]
@@ -451,27 +432,23 @@ impl InMemoryDb {
     ///
     /// [`record_delivery_refusal`]: scarab_engine::stores::RunCreationStore::record_delivery_refusal
     pub fn fail_next_delivery_refusal(&self) {
-        self.state.lock().unwrap().delivery_refusal_failure = true;
+        self.state().fail_next_delivery_refusal();
     }
 
     /// The run that replaced `run`, if any (`runs.replaced_by`).
     pub fn replaced_by(&self, run: &RunId) -> Option<RunId> {
-        self.state.lock().unwrap().run_replaced_by.get(run).cloned()
+        self.state().replaced_by(run)
     }
 
     /// Record `unit` as running when the ledger was added (what migration
     /// 0099 writes to `log_legacy_units`): an earlier version launched it.
     pub fn seed_log_legacy_unit(&self, unit: &scarab_engine::LogStreamId) {
-        self.state
-            .lock()
-            .unwrap()
-            .log_legacy_units
-            .insert(log_key(unit));
+        self.state().seed_log_legacy_unit(unit);
     }
 
     /// The log store's epoch (`log_store_epoch.at`), ms.
     pub fn log_store_epoch(&self) -> i64 {
-        self.state.lock().unwrap().log_store_epoch
+        self.state().log_store_epoch()
     }
 
     /// Run `hook` to completion at the start of the next call of `method`
@@ -512,7 +489,7 @@ impl InMemoryDb {
 
     /// Seed a run's current status.
     pub fn seed_run(&self, run: &RunId, status: RunStatus) {
-        self.state.lock().unwrap().runs.insert(run.clone(), status);
+        self.state().seed_run(run, status);
     }
 
     /// Seed a step row with a status and optional launch spec.
@@ -523,12 +500,140 @@ impl InMemoryDb {
         status: StepStatus,
         spec: Option<StepSpec>,
     ) {
-        let mut st = self.state.lock().unwrap();
-        let key = match st.steps.get(&(run.clone(), step.clone())) {
+        self.state().seed_step(run, step, status, spec);
+    }
+
+    /// Seed steps as `Ready` (convenience for claim-based tests).
+    pub fn seed_ready(&self, steps: Vec<StepRun>) {
+        self.state().seed_ready(steps);
+    }
+
+    /// Arm a one-shot TOCTOU race (test seam for the ADR-0056 orphan fix): the
+    /// next [`record_step_transition`] targeting
+    /// `step` is rejected as a `Conflict` after the store flips `step` to
+    /// `Running` with a freshly-minted `attempt` — modelling a descendant that
+    /// raced into `Running` between a rerun's snapshot and its guarded re-arm.
+    ///
+    /// [`record_step_transition`]: scarab_engine::stores::StepStore::record_step_transition
+    pub fn arm_toctou_race(&self, step: &StepId, attempt: &AttemptId) {
+        self.state().arm_toctou_race(step, attempt);
+    }
+
+    /// Make `run` a **poison run** (test seam for ADR-0059 tick isolation): its
+    /// per-run reads — `superseded_by` (which the admit leg makes for every
+    /// Pending run) and `steps_of_run` (on the advance leg) — fail with a backend error until
+    /// [`heal_run`](Self::heal_run) clears it. Models the class of fault the
+    /// tick must isolate: one run that cannot be driven forward, for a reason
+    /// that has nothing to do with any other run.
+    pub fn poison_run(&self, run: &RunId) {
+        self.state().poison_run(run);
+    }
+
+    /// Arm a one-shot crash between a step's CAS and its journal (test seam
+    /// for git-bug 586187a): the next event write whose payload satisfies
+    /// `matches` fails. A store that writes the CAS and its events as one
+    /// unit loses both; one that writes them separately keeps the CAS and
+    /// loses the event — the crash-between window, constructed.
+    pub fn fail_next_event_append(&self, matches: fn(&scarab_engine::EventPayload) -> bool) {
+        self.state().fail_next_event_append(matches);
+    }
+
+    /// Whether a [`fail_next_event_append`](Self::fail_next_event_append)
+    /// is still armed — `false` once it fired.
+    pub fn event_append_failure_armed(&self) -> bool {
+        self.state().event_append_failure_armed()
+    }
+
+    /// Clear a [`poison_run`](Self::poison_run) injection — the transient case,
+    /// where a later tick simply succeeds.
+    pub fn heal_run(&self, run: &RunId) {
+        self.state().heal_run(run);
+    }
+
+    /// Arm a one-shot gate-resolve race (test seam for the b1-fix re-arm
+    /// ordering): the next [`close_running_attempt`]
+    /// targeting gate `step` is preceded, under the same lock, by a passing
+    /// unfenced [`resolve_gate_wait`] at `at` — a
+    /// release that landed between a rerun's snapshot (gate waiting) and its
+    /// supersede of that wait.
+    ///
+    /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
+    /// [`resolve_gate_wait`]: scarab_engine::stores::GateStore::resolve_gate_wait
+    pub fn arm_gate_resolve_race(&self, step: &StepId, at: Timestamp) {
+        self.state().arm_gate_resolve_race(step, at);
+    }
+}
+
+/// The numeric suffix of an attempt id `a{n}` (0 for any other shape).
+fn attempt_number(a: &Attempt) -> u64 {
+    a.id.0
+        .strip_prefix('a')
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// The store's state. Every read and write of a field goes through a
+/// method of this type: the test seams here, and each store's own methods in
+/// its child module. `InMemoryDb`'s methods lock it and call them.
+impl InMemoryState {
+    fn new(log_store_epoch: i64) -> Self {
+        Self {
+            log_store_epoch,
+            ..Self::default()
+        }
+    }
+
+    fn expire_delivery_try(&mut self, forge: scarab_forge::ForgeKind, delivery_id: &str) {
+        if let Some(row) = self
+            .webhook_deliveries
+            .get_mut(&(forge.as_str().to_string(), delivery_id.to_string()))
+        {
+            row.try_until = Some(i64::MIN);
+        }
+    }
+
+    fn delivery_row(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+    ) -> Option<(bool, bool, Option<scarab_forge::DeliveryPins>)> {
+        self.webhook_deliveries
+            .get(&(forge.as_str().to_string(), delivery_id.to_string()))
+            .map(|r| (r.unfinished, r.try_until.is_some(), r.pins.clone()))
+    }
+
+    fn fail_next_delivery_refusal(&mut self) {
+        self.delivery_refusal_failure = true;
+    }
+
+    fn replaced_by(&self, run: &RunId) -> Option<RunId> {
+        self.run_replaced_by.get(run).cloned()
+    }
+
+    fn seed_log_legacy_unit(&mut self, unit: &scarab_engine::LogStreamId) {
+        self.log_legacy_units.insert(log_key(unit));
+    }
+
+    fn log_store_epoch(&self) -> i64 {
+        self.log_store_epoch
+    }
+
+    fn seed_run(&mut self, run: &RunId, status: RunStatus) {
+        self.runs.insert(run.clone(), status);
+    }
+
+    fn seed_step(
+        &mut self,
+        run: &RunId,
+        step: &StepId,
+        status: StepStatus,
+        spec: Option<StepSpec>,
+    ) {
+        let key = match self.steps.get(&(run.clone(), step.clone())) {
             Some(rec) => rec.key.clone(),
-            None => mint_step_key(&st.steps, run),
+            None => mint_step_key(&self.steps, run),
         };
-        st.steps.insert(
+        self.steps.insert(
             (run.clone(), step.clone()),
             StepRec {
                 key,
@@ -550,16 +655,14 @@ impl InMemoryDb {
         );
     }
 
-    /// Seed steps as `Ready` (convenience for claim-based tests).
-    pub fn seed_ready(&self, steps: Vec<StepRun>) {
-        let mut st = self.state.lock().unwrap();
+    fn seed_ready(&mut self, steps: Vec<StepRun>) {
         for s in steps {
-            let key = match (&s.key, st.steps.get(&(s.run.clone(), s.step.clone()))) {
+            let key = match (&s.key, self.steps.get(&(s.run.clone(), s.step.clone()))) {
                 (Some(key), _) => key.clone(),
                 (None, Some(rec)) => rec.key.clone(),
-                (None, None) => mint_step_key(&st.steps, &s.run),
+                (None, None) => mint_step_key(&self.steps, &s.run),
             };
-            st.steps.insert(
+            self.steps.insert(
                 (s.run.clone(), s.step.clone()),
                 StepRec {
                     key,
@@ -582,276 +685,269 @@ impl InMemoryDb {
         }
     }
 
-    /// Arm a one-shot TOCTOU race (test seam for the ADR-0056 orphan fix): the
-    /// next [`record_step_transition`] targeting
-    /// `step` is rejected as a `Conflict` after the store flips `step` to
-    /// `Running` with a freshly-minted `attempt` — modelling a descendant that
-    /// raced into `Running` between a rerun's snapshot and its guarded re-arm.
+    fn arm_toctou_race(&mut self, step: &StepId, attempt: &AttemptId) {
+        self.toctou_race = Some((step.clone(), attempt.clone()));
+    }
+
+    fn poison_run(&mut self, run: &RunId) {
+        self.poisoned_runs.insert(run.clone());
+    }
+
+    fn fail_next_event_append(&mut self, matches: fn(&scarab_engine::EventPayload) -> bool) {
+        self.event_append_failure.arm(matches);
+    }
+
+    fn event_append_failure_armed(&self) -> bool {
+        self.event_append_failure.armed()
+    }
+
+    fn heal_run(&mut self, run: &RunId) {
+        self.poisoned_runs.remove(run);
+    }
+
+    fn arm_gate_resolve_race(&mut self, step: &StepId, at: Timestamp) {
+        self.gate_resolve_race = Some((step.clone(), at));
+    }
+
+    /// The stream's `log_streams` row, created from its stored rows when
+    /// missing.
+    fn stream_row(
+        &mut self,
+        key: &(RunId, StepId, AttemptId),
+        _now: Timestamp,
+    ) -> scarab_engine::LogStreamRow {
+        if let Some(s) = self.log_streams.get(key) {
+            return s.clone();
+        }
+        let rows = self.logs.get(key).map(Vec::as_slice).unwrap_or_default();
+        let row = scarab_engine::LogStreamRow {
+            next_seq: rows.iter().map(|c| c.seq + 1).max().unwrap_or(0),
+            byte_len: rows
+                .iter()
+                .map(|c| c.byte_offset + c.len)
+                .max()
+                .unwrap_or(0),
+            part_start_seq: 0,
+            state: scarab_engine::LogStreamState::Open,
+            pruned: false,
+            final_since: None,
+        };
+        self.log_streams.insert(key.clone(), row.clone());
+        row
+    }
+
+    /// The in-memory leader fence (git-bug aaf4e3e): `leader` still holds its
+    /// lease term, or [`DbError::NotLeader`]. Called with the state lock held, so
+    /// the check and the write after it are one step, as the postgres fenced
+    /// transaction is, and a takeover (`lease`, under the same lock) is ordered
+    /// before or after it, never between. There are no lock waits here, so a
+    /// fenced write never times out ([`DbError::FenceTimeout`] is postgres-only).
+    fn holds_leader_term(&self, leader: &LeaderTerm) -> Result<(), DbError> {
+        match self.leases.get(leader.resource()) {
+            Some((owner, _, term)) if owner == leader.owner() && *term == leader.term() => Ok(()),
+            _ => Err(DbError::NotLeader),
+        }
+    }
+
+    /// Consume an armed [`InMemoryDb::fail_next_event_append`] if any of
+    /// `events` matches it: `Err` = the write fails (nothing may land).
+    fn take_event_append_failure(&mut self, events: &[EventKind]) -> Result<(), DbError> {
+        self.event_append_failure.take(events)
+    }
+
+    /// The run-status CAS's reopen bump (mirrors the Postgres `cas_run_status`):
+    /// moving `run` out of a terminal `from` opens its next generation and
+    /// clears the Run it was marked superseded by.
+    fn bump_reopen_generation(&mut self, run: &RunId, from: RunStatus) {
+        if from.is_terminal() {
+            *self.run_reopen_generations.entry(run.clone()).or_default() += 1;
+            self.run_superseded_by.remove(run);
+        }
+    }
+
+    /// [`JournalStore::enqueue_outbox`] under the caller's lock. Idempotent on the key: a
+    /// duplicate enqueue is a no-op.
     ///
-    /// [`record_step_transition`]: scarab_engine::stores::StepStore::record_step_transition
-    pub fn arm_toctou_race(&self, step: &StepId, attempt: &AttemptId) {
-        self.state.lock().unwrap().toctou_race = Some((step.clone(), attempt.clone()));
-    }
-
-    /// Make `run` a **poison run** (test seam for ADR-0059 tick isolation): its
-    /// per-run reads — `superseded_by` (which the admit leg makes for every
-    /// Pending run) and `steps_of_run` (on the advance leg) — fail with a backend error until
-    /// [`heal_run`](Self::heal_run) clears it. Models the class of fault the
-    /// tick must isolate: one run that cannot be driven forward, for a reason
-    /// that has nothing to do with any other run.
-    pub fn poison_run(&self, run: &RunId) {
-        self.state.lock().unwrap().poisoned_runs.insert(run.clone());
-    }
-
-    /// Arm a one-shot crash between a step's CAS and its journal (test seam
-    /// for git-bug 586187a): the next event write whose payload satisfies
-    /// `matches` fails. A store that writes the CAS and its events as one
-    /// unit loses both; one that writes them separately keeps the CAS and
-    /// loses the event — the crash-between window, constructed.
-    pub fn fail_next_event_append(&self, matches: fn(&scarab_engine::EventPayload) -> bool) {
-        self.state.lock().unwrap().event_append_failure = Some(matches);
-    }
-
-    /// Whether a [`fail_next_event_append`](Self::fail_next_event_append)
-    /// is still armed — `false` once it fired.
-    pub fn event_append_failure_armed(&self) -> bool {
-        self.state.lock().unwrap().event_append_failure.is_some()
-    }
-
-    /// Clear a [`poison_run`](Self::poison_run) injection — the transient case,
-    /// where a later tick simply succeeds.
-    pub fn heal_run(&self, run: &RunId) {
-        self.state.lock().unwrap().poisoned_runs.remove(run);
-    }
-
-    /// Arm a one-shot gate-resolve race (test seam for the b1-fix re-arm
-    /// ordering): the next [`close_running_attempt`]
-    /// targeting gate `step` is preceded, under the same lock, by a passing
-    /// unfenced [`resolve_gate_wait`] at `at` — a
-    /// release that landed between a rerun's snapshot (gate waiting) and its
-    /// supersede of that wait.
-    ///
-    /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
-    /// [`resolve_gate_wait`]: scarab_engine::stores::GateStore::resolve_gate_wait
-    pub fn arm_gate_resolve_race(&self, step: &StepId, at: Timestamp) {
-        self.state.lock().unwrap().gate_resolve_race = Some((step.clone(), at));
-    }
-}
-
-/// The numeric suffix of an attempt id `a{n}` (0 for any other shape).
-fn attempt_number(a: &Attempt) -> u64 {
-    a.id.0
-        .strip_prefix('a')
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0)
-}
-
-/// Consume an armed [`InMemoryDb::fail_next_event_append`] if any of
-/// `events` matches it: `Err` = the write fails (nothing may land).
-fn take_event_append_failure(st: &mut InMemoryState, events: &[EventKind]) -> Result<(), DbError> {
-    if let Some(matches) = st.event_append_failure {
-        if events.iter().any(|e| matches(&e.kind)) {
-            st.event_append_failure = None;
-            return Err(DbError::Other(
-                "injected: event append failed (crash between CAS and journal)".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// [`JournalStore::enqueue_outbox`] under the caller's lock. Idempotent on the key: a
-/// duplicate enqueue is a no-op.
-/// The run-status CAS's reopen bump (mirrors the Postgres `cas_run_status`):
-/// moving `run` out of a terminal `from` opens its next generation and
-/// clears the Run it was marked superseded by.
-///
-/// [`JournalStore::enqueue_outbox`]: scarab_engine::stores::JournalStore::enqueue_outbox
-fn bump_reopen_generation_locked(st: &mut InMemoryState, run: &RunId, from: RunStatus) {
-    if from.is_terminal() {
-        *st.run_reopen_generations.entry(run.clone()).or_default() += 1;
-        st.run_superseded_by.remove(run);
-    }
-}
-
-fn enqueue_outbox_locked(st: &mut InMemoryState, msg: &OutboxMessage) {
-    if st
-        .outbox
-        .iter()
-        .any(|e| e.msg.idempotency_key == msg.idempotency_key)
-    {
-        return;
-    }
-    let id = OutboxId(st.outbox.len() as i64 + 1);
-    let mut msg = msg.clone();
-    msg.id = id;
-    st.outbox.push(OutboxEntry {
-        msg,
-        claimed_until: None,
-        claimed_by: None,
-        dispatched: false,
-        delivery_attempts: 0,
-        dead_lettered: false,
-    });
-}
-
-/// [`StepStore::set_attempt_outcome`] / [`StepStore::set_attempt_failure`] under the
-/// caller's lock, with their terminal-by-intent guard.
-///
-/// [`StepStore::set_attempt_outcome`]: scarab_engine::stores::StepStore::set_attempt_outcome
-/// [`StepStore::set_attempt_failure`]: scarab_engine::stores::StepStore::set_attempt_failure
-fn stamp_attempt_locked(
-    st: &mut InMemoryState,
-    run: &RunId,
-    step: &StepId,
-    attempt: &AttemptId,
-    stamp: &scarab_engine::AttemptStamp,
-) {
-    let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) else {
-        return;
-    };
-    let Some(a) = rec.attempts.iter_mut().find(|a| &a.id == attempt) else {
-        return;
-    };
-    // Defense in depth: never downgrade a terminal-by-intent outcome
-    // (`Superseded` from a rerun, `Cancelled` from a run cancel) — mirrors
-    // the postgres `IS DISTINCT FROM` guards.
-    if matches!(
-        a.outcome,
-        AttemptOutcome::Superseded | AttemptOutcome::Cancelled
-    ) {
-        return;
-    }
-    match stamp {
-        scarab_engine::AttemptStamp::Outcome(outcome) => a.outcome = *outcome,
-        scarab_engine::AttemptStamp::Failure { kind, detail } => {
-            // Failure, cause and outcome move together (ADR-0056
-            // amendment; 4cf03d7) — mirrors the single postgres UPDATE.
-            a.failure = Some(*kind);
-            a.failure_detail = detail.clone();
-            a.outcome = AttemptOutcome::Failed;
-        }
-    }
-}
-
-/// [`StepStore::record_step_transition`]'s guard under the caller's lock, with the
-/// [`InMemoryDb::arm_toctou_race`] seam: `Err(Conflict)` = the step is not in
-/// `from`; `Ok` = it is, and NOTHING has been written yet.
-///
-/// [`StepStore::record_step_transition`]: scarab_engine::stores::StepStore::record_step_transition
-fn check_step_transition_locked(
-    st: &mut InMemoryState,
-    run: &RunId,
-    step: &StepId,
-    from: StepStatus,
-) -> Result<(), DbError> {
-    // Test-only one-shot TOCTOU injector (see `arm_toctou_race`): fire before
-    // the guard so the caller sees a `Conflict` against a step that has just
-    // (as far as it can tell, concurrently) raced into `Running`.
-    if matches!(&st.toctou_race, Some((s, _)) if s == step) {
-        let (_, attempt) = st.toctou_race.take().unwrap();
-        if let Some(rec) = st.steps.get_mut(&(run.clone(), step.clone())) {
-            rec.set_status(StepStatus::Running);
-            rec.attempts.push(Attempt {
-                id: attempt,
-                started_at: Timestamp(0),
-                failure: None,
-                failure_detail: None,
-                outcome: AttemptOutcome::Running,
-            });
-        }
-        return Err(DbError::Conflict);
-    }
-    let rec = st
-        .steps
-        .get(&(run.clone(), step.clone()))
-        .ok_or(DbError::Conflict)?;
-    if rec.status != Some(from) {
-        return Err(DbError::Conflict);
-    }
-    Ok(())
-}
-
-/// [`GateStore::resolve_gate_wait`] under the caller's lock — shared by the port and
-/// the [`InMemoryDb::arm_gate_resolve_race`] seam.
-///
-/// [`GateStore::resolve_gate_wait`]: scarab_engine::stores::GateStore::resolve_gate_wait
-fn resolve_gate_wait_locked(
-    st: &mut InMemoryState,
-    run: &RunId,
-    step: &StepId,
-    res: &scarab_engine::GateResolution,
-) -> Option<AttemptId> {
-    let rec = st.steps.get_mut(&(run.clone(), step.clone()))?;
-    if rec.status != Some(StepStatus::Pending) {
-        return None;
-    }
-    rec.attempts.sort_by_key(attempt_order_key);
-    let (failure, outcome) = if res.passed {
-        (None, AttemptOutcome::Succeeded)
-    } else {
-        (Some(FailureKind::Gate), AttemptOutcome::Failed)
-    };
-    let detail = res.attempt_detail();
-    let close = |a: &mut Attempt| {
-        a.failure = failure;
-        a.failure_detail = detail.clone();
-        a.outcome = outcome;
-    };
-    let (attempt, minted) = match &res.fence {
-        Some(f) => {
-            let a = rec
-                .attempts
-                .iter_mut()
-                .find(|a| &a.id == f && a.outcome == AttemptOutcome::Running)?;
-            close(a);
-            (f.clone(), false)
-        }
-        None => match rec
-            .attempts
-            .last_mut()
-            .filter(|a| a.outcome == AttemptOutcome::Running)
+    /// [`JournalStore::enqueue_outbox`]: scarab_engine::stores::JournalStore::enqueue_outbox
+    fn enqueue_outbox(&mut self, msg: &OutboxMessage) {
+        if self
+            .outbox
+            .iter()
+            .any(|e| e.msg.idempotency_key == msg.idempotency_key)
         {
-            Some(a) => {
-                close(a);
-                (a.id.clone(), false)
-            }
-            None => {
-                let n = rec.attempts.iter().map(attempt_number).max().unwrap_or(0) + 1;
-                let id = AttemptId(format!("a{n}"));
-                rec.attempts.push(Attempt {
-                    id: id.clone(),
-                    started_at: Timestamp(res.legacy_started_at.0.min(res.at.0)),
-                    failure,
-                    failure_detail: detail.clone(),
-                    outcome,
-                });
-                (id, true)
-            }
-        },
-    };
-    rec.set_status(if res.passed {
-        StepStatus::Succeeded
-    } else {
-        StepStatus::Failed
-    });
-    if let (true, Some(outputs)) = (res.passed, &res.outputs) {
-        rec.results = outputs.clone();
-        rec.evidence_attempt = Some(attempt.clone());
-        st.attempt_evidence
-            .entry((run.clone(), step.clone(), attempt.clone()))
-            .or_default()
-            .results = outputs.clone();
-    }
-    for kind in scarab_engine::gate_resolution_events(step, &attempt, minted, res) {
-        st.events.push(EventKind {
-            version: scarab_engine::EVENT_VERSION,
-            run: run.clone(),
-            kind,
-            at: res.at,
+            return;
+        }
+        let id = OutboxId(self.outbox.len() as i64 + 1);
+        let mut msg = msg.clone();
+        msg.id = id;
+        self.outbox.push(OutboxEntry {
+            msg,
+            claimed_until: None,
+            claimed_by: None,
+            dispatched: false,
+            delivery_attempts: 0,
+            dead_lettered: false,
         });
     }
-    Some(attempt)
+
+    /// [`StepStore::set_attempt_outcome`] / [`StepStore::set_attempt_failure`] under the
+    /// caller's lock, with their terminal-by-intent guard.
+    ///
+    /// [`StepStore::set_attempt_outcome`]: scarab_engine::stores::StepStore::set_attempt_outcome
+    /// [`StepStore::set_attempt_failure`]: scarab_engine::stores::StepStore::set_attempt_failure
+    fn stamp_attempt(
+        &mut self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        stamp: &scarab_engine::AttemptStamp,
+    ) {
+        let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {
+            return;
+        };
+        let Some(a) = rec.attempts.iter_mut().find(|a| &a.id == attempt) else {
+            return;
+        };
+        // Defense in depth: never downgrade a terminal-by-intent outcome
+        // (`Superseded` from a rerun, `Cancelled` from a run cancel) — mirrors
+        // the postgres `IS DISTINCT FROM` guards.
+        if matches!(
+            a.outcome,
+            AttemptOutcome::Superseded | AttemptOutcome::Cancelled
+        ) {
+            return;
+        }
+        match stamp {
+            scarab_engine::AttemptStamp::Outcome(outcome) => a.outcome = *outcome,
+            scarab_engine::AttemptStamp::Failure { kind, detail } => {
+                // Failure, cause and outcome move together (ADR-0056
+                // amendment; 4cf03d7) — mirrors the single postgres UPDATE.
+                a.failure = Some(*kind);
+                a.failure_detail = detail.clone();
+                a.outcome = AttemptOutcome::Failed;
+            }
+        }
+    }
+
+    /// [`StepStore::record_step_transition`]'s guard under the caller's lock, with the
+    /// [`InMemoryDb::arm_toctou_race`] seam: `Err(Conflict)` = the step is not in
+    /// `from`; `Ok` = it is, and NOTHING has been written yet.
+    ///
+    /// [`StepStore::record_step_transition`]: scarab_engine::stores::StepStore::record_step_transition
+    fn check_step_transition(
+        &mut self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+    ) -> Result<(), DbError> {
+        // Test-only one-shot TOCTOU injector (see `arm_toctou_race`): fire before
+        // the guard so the caller sees a `Conflict` against a step that has just
+        // (as far as it can tell, concurrently) raced into `Running`.
+        if matches!(&self.toctou_race, Some((s, _)) if s == step) {
+            let (_, attempt) = self.toctou_race.take().unwrap();
+            if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
+                rec.set_status(StepStatus::Running);
+                rec.attempts.push(Attempt {
+                    id: attempt,
+                    started_at: Timestamp(0),
+                    failure: None,
+                    failure_detail: None,
+                    outcome: AttemptOutcome::Running,
+                });
+            }
+            return Err(DbError::Conflict);
+        }
+        let rec = self
+            .steps
+            .get(&(run.clone(), step.clone()))
+            .ok_or(DbError::Conflict)?;
+        if rec.status != Some(from) {
+            return Err(DbError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// [`GateStore::resolve_gate_wait`] under the caller's lock — shared by the port and
+    /// the [`InMemoryDb::arm_gate_resolve_race`] seam.
+    ///
+    /// [`GateStore::resolve_gate_wait`]: scarab_engine::stores::GateStore::resolve_gate_wait
+    fn resolve_gate_wait(
+        &mut self,
+        run: &RunId,
+        step: &StepId,
+        res: &scarab_engine::GateResolution,
+    ) -> Option<AttemptId> {
+        let rec = self.steps.get_mut(&(run.clone(), step.clone()))?;
+        if rec.status != Some(StepStatus::Pending) {
+            return None;
+        }
+        rec.attempts.sort_by_key(attempt_order_key);
+        let (failure, outcome) = if res.passed {
+            (None, AttemptOutcome::Succeeded)
+        } else {
+            (Some(FailureKind::Gate), AttemptOutcome::Failed)
+        };
+        let detail = res.attempt_detail();
+        let close = |a: &mut Attempt| {
+            a.failure = failure;
+            a.failure_detail = detail.clone();
+            a.outcome = outcome;
+        };
+        let (attempt, minted) = match &res.fence {
+            Some(f) => {
+                let a = rec
+                    .attempts
+                    .iter_mut()
+                    .find(|a| &a.id == f && a.outcome == AttemptOutcome::Running)?;
+                close(a);
+                (f.clone(), false)
+            }
+            None => match rec
+                .attempts
+                .last_mut()
+                .filter(|a| a.outcome == AttemptOutcome::Running)
+            {
+                Some(a) => {
+                    close(a);
+                    (a.id.clone(), false)
+                }
+                None => {
+                    let n = rec.attempts.iter().map(attempt_number).max().unwrap_or(0) + 1;
+                    let id = AttemptId(format!("a{n}"));
+                    rec.attempts.push(Attempt {
+                        id: id.clone(),
+                        started_at: Timestamp(res.legacy_started_at.0.min(res.at.0)),
+                        failure,
+                        failure_detail: detail.clone(),
+                        outcome,
+                    });
+                    (id, true)
+                }
+            },
+        };
+        rec.set_status(if res.passed {
+            StepStatus::Succeeded
+        } else {
+            StepStatus::Failed
+        });
+        if let (true, Some(outputs)) = (res.passed, &res.outputs) {
+            rec.results = outputs.clone();
+            rec.evidence_attempt = Some(attempt.clone());
+            self.attempt_evidence
+                .entry((run.clone(), step.clone(), attempt.clone()))
+                .or_default()
+                .results = outputs.clone();
+        }
+        for kind in scarab_engine::gate_resolution_events(step, &attempt, minted, res) {
+            self.events.push(EventKind {
+                version: scarab_engine::EVENT_VERSION,
+                run: run.clone(),
+                kind,
+                at: res.at,
+            });
+        }
+        Some(attempt)
+    }
 }
 
 impl Default for InMemoryDb {

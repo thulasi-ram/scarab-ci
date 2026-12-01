@@ -4,15 +4,11 @@ use async_trait::async_trait;
 use scarab_engine::stores::JournalStore;
 use scarab_engine::{DbError, EventKind, OutboxId, OutboxMessage, RunId};
 
-use super::{enqueue_outbox_locked, take_event_append_failure, InMemoryDb};
+use super::{InMemoryDb, InMemoryState};
 
-#[async_trait]
-impl JournalStore for InMemoryDb {
-    async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError> {
+impl InMemoryState {
+    fn events(&mut self, run: &RunId) -> Result<Vec<EventKind>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .events
             .iter()
             .filter(|e| &e.run == run)
@@ -20,11 +16,8 @@ impl JournalStore for InMemoryDb {
             .collect())
     }
 
-    async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
+    fn run_trigger_record(&mut self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .events
             .iter()
             .filter(|e| &e.run == run)
@@ -36,28 +29,19 @@ impl JournalStore for InMemoryDb {
             }))
     }
 
-    async fn append_event(&self, event: &EventKind) -> Result<(), DbError> {
-        self.interleave_point("append_event").await;
-        let mut st = self.state.lock().unwrap();
-        take_event_append_failure(&mut st, std::slice::from_ref(event))?;
-        st.events.push(event.clone());
+    fn append_event(&mut self, event: &EventKind) -> Result<(), DbError> {
+        self.take_event_append_failure(std::slice::from_ref(event))?;
+        self.events.push(event.clone());
         Ok(())
     }
 
-    async fn enqueue_outbox(&self, msg: &OutboxMessage) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        enqueue_outbox_locked(&mut st, msg);
-        Ok(())
-    }
-
-    async fn claim_outbox(
-        &self,
+    fn claim_outbox(
+        &mut self,
         owner: &str,
         kind: Option<&str>,
         limit: u32,
         visibility_ms: i64,
     ) -> Result<Vec<OutboxMessage>, DbError> {
-        let mut st = self.state.lock().unwrap();
         let mut out = Vec::new();
         // Claim-lease expiry is a property of the STORED claim (mirrors the
         // postgres `claimed_until` column), not of the reclaiming call: a
@@ -67,7 +51,7 @@ impl JournalStore for InMemoryDb {
         // reclaimable — how tests drive crash/restart re-polls of in-flight
         // work (ADR-0047).
         let now = std::time::Instant::now();
-        for entry in st.outbox.iter_mut() {
+        for entry in self.outbox.iter_mut() {
             if out.len() as u32 >= limit {
                 break;
             }
@@ -83,14 +67,13 @@ impl JournalStore for InMemoryDb {
         Ok(out)
     }
 
-    async fn renew_outbox_claim(
-        &self,
+    fn renew_outbox_claim(
+        &mut self,
         id: OutboxId,
         owner: &str,
         visibility_ms: i64,
     ) -> Result<bool, DbError> {
-        let mut st = self.state.lock().unwrap();
-        let Some(e) = st.outbox.iter_mut().find(|e| e.msg.id == id) else {
+        let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) else {
             return Ok(false);
         };
         if e.dispatched || e.dead_lettered || e.claimed_by.as_deref() != Some(owner) {
@@ -103,25 +86,22 @@ impl JournalStore for InMemoryDb {
         Ok(true)
     }
 
-    async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(e) = st.outbox.iter_mut().find(|e| e.msg.id == id) {
+    fn mark_dispatched(&mut self, id: OutboxId) -> Result<(), DbError> {
+        if let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) {
             e.dispatched = true;
         }
         Ok(())
     }
 
-    async fn outbox_key_pending(&self, idempotency_key: &str) -> Result<bool, DbError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
+    fn outbox_key_pending(&self, idempotency_key: &str) -> Result<bool, DbError> {
+        Ok(self
             .outbox
             .iter()
             .any(|e| e.msg.idempotency_key == idempotency_key && !e.dispatched && !e.dead_lettered))
     }
 
-    async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError> {
-        let mut st = self.state.lock().unwrap();
-        Ok(st
+    fn record_outbox_failure(&mut self, id: OutboxId) -> Result<u32, DbError> {
+        Ok(self
             .outbox
             .iter_mut()
             .find(|e| e.msg.id == id)
@@ -132,20 +112,78 @@ impl JournalStore for InMemoryDb {
             .unwrap_or(0))
     }
 
-    async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        if let Some(e) = st.outbox.iter_mut().find(|e| e.msg.id == id) {
+    fn dead_letter_outbox(&mut self, id: OutboxId) -> Result<(), DbError> {
+        if let Some(e) = self.outbox.iter_mut().find(|e| e.msg.id == id) {
             e.dead_lettered = true;
         }
         Ok(())
     }
 
-    async fn outbox_depth(&self) -> Result<u64, DbError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
+    fn outbox_depth(&self) -> Result<u64, DbError> {
+        Ok(self
             .outbox
             .iter()
             .filter(|e| !e.dispatched && !e.dead_lettered)
             .count() as u64)
+    }
+}
+
+#[async_trait]
+impl JournalStore for InMemoryDb {
+    async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError> {
+        self.state().events(run)
+    }
+
+    async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
+        self.state().run_trigger_record(run)
+    }
+
+    async fn append_event(&self, event: &EventKind) -> Result<(), DbError> {
+        self.interleave_point("append_event").await;
+        self.state().append_event(event)
+    }
+
+    async fn enqueue_outbox(&self, msg: &OutboxMessage) -> Result<(), DbError> {
+        self.state().enqueue_outbox(msg);
+        Ok(())
+    }
+
+    async fn claim_outbox(
+        &self,
+        owner: &str,
+        kind: Option<&str>,
+        limit: u32,
+        visibility_ms: i64,
+    ) -> Result<Vec<OutboxMessage>, DbError> {
+        self.state().claim_outbox(owner, kind, limit, visibility_ms)
+    }
+
+    async fn renew_outbox_claim(
+        &self,
+        id: OutboxId,
+        owner: &str,
+        visibility_ms: i64,
+    ) -> Result<bool, DbError> {
+        self.state().renew_outbox_claim(id, owner, visibility_ms)
+    }
+
+    async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError> {
+        self.state().mark_dispatched(id)
+    }
+
+    async fn outbox_key_pending(&self, idempotency_key: &str) -> Result<bool, DbError> {
+        self.state().outbox_key_pending(idempotency_key)
+    }
+
+    async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError> {
+        self.state().record_outbox_failure(id)
+    }
+
+    async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError> {
+        self.state().dead_letter_outbox(id)
+    }
+
+    async fn outbox_depth(&self) -> Result<u64, DbError> {
+        self.state().outbox_depth()
     }
 }

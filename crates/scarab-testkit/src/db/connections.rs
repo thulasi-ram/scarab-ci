@@ -2,19 +2,17 @@
 
 use async_trait::async_trait;
 
-use super::{DeliveryRow, InMemoryDb};
+use super::{DeliveryRow, InMemoryDb, InMemoryState};
 
-#[async_trait]
-impl scarab_forge::ForgeConnectionStore for InMemoryDb {
-    async fn put_connection(
-        &self,
+impl InMemoryState {
+    fn put_connection(
+        &mut self,
         conn: &scarab_forge::ForgeConnection,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         // Mirrors Postgres: a known account id and login survive a writer
         // that does not know them.
         let mut conn = conn.clone();
-        if let Some(prev) = st.forge_connections.get(&conn.id) {
+        if let Some(prev) = self.forge_connections.get(&conn.id) {
             if conn.account_id.is_none() {
                 conn.account_id = prev.account_id;
             }
@@ -23,63 +21,48 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
             }
         }
         if let Some(org) = &conn.org {
-            st.orgs.insert(org.clone());
+            self.orgs.insert(org.clone());
         }
-        st.forge_connections.insert(conn.id.clone(), conn);
+        self.forge_connections.insert(conn.id.clone(), conn);
         Ok(())
     }
 
-    async fn get_connection(
+    fn get_connection(
         &self,
         id: &str,
     ) -> Result<Option<scarab_forge::ForgeConnection>, scarab_forge::RegistryError> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .forge_connections
-            .get(id)
-            .cloned())
+        Ok(self.forge_connections.get(id).cloned())
     }
 
-    async fn list_connections(
-        &self,
+    fn list_connections(
+        &mut self,
     ) -> Result<Vec<scarab_forge::ForgeConnection>, scarab_forge::RegistryError> {
-        let mut out: Vec<_> = self
-            .state
-            .lock()
-            .unwrap()
-            .forge_connections
-            .values()
-            .cloned()
-            .collect();
+        let mut out: Vec<_> = self.forge_connections.values().cloned().collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
     }
 
-    async fn delete_connection(&self, id: &str) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
-        st.forge_connections.remove(id);
-        st.forge_repos.retain(|_, (conn, _, _)| conn != id);
+    fn delete_connection(&mut self, id: &str) -> Result<(), scarab_forge::RegistryError> {
+        self.forge_connections.remove(id);
+        self.forge_repos.retain(|_, (conn, _, _)| conn != id);
         let bound: std::collections::HashSet<(String, String)> =
-            st.forge_repos.keys().cloned().collect();
-        st.forge_repo_unreachable.retain(|k, _| bound.contains(k));
-        st.forge_config_owned.remove(id);
+            self.forge_repos.keys().cloned().collect();
+        self.forge_repo_unreachable.retain(|k, _| bound.contains(k));
+        self.forge_config_owned.remove(id);
         Ok(())
     }
 
-    async fn upsert_repo_binding(
-        &self,
+    fn upsert_repo_binding(
+        &mut self,
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
         org: &str,
         project: &str,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         let key = (repo.owner.clone(), repo.name.clone());
         // Mirrors Postgres: an assigned connection binds only its Org's repos,
         // checked under the same hold as the write.
-        if let Some(conn_org) = st
+        if let Some(conn_org) = self
             .forge_connections
             .get(connection_id)
             .and_then(|c| c.org.clone())
@@ -96,8 +79,8 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         // Mirrors the Postgres guard (git-bug 19b0a45): a re-bind moves the
         // repo only off a connection that does not serve its owner (an
         // unassigned one, or another Org's), never off its own Org's.
-        if let Some((holder, _, _)) = st.forge_repos.get(&key) {
-            let holder_assigned = st
+        if let Some((holder, _, _)) = self.forge_repos.get(&key) {
+            let holder_assigned = self
                 .forge_connections
                 .get(holder)
                 .is_some_and(|c| c.org.as_deref() == Some(repo.owner.as_str()));
@@ -109,8 +92,8 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
                 });
             }
         }
-        st.forge_repo_unreachable.remove(&key);
-        st.forge_repos.insert(
+        self.forge_repo_unreachable.remove(&key);
+        self.forge_repos.insert(
             key,
             (
                 connection_id.to_string(),
@@ -121,65 +104,61 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         Ok(())
     }
 
-    async fn unbind_repo(
-        &self,
+    fn unbind_repo(
+        &mut self,
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         let key = (repo.owner.clone(), repo.name.clone());
-        if st
+        if self
             .forge_repos
             .get(&key)
             .is_some_and(|(c, _, _)| c == connection_id)
         {
-            st.forge_repos.remove(&key);
-            st.forge_repo_unreachable.remove(&key);
+            self.forge_repos.remove(&key);
+            self.forge_repo_unreachable.remove(&key);
         }
         Ok(())
     }
 
-    async fn mark_repo_unreachable(
-        &self,
+    fn mark_repo_unreachable(
+        &mut self,
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
         at: i64,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         let key = (repo.owner.clone(), repo.name.clone());
-        if st
+        if self
             .forge_repos
             .get(&key)
             .is_some_and(|(c, _, _)| c == connection_id)
         {
-            st.forge_repo_unreachable.entry(key).or_insert(at);
+            self.forge_repo_unreachable.entry(key).or_insert(at);
         }
         Ok(())
     }
 
-    async fn clear_repo_unreachable(
-        &self,
+    fn clear_repo_unreachable(
+        &mut self,
         connection_id: &str,
         repo: &scarab_forge::RepoRef,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         let key = (repo.owner.clone(), repo.name.clone());
-        if st
+        if self
             .forge_repos
             .get(&key)
             .is_some_and(|(c, _, _)| c == connection_id)
         {
-            st.forge_repo_unreachable.remove(&key);
+            self.forge_repo_unreachable.remove(&key);
         }
         Ok(())
     }
 
-    async fn repos_of(
+    fn repos_of(
         &self,
         connection_id: &str,
     ) -> Result<Vec<scarab_forge::RepoRef>, scarab_forge::RegistryError> {
-        let st = self.state.lock().unwrap();
-        let mut out: Vec<_> = st
+        let mut out: Vec<_> = self
             .forge_repos
             .iter()
             .filter(|(_, (c, _, _))| c == connection_id)
@@ -192,22 +171,21 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         Ok(out)
     }
 
-    async fn resolve(
+    fn resolve(
         &self,
         repo: &scarab_forge::RepoRef,
     ) -> Result<Option<scarab_forge::ResolvedRepo>, scarab_forge::RegistryError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
+        Ok(self
             .forge_repos
             .get(&(repo.owner.clone(), repo.name.clone()))
             .and_then(|(conn_id, org, project)| {
-                st.forge_connections
+                self.forge_connections
                     .get(conn_id)
                     .map(|c| scarab_forge::ResolvedRepo {
                         connection: c.clone(),
                         org: org.clone(),
                         project: project.clone(),
-                        unreachable_since: st
+                        unreachable_since: self
                             .forge_repo_unreachable
                             .get(&(repo.owner.clone(), repo.name.clone()))
                             .copied(),
@@ -215,20 +193,18 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
             }))
     }
 
-    async fn begin_delivery_try(
-        &self,
+    fn begin_delivery_try(
+        &mut self,
         forge: scarab_forge::ForgeKind,
         delivery_id: &str,
         lease_ms: i64,
+        now: i64,
     ) -> Result<scarab_forge::DeliveryTry, scarab_forge::RegistryError> {
-        self.interleave_point("begin_delivery_try").await;
-        let now = self.store_now();
-        let mut st = self.state.lock().unwrap();
-        st.delivery_tokens += 1;
-        let token = format!("try-{}", st.delivery_tokens);
+        self.delivery_tokens += 1;
+        let token = format!("try-{}", self.delivery_tokens);
         let key = (forge.as_str().to_string(), delivery_id.to_string());
-        let Some(row) = st.webhook_deliveries.get_mut(&key) else {
-            st.webhook_deliveries.insert(
+        let Some(row) = self.webhook_deliveries.get_mut(&key) else {
+            self.webhook_deliveries.insert(
                 key,
                 DeliveryRow {
                     at: now,
@@ -255,30 +231,28 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         })
     }
 
-    async fn pin_delivery(
-        &self,
+    fn pin_delivery(
+        &mut self,
         forge: scarab_forge::ForgeKind,
         delivery_id: &str,
         pins: &scarab_forge::DeliveryPins,
     ) -> Result<scarab_forge::DeliveryPins, scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         let key = (forge.as_str().to_string(), delivery_id.to_string());
-        Ok(match st.webhook_deliveries.get_mut(&key) {
+        Ok(match self.webhook_deliveries.get_mut(&key) {
             Some(row) => row.pins.get_or_insert_with(|| pins.clone()).clone(),
             None => pins.clone(),
         })
     }
 
-    async fn end_delivery_try(
-        &self,
+    fn end_delivery_try(
+        &mut self,
         forge: scarab_forge::ForgeKind,
         delivery_id: &str,
         token: &str,
         finished: bool,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
         let key = (forge.as_str().to_string(), delivery_id.to_string());
-        if let Some(row) = st.webhook_deliveries.get_mut(&key) {
+        if let Some(row) = self.webhook_deliveries.get_mut(&key) {
             // Only the lease holder ends the try (ADR-0083 §7).
             if row.try_token.as_deref() == Some(token) {
                 row.try_until = None;
@@ -289,19 +263,167 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         Ok(())
     }
 
-    async fn last_delivery_at(
-        &self,
+    fn last_delivery_at(
+        &mut self,
         forge: scarab_forge::ForgeKind,
     ) -> Result<Option<i64>, scarab_forge::RegistryError> {
         Ok(self
-            .state
-            .lock()
-            .unwrap()
             .webhook_deliveries
             .iter()
             .filter(|((f, _), _)| f == forge.as_str())
             .map(|(_, row)| row.at)
             .max())
+    }
+
+    fn set_connection_owned_by_config(
+        &mut self,
+        id: &str,
+        owned: bool,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        // Mirrors `UPDATE … WHERE id = $1`: marking an absent connection is a
+        // no-op, not an insert.
+        if self.forge_connections.contains_key(id) {
+            if owned {
+                self.forge_config_owned.insert(id.to_string());
+            } else {
+                self.forge_config_owned.remove(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn record_org(&mut self, org: &str) -> Result<(), scarab_forge::RegistryError> {
+        if !org.is_empty() && !scarab_forge::is_reserved_org(org) {
+            self.orgs.insert(org.to_string());
+        }
+        Ok(())
+    }
+
+    /// The orgs [`record_org`](Self::record_org) recorded.
+    fn recorded_orgs(&self) -> Vec<String> {
+        self.orgs.iter().cloned().collect()
+    }
+
+    fn config_owned_connection_ids(&mut self) -> Result<Vec<String>, scarab_forge::RegistryError> {
+        let mut out: Vec<String> = self.forge_config_owned.iter().cloned().collect();
+        out.sort();
+        Ok(out)
+    }
+}
+
+#[async_trait]
+impl scarab_forge::ForgeConnectionStore for InMemoryDb {
+    async fn put_connection(
+        &self,
+        conn: &scarab_forge::ForgeConnection,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state().put_connection(conn)
+    }
+
+    async fn get_connection(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_forge::ForgeConnection>, scarab_forge::RegistryError> {
+        self.state().get_connection(id)
+    }
+
+    async fn list_connections(
+        &self,
+    ) -> Result<Vec<scarab_forge::ForgeConnection>, scarab_forge::RegistryError> {
+        self.state().list_connections()
+    }
+
+    async fn delete_connection(&self, id: &str) -> Result<(), scarab_forge::RegistryError> {
+        self.state().delete_connection(id)
+    }
+
+    async fn upsert_repo_binding(
+        &self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+        org: &str,
+        project: &str,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state()
+            .upsert_repo_binding(connection_id, repo, org, project)
+    }
+
+    async fn unbind_repo(
+        &self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state().unbind_repo(connection_id, repo)
+    }
+
+    async fn mark_repo_unreachable(
+        &self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+        at: i64,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state().mark_repo_unreachable(connection_id, repo, at)
+    }
+
+    async fn clear_repo_unreachable(
+        &self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state().clear_repo_unreachable(connection_id, repo)
+    }
+
+    async fn repos_of(
+        &self,
+        connection_id: &str,
+    ) -> Result<Vec<scarab_forge::RepoRef>, scarab_forge::RegistryError> {
+        self.state().repos_of(connection_id)
+    }
+
+    async fn resolve(
+        &self,
+        repo: &scarab_forge::RepoRef,
+    ) -> Result<Option<scarab_forge::ResolvedRepo>, scarab_forge::RegistryError> {
+        self.state().resolve(repo)
+    }
+
+    async fn begin_delivery_try(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+        lease_ms: i64,
+    ) -> Result<scarab_forge::DeliveryTry, scarab_forge::RegistryError> {
+        self.interleave_point("begin_delivery_try").await;
+        let now = self.store_now();
+        self.state()
+            .begin_delivery_try(forge, delivery_id, lease_ms, now)
+    }
+
+    async fn pin_delivery(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+        pins: &scarab_forge::DeliveryPins,
+    ) -> Result<scarab_forge::DeliveryPins, scarab_forge::RegistryError> {
+        self.state().pin_delivery(forge, delivery_id, pins)
+    }
+
+    async fn end_delivery_try(
+        &self,
+        forge: scarab_forge::ForgeKind,
+        delivery_id: &str,
+        token: &str,
+        finished: bool,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state()
+            .end_delivery_try(forge, delivery_id, token, finished)
+    }
+
+    async fn last_delivery_at(
+        &self,
+        forge: scarab_forge::ForgeKind,
+    ) -> Result<Option<i64>, scarab_forge::RegistryError> {
+        self.state().last_delivery_at(forge)
     }
 
     /// The single-owner marker (ADR-0060 part D), mirroring the Postgres
@@ -311,44 +433,22 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         id: &str,
         owned: bool,
     ) -> Result<(), scarab_forge::RegistryError> {
-        let mut st = self.state.lock().unwrap();
-        // Mirrors `UPDATE … WHERE id = $1`: marking an absent connection is a
-        // no-op, not an insert.
-        if st.forge_connections.contains_key(id) {
-            if owned {
-                st.forge_config_owned.insert(id.to_string());
-            } else {
-                st.forge_config_owned.remove(id);
-            }
-        }
-        Ok(())
+        self.state().set_connection_owned_by_config(id, owned)
     }
 
     async fn record_org(&self, org: &str) -> Result<(), scarab_forge::RegistryError> {
-        if !org.is_empty() && !scarab_forge::is_reserved_org(org) {
-            self.state.lock().unwrap().orgs.insert(org.to_string());
-        }
-        Ok(())
+        self.state().record_org(org)
     }
 
     async fn list_orgs(&self) -> Result<Vec<String>, scarab_forge::RegistryError> {
         let mut orgs = scarab_forge::derived_orgs(self).await?;
-        orgs.extend(self.state.lock().unwrap().orgs.iter().cloned());
+        orgs.extend(self.state().recorded_orgs());
         Ok(orgs.into_iter().collect())
     }
 
     async fn config_owned_connection_ids(
         &self,
     ) -> Result<Vec<String>, scarab_forge::RegistryError> {
-        let mut out: Vec<String> = self
-            .state
-            .lock()
-            .unwrap()
-            .forge_config_owned
-            .iter()
-            .cloned()
-            .collect();
-        out.sort();
-        Ok(out)
+        self.state().config_owned_connection_ids()
     }
 }

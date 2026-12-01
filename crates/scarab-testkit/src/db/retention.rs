@@ -5,18 +5,16 @@ use async_trait::async_trait;
 use scarab_engine::stores::RetentionStore;
 use scarab_engine::{AttemptId, DbError, RunId, StepId, Timestamp};
 
-use super::{mem_stream_row, InMemoryDb};
+use super::{InMemoryDb, InMemoryState};
 
-#[async_trait]
-impl RetentionStore for InMemoryDb {
-    async fn prune_webhook_deliveries(
-        &self,
+impl InMemoryState {
+    fn prune_webhook_deliveries(
+        &mut self,
         before: Timestamp,
         limit: u32,
+        now: i64,
     ) -> Result<u64, DbError> {
-        let now = self.store_now();
-        let mut st = self.state.lock().unwrap();
-        let mut gone: Vec<((String, String), i64)> = st
+        let mut gone: Vec<((String, String), i64)> = self
             .webhook_deliveries
             .iter()
             // A delivery a try holds stays (ADR-0083 §8).
@@ -26,26 +24,27 @@ impl RetentionStore for InMemoryDb {
         gone.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
         gone.truncate(limit as usize);
         for ((forge, id), _) in &gone {
-            st.webhook_deliveries.remove(&(forge.clone(), id.clone()));
-            st.delivery_outcomes
+            self.webhook_deliveries.remove(&(forge.clone(), id.clone()));
+            self.delivery_outcomes
                 .retain(|(_, d, _), (f, _)| !(d == id && f == forge));
         }
         Ok(gone.len() as u64)
     }
 
-    async fn prunable_artifact_runs(
-        &self,
-        cutoff: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<RunId>, DbError> {
-        let st = self.state.lock().unwrap();
-        let mut out: Vec<RunId> = st
+    fn prunable_artifact_runs(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
+        let mut out: Vec<RunId> = self
             .runs
             .iter()
             .filter(|(run, status)| {
                 status.is_terminal()
-                    && st.run_created.get(*run).copied().unwrap_or(Timestamp(0)).0 < cutoff.0
-                    && st.artifacts.keys().any(|(r, _, _, _)| r == *run)
+                    && self
+                        .run_created
+                        .get(*run)
+                        .copied()
+                        .unwrap_or(Timestamp(0))
+                        .0
+                        < cutoff.0
+                    && self.artifacts.keys().any(|(r, _, _, _)| r == *run)
             })
             .map(|(run, _)| run.clone())
             .collect();
@@ -54,28 +53,25 @@ impl RetentionStore for InMemoryDb {
         Ok(out)
     }
 
-    async fn delete_artifacts_of_run(&self, run: &RunId) -> Result<(), DbError> {
-        self.state
-            .lock()
-            .unwrap()
-            .artifacts
-            .retain(|(r, _, _, _), _| r != run);
+    fn delete_artifacts_of_run(&mut self, run: &RunId) -> Result<(), DbError> {
+        self.artifacts.retain(|(r, _, _, _), _| r != run);
         Ok(())
     }
 
-    async fn prunable_log_runs(
-        &self,
-        cutoff: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<RunId>, DbError> {
-        let st = self.state.lock().unwrap();
-        let mut out: Vec<RunId> = st
+    fn prunable_log_runs(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
+        let mut out: Vec<RunId> = self
             .runs
             .iter()
             .filter(|(run, status)| {
                 status.is_terminal()
-                    && st.run_created.get(*run).copied().unwrap_or(Timestamp(0)).0 < cutoff.0
-                    && st.logs.keys().any(|(r, _, _)| r == *run)
+                    && self
+                        .run_created
+                        .get(*run)
+                        .copied()
+                        .unwrap_or(Timestamp(0))
+                        .0
+                        < cutoff.0
+                    && self.logs.keys().any(|(r, _, _)| r == *run)
             })
             .map(|(run, _)| run.clone())
             .collect();
@@ -84,58 +80,51 @@ impl RetentionStore for InMemoryDb {
         Ok(out)
     }
 
-    async fn run_settlements(
+    fn run_settlements(
         &self,
         runs: &[RunId],
     ) -> Result<Vec<scarab_engine::RunSettlement>, DbError> {
-        let st = self.state.lock().unwrap();
         Ok(runs
             .iter()
             .filter_map(|run| {
-                let status = *st.runs.get(run)?;
+                let status = *self.runs.get(run)?;
                 Some(scarab_engine::RunSettlement {
                     run: run.clone(),
                     status,
                     // The fake tracks only creation time; the retention
                     // sweeps above use it as the settle clock too.
-                    settled_at: st.run_created.get(run).copied().unwrap_or(Timestamp(0)),
+                    settled_at: self.run_created.get(run).copied().unwrap_or(Timestamp(0)),
                 })
             })
             .collect())
     }
 
-    async fn prune_log_run(&self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
-        let mut st = self.state.lock().unwrap();
-        let keys: Vec<(RunId, StepId, AttemptId)> = st
+    fn prune_log_run(&mut self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
+        let keys: Vec<(RunId, StepId, AttemptId)> = self
             .logs
             .keys()
             .filter(|(r, _, _)| r == run)
             .cloned()
             .collect();
         for k in keys {
-            mem_stream_row(&mut st, &k, now);
+            self.stream_row(&k, now);
         }
-        for ((r, _, _), s) in st.log_streams.iter_mut() {
+        for ((r, _, _), s) in self.log_streams.iter_mut() {
             if r == run {
                 s.state = scarab_engine::LogStreamState::Closed;
                 s.pruned = true;
             }
         }
-        st.log_unit_values.retain(|(r, _, _), _| r != run);
-        st.log_units.retain(|(r, _, _), _| r != run);
-        st.log_legacy_units.retain(|(r, _, _)| r != run);
-        st.logs.retain(|(r, _, _), _| r != run);
-        st.log_prune_pending.insert(run.clone(), now);
+        self.log_unit_values.retain(|(r, _, _), _| r != run);
+        self.log_units.retain(|(r, _, _), _| r != run);
+        self.log_legacy_units.retain(|(r, _, _)| r != run);
+        self.logs.retain(|(r, _, _), _| r != run);
+        self.log_prune_pending.insert(run.clone(), now);
         Ok(())
     }
 
-    async fn log_runs_to_redelete(
-        &self,
-        before: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<RunId>, DbError> {
-        let st = self.state.lock().unwrap();
-        let mut out: Vec<RunId> = st
+    fn log_runs_to_redelete(&self, before: Timestamp, limit: u32) -> Result<Vec<RunId>, DbError> {
+        let mut out: Vec<RunId> = self
             .log_prune_pending
             .iter()
             .filter(|(_, at)| at.0 < before.0)
@@ -145,25 +134,24 @@ impl RetentionStore for InMemoryDb {
         Ok(out)
     }
 
-    async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError> {
-        self.state.lock().unwrap().log_prune_pending.remove(run);
+    fn forget_log_run_redelete(&mut self, run: &RunId) -> Result<(), DbError> {
+        self.log_prune_pending.remove(run);
         Ok(())
     }
 
-    async fn gc_workspace_roots(
+    fn gc_workspace_roots(
         &self,
         terminal_cutoff: Timestamp,
     ) -> Result<Vec<(String, Timestamp)>, DbError> {
-        let st = self.state.lock().unwrap();
         // Third disjunct, matching the Postgres mark query (ADR-0061 s5): a
         // PINNED run's roots are marked unconditionally, so its whole transitive
         // tree survives the sweep.
         let run_live = |run: &RunId| {
-            st.runs.get(run).is_some_and(|status| {
+            self.runs.get(run).is_some_and(|status| {
                 !status.is_terminal()
-                    || st.run_created.get(run).copied().unwrap_or(Timestamp(0)).0
+                    || self.run_created.get(run).copied().unwrap_or(Timestamp(0)).0
                         >= terminal_cutoff.0
-                    || st.snapshot_pins.contains_key(run)
+                    || self.snapshot_pins.contains_key(run)
             })
         };
         // The pair's second half is the root's RECORDING clock — the sweeper's
@@ -171,7 +159,7 @@ impl RetentionStore for InMemoryDb {
         // so it reports run creation time, the same clock its TTL arm above
         // already uses; earliest wins when several runs share a root, matching
         // the Postgres `MIN` (one old recording proves the flush had time).
-        let recorded = |run: &RunId| st.run_created.get(run).copied().unwrap_or(Timestamp(0));
+        let recorded = |run: &RunId| self.run_created.get(run).copied().unwrap_or(Timestamp(0));
         // Latest denorm roots + EVERY attempt's root (ADR-0056): an old
         // Take's workspace must never race the sweeper.
         let mut roots: std::collections::BTreeMap<String, Timestamp> =
@@ -186,14 +174,14 @@ impl RetentionStore for InMemoryDb {
                 })
                 .or_insert(at);
         };
-        for ((run, _), rec) in &st.steps {
+        for ((run, _), rec) in &self.steps {
             if let Some(root) = &rec.output {
                 if run_live(run) {
                     note(root, recorded(run));
                 }
             }
         }
-        for ((run, _, _), e) in &st.attempt_evidence {
+        for ((run, _, _), e) in &self.attempt_evidence {
             if let Some(root) = &e.output {
                 if run_live(run) {
                     note(root, recorded(run));
@@ -203,65 +191,147 @@ impl RetentionStore for InMemoryDb {
         Ok(roots.into_iter().collect())
     }
 
-    async fn pin_run_snapshots(
-        &self,
+    fn pin_run_snapshots(
+        &mut self,
         run: &RunId,
         by: Option<&str>,
         at: Timestamp,
     ) -> Result<bool, DbError> {
-        let mut st = self.state.lock().unwrap();
-        if !st.runs.contains_key(run) {
+        if !self.runs.contains_key(run) {
             return Ok(false);
         }
-        st.snapshot_pins
+        self.snapshot_pins
             .insert(run.clone(), (by.map(str::to_string), at));
         Ok(true)
     }
 
-    async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError> {
-        let mut st = self.state.lock().unwrap();
-        if !st.runs.contains_key(run) {
+    fn unpin_run_snapshots(&mut self, run: &RunId) -> Result<bool, DbError> {
+        if !self.runs.contains_key(run) {
             return Ok(false);
         }
-        st.snapshot_pins.remove(run);
+        self.snapshot_pins.remove(run);
         Ok(true)
     }
 
-    async fn run_snapshot_retention(
+    fn run_snapshot_retention(
         &self,
         run: &RunId,
     ) -> Result<Option<scarab_engine::SnapshotRetention>, DbError> {
-        let st = self.state.lock().unwrap();
-        let Some(status) = st.runs.get(run).copied() else {
+        let Some(status) = self.runs.get(run).copied() else {
             return Ok(None);
         };
-        let pin = st.snapshot_pins.get(run).cloned();
+        let pin = self.snapshot_pins.get(run).cloned();
         Ok(Some(scarab_engine::SnapshotRetention {
             terminal: status.is_terminal(),
             // The fake tracks only creation time, and `gc_workspace_roots` above
             // already uses it as the TTL clock — so the two agree here too. The
             // real adapter uses `updated_at` (the settle instant).
-            settled_at: st.run_created.get(run).copied().unwrap_or(Timestamp(0)),
+            settled_at: self.run_created.get(run).copied().unwrap_or(Timestamp(0)),
             pinned_at: pin.as_ref().map(|(_, at)| *at),
             pinned_by: pin.and_then(|(by, _)| by),
         }))
     }
 
-    async fn forget_workspace_root(&self, root: &str) -> Result<u32, DbError> {
-        let mut st = self.state.lock().unwrap();
+    fn forget_workspace_root(&mut self, root: &str) -> Result<u32, DbError> {
         let mut cleared = 0u32;
-        for rec in st.steps.values_mut() {
+        for rec in self.steps.values_mut() {
             if rec.output.as_deref() == Some(root) {
                 rec.output = None;
                 cleared += 1;
             }
         }
-        for e in st.attempt_evidence.values_mut() {
+        for e in self.attempt_evidence.values_mut() {
             if e.output.as_deref() == Some(root) {
                 e.output = None;
                 cleared += 1;
             }
         }
         Ok(cleared)
+    }
+}
+
+#[async_trait]
+impl RetentionStore for InMemoryDb {
+    async fn prune_webhook_deliveries(
+        &self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<u64, DbError> {
+        let now = self.store_now();
+        self.state().prune_webhook_deliveries(before, limit, now)
+    }
+
+    async fn prunable_artifact_runs(
+        &self,
+        cutoff: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        self.state().prunable_artifact_runs(cutoff, limit)
+    }
+
+    async fn delete_artifacts_of_run(&self, run: &RunId) -> Result<(), DbError> {
+        self.state().delete_artifacts_of_run(run)
+    }
+
+    async fn prunable_log_runs(
+        &self,
+        cutoff: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        self.state().prunable_log_runs(cutoff, limit)
+    }
+
+    async fn run_settlements(
+        &self,
+        runs: &[RunId],
+    ) -> Result<Vec<scarab_engine::RunSettlement>, DbError> {
+        self.state().run_settlements(runs)
+    }
+
+    async fn prune_log_run(&self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
+        self.state().prune_log_run(run, now)
+    }
+
+    async fn log_runs_to_redelete(
+        &self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        self.state().log_runs_to_redelete(before, limit)
+    }
+
+    async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError> {
+        self.state().forget_log_run_redelete(run)
+    }
+
+    async fn gc_workspace_roots(
+        &self,
+        terminal_cutoff: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, DbError> {
+        self.state().gc_workspace_roots(terminal_cutoff)
+    }
+
+    async fn pin_run_snapshots(
+        &self,
+        run: &RunId,
+        by: Option<&str>,
+        at: Timestamp,
+    ) -> Result<bool, DbError> {
+        self.state().pin_run_snapshots(run, by, at)
+    }
+
+    async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError> {
+        self.state().unpin_run_snapshots(run)
+    }
+
+    async fn run_snapshot_retention(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<scarab_engine::SnapshotRetention>, DbError> {
+        self.state().run_snapshot_retention(run)
+    }
+
+    async fn forget_workspace_root(&self, root: &str) -> Result<u32, DbError> {
+        self.state().forget_workspace_root(root)
     }
 }
