@@ -113,7 +113,9 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 #[async_trait]
-pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreationStore {
+pub trait Db:
+    Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreationStore + CacheStore
+{
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
     /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
@@ -601,49 +603,6 @@ pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreation
 
     /// The DelegationTrail the Run's start recorded, if any.
     async fn run_origin_via(&self, run: &RunId) -> Result<Option<crate::DelegationTrail>, DbError>;
-
-    /// Record one keyed-cache save (ADR-0065 s1): upsert the `(project, key,
-    /// dir) → tree_root` mapping, refreshing `saved_at` and the provenance on
-    /// conflict. **Advisory only**: under replica-local warm + eviction a row
-    /// means "a drain recently saved this tree warm somewhere" — a hint, never
-    /// a promise. Callers treat failures as best-effort (log, never fail the
-    /// step).
-    #[allow(clippy::too_many_arguments)]
-    async fn cache_record(
-        &self,
-        project: &str,
-        key: &str,
-        dir: &str,
-        tree_root: &str,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        now: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// The `(dir, tree_root)` rows recorded for `(project, key)`, if any —
-    /// the launch-time restore hints. Scoped by project: two tenants can
-    /// never resolve each other's rows (the key itself is also project-salted,
-    /// belt and braces).
-    async fn cache_lookup(
-        &self,
-        project: &str,
-        key: &str,
-    ) -> Result<Vec<(String, String)>, DbError>;
-
-    /// Stamp the Run's [`crate::CacheScope`], once at creation, beside the
-    /// origin facts it is derived from. Fixed for the life of the Run, so a
-    /// rerun or retry keys its Cache as the first launch did.
-    async fn set_run_cache_scope(
-        &self,
-        run: &RunId,
-        scope: &crate::CacheScope,
-    ) -> Result<(), DbError>;
-
-    /// The Run's cache scope, or `None` when it has none (no ref and no
-    /// Environment, a Run created before scopes were stored, or an unknown
-    /// Run). A Run with no scope has its Cache off.
-    async fn run_cache_scope(&self, run: &RunId) -> Result<Option<crate::CacheScope>, DbError>;
 
     /// How many runs are in-flight (started, not terminal). With `project`,
     /// scoped to that project (fairness cap); without, the global count
@@ -1311,6 +1270,55 @@ pub trait RetentionStore: Send + Sync {
     /// inner subtree (its parent still lists it, so its loss is real corruption
     /// to surface rather than a stale reference to drop).
     async fn forget_workspace_root(&self, root: &str) -> Result<u32, DbError>;
+}
+
+/// The keyed cache (ADR-0065 s1): the `(project, key, dir) → tree_root`
+/// rows a save records and a launch restores from, and the cache scope each
+/// Run reads and writes under.
+#[async_trait]
+pub trait CacheStore: Send + Sync {
+    /// Record one keyed-cache save (ADR-0065 s1): upsert the `(project, key,
+    /// dir) → tree_root` mapping, refreshing `saved_at` and the provenance on
+    /// conflict. **Advisory only**: under replica-local warm + eviction a row
+    /// means "a drain recently saved this tree warm somewhere" — a hint, never
+    /// a promise. Callers treat failures as best-effort (log, never fail the
+    /// step).
+    #[allow(clippy::too_many_arguments)]
+    async fn cache_record(
+        &self,
+        project: &str,
+        key: &str,
+        dir: &str,
+        tree_root: &str,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        now: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// The `(dir, tree_root)` rows recorded for `(project, key)`, if any —
+    /// the launch-time restore hints. Scoped by project: two tenants can
+    /// never resolve each other's rows (the key itself is also project-salted,
+    /// belt and braces).
+    async fn cache_lookup(
+        &self,
+        project: &str,
+        key: &str,
+    ) -> Result<Vec<(String, String)>, DbError>;
+
+    /// Stamp the Run's [`crate::CacheScope`], once at creation, beside the
+    /// origin facts it is derived from. Fixed for the life of the Run, so a
+    /// rerun or retry keys its Cache as the first launch did.
+    async fn set_run_cache_scope(
+        &self,
+        run: &RunId,
+        scope: &crate::CacheScope,
+    ) -> Result<(), DbError>;
+
+    /// The Run's cache scope, or `None` when it has none (no ref and no
+    /// Environment, a Run created before scopes were stored, or an unknown
+    /// Run). A Run with no scope has its Cache off.
+    async fn run_cache_scope(&self, run: &RunId) -> Result<Option<crate::CacheScope>, DbError>;
 }
 
 /// The only source of "now" in the domain. Behind this port a real clock uses

@@ -7,7 +7,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
-use scarab_engine::{AttemptId, CacheScope, Db, RunId, StepId, Timestamp};
+use scarab_engine::{AttemptId, CacheScope, RunId, StepId, Timestamp};
 
 /// Tenancy isolation at the SQL grain (dbe05e5 mandatory test): project B
 /// never resolves project A's rows; the upsert refreshes in place (one row
