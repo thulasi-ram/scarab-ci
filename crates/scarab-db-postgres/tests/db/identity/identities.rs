@@ -546,3 +546,74 @@ async fn resolve_principal_follows_merges_and_refuses_a_merge_cycle() {
         .expect_err("a cycle must not resolve");
     assert!(err.to_string().contains("does not end"), "{err}");
 }
+
+/// Forge org memberships (git-bug 205c39b): a sign-in replaces one
+/// Principal's set for one provider, as a set; another provider's rows and
+/// another Principal's stay; unlinking the provider drops its rows.
+/// Kills: an insert without the delete (a left org is kept forever); a
+/// delete by Principal alone (one provider's sign-in wipes another's); a
+/// listing that ignores the org.
+#[tokio::test]
+async fn org_memberships_are_replaced_per_principal_and_provider() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let ada = db
+        .sign_in(&ident("11", "ada"), "github:ada", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let okta_ada = ProviderIdentity {
+        provider: "okta".into(),
+        ..ident("00u-ada", "ada@example.com")
+    };
+    db.link(
+        &ada,
+        &okta_ada,
+        2,
+        &scarab_identity::FoldedPasskey::Unproven,
+    )
+    .await
+    .unwrap();
+    let bob = db
+        .sign_in(&ident("12", "bob"), "github:bob", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let orgs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    db.replace_org_memberships(&ada, "github", &orgs(&["acme", "globex", "acme"]), 10)
+        .await
+        .unwrap();
+    db.replace_org_memberships(&ada, "okta", &orgs(&["acme"]), 11)
+        .await
+        .unwrap();
+    db.replace_org_memberships(&bob, "github", &orgs(&["globex"]), 12)
+        .await
+        .unwrap();
+    let acme = db.org_memberships("acme").await.unwrap();
+    assert_eq!(
+        acme.iter()
+            .map(|m| (m.principal.as_str(), m.provider.as_str(), m.seen_at))
+            .collect::<Vec<_>>(),
+        vec![(ada.as_str(), "github", 10), (ada.as_str(), "okta", 11)]
+    );
+
+    // Ada left acme on GitHub: her next GitHub sign-in drops that row only.
+    db.replace_org_memberships(&ada, "github", &orgs(&["globex"]), 20)
+        .await
+        .unwrap();
+    let acme = db.org_memberships("acme").await.unwrap();
+    assert_eq!(acme.len(), 1);
+    assert_eq!(acme[0].provider, "okta");
+    assert_eq!(db.org_memberships("globex").await.unwrap().len(), 2);
+
+    // Unlinking Okta drops what Okta sign-ins recorded.
+    db.unlink(&ada, "okta").await.unwrap();
+    assert!(db.org_memberships("acme").await.unwrap().is_empty());
+    assert!(db.org_memberships("initech").await.unwrap().is_empty());
+    tdb.cleanup().await;
+}

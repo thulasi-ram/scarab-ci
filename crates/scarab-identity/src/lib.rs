@@ -746,6 +746,21 @@ pub struct PrincipalMatch {
     pub identities: Vec<ProviderIdentity>,
 }
 
+/// A Principal's membership of an org as the forge reported it at sign-in
+/// (git-bug 205c39b): the person was a member of the forge org (or was the
+/// account) that one of the org's connections serves. It lists the person
+/// on the org's Members page and grants nothing: roles come only from
+/// bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgMembership {
+    /// The Principal's id.
+    pub principal: String,
+    /// The login provider whose sign-in reported it.
+    pub provider: String,
+    /// When that sign-in was, in milliseconds.
+    pub seen_at: i64,
+}
+
 /// The prefix of every Principal id (ADR-0080).
 pub const PRINCIPAL_ID_PREFIX: &str = "p_";
 
@@ -977,6 +992,21 @@ pub trait IdentityStore: Send + Sync {
     /// by handle, at most `limit`.
     async fn search(&self, query: &str, limit: usize)
         -> Result<Vec<PrincipalMatch>, IdentityError>;
+    /// Replace the orgs `principal` belongs to through `provider` with
+    /// `orgs`, each seen at `now_ms` (git-bug 205c39b). A sign-in records
+    /// what the forge reported, so an org the person has left drops out at
+    /// their next sign-in. Other providers' memberships are kept.
+    async fn replace_org_memberships(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+        now_ms: i64,
+    ) -> Result<(), IdentityError>;
+    /// The forge memberships recorded for `org`, one per Principal and
+    /// provider, by Principal id. A Principal merged into another is left
+    /// out: the person signs in as the merge target from then on.
+    async fn org_memberships(&self, org: &str) -> Result<Vec<OrgMembership>, IdentityError>;
 }
 
 /// The Principal `reference` names, by id or by exact handle (ADR-0080 §3):

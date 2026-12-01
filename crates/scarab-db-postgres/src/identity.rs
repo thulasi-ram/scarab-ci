@@ -931,6 +931,13 @@ impl scarab_identity::IdentityStore for PostgresDb {
             .execute(&mut *tx)
             .await
             .map_err(identity_err)?;
+        // What that account's sign-ins reported goes with it.
+        sqlx::query("DELETE FROM org_memberships WHERE principal_id = $1 AND provider = $2")
+            .bind(principal)
+            .bind(provider)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?;
         tx.commit().await.map_err(identity_err)?;
         Ok(())
     }
@@ -1072,6 +1079,58 @@ impl scarab_identity::IdentityStore for PostgresDb {
             });
         }
         Ok(out)
+    }
+
+    async fn replace_org_memberships(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+        now_ms: i64,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        sqlx::query("DELETE FROM org_memberships WHERE principal_id = $1 AND provider = $2")
+            .bind(principal)
+            .bind(provider)
+            .execute(&mut *tx)
+            .await
+            .map_err(identity_err)?;
+        sqlx::query(
+            "INSERT INTO org_memberships (org, principal_id, provider, seen_at)
+             SELECT DISTINCT o, $2, $3, $4 FROM unnest($1::TEXT[]) AS o",
+        )
+        .bind(orgs)
+        .bind(principal)
+        .bind(provider)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)
+    }
+
+    async fn org_memberships(
+        &self,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::OrgMembership>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(
+            "SELECT m.principal_id, m.provider, m.seen_at
+             FROM org_memberships m JOIN principals p ON p.id = m.principal_id
+             WHERE m.org = $1 AND p.merged_into IS NULL
+             ORDER BY m.principal_id, m.provider",
+        )
+        .bind(org)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| scarab_identity::OrgMembership {
+                principal: r.get("principal_id"),
+                provider: r.get("provider"),
+                seen_at: r.get("seen_at"),
+            })
+            .collect())
     }
 }
 
