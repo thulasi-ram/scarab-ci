@@ -13072,6 +13072,10 @@
             "format": "int32",
             "description": "How many gates the whole list holds, every page together.",
             "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More gates wait than one request reads (1000 open waits): the list\nand its total cover the newest of them only."
           }
         }
       },
@@ -14161,6 +14165,14 @@
               "type": "string"
             },
             "description": "The repositories they hold a role in, by name."
+          },
+          "seen_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the forge last said they are a member, in milliseconds: the\nlatest across their login providers. A sign-in the forge did not\nanswer for leaves it as it was. Absent = listed for a role only."
           },
           "via": {
             "type": "array",

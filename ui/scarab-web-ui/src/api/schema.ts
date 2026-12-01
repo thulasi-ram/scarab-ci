@@ -4464,6 +4464,11 @@ export interface components {
              * @description How many gates the whole list holds, every page together.
              */
             total: number;
+            /**
+             * @description More gates wait than one request reads (1000 open waits): the list
+             *     and its total cover the newest of them only.
+             */
+            truncated?: boolean;
         };
         /**
          * @description How this server takes GitHub connections: whether it runs a GitHub App,
@@ -5051,6 +5056,13 @@ export interface components {
             org_role?: string | null;
             /** @description The repositories they hold a role in, by name. */
             repositories: string[];
+            /**
+             * Format: int64
+             * @description When the forge last said they are a member, in milliseconds: the
+             *     latest across their login providers. A sign-in the forge did not
+             *     answer for leaves it as it was. Absent = listed for a role only.
+             */
+            seen_at?: number | null;
             /** @description Why they are listed: one or both. */
             via: components["schemas"]["MemberVia"][];
         };
