@@ -1011,7 +1011,7 @@
     "/v1/gates/failed": {
       "get": {
         "tags": [
-          "api::runs::gate_lists"
+          "Runs"
         ],
         "summary": "The gates a person rejected and the gates that expired in the Runs the\ncaller may read, since `since` (default 7 days ago, at most 30), newest\nfirst: each one's `outcome`, who rejected it, and, when a token or a\nplugin installation acted for that person, which (`via`). `total`,\n`expired_total`, `agent_total` and `latest_agent` cover the whole\nwindow. Paged by a cursor.",
         "operationId": "list_failed_gates",
@@ -1087,7 +1087,7 @@
     "/v1/gates/waiting": {
       "get": {
         "tags": [
-          "api::runs::gate_lists"
+          "Runs"
         ],
         "summary": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed. Paged by a cursor;\n`total` counts the whole list.",
         "operationId": "list_waiting_gates",
@@ -3936,7 +3936,7 @@
     "/v1/orgs/{org}/members": {
       "get": {
         "tags": [
-          "api::auth::members"
+          "Auth & Identity"
         ],
         "summary": "List an org's members",
         "operationId": "list_members",

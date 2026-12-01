@@ -151,6 +151,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("bindings")
         || path.contains("/principals")
         || path.contains("/members/")
+        || path.ends_with("/members")
         || path.contains("/tokens")
     {
         "Auth & Identity"
@@ -174,7 +175,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Environments"
     } else if path.contains("/secrets") {
         "Secrets"
-    } else if path.contains("/runs") {
+    } else if path.contains("/runs") || path.starts_with("/v1/gates/") {
         "Runs"
     } else if path.starts_with("/v1/repos") || path == "/v1/orgs/{org}/repos" {
         "Repositories"
