@@ -285,14 +285,12 @@ impl Verdicts {
     }
 }
 
-/// `handle` when it is a GitHub login: letters, digits and hyphens. A
-/// sign-in whose userinfo had no `login` carries an email or id there.
+/// `handle` when it is a GitHub login. A sign-in whose userinfo had no
+/// `login` carries an email there, or nothing. Logins may hold `_` (an
+/// Enterprise Managed User's `handle_shortcode`); the adapter encodes the
+/// path, so nothing else is screened.
 fn github_login(handle: &str) -> Option<&str> {
-    (!handle.is_empty()
-        && handle
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-    .then_some(handle)
+    (!handle.is_empty() && !handle.contains('@')).then_some(handle)
 }
 
 /// An org as Forgejo (`id`, `name`, older `username`) lists it.

@@ -948,8 +948,9 @@ impl ForgePort for GithubForge {
             scarab_forge::encode_url_component(org),
             scarab_forge::encode_url_component(user)
         ));
-        let resp = self.send(|| self.client.get(&url), &token).await?;
-        if resp.url().as_str() != url {
+        let asked = reqwest::Url::parse(&url).map_err(|e| ForgeError::Api(e.to_string()))?;
+        let resp = self.send(|| self.client.get(asked.clone()), &token).await?;
+        if resp.url().path() != asked.path() {
             return Err(ForgeError::Api(format!(
                 "GitHub redirected the membership check of `{org}`: the installation is not \
                  in that org"
