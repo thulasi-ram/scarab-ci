@@ -7,16 +7,18 @@ model checker finds the five bugs reviewers found by reading the code on
 
 It found all five (seven failure modes, counting the ticket's two-part bugs 2
 and 4) in under 5 ms each, with counterexamples of 1 to 10 actions. The
-model of the code as it is now also found four gaps no one had reported (G1 to
-G4 below). The verdict is at the end.
+model of the code as it is now also found four gaps that are not in git-bug
+and not covered by the engine's tests (G1 to G4 below). The fixed model passes
+only with the four gap switches off and one exemption in P4; both are
+described below. The verdict is at the end.
 
 ## Run it
 
 ```sh
 cd experiments/gate-model
-cargo run --release              # the three tables below
+cargo run --release              # the result tables below
 cargo run --release -- --traces  # plus every counterexample
-cargo test --release             # fixed model passes; each bug and each gap is found
+cargo test --release             # fixed model passes; each bug and each gap is reached
 ```
 
 The whole run takes under a second. This is its own Cargo workspace: it is not
@@ -60,7 +62,11 @@ could have been starting, and a bit for each violation seen on a transition.
 | `Retry(step)` | human | `retry_step_widened` |
 
 `Admit` and `ReconcileServices` are offered only when they change the state,
-so the checker interleaves them with everything else.
+so the checker interleaves them with everything else. In the ticket's terms:
+*create* is the initial state (the gate added, `when:`-excluded Steps
+`Skipped`); *tick* is split into `Admit`, `ReconcileServices` and
+`TimePasses`; *service-timeout* is the deadline check inside
+`ReconcileServices`; *service-ready* is `ServiceReady`.
 
 **Scenarios.** Each is a small pipeline. "Creator" scenarios list no gate;
 the model adds it the way `add_fork_run_approval_gate` does.
@@ -72,6 +78,7 @@ the model adds it the way `add_fork_run_approval_gate` does.
 | S3 creator | `prod-approval` (Environment gate), `deploy` (prod-approval) | none |
 | S4 creator | `build`, `docs` (build, `when:` false), `report` (docs) | none |
 | S5 creator | `build`, `test` (build, uses `db`), `lint` (root, uses `db`) | `db` |
+| S6 creator | `build`, `test` (build, may fail) | none |
 
 S2 is the IR of the engine's own test
 `a_service_used_outside_the_fork_gate_starts_at_run_start`: `lint` has no gate
@@ -91,6 +98,23 @@ for the seeded bugs.
 | P6 | A service fails its readiness deadline only after it could have been starting for longer than the deadline |
 | P7 | A launched service does not stay `Starting` past its deadline |
 
+P4's exemption lasts until the next full Rerun, which clears it.
+
+**Reachability.** The gap switches and P4's exemption prune moves, so a pass
+could be a pass over a space with the interesting states cut out. Five
+`sometimes` properties check that they are still reached with every switch
+off:
+
+| Property | Reached in |
+|---|---|
+| R1 a Step runs in a later Take after a new release | every scenario |
+| R2 a Retry runs a Step again | S1, S2, S5, S6 |
+| R3 a service fails its readiness deadline | S1, S2, S5 (the scenarios with services) |
+| R4 a gate is skipped as unneeded | S1, S2, S5, S6 |
+| R5 a gate skipped as unneeded goes back to Pending | S2, S5 |
+
+S3 and S4 have no Step that can fail, so R2, R4 and R5 cannot happen there.
+
 P1 and P2 read the ticket's "before a release" per Take, as the scheduler's
 own comments do ("A release covers the Take it was given in, not the next
 one", `rerun.rs`). A per-Run reading would not catch bug 3.
@@ -105,6 +129,9 @@ one", `rerun.rs`). A per-Run reading would not catch bug 3.
   set, the hangs below end as a failed Run when the budget runs out.
 - Who may approve: `Release` is any approval, and P3 checks only which rule
   released the gate. The approve route's authorization is not modelled.
+- A plain `manual` gate (no Environment mark, no fork `origin`). The fork gate
+  is a `manual` gate, and the Environment gate covers the other approval
+  rule; a third kind would add states without a property to check.
 - A Rerun or Retry of a gate, a Rerun of a Running Step, mid-run service death,
   the service launch errors, plugin and timer gates.
 - One fork gate per Run, as Run creation writes it (S2 included).
@@ -145,7 +172,7 @@ Each flag in `Flags` puts back the pre-fix branch, read from the fix's diff:
 | 1 service starts before release, excluded root | 5440858e | the creator gates only roots whose `when:` is true |
 | 2a rerun of an excluded root runs it | 4e8cd19e | no `WhenExcluded` refusal |
 | 2b rerun below an excluded Step runs it | 2dde89c7 | no `stays_skipped` in the plan |
-| 3 partial rerun leaves the gate pending | 4e8cd19e | only a `Succeeded` gate re-arms |
+| 3 partial rerun leaves the gate pending | 4e8cd19e | only a `Succeeded` gate re-arms, and the early re-arm covers every gate of the plan |
 | 4a deadline runs while held | 3be66bdf | the clock runs from the birth while held |
 | 4b launched service's deadline restarted | b15f5015 | a release restarts every `Starting` service's clock |
 | 5 skipped gate holds services forever | 3be66bdf | `reconcile_services` returns early while any fork gate is not `Succeeded` |
@@ -158,11 +185,12 @@ one thread, breadth-first):
 
 | Scenario | States | Max depth | Time |
 |---|---|---|---|
-| S1 | 1,124 | 20 | 17 ms |
-| S2 | 362 | 24 | 4 ms |
-| S3 | 90 | 13 | 0.6 ms |
+| S1 | 1,124 | 20 | 18 ms |
+| S2 | 366 | 24 | 4 ms |
+| S3 | 90 | 13 | 0.7 ms |
 | S4 | 78 | 10 | 0.6 ms |
-| S5 | 944 | 27 | 14 ms |
+| S5 | 948 | 27 | 15 ms |
+| S6 | 217 | 15 | 1.9 ms |
 
 One flag at a time, stopping at the first failed property. "States" is the
 number of states visited when the violation was reached; the checker is
@@ -175,17 +203,17 @@ finds it.
 | 1 | yes | S1 | P2 (ticket) | 3 | 0.04 ms | 1 |
 | 2a | yes | S4 | P1 (ticket) and P5 | 22 | 0.15 ms | 5 |
 | 2b | yes | S1 (Rerun of `report`, below `docs`) | P5 | 309 | 3.8 ms | 10 |
-| 3 | yes | S3 | P1 (ticket) | 33 | 0.18 ms | 7 |
+| 3 | yes | S6 | P1 (ticket) | 61 | 0.43 ms | 8 |
 | 4a | yes | S1 | P6 | 179 | 2.1 ms | 9 |
 | 4b | yes | S2 | P7 | 39 | 0.25 ms | 5 |
 | 5 | yes | S2 | P4 (ticket) | 5 | 0.03 ms | 2 |
-| 6 (extra) | yes | S3 | P3 (ticket) | 2 | 0.02 ms | 1 |
+| 6 (extra) | by construction | S3 | P3 (ticket) | 2 | 0.03 ms | 1 |
 
 Two of the counterexamples, as the checker prints them:
 
 ```text
-bug 3:  Release(fork-run-approval) -> Release(prod-approval) -> Admit -> Finish(deploy, ok)
-        -> RerunPartial(deploy) -> Rerun(deploy) -> Admit          # deploy runs, gate Pending
+bug 3:  Release(fork-run-approval) -> Admit -> Finish(build, ok) -> Admit
+        -> RerunPartial(build) -> Finish(test, ok) -> Rerun(test) -> Admit   # test runs, gate Pending
 bug 4a: Release(fork-run-approval) -> Admit -> ReconcileServices -> Finish(build, ok)
         -> Rerun(build) -> TimePasses -> TimePasses -> Release(fork-run-approval)
         -> ReconcileServices                                       # db fails at launch
@@ -193,6 +221,13 @@ bug 4a: Release(fork-run-approval) -> Admit -> ReconcileServices -> Finish(build
 
 Notes on how each bug was found:
 
+- Bug 6 counts for nothing as evidence: its flag sets the classification P3
+  reads back, so it is found by construction. It is there to show P3 can
+  fail.
+- Bug 3: the pre-fix early re-arm put every gate of the plan back to
+  `Pending`, an Environment gate included. With an Environment gate between
+  the fork gate and the target (S3), that gate holds the target after a
+  partial Rerun, and the bug does not show. S6 has no gate in between.
 - The ticket's four invariants caught bugs 1, 2a, 3, 5 and 6. Bugs 2b, 4a and
   4b needed P5 to P7, which were written knowing what those bugs do. P5 states
   the rule in the ADR (a Rerun does not evaluate `when:`); P6 and P7 state the
@@ -209,24 +244,32 @@ Notes on how each bug was found:
   creation does not write since 5440858e. The trace goes through `Reject`
   (the gate `Failed`), not a `Skipped` gate; the pre-fix code held services
   for any status other than `Succeeded`, so both hang the same way.
-- Bugs 2a and 3 are found only in scenarios without services (S4, S3). In S1
+- Bugs 2a and 3 are found only in scenarios without services (S4, S6). In S1
   and S5 the switches for G1 and G4 withhold the Reruns that reach them, so
-  that the fixed model can pass there.
+  that the fixed model can pass there. In S6, 2a shows up without a
+  `when:`: after a rejected gate is reopened by a partial Rerun and released,
+  `build` is `Skipped` with every need `Succeeded`, which `when_excluded`
+  reads as excluded.
 
 ## Gaps in the current code
 
 The model of the code as it is now failed in four ways. Each was then checked
-by reading the code; none has been reproduced against the engine yet. To let
-the fixed model pass, each has a switch in `Gaps` that withholds the human
-move that reaches it. The switch changes no scheduler rule. With one switch
-on, the fixed model fails as follows:
+by reading the code (the files and lines below, and the Run creation code that
+marks `when:`-excluded Steps `Skipped`, `crates/scarab-server/src/launch/persist.rs:654`);
+none has been reproduced against the engine yet. None is in git-bug, and the
+engine tests for Fork Run approval reruns
+(`crates/scarab-db-postgres/tests/db/gates/fork_gate_rerun_inmemory.rs`) seed
+the Run after its first Take, with no services in the `when:` cases, so they
+do not reach these states. To let the fixed model pass, each gap has a switch
+in `Gaps` that withholds the human move that reaches it. The switch changes no
+scheduler rule. With one switch on, the fixed model fails as follows:
 
 | Gap | Scenario | Caught by | States | Trace length |
 |---|---|---|---|---|
 | G1 | S1 | P2 | 3,864 | 4 (5 in the trace below) |
 | G2 | S4 | P5 | 230 | 6 |
 | G3 | S1 | P4 | 1,190 | 9 |
-| G4 | S5 | P4 | 4,653 | 9 |
+| G4 | S5 | P4 | 5,030 | 9 |
 
 **G1: a Rerun that re-arms no fork gate starts the next Take's services on the
 previous Take's release.**
@@ -242,7 +285,8 @@ and re-arms no gate ("the gate re-arms only in front of a Step that can run",
 (`rerun.rs:680`), and `fork_approval_hold` lets them start because the gate is
 still `Succeeded` from the first Take (`services.rs:133`). The comment at
 `rerun.rs:636` says no service of the new Take launches on the old Take's
-release. The test `g1_relaunches_on_the_previous_takes_release` replays this
+release, and the test `a_rerun_re_arms_only_a_fork_run_approval_gate` names
+the same rule. The test `g1_relaunches_on_the_previous_takes_release` replays this
 trace. The checker's shortest trace (4 actions) is the same Rerun before any
 service was born, where the first launch then happens in the second Take. S5
 reaches the state through a rejected gate that a partial Rerun reopened.
@@ -273,7 +317,8 @@ Release(fork-run-approval) -> Admit -> ReconcileServices -> Finish(build, ok) ->
 ```
 
 A settled Run's services are torn down (`services.rs:308`). A Retry reopens the
-Run but stays in its Take and births no services (`rerun.rs:711`).
+Run (`rearm_invalidation_set`, `rerun.rs:822`) but stays in its Take and births
+no services (`rerun.rs:711`).
 `reconcile_services` does nothing for a `TornDown` row (`services.rs:456`), and
 admission holds a Step until its services are `Ready` (`admit.rs:244`). This
 does not depend on the fork gate.
@@ -295,8 +340,8 @@ admission neither runs nor skips it.
 
 ## Effort
 
-About 1,000 lines of Rust that are not comments or blank lines: 730 for the
-model, 200 for the scenarios, the checker wrapper and the tests, 70 for the
+About 1,060 lines of Rust that are not comments or blank lines: 760 for the
+model, 220 for the scenarios, the checker wrapper and the tests, 80 for the
 report. Reading the
 code and the fix diffs took longer than writing the model. Most of the
 modelling time went into the gap switches, after the first run of the fixed
@@ -315,17 +360,22 @@ Worth keeping and extending.
   counterexamples of 1 to 10 actions that read as a reproduction script.
 - The model still resembles the scheduler: its functions carry the
   scheduler's names and each maps to a function and line above. The flags
-  are the pre-fix branches, not re-derived behaviour.
-- It found four gaps in the current code that no review had reported. They
-  need a test against the engine before anyone fixes them, but each trace
-  matched the code when read.
+  port the pre-fix branches from each fix's diff, at the level of detail the
+  model keeps.
+- It found four gaps in the current code that are not in git-bug or the
+  engine's tests. They need a test against the engine before anyone fixes
+  them, but each trace matched the code when read.
 
 The limits:
 
 - Nothing ties the model to the Rust. When the scheduler changes, the mapping
   table goes stale and the model with it. Sharing types would mean building
   the engine, which this experiment avoided.
-- Three of the seven properties were written with the bugs in view.
+- Three of the seven properties were written with the bugs in view, and bug
+  6 is found by construction.
+- The fixed model passes only with the four gap switches off and P4's
+  exemption for a partial Rerun. The reachability checks show the states
+  around them are still explored.
 - The gap switches restrict which human moves the checker tries. Turning one
   off hides some interleavings from the seeded-bug checks too (bugs 2a and 3
   are found only in scenarios without services).

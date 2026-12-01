@@ -7,18 +7,24 @@ fn main() {
     let traces = std::env::args().any(|a| a == "--traces");
 
     println!("## All flags off (whole state space)\n");
-    println!("| Scenario | States | Max depth | Time | Result |");
-    println!("|---|---|---|---|---|");
+    println!("| Scenario | States | Max depth | Time | Result | Reached |");
+    println!("|---|---|---|---|---|---|");
     for sc in scenarios() {
         let out = check(model(&sc, Flags::default(), Gaps::default()), false);
+        let reached: Vec<&str> = out.reached.iter().map(|r| &r[..2]).collect();
         let result = if out.failures.is_empty() {
             "pass".to_string()
         } else {
             out.failures.iter().map(|f| f.property).collect::<Vec<_>>().join("; ")
         };
         println!(
-            "| {} | {} | {} | {:.2?} | {} |",
-            out.scenario, out.states, out.max_depth, out.elapsed, result
+            "| {} | {} | {} | {:.2?} | {} | {} |",
+            out.scenario,
+            out.states,
+            out.max_depth,
+            out.elapsed,
+            result,
+            reached.join(" ")
         );
     }
 

@@ -71,7 +71,9 @@ pub struct Flags {
     /// Bug 2b (fixed in 2dde89c7): the Rerun plan re-arms `when:` skips on
     /// the path from the gate (no `skipped_by_when`).
     pub bug2b_rerun_rearms_when_skips: bool,
-    /// Bug 3 (fixed in 4e8cd19e): only a `Succeeded` gate re-arms on a Rerun.
+    /// Bug 3 (fixed in 4e8cd19e): only a `Succeeded` gate re-arms on a Rerun,
+    /// and the early re-arm covers every gate of the plan, not only fork
+    /// gates.
     pub bug3_rearm_only_released_gate: bool,
     /// Bug 4a (fixed in 3be66bdf): a service's readiness deadline runs from
     /// its birth, also while the gate holds it.
@@ -204,6 +206,8 @@ pub mod ghost {
     pub const EXCLUDED_RAN: u16 = 1 << 2;
     pub const STAND_IN: u16 = 1 << 3;
     pub const FAILED_EARLY: u16 = 1 << 4;
+    /// Not a violation: a gate skipped as unneeded went back to Pending.
+    pub const UNNEEDED_REARMED: u16 = 1 << 5;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -481,6 +485,7 @@ impl GateModel {
                 Status::Skipped if !all_finished && st.steps[g].unneeded => {
                     st.steps[g].status = Status::Pending;
                     st.steps[g].unneeded = false;
+                    st.ghost |= ghost::UNNEEDED_REARMED;
                 }
                 _ => {}
             }
@@ -765,7 +770,14 @@ impl GateModel {
         st.take += 1;
         st.reruns += 1;
         st.partial = partial;
-        for g in members(invalid & self.fork_gates()) {
+        // The early re-arm: the fork gates of the plan. Before 4e8cd19e it
+        // covered every gate of the plan (bug 3's flag puts that back too).
+        let early = if self.flags.bug3_rearm_only_released_gate {
+            (0..self.n()).filter(|&g| self.is_gate(g)).fold(0, |m, g| m | bit(g))
+        } else {
+            self.fork_gates()
+        };
+        for g in members(invalid & early) {
             if st.steps[g].status.terminal() {
                 st.steps[g].status = Status::Pending;
                 st.steps[g].unneeded = false;
@@ -939,6 +951,28 @@ impl Model for GateModel {
                 s.svcs
                     .iter()
                     .all(|v| v.phase != Phase::Launched || v.startable <= m.deadline + 1)
+            }),
+            // Reachability: states the switches and exemptions must leave
+            // reachable, so that a pass is not a pass over a pruned space.
+            Property::sometimes("R1 a Step runs in a later Take after a new release", |m: &GateModel, s: &State| {
+                (0..m.n()).any(|i| {
+                    s.steps[i].status == Status::Running
+                        && s.steps[i].armed_take >= 2
+                        && GateModel::released_since(s, m.intended_gates_of_step(i), s.steps[i].armed_take)
+                        && m.intended_gates_of_step(i) != 0
+                })
+            }),
+            Property::sometimes("R2 a Retry runs a Step again", |_: &GateModel, s: &State| {
+                s.retries >= 1 && s.steps.iter().any(|r| r.status == Status::Running)
+            }),
+            Property::sometimes("R3 a service fails its readiness deadline", |_: &GateModel, s: &State| {
+                s.svcs.iter().any(|v| v.phase == Phase::Failed)
+            }),
+            Property::sometimes("R4 a gate skipped as unneeded", |_: &GateModel, s: &State| {
+                s.steps.iter().any(|r| r.unneeded)
+            }),
+            Property::sometimes("R5 a gate skipped as unneeded goes back to Pending", |_: &GateModel, s: &State| {
+                s.ghost & ghost::UNNEEDED_REARMED != 0
             }),
         ]
     }

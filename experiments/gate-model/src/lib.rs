@@ -94,6 +94,14 @@ pub fn scenarios() -> Vec<Scenario> {
             services: vec!["db"],
             placement: Placement::Creator,
         },
+        // A chain with no gate between the fork gate and the target, and no
+        // services.
+        Scenario {
+            name: "S6 creator: a chain, no services",
+            steps: vec![step("build", Work, &[], &[]), can_fail(step("test", Work, &[0], &[]))],
+            services: vec![],
+            placement: Placement::Creator,
+        },
     ]
 }
 
@@ -113,6 +121,8 @@ pub struct Outcome {
     pub max_depth: usize,
     /// Each failed property, first violation in breadth-first order.
     pub failures: Vec<Failure>,
+    /// The `sometimes` properties some visited state satisfies.
+    pub reached: Vec<&'static str>,
 }
 
 pub struct Failure {
@@ -128,13 +138,17 @@ pub struct Failure {
 
 type Condition = fn(&GateModel, &model::State) -> bool;
 
+/// States visited, the failures so far, the `sometimes` properties reached.
+type Seen = (usize, Vec<Failure>, Vec<&'static str>);
+
 /// Records, for each property, the first state that violates it in visit
 /// order. Stateright's own discovery map keeps the latest violation it
 /// checked, which after a breadth-first pass is often a deeper one.
 struct FirstViolation {
     properties: Vec<(&'static str, Condition)>,
+    witnesses: Vec<(&'static str, Condition)>,
     start: Instant,
-    seen: Arc<Mutex<(usize, Vec<Failure>)>>,
+    seen: Arc<Mutex<Seen>>,
 }
 
 impl CheckerVisitor<GateModel> for FirstViolation {
@@ -142,6 +156,11 @@ impl CheckerVisitor<GateModel> for FirstViolation {
         let mut seen = self.seen.lock().unwrap();
         seen.0 += 1;
         let state = path.last_state();
+        for (name, holds) in &self.witnesses {
+            if !seen.2.contains(name) && holds(m, state) {
+                seen.2.push(name);
+            }
+        }
         for (name, holds) in &self.properties {
             if seen.1.iter().any(|f| f.property == *name) || holds(m, state) {
                 continue;
@@ -163,15 +182,18 @@ impl CheckerVisitor<GateModel> for FirstViolation {
 /// states); otherwise explore the whole space.
 pub fn check(m: GateModel, stop_at_first: bool) -> Outcome {
     let scenario = m.scenario;
-    let properties = m
-        .properties()
-        .iter()
-        .filter(|p| p.expectation == Expectation::Always)
-        .map(|p| (p.name, p.condition))
-        .collect();
-    let seen = Arc::new(Mutex::new((0, Vec::new())));
+    let of = |e: Expectation| -> Vec<(&'static str, Condition)> {
+        m.properties()
+            .iter()
+            .filter(|p| p.expectation == e)
+            .map(|p| (p.name, p.condition))
+            .collect()
+    };
+    let properties = of(Expectation::Always);
+    let witnesses = of(Expectation::Sometimes);
+    let seen = Arc::new(Mutex::new((0, Vec::new(), Vec::new())));
     let start = Instant::now();
-    let visitor = FirstViolation { properties, start, seen: Arc::clone(&seen) };
+    let visitor = FirstViolation { properties, witnesses, start, seen: Arc::clone(&seen) };
     let builder = m.checker().visitor(visitor);
     let builder = if stop_at_first {
         builder.finish_when(HasDiscoveries::AnyFailures)
@@ -180,13 +202,17 @@ pub fn check(m: GateModel, stop_at_first: bool) -> Outcome {
     };
     let checker = builder.spawn_bfs().join();
     let elapsed = start.elapsed();
-    let failures = std::mem::take(&mut seen.lock().unwrap().1);
+    let (failures, reached) = {
+        let mut seen = seen.lock().unwrap();
+        (std::mem::take(&mut seen.1), std::mem::take(&mut seen.2))
+    };
     Outcome {
         scenario,
         states: checker.unique_state_count(),
         elapsed,
         max_depth: checker.max_depth(),
         failures,
+        reached,
     }
 }
 
