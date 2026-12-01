@@ -58,13 +58,14 @@ use scarab_plugin::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 use crate::plugin::admin::dto::{
     broker_journal_dto, connection_dto, installation_dto, installation_view,

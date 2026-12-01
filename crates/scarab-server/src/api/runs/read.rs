@@ -15,11 +15,11 @@ use utoipa::ToSchema;
 
 use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
 use crate::api::runs::{run_gate_view, run_origin};
+use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::people;
-use crate::base::run_facts::run_scope;
-use crate::base::run_facts::{run_status_name, step_status_name};
-use crate::{authenticate, authorize_scoped, AppState};
+use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
+use crate::AppState;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunStatusResponse {

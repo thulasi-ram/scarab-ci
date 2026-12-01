@@ -37,8 +37,6 @@
 
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, StatusCode};
-
 pub use crate::api::runs::results::results_token_message;
 pub use crate::base::connections_config::connection_credential;
 pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
@@ -50,11 +48,12 @@ pub use crate::launch::governance::{fork_policy, ActorLinks, AdmissionPorts};
 pub use crate::launch::origin::TriggerError;
 pub use crate::launch::persist::DispatchKind;
 pub use crate::launch::trigger::{trigger_run_from_event, trigger_runs_from_event, TriggerOutcome};
-pub use crate::serve::openapi::openapi_json;
-pub use crate::serve::openapi::ApiDoc;
+pub use crate::serve::openapi::{openapi_json, ApiDoc};
 pub use crate::serve::router::{request_id_middleware, router};
 pub use api::runs::run_origin;
 pub use api::{fork_run_approval, policies, secret_match};
+pub use auth::login::FRESH_LOGIN_URL;
+use auth::{AuthPorts, AuthState};
 pub use base::clock::SystemClock;
 pub use base::error::ApiError;
 pub use base::{
@@ -78,9 +77,10 @@ pub use scarab_forge::is_reserved_org;
 pub use serve::{broker, converged};
 
 use scarab_engine::{Clock, Db};
-use scarab_identity::{Action, Principal};
 
 pub mod api;
+/// Who a request is from, and whether they may act (ADR-0049).
+pub mod auth;
 pub mod base;
 pub mod depot;
 pub mod exec;
@@ -153,7 +153,7 @@ pub struct AppState {
     /// Calls by API token not yet added to the stored count (git-bug
     /// a4cb94f). Shared by every clone of this state, so one process counts
     /// once; written by [`flush_api_token_uses`].
-    pub api_token_uses: Arc<ApiTokenUses>,
+    pub api_token_uses: Arc<auth::tokens::ApiTokenUses>,
     /// Org-level Environment governance (ADR-0071 §2, §3, §8): what admits
     /// and governs every Deploy Run — eligibility, effective protection,
     /// privilege grants — at Run creation, at gate approval and at secret
@@ -918,689 +918,41 @@ impl AppState {
         self
     }
 
-    /// The provider a login names, or the default when it names none
-    /// (ADR-0069 §4): the only provider, else the `unqualified_ids` one. With
-    /// several and no default, the caller must choose — guessing would sign
-    /// someone into the wrong identity. `Ok(None)` = no OAuth provider at all.
-    fn oauth_provider(
+    /// The login provider `id` names, or the default
+    /// ([`auth::login::oauth_provider`]).
+    pub(crate) fn oauth_provider(
         &self,
         id: Option<&str>,
     ) -> Result<Option<&Arc<oauth::OAuthAuthenticator>>, ApiError> {
-        if self.oauth_providers.is_empty() {
-            return Ok(None);
-        }
-        match id.filter(|i| !i.is_empty()) {
-            Some(id) => self
-                .oauth_providers
-                .iter()
-                .find(|p| p.provider_id() == id)
-                .map(Some)
-                .ok_or_else(|| ApiError::BadRequest(format!("unknown login provider `{id}`"))),
-            None if self.oauth_providers.len() == 1 => Ok(self.oauth_providers.first()),
-            None => self
-                .oauth_providers
-                .iter()
-                .find(|p| p.unqualified_ids())
-                .map(Some)
-                .ok_or_else(|| {
-                    ApiError::BadRequest(
-                        "several login providers are configured — name one with `provider`".into(),
-                    )
-                }),
-        }
+        auth::login::oauth_provider(&self.oauth_providers, id)
     }
 
-    /// The login provider `subject` signs in again through (git-bug 584bd03),
-    /// `None` when there is no OAuth provider or none can be told.
-    ///
-    /// A fresh login must be THIS Principal's: an unnamed login answers 400
-    /// with several providers and no default, and with a default it would
-    /// send a non-default user through the default provider — signing them
-    /// in as someone else. So, among the configured providers:
-    /// 1. the providers the identity store has pinned to `subject` — the one
-    ///    its id is prefixed with if it is among them, else the first;
-    /// 2. without a store (or a pinned configured one): the id's
-    ///    `provider:` prefix (ADR-0069 §2 mints `provider:handle`);
-    /// 3. else the default — a bare id is the `unqualified_ids` provider's.
-    pub async fn login_provider_for(&self, subject: &str) -> Option<String> {
-        let configured = |id: &str| self.oauth_providers.iter().any(|p| p.provider_id() == id);
-        // The prefix is the handle's (ADR-0080): an id carries none.
-        let handle = self.people([subject]).await.handle(subject);
-        let prefix = handle
-            .split_once(':')
-            .map(|(p, _)| p)
-            .filter(|p| configured(p));
-        if let Some(store) = self.identities.as_ref() {
-            // A store error falls through to the id's spelling: this only
-            // picks where the login goes, never who it signs in as.
-            let pinned: Vec<String> = store
-                .identities_of(subject)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|i| i.provider)
-                .filter(|p| configured(p))
-                .collect();
-            if let Some(p) = prefix.filter(|p| pinned.iter().any(|q| q == p)) {
-                return Some(p.to_string());
-            }
-            if let Some(p) = pinned.into_iter().next() {
-                return Some(p);
-            }
-        }
-        if let Some(p) = prefix {
-            return Some(p.to_string());
-        }
-        self.oauth_provider(None)
-            .ok()
-            .flatten()
-            .map(|p| p.provider_id().to_string())
-    }
-
-    /// The `fresh_login_required` refusal's `login_url` for `subject`:
-    /// [`FRESH_LOGIN_URL`] naming the provider it signs in with.
+    /// The `fresh_login_required` refusal's `login_url` for `subject`
+    /// ([`auth::login::fresh_login_url`]).
     pub async fn fresh_login_url(&self, subject: &str) -> String {
-        match self.login_provider_for(subject).await {
-            Some(p) => format!("{FRESH_LOGIN_URL}&provider={}", oauth::percent_encode(&p)),
-            None => FRESH_LOGIN_URL.to_string(),
+        auth::login::fresh_login_url(&self.auth_ports(), subject).await
+    }
+}
+
+impl AuthState for AppState {
+    fn auth_ports(&self) -> AuthPorts<'_> {
+        AuthPorts {
+            clock: self.clock.as_ref(),
+            sessions: self.sessions.as_deref(),
+            api_tokens: self.api_tokens.as_deref(),
+            api_token_uses: &self.api_token_uses,
+            rbac: self.rbac.as_deref(),
+            identities: self.identities.as_deref(),
+            oauth_providers: &self.oauth_providers,
         }
     }
 }
 
-/// Where a `fresh_login_required` refusal sends the browser: a fresh login
-/// that lands on passkey enrollment (ADR-0073 §2, §10). The refusal adds the
-/// caller's `provider` ([`AppState::fresh_login_url`]).
-pub const FRESH_LOGIN_URL: &str = "/v1/auth/login?next=/settings/security%3Fenroll%3D1";
-
-/// The hex SHA-256 of a session id — what a link flow's state cookie carries
-/// (ADR-0069 §6) instead of the session id itself.
-fn session_hash(sid: &str) -> String {
-    scarab_identity::api_token_hash(sid)
-}
-
-fn parse_role(s: &str) -> Result<scarab_identity::Role, ApiError> {
-    Ok(match s {
-        "viewer" => scarab_identity::Role::Viewer,
-        "member" => scarab_identity::Role::Member,
-        "admin" => scarab_identity::Role::Admin,
-        "owner" => scarab_identity::Role::Owner,
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "unknown role `{other}` (want viewer|member|admin|owner)"
-            )))
-        }
-    })
-}
-
-fn role_name(r: scarab_identity::Role) -> &'static str {
-    match r {
-        scarab_identity::Role::Viewer => "viewer",
-        scarab_identity::Role::Member => "member",
-        scarab_identity::Role::Admin => "admin",
-        scarab_identity::Role::Owner => "owner",
-    }
-}
-
-/// How coarsely a token's `last_used_at` and call count are written back.
-/// Observability, not accounting: the questions they answer are "is anyone
-/// still using this?" and "which tokens carry the load?", and one write per
-/// token per minute answers both without putting an UPDATE on the hot path of
-/// every request a busy CI robot makes.
-const API_TOKEN_TOUCH_INTERVAL_MS: i64 = 60_000;
-
-/// Calls by API token that this process has counted and not yet written
-/// (git-bug a4cb94f). Every authenticated token request adds one; the count
-/// reaches the store in batches: when the token's `last_used_at` is a minute
-/// old, when a token list is read, and from the server's one-minute flusher.
-#[derive(Debug, Default)]
-pub struct ApiTokenUses {
-    /// token id → (calls not yet written, unix-ms of the latest of them).
-    pending: std::sync::Mutex<std::collections::HashMap<String, (u64, i64)>>,
-}
-
-impl ApiTokenUses {
-    fn record(&self, id: &str, now_ms: i64) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = pending.entry(id.to_string()).or_insert((0, now_ms));
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = entry.1.max(now_ms);
-    }
-
-    fn take(&self, id: &str) -> Option<(u64, i64)> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id)
-    }
-
-    fn drain(&self) -> Vec<(String, u64, i64)> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()))
-            .into_iter()
-            .map(|(id, (uses, last))| (id, uses, last))
-            .collect()
-    }
-}
-
-tokio::task_local! {
-    /// Whether this request's API token use has been counted. Set by
-    /// [`count_token_use_once`] around each routed request.
-    static TOKEN_USE_COUNTED: std::cell::Cell<bool>;
-}
-
-/// Run one routed request so that its API token is counted once, however
-/// many times it is authenticated. The step-up guard wraps every route in it.
-pub(crate) async fn count_token_use_once<F: std::future::Future>(request: F) -> F::Output {
-    TOKEN_USE_COUNTED
-        .scope(std::cell::Cell::new(false), request)
-        .await
-}
-
-/// Is this the first time the current request's token is counted? Outside
-/// [`count_token_use_once`] every authentication counts.
-fn first_token_use_of_request() -> bool {
-    TOKEN_USE_COUNTED
-        .try_with(|counted| !counted.replace(true))
-        .unwrap_or(true)
-}
-
-/// Write every call this process has counted and not yet stored. Best-effort:
-/// a failed write drops that batch, which only makes the count lower than it
-/// should be. The server binary calls this every minute and at shutdown.
+/// Write every call this process has counted and not yet stored
+/// ([`ApiTokenUses::flush`]). The server binary calls this every minute and
+/// at shutdown.
 pub async fn flush_api_token_uses(st: &AppState) {
-    let Some(store) = st.api_tokens.as_ref() else {
-        return;
-    };
-    for (id, uses, last) in st.api_token_uses.drain() {
-        let _ = store.touch(&id, last, uses).await;
-    }
-}
-
-/// The authenticated caller of a request: who they are, plus — when the
-/// credential was an issued API token — the narrowing that token carries.
-///
-/// This type exists because a token is **not** a principal. Building one and
-/// handing it onward as a bare [`Principal`] would silently give the token
-/// everything its owner has: every scoped decision in this file would resolve
-/// the OWNER's bindings and never learn the caller was restricted to one repo.
-/// Keeping the grant attached, and asking [`Caller::role_in`] rather than
-/// `rbac.role_of` directly, is what makes the restriction real instead of
-/// decorative.
-#[derive(Debug, Clone)]
-struct Caller {
-    principal: Principal,
-    /// `Some` when an issued API token authenticated this request.
-    grant: Option<scarab_identity::ApiToken>,
-    /// How the credential was presented. `None` only for the dev-insecure
-    /// synthetic Owner (no session store wired), which presented nothing.
-    via: Option<AuthVia>,
-    /// The session behind the request, when it was one (cookie or Bearer) —
-    /// what a StepUpConfirmation is bound to (ADR-0073 §4, §7).
-    session: Option<SessionFacts>,
-    /// The Plugin installation (its id) acting for this caller through
-    /// PluginApi with a DelegatedCallerHandle (ADR-0086 §4). A delegated
-    /// call never raises or satisfies a step-up.
-    plugin_installation: Option<String>,
-}
-
-/// What ADR-0073 needs to know about the session a request rode on.
-#[derive(Debug, Clone)]
-struct SessionFacts {
-    /// The session id itself — the bearer credential. Kept only so a
-    /// StepUpConfirmationRequest raised over a Bearer session can seal it and
-    /// re-check, at replay, that the session is still live. Never logged.
-    id: step_up::requests::SessionSecret,
-    /// Hex SHA-256 of the session id: confirmations are keyed by it, never
-    /// by the id itself.
-    id_hash: String,
-    /// Until when it counts as a fresh browser login (first-passkey rule).
-    fresh_login_until: Option<i64>,
-}
-
-impl Caller {
-    /// A caller with no token narrowing and no session behind it — the
-    /// dev-insecure synthetic Owner.
-    fn dev_insecure_owner(principal: Principal) -> Self {
-        Self {
-            principal,
-            grant: None,
-            via: None,
-            session: None,
-            plugin_installation: None,
-        }
-    }
-
-    /// May a window / action StepUpConfirmation stand for this caller? Only a
-    /// human's own browser: a cookie session, never a token or a session
-    /// presented as Bearer (ADR-0073 §7).
-    fn is_browser_session(&self) -> bool {
-        self.grant.is_none() && self.via == Some(AuthVia::Cookie) && self.session.is_some()
-    }
-
-    /// The `caller` column of an OrgSecurityEventLog row.
-    fn event_label(&self) -> String {
-        match (&self.grant, self.via) {
-            (Some(token), _) => match &self.plugin_installation {
-                Some(installation) => {
-                    format!(
-                        "api_token:{} via plugin_installation:{installation}",
-                        token.id
-                    )
-                }
-                None => format!("api_token:{}", token.id),
-            },
-            (None, Some(AuthVia::Cookie)) => "session:cookie".to_string(),
-            (None, Some(AuthVia::Bearer)) => "session:bearer".to_string(),
-            (None, None) => "dev:insecure".to_string(),
-        }
-    }
-
-    /// This caller as [`StepUpService`](step_up::StepUpService) knows it.
-    fn step_up_actor(&self) -> step_up::Actor {
-        step_up::Actor {
-            subject: self.principal.subject.clone(),
-            display_name: self.principal.display_name.clone(),
-            label: self.event_label(),
-            session_hash: self.session.as_ref().map(|s| s.id_hash.clone()),
-        }
-    }
-
-    /// May this caller act on an **untenanted** resource — one belonging to no
-    /// Org or Project (an inline dev run, the catch-all default)?
-    ///
-    /// Never, for a token. A token's authority is a scope it covers, and an
-    /// untenanted resource sits in no scope to be covered; answering anything
-    /// else here would be a hole straight through the scoping the rest of this
-    /// type enforces.
-    fn may_globally(&self, action: Action) -> bool {
-        self.grant.is_none() && self.principal.can(action)
-    }
-
-    /// The role this caller effectively holds in `scope`, token ceiling applied.
-    async fn role_in(
-        &self,
-        st: &AppState,
-        scope: &scarab_identity::Scope,
-    ) -> Result<Option<scarab_identity::Role>, ApiError> {
-        let live = live_role_in(st, &self.principal, scope).await?;
-        match &self.grant {
-            None => Ok(live),
-            Some(token) if token.covers(scope) => Ok(token.effective_role(live)),
-            Some(_) => Ok(None),
-        }
-    }
-
-    /// How this caller's writes arrived (ADR-0086 §6): the PrincipalToken
-    /// that authenticated it, or `None` for a session.
-    fn delegation_trail(&self) -> Option<scarab_engine::DelegationTrail> {
-        self.grant
-            .as_ref()
-            .map(|token| scarab_engine::DelegationTrail {
-                token_id: token.id.clone(),
-                token_kind: token.kind.as_str().to_string(),
-                oauth_client: token.oauth_client.clone(),
-                plugin_installation: self.plugin_installation.clone(),
-            })
-    }
-
-    /// Refuse a token that carries an ApiOperation list (ADR-0086 §5, §6)
-    /// on a request whose route's operation is not in it, or whose route
-    /// names no operation at all: fail-closed, so a route the guard did not
-    /// see can never widen a limited token. Any other caller passes.
-    fn admit_route_operation(&self) -> Result<(), ApiError> {
-        let Some(token) = &self.grant else {
-            return Ok(());
-        };
-        let operation = step_up::guard::route_operation();
-        if token.admits_operation(operation.map(|op| op.id)) {
-            return Ok(());
-        }
-        let message = match operation {
-            Some(op) => format!(
-                "this API token may not use the operation `{}` ({}); it may use: {}",
-                op.id,
-                op.label,
-                token.operations.as_deref().unwrap_or_default().join(", ")
-            ),
-            None => "this API token is limited to a list of operations, and this request \
-                     matched no route that names one"
-                .to_string(),
-        };
-        Err(ApiError::Ceremony {
-            status: StatusCode::FORBIDDEN,
-            code: "operation_not_granted",
-            message,
-        })
-    }
-
-    /// May this caller perform `action` in `scope`?
-    async fn may(
-        &self,
-        st: &AppState,
-        action: Action,
-        scope: &scarab_identity::Scope,
-    ) -> Result<bool, ApiError> {
-        Ok(self
-            .role_in(st, scope)
-            .await?
-            .is_some_and(|role| role.allows(action)))
-    }
-}
-
-/// The role `principal` holds in `scope` **right now**, across the two live
-/// sources ADR-0049 recognises: the C1 global bootstrap carried on the
-/// principal, and the C2 native bindings in the store. The higher wins, exactly
-/// as [`authorize_scoped`] has always treated them.
-///
-/// "Right now" is the load-bearing word for tokens. This is re-read on every
-/// request rather than frozen into the token row at mint, which is why a
-/// demotion reaches a token the instant it lands.
-async fn live_role_in(
-    st: &AppState,
-    principal: &Principal,
-    scope: &scarab_identity::Scope,
-) -> Result<Option<scarab_identity::Role>, ApiError> {
-    let global = principal.roles.iter().copied().max();
-    let bound = match st.rbac.as_ref() {
-        Some(rbac) => rbac
-            .role_of(&principal.subject, scope)
-            .await
-            .map_err(|_| ApiError::Forbidden)?,
-        None => None,
-    };
-    Ok(global.into_iter().chain(bound).max())
-}
-
-/// The global roles an issued token can re-derive for `subject` on **every**
-/// request: the C1 bootstrap owners list, and nothing else.
-///
-/// Deliberately not `Principal::roles` off a session. Those are a login-time
-/// snapshot — including the blanket `Viewer` login hands every human — and a
-/// token capped by them would be capped by authority nothing can re-check
-/// later, which is the frozen-authority trap this design exists to avoid. The
-/// mint endpoint bounds a grant with exactly this view too, so what a minter is
-/// allowed to issue and what the token will actually do cannot drift.
-async fn token_owner_roles(st: &AppState, subject: &str) -> Vec<scarab_identity::Role> {
-    // An owners entry naming an id since merged into this Principal still
-    // means them (ADR-0069 §6). A store failure only ever costs authority.
-    // An entry is typed as a handle and may be an id (ADR-0080 §4), so both
-    // of each name count.
-    let mut names = vec![subject.to_string()];
-    if let Some(store) = st.identities.as_ref() {
-        if let Ok(Some(p)) = store.principal(subject).await {
-            names.push(p.handle);
-        }
-        for a in store.aliases_of(subject).await.unwrap_or_default() {
-            names.push(a.id);
-            names.push(a.handle);
-        }
-    }
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    // The owners list is install-wide (ADR-0069), so any provider's view of it
-    // answers; `max` keeps this correct should they ever differ.
-    st.oauth_providers
-        .iter()
-        .filter_map(|o| o.bootstrap_owner_role(&names))
-        .max()
-        .into_iter()
-        .collect()
-}
-
-/// Authenticate the request: resolve the credential (Bearer or cookie), enforce
-/// expiry + the CSRF double-submit on cookie mutations, and return the
-/// [`Caller`] — **no role decision** (that's [`authorize_scoped`]; `None` scope
-/// for an untenanted resource).
-/// With no session store configured, authn is **disabled** (dev/test) and every
-/// caller is a synthetic Owner (the loud SCARAB_DEV_INSECURE posture).
-async fn authenticate(
-    st: &AppState,
-    headers: &HeaderMap,
-    action: Action,
-) -> Result<Caller, ApiError> {
-    // A StepUpConfirmationRequest being replayed (ADR-0073 §6): the request
-    // carries no credential at all. The caller is rebuilt from what raised
-    // it — the token by id, or the Bearer session — re-checked as live NOW
-    // and narrowed to the human's live authority; headers are ignored, and
-    // CSRF has nothing to defend (no browser sent this request). The
-    // task-local is set only by the confirm endpoint around its replay.
-    // A Plugin's call through PluginApi (ADR-0086 §4): the request carries
-    // the installation's token and a DelegatedCallerHandle, which the
-    // PluginApi middleware already checked. The caller is the handle's
-    // PrincipalToken, narrowed to it; headers are ignored, as on a replay.
-    // The task-local is set only by that middleware.
-    if let Some(call) = plugin::api::delegated_call() {
-        let caller = plugin::api::delegated_caller(st, &call).await?;
-        caller.admit_route_operation()?;
-        return Ok(caller);
-    }
-    if let Some(authority) = step_up::requests::replay_authority() {
-        let caller = step_up::requests::replay_caller(st, &authority).await?;
-        caller.admit_route_operation()?;
-        return Ok(caller);
-    }
-    let Some(sessions) = st.sessions.as_ref() else {
-        return Ok(Caller::dev_insecure_owner(Principal {
-            subject: "anonymous".into(),
-            handle: String::new(),
-            display_name: None,
-            roles: vec![scarab_identity::Role::Owner],
-        }));
-    };
-    let (sid, via) = session_id(headers).ok_or(ApiError::Unauthorized)?;
-    // Route on the prefix rather than probing both stores (ADR-0049
-    // amendment): a mistyped token must fail as a token, with no chance of
-    // being taken for a session id.
-    if sid.starts_with(scarab_identity::API_TOKEN_PREFIX) {
-        let caller = authenticate_api_token(st, &sid, via).await?;
-        caller.admit_route_operation()?;
-        return Ok(caller);
-    }
-    let session = sessions
-        .get(&sid)
-        .await
-        .map_err(|_| ApiError::Unauthorized)?
-        .ok_or(ApiError::Unauthorized)?;
-    if !session.is_valid(st.clock.now().await.0) {
-        return Err(ApiError::Unauthorized);
-    }
-    // CSRF (ADR-0049): a cookie-authenticated MUTATION must double-submit the
-    // session's token in `x-csrf-token` — a cross-site form can make the
-    // browser send the cookie, but it can never read the token. Bearer
-    // requests (API/CLI) carry the credential explicitly; no CSRF surface.
-    if action != Action::Read && via == AuthVia::Cookie {
-        if !session.csrf_matches(presented_csrf(headers)) {
-            return Err(ApiError::Forbidden);
-        }
-    }
-    let facts = SessionFacts {
-        id: step_up::requests::SessionSecret(session.id.clone()),
-        id_hash: session_hash(&session.id),
-        fresh_login_until: session.fresh_login_until(),
-    };
-    Ok(Caller {
-        principal: session.principal,
-        grant: None,
-        via: Some(via),
-        session: Some(facts),
-        plugin_installation: None,
-    })
-}
-
-/// The prefix of the `Sec-WebSocket-Protocol` entry that carries a browser's
-/// CSRF token on a WebSocket handshake: `scarab.csrf.<token>`.
-pub const WS_CSRF_PROTOCOL_PREFIX: &str = "scarab.csrf.";
-
-/// The CSRF token a cookie request presents: the `x-csrf-token` header, or on
-/// a WebSocket handshake, which cannot carry custom headers from a browser,
-/// a `scarab.csrf.<token>` entry of `Sec-WebSocket-Protocol`. A cross-site
-/// page can set neither: it cannot read the token, and a page sets the
-/// subprotocol list only through the WebSocket API with values it knows.
-fn presented_csrf(headers: &HeaderMap) -> Option<&str> {
-    if let Some(v) = headers.get("x-csrf-token") {
-        return v.to_str().ok();
-    }
-    let websocket = headers
-        .get(axum::http::header::UPGRADE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
-    if !websocket {
-        return None;
-    }
-    headers
-        .get_all(axum::http::header::SEC_WEBSOCKET_PROTOCOL)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .find_map(|p| p.trim().strip_prefix(WS_CSRF_PROTOCOL_PREFIX))
-}
-
-/// Authenticate a `scarab_pat_…` bearer (ADR-0049 amendment): hash it, load the
-/// row, check it is live, and build the [`Caller`] that its owner's identity
-/// plus its own grant describe.
-///
-/// Every failure answers the same 401 on the wire — unknown, expired and
-/// revoked are indistinguishable neighbours to a caller holding a bad string,
-/// and telling them apart would turn this into an oracle for which tokens exist.
-async fn authenticate_api_token(
-    st: &AppState,
-    plaintext: &str,
-    via: AuthVia,
-) -> Result<Caller, ApiError> {
-    // A token is a Bearer credential, full stop. Honouring one from the cookie
-    // jar would put it back on the ambient path CSRF exists to defend — and the
-    // Bearer branch above is exempt from CSRF *precisely because* a Bearer
-    // caller presents its credential deliberately.
-    if via != AuthVia::Bearer {
-        return Err(ApiError::Unauthorized);
-    }
-    let Some(store) = st.api_tokens.as_ref() else {
-        return Err(ApiError::Unauthorized);
-    };
-    let token = store
-        .by_hash(
-            &scarab_identity::api_token_hash(plaintext),
-            &scarab_identity::restricted_api_token_hash(plaintext),
-        )
-        .await
-        .map_err(|_| ApiError::Unauthorized)?
-        .ok_or(ApiError::Unauthorized)?;
-    let now = st.clock.now().await.0;
-    if !token.is_live(now) || !usable_on_core_routes(&token) {
-        return Err(ApiError::Unauthorized);
-    }
-    // Observability, coarse and best-effort: a failure to record the use must
-    // never fail the request that was being observed. Every request is
-    // counted in memory, once even when it authenticates twice (the step-up
-    // guard and then the handler); the batch is written once the stored last
-    // use is a minute old (and by `flush_api_token_uses`).
-    if first_token_use_of_request() {
-        st.api_token_uses.record(&token.id, now);
-        if token
-            .last_used_at
-            .is_none_or(|prev| now - prev >= API_TOKEN_TOUCH_INTERVAL_MS)
-        {
-            if let Some((uses, last)) = st.api_token_uses.take(&token.id) {
-                let _ = store.touch(&token.id, last, uses).await;
-            }
-        }
-    }
-    let roles = token_owner_roles(st, &token.owner_subject).await;
-    // The owner's handle: what a dispatch through the token records as its
-    // Actor (ADR-0080 §4).
-    let handle = st
-        .people([token.owner_subject.as_str()])
-        .await
-        .handle(&token.owner_subject);
-    Ok(Caller {
-        principal: Principal {
-            subject: token.owner_subject.clone(),
-            handle,
-            display_name: Some(format!("API token \u{201c}{}\u{201d}", token.name)),
-            roles,
-        },
-        grant: Some(token),
-        via: Some(via),
-        session: None,
-        plugin_installation: None,
-    })
-}
-
-/// May `token` authenticate a request to the core API (ADR-0086 §6)? Only
-/// an issued token with no audience. An `oauth` token is bound to the one
-/// URL it was granted for and is never accepted on the core routes; an
-/// issued token never carries an audience, so one that does is refused
-/// rather than trusted.
-pub(crate) fn usable_on_core_routes(token: &scarab_identity::PrincipalToken) -> bool {
-    token.kind == scarab_identity::PrincipalTokenKind::Issued && token.audience.is_none()
-}
-
-/// Authorize `action` in `scope` (ADR-0049 C2). The decision is scope-aware:
-/// a flat **global** role on the principal (the C1/owners bootstrap) allows
-/// everywhere; otherwise the native role bindings decide **for the request's
-/// Org/Project** — never a live forge call. `None` scope (an untenanted
-/// resource) is global-only.
-async fn authorize_scoped(
-    st: &AppState,
-    headers: &HeaderMap,
-    action: Action,
-    scope: Option<&scarab_identity::Scope>,
-) -> Result<Principal, ApiError> {
-    Ok(authorize_scoped_caller(st, headers, action, scope)
-        .await?
-        .principal)
-}
-
-/// [`authorize_scoped`], answering the whole [`Caller`]: what a write that
-/// records how it arrived needs ([`Caller::delegation_trail`], ADR-0086 §6),
-/// and what a decision that depends on the credential needs (a token never
-/// approves a Gate by itself).
-async fn authorize_scoped_caller(
-    st: &AppState,
-    headers: &HeaderMap,
-    action: Action,
-    scope: Option<&scarab_identity::Scope>,
-) -> Result<Caller, ApiError> {
-    let caller = authenticate(st, headers, action).await?;
-    if caller.may_globally(action) {
-        return Ok(caller);
-    }
-    if let Some(scope) = scope {
-        if caller.may(st, action, scope).await? {
-            return Ok(caller);
-        }
-    }
-    Err(ApiError::Forbidden)
-}
-
-/// How a request presented its session — Bearer carries the credential
-/// explicitly (API/CLI); Cookie rides ambiently on browser requests and
-/// therefore needs CSRF proof on mutations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuthVia {
-    Bearer,
-    Cookie,
-}
-
-/// Extract a session id from `Authorization: Bearer <id>` or a
-/// `scarab_session=<id>` cookie.
-fn session_id(headers: &HeaderMap) -> Option<(String, AuthVia)> {
-    if let Some(tok) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    {
-        return Some((tok.to_string(), AuthVia::Bearer));
-    }
-    cookie_value(headers, "scarab_session").map(|v| (v, AuthVia::Cookie))
-}
-
-/// The value of cookie `name`, if present.
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let cookie = headers.get("cookie").and_then(|v| v.to_str().ok())?;
-    cookie
-        .split(';')
-        .filter_map(|p| p.trim().strip_prefix(&format!("{name}=")))
-        .map(str::to_string)
-        .next()
+    st.api_token_uses.flush(st.api_tokens.as_deref()).await;
 }
 
 /// What `GET /v1/about` reports about this process besides its version. The

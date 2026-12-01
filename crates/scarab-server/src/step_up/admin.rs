@@ -34,8 +34,9 @@ use scarab_identity::{
 
 use super::ceremony::service;
 use super::{event, store_err, GuardCtx};
+use crate::auth::authenticate;
 use crate::base::error::ApiError;
-use crate::{authenticate, AppState};
+use crate::AppState;
 
 /// The first migration the break-glass needs (the OrgSecurityEventLog).
 pub const BREAK_GLASS_MIN_SCHEMA: i64 = 62;
@@ -99,7 +100,7 @@ pub(crate) async fn reset_member_passkeys(
     // Owner of every Org the target is in, or a bootstrap owner (a human —
     // never a token, whose authority is one scope).
     let bootstrap = caller.grant.is_none()
-        && crate::token_owner_roles(&st, &caller.principal.subject)
+        && crate::auth::tokens::token_owner_roles(&st, &caller.principal.subject)
             .await
             .contains(&Role::Owner);
     // An install-wide owner's passkeys are reset only by a bootstrap owner:
@@ -172,7 +173,10 @@ async fn live_subject(st: &AppState, subject: &str) -> Result<String, ApiError> 
 /// that provider's owners rules? Fails closed: an identity store error
 /// refuses rather than answering "no".
 async fn is_install_owner(st: &AppState, subject: &str) -> Result<bool, ApiError> {
-    if !crate::token_owner_roles(st, subject).await.is_empty() {
+    if !crate::auth::tokens::token_owner_roles(st, subject)
+        .await
+        .is_empty()
+    {
         return Ok(true);
     }
     let Some(store) = st.identities.as_ref() else {

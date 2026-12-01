@@ -8,13 +8,14 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
 };
 use crate::launch::dispatch::{read_named_pipeline, DispatchError};
 use crate::launch::origin::{bare_pipeline_name, is_pipeline_file, CONFIG_DIR};
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 /// Query for the manual-dispatch catalog + interface describe endpoints
 /// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit

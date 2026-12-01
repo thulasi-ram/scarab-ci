@@ -687,7 +687,7 @@ pub(crate) async fn policy_test(
     } else {
         Action::Read
     };
-    let caller = crate::authenticate(&st, &headers, action).await?;
+    let caller = crate::auth::authenticate(&st, &headers, action).await?;
     let org_allowed =
         caller.may_globally(action) || caller.may(&st, action, &rbac_scope(&org, None)).await?;
     if body.policy.is_some() && !org_allowed {

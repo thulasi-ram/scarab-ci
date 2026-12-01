@@ -41,10 +41,11 @@ use scarab_identity::{
 };
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
+use crate::auth::authenticate;
 use crate::base::error::ApiError;
 use crate::base::orgs::{refuse_reserved_org, secret_err};
 use crate::step_up::GuardCtx;
-use crate::{authenticate, AppState};
+use crate::AppState;
 
 /// The largest paste, in bytes, before any trimming.
 pub const MAX_TEXT_BYTES: usize = 4096;
@@ -297,7 +298,7 @@ struct Checker {
 }
 
 impl Checker {
-    async fn of(st: &AppState, caller: &crate::Caller) -> Result<Self, ApiError> {
+    async fn of(st: &AppState, caller: &crate::auth::Caller) -> Result<Self, ApiError> {
         let subject = caller.principal.subject.clone();
         let mut names = vec![caller.principal.handle().to_string()];
         if let Some(store) = st.identities.as_ref() {
@@ -401,8 +402,8 @@ fn check_turn(subject: &str, org: &str) -> &'static tokio::sync::Mutex<()> {
 
 /// The 403 for an API token or a session presented as Bearer, if the caller
 /// is one: leak checks and their limits are for a person in a browser.
-pub(crate) fn refuse_unless_browser(caller: &crate::Caller, what: &str) -> Option<Response> {
-    if caller.grant.is_none() && caller.via != Some(crate::AuthVia::Bearer) {
+pub(crate) fn refuse_unless_browser(caller: &crate::auth::Caller, what: &str) -> Option<Response> {
+    if caller.grant.is_none() && caller.via != Some(crate::auth::AuthVia::Bearer) {
         return None;
     }
     Some(refusal(
@@ -641,7 +642,7 @@ pub struct LeakCheckLimitsUpdate {
 /// administer the org, `None` for the rest.
 async fn limits_role(
     st: &AppState,
-    caller: &crate::Caller,
+    caller: &crate::auth::Caller,
     org: &str,
 ) -> Result<Option<LeakCheckCallerRole>, ApiError> {
     let scope = scarab_identity::Scope::Org(org.to_string());

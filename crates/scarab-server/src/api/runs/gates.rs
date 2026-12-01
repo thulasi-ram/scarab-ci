@@ -15,14 +15,14 @@ use utoipa::ToSchema;
 
 use crate::api::forge::repos::default_true;
 use crate::api::runs::rerun::rerun_outcome;
+use crate::auth::authorize_scoped_caller;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_rules::{
     gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
 };
-use crate::plugin;
-use crate::{authorize_scoped_caller, AppState};
+use crate::{plugin, AppState};
 
 /// The answer to a gate approval.
 #[derive(Debug, Serialize, ToSchema)]

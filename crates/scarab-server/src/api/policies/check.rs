@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 use crate::api::policies::blocking;
 
@@ -234,7 +235,7 @@ pub(crate) async fn list_policy_checkpoints(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PolicyCheckpointDto>>, ApiError> {
-    crate::authenticate(&st, &headers, Action::Read).await?;
+    crate::auth::authenticate(&st, &headers, Action::Read).await?;
     Ok(Json(
         Checkpoint::ALL
             .into_iter()

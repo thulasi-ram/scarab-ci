@@ -5,7 +5,7 @@
 //! 1. A mutating request on a (method, path) the table does not know is
 //!    refused 500 — fail-closed at runtime, whatever the tests missed.
 //! 0. Every request runs with its route's ApiOperation set
-//!    ([`route_operation`], ADR-0086 §5), reads included, so `authenticate`
+//!    ([`route_operation`](crate::auth::preset), ADR-0086 §5), reads included, so `authenticate`
 //!    can hold a token to its operation list.
 //! 2. Reads, ceremonies, tightenings and ungoverned routes pass untouched.
 //!    A GET registered as a crown jewel (the debug shell) is not a read.
@@ -38,8 +38,11 @@ use scarab_identity::{security_event_kind as kind, Action, Scope};
 
 use super::ops::{self, Class, Op, OpInput, OrgOf, ProjectOf};
 use super::{GuardCtx, Prepared, Ticket};
+use crate::auth::preset::{with_route_operation, RouteOperation};
+use crate::auth::tokens::count_token_use_once;
+use crate::auth::{authenticate, Caller};
 use crate::base::run_facts::run_scope;
-use crate::{authenticate, AppState, Caller};
+use crate::AppState;
 
 /// One registered (method, path) and how it is governed: the guard's lookup
 /// record. `crate::serve::routes` fills the table, one entry per route it registers.
@@ -55,21 +58,6 @@ pub struct RouteEntry {
 /// The body limit the guard buffers within: axum's default
 /// `DefaultBodyLimit` (2 MiB), which the handlers' extractors apply too.
 pub const GUARD_BODY_LIMIT: usize = 2 * 1024 * 1024;
-
-tokio::task_local! {
-    /// The ApiOperation of the route the current request matched (ADR-0086
-    /// §5), set by [`guard_with`] around the whole request: what
-    /// `authenticate` checks a token's operation list against. `None` when
-    /// the request matched no route of the table.
-    static ROUTE_OPERATION: Option<&'static Op>;
-}
-
-/// The ApiOperation of the route the current request matched. `None` when
-/// it matched none, or outside a request the guard runs (a token that
-/// carries an operation list is then refused).
-pub(crate) fn route_operation() -> Option<&'static Op> {
-    ROUTE_OPERATION.try_with(|op| *op).ok().flatten()
-}
 
 /// The table entry for `method` (HEAD as the GET that serves it) on the
 /// matched path `matched`.
@@ -101,19 +89,20 @@ pub(crate) async fn guard(
     req: Request,
     next: Next,
 ) -> Response {
-    crate::count_token_use_once(guard_with(table, st, req, next)).await
+    count_token_use_once(guard_with(table, st, req, next)).await
 }
 
 /// [`guard`] over an explicit table — so a test can prove an unclassified
 /// mutating route is refused. The route's operation is set for the whole
-/// request ([`route_operation`]), reads included.
+/// request ([`with_route_operation`]), reads included.
 #[doc(hidden)]
 pub async fn guard_with(table: &[RouteEntry], st: AppState, req: Request, next: Next) -> Response {
     let matched = req.extensions().get::<MatchedPath>().map(|m| m.as_str());
-    let operation = route_entry(table, req.method(), matched).map(|e| e.op);
-    ROUTE_OPERATION
-        .scope(operation, guard_route(table, st, req, next))
-        .await
+    let operation = route_entry(table, req.method(), matched).map(|e| RouteOperation {
+        id: e.op.id,
+        label: e.op.label,
+    });
+    with_route_operation(operation, guard_route(table, st, req, next)).await
 }
 
 /// [`guard_with`] once the route's operation is set.

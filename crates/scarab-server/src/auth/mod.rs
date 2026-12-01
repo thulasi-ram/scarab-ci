@@ -1,0 +1,188 @@
+//! Who a request is from, and whether they may act (ADR-0049).
+//!
+//! [`authenticate`] answers the [`Caller`]: from a credential the server
+//! preset on the request's task ([`preset`]: a PluginApi call, a replayed
+//! StepUpConfirmationRequest), else from the request's session or API token,
+//! each re-checked live on every call. [`authorize_scoped`] then decides an
+//! action in a scope from the caller's live roles.
+//!
+//! This layer reads the stores through [`AuthPorts`], which the server's
+//! state hands it ([`AuthState`]); it uses only `base` below it.
+
+use std::sync::Arc;
+
+use axum::http::HeaderMap;
+use scarab_engine::Clock;
+use scarab_identity::{Action, ApiTokenStore, IdentityStore, Principal, RbacStore, SessionStore};
+
+use crate::base::error::ApiError;
+use crate::base::oauth::OAuthAuthenticator;
+
+pub(crate) mod caller;
+pub(crate) mod login;
+pub(crate) mod preset;
+pub(crate) mod roles;
+pub(crate) mod session;
+pub(crate) mod tokens;
+
+pub(crate) use caller::{AuthVia, Caller, SessionFacts, SessionSecret};
+use session::{presented_csrf, session_hash, session_id};
+use tokens::{authenticate_api_token, ApiTokenUses};
+
+/// The stores and state authenticating a request reads. Each `None` is a
+/// hand-built state (a test, or the dev stack) with that part off; with no
+/// session store, authentication is off and every caller is a synthetic
+/// Owner.
+#[derive(Clone, Copy)]
+pub(crate) struct AuthPorts<'a> {
+    pub(crate) clock: &'a dyn Clock,
+    /// Sessions, by id.
+    pub(crate) sessions: Option<&'a dyn SessionStore>,
+    /// Issued API tokens. `None`: every `scarab_pat_…` bearer is a 401.
+    pub(crate) api_tokens: Option<&'a dyn ApiTokenStore>,
+    /// Token uses counted and not yet written.
+    pub(crate) api_token_uses: &'a ApiTokenUses,
+    /// Scoped role bindings (ADR-0049 C2). `None`: only global roles count.
+    pub(crate) rbac: Option<&'a dyn RbacStore>,
+    /// Principals and their pinned identities (ADR-0069).
+    pub(crate) identities: Option<&'a dyn IdentityStore>,
+    /// The configured login providers, whose owners lists give the
+    /// bootstrap role (ADR-0069).
+    pub(crate) oauth_providers: &'a [Arc<OAuthAuthenticator>],
+}
+
+/// A state authentication can read: it hands out its [`AuthPorts`].
+pub(crate) trait AuthState {
+    fn auth_ports(&self) -> AuthPorts<'_>;
+}
+
+impl AuthState for AuthPorts<'_> {
+    fn auth_ports(&self) -> AuthPorts<'_> {
+        *self
+    }
+}
+
+impl<T: AuthState + ?Sized> AuthState for &T {
+    fn auth_ports(&self) -> AuthPorts<'_> {
+        (**self).auth_ports()
+    }
+}
+
+/// Authenticate the request: resolve the credential (Bearer or cookie), enforce
+/// expiry + the CSRF double-submit on cookie mutations, and return the
+/// [`Caller`] — **no role decision** (that's [`authorize_scoped`]; `None` scope
+/// for an untenanted resource).
+/// With no session store configured, authn is **disabled** (dev/test) and every
+/// caller is a synthetic Owner (the loud SCARAB_DEV_INSECURE posture).
+pub(crate) async fn authenticate<S: AuthState + ?Sized>(
+    st: &S,
+    headers: &HeaderMap,
+    action: Action,
+) -> Result<Caller, ApiError> {
+    let st = &st.auth_ports();
+    // A StepUpConfirmationRequest being replayed (ADR-0073 §6): the request
+    // carries no credential at all. The caller is rebuilt from what raised
+    // it — the token by id, or the Bearer session — re-checked as live NOW
+    // and narrowed to the human's live authority; headers are ignored, and
+    // CSRF has nothing to defend (no browser sent this request). The
+    // task-local is set only by the confirm endpoint around its replay.
+    // A Plugin's call through PluginApi (ADR-0086 §4): the request carries
+    // the installation's token and a DelegatedCallerHandle, which the
+    // PluginApi middleware already checked. The caller is the handle's
+    // PrincipalToken, narrowed to it; headers are ignored, as on a replay.
+    // The task-local is set only by that middleware.
+    if let Some(call) = preset::delegated_call() {
+        let caller = preset::delegated_caller(st, &call).await?;
+        caller.admit_route_operation()?;
+        return Ok(caller);
+    }
+    if let Some(credential) = preset::replayed_credential() {
+        let caller = preset::replay_caller(st, &credential).await?;
+        caller.admit_route_operation()?;
+        return Ok(caller);
+    }
+    let Some(sessions) = st.sessions.as_ref() else {
+        return Ok(Caller::dev_insecure_owner(Principal {
+            subject: "anonymous".into(),
+            handle: String::new(),
+            display_name: None,
+            roles: vec![scarab_identity::Role::Owner],
+        }));
+    };
+    let (sid, via) = session_id(headers).ok_or(ApiError::Unauthorized)?;
+    // Route on the prefix rather than probing both stores (ADR-0049
+    // amendment): a mistyped token must fail as a token, with no chance of
+    // being taken for a session id.
+    if sid.starts_with(scarab_identity::API_TOKEN_PREFIX) {
+        let caller = authenticate_api_token(st, &sid, via).await?;
+        caller.admit_route_operation()?;
+        return Ok(caller);
+    }
+    let session = sessions
+        .get(&sid)
+        .await
+        .map_err(|_| ApiError::Unauthorized)?
+        .ok_or(ApiError::Unauthorized)?;
+    if !session.is_valid(st.clock.now().await.0) {
+        return Err(ApiError::Unauthorized);
+    }
+    // CSRF (ADR-0049): a cookie-authenticated MUTATION must double-submit the
+    // session's token in `x-csrf-token` — a cross-site form can make the
+    // browser send the cookie, but it can never read the token. Bearer
+    // requests (API/CLI) carry the credential explicitly; no CSRF surface.
+    if action != Action::Read && via == AuthVia::Cookie {
+        if !session.csrf_matches(presented_csrf(headers)) {
+            return Err(ApiError::Forbidden);
+        }
+    }
+    let facts = SessionFacts {
+        id: SessionSecret(session.id.clone()),
+        id_hash: session_hash(&session.id),
+        fresh_login_until: session.fresh_login_until(),
+    };
+    Ok(Caller {
+        principal: session.principal,
+        grant: None,
+        via: Some(via),
+        session: Some(facts),
+        plugin_installation: None,
+    })
+}
+
+/// Authorize `action` in `scope` (ADR-0049 C2). The decision is scope-aware:
+/// a flat **global** role on the principal (the C1/owners bootstrap) allows
+/// everywhere; otherwise the native role bindings decide **for the request's
+/// Org/Project** — never a live forge call. `None` scope (an untenanted
+/// resource) is global-only.
+pub(crate) async fn authorize_scoped<S: AuthState + ?Sized>(
+    st: &S,
+    headers: &HeaderMap,
+    action: Action,
+    scope: Option<&scarab_identity::Scope>,
+) -> Result<Principal, ApiError> {
+    Ok(authorize_scoped_caller(st, headers, action, scope)
+        .await?
+        .principal)
+}
+
+/// [`authorize_scoped`], answering the whole [`Caller`]: what a write that
+/// records how it arrived needs ([`Caller::delegation_trail`], ADR-0086 §6),
+/// and what a decision that depends on the credential needs (a token never
+/// approves a Gate by itself).
+pub(crate) async fn authorize_scoped_caller<S: AuthState + ?Sized>(
+    st: &S,
+    headers: &HeaderMap,
+    action: Action,
+    scope: Option<&scarab_identity::Scope>,
+) -> Result<Caller, ApiError> {
+    let caller = authenticate(st, headers, action).await?;
+    if caller.may_globally(action) {
+        return Ok(caller);
+    }
+    if let Some(scope) = scope {
+        if caller.may(st, action, scope).await? {
+            return Ok(caller);
+        }
+    }
+    Err(ApiError::Forbidden)
+}

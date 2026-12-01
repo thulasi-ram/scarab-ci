@@ -455,7 +455,7 @@ async fn check_authorization(
     p: &OAuthAuthorizationParams,
 ) -> Result<CheckedAuthorization, ApiError> {
     let (store, _) = enabled(st)?;
-    let caller = crate::authenticate(st, headers, Action::Write).await?;
+    let caller = crate::auth::authenticate(st, headers, Action::Write).await?;
     if !caller.is_browser_session() || caller.plugin_installation.is_some() {
         return Err(ApiError::Ceremony {
             status: StatusCode::FORBIDDEN,
@@ -573,7 +573,7 @@ pub(crate) async fn describe_authorization_request(
         endpoint_path: c.endpoint_path,
         resource: p.resource,
         operations,
-        role: crate::role_name(c.role).to_string(),
+        role: crate::auth::roles::role_name(c.role).to_string(),
     }))
 }
 
@@ -1169,7 +1169,7 @@ pub(crate) async fn list_connected_apps(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ConnectedAppDto>>, ApiError> {
     let (store, _) = enabled(&st)?;
-    let caller = crate::authenticate(&st, &headers, Action::Read).await?;
+    let caller = crate::auth::authenticate(&st, &headers, Action::Read).await?;
     let grants = store
         .oauth_grants_of(&caller.principal.subject)
         .await
@@ -1181,7 +1181,7 @@ pub(crate) async fn list_connected_apps(
                 ends_at: g
                     .expires_at
                     .min(g.last_used_at + OAUTH_GRANT_IDLE_LIFETIME_MS),
-                role: crate::role_name(g.role).to_string(),
+                role: crate::auth::roles::role_name(g.role).to_string(),
                 id: g.id,
                 client_host: g.client_host,
                 client_id: g.client_id,
@@ -1215,7 +1215,7 @@ pub(crate) async fn revoke_connected_app(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let (store, _) = enabled(&st)?;
-    let caller = crate::authenticate(&st, &headers, Action::Write).await?;
+    let caller = crate::auth::authenticate(&st, &headers, Action::Write).await?;
     // Only the person's own session: a token never disconnects anything.
     if caller.grant.is_some() {
         return Err(ApiError::Forbidden);
@@ -1276,7 +1276,7 @@ pub(crate) async fn list_client_metadata_hosts(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<ClientMetadataHostDto>>, ApiError> {
     let (store, _) = enabled(&st)?;
-    crate::authorize_scoped(
+    crate::auth::authorize_scoped(
         &st,
         &headers,
         Action::Administer,
@@ -1323,7 +1323,7 @@ pub(crate) async fn put_client_metadata_host(
     Path((org, host)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let (store, _) = enabled(&st)?;
-    let by = crate::authorize_scoped(
+    let by = crate::auth::authorize_scoped(
         &st,
         &headers,
         Action::Administer,
@@ -1372,7 +1372,7 @@ pub(crate) async fn delete_client_metadata_host(
     Path((org, host)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let (store, _) = enabled(&st)?;
-    crate::authorize_scoped(
+    crate::auth::authorize_scoped(
         &st,
         &headers,
         Action::Administer,

@@ -12,10 +12,11 @@ use scarab_project::{EnvironmentGovernanceStore, EnvironmentNameClaim};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 use crate::govern::org_environments::duplicate::environment_secret_keys;
 use crate::govern::org_environments::{org_environment_api_error, release_claim};

@@ -16,14 +16,13 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::auth::roles::{parse_role, role_name};
+use crate::auth::tokens::{live_role_in, token_owner_roles};
+use crate::auth::{authenticate, authorize_scoped, Caller};
 use crate::base::error::ApiError;
 use crate::base::orgs::note_org;
 use crate::base::people;
-use crate::step_up;
-use crate::{
-    authenticate, authorize_scoped, flush_api_token_uses, live_role_in, parse_role, role_name,
-    token_owner_roles, AppState, Caller,
-};
+use crate::{flush_api_token_uses, step_up, AppState};
 
 /// `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
 /// credential with no verb and no expiry is the shape this repo already learned

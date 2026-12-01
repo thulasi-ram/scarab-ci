@@ -9,11 +9,12 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::base::people;
 use crate::govern::org_environments;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
 /// `value` is **write-only** — no endpoint ever returns it.

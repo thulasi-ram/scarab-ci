@@ -26,11 +26,12 @@ use utoipa::ToSchema;
 use scarab_identity::{security_event_kind as kind, Action, ChallengePurpose, Passkey};
 
 use super::{
-    ceremony_error, event, GuardCtx, PasskeyStanding, StepUpService, WebauthnChallengeDto,
+    ceremony_error, event, Actor, GuardCtx, PasskeyStanding, StepUpService, WebauthnChallengeDto,
     MSG_FLAGGED_RESET,
 };
+use crate::auth::{authenticate, Caller, SessionFacts};
 use crate::base::error::ApiError;
-use crate::{authenticate, AppState, Caller, SessionFacts};
+use crate::AppState;
 
 /// The longest passkey label.
 pub const MAX_LABEL_LEN: usize = 64;
@@ -150,13 +151,8 @@ pub(crate) async fn browser_session(
     if !caller.is_browser_session() {
         if let Some(svc) = st.step_up.service() {
             let now = st.clock.now().await.0;
-            svc.record_ceremony_refusal(
-                &caller.step_up_actor(),
-                "browser_session_required",
-                None,
-                now,
-            )
-            .await;
+            svc.record_ceremony_refusal(&Actor::of(&caller), "browser_session_required", None, now)
+                .await;
         }
         return Err(ceremony_error(
             StatusCode::FORBIDDEN,
@@ -325,7 +321,7 @@ pub(crate) async fn passkey_registration_options(
             .await?;
     }
     let dto = svc
-        .registration_options(&caller.step_up_actor(), &facts, label, all, now)
+        .registration_options(&Actor::of(&caller), &facts, label, all, now)
         .await?;
     Ok(Json(dto))
 }
@@ -353,7 +349,7 @@ pub(crate) async fn passkey_registration(
     let now = st.clock.now().await.0;
     let passkey = svc
         .enroll(
-            &caller.step_up_actor(),
+            &Actor::of(&caller),
             &facts,
             &req.challenge_id,
             req.credential,
@@ -472,7 +468,7 @@ pub(crate) async fn step_up_confirm(
     let now = st.clock.now().await.0;
     let confirmation = svc
         .confirm(
-            &caller.step_up_actor(),
+            &Actor::of(&caller),
             &facts,
             &req.challenge_id,
             req.credential,

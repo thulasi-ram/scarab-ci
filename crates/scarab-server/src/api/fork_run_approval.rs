@@ -29,10 +29,11 @@ use utoipa::ToSchema;
 
 use scarab_identity::{security_event_kind as kind, Action, ForkRunApproval};
 
+use crate::auth::authenticate;
 use crate::base::error::ApiError;
 use crate::base::orgs::refuse_reserved_org;
 use crate::step_up::GuardCtx;
-use crate::{authenticate, AppState};
+use crate::AppState;
 
 /// Which Runs of fork code wait at the Fork Run approval gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -90,12 +91,16 @@ pub struct ForkRunApprovalUpdate {
 
 /// Is `caller` a person in a signed-in browser: no API token, no session
 /// presented as Bearer?
-fn in_browser(caller: &crate::Caller) -> bool {
-    caller.grant.is_none() && caller.via != Some(crate::AuthVia::Bearer)
+fn in_browser(caller: &crate::auth::Caller) -> bool {
+    caller.grant.is_none() && caller.via != Some(crate::auth::AuthVia::Bearer)
 }
 
 /// May `caller` administer `org`?
-async fn is_org_admin(st: &AppState, caller: &crate::Caller, org: &str) -> Result<bool, ApiError> {
+async fn is_org_admin(
+    st: &AppState,
+    caller: &crate::auth::Caller,
+    org: &str,
+) -> Result<bool, ApiError> {
     let scope = scarab_identity::Scope::Org(org.to_string());
     Ok(caller.may_globally(Action::Administer)
         || caller.may(st, Action::Administer, &scope).await?)
@@ -134,7 +139,8 @@ pub(crate) async fn get_fork_run_approval(
     Path(org): Path<String>,
 ) -> Result<Json<ForkRunApprovalDto>, ApiError> {
     let scope = scarab_identity::Scope::Org(org.clone());
-    let caller = crate::authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
+    let caller =
+        crate::auth::authorize_scoped_caller(&st, &headers, Action::Read, Some(&scope)).await?;
     refuse_reserved_org(&org, "have a Fork Run approval setting")?;
     let setting = org_setting(&st, &org).await?;
     let can_change = in_browser(&caller)

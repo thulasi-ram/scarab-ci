@@ -12,10 +12,11 @@ use crate::api::forge::connections::{
     authorize_connection, deny_if_config_owned, forge_webhook_url, is_loopback_callback,
     may_administer_connection, web_repo_url,
 };
+use crate::auth::authenticate;
 use crate::base::connections_config::connection_adapter;
 use crate::base::error::ApiError;
 use crate::base::orgs::refuse_reserved_org;
-use crate::{authenticate, AppState};
+use crate::AppState;
 
 /// One registered project (governed repo) in the repos list.
 #[derive(Debug, Serialize, ToSchema)]

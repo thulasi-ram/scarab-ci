@@ -44,19 +44,21 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use scarab_identity::{
-    security_event_kind as kind, Action, ChallengePurpose, Principal, Role,
-    StepUpConfirmationRequest, StepUpConfirmationRequestRaiseOutcome,
-    StepUpConfirmationRequestState, StepUpConfirmationRequester, STEP_UP_REQUEST_TTL_MS,
+    security_event_kind as kind, Action, ChallengePurpose, StepUpConfirmationRequest,
+    StepUpConfirmationRequestRaiseOutcome, StepUpConfirmationRequestState,
+    StepUpConfirmationRequester, STEP_UP_REQUEST_TTL_MS,
 };
 
 use super::ceremony::{browser_session, service, StepUpConfirmRequest};
 use super::{
-    ceremony_error, challenge_invalid, event, random_id, Op, OpSummary, OrgOf, Prepared,
+    ceremony_error, challenge_invalid, event, random_id, Actor, Op, OpSummary, OrgOf, Prepared,
     RequestBegin, RequestEvidence, StepUpMachineUse, StepUpRefusal, StepUpService,
     WebauthnChallengeDto, REQUEST_REPLAY_TIMEOUT_MS,
 };
+use crate::auth::preset::{replaying, ReplayCredential, ReplayRequester};
+use crate::auth::{authenticate, AuthVia, Caller, SessionSecret};
 use crate::base::error::ApiError;
-use crate::{authenticate, AppState, AuthVia, Caller, SessionFacts};
+use crate::AppState;
 
 /// The most of a replayed response handed back to the human.
 const MAX_RESULT_BODY: usize = 1024 * 1024;
@@ -76,26 +78,6 @@ const MSG_REQUEST: &str = "This needs a step-up confirmation by a human with a p
 const MSG_REPLAY_TIMED_OUT: &str = "the operation did not finish in 4 minutes and was stopped; \
      whether it ran is not known";
 
-/// A session id — a bearer credential — held only to seal it into a Bearer
-/// session's request. Its `Debug` never prints it.
-#[derive(Clone)]
-pub(crate) struct SessionSecret(pub(crate) String);
-
-impl std::fmt::Debug for SessionSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SessionSecret(<redacted>)")
-    }
-}
-
-/// Who raised the request being replayed, as the replay re-checks it.
-#[derive(Debug, Clone)]
-pub(crate) enum ReplayRequester {
-    /// An issued API token, by row id.
-    ApiToken(String),
-    /// A session presented as Bearer, by its id (opened from the seal).
-    BearerSession(SessionSecret),
-}
-
 /// The authority a replay runs under: one confirmed request.
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayAuthority {
@@ -109,11 +91,6 @@ pub(crate) struct ReplayAuthority {
     /// … changing no more than the human was shown (a conditional handler
     /// re-judges its loosenings at replay; any it did not confirm refuse).
     pub(crate) changes: Vec<String>,
-    pub(crate) requester: ReplayRequester,
-    pub(crate) for_human: String,
-    /// A Bearer session's global roles are capped at what the session held
-    /// when it raised the request.
-    pub(crate) role_cap: Option<Role>,
 }
 
 tokio::task_local! {
@@ -384,85 +361,6 @@ pub(crate) async fn raise<T>(
     super::refuse_with(st, op, p, refusal, "confirmation request raised", Some(id)).await
 }
 
-/// The caller a replay runs as (ADR-0073 §6): the requester re-checked NOW
-/// and narrowed to its human's live authority. Never from headers.
-pub(crate) async fn replay_caller(st: &AppState, a: &ReplayAuthority) -> Result<Caller, ApiError> {
-    let now = st.clock.now().await.0;
-    match &a.requester {
-        ReplayRequester::ApiToken(id) => {
-            let store = st.api_tokens.as_ref().ok_or(ApiError::Unauthorized)?;
-            let token = store
-                .by_id(id)
-                .await
-                .map_err(|_| ApiError::Unauthorized)?
-                .ok_or(ApiError::Unauthorized)?;
-            // Revoked or expired since it asked: it asks for nothing now.
-            if !token.is_live(now)
-                || token.owner_subject != a.for_human
-                || !crate::usable_on_core_routes(&token)
-            {
-                return Err(ApiError::Unauthorized);
-            }
-            // The token's grant stays attached, so every decision is
-            // min(its ceiling and scope, the owner's live role) — and "a token
-            // may not mint tokens" still holds.
-            let roles = crate::token_owner_roles(st, &token.owner_subject).await;
-            let handle = st
-                .people([token.owner_subject.as_str()])
-                .await
-                .handle(&token.owner_subject);
-            Ok(Caller {
-                principal: Principal {
-                    subject: token.owner_subject.clone(),
-                    handle,
-                    display_name: Some(format!("API token \u{201c}{}\u{201d}", token.name)),
-                    roles,
-                },
-                grant: Some(token),
-                via: Some(AuthVia::Bearer),
-                session: None,
-                plugin_installation: None,
-            })
-        }
-        ReplayRequester::BearerSession(sid) => {
-            let sessions = st.sessions.as_ref().ok_or(ApiError::Unauthorized)?;
-            let session = sessions
-                .get(&sid.0)
-                .await
-                .map_err(|_| ApiError::Unauthorized)?
-                .ok_or(ApiError::Unauthorized)?;
-            // Logged out or expired since it asked: nothing runs.
-            if !session.is_valid(now) || session.principal.subject != a.for_human {
-                return Err(ApiError::Unauthorized);
-            }
-            // Global roles: the human's LIVE bootstrap role, never above what
-            // the session held when it asked. Bindings are read live by every
-            // scoped decision, as for any session.
-            let roles = crate::token_owner_roles(st, &a.for_human)
-                .await
-                .into_iter()
-                .filter(|r| a.role_cap.is_some_and(|cap| *r <= cap))
-                .collect();
-            Ok(Caller {
-                principal: Principal {
-                    subject: session.principal.subject.clone(),
-                    handle: session.principal.handle.clone(),
-                    display_name: session.principal.display_name.clone(),
-                    roles,
-                },
-                grant: None,
-                via: Some(AuthVia::Bearer),
-                session: Some(SessionFacts {
-                    id: sid.clone(),
-                    id_hash: crate::session_hash(&session.id),
-                    fresh_login_until: None,
-                }),
-                plugin_installation: None,
-            })
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The confirm endpoints
 // ---------------------------------------------------------------------------
@@ -589,7 +487,7 @@ async fn probe_refused(
     found: Option<&StepUpConfirmationRequest>,
 ) -> ApiError {
     let now = st.clock.now().await.0;
-    svc.record_ceremony_refusal(&caller.step_up_actor(), "request_not_found", Some(id), now)
+    svc.record_ceremony_refusal(&Actor::of(&caller), "request_not_found", Some(id), now)
         .await;
     if let Some(r) = found {
         let mut ev = event(
@@ -763,7 +661,7 @@ pub(crate) async fn confirm_request(
     let r = load_as_human(&st, &svc, &id, &caller).await?;
     let now = st.clock.now().await.0;
     confirmable(&r, now)?;
-    let actor = caller.step_up_actor();
+    let actor = Actor::of(&caller);
     let (row, sent) = svc
         .take_challenge(
             &req.challenge_id,
@@ -842,6 +740,8 @@ pub(crate) async fn confirm_request(
                 op_id: r.op.clone(),
                 digest: r.action_digest.clone(),
                 changes: context.map(|c| c.summary.changes).unwrap_or_default(),
+            };
+            let credential = ReplayCredential {
                 requester,
                 // The confirmer: proven (above) to be the request's human
                 // or the live Principal it was merged into — whom a merge
@@ -852,8 +752,8 @@ pub(crate) async fn confirm_request(
             // The replay is stopped before the sweep would take the request
             // as interrupted, so this handler settles its own request.
             let limit = std::time::Duration::from_millis(REQUEST_REPLAY_TIMEOUT_MS as u64);
-            match tokio::time::timeout(limit, replay(&st, replay_router, authority, &r, body)).await
-            {
+            let run = replay(&st, replay_router, authority, credential, &r, body);
+            match tokio::time::timeout(limit, run).await {
                 Ok((status, bytes)) => {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     let body = serde_json::from_slice(&bytes)
@@ -939,11 +839,13 @@ fn cut(s: &str, max: usize) -> String {
 #[derive(Clone, Copy)]
 pub struct ReplayRouter(pub fn(AppState) -> axum::Router);
 
-/// Run the stored request through the real router, under [`REPLAY`].
+/// Run the stored request through the real router, under [`REPLAY`] and
+/// the replayed credential ([`replaying`]).
 async fn replay(
     st: &AppState,
     ReplayRouter(router): ReplayRouter,
     authority: ReplayAuthority,
+    credential: ReplayCredential,
     r: &StepUpConfirmationRequest,
     body: Vec<u8>,
 ) -> (StatusCode, Bytes) {
@@ -967,7 +869,8 @@ async fn replay(
         }
     };
     let router = router(st.clone());
-    let resp = match REPLAY.scope(Arc::new(authority), router.oneshot(req)).await {
+    let routed = REPLAY.scope(Arc::new(authority), router.oneshot(req));
+    let resp = match replaying(credential, routed).await {
         Ok(resp) => resp,
         Err(never) => match never {},
     };

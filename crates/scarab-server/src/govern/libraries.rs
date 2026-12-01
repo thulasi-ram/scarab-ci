@@ -33,6 +33,7 @@ use scarab_policy::library::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::connections_config::connection_adapter;
 use crate::base::error::ApiError;
 use crate::base::library_fetch::{
@@ -41,7 +42,7 @@ use crate::base::library_fetch::{
 };
 use crate::base::orgs::rbac_scope;
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 /// The longest yank reason kept.
 const MAX_REASON_BYTES: usize = 2_000;
@@ -1481,7 +1482,7 @@ pub(crate) async fn yank_library(
     Path(org): Path<String>,
     Json(body): Json<YankLibraryRequest>,
 ) -> Result<Json<LibraryYankDto>, ApiError> {
-    let caller = crate::authorize_scoped_caller(
+    let caller = crate::auth::authorize_scoped_caller(
         &st,
         &headers,
         Action::Administer,

@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::auth::session::oauth_callback_url;
+use crate::auth::session::{session_hash, session_id};
+use crate::auth::{authenticate, AuthVia};
 use crate::base::error::ApiError;
 use crate::base::oauth;
-use crate::step_up;
-use crate::{authenticate, session_hash, session_id, AppState, AuthVia};
+use crate::{step_up, AppState};
 
 /// The signed-in, cookie-borne session a link acts for, or a refusal. Linking
 /// is a browser act on a person's own account: an API token cannot do it (it
@@ -444,7 +445,7 @@ pub(crate) async fn confirm_identity_merge(
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
     let (caller, facts) = step_up::ceremony::browser_session(&st, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
-    let actor = caller.step_up_actor();
+    let actor = step_up::Actor::of(&caller);
     let (row, sent) = svc
         .take_challenge(
             &id,

@@ -14,10 +14,11 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::{rbac_scope, resolve_typed_subject};
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 use crate::govern::org_environments::{
     org_environment_api_error, EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto,

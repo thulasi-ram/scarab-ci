@@ -1,0 +1,189 @@
+//! The authenticated caller of a request, and the session it rode on.
+
+use axum::http::StatusCode;
+use scarab_identity::{Action, Principal};
+
+use crate::auth::tokens::live_role_in;
+use crate::auth::{preset, AuthState};
+use crate::base::error::ApiError;
+
+/// A session id — a bearer credential — held only to seal it into a Bearer
+/// session's request. Its `Debug` never prints it.
+#[derive(Clone)]
+pub(crate) struct SessionSecret(pub(crate) String);
+
+impl std::fmt::Debug for SessionSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionSecret(<redacted>)")
+    }
+}
+
+/// The authenticated caller of a request: who they are, plus — when the
+/// credential was an issued API token — the narrowing that token carries.
+///
+/// This type exists because a token is **not** a principal. Building one and
+/// handing it onward as a bare [`Principal`] would silently give the token
+/// everything its owner has: every scoped decision in this layer would resolve
+/// the OWNER's bindings and never learn the caller was restricted to one repo.
+/// Keeping the grant attached, and asking [`Caller::role_in`] rather than
+/// `rbac.role_of` directly, is what makes the restriction real instead of
+/// decorative.
+#[derive(Debug, Clone)]
+pub(crate) struct Caller {
+    pub(crate) principal: Principal,
+    /// `Some` when an issued API token authenticated this request.
+    pub(crate) grant: Option<scarab_identity::ApiToken>,
+    /// How the credential was presented. `None` only for the dev-insecure
+    /// synthetic Owner (no session store wired), which presented nothing.
+    pub(crate) via: Option<AuthVia>,
+    /// The session behind the request, when it was one (cookie or Bearer) —
+    /// what a StepUpConfirmation is bound to (ADR-0073 §4, §7).
+    pub(crate) session: Option<SessionFacts>,
+    /// The Plugin installation (its id) acting for this caller through
+    /// PluginApi with a DelegatedCallerHandle (ADR-0086 §4). A delegated
+    /// call never raises or satisfies a step-up.
+    pub(crate) plugin_installation: Option<String>,
+}
+
+/// What ADR-0073 needs to know about the session a request rode on.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionFacts {
+    /// The session id itself — the bearer credential. Kept only so a
+    /// StepUpConfirmationRequest raised over a Bearer session can seal it and
+    /// re-check, at replay, that the session is still live. Never logged.
+    pub(crate) id: SessionSecret,
+    /// Hex SHA-256 of the session id: confirmations are keyed by it, never
+    /// by the id itself.
+    pub(crate) id_hash: String,
+    /// Until when it counts as a fresh browser login (first-passkey rule).
+    pub(crate) fresh_login_until: Option<i64>,
+}
+
+/// How a request presented its session — Bearer carries the credential
+/// explicitly (API/CLI); Cookie rides ambiently on browser requests and
+/// therefore needs CSRF proof on mutations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthVia {
+    Bearer,
+    Cookie,
+}
+
+impl Caller {
+    /// A caller with no token narrowing and no session behind it — the
+    /// dev-insecure synthetic Owner.
+    pub(super) fn dev_insecure_owner(principal: Principal) -> Self {
+        Self {
+            principal,
+            grant: None,
+            via: None,
+            session: None,
+            plugin_installation: None,
+        }
+    }
+
+    /// May a window / action StepUpConfirmation stand for this caller? Only a
+    /// human's own browser: a cookie session, never a token or a session
+    /// presented as Bearer (ADR-0073 §7).
+    pub(crate) fn is_browser_session(&self) -> bool {
+        self.grant.is_none() && self.via == Some(AuthVia::Cookie) && self.session.is_some()
+    }
+
+    /// The `caller` column of an OrgSecurityEventLog row.
+    pub(crate) fn event_label(&self) -> String {
+        match (&self.grant, self.via) {
+            (Some(token), _) => match &self.plugin_installation {
+                Some(installation) => {
+                    format!(
+                        "api_token:{} via plugin_installation:{installation}",
+                        token.id
+                    )
+                }
+                None => format!("api_token:{}", token.id),
+            },
+            (None, Some(AuthVia::Cookie)) => "session:cookie".to_string(),
+            (None, Some(AuthVia::Bearer)) => "session:bearer".to_string(),
+            (None, None) => "dev:insecure".to_string(),
+        }
+    }
+
+    /// May this caller act on an **untenanted** resource — one belonging to no
+    /// Org or Project (an inline dev run, the catch-all default)?
+    ///
+    /// Never, for a token. A token's authority is a scope it covers, and an
+    /// untenanted resource sits in no scope to be covered; answering anything
+    /// else here would be a hole straight through the scoping the rest of this
+    /// type enforces.
+    pub(crate) fn may_globally(&self, action: Action) -> bool {
+        self.grant.is_none() && self.principal.can(action)
+    }
+
+    /// The role this caller effectively holds in `scope`, token ceiling applied.
+    pub(crate) async fn role_in<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        scope: &scarab_identity::Scope,
+    ) -> Result<Option<scarab_identity::Role>, ApiError> {
+        let live = live_role_in(st, &self.principal, scope).await?;
+        match &self.grant {
+            None => Ok(live),
+            Some(token) if token.covers(scope) => Ok(token.effective_role(live)),
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// How this caller's writes arrived (ADR-0086 §6): the PrincipalToken
+    /// that authenticated it, or `None` for a session.
+    pub(crate) fn delegation_trail(&self) -> Option<scarab_engine::DelegationTrail> {
+        self.grant
+            .as_ref()
+            .map(|token| scarab_engine::DelegationTrail {
+                token_id: token.id.clone(),
+                token_kind: token.kind.as_str().to_string(),
+                oauth_client: token.oauth_client.clone(),
+                plugin_installation: self.plugin_installation.clone(),
+            })
+    }
+
+    /// Refuse a token that carries an ApiOperation list (ADR-0086 §5, §6)
+    /// on a request whose route's operation is not in it, or whose route
+    /// names no operation at all: fail-closed, so a route the guard did not
+    /// see can never widen a limited token. Any other caller passes.
+    pub(super) fn admit_route_operation(&self) -> Result<(), ApiError> {
+        let Some(token) = &self.grant else {
+            return Ok(());
+        };
+        let operation = preset::route_operation();
+        if token.admits_operation(operation.map(|op| op.id)) {
+            return Ok(());
+        }
+        let message = match operation {
+            Some(op) => format!(
+                "this API token may not use the operation `{}` ({}); it may use: {}",
+                op.id,
+                op.label,
+                token.operations.as_deref().unwrap_or_default().join(", ")
+            ),
+            None => "this API token is limited to a list of operations, and this request \
+                     matched no route that names one"
+                .to_string(),
+        };
+        Err(ApiError::Ceremony {
+            status: StatusCode::FORBIDDEN,
+            code: "operation_not_granted",
+            message,
+        })
+    }
+
+    /// May this caller perform `action` in `scope`?
+    pub(crate) async fn may<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        action: Action,
+        scope: &scarab_identity::Scope,
+    ) -> Result<bool, ApiError> {
+        Ok(self
+            .role_in(st, scope)
+            .await?
+            .is_some_and(|role| role.allows(action)))
+    }
+}

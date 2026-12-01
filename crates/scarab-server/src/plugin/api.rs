@@ -40,7 +40,7 @@
 //!    one write for an operation that is not a read, from the handle's
 //!    counters in one conditional UPDATE that refuses at zero;
 //! 7. runs the route with the caller set for `authenticate`, which then
-//!    builds the narrowed [`Caller`] from the token, as a replayed
+//!    builds the narrowed [`Caller`](crate::auth::Caller) from the token, as a replayed
 //!    StepUpConfirmationRequest does, and finishes the journal row.
 //!
 //! The handler then runs its usual authorization against the caller's live
@@ -64,21 +64,22 @@
 use std::sync::Arc;
 
 use axum::extract::{MatchedPath, Request};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
-use scarab_identity::{Principal, PrincipalToken};
+use scarab_identity::PrincipalToken;
 use scarab_plugin::{
     DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle,
     HandleRefusal, JournaledCall, PluginInstallation, DELEGATED_CALLER_HANDLE_MAX_CALLS,
     DELEGATED_CALLER_HANDLE_MAX_LIFETIME_MS,
 };
 
+use crate::auth::preset::{delegating, operation_not_granted, DelegatedCall};
 use crate::base::error::ApiError;
 use crate::step_up::ops::{self, Class};
-use crate::{AppState, AuthVia, Caller};
+use crate::AppState;
 
 /// The header a Plugin presents its DelegatedCallerHandle in.
 pub const DELEGATED_CALLER_HANDLE_HEADER: &str =
@@ -98,77 +99,6 @@ pub(crate) const PLUGIN_GATE_PATHS: [&str; 3] = [
 /// Is the route `path` with operation `op` served on PluginApi?
 pub(crate) fn served(path: &str, op: &ops::Op) -> bool {
     ops::delegable(op).is_ok() && !PLUGIN_GATE_PATHS.contains(&path)
-}
-
-/// One PluginApi call in flight: what `authenticate` builds the caller
-/// from.
-#[derive(Debug, Clone)]
-pub(crate) struct DelegatedCall {
-    pub(crate) installation_id: String,
-    /// The handle's operations: the intersection `authenticate` checks the
-    /// route against again.
-    pub(crate) operations: Vec<String>,
-    /// The caller's PrincipalToken, as read on this call.
-    pub(crate) token: PrincipalToken,
-}
-
-tokio::task_local! {
-    /// Set by [`authenticate_delegated_call`] around one PluginApi call, and
-    /// nowhere else. No header, body or route can set it.
-    static DELEGATED_CALL: Arc<DelegatedCall>;
-}
-
-/// The PluginApi call this task serves, if any.
-pub(crate) fn delegated_call() -> Option<Arc<DelegatedCall>> {
-    DELEGATED_CALL.try_with(Arc::clone).ok()
-}
-
-/// The caller a PluginApi call runs as: the handle's PrincipalToken, its
-/// grant attached (scope, role ceiling and operation list), its owner's
-/// live roles re-derived, and the installation recorded so every write's
-/// DelegationTrail names it. Never from headers.
-pub(crate) async fn delegated_caller(
-    st: &AppState,
-    call: &DelegatedCall,
-) -> Result<Caller, ApiError> {
-    // The middleware checked this; checked again so `authenticate` never
-    // depends on it alone.
-    let operation = crate::step_up::guard::route_operation();
-    if !operation.is_some_and(|op| call.operations.iter().any(|o| o == op.id)) {
-        return Err(operation_not_granted(operation.map(|op| op.id)));
-    }
-    let token = call.token.clone();
-    let roles = crate::token_owner_roles(st, &token.owner_subject).await;
-    let handle = st
-        .people([token.owner_subject.as_str()])
-        .await
-        .handle(&token.owner_subject);
-    Ok(Caller {
-        principal: Principal {
-            subject: token.owner_subject.clone(),
-            handle,
-            display_name: Some(format!(
-                "{} through plugin installation {}",
-                token.name, call.installation_id
-            )),
-            roles,
-        },
-        grant: Some(token),
-        via: Some(AuthVia::Bearer),
-        session: None,
-        plugin_installation: Some(call.installation_id.clone()),
-    })
-}
-
-fn operation_not_granted(operation: Option<&str>) -> ApiError {
-    ApiError::Ceremony {
-        status: StatusCode::FORBIDDEN,
-        code: "operation_not_granted",
-        message: match operation {
-            Some(op) => format!("this delegated caller handle may not use the operation `{op}`"),
-            None => "this request matched no route that names an operation".into(),
-        },
-    }
 }
 
 fn unauthorized(why: &str) -> Response {
@@ -487,12 +417,12 @@ pub(crate) async fn authenticate_delegated_call(
         return refuse_journaled(&st, &call, refusal).await;
     }
     // 7. The route, as the caller.
-    let delegated = Arc::new(DelegatedCall {
+    let delegated = DelegatedCall {
         installation_id: installation.id,
         operations: call.operations().to_vec(),
         token,
-    });
-    let resp = DELEGATED_CALL.scope(delegated, next.run(req)).await;
+    };
+    let resp = delegating(delegated, next.run(req)).await;
     let done = st.clock.now().await.0;
     if let Err(e) = call.finish(resp.status().as_u16(), done).await {
         let journal_id = call.journal_id();

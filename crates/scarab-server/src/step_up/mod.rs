@@ -44,9 +44,9 @@ pub use service::{
 
 pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, StepUpMachineUse};
 
-use crate::base::error::ApiError;
-use crate::base::error::JsonBody;
-use crate::{AppState, Caller};
+use crate::auth::Caller;
+use crate::base::error::{ApiError, JsonBody};
+use crate::AppState;
 
 /// The label `K_digest` is derived under from the active KEK (ADR-0073 §4):
 /// the action digest is an HMAC under it, so the digest of a body holding a
@@ -601,6 +601,18 @@ pub struct StepUpRefusal {
     pub request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+}
+
+impl Actor {
+    /// `caller` as [`StepUpService`] knows it.
+    pub(crate) fn of(caller: &Caller) -> Self {
+        Actor {
+            subject: caller.principal.subject.clone(),
+            display_name: caller.principal.display_name.clone(),
+            label: caller.event_label(),
+            session_hash: caller.session.as_ref().map(|s| s.id_hash.clone()),
+        }
+    }
 }
 
 impl StepUpRefusal {

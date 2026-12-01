@@ -77,11 +77,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::run_facts::run_scope;
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, AppState};
+use crate::AppState;
 
 use crate::api::policies::dry_run::checkpoint_named;
 
