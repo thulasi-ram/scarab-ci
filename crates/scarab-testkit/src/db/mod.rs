@@ -18,34 +18,12 @@ use crate::clock::FakeClock;
 
 mod connections;
 mod leases;
+mod logs;
 mod store;
 
 /// A log stream's (or unit's) key in the in-memory state.
 fn log_key(s: &scarab_engine::LogStreamId) -> (RunId, StepId, AttemptId) {
     (s.run.clone(), s.step.clone(), s.attempt.clone())
-}
-
-/// The stream's `log_streams` row, created from its stored rows when
-/// missing (as the Postgres append function does). `None`: it is missing
-/// and the run's log was pruned, so no stream row is made.
-fn mem_open_stream_row(
-    st: &mut InMemoryState,
-    key: &(RunId, StepId, AttemptId),
-    now: Timestamp,
-) -> Option<scarab_engine::LogStreamRow> {
-    if let Some(s) = st.log_streams.get(key) {
-        return Some(s.clone());
-    }
-    let run = &key.0;
-    if st.log_prune_pending.contains_key(run)
-        || st
-            .log_streams
-            .iter()
-            .any(|((r, _, _), s)| r == run && s.pruned)
-    {
-        return None;
-    }
-    Some(mem_stream_row(st, key, now))
 }
 
 /// The stream's `log_streams` row, created from its stored rows when
@@ -73,43 +51,6 @@ fn mem_stream_row(
     };
     st.log_streams.insert(key.clone(), row.clone());
     row
-}
-
-/// How many streams of the unit `k` (its main stream and its sidecar
-/// streams) have a row that is terminal, and how many one that is open.
-fn mem_unit_streams(st: &InMemoryState, k: &(RunId, StepId, AttemptId)) -> (usize, usize) {
-    let sidecar = format!("{}::service-", k.1 .0);
-    let mut out = (0, 0);
-    for ((r, s, a), row) in &st.log_streams {
-        if r == &k.0 && a == &k.2 && (s == &k.1 || s.0.starts_with(&sidecar)) {
-            if row.state == scarab_engine::LogStreamState::Open {
-                out.1 += 1;
-            } else {
-                out.0 += 1;
-            }
-        }
-    }
-    out
-}
-
-/// Whether a unit is still running in the store: its run is not terminal,
-/// and its step attempt has no outcome, or its shared service is live.
-fn mem_unit_running(st: &InMemoryState, k: &(RunId, StepId, AttemptId)) -> bool {
-    if st.runs.get(&k.0).is_some_and(|s| s.is_terminal()) {
-        return false;
-    }
-    if let Some(name) = k.1 .0.strip_prefix("service:") {
-        let take = k.2 .0.strip_prefix('t').and_then(|t| t.parse::<i64>().ok());
-        return take.is_some_and(|take| {
-            st.run_services
-                .get(&(k.0.clone(), take, name.to_string()))
-                .is_some_and(|(status, _, _)| !status.is_terminal())
-        });
-    }
-    st.steps
-        .get(&(k.0.clone(), k.1.clone()))
-        .and_then(|rec| rec.attempts.iter().find(|a| a.id == k.2))
-        .is_some_and(|a| a.outcome == scarab_engine::AttemptOutcome::Running)
 }
 
 /// The in-memory leader fence (git-bug aaf4e3e): `leader` still holds its

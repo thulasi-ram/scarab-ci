@@ -9,7 +9,7 @@
 //! One read of a stream (git-bug 511a769, 2d78464, 93b7733, 772c34f,
 //! 85b29e0):
 //! 1. claims the stream's tail lease; every row it appends is fenced on that
-//!    term ([`scarab_engine::Db::append_log_row`]);
+//!    term ([`LogStore::append_log_row`](scarab_engine::stores::LogStore::append_log_row));
 //! 2. loads the unit's value ledger, all of it or nothing. A unit with no
 //!    ledger, a purged one, one whose values are over
 //!    [`crate::logs::MAX_VALUE_BYTES`], or a source that answers

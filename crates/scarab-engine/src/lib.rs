@@ -34,6 +34,7 @@ mod state_machine;
 /// a concrete store type.
 pub mod stores {
     pub use crate::lease::LeaseStore;
+    pub use crate::logstore::LogStore;
     pub use crate::ports::Db;
 }
 
@@ -48,16 +49,16 @@ pub use inputs::{
 };
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
-    marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows, LogRowKind, LogStreamId,
-    LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo, MountedValue,
-    MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead, PendingReadCursor,
-    PendingReads, PurgeCandidate, SealedGeneration, LEDGER_SETTLED_KEEP_MS, PENDING_EPOCH_SKEW_MS,
-    PENDING_RECENT_WINDOW_MS,
+    ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,
+    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo,
+    MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
+    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
+    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
+    PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    ledger_revoke_backoff_ms, Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef,
-    LogSourceState, RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots,
-    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, SCHEDULER_LEASE,
+    Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
+    SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
 };
 pub use scheduler::{
     cancel_run_request, environment_approval_met, fail_run_creation, gate_approvers,

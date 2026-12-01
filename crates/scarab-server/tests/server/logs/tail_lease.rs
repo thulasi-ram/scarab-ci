@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState};
+use scarab_engine::stores::*;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, Db, ExecError, Executor, LogChunks, RunId, StepId, StepRun,
+    Attempt, AttemptId, AttemptOutcome, ExecError, Executor, LogChunks, RunId, StepId, StepRun,
     StepStatus, Timestamp,
 };
 use scarab_server::log_tail::LogTailer;
