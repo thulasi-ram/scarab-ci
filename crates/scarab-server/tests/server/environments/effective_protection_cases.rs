@@ -9,7 +9,7 @@ use scarab_project::{
     effective_protection, ApprovalGateRules, EnvironmentProjectOverlay, EnvironmentProtectionRules,
     DEFAULT_MAX_APPROVAL_AGE_S,
 };
-use scarab_server::org_environments::{
+use scarab_server::api::org_environments::{
     EffectiveProtectionDto, PutEnvironmentProjectOverlayRequest, PutEnvironmentProtectionRequest,
 };
 use serde_json::Value;

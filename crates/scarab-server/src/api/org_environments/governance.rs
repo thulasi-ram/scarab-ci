@@ -9,20 +9,24 @@ use scarab_identity::Action;
 use scarab_project::{
     EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    EnvironmentProtectionRules, ImageGrant, Loosening, OrgEnvironment,
+    ImageGrant, Loosening, OrgEnvironment,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
-use crate::base::orgs::{rbac_scope, resolve_typed_subject};
+use crate::base::orgs::rbac_scope;
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
+use crate::api::org_environments::{
+    EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto, ImageGrantDto,
+    MissingGateModeDto, OrgEnvironmentDto,
+};
 use crate::govern::org_environments::{
-    org_environment_api_error, EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto,
-    ImageGrantDto, MissingGateModeDto, OrgEnvironmentDto,
+    checked_rules, checked_rules_with_gate, org_environment_api_error,
+    refuse_wait_timer_without_approvers,
 };
 
 /// Which Projects may run Deploy Runs into an Environment:
@@ -335,85 +339,6 @@ impl From<&EnvironmentProjectRecord> for EnvironmentProjectDto {
     }
 }
 
-/// The four rules from a request, checked: no empty entry (an empty
-/// approver or ref glob matches nobody, so it is a typo, not a rule), and
-/// every approver resolved to the Principal
-/// it names (ADR-0069 §3) — exactly what the retired per-repo PUT checked,
-/// because approvers are matched by exact string at the gate.
-async fn checked_rules(
-    st: &GovernState,
-    approvers: Vec<String>,
-    allowed_refs: Vec<String>,
-    wait_timer_s: u32,
-    require_reason: bool,
-) -> Result<EnvironmentProtectionRules, ApiError> {
-    checked_rules_with_gate(
-        st,
-        approvers,
-        allowed_refs,
-        wait_timer_s,
-        require_reason,
-        Default::default(),
-    )
-    .await
-}
-
-/// [`checked_rules`] with the approval gate settings a baseline carries.
-async fn checked_rules_with_gate(
-    st: &GovernState,
-    approvers: Vec<String>,
-    allowed_refs: Vec<String>,
-    wait_timer_s: u32,
-    require_reason: bool,
-    approval_gate: scarab_project::ApprovalGateRules,
-) -> Result<EnvironmentProtectionRules, ApiError> {
-    if allowed_refs.iter().any(|r| r.trim().is_empty()) {
-        return Err(ApiError::BadRequest(
-            "an allowed ref must not be empty".into(),
-        ));
-    }
-    let mut resolved: Vec<String> = Vec::with_capacity(approvers.len());
-    for approver in &approvers {
-        if approver.trim().is_empty() {
-            return Err(ApiError::BadRequest("an approver must not be empty".into()));
-        }
-        let principal = resolve_typed_subject(st.identities.as_deref(), approver).await?;
-        // Two entries that resolve to one Principal are one approval.
-        if !resolved.contains(&principal) {
-            resolved.push(principal);
-        }
-    }
-    approval_gate
-        .validate(&resolved)
-        .map_err(org_environment_api_error)?;
-    Ok(EnvironmentProtectionRules {
-        approvers: resolved,
-        allowed_refs,
-        wait_timer_s,
-        require_reason,
-        approval_gate,
-    })
-}
-
-/// A wait timer is a minimum wait on the Environment approval gate
-/// (ADR-0078 §4), so it needs approvers: refuse a non-zero one where the
-/// effective approvers (`approvers`) are empty. Stored data from before this
-/// check keeps a timer with no approvers; it is read back and does nothing.
-fn refuse_wait_timer_without_approvers(
-    wait_timer_s: u32,
-    approvers: &[String],
-) -> Result<(), ApiError> {
-    if wait_timer_s > 0 && approvers.is_empty() {
-        return Err(ApiError::BadRequest(
-            "a wait timer needs approvers: it is a minimum wait on the Environment's approval \
-             gate, and an Environment with no approvers has none; add an approver or set the \
-             wait timer to 0"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
 /// An Environment's baseline protection rules. Read on the Org.
 #[utoipa::path(
     get,
@@ -478,7 +403,7 @@ pub(crate) async fn put_environment_protection(
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = governance_store(&st)?;
     let rules = checked_rules_with_gate(
-        &st,
+        st.identities.as_deref(),
         body.approvers,
         body.allowed_refs,
         body.wait_timer_s,
@@ -647,7 +572,7 @@ pub(crate) async fn put_environment_project_overlay(
         )));
     }
     let rules = checked_rules(
-        &st,
+        st.identities.as_deref(),
         body.approvers,
         body.allowed_refs,
         body.wait_timer_s,

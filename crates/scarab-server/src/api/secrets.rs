@@ -356,12 +356,12 @@ pub(crate) async fn put_environment(
 /// Project's privilege grant. 404 for an Environment that does not exist or
 /// that the Project has nothing to do with (not eligible, no overlay, no
 /// grant). Read capability.
-#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/environments/{name}", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name"), ("name" = String, Path, description = "Environment name")), summary = "One environment as this project sees it: baseline, overlay, effective", responses((status = 200, body = org_environments::ProjectEnvironmentDto), (status = 404, description = "unknown, or not this project's")))]
+#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/environments/{name}", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name"), ("name" = String, Path, description = "Environment name")), summary = "One environment as this project sees it: baseline, overlay, effective", responses((status = 200, body = crate::api::org_environments::ProjectEnvironmentDto), (status = 404, description = "unknown, or not this project's")))]
 pub(crate) async fn get_environment(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, repo, name)): Path<(String, String, String)>,
-) -> Result<Json<org_environments::ProjectEnvironmentDto>, ApiError> {
+) -> Result<Json<crate::api::org_environments::ProjectEnvironmentDto>, ApiError> {
     let scope = rbac_scope(&org, Some(&repo));
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st
@@ -374,19 +374,19 @@ pub(crate) async fn get_environment(
         .map_err(org_environments::org_environment_api_error)?
         .filter(|g| g.eligible || g.overlay.is_some() || g.privilege_grant.is_some())
         .ok_or(ApiError::NotFound)?;
-    let dto: org_environments::ProjectEnvironmentDto = (&governance).into();
+    let dto: crate::api::org_environments::ProjectEnvironmentDto = (&governance).into();
     Ok(Json(people::shown(st.identities.as_deref(), dto).await))
 }
 
 /// The Environments this repo's Project may deploy into or holds an overlay
 /// or privilege grant in (ADR-0071), by name, each with its baseline,
 /// overlay and effective rules computed server-side. Read capability.
-#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/environments", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "The environments this project may deploy into, with baseline/overlay/effective rules", responses((status = 200, body = [org_environments::ProjectEnvironmentDto])))]
+#[utoipa::path(get, path = "/v1/repos/{org}/{repo}/environments", params(("org" = String, Path, description = "repo owner"), ("repo" = String, Path, description = "repo name")), summary = "The environments this project may deploy into, with baseline/overlay/effective rules", responses((status = 200, body = [crate::api::org_environments::ProjectEnvironmentDto])))]
 pub(crate) async fn list_environments(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
-) -> Result<Json<Vec<org_environments::ProjectEnvironmentDto>>, ApiError> {
+) -> Result<Json<Vec<crate::api::org_environments::ProjectEnvironmentDto>>, ApiError> {
     let scope = rbac_scope(&org, Some(&repo));
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st
@@ -397,7 +397,7 @@ pub(crate) async fn list_environments(
         .project_environment_governance(&org, &repo)
         .await
         .map_err(org_environments::org_environment_api_error)?;
-    let dtos: Vec<org_environments::ProjectEnvironmentDto> =
+    let dtos: Vec<crate::api::org_environments::ProjectEnvironmentDto> =
         governance.iter().map(Into::into).collect();
     Ok(Json(people::shown(st.identities.as_deref(), dtos).await))
 }

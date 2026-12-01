@@ -18,10 +18,9 @@ use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::govern::state::GovernState;
 
-use crate::govern::org_environments::governance::{governance_store, stored_environment};
-use crate::govern::org_environments::{
-    org_environment_api_error, release_claim, OrgEnvironmentDto,
-};
+use crate::api::org_environments::governance::{governance_store, stored_environment};
+use crate::api::org_environments::OrgEnvironmentDto;
+use crate::govern::org_environments::{org_environment_api_error, release_claim};
 
 // ---------------------------------------------------------------------------
 // Duplicate (git-bug d002a0c).

@@ -18,7 +18,7 @@ use crate::base::orgs::rbac_scope;
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
-use crate::govern::org_environments::duplicate::environment_secret_keys;
+use crate::api::org_environments::duplicate::environment_secret_keys;
 use crate::govern::org_environments::{org_environment_api_error, release_claim};
 
 /// `DELETE /v1/orgs/{org}/environments/{env}?cascade=true`.

@@ -23,6 +23,7 @@ use crate::api::forge::repos::{
     AvailableRepoDto, BindRepoRequest, BindRepoResultDto, OrgRepoDto, OrgReposPageDto,
     UnlistedConnectionDto,
 };
+use crate::api::org_environments;
 use crate::api::runs::browse::{
     ArtifactDto, ConsumedDto, StepResultDto, WorkspaceEntryDto, WorkspaceListing,
 };
@@ -50,7 +51,7 @@ use crate::api::system::AboutDto;
 use crate::api::{fork_run_approval, policies};
 use crate::base::people;
 use crate::govern::gate_rules::RejectGateRequest;
-use crate::govern::{libraries, org_environments};
+use crate::govern::libraries;
 use crate::launch::admission::{CompileErrorDto, CompileErrorResponse};
 use crate::launch::persist::DispatchKind;
 use crate::plugin;
@@ -451,16 +452,16 @@ impl utoipa::Modify for StepUpResponses {
         org_environments::governance::get_environment_project_privilege_grant,
         org_environments::governance::put_environment_project_privilege_grant,
         org_environments::governance::delete_environment_project_privilege_grant,
-        libraries::list_libraries,
-        libraries::get_library_installation,
-        libraries::fetch_library,
-        libraries::install_library,
-        libraries::remove_library,
-        libraries::yank_library,
-        libraries::unyank_library,
-        libraries::trust_library_source,
-        libraries::untrust_library_source,
-        libraries::get_yank_impact,
+        api::libraries::list_libraries,
+        api::libraries::get_library_installation,
+        api::libraries::fetch_library,
+        api::libraries::install_library,
+        api::libraries::remove_library,
+        api::libraries::yank_library,
+        api::libraries::unyank_library,
+        api::libraries::trust_library_source,
+        api::libraries::untrust_library_source,
+        api::libraries::get_yank_impact,
         run_origin::get_step_origin,
         run_origin::get_run_manifest,
         refused_runs::list_refused_runs,
@@ -690,14 +691,14 @@ impl utoipa::Modify for StepUpResponses {
         org_environments::EnvironmentProjectOverlayDto,
         org_environments::PutEnvironmentProjectPrivilegeGrantRequest,
         org_environments::EnvironmentProjectDto,
-        libraries::OrgLibrariesDto,
-        libraries::LibraryInstallationDto,
-        libraries::LibraryYankDto,
-        libraries::FetchLibraryRequest,
-        libraries::FetchedLibraryDto,
-        libraries::InstalledVersionDto,
-        libraries::InstallLibraryRequest,
-        libraries::YankLibraryRequest,
+        api::libraries::OrgLibrariesDto,
+        api::libraries::LibraryInstallationDto,
+        api::libraries::LibraryYankDto,
+        api::libraries::FetchLibraryRequest,
+        api::libraries::FetchedLibraryDto,
+        api::libraries::InstalledVersionDto,
+        api::libraries::InstallLibraryRequest,
+        api::libraries::YankLibraryRequest,
         libraries::YankImpactDto,
         CompileErrorDto,
         CompileErrorResponse,
@@ -718,9 +719,9 @@ impl utoipa::Modify for StepUpResponses {
         run_origin::InvokedDto,
         WaitingForDto,
         run_origin::RunManifestDto,
-        libraries::TrustedSourceDto,
-        libraries::TrustGrantDto,
-        libraries::TrustSourceRequest,
+        api::libraries::TrustedSourceDto,
+        api::libraries::TrustGrantDto,
+        api::libraries::TrustSourceRequest,
         policies::PolicyDto,
         policies::PolicyVersionDto,
         policies::CreatePolicyRequest,

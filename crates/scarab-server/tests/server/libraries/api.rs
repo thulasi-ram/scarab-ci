@@ -330,7 +330,7 @@ async fn fetches_keep_a_bounded_number_of_versions_never_installed() {
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
 
-    let cap = scarab_server::libraries::MAX_NEVER_INSTALLED_VERSIONS;
+    let cap = scarab_server::api::libraries::MAX_NEVER_INSTALLED_VERSIONS;
     let mut hashes = Vec::new();
     for n in 0..cap + 5 {
         let commit = format!("{n:040x}");

@@ -6,7 +6,7 @@
 /// admission.
 pub(crate) mod gate_rules;
 pub mod libraries;
-/// ADR-0071: the minimal org-level Environment — its admin/read API.
+/// ADR-0071: an org-level Environment's protection rules, checked.
 pub mod org_environments;
 /// What the governance handlers read of the server's state.
 pub(crate) mod state;
