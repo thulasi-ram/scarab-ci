@@ -1,7 +1,7 @@
 //! Org-installed libraries (ADR-0076 §4, §6, §9): reading a library's
 //! source (anonymously, or through a forge connection of the installing
-//! org), the line diff an install shows, which Runs a yank reaches, and the
-//! yank refusals admission, launch and gate release apply. The API is
+//! org), whether it compiles as a library, which Runs a yank reaches, and
+//! the yank refusals admission, launch and gate release apply. The API is
 //! `api::libraries`.
 
 use std::collections::BTreeSet;

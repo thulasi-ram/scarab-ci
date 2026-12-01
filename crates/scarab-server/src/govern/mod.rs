@@ -2,7 +2,8 @@
 //! installed libraries, org Environments, whether a gate may release, and
 //! the sentences a refusal is told in.
 
-/// Whether a gate may release by request now.
+/// Whether a gate may release by request now, and the reason a fail
+/// verdict gives.
 pub(crate) mod gate_release;
 pub mod libraries;
 /// ADR-0071: an org-level Environment's protection rules, checked.

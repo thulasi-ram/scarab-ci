@@ -43,20 +43,13 @@ pub(crate) async fn checked_rules(
     requested: EnvironmentProtectionRules,
     inherited_approvers: &[String],
 ) -> Result<EnvironmentProtectionRules, ApiError> {
-    let EnvironmentProtectionRules {
-        approvers,
-        allowed_refs,
-        wait_timer_s,
-        require_reason,
-        approval_gate,
-    } = requested;
-    if allowed_refs.iter().any(|r| r.trim().is_empty()) {
+    if requested.allowed_refs.iter().any(|r| r.trim().is_empty()) {
         return Err(ApiError::BadRequest(
             "an allowed ref must not be empty".into(),
         ));
     }
-    let mut resolved: Vec<String> = Vec::with_capacity(approvers.len());
-    for approver in &approvers {
+    let mut resolved: Vec<String> = Vec::with_capacity(requested.approvers.len());
+    for approver in &requested.approvers {
         if approver.trim().is_empty() {
             return Err(ApiError::BadRequest("an approver must not be empty".into()));
         }
@@ -66,8 +59,8 @@ pub(crate) async fn checked_rules(
             resolved.push(principal);
         }
     }
-    approval_gate.validate(&resolved)?;
-    if wait_timer_s > 0 && inherited_approvers.is_empty() && resolved.is_empty() {
+    requested.approval_gate.validate(&resolved)?;
+    if requested.wait_timer_s > 0 && inherited_approvers.is_empty() && resolved.is_empty() {
         return Err(ApiError::BadRequest(
             "a wait timer needs approvers: it is a minimum wait on the Environment's approval \
              gate, and an Environment with no approvers has none; add an approver or set the \
@@ -77,9 +70,6 @@ pub(crate) async fn checked_rules(
     }
     Ok(EnvironmentProtectionRules {
         approvers: resolved,
-        allowed_refs,
-        wait_timer_s,
-        require_reason,
-        approval_gate,
+        ..requested
     })
 }

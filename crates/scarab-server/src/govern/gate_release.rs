@@ -1,9 +1,9 @@
 //! Whether a gate may release by request now: the governing Environment's
 //! rules at release time, and the yank of a library version its Step was
-//! inlined from.
+//! inlined from. Also the reason a gate failed by request must give.
 //!
-//! The public gate handlers and the Plugin gate routes all release gates by
-//! request, so this sits below both.
+//! The public gate handlers and the Plugin gate routes all release and fail
+//! gates by request, so this sits below both.
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::library::LibraryStore;
