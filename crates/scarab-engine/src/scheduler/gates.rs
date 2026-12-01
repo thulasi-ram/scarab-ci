@@ -971,8 +971,11 @@ pub const GATE_NO_LONGER_NEEDED: &str = "no longer needed: every step that needs
 /// Whether gate `step`'s current `Skipped` is the "no longer needed" skip:
 /// its latest move to `Skipped` is the one journalled with a `StepSkipped`
 /// carrying [`GATE_NO_LONGER_NEEDED`], and no re-arm follows it. A re-arm is
-/// a transition to `Pending`, or a rerun whose `invalidated` names the gate.
-/// A later skip without a `StepSkipped` (a dead upstream) is not this skip.
+/// a transition to `Pending`: every Rerun and Retry that re-arms a gate
+/// journals one. A Rerun that names the gate in its `invalidated` without
+/// one did not re-arm it (it read the gate `Pending` before a pass skipped
+/// it), so it does not end this skip (9f602b4). A later skip without a
+/// `StepSkipped` (a dead upstream) is not this skip.
 fn skipped_as_unneeded(events: &[EventKind], step: &StepId) -> bool {
     // The unneeded skip journals `StepSkipped` and then its transition, so a
     // transition to `Skipped` is that skip only when the step's previous
@@ -988,9 +991,6 @@ fn skipped_as_unneeded(events: &[EventKind], step: &StepId) -> bool {
                     return false;
                 }
                 skipped_without_reason = true;
-            }
-            EventPayload::RunRerunRequested { invalidated, .. } if invalidated.contains(step) => {
-                return false;
             }
             _ => {}
         }
@@ -1512,10 +1512,11 @@ mod tests {
         ]
     }
 
-    /// Review CC-5 (git-bug 2c37802): a rerun re-arms the gate through
-    /// `RunRerunRequested` alone, and a dead upstream then skips it with no
-    /// `StepSkipped`. That latest skip is not the "no longer needed" one, so
-    /// the gate is not re-armed for it (a spurious Skipped→Pending pair).
+    /// Review CC-5 (git-bug 2c37802): a rerun re-arms the gate, and a dead
+    /// upstream then skips it with no `StepSkipped`. That latest skip is not
+    /// the "no longer needed" one, so the gate is not re-armed for it (a
+    /// spurious Skipped→Pending pair). A rerun that names the gate without
+    /// its transition to `Pending` did not re-arm it (9f602b4).
     #[test]
     fn only_the_latest_skip_counts_as_unneeded() {
         let gate = StepId("approve".into());
@@ -1528,6 +1529,16 @@ mod tests {
             by: None,
             widened: vec![],
             via: None,
+        }));
+        assert!(
+            skipped_as_unneeded(&events, &gate),
+            "a rerun that only names the gate did not re-arm it"
+        );
+
+        events.push(ev(EventPayload::StepTransitioned {
+            step: gate.clone(),
+            from: StepStatus::Skipped,
+            to: StepStatus::Pending,
         }));
         assert!(!skipped_as_unneeded(&events, &gate), "a rerun re-armed it");
 

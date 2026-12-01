@@ -13,8 +13,9 @@ git-bug or covered by the engine's tests (G1 to G4 below). They were filed as
 on 2026-12-01. Each is now a seeded-bug flag like the five, and the fixed
 model passes with every flag off and no exemption. A review of those fixes
 found two more (G5, G6), which the model did not find until it was given a
-property for each; they are fixed and seeded the same way. The verdict is at
-the end.
+property for each; they are fixed and seeded the same way. A recheck of the
+G5 fix found a seventh (G7), which the model reached once given the
+`RerunStale` action. The verdict is at the end.
 
 ## Run it
 
@@ -63,6 +64,7 @@ could have been starting, and a bit for each violation seen on a transition.
 | `Reject(gate)`, `Expire(gate)` | human, clock | fail a waiting gate |
 | `Rerun(step)` | human | `rerun_step_widened` |
 | `RerunPartial(step)` | human + crash | a Rerun that stops after re-arming the gate |
+| `RerunStale(step)` | human, twice | a Rerun that read a fork gate `Pending` and commits after a pass skipped it as no longer needed: it names the gate and writes nothing for it |
 | `Retry(step)` | human | `retry_step_widened` |
 
 `Admit` and `ReconcileServices` are offered only when they change the state,
@@ -174,6 +176,7 @@ Line numbers are at commit `b8b07349`. Paths are under
 | `cascade` | `invalidation_set` | `crates/scarab-engine/src/inputs.rs:140` |
 | `rerun` | `rerun_step_widened`: Take boundary, early gate re-arm, next Take's services, re-arm | `rerun.rs:578`, `:641`, `:680`, `:684` |
 | `RerunPartial` | `rerun_step_widened` stopping after the early gate re-arm | `rerun.rs:649` |
+| `RerunStale` | a second `rerun_step_widened` whose snapshot saw the gate `Pending` with no wait: `rearm_invalidation_set` writes nothing for it | `rerun.rs` |
 | `retry` | `retry_step_widened` (no gate re-arm, no new services) | `rerun.rs:711`, `:760` |
 | `run_terminal` | `advance` (a Run settles when every Step is terminal) | `advance.rs:23` |
 
@@ -215,6 +218,7 @@ Each flag in `Flags` puts back the pre-fix branch, read from the fix's diff:
 | G4 admission ignores an upstream gate (9f602b4) | 270eb82e | admission reads only a Step's direct `needs`; the service hold alone holds it |
 | G5 unneeded gate skips a Step behind it (9f602b4) | f55fec95 | `settle_unneeded_gates` reads a gate's direct dependents only, and admission Skips a Step behind a gate skipped as unneeded |
 | G6 suspend check ignores an upstream gate (438c98c) | f55fec95 | `only_waits_outstanding` reads only a Step's direct `needs` |
+| G7 a stale Rerun naming an unneeded gate refuses it (9f602b4) | this change | `skipped_as_unneeded` ends the skip at a `RunRerunRequested` that names the gate |
 
 ## Results
 
@@ -223,18 +227,19 @@ one thread, breadth-first):
 
 | Scenario | States | Max depth | Time |
 |---|---|---|---|
-| S1 | 4,429 | 24 | 75 ms |
-| S2 | 5,234 | 22 | 66 ms |
-| S3 | 82 | 12 | 0.6 ms |
-| S4 | 164 | 10 | 1.7 ms |
-| S5 | 5,224 | 26 | 95 ms |
-| S6 | 258 | 17 | 3.3 ms |
-| S7 | 7,205 | 26 | 133 ms |
+| S1 | 4,545 | 24 | 68 ms |
+| S2 | 5,494 | 22 | 39 ms |
+| S3 | 82 | 12 | 0.4 ms |
+| S4 | 164 | 10 | 0.9 ms |
+| S5 | 5,501 | 26 | 53 ms |
+| S6 | 278 | 17 | 1.7 ms |
+| S7 | 7,559 | 26 | 72 ms |
 
 The state spaces grew from 1,124 (S1), 366 (S2) and 948 (S5) states, because
 the human moves the gap switches used to withhold are now explored. S1 and
 S6 grew again with the G5 fix: a gate that used to be skipped as unneeded,
 with a Step behind it skipped too, now waits, and what follows is explored.
+Every scenario with a gate skipped as unneeded grew with `RerunStale`.
 
 One flag at a time, stopping at the first failed property. "States" is the
 number of states visited when the violation was reached; the checker is
@@ -258,6 +263,7 @@ finds it.
 | G4 | yes | S5 | P4 (ticket) | 59 | 0.8 ms | 6 |
 | G5 | yes | S6 | P8 | 116 | 0.5 ms | 9 |
 | G6 | yes | S6 | P9 | 11 | 0.06 ms | 4 |
+| G7 | yes | S6 | P8 | 117 | 0.6 ms | 9 |
 
 Two of the counterexamples, as the checker prints them:
 
@@ -423,6 +429,27 @@ Running, and a `budget:` billed the wait. Fix: the suspend check reads the
 same hold as admission (`GateHolds`). Test:
 `a_step_behind_a_re_armed_fork_gate_lets_the_run_suspend`.
 
+## G7, found in a recheck of the G5 fix
+
+**G7 (9f602b4): a Rerun that named a gate skipped as unneeded, without
+re-arming it, made the gate read as refused.**
+
+```text
+Release(fork-run-approval) -> Admit -> Finish(build, ok) -> Admit -> RerunPartial(build)
+  -> Finish(test, fail) -> Admit -> RerunStale(build) -> Admit   # S6: build and test Skipped
+```
+
+Two Reruns at once (a double click, or two people): the first re-arms the
+fork gate, the second reads the Steps then and sees the gate `Pending` with
+no wait open, so it writes nothing for the gate. A pass skips the gate as
+no longer needed before the second Rerun journals its request.
+`skipped_as_unneeded` ended the skip at any `RunRerunRequested` that named
+the gate, so the gate then read as refused: admission Skipped the target
+behind it, and the Run could end green without it. Every Rerun and Retry
+that re-arms a gate journals its transition to `Pending`, so the fix drops
+that arm. Test:
+`a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target`.
+
 ## Effort
 
 About 1,060 lines of Rust that are not comments or blank lines: 760 for the
@@ -463,7 +490,11 @@ The limits:
 - Five of the nine properties (P5 to P9) were written with the bugs in view,
   and bug 6 is found by construction.
 - `Admit` and a Rerun are each one move, so a pass that interleaves with a
-  Rerun's separate commits is reached only through `RerunPartial`.
+  Rerun's separate commits is reached only through `RerunPartial` and
+  `RerunStale`. `RerunStale` is offered whenever a fork gate of the plan is
+  skipped as unneeded, a superset of the states a stale snapshot reaches.
+  A pass between a Rerun's reopen of a settled Run and its re-arm of the
+  rest is not modelled (the model has no Run status).
 
 Next, if this is kept: decide whether the model runs in CI, and, per the
 ticket, try the same approach on lease and term fencing (ADR-0077).

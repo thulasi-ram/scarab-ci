@@ -113,6 +113,11 @@ pub struct Flags {
     /// G6 (438c98c): the suspend check reads only a Step's direct `needs`,
     /// so a Step held only by a fork gate upstream keeps the Run Running.
     pub g6_suspend_reads_direct_needs: bool,
+    /// G7 (9f602b4, recheck): a `RunRerunRequested` that names a gate ends
+    /// its "no longer needed" skip, so a gate a stale Rerun named without
+    /// re-arming it ([`Action::RerunStale`]) reads as refused: admission
+    /// Skips what is behind it, and settle does not put it back to Pending.
+    pub g7_rerun_naming_gate_refuses_it: bool,
 }
 
 impl Flags {
@@ -133,6 +138,7 @@ impl Flags {
             ("G4 admission ignores an upstream gate", Flags { g4_admit_ignores_upstream_gate: true, ..f() }),
             ("G5 unneeded gate skips a Step behind it", Flags { g5_unneeded_reads_direct_dependents: true, ..f() }),
             ("G6 suspend check ignores an upstream gate", Flags { g6_suspend_reads_direct_needs: true, ..f() }),
+            ("G7 a stale rerun naming an unneeded gate refuses it", Flags { g7_rerun_naming_gate_refuses_it: true, ..f() }),
         ]
     }
 }
@@ -171,6 +177,9 @@ pub struct StepRow {
     pub armed_take: u8,
     /// A gate `Skipped` by `settle_unneeded_gates` ("no longer needed").
     pub unneeded: bool,
+    /// A Rerun named this gate in its `invalidated` after that skip without
+    /// re-arming it ([`Action::RerunStale`]).
+    pub rerun_named: bool,
     /// Ghost: the Take of this gate's latest release.
     pub released_in: Option<u8>,
 }
@@ -245,13 +254,21 @@ pub enum Action {
     /// A Rerun that stops after re-arming the gate (a crash, a lost
     /// connection) and before re-arming the rest.
     RerunPartial(usize),
+    /// A Rerun that read the Steps while a fork gate of its plan was
+    /// `Pending` with no wait (a concurrent Rerun had just re-armed it), and
+    /// commits after a pass skipped that gate as no longer needed: it names
+    /// the gate in `invalidated` and writes nothing for it.
+    RerunStale(usize),
     /// A human Retry of a Failed Step (`retry_step_widened`).
     Retry(usize),
 }
 
 impl Action {
     fn is_human(self) -> bool {
-        matches!(self, Action::Rerun(_) | Action::RerunPartial(_) | Action::Retry(_))
+        matches!(
+            self,
+            Action::Rerun(_) | Action::RerunPartial(_) | Action::RerunStale(_) | Action::Retry(_)
+        )
     }
 }
 
@@ -476,10 +493,17 @@ impl GateModel {
                 Status::Pending if all_finished && run_has_failure => {
                     st.steps[g].status = Status::Skipped;
                     st.steps[g].unneeded = true;
+                    st.steps[g].rerun_named = false;
                 }
-                Status::Skipped if !all_finished && st.steps[g].unneeded => {
+                Status::Skipped
+                    if !all_finished
+                        && st.steps[g].unneeded
+                        && !(self.flags.g7_rerun_naming_gate_refuses_it
+                            && st.steps[g].rerun_named) =>
+                {
                     st.steps[g].status = Status::Pending;
                     st.steps[g].unneeded = false;
+                    st.steps[g].rerun_named = false;
                     st.ghost |= ghost::UNNEEDED_REARMED;
                 }
                 _ => {}
@@ -490,9 +514,12 @@ impl GateModel {
         // it waits, and the next pass puts it back to Pending. G5's flag
         // puts back the skip; `strict` is the fixed rule, for the ghost.
         let unneeded: Vec<bool> = st.steps.iter().map(|r| r.unneeded).collect();
+        let named: Vec<bool> = st.steps.iter().map(|r| r.rerun_named).collect();
         let strict = |d: usize| snapshot[d].terminal() && snapshot[d] != Status::Succeeded && !unneeded[d];
         let refused = |d: usize| {
-            strict(d) || (self.flags.g5_unneeded_reads_direct_dependents && unneeded[d])
+            strict(d)
+                || (self.flags.g5_unneeded_reads_direct_dependents && unneeded[d])
+                || (self.flags.g7_rerun_naming_gate_refuses_it && unneeded[d] && named[d])
         };
         let deps_satisfied = |i: usize| self.ir[i].needs.iter().all(|&d| snapshot[d] == Status::Succeeded);
         let dep_dead = |i: usize| self.ir[i].needs.iter().any(|&d| refused(d));
@@ -509,6 +536,7 @@ impl GateModel {
                 }
                 st.steps[g].status = Status::Skipped;
                 st.steps[g].unneeded = false;
+                st.steps[g].rerun_named = false;
             }
         }
         for i in (0..n).filter(|&i| !self.is_gate(i)) {
@@ -842,8 +870,18 @@ impl GateModel {
     /// `rerun_step_widened`: the Take boundary, the early re-arm of the fork
     /// gates in the plan, the next Take's services, then the rest of the set.
     /// `partial` stops after the early re-arm.
-    fn rerun(&self, st: &mut State, t: usize, partial: bool) {
-        let invalid = self.plan_rerun_over(st, t, true);
+    fn rerun(&self, st: &mut State, t: usize, partial: bool, stale: bool) {
+        // The plan, as journalled: what decides the births below.
+        let planned = self.plan_rerun_over(st, t, true);
+        let mut invalid = planned;
+        if stale {
+            // It read these gates `Pending`: it names them and writes
+            // nothing for them.
+            for g in members(invalid & self.stale_gates(st)) {
+                st.steps[g].rerun_named = true;
+                invalid &= !bit(g);
+            }
+        }
         st.take += 1;
         st.reruns += 1;
         // The early re-arm: the fork gates of the plan. Before 4e8cd19e it
@@ -857,6 +895,7 @@ impl GateModel {
             if st.steps[g].status.terminal() {
                 st.steps[g].status = Status::Pending;
                 st.steps[g].unneeded = false;
+                st.steps[g].rerun_named = false;
                 st.steps[g].armed_take = st.take;
             }
         }
@@ -873,13 +912,14 @@ impl GateModel {
                 && Self::upstream_in(&self.ir, i) & gates == 0
         });
         let births = gates == 0
-            || invalid & gates != 0
+            || planned & gates != 0
             || serves_outside
             || self.flags.g1_rerun_births_without_gate;
         if !births {
             for i in members(invalid) {
                 st.steps[i].status = Status::Pending;
                 st.steps[i].unneeded = false;
+                st.steps[i].rerun_named = false;
                 st.steps[i].armed_take = st.take;
             }
             return;
@@ -894,8 +934,17 @@ impl GateModel {
         for i in members(invalid) {
             st.steps[i].status = Status::Pending;
             st.steps[i].unneeded = false;
+            st.steps[i].rerun_named = false;
             st.steps[i].armed_take = st.take;
         }
+    }
+
+    /// The fork gates Skipped as no longer needed: a Rerun that read one of
+    /// them `Pending` just before that skip may commit now.
+    fn stale_gates(&self, st: &State) -> u16 {
+        members(self.fork_gates())
+            .filter(|&g| st.steps[g].status == Status::Skipped && st.steps[g].unneeded)
+            .fold(0, |m, g| m | bit(g))
     }
 
     /// `retry_step_widened`: re-arm the cascade within the Take.
@@ -905,6 +954,7 @@ impl GateModel {
         for i in members(invalid) {
             st.steps[i].status = Status::Pending;
             st.steps[i].unneeded = false;
+            st.steps[i].rerun_named = false;
         }
     }
 
@@ -932,6 +982,7 @@ impl Model for GateModel {
                 status: if s.when_excluded { Status::Skipped } else { Status::Pending },
                 armed_take: 1,
                 unneeded: false,
+                rerun_named: false,
                 released_in: None,
             })
             .collect();
@@ -974,6 +1025,9 @@ impl Model for GateModel {
                 if self.fork_gates() != 0 {
                     out.push(Action::RerunPartial(i));
                 }
+                if self.plan_rerun_over(st, i, true) & self.stale_gates(st) != 0 {
+                    out.push(Action::RerunStale(i));
+                }
             }
             if self.retry_allowed(st, i) {
                 out.push(Action::Retry(i));
@@ -998,8 +1052,9 @@ impl Model for GateModel {
             Action::Release(g) => self.release(&mut st, g),
             Action::Reject(g) | Action::Expire(g) => st.steps[g].status = Status::Failed,
             Action::ServiceReady(s) => st.svcs[s].phase = Phase::Ready,
-            Action::Rerun(t) => self.rerun(&mut st, t, false),
-            Action::RerunPartial(t) => self.rerun(&mut st, t, true),
+            Action::Rerun(t) => self.rerun(&mut st, t, false, false),
+            Action::RerunPartial(t) => self.rerun(&mut st, t, true, false),
+            Action::RerunStale(t) => self.rerun(&mut st, t, false, true),
             Action::Retry(t) => self.retry(&mut st, t),
         }
         Some(st)
@@ -1015,6 +1070,7 @@ impl Model for GateModel {
             Action::ServiceReady(s) => format!("ServiceReady({})", self.services[s]),
             Action::Rerun(i) => format!("Rerun({})", name(i)),
             Action::RerunPartial(i) => format!("RerunPartial({})", name(i)),
+            Action::RerunStale(i) => format!("RerunStale({})", name(i)),
             Action::Retry(i) => format!("Retry({})", name(i)),
             other => format!("{other:?}"),
         }
