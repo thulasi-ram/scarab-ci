@@ -45,6 +45,10 @@ pub struct OrgMemberDto {
     pub repositories: Vec<String>,
     /// Why they are listed: one or both.
     pub via: Vec<MemberVia>,
+    /// When the forge last said they are a member, in milliseconds: the
+    /// latest across their login providers. A sign-in the forge did not
+    /// answer for leaves it as it was. Absent = listed for a role only.
+    pub seen_at: Option<i64>,
 }
 
 /// `GET /v1/orgs/{org}/members`: one row per person who holds a role in the
@@ -95,7 +99,8 @@ pub(crate) async fn list_members(
         }
     }
     for m in &memberships {
-        row(&mut rows, &people, &m.principal, MemberVia::ForgeMembership);
+        let entry = row(&mut rows, &people, &m.principal, MemberVia::ForgeMembership);
+        entry.seen_at = entry.seen_at.max(Some(m.seen_at));
     }
     let mut out: Vec<OrgMemberDto> = rows.into_values().collect();
     for r in &mut out {
@@ -124,6 +129,7 @@ fn row<'a>(
             org_role: None,
             repositories: Vec::new(),
             via: Vec::new(),
+            seen_at: None,
         });
     if !entry.via.contains(&via) {
         entry.via.push(via);

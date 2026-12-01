@@ -6,8 +6,10 @@
 //! serves the sign-in (`/token`, `/user`), mints installation tokens, and
 //! answers `GET /orgs/{org}/members/{login}` only to that org's own
 //! installation token. As Forgejo it serves `GET /api/v1/user/orgs` to the
-//! person's own token. The forge router is the production one in App mode;
-//! stores are the in-memory fakes.
+//! person's own token. A second stub, on another port, answers every
+//! membership check with 204: where a redirect to another host leads. The
+//! forge router is the production one in App mode; stores are the in-memory
+//! fakes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -46,6 +48,19 @@ struct Forge {
     user_orgs: Arc<Mutex<serde_json::Value>>,
 }
 
+/// A host that says "member" (204) to every membership check, asked by
+/// nobody but a redirect.
+async fn elsewhere() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/orgs/{org}/members/{login}",
+        get(|| async { StatusCode::NO_CONTENT }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
 impl Forge {
     fn signs_in(&self, user: serde_json::Value) {
         *self.user.lock().unwrap() = user;
@@ -60,6 +75,7 @@ impl Forge {
 }
 
 async fn forge() -> Forge {
+    let elsewhere = elsewhere().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let f = Forge {
         base: format!("http://{}", listener.local_addr().unwrap()),
@@ -96,6 +112,7 @@ async fn forge() -> Forge {
             get(
                 move |Path((org, login)): Path<(String, String)>, headers: HeaderMap| {
                     let members = members.clone();
+                    let elsewhere = elsewhere.clone();
                     async move {
                         // Only the org's own installation token is answered.
                         let installation = match org.as_str() {
@@ -121,6 +138,14 @@ async fn forge() -> Forge {
                             return (
                                 StatusCode::FOUND,
                                 [("location", format!("/orgs/{org}/public_members/{login}"))],
+                            )
+                                .into_response();
+                        }
+                        if status == StatusCode::TEMPORARY_REDIRECT {
+                            // The same path on another host, which says 204.
+                            return (
+                                StatusCode::TEMPORARY_REDIRECT,
+                                [("location", format!("{elsewhere}/orgs/{org}/members/{login}"))],
                             )
                                 .into_response();
                         }
@@ -475,4 +500,104 @@ async fn a_forgejo_sign_in_records_the_orgs_the_user_token_lists() {
 
     assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada]);
     assert!(member_ids(&app, &boss, "globex").await.is_empty());
+}
+
+/// A connection whose account id is not known (an older GitHub row, every
+/// Forgejo connection) serves `acme`. Someone who signs in as `acme` (the
+/// login the account had, now someone else's after a rename) is not listed
+/// on the name alone: GitHub says 404 for them, and Forgejo lists no org.
+#[tokio::test]
+async fn a_name_match_the_forge_does_not_confirm_records_nothing() {
+    let f = forge().await;
+    let github = app_with(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        vec![ForgeConnection {
+            account_id: None,
+            ..github_connection(&f, "acme", ACME)
+        }],
+    )
+    .await;
+    let forgejo = app_with(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        vec![forgejo_connection(&f, "acme")],
+    )
+    .await;
+    for app in [github, forgejo] {
+        let boss = boss(&f, &app).await;
+        f.signs_in(serde_json::json!({ "id": 99, "login": "acme" }));
+        sign_in(&app).await;
+        assert!(member_ids(&app, &boss, "acme").await.is_empty());
+    }
+}
+
+/// GitHub's membership check is redirected to the same path on another
+/// host, which says 204. That answer is not GitHub's: nothing is recorded.
+#[tokio::test]
+async fn a_redirect_to_another_host_is_not_trusted() {
+    let f = forge().await;
+    let app = app(&f, Arc::new(InMemoryRbac::new())).await;
+    let boss = boss(&f, &app).await;
+
+    f.says("acme", "ada", StatusCode::TEMPORARY_REDIRECT);
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    sign_in(&app).await;
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+}
+
+/// A row says when the forge last confirmed the membership (`seen_at`). A
+/// sign-in the forge did not answer for (403) keeps the old time, so an
+/// admin sees how old it is; the next 204 moves it on. A row listed only
+/// for a role has none.
+#[tokio::test]
+async fn seen_at_is_listed_and_kept_when_the_forge_does_not_answer() {
+    let f = forge().await;
+    let rbac = Arc::new(InMemoryRbac::new());
+    let app = app(&f, rbac.clone()).await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+    let seen_at = |list: &serde_json::Value, id: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()["seen_at"]
+            .clone()
+    };
+
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let (_, id) = sign_in(&app).await;
+    let first = seen_at(&get_json(&app, &boss, "/v1/orgs/acme/members").await, &id);
+    assert!(first.as_i64().is_some_and(|t| t > 0), "{first}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    f.says("acme", "ada", StatusCode::FORBIDDEN);
+    f.signs_in(ada.clone());
+    sign_in(&app).await;
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    assert_eq!(seen_at(&list, &id), first, "a 403 keeps the old time");
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada);
+    sign_in(&app).await;
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    assert!(seen_at(&list, &id).as_i64() > first.as_i64(), "{list}");
+
+    f.signs_in(serde_json::json!({ "id": 14, "login": "dan" }));
+    let (_, dan) = sign_in(&app).await;
+    rbac.grant(
+        &Binding {
+            subject: dan.clone(),
+            scope: Scope::Org("acme".into()),
+            role: Role::Viewer,
+        },
+        BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    assert_eq!(seen_at(&list, &dan), serde_json::Value::Null);
 }

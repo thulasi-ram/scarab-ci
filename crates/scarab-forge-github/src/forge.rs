@@ -939,8 +939,10 @@ impl ForgePort for GithubForge {
     /// member, `404` is not. Anything else is an error: a `403` (the App
     /// lacks Members: read), and a `302`, which GitHub sends when the
     /// requester is not in the org. The client follows redirects, so a
-    /// response from another URL than the one asked counts as that `302`:
-    /// the public-members answer it leads to is not the full one.
+    /// response from another URL than the one asked (another path, or the
+    /// same path on another host) counts as that `302`: the public-members
+    /// answer it leads to is not the full one, and another host's is not
+    /// GitHub's.
     async fn is_org_member(&self, org: &str, user: &str) -> Result<bool, ForgeError> {
         let token = self.connection_token().await?;
         let url = self.url(&format!(
@@ -950,7 +952,10 @@ impl ForgePort for GithubForge {
         ));
         let asked = reqwest::Url::parse(&url).map_err(|e| ForgeError::Api(e.to_string()))?;
         let resp = self.send(|| self.client.get(asked.clone()), &token).await?;
-        if resp.url().path() != asked.path() {
+        // Scheme, host, port and path: a redirect to the same path on another
+        // host is not GitHub's answer either.
+        let answered = resp.url();
+        if answered.origin() != asked.origin() || answered.path() != asked.path() {
             return Err(ForgeError::Api(format!(
                 "GitHub redirected the membership check of `{org}`: the installation is not \
                  in that org"

@@ -547,6 +547,56 @@ async fn resolve_principal_follows_merges_and_refuses_a_merge_cycle() {
     assert!(err.to_string().contains("does not end"), "{err}");
 }
 
+/// A merge moves the forge org memberships of the folded Principal to the
+/// one it folds into (git-bug 205c39b), so a person with no role stays on
+/// the org's Members list. Kills: a merge that leaves the rows on the
+/// merged-away id, which the listing hides.
+#[tokio::test]
+async fn forge_org_memberships_follow_a_merge() {
+    use scarab_identity::{FoldedPasskey, LinkOutcome};
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let okta = ProviderIdentity {
+        provider: "okta".into(),
+        ..ident("00u-ada", "ada@example.com")
+    };
+    let ada = db
+        .sign_in(&okta, "okta:ada@example.com", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let stray = db
+        .sign_in(&ident("1001", "ada-gh"), "github:ada-gh", Placeholder::Never, 2)
+        .await
+        .unwrap()
+        .id;
+    db.replace_forge_org_memberships(&stray, "github", &["acme".to_string()], &[], 5)
+        .await
+        .unwrap();
+    db.replace_forge_org_memberships(&ada, "okta", &["globex".to_string()], &[], 4)
+        .await
+        .unwrap();
+
+    let outcome = db
+        .link(&ada, &ident("1001", "ada-gh"), 3, &FoldedPasskey::Unproven)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, LinkOutcome::Merged { .. }), "{outcome:?}");
+    let acme = db.forge_org_memberships("acme").await.unwrap();
+    assert_eq!(
+        acme.iter()
+            .map(|m| (m.principal.as_str(), m.provider.as_str(), m.seen_at))
+            .collect::<Vec<_>>(),
+        vec![(ada.as_str(), "github", 5)]
+    );
+    assert_eq!(db.forge_org_memberships("globex").await.unwrap().len(), 1);
+    tdb.cleanup().await;
+}
+
 /// Forge org memberships (git-bug 205c39b): a sign-in replaces one
 /// Principal's set for one provider, as a set; another provider's rows and
 /// another Principal's stay; unlinking the provider drops its rows.

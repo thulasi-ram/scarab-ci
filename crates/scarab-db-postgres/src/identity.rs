@@ -393,6 +393,7 @@ fn principal_from_row(r: &sqlx::postgres::PgRow) -> scarab_identity::PrincipalRe
 ///   is registered for one Principal. Their ids are returned so the caller
 ///   can record each removal;
 /// - **sessions** of `from` are deleted;
+/// - **forge org memberships** of `from` move, the later `seen_at` kept;
 /// - `from` itself is marked `merged_into` and kept, so its id is never minted
 ///   again. History (event `by`, `approved_by`) is not rewritten.
 async fn merge_principal(
@@ -510,6 +511,25 @@ async fn merge_principal(
         .await
         .map_err(identity_err)?;
     sqlx::query("DELETE FROM sessions WHERE principal->>'subject' = $1")
+        .bind(from)
+        .execute(&mut **tx)
+        .await
+        .map_err(identity_err)?;
+    // The forge org memberships `from`'s sign-ins recorded move with its
+    // identities (git-bug 205c39b), so a person with no role stays on the
+    // org's Members list. A row `into` holds already keeps the later time.
+    sqlx::query(
+        "INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
+         SELECT org, $2, provider, seen_at FROM forge_org_memberships WHERE principal_id = $1
+         ON CONFLICT (org, principal_id, provider)
+         DO UPDATE SET seen_at = GREATEST(forge_org_memberships.seen_at, EXCLUDED.seen_at)",
+    )
+    .bind(from)
+    .bind(into)
+    .execute(&mut **tx)
+    .await
+    .map_err(identity_err)?;
+    sqlx::query("DELETE FROM forge_org_memberships WHERE principal_id = $1")
         .bind(from)
         .execute(&mut **tx)
         .await
