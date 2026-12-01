@@ -12,7 +12,8 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 
 use crate::base::error::ApiError;
-use crate::{authorize_scoped, run_scope, AppState};
+use crate::base::run_facts::run_scope;
+use crate::{authorize_scoped, AppState};
 
 /// One artifact **version** in a run's list (immutable per attempt).
 /// `step`/`attempt` are the publishing provenance (empty strings on rows
@@ -59,7 +60,7 @@ pub(crate) async fn list_artifacts(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ArtifactDto>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
@@ -115,7 +116,7 @@ pub(crate) async fn download_artifact(
     Query(version): Query<ArtifactVersionQuery>,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let store = st.artifact_store.as_ref().ok_or(ApiError::NotFound)?;
     let artifacts = st.db.artifacts_of_run(&run).await?;
@@ -196,7 +197,7 @@ pub(crate) async fn get_step_results(
     Query(q): Query<AttemptQuery>,
 ) -> Result<Json<Vec<StepResultDto>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
@@ -258,7 +259,7 @@ pub(crate) async fn get_attempt_consumed(
     Query(q): Query<AttemptQuery>,
 ) -> Result<Json<ConsumedDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
@@ -409,7 +410,7 @@ pub(crate) async fn list_workspace(
 ) -> Result<Json<WorkspaceListing>, ApiError> {
     use scarab_storage::TreeTarget;
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let cas = st.workspace_cas.as_ref().ok_or(ApiError::NotFound)?;
     if st.db.run_status(&run).await?.is_none() {
@@ -498,7 +499,7 @@ pub(crate) async fn get_workspace_file(
 ) -> Result<Response, ApiError> {
     use scarab_storage::TreeTarget;
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let cas = st.workspace_cas.as_ref().ok_or(ApiError::NotFound)?;
     let path = q.path.unwrap_or_default();

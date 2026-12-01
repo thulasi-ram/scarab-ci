@@ -12,8 +12,9 @@ use utoipa::ToSchema;
 use crate::api::runs::read::{snapshot_retention_dto, SnapshotRetentionDto};
 use crate::base::error::ApiError;
 use crate::base::people;
+use crate::base::run_facts::run_scope;
 use crate::exec::retention;
-use crate::{authorize_scoped, authorize_scoped_caller, run_scope, AppState};
+use crate::{authorize_scoped, authorize_scoped_caller, AppState};
 
 /// Map a rerun/retry outcome to the API's error space (the success half rides
 /// through untouched — the POST handlers return the **executed plan** as their
@@ -70,7 +71,7 @@ pub(crate) async fn rerun_step(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     // Bind the principal (ADR-0056): a rerun is a Take boundary and the
     // event it emits carries WHO pressed it — the same attribution pattern as
     // gate approval — and how the request arrived (ADR-0086 §6).
@@ -136,7 +137,7 @@ pub(crate) async fn retry_step(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
     let via = caller.delegation_trail();
     let oracle = snapshot_oracle(&st);
@@ -292,7 +293,7 @@ pub(crate) async fn rerun_plan(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Json<RerunPlanResponse>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     // A preview mutates nothing, so Read is the right authority — the same
     // principal who can see the run can see what reruning it would cost.
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
@@ -329,7 +330,7 @@ pub(crate) async fn pin_run_snapshots(
     Path(id): Path<String>,
 ) -> Result<Json<SnapshotRetentionDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
     let via = caller.delegation_trail();
     if !scarab_engine::pin_run_snapshots(
@@ -363,7 +364,7 @@ pub(crate) async fn unpin_run_snapshots(
     Path(id): Path<String>,
 ) -> Result<Json<SnapshotRetentionDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
     let via = caller.delegation_trail();
     if !scarab_engine::unpin_run_snapshots(
@@ -415,7 +416,7 @@ pub(crate) async fn cancel_run(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
     let via = caller.delegation_trail();
     let Some(status) = st.db.run_status(&run).await? else {

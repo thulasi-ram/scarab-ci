@@ -586,7 +586,7 @@ impl SecretInjectingExecutor {
             oidc_max_ttl_secs: crate::base::config::DEFAULT_OIDC_TOKEN_MAX_TTL_SECS,
             governance: None,
             libraries: None,
-            clock: Arc::new(crate::SystemClock),
+            clock: Arc::new(crate::base::clock::SystemClock),
             policies: None,
             identities: None,
         }

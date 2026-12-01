@@ -200,15 +200,16 @@ fn route_list(routes: Routes) -> Routes {
         unsilence_secret_cell,
     };
     use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
+    use crate::serve::openapi_document;
     use crate::step_up::ceremony;
-    use crate::{openapi, plugin, step_up};
+    use crate::{plugin, step_up};
 
     routes
         .get("/healthz", &ops::SERVER_READ, healthz)
         .get("/livez", &ops::SERVER_READ, livez)
         .get("/readyz", &ops::SERVER_READ, readyz)
         .get("/metrics", &ops::SERVER_READ, metrics)
-        .get("/openapi.json", &ops::SERVER_READ, openapi)
+        .get("/openapi.json", &ops::SERVER_READ, openapi_document)
         .get("/.well-known/jwks.json", &ops::SERVER_READ, jwks)
         // ADR-0086 §7: the OAuth authorization server for plugin endpoints.
         .get(

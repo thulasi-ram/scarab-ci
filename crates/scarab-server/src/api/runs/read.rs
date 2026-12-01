@@ -17,8 +17,9 @@ use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
 use crate::api::runs::{run_gate_view, run_origin};
 use crate::base::error::ApiError;
 use crate::base::people;
+use crate::base::run_facts::run_scope;
 use crate::base::run_facts::{run_status_name, step_status_name};
-use crate::{authenticate, authorize_scoped, run_scope, AppState};
+use crate::{authenticate, authorize_scoped, AppState};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunStatusResponse {
@@ -730,7 +731,7 @@ pub(crate) async fn get_run(
     Path(id): Path<String>,
 ) -> Result<Json<RunStatusResponse>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let steps = st.db.steps_of_run(&run).await?;
@@ -845,7 +846,7 @@ pub(crate) async fn get_events(
     Path(id): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);

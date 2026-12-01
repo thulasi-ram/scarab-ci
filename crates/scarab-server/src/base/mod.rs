@@ -1,6 +1,8 @@
 //! The base layer: modules that every other layer may use and that use none
 //! of them.
 
+/// The wall clock production wires.
+pub mod clock;
 pub mod config;
 pub mod connections_config;
 /// A Plugin endpoint's address: its canonical URL and that URL read back.

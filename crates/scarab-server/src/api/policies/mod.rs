@@ -79,8 +79,9 @@ use utoipa::ToSchema;
 
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
+use crate::base::run_facts::run_scope;
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, run_scope, AppState};
+use crate::{authorize_scoped, AppState};
 
 use crate::api::policies::dry_run::checkpoint_named;
 
@@ -1038,7 +1039,7 @@ pub(crate) async fn list_run_policy_decisions(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<PolicyDecisionRecordDto>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);

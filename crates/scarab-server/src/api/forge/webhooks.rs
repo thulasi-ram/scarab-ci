@@ -13,7 +13,7 @@ use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL
 use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
 use crate::launch::schedules;
 use crate::launch::trigger::{trigger_runs_from_files, DeliveryHead, DeliveryRun, TriggerOutcome};
-use crate::{header_str, AppState};
+use crate::AppState;
 
 /// A verified delivery must carry its id when a registry is wired: without
 /// one it could not be deduplicated. GitHub sends `X-GitHub-Delivery` and
@@ -855,4 +855,12 @@ pub(crate) async fn forgejo_webhook(
         answer
     })
     .await
+}
+
+fn header_str(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
 }

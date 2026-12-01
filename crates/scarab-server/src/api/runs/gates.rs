@@ -16,15 +16,13 @@ use utoipa::ToSchema;
 use crate::api::forge::repos::default_true;
 use crate::api::runs::rerun::rerun_outcome;
 use crate::base::error::ApiError;
+use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_rules::{
     gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
 };
 use crate::plugin;
-use crate::{
-    approval_handles, authorize_scoped_caller, current_gate_approvers,
-    is_environment_approval_gate, run_scope, AppState,
-};
+use crate::{authorize_scoped_caller, AppState};
 
 /// The answer to a gate approval.
 #[derive(Debug, Serialize, ToSchema)]
@@ -77,7 +75,7 @@ pub(crate) async fn approve_gate(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
     let principal = caller.principal.clone();
     let step = StepId(step);
@@ -521,7 +519,7 @@ pub(crate) async fn reject_gate(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, scope.as_ref()).await?;
     let req: RejectGateRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::BadRequest(format!("bad reject body: {e}")))?;
@@ -697,4 +695,53 @@ pub(crate) async fn release_gate_external(
         ) => Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
     }
+}
+
+/// The distinct principals who have approved a `manual` gate `step` in its
+/// CURRENT wait, in approval order (ADR-0037) — approvals given before the
+/// gate's latest re-arm (an expired wait that was retried) do not count. One
+/// definition, shared with the engine's dedup: [`scarab_engine::gate_approvers`].
+fn gate_approvers(events: &[EventKind], step: &StepId) -> Vec<String> {
+    scarab_engine::gate_approvers(events, step)
+}
+
+/// [`gate_approvers`] of `run`'s gate `step`, each mapped to the id of the
+/// Principal it names (ADR-0080 §3): an approval recorded under a handle
+/// before the upgrade and one recorded under the id count as one person,
+/// and both compare with an approver list of ids.
+async fn current_gate_approvers(
+    st: &AppState,
+    run: &RunId,
+    step: &StepId,
+) -> Result<Vec<String>, ApiError> {
+    let events = st.db.events(run).await.map_err(ApiError::Db)?;
+    Ok(people::canonical_ids(st.identities.as_deref(), &gate_approvers(&events, step)).await)
+}
+
+/// `approvers` (ids) as the handles people read.
+async fn approval_handles(st: &AppState, approvers: &[String]) -> Vec<String> {
+    st.people(approvers.iter().map(String::as_str))
+        .await
+        .handles(approvers)
+}
+
+/// Whether `step` of `run`, a Run an Environment governs, is an Environment
+/// approval gate (ADR-0078 §1), as Run creation marked it in the stored IR
+/// ([`scarab_pipeline::StepSpec::counts_as_environment_approval_gate`]). A
+/// Run whose stored IR cannot be read, or that has no such Step, counts as
+/// one: fail-closed, the approvers are asked.
+async fn is_environment_approval_gate(
+    st: &AppState,
+    run: &RunId,
+    step: &StepId,
+) -> Result<bool, ApiError> {
+    let ir = st
+        .db
+        .run_ir(run)
+        .await?
+        .and_then(|ir| serde_json::from_value::<scarab_pipeline::PipelineIr>(ir).ok());
+    Ok(ir
+        .as_ref()
+        .and_then(|ir| ir.steps.iter().find(|s| s.id == step.0))
+        .is_none_or(|s| s.counts_as_environment_approval_gate()))
 }

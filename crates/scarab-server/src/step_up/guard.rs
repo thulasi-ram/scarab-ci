@@ -38,7 +38,8 @@ use scarab_identity::{security_event_kind as kind, Action, Scope};
 
 use super::ops::{self, Class, Op, OpInput, OrgOf, ProjectOf};
 use super::{GuardCtx, Prepared, Ticket};
-use crate::{authenticate, run_scope, AppState, Caller};
+use crate::base::run_facts::run_scope;
+use crate::{authenticate, AppState, Caller};
 
 /// One registered (method, path) and how it is governed: the guard's lookup
 /// record. `crate::serve::routes` fills the table, one entry per route it registers.
@@ -246,7 +247,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
     // must cover before a request is raised for it.
     let requested_scope = match op.org_of {
         OrgOf::Run => match param("id") {
-            Some(id) => run_scope(&st, &scarab_engine::RunId(id)).await,
+            Some(id) => run_scope(st.db.as_ref(), &scarab_engine::RunId(id)).await,
             None => None,
         },
         OrgOf::Connection => match (param("id"), st.connections.as_ref()) {

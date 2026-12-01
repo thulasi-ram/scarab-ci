@@ -28,7 +28,8 @@ use scarab_engine::{RunId, StepId, StepRun};
 use scarab_identity::Action;
 
 use crate::base::error::ApiError;
-use crate::{authorize_scoped, run_scope, AppState};
+use crate::base::run_facts::run_scope;
+use crate::{authorize_scoped, AppState};
 
 // ---------------------------------------------------------------------------
 // The stored IR, as far as these views read it
@@ -564,7 +565,7 @@ pub(crate) async fn get_run_manifest(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<RunManifestDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let file = st.db.run_pipeline_source(&run).await?;
@@ -626,7 +627,7 @@ pub(crate) async fn get_step_origin(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Json<StepOriginDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let ir = read_ir(&st, &run).await?;
     let s = ir

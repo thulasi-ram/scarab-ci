@@ -12,8 +12,9 @@ use scarab_engine::{Db, RunId, StepId, StepStatus};
 use scarab_identity::Action;
 
 use crate::base::error::ApiError;
+use crate::base::run_facts::run_scope;
 use crate::govern::gate_rules::refuse_yanked_step;
-use crate::{authorize_scoped, run_scope, AppState, WS_PROTOCOL};
+use crate::{authorize_scoped, AppState};
 
 /// WebSocket: an interactive debug shell into a **running** step's Pod (the
 /// debug surface). Gated behind `Administer` — exec is the most privileged
@@ -41,7 +42,7 @@ pub(crate) async fn attach_step(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
     let attacher = st.attacher.as_ref().ok_or(ApiError::NotFound)?.clone();
     let step_id = StepId(step);
@@ -132,7 +133,7 @@ pub(crate) async fn debug_pod_step(
     crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
     let launcher = st
         .debug_launcher
@@ -215,6 +216,10 @@ async fn debug_pod_plan(
     let snapshot = db.step_output(run, step).await?;
     Ok((sr, spec.image, spec.resources, snapshot))
 }
+
+/// The subprotocol the debug shell's WebSocket speaks. The server selects it,
+/// never the CSRF entry, so the token is not echoed back.
+pub const WS_PROTOCOL: &str = "scarab.v1";
 
 #[cfg(test)]
 mod debug_pod_tests {

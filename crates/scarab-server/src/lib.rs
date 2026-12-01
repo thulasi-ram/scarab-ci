@@ -36,12 +36,8 @@
 //! callers outside the crate use.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
-use utoipa::OpenApi;
 
 pub use crate::api::runs::results::results_token_message;
 pub use crate::base::connections_config::connection_credential;
@@ -59,6 +55,7 @@ pub use crate::serve::openapi::ApiDoc;
 pub use crate::serve::router::{request_id_middleware, router};
 pub use api::runs::run_origin;
 pub use api::{fork_run_approval, policies, secret_match};
+pub use base::clock::SystemClock;
 pub use base::error::ApiError;
 pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
@@ -80,7 +77,7 @@ pub use logs::log_stream;
 pub use scarab_forge::is_reserved_org;
 pub use serve::{broker, converged};
 
-use scarab_engine::{Clock, Db, EventKind, RunId, StepId, Timestamp};
+use scarab_engine::{Clock, Db};
 use scarab_identity::{Action, Principal};
 
 pub mod api;
@@ -110,24 +107,6 @@ pub use logs::LogService;
 /// `config::Config::retention_workspace_days`'s default so a hand-built
 /// [`AppState`] and a booted server quote the same promise.
 pub const DEFAULT_SNAPSHOT_RETENTION_DAYS: u32 = 14;
-
-/// A wall-clock [`Clock`] for production wiring (tests inject `FakeClock`).
-pub struct SystemClock;
-
-#[async_trait]
-impl Clock for SystemClock {
-    async fn now(&self) -> Timestamp {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        Timestamp(ms)
-    }
-
-    async fn sleep(&self, ms: u64) {
-        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-    }
-}
 
 /// Shared handler state: the durable store, a clock, and the log pipeline.
 #[derive(Clone)]
@@ -1033,14 +1012,6 @@ impl AppState {
 /// caller's `provider` ([`AppState::fresh_login_url`]).
 pub const FRESH_LOGIN_URL: &str = "/v1/auth/login?next=/settings/security%3Fenroll%3D1";
 
-fn header_str(headers: &HeaderMap, name: &str) -> String {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// The hex SHA-256 of a session id — what a link flow's state cookie carries
 /// (ADR-0069 §6) instead of the session id itself.
 fn session_hash(sid: &str) -> String {
@@ -1454,10 +1425,6 @@ async fn authenticate(
     })
 }
 
-/// The subprotocol the debug shell's WebSocket speaks. The server selects it,
-/// never the CSRF entry, so the token is not echoed back.
-pub const WS_PROTOCOL: &str = "scarab.v1";
-
 /// The prefix of the `Sec-WebSocket-Protocol` entry that carries a browser's
 /// CSRF token on a WebSocket handshake: `scarab.csrf.<token>`.
 pub const WS_CSRF_PROTOCOL_PREFIX: &str = "scarab.csrf.";
@@ -1604,16 +1571,6 @@ async fn authorize_scoped_caller(
     Err(ApiError::Forbidden)
 }
 
-/// The tenant scope of a run (ADR-0049), if it was stamped at creation.
-async fn run_scope(st: &AppState, run: &RunId) -> Option<scarab_identity::Scope> {
-    st.db
-        .run_tenant(run)
-        .await
-        .ok()
-        .flatten()
-        .map(|(org, name)| scarab_identity::Scope::Project { org, name })
-}
-
 /// How a request presented its session — Bearer carries the credential
 /// explicitly (API/CLI); Cookie rides ambiently on browser requests and
 /// therefore needs CSRF proof on mutations.
@@ -1646,55 +1603,6 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .next()
 }
 
-/// The distinct principals who have approved a `manual` gate `step` in its
-/// CURRENT wait, in approval order (ADR-0037) — approvals given before the
-/// gate's latest re-arm (an expired wait that was retried) do not count. One
-/// definition, shared with the engine's dedup: [`scarab_engine::gate_approvers`].
-fn gate_approvers(events: &[EventKind], step: &StepId) -> Vec<String> {
-    scarab_engine::gate_approvers(events, step)
-}
-
-/// [`gate_approvers`] of `run`'s gate `step`, each mapped to the id of the
-/// Principal it names (ADR-0080 §3): an approval recorded under a handle
-/// before the upgrade and one recorded under the id count as one person,
-/// and both compare with an approver list of ids.
-async fn current_gate_approvers(
-    st: &AppState,
-    run: &RunId,
-    step: &StepId,
-) -> Result<Vec<String>, ApiError> {
-    let events = st.db.events(run).await.map_err(ApiError::Db)?;
-    Ok(people::canonical_ids(st.identities.as_deref(), &gate_approvers(&events, step)).await)
-}
-
-/// `approvers` (ids) as the handles people read.
-async fn approval_handles(st: &AppState, approvers: &[String]) -> Vec<String> {
-    st.people(approvers.iter().map(String::as_str))
-        .await
-        .handles(approvers)
-}
-
-/// Whether `step` of `run`, a Run an Environment governs, is an Environment
-/// approval gate (ADR-0078 §1), as Run creation marked it in the stored IR
-/// ([`scarab_pipeline::StepSpec::counts_as_environment_approval_gate`]). A
-/// Run whose stored IR cannot be read, or that has no such Step, counts as
-/// one: fail-closed, the approvers are asked.
-async fn is_environment_approval_gate(
-    st: &AppState,
-    run: &RunId,
-    step: &StepId,
-) -> Result<bool, ApiError> {
-    let ir = st
-        .db
-        .run_ir(run)
-        .await?
-        .and_then(|ir| serde_json::from_value::<scarab_pipeline::PipelineIr>(ir).ok());
-    Ok(ir
-        .as_ref()
-        .and_then(|ir| ir.steps.iter().find(|s| s.id == step.0))
-        .is_none_or(|s| s.counts_as_environment_approval_gate()))
-}
-
 /// What `GET /v1/about` reports about this process besides its version. The
 /// start time is taken when the [`AppState`] is built, which is at startup.
 #[derive(Debug, Clone, Default)]
@@ -1717,15 +1625,4 @@ impl ServerFacts {
             executor: None,
         }
     }
-}
-
-/// Serve the generated OpenAPI document.
-///
-/// It stays here, not beside [`ApiDoc`]: the document reads the route table
-/// (the step-up responses come from each route's classification) and the
-/// route list registers this handler, so `serve/openapi.rs` and
-/// `serve/routes.rs` would use each other.
-#[allow(clippy::unused_async)]
-pub(crate) async fn openapi() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
 }
