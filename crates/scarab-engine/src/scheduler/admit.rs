@@ -1,7 +1,7 @@
 //! Admission: starting a pending Run, promoting steps whose needs are met, and
 //! claiming ready steps with a launch intent.
 
-use super::gates::{ForkGates, ForkHold, GateHolds};
+use super::gates::{only_gate_waits, ForkGates, ForkHold, GateHolds};
 use super::services::current_service_take;
 use super::*;
 
@@ -108,8 +108,7 @@ impl<'a> Scheduler<'a> {
         // pass.
         if status == RunStatus::Suspended {
             let steps = self.db.steps_of_run(run).await?;
-            let gates = fork_gates.of(self.db, run, &steps).await?;
-            if GateHolds::new(&steps, gates).only_waits_outstanding() {
+            if only_gate_waits(self.db, run, &steps, &mut fork_gates).await? {
                 return Ok(());
             }
             self.transition_run(run, RunStatus::Suspended, RunStatus::Running)
@@ -387,8 +386,7 @@ impl<'a> Scheduler<'a> {
             return Ok(());
         }
         let now_steps = self.db.steps_of_run(run).await?;
-        let gates = fork_gates.of(self.db, run, &now_steps).await?;
-        if GateHolds::new(&now_steps, gates).only_waits_outstanding() {
+        if only_gate_waits(self.db, run, &now_steps, &mut fork_gates).await? {
             self.transition_run(run, RunStatus::Running, RunStatus::Suspended)
                 .await?;
         }

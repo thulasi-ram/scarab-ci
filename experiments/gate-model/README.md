@@ -402,7 +402,7 @@ dependent of the gate terminal and a failure in the Run, skipped the gate as
 no longer needed, and admission skipped `test`, on the other branch, for it.
 After the Rerun the gate went back to `Pending`, `test` stayed Skipped, and
 the Run could end green without it. Re-arming the rest before the gate
-would start fork code on the old release (P1), so the gate stays first, and
+would start fork code on the old release, so the gate stays first, and
 each state in between is made safe: a gate is needed while any Step it holds
 can still run (a fork gate holds every Step it is upstream of), and a Step
 behind a gate skipped as unneeded waits instead of being Skipped. Tests:
@@ -441,8 +441,10 @@ instead (`FirstViolation` in `src/lib.rs`).
 
 Worth keeping and extending.
 
-- It found every seeded bug, each within 400 states and 5 ms, with
-  counterexamples of 1 to 10 actions that read as a reproduction script.
+- It found every seeded bug but bug 3, each within 400 states and 5 ms,
+  with counterexamples of 0 to 10 actions that read as a reproduction
+  script. Bug 3's flag alone breaks no property since the G5 fix removed
+  the skip its hang went through.
 - The model still resembles the scheduler: its functions carry the
   scheduler's names and each maps to a function and line above. The flags
   port the pre-fix branches from each fix's diff, at the level of detail the
@@ -450,14 +452,18 @@ Worth keeping and extending.
 - It found four gaps that were not in git-bug or the engine's tests. Each
   trace matched the code when read, each was reproduced by an engine test,
   and each is fixed.
+- It did not find G5 or G6. Reviewers reading the code did; the model
+  found each only once given a property for it (P8, P9).
 
 The limits:
 
 - Nothing ties the model to the Rust. When the scheduler changes, the mapping
   table goes stale and the model with it. Sharing types would mean building
   the engine, which this experiment avoided.
-- Three of the seven properties were written with the bugs in view, and bug
-  6 is found by construction.
+- Five of the nine properties (P5 to P9) were written with the bugs in view,
+  and bug 6 is found by construction.
+- `Admit` and a Rerun are each one move, so a pass that interleaves with a
+  Rerun's separate commits is reached only through `RerunPartial`.
 
 Next, if this is kept: decide whether the model runs in CI, and, per the
 ticket, try the same approach on lease and term fencing (ADR-0077).

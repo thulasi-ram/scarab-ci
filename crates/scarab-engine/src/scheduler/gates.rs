@@ -319,8 +319,7 @@ async fn reopen_if_runnable(db: &dyn Db, clock: &dyn Clock, run: &RunId) -> Resu
         return Ok(());
     }
     let steps = db.steps_of_run(run).await?;
-    let fork_gates = ForkGates::default().of(db, run, &steps).await?;
-    if !GateHolds::new(&steps, fork_gates).only_waits_outstanding() {
+    if !only_gate_waits(db, run, &steps, &mut ForkGates::default()).await? {
         reopen(db, clock, run, RunStatus::Suspended, RunStatus::Running).await?;
     }
     Ok(())
@@ -475,6 +474,23 @@ impl ForkGates {
         }
         Ok(self.0.clone().unwrap_or_default())
     }
+}
+
+/// Whether the only outstanding work in `steps` is gate waits
+/// ([`GateHolds::only_waits_outstanding`]). The IR is read only when the
+/// direct `needs` alone do not say so: without the Fork Run approval gates
+/// fewer Steps count as held, so a `true` from them stands.
+pub(super) async fn only_gate_waits(
+    db: &dyn Db,
+    run: &RunId,
+    steps: &[StepRun],
+    fork_gates: &mut ForkGates,
+) -> Result<bool, DbError> {
+    if GateHolds::new(steps, Vec::new()).only_waits_outstanding() {
+        return Ok(true);
+    }
+    let gates = fork_gates.of(db, run, steps).await?;
+    Ok(!gates.is_empty() && GateHolds::new(steps, gates).only_waits_outstanding())
 }
 
 /// Where a Step stands behind the Run's Fork Run approval gates.
@@ -1288,18 +1304,33 @@ impl<'a> Scheduler<'a> {
         {
             return Ok(());
         }
-        let holds = GateHolds::new(&steps, fork_gates.of(self.db, run, &steps).await?);
         let run_has_failure = steps
             .iter()
             .any(|s| matches!(s.status, StepStatus::Failed | StepStatus::Cancelled));
         let mut events: Option<Vec<EventKind>> = None;
+        // Built, and the IR read, only for a gate whose dependents have all
+        // finished: one not terminal already says the gate is needed.
+        let mut holds: Option<GateHolds> = None;
         for gate in steps.iter().filter(|s| {
             s.is_gate() && matches!(s.status, StepStatus::Pending | StepStatus::Skipped)
         }) {
-            if !steps.iter().any(|s| s.needs.contains(&gate.step)) {
+            let dependents: Vec<&StepRun> = steps
+                .iter()
+                .filter(|s| s.needs.contains(&gate.step))
+                .collect();
+            if dependents.is_empty() {
                 continue; // a leaf gate: its verdict is the outcome
             }
-            let all_finished = holds.held_by(&gate.step).all(|d| d.status.is_terminal());
+            let mut all_finished = dependents.iter().all(|d| d.status.is_terminal());
+            if all_finished && (gate.status == StepStatus::Skipped || run_has_failure) {
+                if holds.is_none() {
+                    let gates = fork_gates.of(self.db, run, &steps).await?;
+                    holds = Some(GateHolds::new(&steps, gates));
+                }
+                all_finished = holds
+                    .as_ref()
+                    .is_some_and(|h| h.held_by(&gate.step).all(|d| d.status.is_terminal()));
+            }
             match gate.status {
                 StepStatus::Pending if all_finished && run_has_failure => {
                     let now = self.clock.now().await;
