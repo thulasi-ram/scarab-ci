@@ -41,6 +41,16 @@ impl RunFactStore for InMemoryDb {
         project: &str,
     ) -> Result<i64, DbError> {
         let mut st = self.state.lock().unwrap();
+        if !st.runs.contains_key(run) {
+            return Err(DbError::Other(format!(
+                "allocate_run_number: no run {}",
+                run.0
+            )));
+        }
+        // A Run keeps the number it has: the counter is not bumped again.
+        if let Some(n) = st.run_number.get(run) {
+            return Ok(*n);
+        }
         let key = (org.to_string(), project.to_string());
         let n = st.repo_run_counters.get(&key).copied().unwrap_or(0) + 1;
         st.repo_run_counters.insert(key, n);

@@ -406,6 +406,12 @@ pub trait RunFactStore: Send + Sync {
     /// per-repo counter bumped atomically, so concurrent creations for the same
     /// repo get distinct, monotonic numbers. Untenanted inline runs never call
     /// this and keep a `None` number.
+    ///
+    /// Idempotent: a Run that already has a number gets that number back and
+    /// the counter is not bumped. The counter and the Run's number are written
+    /// together or not at all, so a failed call may leave a gap in the repo's
+    /// numbers but never moves the counter without numbering the Run. A Run that
+    /// does not exist is an error and bumps nothing.
     async fn allocate_run_number(
         &self,
         run: &RunId,

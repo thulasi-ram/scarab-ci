@@ -252,9 +252,26 @@ impl RunFactStore for PostgresDb {
         org: &str,
         project: &str,
     ) -> Result<i64, DbError> {
-        // One atomic upsert bumps the per-repo counter and hands back the number
-        // to assign; concurrent creations for the same repo serialize on this
+        // One transaction: the Run's row is locked first, so a Run that
+        // already has a number gets it back and the counter is not bumped,
+        // and a crash between the two writes leaves neither. The counter
+        // upsert serializes concurrent creations for the same repo on its
         // row rather than racing a MAX+1 scan.
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let existing = sqlx::query("SELECT run_number FROM runs WHERE id = $1 FOR UPDATE")
+            .bind(&run.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(existing) = existing else {
+            return Err(DbError::Other(format!(
+                "allocate_run_number: no run {}",
+                run.0
+            )));
+        };
+        if let Some(n) = existing.get::<Option<i64>, _>("run_number") {
+            return Ok(n);
+        }
         let row = sqlx::query(
             "INSERT INTO repo_run_counters (org, project, last_number) VALUES ($1, $2, 1)
              ON CONFLICT (org, project)
@@ -263,7 +280,7 @@ impl RunFactStore for PostgresDb {
         )
         .bind(org)
         .bind(project)
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
         let n = row.get::<i64, _>("last_number");
@@ -274,9 +291,10 @@ impl RunFactStore for PostgresDb {
         )
         .bind(&run.0)
         .bind(n)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
         Ok(n)
     }
 
