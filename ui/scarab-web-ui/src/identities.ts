@@ -242,6 +242,32 @@ export function memberRows(bindings: BindingLike[]): MemberRow[] {
   return [...by.values()].sort(byName);
 }
 
+/** The org's Members list from the server's rows: the same row shape as
+ * `memberRows`, plus people with no role whom the forge lists as members
+ * (no org role, no repositories). Alphabetical by what is shown. */
+export function orgMemberRows(members: OrgMemberLike[]): MemberRow[] {
+  return members
+    .map((m) => ({
+      id: m.id,
+      handle: m.handle,
+      display: m.display_name || m.handle,
+      pending: m.claimed === false,
+      orgRole: m.org_role ?? null,
+      repos: [...m.repositories].sort((a, b) => a.localeCompare(b)),
+    }))
+    .sort(byName);
+}
+
+/** A row of `GET /v1/orgs/{org}/members`, as `orgMemberRows` reads it. */
+export type OrgMemberLike = {
+  id: string;
+  handle: string;
+  display_name?: string | null;
+  claimed?: boolean | null;
+  org_role?: string | null;
+  repositories: string[];
+};
+
 /** The roles an org role can be, lowest first. */
 export const ORG_ROLES = ["viewer", "member", "admin", "owner"] as const;
 

@@ -55,6 +55,7 @@ import {
   mockLeakChecks,
   mockResync,
   orgEventsPage,
+  orgMembers,
   orgSecuritySummary,
   principals,
   securityEvents,
@@ -157,6 +158,8 @@ export function route(pathname: string, search: string, method: string, body = "
     if (had && admin) without.push(handle);
     return json({ subject: id, handle, removed: had ? 2 : 0, windows_revoked: had ? 1 : 0 });
   }
+  const membersOf = method === "GET" ? p.match(/^\/v1\/orgs\/([^/]+)\/members$/) : null;
+  if (membersOf) return json(orgMembers(decodeURIComponent(membersOf[1]!)));
   // One member by id: who they are and their roles in the org.
   const member = method === "GET" ? p.match(/^\/v1\/orgs\/[^/]+\/members\/([^/]+)$/) : null;
   if (member) {
