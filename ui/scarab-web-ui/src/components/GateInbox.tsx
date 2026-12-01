@@ -1,8 +1,8 @@
 // The dashboard's "Waiting on you" inbox (git-bug ffedf7e): the gates waiting
 // for a decision, one row per Run with its gates under it, and one line at the
-// foot of the card for the gates rejected in the last 7 days. Show opens the
-// rejected rows in the card. With nothing waiting the All clear card keeps its
-// place and gains the same line; with nothing rejected either, it is the All
+// foot of the card for the gates rejected or expired in the last 7 days. Show
+// opens those rows in the card, each with its outcome. With nothing waiting the All clear card keeps its
+// place and gains the same line; with nothing failed either, it is the All
 // clear card alone.
 //
 // Both lists are polled every 10s while the page is visible. Rows are keyed by
@@ -11,23 +11,23 @@
 import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import {
-  listRejectedGates,
+  listFailedGates,
   listWaitingGates,
-  type GateRejection,
-  type GateRejectionsPage,
+  type GateFailure,
+  type GateFailuresPage,
   type GateWait,
   type GateWaitsPage,
 } from "../api/client";
 import {
-  REJECTED_WINDOW_MS,
-  REJECTED_WINDOW_TEXT,
+  FAILED_WINDOW_MS,
+  FAILED_WINDOW_TEXT,
   arrivedKeys,
   gateKindLabel,
   gateWaitSegments,
   groupWaitingByRun,
   listedGateKey,
-  rejectedBySegments,
-  rejectedSummarySegments,
+  failedOutcomeSegments,
+  failedSummarySegments,
   type InboxRun,
   type ListedGateRunLike,
   type Segment,
@@ -39,10 +39,10 @@ import Pill from "./Pill";
 /** How often both lists are read again: the cadence of a repository's Runs list. */
 const POLL_MS = 10_000;
 /** Runs shown before "N more Runs", gates per Run before "and N more gates",
- *  and rejected rows before "N more rejected". */
+ *  and failed gates before "N more". */
 const RUNS_SHOWN = 3;
 const GATES_PER_RUN = 2;
-const REJECTED_SHOWN = 5;
+const FAILED_SHOWN = 5;
 /** A reason longer than this gets a "more" toggle (it is clamped to two lines). */
 const LONG_REASON = 140;
 
@@ -91,10 +91,10 @@ function ErrorRow(props: { what: string; message: string; retry: () => void }) {
   );
 }
 
-function MoreButton(props: { n: number; noun: string; onClick: () => void }) {
+function MoreButton(props: { n: number; noun?: string; onClick: () => void }) {
   return (
     <button class="gi-more" onClick={() => props.onClick()}>
-      <Icon icon="chevron-down" size={14} /> {props.n} more {props.noun}
+      <Icon icon="chevron-down" size={14} /> {props.n} more{props.noun ? ` ${props.noun}` : ""}
     </button>
   );
 }
@@ -177,8 +177,8 @@ function RunRow(props: { group: InboxRun<GateWait>; arrived: boolean }) {
   );
 }
 
-/** A rejected gate, compact: what, where, who, why. */
-function RejectedRow(props: { row: GateRejection; arrived: boolean }) {
+/** A failed gate, compact: what, where, its outcome (and who), why. */
+function FailedRow(props: { row: GateFailure; arrived: boolean }) {
   const nav = useNavigate();
   const [open, setOpen] = createSignal(false);
   const r = () => props.row;
@@ -193,8 +193,8 @@ function RejectedRow(props: { row: GateRejection; arrived: boolean }) {
         <KindChip kind={r().kind} />
         <span class="step">{r().step}</span>
       </div>
-      <span class="gi-rj-age" title={absTime(r().rejected_at)}>
-        {relTime(r().rejected_at)}
+      <span class="gi-rj-age" title={absTime(r().failed_at)}>
+        {relTime(r().failed_at)}
       </span>
       <div class="gi-rj-run">
         {r().org}/{r().project}
@@ -210,7 +210,7 @@ function RejectedRow(props: { row: GateRejection; arrived: boolean }) {
         <Show when={r().via}>
           <Pill tone="warn">agent</Pill>
         </Show>
-        <Segments segs={rejectedBySegments(r())} />
+        <Segments segs={failedOutcomeSegments(r())} />
       </div>
       <div class="gi-rj-reason" classList={{ open: open() }}>
         <span class="txt">{reason()}</span>
@@ -232,17 +232,17 @@ function RejectedRow(props: { row: GateRejection; arrived: boolean }) {
 
 export default function GateInbox() {
   const [waiting, setWaiting] = createSignal<Load<GateWaitsPage>>({ state: "loading" });
-  const [rejected, setRejected] = createSignal<Load<GateRejectionsPage>>({ state: "loading" });
+  const [failedList, setFailed] = createSignal<Load<GateFailuresPage>>({ state: "loading" });
   // What arrived since the previous poll; empty on the first load.
   const [arrivedWaiting, setArrivedWaiting] = createSignal<Set<string>>(new Set());
-  const [arrivedRejected, setArrivedRejected] = createSignal<Set<string>>(new Set());
+  const [arrivedFailed, setArrivedFailed] = createSignal<Set<string>>(new Set());
   const [summaryArrived, setSummaryArrived] = createSignal(false);
   const [openRuns, setOpenRuns] = createSignal(false);
-  const [openRejected, setOpenRejected] = createSignal(false);
-  const [openAllRejected, setOpenAllRejected] = createSignal(false);
+  const [openFailed, setOpenFailed] = createSignal(false);
+  const [openAllFailed, setOpenAllFailed] = createSignal(false);
 
   let seenWaiting: Set<string> | null = null;
-  let seenRejected: Set<string> | null = null;
+  let seenFailed: Set<string> | null = null;
   let seenTotal: number | null = null;
   let inFlight = false;
 
@@ -253,8 +253,8 @@ export default function GateInbox() {
   const load = async () => {
     if (inFlight) return;
     inFlight = true;
-    const since = Date.now() - REJECTED_WINDOW_MS;
-    const [w, j] = await Promise.allSettled([listWaitingGates(), listRejectedGates(since)]);
+    const since = Date.now() - FAILED_WINDOW_MS;
+    const [w, j] = await Promise.allSettled([listWaitingGates(), listFailedGates(since)]);
     inFlight = false;
     if (w.status === "fulfilled") {
       const keys = w.value.gates.map(listedGateKey);
@@ -266,13 +266,13 @@ export default function GateInbox() {
     }
     if (j.status === "fulfilled") {
       const keys = j.value.gates.map(listedGateKey);
-      setArrivedRejected(arrivedKeys(seenRejected, keys));
-      seenRejected = new Set(keys);
+      setArrivedFailed(arrivedKeys(seenFailed, keys));
+      seenFailed = new Set(keys);
       setSummaryArrived(seenTotal !== null && j.value.total > seenTotal);
       seenTotal = j.value.total;
-      setRejected({ state: "ok", data: j.value });
+      setFailed({ state: "ok", data: j.value });
     } else {
-      setRejected(failed(untrack(rejected), j.reason));
+      setFailed(failed(untrack(failedList), j.reason));
     }
   };
 
@@ -295,8 +295,8 @@ export default function GateInbox() {
     const w = waiting();
     return w.state === "error" ? w.message : "";
   };
-  const rejectedPage = () => {
-    const j = rejected();
+  const failedPage = () => {
+    const j = failedList();
     return j.state === "ok" ? j.data : null;
   };
 
@@ -309,26 +309,26 @@ export default function GateInbox() {
   });
   const runArrived = (g: InboxRun<GateWait>) => g.gates.some((x) => arrivedWaiting().has(listedGateKey(x)));
 
-  const rejectedById = createMemo(() => new Map((rejectedPage()?.gates ?? []).map((r) => [listedGateKey(r), r])));
-  const shownRejectedIds = createMemo(() => {
-    const ids = (rejectedPage()?.gates ?? []).map(listedGateKey);
-    return openAllRejected() ? ids : ids.slice(0, REJECTED_SHOWN);
+  const failedById = createMemo(() => new Map((failedPage()?.gates ?? []).map((r) => [listedGateKey(r), r])));
+  const shownFailedIds = createMemo(() => {
+    const ids = (failedPage()?.gates ?? []).map(listedGateKey);
+    return openAllFailed() ? ids : ids.slice(0, FAILED_SHOWN);
   });
 
-  const rejectedError = () => {
-    const j = rejected();
+  const failedError = () => {
+    const j = failedList();
     return j.state === "error" ? j.message : null;
   };
-  /** Whether the card has a rejected line (or that line's error) to show. */
-  const hasRejectedLine = () => rejectedError() !== null || (rejectedPage()?.total ?? 0) > 0;
+  /** Whether the card has the failed line (or that line's error) to show. */
+  const hasFailedLine = () => failedError() !== null || (failedPage()?.total ?? 0) > 0;
 
-  /** The rejected line and, when open, its rows; or the line's error. A
+  /** The failed line and, when open, its rows; or the line's error. A
    *  component, so a poll updates it in place rather than building it again. */
-  const RejectedBlock = () => (
+  const FailedBlock = () => (
     <Show
-      when={rejectedPage()}
+      when={failedPage()}
       fallback={
-        <ErrorRow what={`the gates rejected ${REJECTED_WINDOW_TEXT}`} message={rejectedError() ?? ""} retry={load} />
+        <ErrorRow what={`the gates rejected or expired ${FAILED_WINDOW_TEXT}`} message={failedError() ?? ""} retry={load} />
       }
     >
       {(page) => (
@@ -336,34 +336,33 @@ export default function GateInbox() {
           <div class="gi-sum" classList={{ "gi-arrived": summaryArrived() }}>
             <Icon icon="circle-x" size={15} />
             <span class="gi-sum-text">
-              <Segments segs={rejectedSummarySegments(page())} />
+              <Segments segs={failedSummarySegments(page())} />
             </span>
             <button
               class="gi-toggle"
-              aria-expanded={openRejected()}
-              onClick={() => setOpenRejected(!openRejected())}
+              aria-expanded={openFailed()}
+              onClick={() => setOpenFailed(!openFailed())}
             >
-              {openRejected() ? "Hide" : "Show"} <Icon icon="chevron-down" size={14} />
+              {openFailed() ? "Hide" : "Show"} <Icon icon="chevron-down" size={14} />
             </button>
           </div>
-          <Show when={openRejected()}>
-            <For each={shownRejectedIds()}>
+          <Show when={openFailed()}>
+            <For each={shownFailedIds()}>
               {(id) => (
-                <Show when={rejectedById().get(id)}>
-                  {(row) => <RejectedRow row={row()} arrived={arrivedRejected().has(id)} />}
+                <Show when={failedById().get(id)}>
+                  {(row) => <FailedRow row={row()} arrived={arrivedFailed().has(id)} />}
                 </Show>
               )}
             </For>
-            <Show when={!openAllRejected() && page().gates.length > REJECTED_SHOWN}>
+            <Show when={!openAllFailed() && page().gates.length > FAILED_SHOWN}>
               <MoreButton
-                n={page().gates.length - REJECTED_SHOWN}
-                noun="rejected"
-                onClick={() => setOpenAllRejected(true)}
+                n={page().gates.length - FAILED_SHOWN}
+                onClick={() => setOpenAllFailed(true)}
               />
             </Show>
-            <Show when={openAllRejected() && page().total > page().gates.length}>
+            <Show when={openAllFailed() && page().total > page().gates.length}>
               <div class="gi-older">
-                {plural(page().total - page().gates.length, "older rejection is", "older rejections are")} on
+                {plural(page().total - page().gates.length, "older one is", "older ones are")} on
                 their Runs' pages.
               </div>
             </Show>
@@ -424,10 +423,10 @@ export default function GateInbox() {
           <Show
             when={groups().length > 0}
             fallback={
-              <Show when={hasRejectedLine()} fallback={<AllClear />}>
+              <Show when={hasFailedLine()} fallback={<AllClear />}>
                 <div class="inbox">
                   <AllClear class="gi-ac" />
-                  <RejectedBlock />
+                  <FailedBlock />
                 </div>
               </Show>
             }
@@ -448,8 +447,8 @@ export default function GateInbox() {
                   onClick={() => setOpenRuns(true)}
                 />
               </Show>
-              <Show when={hasRejectedLine()}>
-                <RejectedBlock />
+              <Show when={hasFailedLine()}>
+                <FailedBlock />
               </Show>
             </div>
           </Show>

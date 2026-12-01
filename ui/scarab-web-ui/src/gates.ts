@@ -321,15 +321,16 @@ export function inboxRuns<T extends InboxRunLike>(runs: readonly T[]): T[] {
 
 // --- The dashboard's gate lists (git-bug ffedf7e) ---------------------------
 // The inbox reads two server lists: the gates waiting for a decision
-// (`GET /v1/gates/waiting`) and the gates people rejected in the last 7 days
-// (`GET /v1/gates/rejected?since=`). These turn their rows into what the
-// inbox shows: one row per Run with its waiting gates under it, and a by-line
-// for each rejection that names the agent when a token or a plugin acted for
-// the person (the DelegationTrail).
+// (`GET /v1/gates/waiting`) and the gates that failed in the last 7 days,
+// rejected by a person or expired (`GET /v1/gates/failed?since=`). These turn
+// their rows into what the inbox shows: one row per Run with its waiting gates
+// under it, and for each failed gate its outcome, with a by-line for a
+// rejection that names the agent when a token or a plugin acted for the
+// person (the DelegationTrail).
 
-/** How far back the rejected list looks. The copy below says the same. */
-export const REJECTED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-export const REJECTED_WINDOW_TEXT = "in the last 7 days";
+/** How far back the failed list looks. The copy below says the same. */
+export const FAILED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const FAILED_WINDOW_TEXT = "in the last 7 days";
 
 /** A piece of a line, with what it is so the view can style it. Names,
  *  titles and ids are text; only gate kinds, actor kinds and verbs are chips. */
@@ -374,22 +375,26 @@ export type DelegationTrailLike = {
   plugin_name?: string | null;
 };
 
-/** A rejected gate (`GateRejectionDto`). */
-export type RejectedGateRowLike = ListedGateRunLike & {
+/** A gate whose wait failed (`GET /v1/gates/failed`): a person rejected it
+ *  (`by`, and `via` when a token or a plugin acted for them), or it expired
+ *  (neither). */
+export type FailedGateRowLike = ListedGateRunLike & {
   step: string;
   kind: string;
   attempt: string;
-  rejected_at: number;
+  outcome: string;
+  failed_at: number;
   reason?: string | null;
   by?: string | null;
   via?: DelegationTrailLike | null;
 };
 
-/** The rejected list's window totals (`GateRejectionsPage`). */
-export type RejectedTotalsLike = {
+/** The failed list's window totals. */
+export type FailedTotalsLike = {
   total: number;
+  expired_total: number;
   agent_total: number;
-  latest_agent?: RejectedGateRowLike | null;
+  latest_agent?: FailedGateRowLike | null;
   truncated?: boolean;
 };
 
@@ -544,21 +549,22 @@ export function agentForSegments(by: string | null | undefined, via: DelegationT
   }
 }
 
-/** A rejected gate's by-line: "rejected by <person>", or "rejected by an
- *  agent for <person> through <plugin>". The view puts an `agent` chip in
- *  front of the second. */
-export function rejectedBySegments(r: Pick<RejectedGateRowLike, "by" | "via">): Segment[] {
-  if (!r.via) return [{ text: "rejected by " }, { text: r.by || "an unknown person", role: "who" }];
-  return [{ text: "rejected by an agent " }, ...agentForSegments(r.by, r.via)];
+/** A failed gate's outcome line: "Expired", "Rejected by <person>", or
+ *  "Rejected by an agent for <person> through <plugin>". The view puts an
+ *  `agent` chip in front of the last. */
+export function failedOutcomeSegments(r: Pick<FailedGateRowLike, "outcome" | "by" | "via">): Segment[] {
+  if (r.outcome === "expired") return [{ text: "Expired" }];
+  if (!r.via) return [{ text: "Rejected by " }, { text: r.by || "an unknown person", role: "who" }];
+  return [{ text: "Rejected by an agent " }, ...agentForSegments(r.by, r.via)];
 }
 
-/** The line at the foot of the inbox: "3 gates rejected in the last 7 days,
- *  one of them by an agent for <person> through <plugin>". */
-export function rejectedSummarySegments(t: RejectedTotalsLike): Segment[] {
+/** The line at the foot of the inbox: "3 gates rejected or expired in the
+ *  last 7 days, one of them by an agent for <person> through <plugin>". */
+export function failedSummarySegments(t: FailedTotalsLike): Segment[] {
   const n = t.total;
   const a = t.agent_total;
-  const count = `${n}${t.truncated ? "+" : ""} ${n === 1 ? "gate" : "gates"} rejected`;
-  const out: Segment[] = [{ text: count, role: "n" }, { text: ` ${REJECTED_WINDOW_TEXT}` }];
+  const count = `${n}${t.truncated ? "+" : ""} ${n === 1 ? "gate" : "gates"} rejected or expired`;
+  const out: Segment[] = [{ text: count, role: "n" }, { text: ` ${FAILED_WINDOW_TEXT}` }];
   const latest = t.latest_agent?.via ? t.latest_agent : null;
   if (a === 0) return out;
   if (!latest) {

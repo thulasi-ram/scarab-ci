@@ -2378,9 +2378,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .inbox-verb { justify-self: start; }
 .inbox-what { display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
 .inbox-msg { font: var(--t-body); color: var(--soft-white); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inbox-msg .sha { color: var(--copper); font: var(--t-mono); margin-right: 9px; }
 .inbox-msg .repo { color: var(--sage); }
-.inbox-detail { font: var(--t-mono); color: var(--muted-sage); }
 .inbox-age { font: var(--t-mono); color: var(--muted-sage); }
 /* A phone: what the row is about takes the first line at full width; the
    verb, the age and the action share the second. */

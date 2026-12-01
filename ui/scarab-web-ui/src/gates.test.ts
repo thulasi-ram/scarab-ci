@@ -20,8 +20,8 @@ import {
   gateWaitSegments,
   groupWaitingByRun,
   listedGateKey,
-  rejectedBySegments,
-  rejectedSummarySegments,
+  failedOutcomeSegments,
+  failedSummarySegments,
   runVerb,
   segmentsText,
   waitingGateVerb,
@@ -428,7 +428,7 @@ describe("waiting gates", () => {
   });
 });
 
-describe("rejected gates", () => {
+describe("failed gates", () => {
   const trail = (o: Record<string, string | null> = {}) => ({ token_kind: "issued", token_id: "tok_1", ...o });
 
   it("reads which agent acted from the DelegationTrail", () => {
@@ -449,11 +449,14 @@ describe("rejected gates", () => {
     expect(delegation(trail())).toEqual({ through: "token", name: "tok_1" });
   });
 
-  it("writes the by-line for a person and for an agent", () => {
-    expect(segmentsText(rejectedBySegments({ by: "j.lee" }))).toBe("rejected by j.lee");
+  it("says each row's outcome: who rejected it, through which agent, or that it expired", () => {
+    const outcome = (o: Parameters<typeof failedOutcomeSegments>[0]) => segmentsText(failedOutcomeSegments(o));
+    expect(outcome({ outcome: "rejected", by: "j.lee" })).toBe("Rejected by j.lee");
     expect(
-      segmentsText(rejectedBySegments({ by: "j.lee", via: trail({ plugin_installation: "i", plugin_name: "change-window" }) })),
-    ).toBe("rejected by an agent for j.lee through change-window");
+      outcome({ outcome: "rejected", by: "j.lee", via: trail({ plugin_installation: "i", plugin_name: "change-window" }) }),
+    ).toBe("Rejected by an agent for j.lee through change-window");
+    // An expiry has no rejector: nothing about a person or an agent.
+    expect(outcome({ outcome: "expired" })).toBe("Expired");
     expect(segmentsText(agentForSegments("j.lee", trail({ plugin_installation: "inst_8f", plugin_name: null })))).toBe(
       "for j.lee through a plugin since removed (inst_8f)",
     );
@@ -470,18 +473,21 @@ describe("rejected gates", () => {
       step: "ship",
       kind: "manual",
       attempt: "a1",
-      rejected_at: 1,
+      outcome: "rejected",
+      failed_at: 1,
       by: "a.kim",
       via: trail({ plugin_installation: "i", plugin_name: "change-window" }),
     };
     const line = (total: number, agent_total: number, latest_agent: typeof latest | null = latest) =>
-      segmentsText(rejectedSummarySegments({ total, agent_total, latest_agent }));
-    expect(line(3, 0, null)).toBe("3 gates rejected in the last 7 days");
-    expect(line(3, 1)).toBe("3 gates rejected in the last 7 days, one of them by an agent for a.kim through change-window");
-    expect(line(1, 1)).toBe("1 gate rejected in the last 7 days, by an agent for a.kim through change-window");
-    expect(line(5, 2)).toBe(
-      "5 gates rejected in the last 7 days, 2 of them by agents, the latest for a.kim through change-window",
+      segmentsText(failedSummarySegments({ total, expired_total: 1, agent_total, latest_agent }));
+    expect(line(3, 0, null)).toBe("3 gates rejected or expired in the last 7 days");
+    expect(line(3, 1)).toBe(
+      "3 gates rejected or expired in the last 7 days, one of them by an agent for a.kim through change-window",
     );
-    expect(line(5, 2, null)).toBe("5 gates rejected in the last 7 days, 2 of them by agents");
+    expect(line(1, 1)).toBe("1 gate rejected or expired in the last 7 days, by an agent for a.kim through change-window");
+    expect(line(5, 2)).toBe(
+      "5 gates rejected or expired in the last 7 days, 2 of them by agents, the latest for a.kim through change-window",
+    );
+    expect(line(5, 2, null)).toBe("5 gates rejected or expired in the last 7 days, 2 of them by agents");
   });
 });
