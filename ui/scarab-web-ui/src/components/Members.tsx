@@ -136,11 +136,14 @@ export default function Members(props: { org: string }) {
         </Show>
       </div>
 
-      <Show when={granting()}>
+      {/* Keyed: the dialog gets the value, not an accessor, so closing it
+          (granting back to null) never reads a stale accessor while it is
+          torn down — which would throw inside the grant's success path. */}
+      <Show when={granting()} keyed>
         {(g) => (
           <GrantRoleDialog
             org={props.org}
-            person={g() === true ? undefined : (g() as MemberRow)}
+            person={g === true ? undefined : (g as MemberRow)}
             onClose={() => setGranting(null)}
             onGranted={(subject, role) => {
               setGranting(null);
