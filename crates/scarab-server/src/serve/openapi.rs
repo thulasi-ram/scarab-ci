@@ -10,6 +10,7 @@ use crate::api::auth::identities::{
 };
 use crate::api::auth::login::AuthProviderDto;
 use crate::api::auth::me::MeResponse;
+use crate::api::auth::members::{MemberVia, OrgMemberDto};
 use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
 use crate::api::auth::tokens::{
     ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
@@ -423,6 +424,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::tokens::list_own_api_tokens,
         api::auth::tokens::revoke_own_api_token,
         api::auth::rbac::list_bindings,
+        api::auth::members::list_members,
         api::auth::rbac::get_member,
         api::auth::rbac::put_binding,
         api::auth::rbac::delete_binding,
@@ -656,6 +658,8 @@ impl utoipa::Modify for StepUpResponses {
         IdentityMergedDto,
         PrincipalDto,
         MemberDto,
+        OrgMemberDto,
+        MemberVia,
         people::PersonDto,
         PrincipalIdentityDto,
         MintTokenRequest,

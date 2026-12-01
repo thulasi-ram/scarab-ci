@@ -148,6 +148,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "CJ-W",
     ),
     ("GET", "/v1/orgs/{org}/principals", "access.read", "READ"),
+    ("GET", "/v1/orgs/{org}/members", "access.read", "READ"),
     ("GET", "/v1/orgs/{org}/members/{id}", "access.read", "READ"),
     ("GET", "/v1/orgs/{org}/tokens", "access.read", "READ"),
     ("POST", "/v1/orgs/{org}/tokens", "token.mint", "CJ-A"),

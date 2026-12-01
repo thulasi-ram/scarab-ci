@@ -161,6 +161,7 @@ fn route_list(routes: Routes) -> Routes {
         auth_providers, login, logout, oauth_callback, oauth_login_redirect,
     };
     use crate::api::auth::me::me;
+    use crate::api::auth::members::list_members;
     use crate::api::auth::rbac::{
         delete_binding, get_member, import_bindings, list_bindings, put_binding, search_principals,
     };
@@ -402,6 +403,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::ACCESS_READ,
             search_principals,
         )
+        .get("/v1/orgs/{org}/members", &ops::ACCESS_READ, list_members)
         .get("/v1/orgs/{org}/members/{id}", &ops::ACCESS_READ, get_member)
         .get("/v1/orgs/{org}/tokens", &ops::ACCESS_READ, list_api_tokens)
         .post("/v1/orgs/{org}/tokens", &ops::TOKEN_MINT, mint_api_token)
