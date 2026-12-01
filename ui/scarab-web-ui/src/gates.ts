@@ -534,6 +534,19 @@ export function failedOutcomeSegments(r: Pick<FailedGateRowLike, "outcome" | "by
   return [{ text: "Rejected by an agent " }, ...agentForSegments(r.by, r.via)];
 }
 
+/** The waiting list's totals. */
+export type WaitingTotalsLike = {
+  total: number;
+  truncated?: boolean;
+};
+
+/** The quiet line under the waiting gates when the server cut the list at
+ *  the most it reads in one request; null when it did not. */
+export function waitingCutText(t: WaitingTotalsLike): string | null {
+  if (!t.truncated) return null;
+  return `Showing the newest ${t.total}. Older ones are on their Runs' pages.`;
+}
+
 /** The line at the foot of the inbox: "3 gates rejected or expired in the
  *  last 7 days, one of them by an agent for <person> through <plugin>". */
 export function failedSummarySegments(t: FailedTotalsLike): Segment[] {

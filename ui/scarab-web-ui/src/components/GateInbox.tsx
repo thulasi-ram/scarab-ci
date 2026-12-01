@@ -28,6 +28,7 @@ import {
   listedGateKey,
   failedOutcomeSegments,
   failedSummarySegments,
+  waitingCutText,
   type InboxRun,
   type ListedGateRunLike,
   type Segment,
@@ -442,6 +443,7 @@ export default function GateInbox() {
                   onClick={() => setOpenRuns(true)}
                 />
               </Show>
+              <Show when={waitingCutText(page())}>{(text) => <div class="gi-older">{text()}</div>}</Show>
               <Show when={hasFailedLine()}>
                 <FailedBlock />
               </Show>

@@ -6,8 +6,9 @@
 //
 // `?gates=` picks another state for the inbox: `empty` (all clear),
 // `waiting` (nothing failed), `failed` (nothing waiting), `error` (both
-// lists fail), `error-failed` (the failed list fails) and `live` (a gate
-// starts waiting 12s after load, and an agent rejects one 24s after load).
+// lists fail), `error-failed` (the failed list fails), `live` (a gate
+// starts waiting 12s after load, and an agent rejects one 24s after load)
+// and `cut` (more gates wait than the server reads in one request).
 import type { components } from "../api/schema";
 import type { GateFailure, GateFailuresPage } from "../api/runs";
 import { ENV_GATE_RUN_ID, GATES_RUN_ID, RICH_RUN_ID } from "./runs";
@@ -15,14 +16,14 @@ import { mockStepKey } from "./step-keys";
 import { ago, json, min, now } from "./base";
 
 type GateWaitDto = components["schemas"]["GateWaitDto"];
-type GateWaitsPage = components["schemas"]["GateWaitsPage"];
+type GateWaitsPage = components["schemas"]["GateWaitsPage"] & { truncated?: boolean };
 type GateRunDto = components["schemas"]["GateRunDto"];
 
 const hour = 60 * min;
 const day = 24 * hour;
 
-export type GateScene = "default" | "empty" | "waiting" | "failed" | "error" | "error-failed" | "live";
-const SCENES: readonly GateScene[] = ["default", "empty", "waiting", "failed", "error", "error-failed", "live"];
+export type GateScene = "default" | "empty" | "waiting" | "failed" | "error" | "error-failed" | "live" | "cut";
+const SCENES: readonly GateScene[] = ["default", "empty", "waiting", "failed", "error", "error-failed", "live", "cut"];
 let scene: GateScene = "default";
 
 /** Pick the inbox's state from `?gates=`; anything else keeps the default. */
@@ -260,7 +261,9 @@ export function waitingGatesRoute(): Response {
   if (scene === "error") return unavailable();
   let gates = scene === "empty" || scene === "failed" ? [] : WAITING;
   if (scene === "live" && Date.now() >= LIVE_WAIT.reached_at) gates = [LIVE_WAIT, ...gates];
-  const page: GateWaitsPage = { gates, total: gates.length };
+  // The server reads at most 1000 open waits per request.
+  const page: GateWaitsPage =
+    scene === "cut" ? { gates, total: 1000, truncated: true } : { gates, total: gates.length };
   return json(page);
 }
 

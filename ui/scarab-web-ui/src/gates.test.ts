@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  waitingCutText,
   isGateOpen,
   isApprovable,
   gateBlockers,
@@ -472,5 +473,18 @@ describe("failed gates", () => {
       "5 gates rejected or expired in the last 7 days, 2 of them by agents, the latest for a.kim through change-window",
     );
     expect(line(5, 2, null)).toBe("5 gates rejected or expired in the last 7 days, 2 of them by agents");
+  });
+});
+
+describe("waitingCutText", () => {
+  it("says nothing when the list was not cut", () => {
+    expect(waitingCutText({ total: 3 })).toBeNull();
+    expect(waitingCutText({ total: 3, truncated: false })).toBeNull();
+  });
+
+  it("says how many it shows when the list was cut", () => {
+    expect(waitingCutText({ total: 1000, truncated: true })).toBe(
+      "Showing the newest 1000. Older ones are on their Runs' pages.",
+    );
   });
 });

@@ -79,7 +79,7 @@ export function installMock() {
   // Which orgs the caller administers: `?admin_orgs=acme` (default acme and globex).
   const adminOrgs = new URLSearchParams(window.location.search).get("admin_orgs");
   if (adminOrgs) me.admin_orgs = adminOrgs.split(",").filter(Boolean);
-  // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live`.
+  // The dashboard inbox's state: `?gates=empty|waiting|failed|error|error-failed|live|cut`.
   setGateScene(new URLSearchParams(window.location.search).get("gates"));
 
   const realFetch = window.fetch.bind(window);
