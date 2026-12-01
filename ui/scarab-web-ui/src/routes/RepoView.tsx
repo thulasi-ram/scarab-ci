@@ -462,10 +462,11 @@ export default function RepoView() {
   const listRows = createMemo(() => segmentRows(shownRuns().filter(passes), shownRefused(), segment(), rowFilter()));
   const counts = createMemo(() => segmentCounts(shownRuns().filter(passes), shownRefused(), rowFilter()));
   // A list that came back full may have older rows the server did not send:
-  // a count over it is a lower bound (`50+`).
+  // a count over it is a lower bound (`50+`). A filter refusals cannot match
+  // leaves them out, so a full refused list then counts for nothing.
   const fullLists = () => ({
     runs: (rows() ?? []).length >= RUNS_LIMIT,
-    refused: refused().length >= REFUSED_LIMIT,
+    refused: !rowFilter().runOnly && refused().length >= REFUSED_LIMIT,
   });
   // How many rows of this view arrived since the list was last shown.
   const arrived = createMemo(() => {

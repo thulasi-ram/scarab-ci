@@ -34,7 +34,7 @@ export default function NotFound() {
         </h1>
       </div>
       <p class="page-sub">
-        There is no page at <span class="mono">{location.pathname}</span>. <A href="/">Go to the dashboard</A>
+        There is no page at <span class="mono">{location.pathname}</span>. <A href="/">Go to the dashboard</A>.
       </p>
     </section>
   );
