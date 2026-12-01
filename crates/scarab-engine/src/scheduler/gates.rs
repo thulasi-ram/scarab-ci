@@ -315,9 +315,12 @@ pub async fn note_plugin_gate(
 /// (a gate just resolved). A run that still has only gate waits stays
 /// suspended — it bills no budget — and the next tick reopens it if needed.
 async fn reopen_if_runnable(db: &dyn Db, clock: &dyn Clock, run: &RunId) -> Result<(), RerunError> {
-    if db.run_status(run).await? == Some(RunStatus::Suspended)
-        && !only_waits_outstanding(&db.steps_of_run(run).await?)
-    {
+    if db.run_status(run).await? != Some(RunStatus::Suspended) {
+        return Ok(());
+    }
+    let steps = db.steps_of_run(run).await?;
+    let fork_gates = ForkGates::default().of(db, run, &steps).await?;
+    if !GateHolds::new(&steps, fork_gates).only_waits_outstanding() {
         reopen(db, clock, run, RunStatus::Suspended, RunStatus::Running).await?;
     }
     Ok(())
@@ -440,6 +443,204 @@ impl<'a> NeedsGraph<'a> {
             .iter()
             .filter(|g| seen.contains(g.0.as_str()))
             .collect()
+    }
+}
+
+/// The Run's Fork Run approval gates (ADR-0086 §9), read from its stored IR
+/// at most once per pass, and only for a snapshot with a gate that has not
+/// Succeeded: while every gate has, none holds anything.
+#[derive(Default)]
+pub(super) struct ForkGates(Option<Vec<StepId>>);
+
+impl ForkGates {
+    /// The Fork Run approval gates that can hold a Step of `steps`.
+    pub(super) async fn of(
+        &mut self,
+        db: &dyn Db,
+        run: &RunId,
+        steps: &[StepRun],
+    ) -> Result<Vec<StepId>, DbError> {
+        if !steps
+            .iter()
+            .any(|s| s.is_gate() && s.status != StepStatus::Succeeded)
+        {
+            return Ok(Vec::new());
+        }
+        if self.0.is_none() {
+            let ir = db.run_ir(run).await?;
+            self.0 = Some(
+                ir.map(|ir| fork_run_approval_gate_ids(&ir))
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(self.0.clone().unwrap_or_default())
+    }
+}
+
+/// Where a Step stands behind the Run's Fork Run approval gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ForkHold {
+    /// Every such gate upstream of it has Succeeded, or there is none.
+    Clear,
+    /// One has not Succeeded and was not refused: it waits, is not reached
+    /// yet, or was Skipped as no longer needed, and the next pass puts it
+    /// back to `Pending`.
+    Waits,
+    /// One was refused: rejected, expired, cancelled, or Skipped for a need
+    /// that did not succeed.
+    Refused,
+}
+
+/// What a Run's gates hold, over one snapshot of its Steps. Admission, the
+/// suspend check and [`settle_unneeded_gates`](Scheduler::settle_unneeded_gates)
+/// read it, so a Step one of them counts as held behind a gate, the others
+/// count as held too.
+pub(super) struct GateHolds<'a> {
+    steps: &'a [StepRun],
+    status: HashMap<&'a StepId, StepStatus>,
+    graph: NeedsGraph<'a>,
+    fork_gates: Vec<StepId>,
+    /// The gates Skipped as no longer needed ([`GATE_NO_LONGER_NEEDED`]);
+    /// empty unless [`reading_unneeded`](Self::reading_unneeded) read them.
+    unneeded: std::collections::HashSet<StepId>,
+}
+
+impl<'a> GateHolds<'a> {
+    /// `fork_gates` from [`ForkGates::of`] over the same `steps`.
+    pub(super) fn new(steps: &'a [StepRun], fork_gates: Vec<StepId>) -> Self {
+        GateHolds {
+            steps,
+            status: steps.iter().map(|s| (&s.step, s.status)).collect(),
+            graph: NeedsGraph::of_rows(steps),
+            fork_gates,
+            unneeded: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Also tell a gate Skipped as no longer needed from one that was
+    /// refused, from the event log. The log is read only when a `Pending`
+    /// Step needs a `Skipped` gate or has one upstream: a Step re-armed
+    /// between a pass's settle and its admission.
+    pub(super) async fn reading_unneeded(
+        mut self,
+        db: &dyn Db,
+        run: &RunId,
+    ) -> Result<Self, DbError> {
+        let skipped: Vec<&StepId> = self
+            .steps
+            .iter()
+            .filter(|s| s.is_gate() && s.status == StepStatus::Skipped)
+            .map(|s| &s.step)
+            .collect();
+        let behind_skipped = |s: &&StepRun| {
+            s.needs.iter().any(|n| skipped.contains(&n))
+                || self
+                    .graph
+                    .fork_gates_upstream(&s.step.0, &self.fork_gates)
+                    .into_iter()
+                    .any(|g| skipped.contains(&g))
+        };
+        if !self
+            .steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Pending)
+            .any(|s| behind_skipped(&s))
+        {
+            return Ok(self);
+        }
+        let events = db.events(run).await?;
+        let unneeded = skipped
+            .into_iter()
+            .filter(|g| skipped_as_unneeded(&events, g))
+            .cloned()
+            .collect();
+        self.unneeded = unneeded;
+        Ok(self)
+    }
+
+    fn status(&self, id: &StepId) -> StepStatus {
+        self.status.get(id).copied().unwrap_or(StepStatus::Pending)
+    }
+
+    /// Whether `id` ended without succeeding and was not merely Skipped as
+    /// no longer needed: what needs it will never run.
+    fn refused(&self, id: &StepId) -> bool {
+        let s = self.status(id);
+        s.is_terminal() && s != StepStatus::Succeeded && !self.unneeded.contains(id)
+    }
+
+    /// Whether a need of `step` was refused, so `step` is Skipped.
+    pub(super) fn need_refused(&self, step: &StepRun) -> bool {
+        step.needs.iter().any(|n| self.refused(n))
+    }
+
+    /// Where `step` stands behind the Fork Run approval gates upstream of
+    /// it, through `needs`. Its direct `needs` alone do not say it: a Rerun
+    /// puts a gate back to `Pending` without re-arming every Step behind it.
+    pub(super) fn fork_hold(&self, step: &StepId) -> ForkHold {
+        let up = self.graph.fork_gates_upstream(&step.0, &self.fork_gates);
+        if up.iter().any(|g| self.refused(g)) {
+            ForkHold::Refused
+        } else if up.iter().any(|g| self.status(g) != StepStatus::Succeeded) {
+            ForkHold::Waits
+        } else {
+            ForkHold::Clear
+        }
+    }
+
+    /// The Steps gate `gate` holds: those that need it and, for a Fork Run
+    /// approval gate, every Step it is upstream of.
+    fn held_by(&self, gate: &'a StepId) -> impl Iterator<Item = &'a StepRun> + '_ {
+        let fork = self.fork_gates.contains(gate);
+        self.steps.iter().filter(move |s| {
+            s.needs.contains(gate)
+                || (fork
+                    && !self
+                        .graph
+                        .fork_gates_upstream(&s.step.0, std::slice::from_ref(gate))
+                        .is_empty())
+        })
+    }
+
+    /// Suspend predicate (slice b, criterion 3): the run may suspend iff at
+    /// least one step is **waiting** — a gate that is Pending with every
+    /// need Succeeded — no step is `Ready`/`Running`, and every other
+    /// non-terminal step is held behind a waiting one: transitively, through
+    /// non-terminal `needs`, or by a Fork Run approval gate upstream that
+    /// has not Succeeded ([`fork_hold`](Self::fork_hold), as admission holds
+    /// it). A step held for any other reason — a `uses:` readiness hold, a
+    /// Pending step a dead upstream will Skip next pass — keeps the run
+    /// `Running`: only a gate wait is a near-zero-cost durable wait
+    /// (re-evaluated every pass, Suspended or not).
+    pub(super) fn only_waits_outstanding(&self) -> bool {
+        let steps = self.steps;
+        let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
+        let succeeded = |id: &StepId| self.status(id) == StepStatus::Succeeded;
+        let waiting: std::collections::HashSet<&StepId> = steps
+            .iter()
+            .filter(|s| {
+                s.status == StepStatus::Pending && s.needs.iter().all(succeeded) && s.is_gate()
+            })
+            .map(|s| &s.step)
+            .collect();
+        if waiting.is_empty() {
+            return false;
+        }
+        let mut memo: HashMap<&StepId, bool> = HashMap::new();
+        for s in steps {
+            if s.status.is_terminal() || waiting.contains(&s.step) {
+                continue;
+            }
+            if s.status != StepStatus::Pending {
+                return false; // Ready or Running: real work is in flight.
+            }
+            if !behind_waiting_gate(&s.step, &by_id, &waiting, &mut memo)
+                && self.fork_hold(&s.step) != ForkHold::Waits
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -781,39 +982,6 @@ fn skipped_as_unneeded(events: &[EventKind], step: &StepId) -> bool {
     false
 }
 
-/// Suspend predicate (slice b, criterion 3): the run may suspend iff at least
-/// one step is **waiting** — a gate that is Pending with every need
-/// Succeeded — no step is `Ready`/`Running`, and every other non-terminal
-/// step is transitively behind a waiting one. A step held for any other
-/// reason — a `uses:` readiness hold, a Pending step a dead upstream will
-/// Skip next pass — keeps the run `Running`: only a gate wait is a
-/// near-zero-cost durable wait (re-evaluated every pass, Suspended or not).
-pub(super) fn only_waits_outstanding(steps: &[StepRun]) -> bool {
-    let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
-    let succeeded = |id: &StepId| by_id.get(id).map(|s| s.status) == Some(StepStatus::Succeeded);
-    let waiting: std::collections::HashSet<&StepId> = steps
-        .iter()
-        .filter(|s| s.status == StepStatus::Pending && s.needs.iter().all(succeeded) && s.is_gate())
-        .map(|s| &s.step)
-        .collect();
-    if waiting.is_empty() {
-        return false;
-    }
-    let mut memo: HashMap<&StepId, bool> = HashMap::new();
-    for s in steps {
-        if s.status.is_terminal() || waiting.contains(&s.step) {
-            continue;
-        }
-        if s.status != StepStatus::Pending {
-            return false; // Ready or Running: real work is in flight.
-        }
-        if !behind_waiting_gate(&s.step, &by_id, &waiting, &mut memo) {
-            return false;
-        }
-    }
-    true
-}
-
 /// Is `id` transitively behind a waiting gate — some need is one, or is a
 /// non-terminal step that itself is? Memoised; a (never-valid) cycle reads as
 /// "not behind", which keeps the run Running rather than wrongly suspending.
@@ -1088,36 +1256,50 @@ impl<'a> Scheduler<'a> {
 
     /// Gates whose verdict can no longer change the Run (git-bug 2c37802).
     ///
+    /// The Steps a gate holds are those that need it and, for a Fork Run
+    /// approval gate, every Step it is upstream of ([`GateHolds`]): a Rerun
+    /// re-arms that gate without re-arming a Step on another branch behind
+    /// it, which waits for the gate all the same.
+    ///
     /// - In a Run that already has a failure (a Step `Failed` or
     ///   `Cancelled`), a `Pending` gate (waiting, or not yet reached) with at
-    ///   least one dependent, all of them terminal, ends `Skipped` with the
-    ///   reason [`GATE_NO_LONGER_NEEDED`]; its open wait, if any, is closed
-    ///   `Cancelled`. No approval can matter, so the Run settles Failed at
-    ///   once. A leaf gate (no dependents) keeps waiting: its verdict is the
-    ///   Run's outcome. So does a gate whose dependents are terminal only
+    ///   least one dependent, every Step it holds terminal, ends `Skipped`
+    ///   with the reason [`GATE_NO_LONGER_NEEDED`]; its open wait, if any, is
+    ///   closed `Cancelled`. No approval can matter, so the Run settles Failed
+    ///   at once. A leaf gate (no dependents) keeps waiting: its verdict is
+    ///   the Run's outcome. So does a gate whose dependents are terminal only
     ///   because `when:` excluded them, in a Run with no failure: it is a
     ///   sign-off, and someone is asked (git-bug 0130969).
-    /// - A gate skipped that way goes back to `Pending` once a dependent is
-    ///   no longer terminal (a rerun of the failed sibling re-armed it), so
-    ///   the dependent waits on the gate again instead of being skipped for
-    ///   a gate nobody refused. A gate `Skipped` for any other reason (a dead
-    ///   upstream, a `when:` exclusion) is left alone.
-    pub(super) async fn settle_unneeded_gates(&self, run: &RunId) -> Result<(), SchedulerError> {
+    /// - A gate skipped that way goes back to `Pending` once a Step it holds
+    ///   is no longer terminal (a rerun of the failed sibling re-armed it),
+    ///   so the Step waits on the gate again instead of being skipped for a
+    ///   gate nobody refused; admission holds it meanwhile
+    ///   ([`GateHolds::need_refused`]). A gate `Skipped` for any other reason
+    ///   (a dead upstream, a `when:` exclusion) is left alone.
+    pub(super) async fn settle_unneeded_gates(
+        &self,
+        run: &RunId,
+        fork_gates: &mut ForkGates,
+    ) -> Result<(), SchedulerError> {
         let steps = self.db.steps_of_run(run).await?;
-        if !steps.iter().any(StepRun::is_gate) {
+        if !steps
+            .iter()
+            .any(|s| s.is_gate() && matches!(s.status, StepStatus::Pending | StepStatus::Skipped))
+        {
             return Ok(());
         }
+        let holds = GateHolds::new(&steps, fork_gates.of(self.db, run, &steps).await?);
         let run_has_failure = steps
             .iter()
             .any(|s| matches!(s.status, StepStatus::Failed | StepStatus::Cancelled));
         let mut events: Option<Vec<EventKind>> = None;
-        for gate in steps.iter().filter(|s| s.is_gate()) {
-            let mut dependents = steps.iter().filter(|s| s.needs.contains(&gate.step));
-            let Some(first) = dependents.next() else {
+        for gate in steps.iter().filter(|s| {
+            s.is_gate() && matches!(s.status, StepStatus::Pending | StepStatus::Skipped)
+        }) {
+            if !steps.iter().any(|s| s.needs.contains(&gate.step)) {
                 continue; // a leaf gate: its verdict is the outcome
-            };
-            let all_finished =
-                first.status.is_terminal() && dependents.all(|d| d.status.is_terminal());
+            }
+            let all_finished = holds.held_by(&gate.step).all(|d| d.status.is_terminal());
             match gate.status {
                 StepStatus::Pending if all_finished && run_has_failure => {
                     let now = self.clock.now().await;

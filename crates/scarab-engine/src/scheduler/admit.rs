@@ -1,7 +1,7 @@
 //! Admission: starting a pending Run, promoting steps whose needs are met, and
 //! claiming ready steps with a launch intent.
 
-use super::gates::{fork_run_approval_gate_ids, only_waits_outstanding, NeedsGraph};
+use super::gates::{ForkGates, ForkHold, GateHolds};
 use super::services::current_service_take;
 use super::*;
 
@@ -93,11 +93,14 @@ impl<'a> Scheduler<'a> {
         // own timer / `gate_expires_after`. Before any promotion, so a gate
         // that resolves now unblocks (or Skips) its dependents this same pass.
         self.evaluate_waiting_gates(leader, run).await?;
+        // The Run's Fork Run approval gates (ADR-0086 §9), read from its IR
+        // at most once in this pass, and only while a gate has not Succeeded.
+        let mut fork_gates = ForkGates::default();
         // A gate whose dependents have all finished can no longer change the
         // Run's outcome: it ends Skipped, so the Run settles now rather than
         // suspending on it. Before the suspend check below, which would
         // otherwise return early on that very wait.
-        self.settle_unneeded_gates(run).await?;
+        self.settle_unneeded_gates(run, &mut fork_gates).await?;
 
         // A suspended run is one whose only outstanding work is gate waits.
         // It reopens as soon as that stops being true — a gate resolved, a
@@ -105,7 +108,8 @@ impl<'a> Scheduler<'a> {
         // pass.
         if status == RunStatus::Suspended {
             let steps = self.db.steps_of_run(run).await?;
-            if only_waits_outstanding(&steps) {
+            let gates = fork_gates.of(self.db, run, &steps).await?;
+            if GateHolds::new(&steps, gates).only_waits_outstanding() {
                 return Ok(());
             }
             self.transition_run(run, RunStatus::Suspended, RunStatus::Running)
@@ -135,25 +139,15 @@ impl<'a> Scheduler<'a> {
                 .iter()
                 .all(|d| status_by_id.get(d).copied() == Some(StepStatus::Succeeded))
         };
-        let dep_dead = |step: &StepRun| {
-            step.needs.iter().any(|d| {
-                let s = status_by_id.get(d).copied().unwrap_or(StepStatus::Pending);
-                s.is_terminal() && s != StepStatus::Succeeded
-            })
-        };
-
-        // The Run's Fork Run approval gates (ADR-0086 §9), read from its IR
-        // only when it has a gate at all.
-        let fork_gates = if steps.iter().any(StepRun::is_gate) {
-            self.db
-                .run_ir(run)
-                .await?
-                .map(|ir| fork_run_approval_gate_ids(&ir))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let graph = NeedsGraph::of_rows(&steps);
+        // What the gates hold in this snapshot: the same rule the suspend
+        // check and `settle_unneeded_gates` read. A need that is a gate
+        // Skipped as no longer needed is not dead: a Rerun re-armed a Step
+        // behind it after this pass's settle, and the next pass puts the
+        // gate back to Pending.
+        let holds = GateHolds::new(&steps, fork_gates.of(self.db, run, &steps).await?)
+            .reading_unneeded(self.db, run)
+            .await?;
+        let dep_dead = |step: &StepRun| holds.need_refused(step);
 
         // Gate pre-pass (ADR-0008): a waiting gate no longer suspends the whole
         // run — it holds only the steps that need it (they stay Pending because
@@ -212,24 +206,17 @@ impl<'a> Scheduler<'a> {
             }
             // Behind a Fork Run approval gate a Step starts only while every
             // such gate upstream of it has Succeeded, and is Skipped once one
-            // has ended otherwise, as the shared-service hold reads it. Its
-            // own `needs` can be met while such a gate waits again: a Rerun
+            // was refused, as the shared-service hold reads it. Its own
+            // `needs` can be met while such a gate waits again: a Rerun
             // re-arms the gate and the path to its own cascade, not a Step
             // on another branch that has not run yet.
-            let upstream: Vec<StepStatus> = graph
-                .fork_gates_upstream(&step.step.0, &fork_gates)
-                .into_iter()
-                .map(|g| status_by_id.get(g).copied().unwrap_or(StepStatus::Pending))
-                .collect();
-            if upstream
-                .iter()
-                .any(|g| g.is_terminal() && *g != StepStatus::Succeeded)
-            {
+            let hold = holds.fork_hold(&step.step);
+            if hold == ForkHold::Refused {
                 self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
                     .await?;
                 continue;
             }
-            let gate_waits = upstream.iter().any(|g| *g != StepStatus::Succeeded);
+            let gate_waits = hold == ForkHold::Waits;
             if deps_satisfied(step) && !gate_waits {
                 // Shared-service readiness gate (ADR-0058): a step that `uses:` a
                 // service waits until that service is ready — a durable suspend,
@@ -237,7 +224,10 @@ impl<'a> Scheduler<'a> {
                 // `uses:` never waits. Fail-closed: a service that is `Failed` —
                 // whether it never came up (startup ready-timeout) or died after
                 // being healthy (mid-run death) — fails its opt-in steps with an
-                // unbound-dependency diagnostic.
+                // unbound-dependency diagnostic. So does one of the current Take
+                // that was torn down: nothing launches it again in this Take
+                // (a Retry whose check ran before the settled Run's teardown
+                // landed; only a Rerun births new ones).
                 let uses = self
                     .db
                     .step_spec(run, &step.step)
@@ -245,22 +235,28 @@ impl<'a> Scheduler<'a> {
                     .map(|s| s.uses)
                     .unwrap_or_default();
                 if !uses.is_empty() {
-                    let failed: Vec<&str> = uses
-                        .iter()
-                        .filter(|n| {
-                            service_status.get(n.as_str()) == Some(&crate::ServiceStatus::Failed)
-                        })
-                        .map(String::as_str)
-                        .collect();
-                    if !failed.is_empty() {
-                        let reason = format!(
-                            "unbound dependency: shared service(s) {} never became ready",
-                            failed
-                                .iter()
-                                .map(|s| format!("`{s}`"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
+                    let named = |status: crate::ServiceStatus| {
+                        uses.iter()
+                            .filter(|n| service_status.get(n.as_str()) == Some(&status))
+                            .map(|n| format!("`{n}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    let (failed, torn_down) = (
+                        named(crate::ServiceStatus::Failed),
+                        named(crate::ServiceStatus::TornDown),
+                    );
+                    if !failed.is_empty() || !torn_down.is_empty() {
+                        let mut why = Vec::new();
+                        if !failed.is_empty() {
+                            why.push(format!("shared service(s) {failed} never became ready"));
+                        }
+                        if !torn_down.is_empty() {
+                            why.push(format!(
+                                "shared service(s) {torn_down} were torn down; a Rerun starts new ones"
+                            ));
+                        }
+                        let reason = format!("unbound dependency: {}", why.join("; "));
                         self.transition_step_with(
                             run,
                             &step.step,
@@ -387,7 +383,12 @@ impl<'a> Scheduler<'a> {
         let any_pending_gate = steps
             .iter()
             .any(|s| s.is_gate() && s.status == StepStatus::Pending);
-        if any_pending_gate && only_waits_outstanding(&self.db.steps_of_run(run).await?) {
+        if !any_pending_gate {
+            return Ok(());
+        }
+        let now_steps = self.db.steps_of_run(run).await?;
+        let gates = fork_gates.of(self.db, run, &now_steps).await?;
+        if GateHolds::new(&now_steps, gates).only_waits_outstanding() {
             self.transition_run(run, RunStatus::Running, RunStatus::Suspended)
                 .await?;
         }

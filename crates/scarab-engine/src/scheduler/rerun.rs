@@ -301,12 +301,14 @@ async fn plan_rerun_over(
     // The target itself is re-armed (a `when:`-excluded target is refused
     // before this); behind a Step that stays Skipped, the scheduler skips it
     // again, and it re-arms no gate: the gate re-arms only in front of a Step
-    // that can run. A Run without such a gate re-arms as before.
-    let stays_skipped = if run_fork_gates.is_empty() {
-        std::collections::HashSet::new()
-    } else {
-        skipped_by_when(steps, &when_excluded(&db.events(run).await?))
-    };
+    // that can run. A Run without such a gate re-arms as before. Only a
+    // `Skipped` Step can stay Skipped, so with none the journal is not read.
+    let stays_skipped =
+        if run_fork_gates.is_empty() || !steps.iter().any(|s| s.status == StepStatus::Skipped) {
+            std::collections::HashSet::new()
+        } else {
+            skipped_by_when(steps, &when_excluded(&db.events(run).await?))
+        };
     invalid.retain(|s| s == target || !stays_skipped.contains(s));
     widened.retain(|s| invalid.contains(s));
     let behind_skipped: std::collections::HashSet<StepId> = stays_skipped
