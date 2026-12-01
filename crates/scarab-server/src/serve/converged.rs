@@ -17,8 +17,10 @@ use scarab_engine::{
 };
 use scarab_forge::ForgePort;
 
-use crate::base::health::DriverHealth;
-use crate::{InfraObserver, LogTailer};
+use crate::exec::infra_observer::{live_fences, InfraObserver};
+use crate::exec::log_tail::LogTailer;
+use crate::logs::LogService;
+use crate::state::health::DriverHealth;
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a
 /// live log tail is running for every in-flight step (if a `tailer` is wired),
@@ -215,7 +217,7 @@ async fn observe_infra(db: &Arc<dyn Db>, observer: &InfraObserver) -> Result<(),
             }
         }
     }
-    if let Err(e) = observer.retire(&crate::live_fences(&live)).await {
+    if let Err(e) = observer.retire(&live_fences(&live)).await {
         tracing::warn!(error = %e, "retiring infra observations failed");
     }
     Ok(())
@@ -266,7 +268,7 @@ pub fn spawn_driver(
     executor: Arc<dyn Executor>,
     snapshots: Option<Arc<dyn WorkspaceSnapshots>>,
     forge: Option<Arc<dyn ForgePort>>,
-    logs: Option<Arc<crate::LogService>>,
+    logs: Option<Arc<LogService>>,
     owner: String,
     interval: Duration,
     visibility_ms: i64,

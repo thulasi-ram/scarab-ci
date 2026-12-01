@@ -13,13 +13,13 @@ use axum::response::{IntoResponse, Response};
 use scarab_identity::{PrincipalToken, PrincipalTokenKind};
 use scarab_plugin::InstallationState;
 
-use crate::base::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::base::error::ApiError;
 use crate::plugin::endpoint::{
     matched_endpoint_operations, parse_json_without_duplicate_keys,
     protected_resource_metadata_url, ENDPOINT_CONNECT_TIMEOUT, ENDPOINT_REQUEST_TIMEOUT,
     HANDLE_HEARTBEAT_INTERVAL, MAX_ENDPOINT_REQUEST_BYTES, MAX_ENDPOINT_RESPONSE_BYTES,
 };
+use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::plugin::state::PluginState;
 
 /// The client every endpoint request goes through: no redirects, no proxy,

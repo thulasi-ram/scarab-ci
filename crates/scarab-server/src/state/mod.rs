@@ -14,17 +14,19 @@ use axum::extract::FromRef;
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::error::ApiError;
-use crate::base::health::DriverHealth;
 use crate::base::{connections_config, library_fetch, oauth, oidc, people};
 use crate::govern::state::GovernState;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
 use crate::launch::ports::LaunchPorts;
 use crate::logs::LogService;
 use crate::plugin::state::PluginState;
+use crate::state::health::DriverHealth;
 use crate::step_up::state::StepUpState;
 use crate::{auth, plugin, step_up};
 
-mod extract;
+/// The converged driver's health, which `/livez` reads.
+pub mod health;
+pub mod step_path;
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -985,7 +987,7 @@ impl FromRef<AppState> for PluginState {
 }
 
 /// Write every call this process has counted and not yet stored
-/// ([`ApiTokenUses::flush`]). The server binary calls this every minute and
+/// ([`ApiTokenUses::flush`](crate::auth::tokens::ApiTokenUses::flush)). The server binary calls this every minute and
 /// at shutdown.
 pub async fn flush_api_token_uses(st: &AppState) {
     st.api_token_uses.flush(st.api_tokens.as_deref()).await;

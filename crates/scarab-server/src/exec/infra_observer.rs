@@ -1,6 +1,6 @@
 //! Infra **observer** (ADR-0068): narrate why a launched step has no logs yet.
 //!
-//! A step's log stream is its Pod's stdout ([`crate::LogTailer`], ADR-0013). That
+//! A step's log stream is its Pod's stdout ([`crate::exec::log_tail::LogTailer`], ADR-0013). That
 //! is empty by construction for the failures an operator most needs to see: a Pod
 //! that cannot be scheduled, an image that will not pull, a volume that never
 //! mounts. The Pod never runs, so it never prints, so the Logs pane says "no

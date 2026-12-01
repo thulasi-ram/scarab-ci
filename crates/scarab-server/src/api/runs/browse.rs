@@ -194,7 +194,7 @@ pub struct AttemptQuery {
 pub(crate) async fn get_step_results(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<AttemptQuery>,
 ) -> Result<Json<Vec<StepResultDto>>, ApiError> {
     let run = RunId(id);
@@ -256,7 +256,7 @@ pub struct ConsumedDto {
 pub(crate) async fn get_attempt_consumed(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<AttemptQuery>,
 ) -> Result<Json<ConsumedDto>, ApiError> {
     let run = RunId(id);
@@ -406,7 +406,7 @@ async fn step_snapshot_root(
 pub(crate) async fn list_workspace(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<WorkspacePathQuery>,
 ) -> Result<Json<WorkspaceListing>, ApiError> {
     use scarab_storage::TreeTarget;
@@ -495,7 +495,7 @@ pub(crate) async fn list_workspace(
 pub(crate) async fn get_workspace_file(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<WorkspacePathQuery>,
 ) -> Result<Response, ApiError> {
     use scarab_storage::TreeTarget;

@@ -69,7 +69,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
 pub(crate) async fn rerun_step(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
@@ -135,7 +135,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
 pub(crate) async fn retry_step(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<(StatusCode, Json<RerunPlanResponse>), ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
@@ -291,7 +291,7 @@ pub struct ExpiredInputDto {
 pub(crate) async fn rerun_plan(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<Json<RerunPlanResponse>, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;

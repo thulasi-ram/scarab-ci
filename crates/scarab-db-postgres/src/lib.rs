@@ -1055,22 +1055,11 @@ fn scope_cols(scope: &scarab_identity::Scope) -> (&str, &str) {
 }
 
 pub(crate) fn role_str(role: scarab_identity::Role) -> &'static str {
-    match role {
-        scarab_identity::Role::Viewer => "viewer",
-        scarab_identity::Role::Member => "member",
-        scarab_identity::Role::Admin => "admin",
-        scarab_identity::Role::Owner => "owner",
-    }
+    role.as_str()
 }
 
 pub(crate) fn role_from_str(s: &str) -> Option<scarab_identity::Role> {
-    Some(match s {
-        "viewer" => scarab_identity::Role::Viewer,
-        "member" => scarab_identity::Role::Member,
-        "admin" => scarab_identity::Role::Admin,
-        "owner" => scarab_identity::Role::Owner,
-        _ => return None,
-    })
+    scarab_identity::Role::parse(s)
 }
 
 pub(crate) fn identity_err(e: sqlx::Error) -> scarab_identity::IdentityError {

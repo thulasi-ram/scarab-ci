@@ -449,10 +449,6 @@ pub(crate) async fn security_events(
     Ok(Json(page(&st, filter_of(&q)?).await?))
 }
 
-fn role_name(r: Role) -> String {
-    format!("{r:?}").to_lowercase()
-}
-
 /// The Org's admins: Admin/Owner bindings on the Org scope — plus, for a
 /// global caller only, the bootstrap owners entries. Who the install's
 /// owners are, and which of them hold no passkey, is install posture: an Org
@@ -518,7 +514,7 @@ pub(crate) async fn org_security_summary(
     let Some(svc) = st.step_up.service() else {
         return Ok(Json(OrgSecuritySummary {
             enforced: false,
-            caller_role: role.map(role_name),
+            caller_role: role.map(|r| r.as_str().to_string()),
             admins_without_passkey: vec![],
             admins_total,
             unresolved_owner_entries,
@@ -561,7 +557,7 @@ pub(crate) async fn org_security_summary(
     let pending_requests = svc.pending_requests_in(&org, now).await?;
     Ok(Json(OrgSecuritySummary {
         enforced: true,
-        caller_role: role.map(role_name),
+        caller_role: role.map(|r| r.as_str().to_string()),
         admins_without_passkey,
         admins_total,
         unresolved_owner_entries,

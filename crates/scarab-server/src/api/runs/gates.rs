@@ -73,7 +73,7 @@ pub(crate) async fn approve_gate(
     State(st): State<AppState>,
     Extension(guard): Extension<crate::step_up::GuardCtx>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
@@ -514,7 +514,7 @@ pub(crate) async fn approve_gate(
 pub(crate) async fn reject_gate(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
@@ -612,7 +612,7 @@ impl Default for ExternalGateVerdict {
 pub(crate) async fn release_gate_external(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     // A plugin answering one of its own gates (ADR-0076 §7) presents its

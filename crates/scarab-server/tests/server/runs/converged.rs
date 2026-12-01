@@ -12,7 +12,7 @@ use tower::ServiceExt;
 
 use scarab_engine::ports::ExecState;
 use scarab_engine::{Clock, Db, Executor, RunId, RunStatus};
-use scarab_server::base::health::DriverHealth;
+use scarab_server::state::health::DriverHealth;
 use scarab_server::{converged, router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};
 

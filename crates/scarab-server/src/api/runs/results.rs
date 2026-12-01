@@ -52,7 +52,7 @@ pub fn results_token_message(run: &str, step: &str, attempt: &str) -> String {
 pub(crate) async fn ingest_step_results(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Json(results): Json<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<StatusCode, ApiError> {
     // A Step's results are its own output: a NUL in one is replaced, not

@@ -106,7 +106,7 @@ pub(crate) struct StepLogsQuery {
 pub(crate) async fn get_step_logs(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<StepLogsQuery>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
@@ -309,7 +309,7 @@ async fn raw_log_response(
 pub(crate) async fn get_step_logs_raw(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<RawLogsQuery>,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);

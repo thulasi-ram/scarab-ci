@@ -16,6 +16,26 @@ shallow-module scarab_forge
 # construction. Its helpers are already private.
 shallow-module scarab_server::api::auth
 
+# Authentication: every handler authenticates and authorizes through it
+# (authenticate, authorize_scoped, the Caller and what it may do), and the
+# login, token and identity handlers read the session, token-use and role
+# helpers. The interface is what handlers need by construction; what it
+# hides (preset callers, token liveness, the CSRF and session checks) stays
+# private.
+shallow-module scarab_server::auth
+
+# Governance rules: each function is one rule a caller applies at its own
+# point (Run admission and launch, a gate release, an Environment or library
+# write in api/), so most are used from outside by construction now that the
+# handlers live in api/. Deepening it (one entry point per decision rather
+# than per rule) is a separate change.
+shallow-module scarab_server::govern
+
+# The composition root: AppState's constructor, the accessors the handlers
+# read and the slices it hands each domain. main.rs, the tests and the
+# handlers use them by construction.
+shallow-module scarab_server::state
+
 # The two implementations of the engine's Db port (164 methods): Postgres and
 # the in-memory fake. A trait impl is one block and cannot span files, so each
 # file holds the whole port. Shrinking them means splitting the Db trait, a

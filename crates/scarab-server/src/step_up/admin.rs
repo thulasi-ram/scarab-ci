@@ -230,16 +230,10 @@ pub async fn grant_role(
     operator: &OperatorInfo,
     now_ms: i64,
 ) -> Result<OperatorGrant, String> {
-    let role = match role {
-        "viewer" => Role::Viewer,
-        "member" => Role::Member,
-        "admin" => Role::Admin,
-        "owner" => Role::Owner,
-        other => {
-            return Err(format!(
-                "unknown role `{other}` (want viewer, member, admin or owner)"
-            ))
-        }
+    let Some(role) = Role::parse(role) else {
+        return Err(format!(
+            "unknown role `{role}` (want viewer, member, admin or owner)"
+        ));
     };
     if let Some(problem) = crate::base::orgs::org_name_problem(org) {
         return Err(problem);
@@ -285,12 +279,7 @@ pub async fn grant_role(
             rows: existing,
         });
     }
-    let name = |r: Role| match r {
-        Role::Viewer => "viewer",
-        Role::Member => "member",
-        Role::Admin => "admin",
-        Role::Owner => "owner",
-    };
+    let name = Role::as_str;
     let previous = existing.into_iter().find(|r| r.project.is_empty());
     if let Some(p) = &previous {
         if p.role.as_deref() == Some(name(role)) && p.origin == "native" {

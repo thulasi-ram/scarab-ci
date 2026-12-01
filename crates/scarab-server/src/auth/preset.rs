@@ -3,11 +3,13 @@
 //! one caller:
 //!
 //! - the route's ApiOperation ([`with_route_operation`]), set by the step-up
-//!   guard around every routed request;
+//!   guard (`api::step_up::guard::guard_with`) around every routed request;
 //! - a replayed StepUpConfirmationRequest's credential ([`replaying`]), set
-//!   by the step-up confirm endpoint around its replay (ADR-0073 §6);
+//!   by `step_up::requests::replay`, which the step-up confirm endpoint
+//!   calls around its replay (ADR-0073 §6);
 //! - a PluginApi call's DelegatedCallerHandle ([`delegating`]), set by the
-//!   PluginApi middleware once it has checked the handle (ADR-0086 §4).
+//!   PluginApi middleware (`api::plugin::api::authenticate_delegated_call`)
+//!   once it has checked the handle (ADR-0086 §4).
 //!
 //! `authenticate` reads them: a delegated call first, then a replay, and
 //! only then the request's headers. The callers are built here, from the
@@ -36,7 +38,7 @@ pub(crate) struct RouteOperation {
 tokio::task_local! {
     /// The ApiOperation of the route the current request matched (ADR-0086
     /// §5), set by [`with_route_operation`] — which only the step-up
-    /// guard's `guard_with` calls — around the whole request: what
+    /// guard's `api::step_up::guard::guard_with` calls — around the whole request: what
     /// `authenticate` checks a token's operation list against. `None` when
     /// the request matched no route of the table.
     static ROUTE_OPERATION: Option<RouteOperation>;
@@ -50,7 +52,7 @@ pub(super) fn route_operation() -> Option<RouteOperation> {
 }
 
 /// Run one request with its route's ApiOperation set ([`route_operation`]).
-/// The step-up guard's `guard_with` is its one caller.
+/// The step-up guard's `api::step_up::guard::guard_with` is its one caller.
 pub(crate) async fn with_route_operation<F: Future>(
     operation: Option<RouteOperation>,
     request: F,
@@ -223,7 +225,7 @@ pub(crate) struct DelegatedCall {
 
 tokio::task_local! {
     /// Set by [`delegating`] — which only the PluginApi middleware,
-    /// `plugin::api::authenticate_delegated_call`, calls — around one
+    /// `api::plugin::api::authenticate_delegated_call`, calls — around one
     /// PluginApi call, and nowhere else. No header, body or route can set it.
     static DELEGATED_CALL: Arc<DelegatedCall>;
 }

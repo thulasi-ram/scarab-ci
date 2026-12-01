@@ -20,10 +20,10 @@ use scarab_identity::{
 };
 use scarab_plugin::{InstallationState, PluginInstallation};
 
-use crate::base::endpoint_address::{
+use crate::base::error::ApiError;
+use crate::plugin::endpoint_address::{
     canonical_endpoint_url, endpoint_registration, parse_resource,
 };
-use crate::base::error::ApiError;
 use crate::plugin::oauth_server::{
     check_client_metadata, client_id_host, pkce_s256_challenge, pkce_shaped, refresh_secret,
     verify_refresh_secret, MAX_CLIENT_METADATA_BYTES,
@@ -422,7 +422,7 @@ pub(crate) async fn describe_authorization_request(
         endpoint_path: c.endpoint_path,
         resource: p.resource,
         operations,
-        role: crate::auth::roles::role_name(c.role).to_string(),
+        role: c.role.as_str().to_string(),
     }))
 }
 
@@ -1034,7 +1034,7 @@ pub(crate) async fn list_connected_apps(
                 ends_at: g
                     .expires_at
                     .min(g.last_used_at + OAUTH_GRANT_IDLE_LIFETIME_MS),
-                role: crate::auth::roles::role_name(g.role).to_string(),
+                role: g.role.as_str().to_string(),
                 id: g.id,
                 client_host: g.client_host,
                 client_id: g.client_id,

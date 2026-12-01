@@ -279,6 +279,11 @@ impl BrokerProxy {
         (proxy, drain)
     }
 
+    /// Now, by the proxy's clock: what its journal rows are stamped with.
+    async fn now_ms(&self) -> i64 {
+        self.clock.now().await.0
+    }
+
     /// The broker-wide permit first, so a request the broker is too busy
     /// for spends none of its installation's budget.
     fn try_permit(&self, installation_id: &str) -> Result<ProxyPermit, Limit> {
@@ -465,7 +470,7 @@ pub(crate) async fn take_permit(
         slot,
         method,
         &path,
-        proxy.clock.now().await.0,
+        proxy.now_ms().await,
         started,
     );
     let refusal = match limit {
@@ -541,7 +546,7 @@ pub(crate) async fn proxy(
     req: Request,
 ) -> Response {
     let started = Instant::now();
-    let started_at = proxy.clock.now().await.0;
+    let started_at = proxy.now_ms().await;
     let Some((slot_raw, raw_path)) = split_connection_path(req.uri().path()) else {
         return (StatusCode::NOT_FOUND, "no such broker route").into_response();
     };

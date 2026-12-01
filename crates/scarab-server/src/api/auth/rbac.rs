@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
-use crate::auth::roles::{parse_role, role_name};
 use crate::base::error::ApiError;
 use crate::base::orgs::{note_org, resolve_typed_subject};
 use crate::base::people;
@@ -114,7 +113,7 @@ fn binding_dto(
             }
             .to_string()
         }),
-        role: role_name(b.role).to_string(),
+        role: b.role.as_str().to_string(),
         project: match b.scope {
             scarab_identity::Scope::Org(_) => String::new(),
             scarab_identity::Scope::Project { name, .. } => name,
@@ -203,7 +202,7 @@ pub(crate) async fn put_binding(
             Some(name) => scarab_identity::Scope::Project { org, name },
             None => org_scope,
         },
-        role: parse_role(&req.role)?,
+        role: crate::api::auth::parse_role_name(&req.role)?,
     };
     note_org(st.connections.as_deref(), binding.scope.org()).await?;
     rbac.grant(&binding, scarab_identity::BindingOrigin::Native)

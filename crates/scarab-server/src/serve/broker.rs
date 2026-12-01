@@ -142,14 +142,19 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             |State(st): State<AppState>, req: Request, next: Next| {
-                crate::api::step_up::guard::guard(crate::route_table(), st, req, next)
+                crate::api::step_up::guard::guard(
+                    crate::serve::routes::route_table(),
+                    st,
+                    req,
+                    next,
+                )
             },
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             |State(st): State<crate::plugin::state::PluginState>, req: Request, next: Next| {
                 crate::api::plugin::api::authenticate_delegated_call(
-                    crate::route_table(),
+                    crate::serve::routes::route_table(),
                     st,
                     req,
                     next,

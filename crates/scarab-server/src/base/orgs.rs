@@ -1,6 +1,14 @@
 //! Org names and scopes: which org names are reserved or malformed, the RBAC
 //! scope of an org or a repo, a typed subject resolved to a Principal, and a
 //! secret-store error as an API error.
+//!
+//! Org names Scarab keeps for itself ([`is_reserved_org`]): every
+//! `_`-prefixed name. Its own credential scopes live there —
+//! [`FORGE_CREDENTIALS_ORG`] and
+//! [`crate::plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no
+//! Project is homed in one (it would inherit those secrets; the registry's
+//! `bind_repo` refuses it on every path), no plugin is installed into one,
+//! and `/v1/secrets` reaches only `_forge` among them (git-bug 97223c7).
 
 use scarab_engine::DbError;
 

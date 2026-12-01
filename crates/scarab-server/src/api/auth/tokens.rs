@@ -17,7 +17,6 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::auth::roles::live_role_in;
-use crate::auth::roles::{parse_role, role_name};
 use crate::auth::tokens::token_owner_roles;
 use crate::auth::{authenticate, authorize_scoped, Caller};
 use crate::base::error::ApiError;
@@ -141,7 +140,7 @@ impl From<scarab_identity::ApiToken> for ApiTokenDto {
             owner_subject: t.owner_subject,
             org,
             project,
-            role: role_name(t.role).to_string(),
+            role: t.role.as_str().to_string(),
             created_by: t.created_by,
             created_at: t.created_at,
             expires_at: t.expires_at,
@@ -286,7 +285,7 @@ async fn mint_personal_token(
             scarab_identity::MAX_API_TOKEN_DAYS
         )));
     }
-    let role = parse_role(&req.role)?;
+    let role = crate::api::auth::parse_role_name(&req.role)?;
     let operations = token_operation_list(req.operations)?;
 
     // Least privilege, enforced at mint: the grant may not exceed what the
@@ -312,8 +311,8 @@ async fn mint_personal_token(
         Some(held) => {
             return Err(ApiError::BadRequest(format!(
                 "cannot mint a `{}` token: you hold `{}` in this scope, and a token may not exceed its minter",
-                role_name(role),
-                role_name(held)
+                role.as_str(),
+                held.as_str()
             )))
         }
         // Someone whose session snapshot administers everything (the C1

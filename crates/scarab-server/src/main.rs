@@ -19,8 +19,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::{Clock, Db, Executor};
 use scarab_executor_k8s::{K8sExecutor, PlacementConfig, ResultsEgress, WorkspaceFetch};
 use scarab_executor_local::LocalExecutor;
-use scarab_server::base::health::DriverHealth;
 use scarab_server::config::{Cli, Config, ExecutorKind, Role, StepUpMode, StoreConfig};
+use scarab_server::state::health::DriverHealth;
 use scarab_server::{
     converged, router, AppState, LogService, SecretInjectingExecutor, SystemClock,
 };

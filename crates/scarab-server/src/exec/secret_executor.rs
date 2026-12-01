@@ -36,7 +36,7 @@ use scarab_engine::ports::{ExecHandle, ExecState, Executor, LogChunks};
 use scarab_engine::{Db, ExecError, StepRun, StepSpec};
 use scarab_secrets::{SecretProvider, SecretScope};
 
-use crate::LogService;
+use crate::logs::LogService;
 
 /// Wraps an [`Executor`], resolving a step's declared secrets at launch
 /// time — and, when the OIDC issuer is configured, minting the

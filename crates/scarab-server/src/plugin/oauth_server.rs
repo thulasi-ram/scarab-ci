@@ -14,7 +14,7 @@
 //!   method, and `redirect_uri` must be one of its `redirect_uris` exactly.
 //!   There is no client registration endpoint.
 //! - **The resource** (RFC 8707) is one endpoint's canonical URL
-//!   ([`crate::base::endpoint_address::canonical_endpoint_url`]); the token's
+//!   ([`crate::plugin::endpoint_address::canonical_endpoint_url`]); the token's
 //!   audience is that URL, and the endpoint accepts it nowhere else.
 //! - **Consent** is a person in a browser session confirming with a passkey,
 //!   every time (`oauth.consent` is an always-ask crown jewel), with the
@@ -24,7 +24,7 @@
 //!   delegable list ([`crate::step_up::ops::delegable`]) and to what the
 //!   person ticked. The token's role ceiling is the person's role in the org
 //!   at consent; their live role still caps it on every call.
-//! - **Codes** are single use, live [`OAUTH_AUTHORIZATION_CODE_LIFETIME_MS`],
+//! - **Codes** are single use, live [`OAUTH_AUTHORIZATION_CODE_LIFETIME_MS`](scarab_identity::OAUTH_AUTHORIZATION_CODE_LIFETIME_MS),
 //!   and are bound to the client, the redirect URI, the PKCE challenge and
 //!   the resource.
 //! - **Access tokens** are `oauth` PrincipalTokens (`scarab_oat_`, one
@@ -33,7 +33,7 @@
 //!   <mac>`, the mac an HMAC of the grant id and generation under
 //!   `SCARAB_OAUTH_REFRESH_KEY`, which every replica shares. Using the
 //!   current one moves the grant to the next generation. Using the one
-//!   before it within [`OAUTH_REFRESH_RETRY_WINDOW_MS`] of that move (a
+//!   before it within [`OAUTH_REFRESH_RETRY_WINDOW_MS`](scarab_identity::OAUTH_REFRESH_RETRY_WINDOW_MS) of that move (a
 //!   lost response) gets the same successor, once; a second retry inside
 //!   the window is refused without revoking. Any other reuse revokes the
 //!   grant. Every access token carries its grant's id, so revoking a grant
@@ -163,7 +163,7 @@ pub fn check_client_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::endpoint_address::{canonical_endpoint_url, parse_resource};
+    use crate::plugin::endpoint_address::{canonical_endpoint_url, parse_resource};
 
     const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
