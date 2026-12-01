@@ -946,4 +946,133 @@ mod tests {
             (HashAlgo::Sha256, "not-hex")
         );
     }
+
+    /// An in-memory [`Cas`] that addresses trees by their real canonical hash,
+    /// so two builds of the same tree are the same root.
+    #[derive(Default)]
+    struct MemCas {
+        trees: std::sync::Mutex<std::collections::HashMap<String, Vec<TreeEntry>>>,
+    }
+
+    #[async_trait]
+    impl Cas for MemCas {
+        async fn put_blob(&self, data: &[u8]) -> Result<BlobHash, StorageError> {
+            Ok(BlobHash(sha256_hex(data)))
+        }
+        async fn get_blob(&self, _: &BlobHash) -> Result<Vec<u8>, StorageError> {
+            Err(StorageError::NotFound)
+        }
+        async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {
+            let (hash, _) = canonical_tree(entries.clone())?;
+            self.trees.lock().unwrap().insert(hash.0.clone(), entries);
+            Ok(hash)
+        }
+        async fn tree_entries(&self, hash: &TreeHash) -> Result<Vec<TreeEntry>, StorageError> {
+            self.trees
+                .lock()
+                .unwrap()
+                .get(&hash.0)
+                .cloned()
+                .ok_or(StorageError::NotFound)
+        }
+        async fn materialize(&self, _: &TreeHash, _: &str) -> Result<(), StorageError> {
+            Err(StorageError::NotFound)
+        }
+        async fn ingest(&self, _: &str) -> Result<Snapshot, StorageError> {
+            Err(StorageError::NotFound)
+        }
+    }
+
+    fn file(name: &str, body: &str) -> TreeEntry {
+        TreeEntry::new(
+            name,
+            TreeTarget::Blob(BlobHash(sha256_hex(body.as_bytes()))),
+        )
+    }
+
+    async fn dir(cas: &MemCas, name: &str, entries: Vec<TreeEntry>) -> TreeEntry {
+        TreeEntry::new(name, TreeTarget::Tree(cas.put_tree(entries).await.unwrap()))
+    }
+
+    /// The publish rule the drain and its label plan share: `outputs:` wins
+    /// over cache dirs; a cache dir, at any depth, leaves the published root
+    /// with its siblings intact; a cache dir that is absent, or sits under a
+    /// file, publishes the whole workspace (`None`); and a narrowed root
+    /// carries its own content identity.
+    ///
+    /// Mutations killed: exclude at the wrong depth (the sibling goes too),
+    /// return the unchanged root as narrowed, let cache dirs override
+    /// `outputs:`, publish a narrowed root without an identity.
+    #[tokio::test]
+    async fn published_root_prefers_outputs_then_excludes_cache_dirs_at_any_depth() {
+        let cas = MemCas::default();
+        let web = dir(
+            &cas,
+            "web",
+            vec![
+                file("app.js", "app"),
+                dir(&cas, "node_modules", vec![file("dep.js", "dep")]).await,
+            ],
+        )
+        .await;
+        let root = cas
+            .put_tree(vec![file("README", "readme"), file("bin", "bin"), web])
+            .await
+            .unwrap();
+        let snapshot = Snapshot::new(root.clone());
+        let none: &[String] = &[];
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let expected_web = cas.put_tree(vec![file("app.js", "app")]).await.unwrap();
+        let expected = cas
+            .put_tree(vec![
+                file("README", "readme"),
+                file("bin", "bin"),
+                TreeEntry::new("web", TreeTarget::Tree(expected_web)),
+            ])
+            .await
+            .unwrap();
+        let excluded = published_root(&cas, &snapshot, none, &strs(&["web/node_modules/"]))
+            .await
+            .unwrap()
+            .expect("a present cache dir narrows the publish");
+        assert_eq!(excluded.root, expected);
+        assert_eq!(
+            excluded.identity,
+            Some(content_identity(&cas, &expected).await.unwrap())
+        );
+
+        let outputs = published_root(
+            &cas,
+            &snapshot,
+            &strs(&["bin"]),
+            &strs(&["web/node_modules"]),
+        )
+        .await
+        .unwrap()
+        .expect("outputs narrow the publish");
+        assert_eq!(
+            outputs.root,
+            cas.put_tree(vec![file("bin", "bin")]).await.unwrap(),
+            "outputs win over cache dirs"
+        );
+
+        for absent in [
+            &["web/vendor"][..],
+            &["README/node_modules"][..],
+            &["nope"][..],
+        ] {
+            assert_eq!(
+                published_root(&cas, &snapshot, none, &strs(absent))
+                    .await
+                    .unwrap(),
+                None,
+                "{absent:?} excludes nothing"
+            );
+        }
+        assert_eq!(
+            published_root(&cas, &snapshot, none, none).await.unwrap(),
+            None
+        );
+    }
 }
