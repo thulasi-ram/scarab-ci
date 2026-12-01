@@ -135,6 +135,48 @@ async fn a_repeat_allocation_does_not_bump_the_repo_counter() {
     tdb.cleanup().await;
 }
 
+/// The counter and the Run's number are written together or not at all
+/// (git-bug 7225678). The counter is wound back so the next number collides
+/// with a Run that has it; the Run's UPDATE then fails on
+/// `runs_repo_number_idx`, and the counter bump rolls back with it.
+#[tokio::test]
+async fn a_failed_number_write_leaves_the_counter_unmoved() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let (first, second) = (RunId("r1".into()), RunId("r2".into()));
+    for run in [&first, &second] {
+        db.create_run(run, 1, 1, Timestamp(1_000)).await.unwrap();
+        db.set_run_tenant(run, "acme", "app").await.unwrap();
+    }
+    assert_eq!(
+        db.allocate_run_number(&first, "acme", "app").await.unwrap(),
+        1
+    );
+    sqlx::query(
+        "UPDATE repo_run_counters SET last_number = 0 WHERE org = 'acme' AND project = 'app'",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+
+    let failed = db.allocate_run_number(&second, "acme", "app").await;
+    assert!(failed.is_err(), "#1 is taken: {failed:?}");
+    let counter: i64 = sqlx::query_scalar(
+        "SELECT last_number FROM repo_run_counters WHERE org = 'acme' AND project = 'app'",
+    )
+    .fetch_one(&tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(counter, 0, "the failed write took the counter bump with it");
+    assert_eq!(db.run_number(&second).await.unwrap(), None);
+
+    tdb.cleanup().await;
+}
+
 /// `run_tenants` answers many runs in one query: stamped runs map to their
 /// `(org, project)`, and an unstamped or unknown run is simply absent.
 #[tokio::test]
