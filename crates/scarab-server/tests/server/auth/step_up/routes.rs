@@ -573,7 +573,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/library-installations",
         "library.install",
-        "COND-W",
+        "COND-A",
     ),
     (
         "DELETE",

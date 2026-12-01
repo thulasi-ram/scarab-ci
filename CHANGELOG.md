@@ -18,6 +18,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- **Each library install asks for its own passkey confirmation.** Installing a library, upgrading
+  it or moving it to another commit no longer accepts the 5-minute step-up window opened for
+  another change: each asks for a confirmation of that install, used once. See
+  [Install a library](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#install-a-library).
+
 ## [0.10.0] - 2026-12-01
 
 ### Breaking changes

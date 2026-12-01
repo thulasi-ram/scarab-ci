@@ -1236,11 +1236,13 @@ pub static LIBRARY_FETCH: Op = op(
 pub static LIBRARY_INSTALL: Op = op(
     "library.install",
     "Install or upgrade a library",
-    // Every install asks; conditional only so the handler asks after it has
-    // checked the request (git-bug 9c54b46: a wrong `carry_grants` is a 400
-    // that costs no confirmation).
+    // Every install, upgrade and move to another commit asks for a passkey
+    // confirmation of its own; a window opened for another operation does
+    // not count (git-bug bb78b79). Conditional only so the handler asks
+    // after it has checked the request (git-bug 9c54b46: a wrong
+    // `carry_grants` is a 400 that costs no confirmation).
     Class::Conditional {
-        mode: W,
+        mode: A,
         rule: "always, once the request is checked",
     },
     "ADR-0076 §4: installing and upgrading loosen",

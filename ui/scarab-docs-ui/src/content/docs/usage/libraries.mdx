@@ -78,8 +78,9 @@ Installing takes two steps:
    the org. It stores the file as a version, keyed by its SHA-256, and shows you the content.
    Nothing is installed yet. An org keeps its 50 most recent fetches that were never installed;
    an older one is deleted and has to be fetched again before you install it.
-2. **Install.** Scarab installs the version you reviewed, by its hash. This asks you to confirm
-   with your passkey.
+2. **Install.** Scarab installs the version you reviewed, by its hash. Each install, upgrade or
+   move to another commit asks for its own passkey confirmation (step-up). An open confirmation
+   window from another change does not count.
 
 ```sh
 curl -X POST "$SCARAB/v1/orgs/acme/libraries/fetch" \

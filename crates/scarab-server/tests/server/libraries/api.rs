@@ -1235,6 +1235,98 @@ async fn untrusting_a_source_without_naming_a_grant_leaves_it_no_grant() {
     assert_eq!(list["trusted_sources"], json!([]), "{list}");
 }
 
+/// `POST …/library-installations` in `acme` from browser session `s`. The
+/// install asks for a passkey confirmation of its own (mode `action`):
+/// `soft` signs that challenge and the same request is sent again.
+async fn install_confirmed(
+    h: &crate::step_up_harness::Harness,
+    s: &crate::step_up_harness::Sess,
+    soft: &mut scarab_webauthn::soft::SoftPasskey,
+    body: Value,
+) -> (StatusCode, Value) {
+    let uri = "/v1/orgs/acme/library-installations";
+    let (st, b) = h.cookie("POST", uri, Some(body.clone()), s).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    let (st, conf) = h.answer(s, soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    assert_eq!(conf["kind"], "action", "{conf}");
+    h.cookie("POST", uri, Some(body), s).await
+}
+
+// git-bug bb78b79: an install asks for a passkey confirmation of its own. A
+// window open in the session does not count, and a confirmation covers the
+// install it was made for, once: the upgrade after it asks again.
+#[tokio::test]
+async fn each_install_asks_for_its_own_confirmation_with_a_window_open() {
+    use scarab_identity::{Role, Scope};
+    let store = Arc::new(InMemoryLibraries::new());
+    for (content, commit, at) in [(V1, C1, 1), (V2, C2, 2)] {
+        store
+            .put_version(&LibraryVersion {
+                org: "acme".into(),
+                content_hash: content_hash(content),
+                content: content.into(),
+                source: format!("github.com/acme/libs//deploy.yaml@{commit}"),
+                name: DEPLOY.into(),
+                fetched_by: "amy".into(),
+                fetched_at: at,
+                requested_ref: None,
+                resolved_commit: commit.into(),
+            })
+            .await
+            .unwrap();
+    }
+    let libs = store.clone();
+    let h = crate::step_up_harness::harness_with(move |st| st.with_libraries(libs));
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let s = h
+        .browser_session(crate::step_up_harness::owner("amy"))
+        .await;
+    let mut soft = crate::step_up_harness::passkey();
+    h.enroll(&s, &mut soft, "Laptop").await;
+    h.open_window(&s, &mut soft).await;
+    let uri = "/v1/orgs/acme/library-installations";
+
+    // The window is open, and the install is still refused.
+    let install = json!({ "name": DEPLOY, "content_hash": content_hash(V1) });
+    let (st, b) = h.cookie("POST", uri, Some(install.clone()), &s).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    assert_eq!(b["op"], "library.install", "{b}");
+    assert!(store.installation("acme", DEPLOY).await.unwrap().is_none());
+
+    // Confirmed for this install, it runs.
+    let (st, conf) = h.answer(&s, &mut soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    assert_eq!(conf["kind"], "action", "{conf}");
+    let (st, b) = h.cookie("POST", uri, Some(install), &s).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["content_hash"], content_hash(V1));
+
+    // The upgrade is another install: it needs its own confirmation.
+    let upgrade = json!({
+        "name": DEPLOY,
+        "content_hash": content_hash(V2),
+        "replaces": content_hash(V1),
+    });
+    let (st, b) = h.cookie("POST", uri, Some(upgrade.clone()), &s).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    let installed = store.installation("acme", DEPLOY).await.unwrap().unwrap();
+    assert_eq!(installed.content_hash, content_hash(V1));
+    let (st, b) = install_confirmed(&h, &s, &mut soft, upgrade).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["content_hash"], content_hash(V2));
+
+    let authorised: Vec<_> = h
+        .events("op.authorised")
+        .await
+        .into_iter()
+        .filter(|e| e.op.as_deref() == Some("library.install"))
+        .collect();
+    assert_eq!(authorised.len(), 2, "{authorised:?}");
+    assert!(authorised[0].confirmation_id.is_some());
+    assert_ne!(authorised[0].confirmation_id, authorised[1].confirmation_id);
+}
+
 // AUD-10: with step-up on, the security log's `op.completed` event for a
 // library install names the grants the install carried to the new version,
 // as the CHANGELOG and the libraries page say.
@@ -1291,20 +1383,18 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
         .await;
     let mut soft = crate::step_up_harness::passkey();
     h.enroll(&s, &mut soft, "Laptop").await;
-    h.open_window(&s, &mut soft).await;
 
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(json!({
-                "name": DEPLOY,
-                "content_hash": content_hash(V1),
-                "carry_grants": ["forge_credentials"]
-            })),
-            &s,
-        )
-        .await;
+    let (st, b) = install_confirmed(
+        &h,
+        &s,
+        &mut soft,
+        json!({
+            "name": DEPLOY,
+            "content_hash": content_hash(V1),
+            "carry_grants": ["forge_credentials"]
+        }),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     let completed = h.events("op.completed").await;
     let install = completed
@@ -1331,19 +1421,18 @@ async fn a_stepped_up_install_records_the_grants_it_carried() {
     assert_eq!(changes[1], "fetched at = main → 1111111", "{changes}");
 
     // An upgrade names both: what it replaces and what it installs.
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(json!({
-                "name": DEPLOY,
-                "content_hash": content_hash(V2),
-                "replaces": content_hash(V1),
-                "carry_grants": ["forge_credentials"]
-            })),
-            &s,
-        )
-        .await;
+    let (st, b) = install_confirmed(
+        &h,
+        &s,
+        &mut soft,
+        json!({
+            "name": DEPLOY,
+            "content_hash": content_hash(V2),
+            "replaces": content_hash(V1),
+            "carry_grants": ["forge_credentials"]
+        }),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(b["requested_ref"], "v1.2.0");
     assert_eq!(b["resolved_commit"], C2);
@@ -1416,11 +1505,6 @@ async fn a_wrong_carry_grants_is_refused_before_the_step_up_is_asked() {
         .await;
     let mut soft = crate::step_up_harness::passkey();
     h.enroll(&s, &mut soft, "Laptop").await;
-    // Enrolment may open a window; age it out.
-    h.clock.advance(60 * 60 * 1000);
-    let s = h
-        .browser_session(crate::step_up_harness::owner("amy"))
-        .await;
     let refused_before = h.events("step_up.refused").await.len();
     let authorised_before = h.events("op.authorised").await.len();
 
@@ -1452,24 +1536,7 @@ async fn a_wrong_carry_grants_is_refused_before_the_step_up_is_asked() {
         "content_hash": content_hash(V1),
         "carry_grants": ["forge_credentials"]
     });
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(right.clone()),
-            &s,
-        )
-        .await;
-    crate::step_up_harness::assert_step_up(st, &b, "window");
-    h.open_window(&s, &mut soft).await;
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(right),
-            &s,
-        )
-        .await;
+    let (st, b) = install_confirmed(&h, &s, &mut soft, right).await;
     assert_eq!(st, StatusCode::OK, "{b}");
 }
 
@@ -1491,19 +1558,17 @@ async fn moving_to_another_commit_carries_grants_and_names_both_commits() {
         .await;
     let mut soft = crate::step_up_harness::passkey();
     h.enroll(&s, &mut soft, "Laptop").await;
-    h.open_window(&s, &mut soft).await;
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(json!({
-                "name": DEPLOY,
-                "content_hash": content_hash(V1),
-                "carry_grants": ["forge_credentials"]
-            })),
-            &s,
-        )
-        .await;
+    let (st, b) = install_confirmed(
+        &h,
+        &s,
+        &mut soft,
+        json!({
+            "name": DEPLOY,
+            "content_hash": content_hash(V1),
+            "carry_grants": ["forge_credentials"]
+        }),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(b["resolved_commit"], C1);
 
@@ -1522,11 +1587,6 @@ async fn moving_to_another_commit_carries_grants_and_names_both_commits() {
         })
         .await
         .unwrap();
-    // A new session, the window aged out.
-    h.clock.advance(60 * 60 * 1000);
-    let s = h
-        .browser_session(crate::step_up_harness::owner("amy"))
-        .await;
     let move_body = |carry: Value| {
         json!({
             "name": DEPLOY,
@@ -1552,24 +1612,8 @@ async fn moving_to_another_commit_carries_grants_and_names_both_commits() {
     assert_eq!(h.events("step_up.refused").await.len(), refused_before);
     assert_eq!(h.events("op.authorised").await.len(), authorised_before);
 
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(move_body(json!(["forge_credentials"]))),
-            &s,
-        )
-        .await;
-    crate::step_up_harness::assert_step_up(st, &b, "window");
-    h.open_window(&s, &mut soft).await;
-    let (st, b) = h
-        .cookie(
-            "POST",
-            "/v1/orgs/acme/library-installations",
-            Some(move_body(json!(["forge_credentials"]))),
-            &s,
-        )
-        .await;
+    let (st, b) =
+        install_confirmed(&h, &s, &mut soft, move_body(json!(["forge_credentials"]))).await;
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(b["requested_ref"], "v1.2.0");
     assert_eq!(b["resolved_commit"], C2);
