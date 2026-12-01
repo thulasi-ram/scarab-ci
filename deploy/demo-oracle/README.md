@@ -71,7 +71,10 @@ way `deploy.sh` can diagnose for you.
      `SCARAB_GITHUB_WEBHOOK_SECRET`. It must **subscribe to Push and Pull
      request** events and be granted **Contents: read**, **Metadata: read**,
      **Commit statuses: read & write**. Both failure modes here are silent
-     and are documented in `deploy/kind/README.md` ("GitHub App settings");
+     and are documented in `deploy/kind/README.md` ("GitHub App settings").
+     Grant the Organization permission **Members: read** too: an org's
+     Members page lists org members with no role by checking them at
+     sign-in, and without it only people with a role are listed;
    * a **GitHub OAuth app** (visitor login). Authorization callback URL
      `https://demo-scarab.<domain>/v1/auth/callback`.
 

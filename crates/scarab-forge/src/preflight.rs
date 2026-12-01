@@ -224,6 +224,14 @@ const GITHUB_REQUIREMENTS: &[ForgeRequirement] = &[
         severity: Severity::Recommended,
         why: "Needed only by environments that record deployment history on the forge.",
     },
+    ForgeRequirement {
+        kind: CapabilityKind::Permission,
+        name: "members",
+        level: Some("read"),
+        severity: Severity::Recommended,
+        why: "Needed to list org members who hold no role on the org's Members page. Without \
+              it a sign-in records no forge membership, and only people with a role are listed.",
+    },
 ];
 
 /// Forgejo's equivalents. Forgejo tokens carry OAuth-style scopes rather than
@@ -304,6 +312,7 @@ mod tests {
                 ("statuses", "write"),
                 ("pull_requests", "write"),
                 ("deployments", "write"),
+                ("members", "read"),
             ],
             ["push", "pull_request", "release", "issue_comment"],
         )
