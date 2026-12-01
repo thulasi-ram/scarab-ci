@@ -47,27 +47,26 @@ pub use dto::{
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
-use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_plugin::{
     image_repository, validate_installation_name, AdmittedManifest, BrokerJournalFilter,
-    ConnectionSlot, ImageToRun, InstallationState, ManifestDiff, PluginCapability,
-    PluginConnection, PluginConnectionAuthScheme, PluginInstallation, PluginManifest,
-    PluginStorage, PluginStoreError, PluginUpgrade, RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS,
+    ConnectionSlot, ImageToRun, InstallationState, ManifestDiff, PluginConnection,
+    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, PluginStorage,
+    PluginStoreError, PluginUpgrade, RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS,
     MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
-use sha2::{Digest, Sha256};
 
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
+use crate::plugin::admin::manifest_sha256;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
+use crate::plugin::state::PluginState;
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
-use crate::state::AppState;
 use crate::step_up::GuardCtx;
 
-use crate::plugin::admin::dto::{
+use crate::api::plugin::admin::dto::{
     broker_journal_dto, connection_dto, installation_dto, installation_view,
     BROKER_JOURNAL_DEFAULT_LIMIT, BROKER_JOURNAL_MAX_LIMIT,
 };
@@ -99,46 +98,6 @@ fn check_endpoint_operations(manifest: &PluginManifest) -> Result<(), String> {
 fn mint_installation_id() -> String {
     let bytes = uuid::Uuid::new_v4().into_bytes();
     bytes[..5].iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The SHA-256 an installation records for its manifest: of the manifest
-/// as serde writes it, so the file's layout does not change it.
-pub fn manifest_sha256(manifest: &PluginManifest) -> String {
-    let bytes = serde_json::to_vec(manifest).expect("a manifest serializes");
-    Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// The gates `plugin:<installation>/<gate>` resolves to in `org` (ADR-0076
-/// §7): each gate declared by an installation whose approved manifest asks
-/// for `resolve_gates`, keyed `<installation>/<gate>`. A killed installation's
-/// gates still resolve: its gates wait, and expire, as any other's do.
-pub(crate) async fn gates_for_compile(
-    store: &dyn scarab_plugin::PluginStore,
-    org: &str,
-) -> Result<std::collections::BTreeMap<String, scarab_pipeline::PluginGateDef>, DbError> {
-    let installations = store
-        .installations(org)
-        .await
-        .map_err(|e| DbError::Other(format!("plugin store: {e}")))?;
-    let mut out = std::collections::BTreeMap::new();
-    for i in installations
-        .iter()
-        .filter(|i| i.org == org && i.manifest.has(PluginCapability::ResolveGates))
-    {
-        for (gate, def) in &i.manifest.gates {
-            out.insert(
-                format!("{}/{gate}", i.name),
-                scarab_pipeline::PluginGateDef {
-                    interface: def.interface.clone(),
-                    manifest_sha256: i.manifest_sha256.clone(),
-                },
-            );
-        }
-    }
-    Ok(out)
 }
 
 /// The bound form of an admin's base URL: an absolute `http(s)` URL with a
@@ -227,7 +186,7 @@ fn mint_connection_credential_ref() -> String {
 // Handlers
 // ---------------------------------------------------------------------------
 
-async fn org_admin(st: &AppState, headers: &HeaderMap, org: &str) -> Result<String, ApiError> {
+async fn org_admin(st: &PluginState, headers: &HeaderMap, org: &str) -> Result<String, ApiError> {
     let scope = rbac_scope(org, None);
     Ok(
         authorize_scoped(st, headers, Action::Administer, Some(&scope))
@@ -236,7 +195,7 @@ async fn org_admin(st: &AppState, headers: &HeaderMap, org: &str) -> Result<Stri
     )
 }
 
-fn store(st: &AppState) -> Result<&dyn scarab_plugin::PluginStore, ApiError> {
+fn store(st: &PluginState) -> Result<&dyn scarab_plugin::PluginStore, ApiError> {
     st.plugins.as_deref().ok_or(ApiError::NotFound)
 }
 
@@ -245,24 +204,14 @@ fn store(st: &AppState) -> Result<&dyn scarab_plugin::PluginStore, ApiError> {
 /// capabilities this Scarab admits. Returns the source as read, the file and
 /// the manifest.
 async fn read_manifest(
-    st: &AppState,
+    st: &PluginState,
     org: &str,
     source: &str,
     connection: Option<&str>,
 ) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
-    let content = crate::govern::libraries::read_source(
-        &crate::govern::libraries::LibrarySources::new(
-            st.connections.as_deref(),
-            st.forge.as_ref(),
-            st.forge_adapters.as_deref(),
-            st.library_fetcher.as_deref(),
-        ),
-        org,
-        &src,
-        connection,
-    )
-    .await?;
+    let content =
+        crate::govern::libraries::read_source(&st.library_sources(), org, &src, connection).await?;
     let manifest: PluginManifest = if src.path.ends_with(".json") {
         serde_json::from_str(&content).map_err(|e| e.to_string())
     } else {
@@ -293,7 +242,7 @@ async fn read_manifest(
     )
 )]
 pub(crate) async fn fetch_plugin_manifest(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<FetchPluginManifestRequest>,
@@ -337,7 +286,7 @@ pub(crate) async fn fetch_plugin_manifest(
     )
 )]
 pub(crate) async fn list_plugins(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<PluginInstallationDto>>, ApiError> {
@@ -374,7 +323,7 @@ pub(crate) async fn list_plugins(
     )
 )]
 pub(crate) async fn install_plugin(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<InstallPluginRequest>,
@@ -474,7 +423,7 @@ pub(crate) async fn install_plugin(
     )
 )]
 pub(crate) async fn get_plugin(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
@@ -505,7 +454,7 @@ pub(crate) async fn get_plugin(
     )
 )]
 pub(crate) async fn get_plugin_by_id(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
@@ -536,7 +485,7 @@ pub(crate) async fn get_plugin_by_id(
     )
 )]
 pub(crate) async fn uninstall_plugin(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<UninstalledPluginDto>, ApiError> {
@@ -556,7 +505,7 @@ pub(crate) async fn uninstall_plugin(
     if let Some(id) = &installation_id {
         delete_delegated_caller_handles(&st, id, "uninstalled").await;
         // Every connected app's grant for its endpoints goes with it.
-        crate::plugin::oauth_server::revoke_installation_grants(&st, id).await;
+        crate::api::plugin::oauth_server::revoke_installation_grants(&st, id).await;
     }
     // Its connections went with it; their credentials live in another store.
     for credential_ref in &removed.connection_credential_refs {
@@ -566,7 +515,7 @@ pub(crate) async fn uninstall_plugin(
 }
 
 async fn set_state(
-    st: &AppState,
+    st: &PluginState,
     headers: &HeaderMap,
     org: &str,
     name: &str,
@@ -608,7 +557,7 @@ async fn set_state(
     )
 )]
 pub(crate) async fn kill_plugin(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
@@ -631,7 +580,7 @@ pub(crate) async fn kill_plugin(
     )
 )]
 pub(crate) async fn enable_plugin(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
@@ -652,7 +601,7 @@ pub(crate) async fn enable_plugin(
 /// it was killed, uninstalled, or upgraded. Best-effort:
 /// PluginApi refuses a killed or uninstalled installation's calls anyway,
 /// and a handle lives at most ten minutes.
-async fn delete_delegated_caller_handles(st: &AppState, id: &str, why: &str) {
+async fn delete_delegated_caller_handles(st: &PluginState, id: &str, why: &str) {
     let Some(store) = st.delegated_calls.as_deref() else {
         return;
     };
@@ -757,7 +706,7 @@ fn upgrade_source(
     )
 )]
 pub(crate) async fn fetch_plugin_upgrade(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
     Json(body): Json<FetchPluginUpgradeRequest>,
@@ -852,7 +801,7 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
     )
 )]
 pub(crate) async fn upgrade_plugin(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
@@ -977,7 +926,7 @@ fn describe_storage(s: &PluginStorage) -> String {
     )
 )]
 pub(crate) async fn put_plugin_storage(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
@@ -1039,7 +988,7 @@ pub(crate) async fn put_plugin_storage(
     )
 )]
 pub(crate) async fn delete_plugin_storage(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
@@ -1070,7 +1019,7 @@ pub(crate) async fn delete_plugin_storage(
 
 /// An installation in `org` and the manifest slot `slot` of it, or 404.
 async fn installation_and_slot(
-    st: &AppState,
+    st: &PluginState,
     org: &str,
     name: &str,
     slot: &str,
@@ -1096,7 +1045,7 @@ async fn installation_and_slot(
 
 /// The keys present in the connection-credential scope — names only, never
 /// a value — so a binding whose secret went missing reads "not set".
-async fn credential_keys(st: &AppState) -> Result<std::collections::BTreeSet<String>, ApiError> {
+async fn credential_keys(st: &PluginState) -> Result<std::collections::BTreeSet<String>, ApiError> {
     match st.secrets.as_deref() {
         Some(secrets) => Ok(secrets
             .list_scoped(&plugin_connection_secret_scope())
@@ -1110,7 +1059,7 @@ async fn credential_keys(st: &AppState) -> Result<std::collections::BTreeSet<Str
 
 /// Delete a credential no binding references any more. Best effort: a
 /// failure leaves an unreachable secret (logged), never a broken binding.
-async fn delete_connection_credential(st: &AppState, credential_ref: &str) {
+async fn delete_connection_credential(st: &PluginState, credential_ref: &str) {
     if let Some(secrets) = st.secrets.as_deref() {
         if let Err(e) = secrets
             .delete(&plugin_connection_secret_scope(), credential_ref)
@@ -1139,7 +1088,7 @@ async fn delete_connection_credential(st: &AppState, credential_ref: &str) {
     )
 )]
 pub(crate) async fn list_plugin_connections(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<Vec<PluginConnectionDto>>, ApiError> {
@@ -1191,7 +1140,7 @@ pub(crate) async fn list_plugin_connections(
     )
 )]
 pub(crate) async fn put_plugin_connection(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name, slot)): Path<(String, String, String)>,
     Json(body): Json<PutPluginConnectionRequest>,
@@ -1286,7 +1235,7 @@ pub(crate) async fn put_plugin_connection(
     )
 )]
 pub(crate) async fn delete_plugin_connection(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name, slot)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
@@ -1328,7 +1277,7 @@ pub(crate) async fn delete_plugin_connection(
     )
 )]
 pub(crate) async fn plugin_broker_journal(
-    State(st): State<AppState>,
+    State(st): State<PluginState>,
     headers: HeaderMap,
     Path((org, name)): Path<(String, String)>,
     Query(q): Query<BrokerJournalQuery>,

@@ -9,6 +9,9 @@ pub mod fork_run_approval;
 pub mod libraries;
 /// ADR-0071: the org-level Environment — its admin and read API.
 pub mod org_environments;
+/// Plugins (ADR-0072, ADR-0086): installations, endpoints, their OAuth
+/// server, the gate API and the PluginApi middleware.
+pub mod plugin;
 /// ADR-0075: the Policy API — org Policies, Project typed settings, the
 /// decision logs and the policy test API.
 pub mod policies;

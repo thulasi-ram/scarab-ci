@@ -2,6 +2,7 @@
 //! releasing one with a gate token.
 
 use axum::body::Bytes;
+use axum::extract::FromRef;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -22,7 +23,6 @@ use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_rules::{
     gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
 };
-use crate::plugin;
 use crate::state::AppState;
 
 /// The answer to a gate approval.
@@ -617,8 +617,9 @@ pub(crate) async fn release_gate_external(
 ) -> Result<StatusCode, ApiError> {
     // A plugin answering one of its own gates (ADR-0076 §7) presents its
     // `scarab-api` token, never a gate token.
-    if plugin::gates::is_plugin_call(&headers) {
-        return plugin::gates::release(&st, &headers, &id, &step, &body).await;
+    if crate::api::plugin::gates::is_plugin_call(&headers) {
+        let st = crate::plugin::state::PluginState::from_ref(&st);
+        return crate::api::plugin::gates::release(&st, &headers, &id, &step, &body).await;
     }
     // Token release is opt-in: without a configured secret the endpoint 404s.
     let Some(secret) = st.gate_token_secret.as_ref() else {

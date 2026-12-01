@@ -380,7 +380,16 @@ async fn mint(
     token: &PrincipalToken,
     names: &[&str],
 ) -> (String, DelegatedCallerHandle) {
-    match mint_delegated_caller_handle(&w.st, installation, token, names).await {
+    match mint_delegated_caller_handle(
+        w.st.delegated_calls.as_deref(),
+        &w.st.plugin_policy,
+        w.st.clock.as_ref(),
+        installation,
+        token,
+        names,
+    )
+    .await
+    {
         Ok(minted) => minted,
         Err(_) => panic!("the mint refused {names:?} for {}", token.id),
     }
@@ -860,7 +869,15 @@ async fn kill_upgrade_uninstall_and_delisting_end_open_handles() {
     );
     put_token(&w.pg, &token).await;
 
-    let unknown = mint_delegated_caller_handle(&w.st, &w.mcp, &token, &["mcp/nope"]).await;
+    let unknown = mint_delegated_caller_handle(
+        w.st.delegated_calls.as_deref(),
+        &w.st.plugin_policy,
+        w.st.clock.as_ref(),
+        &w.mcp,
+        &token,
+        &["mcp/nope"],
+    )
+    .await;
     assert!(matches!(unknown, Err(ApiError::BadRequest(_))));
     let globex = oauth_token(
         "t-globex",
@@ -869,7 +886,15 @@ async fn kill_upgrade_uninstall_and_delisting_end_open_handles() {
         None,
     );
     put_token(&w.pg, &globex).await;
-    let foreign = mint_delegated_caller_handle(&w.st, &w.mcp, &globex, &["mcp/read_run"]).await;
+    let foreign = mint_delegated_caller_handle(
+        w.st.delegated_calls.as_deref(),
+        &w.st.plugin_policy,
+        w.st.clock.as_ref(),
+        &w.mcp,
+        &globex,
+        &["mcp/read_run"],
+    )
+    .await;
     assert!(matches!(foreign, Err(ApiError::Unauthorized)));
 
     // Delisted: the same database served by a server whose allowlist no
@@ -880,7 +905,15 @@ async fn kill_upgrade_uninstall_and_delisting_end_open_handles() {
     let req = delegated("GET", &uri, Some(w.mcp.id.as_str()), Some(handle.as_str()));
     let (status, body) = read(send(&delisted_broker, req).await).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "delisted: {body}");
-    let refused = mint_delegated_caller_handle(&delisted, &w.mcp, &token, &["mcp/read_run"]).await;
+    let refused = mint_delegated_caller_handle(
+        delisted.delegated_calls.as_deref(),
+        &delisted.plugin_policy,
+        delisted.clock.as_ref(),
+        &w.mcp,
+        &token,
+        &["mcp/read_run"],
+    )
+    .await;
     assert!(matches!(refused, Err(ApiError::Denied(_))));
     let (status, body) = call(&w, "GET", &uri, &handle).await;
     assert_eq!(status, StatusCode::OK, "still listed here: {body}");
@@ -890,7 +923,15 @@ async fn kill_upgrade_uninstall_and_delisting_end_open_handles() {
     assert!(status.is_success(), "{body}");
     assert_eq!(open_handles(&w.tdb.pool, &w.mcp.id).await, 0);
     let killed = w.installation("mcp").await;
-    let refused = mint_delegated_caller_handle(&w.st, &killed, &token, &["mcp/read_run"]).await;
+    let refused = mint_delegated_caller_handle(
+        w.st.delegated_calls.as_deref(),
+        &w.st.plugin_policy,
+        w.st.clock.as_ref(),
+        &killed,
+        &token,
+        &["mcp/read_run"],
+    )
+    .await;
     assert!(matches!(refused, Err(ApiError::Denied(_))));
     let (status, body) = admin(&w.public, "POST", "/v1/orgs/acme/plugins/mcp/enable", None).await;
     assert!(status.is_success(), "{body}");

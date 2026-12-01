@@ -20,6 +20,7 @@ use crate::govern::state::GovernState;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
 use crate::launch::ports::LaunchPorts;
 use crate::logs::LogService;
+use crate::plugin::state::PluginState;
 use crate::step_up::state::StepUpState;
 use crate::{auth, plugin, step_up};
 
@@ -950,6 +951,35 @@ impl FromRef<AppState> for StepUpState {
             step_up: st.step_up.clone(),
             identities: st.identities.clone(),
             rbac: st.rbac.clone(),
+        }
+    }
+}
+
+impl FromRef<AppState> for PluginState {
+    fn from_ref(st: &AppState) -> Self {
+        PluginState {
+            auth: st.auth_stores(),
+            db: st.db.clone(),
+            clock: st.clock.clone(),
+            identities: st.identities.clone(),
+            api_tokens: st.api_tokens.clone(),
+            secrets: st.secrets.clone(),
+            plugins: st.plugins.clone(),
+            plugin_policy: st.plugin_policy.clone(),
+            plugin_api_tokens: st.plugin_api_tokens.clone(),
+            delegated_calls: st.delegated_calls.clone(),
+            plugin_endpoint_limits: st.plugin_endpoint_limits.clone(),
+            plugin_endpoint_upstream_override: st.plugin_endpoint_upstream_override.clone(),
+            oauth: st.oauth.clone(),
+            oauth_refresh_key: st.oauth_refresh_key.clone(),
+            connections: st.connections.clone(),
+            forge: st.forge.clone(),
+            forge_adapters: st.forge_adapters.clone(),
+            library_fetcher: st.library_fetcher.clone(),
+            environment_governance: st.environment_governance.clone(),
+            libraries: st.libraries.clone(),
+            public_url: st.public_url.clone(),
+            ui_url: st.ui_url().to_string(),
         }
     }
 }

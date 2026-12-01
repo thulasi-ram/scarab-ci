@@ -235,7 +235,7 @@ impl StepUpService {
             .map_err(store_err)
     }
 
-    /// The log this service writes, for [`AppState`](crate::state::AppState) to
+    /// The log this service writes, for `AppState` to
     /// hand to the other writers of the same log (the leak check, Fork Run
     /// approval).
     pub(crate) fn event_log(&self) -> Arc<dyn OrgSecurityEventLog> {

@@ -66,7 +66,7 @@ pub const ENROLL_URL: &str = "/settings/security?enroll=1";
 #[derive(Clone, Default)]
 pub enum StepUpPolicy {
     /// Not enforced: `SCARAB_DEV_INSECURE`, and every hand-built test state
-    /// ([`AppState::new`]'s default). Crown jewels run as before.
+    /// (`AppState::new`'s default). Crown jewels run as before.
     #[default]
     Off,
     /// Enforced (production): ADR-0073 in full.

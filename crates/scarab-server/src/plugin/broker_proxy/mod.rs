@@ -67,7 +67,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -84,7 +84,8 @@ use scarab_plugin::{
 
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 use crate::plugin::store::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
-use crate::state::AppState;
+use scarab_engine::Clock;
+use scarab_secrets::SecretProvider;
 
 use crate::plugin::broker_proxy::journal::{write_journal, Draft};
 use crate::plugin::broker_proxy::limits::{IdleCache, InstallationPermits, Limit};
@@ -120,7 +121,7 @@ pub const PROXY_REQUESTS_PER_MINUTE_PER_INSTALLATION: u32 = 600;
 pub const PROXY_CONCURRENCY_TOTAL: usize = 256;
 
 /// The journal queue between requests and the writer (the default of
-/// [`AppState::broker_journal_queue`]).
+/// `AppState::broker_journal_queue`).
 pub const JOURNAL_QUEUE: usize = 4096;
 
 /// Upstream connect timeout, and how long the upstream has to send its
@@ -229,22 +230,24 @@ pub struct BrokerProxy {
     credentials: Mutex<IdleCache<Arc<Vec<u8>>>>,
     /// Whether upstream connections may go to loopback (tests only).
     loopback_allowed: bool,
+    /// The clock the journal and the kill-switch recheck read.
+    clock: Arc<dyn Clock>,
+    /// Where bound connections' credentials are read. `None`: every
+    /// proxied request is refused (500, "no secret store").
+    secrets: Option<Arc<dyn SecretProvider>>,
 }
 
 impl BrokerProxy {
     /// A proxy over `store`, with a `journal_queue`-entry journal queue and
-    /// its writer spawned on the current Tokio runtime. Without a runtime
-    /// there is no writer, and the proxy refuses every request (503): it
-    /// never forwards what it cannot journal.
-    pub fn spawn(store: Arc<dyn PluginStore>, journal_queue: usize) -> Arc<Self> {
-        Self::spawn_with_drain(store, journal_queue, false).0
-    }
-
-    /// [`spawn`](Self::spawn), and the handle that writes the queued
-    /// journal at shutdown (`None` without a runtime). `loopback_allowed`
-    /// lets upstream connections go to loopback, for a test's fake upstream.
-    pub fn spawn_with_drain(
+    /// its writer spawned on the current Tokio runtime, and the handle that
+    /// writes the queued journal at shutdown. Without a runtime there is no
+    /// writer (and no handle), and the proxy refuses every request (503): it
+    /// never forwards what it cannot journal. `loopback_allowed` lets
+    /// upstream connections go to loopback, for a test's fake upstream.
+    pub(crate) fn spawn_with_drain(
         store: Arc<dyn PluginStore>,
+        clock: Arc<dyn Clock>,
+        secrets: Option<Arc<dyn SecretProvider>>,
         journal_queue: usize,
         loopback_allowed: bool,
     ) -> (Arc<Self>, Option<BrokerJournalDrain>) {
@@ -270,6 +273,8 @@ impl BrokerProxy {
             clients: Mutex::new(IdleCache::new(CLIENT_IDLE)),
             credentials: Mutex::new(IdleCache::aged(CREDENTIAL_MAX_AGE)),
             loopback_allowed,
+            clock,
+            secrets,
         });
         (proxy, drain)
     }
@@ -444,7 +449,6 @@ enum Recheck {
 /// with a 429, over the broker-wide limit with a 503 — journaled like any
 /// refusal.
 pub(crate) async fn take_permit(
-    st: &AppState,
     proxy: &BrokerProxy,
     installation_id: &str,
     method: &str,
@@ -461,7 +465,7 @@ pub(crate) async fn take_permit(
         slot,
         method,
         &path,
-        st.clock.now().await.0,
+        proxy.clock.now().await.0,
         started,
     );
     let refusal = match limit {
@@ -531,14 +535,13 @@ impl Refusal {
 /// kill-switch-checked and holding one of the installation's permits
 /// (`broker::authenticate`) before it runs.
 pub(crate) async fn proxy(
-    State(st): State<AppState>,
     Extension(proxy): Extension<Arc<BrokerProxy>>,
     Extension(PluginCaller(installation)): Extension<PluginCaller>,
     Extension(permit): Extension<ProxyPermit>,
     req: Request,
 ) -> Response {
     let started = Instant::now();
-    let started_at = st.clock.now().await.0;
+    let started_at = proxy.clock.now().await.0;
     let Some((slot_raw, raw_path)) = split_connection_path(req.uri().path()) else {
         return (StatusCode::NOT_FOUND, "no such broker route").into_response();
     };
@@ -646,23 +649,14 @@ pub(crate) async fn proxy(
     // The request body (none, checked above) is dropped here, never read.
     drop(req);
 
-    let (connection, credential, upstream) = match send_upstream(
-        &st,
-        &proxy,
-        &installation.id,
-        slot,
-        &matched,
-        method,
-        headers,
-    )
-    .await
-    {
-        Ok(sent) => sent,
-        Err(refusal) => {
-            journal_slot.send(draft.refused(refusal.status, refusal.reason));
-            return refusal.respond();
-        }
-    };
+    let (connection, credential, upstream) =
+        match send_upstream(&proxy, &installation.id, slot, &matched, method, headers).await {
+            Ok(sent) => sent,
+            Err(refusal) => {
+                journal_slot.send(draft.refused(refusal.status, refusal.reason));
+                return refusal.respond();
+            }
+        };
 
     let status = upstream.status();
     let response_headers = forwardable_response_headers(upstream.headers(), credential.as_bytes());
@@ -695,7 +689,6 @@ pub(crate) async fn proxy(
 /// The bound connection, its credential, and the upstream's response head —
 /// or why not.
 async fn send_upstream(
-    st: &AppState,
     proxy: &BrokerProxy,
     installation_id: &str,
     slot: &ConnectionSlot,
@@ -703,7 +696,7 @@ async fn send_upstream(
     method: axum::http::Method,
     mut headers: HeaderMap,
 ) -> Result<(PluginConnection, String, reqwest::Response), Refusal> {
-    let (connection, credential) = proxy.bound_credential(st, installation_id, slot).await?;
+    let (connection, credential) = proxy.bound_credential(installation_id, slot).await?;
     // Validated as visible ASCII at bind time; refuse rather than send a
     // malformed header if the store holds anything else.
     let credential = String::from_utf8(credential).map_err(|_| unusable_credential())?;
@@ -821,7 +814,6 @@ impl BrokerProxy {
     /// credential.
     async fn bound_credential(
         &self,
-        st: &AppState,
         installation_id: &str,
         slot: &ConnectionSlot,
     ) -> Result<(PluginConnection, Vec<u8>), Refusal> {
@@ -853,7 +845,7 @@ impl BrokerProxy {
             if let Some(credential) = self.cached_credential(&connection.credential_ref) {
                 return Ok((connection, credential.as_ref().clone()));
             }
-            let Some(secrets) = st.secrets.as_deref() else {
+            let Some(secrets) = self.secrets.as_deref() else {
                 // A misconfiguration, not the Plugin's business: scrubbed to a
                 // request id on the way out.
                 return Err(Refusal::new(

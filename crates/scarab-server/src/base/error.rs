@@ -46,7 +46,7 @@ pub enum ApiError {
     /// `403 fresh_login_required` (ADR-0073 §2): a FIRST passkey can be
     /// enrolled only from a browser login made in the last 5 minutes.
     /// `login_url` is that login, naming the caller's provider
-    /// ([`AppState::fresh_login_url`](crate::state::AppState::fresh_login_url)).
+    /// (`AppState::fresh_login_url`).
     FreshLoginRequired {
         login_url: String,
     },

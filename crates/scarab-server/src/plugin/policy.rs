@@ -37,7 +37,7 @@ impl PluginPolicy {
         }
     }
 
-    /// Plugins off, every default — a hand-built [`AppState`]'s policy.
+    /// Plugins off, every default — a hand-built `AppState`'s policy.
     pub fn off() -> Self {
         Self::from_config(&crate::base::config::PluginsConfig::off())
     }

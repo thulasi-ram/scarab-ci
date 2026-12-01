@@ -201,7 +201,7 @@ fn route_list(routes: Routes) -> Routes {
     };
     use crate::api::step_up::ceremony;
     use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
-    use crate::plugin;
+
     use crate::serve::openapi_document;
 
     routes
@@ -215,48 +215,48 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/.well-known/oauth-authorization-server",
             &ops::SERVER_READ,
-            crate::plugin::oauth_server::authorization_server_metadata,
+            crate::api::plugin::oauth_server::authorization_server_metadata,
         )
         .get(
             "/.well-known/oauth-protected-resource/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
             &ops::SERVER_READ,
-            crate::plugin::oauth_server::protected_resource_metadata,
+            crate::api::plugin::oauth_server::protected_resource_metadata,
         )
         .post(
             "/v1/oauth/authorization-requests",
             &ops::OAUTH_AUTHORIZATION_REQUEST,
-            crate::plugin::oauth_server::describe_authorization_request,
+            crate::api::plugin::oauth_server::describe_authorization_request,
         )
         .post(
             "/v1/oauth/consent",
             &ops::OAUTH_CONSENT,
-            crate::plugin::oauth_server::consent,
+            crate::api::plugin::oauth_server::consent,
         )
-        .post("/oauth/token", &ops::OAUTH_TOKEN, crate::plugin::oauth_server::token)
+        .post("/oauth/token", &ops::OAUTH_TOKEN, crate::api::plugin::oauth_server::token)
         .get(
             "/v1/me/connected-apps",
             &ops::ACCOUNT_READ,
-            crate::plugin::oauth_server::list_connected_apps,
+            crate::api::plugin::oauth_server::list_connected_apps,
         )
         .delete(
             "/v1/me/connected-apps/{id}",
             &ops::OAUTH_GRANT_REVOKE_OWN,
-            crate::plugin::oauth_server::revoke_connected_app,
+            crate::api::plugin::oauth_server::revoke_connected_app,
         )
         .get(
             "/v1/orgs/{org}/oauth/client-metadata-hosts",
             &ops::SETTINGS_READ,
-            crate::plugin::oauth_server::list_client_metadata_hosts,
+            crate::api::plugin::oauth_server::list_client_metadata_hosts,
         )
         .put(
             "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}",
             &ops::OAUTH_CLIENT_METADATA_HOST_ADD,
-            crate::plugin::oauth_server::put_client_metadata_host,
+            crate::api::plugin::oauth_server::put_client_metadata_host,
         )
         .delete(
             "/v1/orgs/{org}/oauth/client-metadata-hosts/{host}",
             &ops::OAUTH_CLIENT_METADATA_HOST_REMOVE,
-            crate::plugin::oauth_server::delete_client_metadata_host,
+            crate::api::plugin::oauth_server::delete_client_metadata_host,
         )
         .get(
             "/.well-known/openid-configuration",
@@ -832,95 +832,95 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/plugin-fetch",
             &ops::PLUGIN_FETCH,
-            plugin::admin::fetch_plugin_manifest,
+            crate::api::plugin::admin::fetch_plugin_manifest,
         )
         .get(
             "/v1/orgs/{org}/plugins",
             &ops::SETTINGS_READ,
-            plugin::admin::list_plugins,
+            crate::api::plugin::admin::list_plugins,
         )
         .get(
             "/v1/orgs/{org}/gates",
             &ops::RUN_READ,
-            crate::plugin::gates::list_pending_gates,
+            crate::api::plugin::gates::list_pending_gates,
         )
         .post(
             "/v1/orgs/{org}/plugins",
             &ops::PLUGIN_INSTALL,
-            plugin::admin::install_plugin,
+            crate::api::plugin::admin::install_plugin,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}",
             &ops::SETTINGS_READ,
-            plugin::admin::get_plugin,
+            crate::api::plugin::admin::get_plugin,
         )
         // ADR-0086 §1: a plugin's endpoint, authenticated by the caller's
         // `oauth` token for it (`plugin_endpoint`).
         .post_limited(
             "/v1/orgs/{org}/plugin-installations/{id}/endpoints/{*endpoint_path}",
             &ops::PLUGIN_ENDPOINT,
-            crate::plugin::endpoint::plugin_endpoint,
+            crate::api::plugin::endpoint::plugin_endpoint,
             crate::plugin::endpoint::MAX_ENDPOINT_REQUEST_BYTES,
         )
         .get(
             "/v1/orgs/{org}/plugin-installations/{id}",
             &ops::SETTINGS_READ,
-            plugin::admin::get_plugin_by_id,
+            crate::api::plugin::admin::get_plugin_by_id,
         )
         .delete(
             "/v1/orgs/{org}/plugins/{name}",
             &ops::PLUGIN_UNINSTALL,
-            plugin::admin::uninstall_plugin,
+            crate::api::plugin::admin::uninstall_plugin,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/kill",
             &ops::PLUGIN_KILL,
-            plugin::admin::kill_plugin,
+            crate::api::plugin::admin::kill_plugin,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/enable",
             &ops::PLUGIN_ENABLE,
-            plugin::admin::enable_plugin,
+            crate::api::plugin::admin::enable_plugin,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/upgrade-fetch",
             &ops::PLUGIN_UPGRADE_FETCH,
-            plugin::admin::fetch_plugin_upgrade,
+            crate::api::plugin::admin::fetch_plugin_upgrade,
         )
         .post(
             "/v1/orgs/{org}/plugins/{name}/upgrade",
             &ops::PLUGIN_UPGRADE,
-            plugin::admin::upgrade_plugin,
+            crate::api::plugin::admin::upgrade_plugin,
         )
         .put(
             "/v1/orgs/{org}/plugins/{name}/storage",
             &ops::PLUGIN_STORAGE_PUT,
-            plugin::admin::put_plugin_storage,
+            crate::api::plugin::admin::put_plugin_storage,
         )
         .delete(
             "/v1/orgs/{org}/plugins/{name}/storage",
             &ops::PLUGIN_STORAGE_DELETE,
-            plugin::admin::delete_plugin_storage,
+            crate::api::plugin::admin::delete_plugin_storage,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}/connections",
             &ops::SETTINGS_READ,
-            plugin::admin::list_plugin_connections,
+            crate::api::plugin::admin::list_plugin_connections,
         )
         .get(
             "/v1/orgs/{org}/plugins/{name}/broker-journal",
             &ops::SECURITY_READ,
-            plugin::admin::plugin_broker_journal,
+            crate::api::plugin::admin::plugin_broker_journal,
         )
         .put(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_PUT,
-            plugin::admin::put_plugin_connection,
+            crate::api::plugin::admin::put_plugin_connection,
         )
         .delete(
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_DELETE,
-            plugin::admin::delete_plugin_connection,
+            crate::api::plugin::admin::delete_plugin_connection,
         )
         .get("/v1/connections", &ops::SETTINGS_READ, list_connections)
         .post(
@@ -1003,4 +1003,128 @@ fn route_list(routes: Routes) -> Routes {
         .post("/v1/repos/{org}/{repo}/dispatch", &ops::DISPATCH, dispatch)
         .post("/webhooks/github", &ops::WEBHOOK_GITHUB, github_webhook)
         .post("/webhooks/forgejo", &ops::WEBHOOK_FORGEJO, forgejo_webhook)
+}
+
+#[cfg(test)]
+mod plugin_api_tests {
+    use std::collections::BTreeSet;
+
+    use crate::plugin::api::PLUGIN_GATE_PATHS;
+    use crate::serve::routes::{route_table, Routes};
+    use crate::step_up::ops::{self, Class};
+
+    /// The routes PluginApi serves, as `(METHOD, path)`.
+    fn plugin_api_served() -> BTreeSet<(String, &'static str)> {
+        Routes::plugin_api_table()
+            .iter()
+            .map(|e| (e.method.to_string(), e.path))
+            .collect()
+    }
+
+    /// PluginApi serves exactly the public routes whose ApiOperation is on
+    /// the closed delegable list, minus the three gate routes the broker
+    /// serves to a gate-resolving plugin. Nothing that can need a step-up, a
+    /// passkey or a browser is among them, every listed operation is served
+    /// by some route (a misspelt id on the list would name nothing), and the
+    /// routes a plugin must never reach for its caller are absent.
+    #[test]
+    fn plugin_api_serves_exactly_the_routes_of_the_delegable_operations() {
+        let served = plugin_api_served();
+        let expected: BTreeSet<(String, &'static str)> = route_table()
+            .iter()
+            .filter(|e| {
+                ops::DELEGABLE_OPERATIONS.contains(&e.op.id) && !PLUGIN_GATE_PATHS.contains(&e.path)
+            })
+            .map(|e| (e.method.to_string(), e.path))
+            .collect();
+        assert_eq!(served, expected);
+
+        let table = Routes::plugin_api_table();
+        for e in &table {
+            assert!(
+                matches!(
+                    e.op.class,
+                    Class::Read | Class::Exempt(_) | Class::NotGoverned(_)
+                ),
+                "{} {} ({}) can need a step-up or a ceremony",
+                e.method,
+                e.path,
+                e.op.id
+            );
+            assert!(
+                matches!(e.op.machine, ops::StepUpMachineUse::Requestable),
+                "{} {} ({}) is browser-only or not by token",
+                e.method,
+                e.path,
+                e.op.id
+            );
+        }
+        for id in ops::DELEGABLE_OPERATIONS {
+            assert!(
+                table.iter().any(|e| e.op.id == id),
+                "`{id}` is delegable but PluginApi serves no route of it"
+            );
+        }
+
+        for (method, path) in [
+            ("POST", "/v1/runs/{id}/gates/{step}/approve"),
+            ("POST", "/v1/runs/{id}/gates/{step}/release"),
+            ("POST", "/v1/runs/{id}/gates/{step}/note"),
+            ("GET", "/v1/orgs/{org}/gates"),
+            ("GET", "/v1/runs/{id}/steps/{step}/attach"),
+            ("GET", "/v1/runs/{id}/steps/{step}/debug-pod"),
+            ("POST", "/v1/runs"),
+            ("POST", "/v1/secrets"),
+            ("POST", "/v1/orgs/{org}/tokens"),
+            ("GET", "/v1/me"),
+            ("GET", "/v1/me/tokens"),
+            ("POST", "/v1/auth/login"),
+            ("GET", "/v1/auth/callback"),
+            ("GET", "/.well-known/jwks.json"),
+            ("GET", "/healthz"),
+        ] {
+            assert!(
+                !served.contains(&(method.to_string(), path)),
+                "PluginApi serves {method} {path}"
+            );
+        }
+        for path in served.iter().map(|(_, p)| *p) {
+            assert!(
+                !path.starts_with("/v1/auth/")
+                    && !path.starts_with("/.well-known/")
+                    && !path.contains("/oauth")
+                    && !path.contains("webhook"),
+                "PluginApi serves {path}, a route that authenticates no Principal"
+            );
+        }
+    }
+
+    /// The MCP plugin's tests map each PluginApi call they observe to an
+    /// ApiOperation through its `tests/fixtures/plugin_api_routes.json`.
+    /// The plugin lives in github.com/scarab-ci/plugin-mcp, so this is a
+    /// copy of that file. Every entry must be a route of this server with that operation,
+    /// served on PluginApi: a change here that fails this test breaks the
+    /// plugin, and the copy changes only when the plugin's file does.
+    #[test]
+    fn the_mcp_plugin_s_route_fixture_matches_this_server() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/plugins/mcp-plugin-api-routes.json"
+        ))
+        .unwrap();
+        let served = plugin_api_served();
+        for entry in fixture.as_array().unwrap() {
+            let method = entry["method"].as_str().unwrap();
+            let path = entry["path"].as_str().unwrap();
+            let operation = entry["operation"].as_str().unwrap();
+            let route = route_table()
+                .iter()
+                .find(|e| e.method.as_str() == method && e.path == path)
+                .unwrap_or_else(|| panic!("{method} {path} is not a route"));
+            assert_eq!(route.op.id, operation, "{method} {path}");
+            assert!(
+                served.contains(&(method.to_string(), route.path)),
+                "{method} {path} is not served on PluginApi"
+            );
+        }
+    }
 }
