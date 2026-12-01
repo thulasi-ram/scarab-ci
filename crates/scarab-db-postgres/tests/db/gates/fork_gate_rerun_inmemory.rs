@@ -8,8 +8,9 @@
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    release_gate, rerun_step_widened, retry_step_widened, Clock, Db, EventPayload, Executor,
-    PlanReason, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+    release_gate, rerun_step_widened, retry_step_widened, AttemptFrontier, Clock, Db, EventKind,
+    EventPayload, Executor, PlanReason, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec,
+    StepStatus, Timestamp, EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -41,7 +42,51 @@ fn ir(gate_origin: Option<&str>) -> serde_json::Value {
     })
 }
 
+/// Skip `step` for its `when:` as Run creation does: the transition and its
+/// journal entry, before the Run starts.
+async fn skip_at_creation(db: &InMemoryDb, run: &RunId, step: &str) {
+    let skipped = EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::StepTransitioned {
+            step: id(step),
+            from: Pending,
+            to: Skipped,
+        },
+        at: Timestamp(0),
+    };
+    db.commit_step_transition(
+        run,
+        &id(step),
+        Pending,
+        Skipped,
+        AttemptFrontier::Any,
+        None,
+        std::slice::from_ref(&skipped),
+        &[],
+    )
+    .await
+    .unwrap();
+}
+
+/// Journal the Run's start, as admission does: whatever it skips from here
+/// on, it skips for a need.
+async fn journal_start(db: &InMemoryDb, run: &RunId) {
+    db.append_event(&EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::RunTransitioned {
+            from: RunStatus::Pending,
+            to: RunStatus::Running,
+        },
+        at: Timestamp(0),
+    })
+    .await
+    .unwrap();
+}
+
 /// The Run in `statuses` (approve, build, test, docs), with take 1 of `db`.
+/// A Skipped `docs` was skipped by its `when:`.
 async fn seed(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>, statuses: [StepStatus; 4]) {
     db.create_run(run, 2, 1, Timestamp(0)).await.unwrap();
     db.store_run_ir(run, &ir(gate_origin)).await.unwrap();
@@ -60,7 +105,11 @@ async fn seed(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>, statuses:
     db.set_step_gate(run, &id("approve"), "manual", None)
         .await
         .unwrap();
-    for ((step, _), status) in steps.into_iter().zip(statuses) {
+    if statuses[3] == Skipped {
+        skip_at_creation(db, run, "docs").await;
+    }
+    journal_start(db, run).await;
+    for ((step, _), status) in steps.into_iter().zip(statuses).take(3) {
         if status != Pending {
             db.record_step_transition(run, &id(step), Pending, status)
                 .await
@@ -341,15 +390,23 @@ fn ir_below(gate_origin: Option<&str>) -> serde_json::Value {
     })
 }
 
-/// That Run after its first Take: the gate released, `build` and `test`
-/// done, `docs` and `report` skipped, the Run Succeeded.
-async fn seed_below(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>) {
+/// That Run after its first Take, `build` ended `build_status`: the gate
+/// released, `docs` skipped by its `when:` at creation and `report` for
+/// `docs`. With `build` Succeeded, `test` is done and the Run Succeeded;
+/// with `build` Failed, `test` is skipped and the Run Failed.
+async fn seed_below(
+    db: &InMemoryDb,
+    run: &RunId,
+    gate_origin: Option<&str>,
+    build_status: StepStatus,
+) {
     db.create_run(run, 2, 1, Timestamp(0)).await.unwrap();
     db.store_run_ir(run, &ir_below(gate_origin)).await.unwrap();
+    let passed = build_status == Succeeded;
     let steps: [(&str, &[&str], StepStatus); 5] = [
         ("approve", &[], Succeeded),
-        ("build", &["approve"], Succeeded),
-        ("test", &["build"], Succeeded),
+        ("build", &["approve"], build_status),
+        ("test", &["build"], if passed { Succeeded } else { Skipped }),
         ("docs", &["build"], Skipped),
         ("report", &["docs"], Skipped),
     ];
@@ -363,12 +420,19 @@ async fn seed_below(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>) {
     db.set_step_gate(run, &id("approve"), "manual", None)
         .await
         .unwrap();
-    for (step, _, status) in steps {
+    skip_at_creation(db, run, "docs").await;
+    journal_start(db, run).await;
+    for (step, _, status) in steps.into_iter().filter(|(s, ..)| *s != "docs") {
         db.record_step_transition(run, &id(step), Pending, status)
             .await
             .unwrap();
     }
-    db.seed_run(run, RunStatus::Succeeded);
+    let settled = if passed {
+        RunStatus::Succeeded
+    } else {
+        RunStatus::Failed
+    };
+    db.seed_run(run, settled);
 }
 
 async fn statuses_below(db: &InMemoryDb, run: &RunId) -> [StepStatus; 5] {
@@ -425,7 +489,7 @@ async fn tick_to_end(db: &InMemoryDb, clock: &FakeClock, exec: &FakeExecutor, ru
 async fn a_rerun_leaves_a_when_skipped_step_in_its_cascade_skipped() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, Some(FORK)).await;
+    seed_below(&db, &run, Some(FORK), Succeeded).await;
     let clock = FakeClock::new(1_000);
     let plan = rerun_step_widened(
         &db,
@@ -485,7 +549,7 @@ async fn a_rerun_leaves_a_when_skipped_step_in_its_cascade_skipped() {
 async fn a_rerun_below_a_when_skipped_step_leaves_it_skipped() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, Some(FORK)).await;
+    seed_below(&db, &run, Some(FORK), Succeeded).await;
     let clock = FakeClock::new(1_000);
     let plan = rerun_step_widened(
         &db,
@@ -535,7 +599,7 @@ async fn a_rerun_below_a_when_skipped_step_leaves_it_skipped() {
 async fn without_the_gate_a_rerun_re_arms_its_whole_cascade_as_before() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, None).await;
+    seed_below(&db, &run, None, Succeeded).await;
     let clock = FakeClock::new(1_000);
     let plan = rerun_step_widened(
         &db,
@@ -855,7 +919,7 @@ async fn a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch() {
 async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, Some(FORK)).await;
+    seed_below(&db, &run, Some(FORK), Succeeded).await;
     let mut ir = ir_below(Some(FORK));
     ir["services"] = json!([{ "name": "db", "image": "postgres:16" }]);
     ir["steps"][2]["uses"] = json!(["db"]);
@@ -887,4 +951,58 @@ async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
         db.run_status(&run).await.unwrap(),
         Some(RunStatus::Succeeded)
     );
+}
+
+/// Behind a Fork Run approval gate, a Rerun or a Retry of `build`, which
+/// failed, leaves `docs`, which its `when:` skipped at creation, and
+/// `report`, skipped behind it, Skipped: neither launches when `build`
+/// passes. `test`, skipped only because `build` failed, runs.
+/// Kills: a `when:` exclusion read from the statuses of the Step's needs (it
+/// reads `docs` as skipped for `build` while `build` has not Succeeded, and
+/// re-arms it); a Retry that applies no `when:` rule at all.
+#[tokio::test]
+async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() {
+    for retry in [false, true] {
+        let db = InMemoryDb::new();
+        let run = RunId("run-1".into());
+        seed_below(&db, &run, Some(FORK), Failed).await;
+        let clock = FakeClock::new(1_000);
+        let plan = if retry {
+            retry_step_widened(&db, &clock, None, &run, &id("build"), None, None).await
+        } else {
+            rerun_step_widened(&db, &clock, None, &run, &id("build"), None, None).await
+        }
+        .unwrap();
+        let invalidated: Vec<&str> = plan.invalidated.iter().map(|s| s.0.as_str()).collect();
+        let want: &[&str] = if retry {
+            &["build", "test"]
+        } else {
+            &["approve", "build", "test"]
+        };
+        assert_eq!(invalidated, want, "retry: {retry}");
+
+        let exec = FakeExecutor::new();
+        for _ in 0..4 {
+            exec.script_outcome(ExecState::Succeeded);
+        }
+        tick(&db, &clock, &exec, &run).await;
+        if !retry {
+            release_gate(&db, &clock, &run, &id("approve"))
+                .await
+                .unwrap();
+        }
+        tick_to_end(&db, &clock, &exec, &run, 10).await;
+
+        assert_eq!(
+            statuses_below(&db, &run).await,
+            [Succeeded, Succeeded, Succeeded, Skipped, Skipped],
+            "retry: {retry}"
+        );
+        assert_eq!(attempts(&db, &run, "docs").await, 0, "docs never launched");
+        assert_eq!(attempts(&db, &run, "report").await, 0, "report never launched");
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Succeeded)
+        );
+    }
 }

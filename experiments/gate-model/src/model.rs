@@ -100,6 +100,10 @@ pub struct Flags {
     /// while a fork gate upstream of it waits again or has failed, and the
     /// service hold alone keeps it Pending.
     pub g4_admit_ignores_upstream_gate: bool,
+    /// G2 (21006b9): `when_excluded` reads a Step as excluded only while it
+    /// is `Skipped` with every need `Succeeded`, and a Retry applies no
+    /// `when:` rule.
+    pub g2_when_excluded_from_statuses: bool,
 }
 
 impl Flags {
@@ -115,27 +119,9 @@ impl Flags {
             ("5  unreleased gate holds services forever", Flags { bug5_hold_all_while_any_gate_unreleased: true, ..f() }),
             ("6  fork gate counts as Environment gate (extra)", Flags { bug6_fork_gate_counts_as_env_gate: true, ..f() }),
             ("G1 rerun re-arming no gate births services", Flags { g1_rerun_births_without_gate: true, ..f() }),
+            ("G2 when: exclusion read from statuses", Flags { g2_when_excluded_from_statuses: true, ..f() }),
             ("G3 retry waits on a torn-down service", Flags { g3_retry_uses_torn_down_service: true, ..f() }),
             ("G4 admission ignores an upstream gate", Flags { g4_admit_ignores_upstream_gate: true, ..f() }),
-        ]
-    }
-}
-
-/// Switches for three gaps the fixed model found (README, "Gaps in the
-/// current code"). Each one, when `false`, withholds the human move that
-/// reaches its gap; it changes no scheduler code.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Gaps {
-    /// G2: a Rerun of a `when:`-excluded Step, or of one behind it, while a
-    /// need of the excluded Step has not `Succeeded`.
-    pub g2_rerun_while_excluded_need_unsettled: bool,
-}
-
-impl Gaps {
-    pub fn each() -> Vec<(&'static str, Gaps)> {
-        let g = Gaps::default;
-        vec![
-            ("G2", Gaps { g2_rerun_while_excluded_need_unsettled: true, ..g() }),
         ]
     }
 }
@@ -222,9 +208,6 @@ pub struct State {
     pub reruns: u8,
     pub retries: u8,
     pub ghost: u16,
-    /// Ghost: the latest Rerun stopped partway; a human is expected to repeat
-    /// it.
-    pub partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -273,9 +256,6 @@ pub struct GateModel {
     pub max_retries: u8,
     /// Readiness timeout, ticks: a service fails once its clock passes it.
     pub deadline: u8,
-    /// Human moves that reach a gap in the fixed code. All off by default, so
-    /// the fixed model passes; the README reports each one turned on.
-    pub gaps: Gaps,
 }
 
 fn bit(i: usize) -> u16 {
@@ -333,7 +313,6 @@ impl GateModel {
             max_reruns: 2,
             max_retries: 1,
             deadline: 1,
-            gaps: Gaps::default(),
         }
     }
 
@@ -644,9 +623,14 @@ impl GateModel {
 
     // ------------------------------------------------------------ rerun
 
-    /// `when_excluded` (rerun.rs): a non-gate Step, `Skipped`, every need
-    /// `Succeeded`. Read from statuses, as the code does.
+    /// `when_excluded` (rerun.rs): a Step Run creation skipped for its
+    /// `when:`, a fact the code reads from the event log. G2's flag puts
+    /// back the pre-fix reading from statuses: a non-gate Step, `Skipped`,
+    /// every need `Succeeded`.
     fn when_excluded(&self, st: &State, i: usize) -> bool {
+        if !self.flags.g2_when_excluded_from_statuses {
+            return self.ir[i].when_excluded;
+        }
         !self.is_gate(i)
             && st.steps[i].status == Status::Skipped
             && self.ir[i].needs.iter().all(|&d| st.steps[d].status == Status::Succeeded)
@@ -698,7 +682,14 @@ impl GateModel {
             invalid |= self.fork_run_approval_rearm(rearmable, invalid);
             return invalid;
         }
-        let stays_skipped = if fork_gates == 0 { 0 } else { self.skipped_by_when(st) };
+        // A Rerun and a Retry both leave `when:` skips alone in a Run with a
+        // fork gate; before G2's fix a Retry (no gates to re-arm) did not.
+        let when_rule = if self.flags.g2_when_excluded_from_statuses {
+            fork_gates != 0
+        } else {
+            self.fork_gates() != 0
+        };
+        let stays_skipped = if when_rule { self.skipped_by_when(st) } else { 0 };
         invalid &= !stays_skipped | bit(target);
         let behind_skipped = members(stays_skipped).fold(0, |m, e| m | self.cascade(e));
         let can_run = invalid & !behind_skipped;
@@ -729,19 +720,6 @@ impl GateModel {
         {
             return false; // RerunError::WhenExcluded
         }
-        for e in (0..self.n()).filter(|&e| self.ir[e].when_excluded) {
-            let below = self.cascade(e);
-            if below & bit(t) == 0 {
-                continue;
-            }
-            let need_unsettled = self.ir[e]
-                .needs
-                .iter()
-                .any(|&d| st.steps[d].status != Status::Succeeded);
-            if need_unsettled && !self.gaps.g2_rerun_while_excluded_need_unsettled {
-                return false;
-            }
-        }
         true
     }
 
@@ -769,7 +747,6 @@ impl GateModel {
         let invalid = self.plan_rerun_over(st, t, true);
         st.take += 1;
         st.reruns += 1;
-        st.partial = partial;
         // The early re-arm: the fork gates of the plan. Before 4e8cd19e it
         // covered every gate of the plan (bug 3's flag puts that back too).
         let early = if self.flags.bug3_rearm_only_released_gate {
@@ -864,7 +841,7 @@ impl Model for GateModel {
             .iter()
             .map(|_| SvcRow { phase: Phase::Unborn, clock: 0, startable: 0, armed_take: 1 })
             .collect();
-        vec![State { steps, svcs, take: 1, reruns: 0, retries: 0, ghost: 0, partial: false }]
+        vec![State { steps, svcs, take: 1, reruns: 0, retries: 0, ghost: 0 }]
     }
 
     fn actions(&self, st: &State, out: &mut Vec<Action>) {
@@ -956,10 +933,8 @@ impl Model for GateModel {
             Property::always("P3 a fork gate and an Environment gate never stand in for each other", |_: &GateModel, s: &State| {
                 s.ghost & ghost::STAND_IN == 0
             }),
-            // A Run whose latest Rerun stopped partway is exempt: repeating
-            // the Rerun is the expected recovery.
             Property::always("P4 no Run hangs (non-terminal, nothing but a human can move it)", |m: &GateModel, s: &State| {
-                GateModel::run_terminal(s) || m.can_progress(s) || s.partial
+                GateModel::run_terminal(s) || m.can_progress(s)
             }),
             // Added for the seeded bugs.
             Property::always("P5 a when:-excluded Step never runs", |_: &GateModel, s: &State| {

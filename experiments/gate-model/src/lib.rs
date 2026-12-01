@@ -3,7 +3,7 @@
 
 pub mod model;
 
-use model::{Flags, GateModel, Gaps, Kind, Placement, Scenario, StepDef};
+use model::{Flags, GateModel, Kind, Placement, Scenario, StepDef};
 use stateright::{Checker, CheckerVisitor, Expectation, HasDiscoveries, Model, Path};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -105,11 +105,9 @@ pub fn scenarios() -> Vec<Scenario> {
     ]
 }
 
-/// The model for one scenario, one set of flags and one set of gap switches.
-pub fn model(sc: &Scenario, flags: Flags, gaps: Gaps) -> GateModel {
-    let mut m = GateModel::new(sc, flags);
-    m.gaps = gaps;
-    m
+/// The model for one scenario and one set of flags.
+pub fn model(sc: &Scenario, flags: Flags) -> GateModel {
+    GateModel::new(sc, flags)
 }
 
 /// One checker run.
@@ -223,19 +221,9 @@ mod tests {
     #[test]
     fn the_fixed_model_passes_every_scenario() {
         for sc in scenarios() {
-            let out = check(model(&sc, Flags::default(), Gaps::default()), false);
+            let out = check(model(&sc, Flags::default()), false);
             let failed: Vec<_> = out.failures.iter().map(|f| f.property).collect();
             assert!(failed.is_empty(), "{}: {failed:?}", sc.name);
-        }
-    }
-
-    #[test]
-    fn each_gap_switch_reaches_its_gap() {
-        for (gap, gaps) in Gaps::each() {
-            let found = scenarios()
-                .iter()
-                .any(|sc| !check(model(sc, Flags::default(), gaps), true).failures.is_empty());
-            assert!(found, "not reached: {gap}");
         }
     }
 
@@ -247,7 +235,7 @@ mod tests {
         use model::{ghost, Action};
         let s1 = &scenarios()[0];
         let flags = Flags { g1_rerun_births_without_gate: true, ..Flags::default() };
-        let m = model(s1, flags, Gaps::default());
+        let m = model(s1, flags);
         let report = m.ir.iter().position(|s| s.name == "report").unwrap();
         let mut st = m.init_states().remove(0);
         for a in [
@@ -271,7 +259,7 @@ mod tests {
         for (bug, flags) in Flags::all() {
             let found = scenarios()
                 .iter()
-                .any(|sc| !check(model(sc, flags, Gaps::default()), true).failures.is_empty());
+                .any(|sc| !check(model(sc, flags), true).failures.is_empty());
             assert!(found, "not found: {bug}");
         }
     }

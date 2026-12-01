@@ -1,7 +1,7 @@
 //! Runs every check and prints the tables the README reports.
 //! `cargo run --release` (add `-- --traces` for every counterexample).
 
-use gate_model::{check, model, model::{Flags, Gaps}, scenarios};
+use gate_model::{check, model, model::Flags, scenarios};
 
 fn main() {
     let traces = std::env::args().any(|a| a == "--traces");
@@ -10,7 +10,7 @@ fn main() {
     println!("| Scenario | States | Max depth | Time | Result | Reached |");
     println!("|---|---|---|---|---|---|");
     for sc in scenarios() {
-        let out = check(model(&sc, Flags::default(), Gaps::default()), false);
+        let out = check(model(&sc, Flags::default()), false);
         let reached: Vec<&str> = out.reached.iter().map(|r| &r[..2]).collect();
         let result = if out.failures.is_empty() {
             "pass".to_string()
@@ -35,7 +35,7 @@ fn main() {
     for (bug, flags) in Flags::all() {
         let mut any = false;
         for sc in scenarios() {
-            let out = check(model(&sc, flags, Gaps::default()), true);
+            let out = check(model(&sc, flags), true);
             for f in &out.failures {
                 any = true;
                 println!(
@@ -52,28 +52,6 @@ fn main() {
         }
         if !any {
             println!("| {bug} | (none) | not found | | | |");
-        }
-    }
-
-    println!("\n## Gaps: the fixed model with one gap switch on (whole state space)\n");
-    println!("| Gap | Scenario | States | Time | Failed properties (trace length) |");
-    println!("|---|---|---|---|---|");
-    for (gap, gaps) in Gaps::each() {
-        for sc in scenarios() {
-            let out = check(model(&sc, Flags::default(), gaps), false);
-            if out.failures.is_empty() {
-                continue;
-            }
-            let result = out
-                .failures
-                .iter()
-                .map(|f| format!("{} ({})", f.property, f.trace.len()))
-                .collect::<Vec<_>>()
-                .join("; ");
-            println!("| {gap} | {} | {} | {:.2?} | {result} |", out.scenario, out.states, out.elapsed);
-            for f in &out.failures {
-                shown.push((gap, out.scenario, f.property, f.trace.clone()));
-            }
         }
     }
 

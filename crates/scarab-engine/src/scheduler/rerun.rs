@@ -284,26 +284,28 @@ async fn plan_rerun_over(
     // status: one left `Pending` by a Rerun that failed partway still puts the
     // path back in front of the cascade, so the target never runs while the
     // gate waits.
+    let run_fork_gates = match db.run_ir(run).await? {
+        Some(ir) => fork_run_approval_gate_ids(&ir),
+        None => Vec::new(),
+    };
     let fork_gates = if rearm_fork_gates {
-        match db.run_ir(run).await? {
-            Some(ir) => fork_run_approval_gate_ids(&ir),
-            None => Vec::new(),
-        }
+        run_fork_gates.clone()
     } else {
         Vec::new()
     };
-    // In a Run with a Fork Run approval gate a Rerun evaluates no `when:`, so
-    // it leaves alone every Step its `when:` skipped at creation and every
-    // Step skipped only because it is behind one: they stay Skipped, as in
-    // the first Take, whether they are in the target's cascade or on the
-    // path to it. The target itself is re-armed (a `when:`-excluded target is
-    // refused before this); behind a Step that stays Skipped, the scheduler
-    // skips it again, and it re-arms no gate: the gate re-arms only in front
-    // of a Step that can run. A Run without such a gate re-arms as before.
-    let stays_skipped = if fork_gates.is_empty() {
+    // In a Run with a Fork Run approval gate neither a Rerun nor a Retry
+    // evaluates `when:`, so each leaves alone every Step its `when:` skipped
+    // at creation and every Step skipped only because it is behind one: they
+    // stay Skipped, as in the first Take, whether they are in the target's
+    // cascade or on the path to it, and whatever the status of their needs.
+    // The target itself is re-armed (a `when:`-excluded target is refused
+    // before this); behind a Step that stays Skipped, the scheduler skips it
+    // again, and it re-arms no gate: the gate re-arms only in front of a Step
+    // that can run. A Run without such a gate re-arms as before.
+    let stays_skipped = if run_fork_gates.is_empty() {
         std::collections::HashSet::new()
     } else {
-        skipped_by_when(steps)
+        skipped_by_when(steps, &when_excluded(&db.events(run).await?))
     };
     invalid.retain(|s| s == target || !stays_skipped.contains(s));
     widened.retain(|s| invalid.contains(s));
@@ -596,7 +598,7 @@ pub async fn rerun_step_widened(
         Some(ir) => fork_run_approval_gate_ids(&ir),
         None => Vec::new(),
     };
-    if !fork_gates.is_empty() && when_excluded(target_step, &steps) {
+    if !fork_gates.is_empty() && when_excluded(&db.events(run).await?).contains(target) {
         return Err(RerunError::WhenExcluded(target.clone()));
     }
     let plan = plan_rerun_over(db, snapshots, run, target, &steps, true).await?;
@@ -825,15 +827,18 @@ async fn uses_torn_down_service(
     Ok(None)
 }
 
-/// The Steps a Rerun in a Run with a Fork Run approval gate leaves Skipped
-/// (ADR-0086 §9): each Step its `when:` skipped at creation
-/// ([`when_excluded`]), and each `Skipped` Step downstream of one, which
-/// the scheduler skipped for that need.
-fn skipped_by_when(steps: &[StepRun]) -> std::collections::HashSet<StepId> {
+/// The Steps a Rerun or a Retry in a Run with a Fork Run approval gate
+/// leaves Skipped (ADR-0086 §9): each of `excluded`, the Steps its `when:`
+/// skipped at creation ([`when_excluded`]), and each `Skipped` Step
+/// downstream of one, which the scheduler skipped for that need.
+fn skipped_by_when(
+    steps: &[StepRun],
+    excluded: &std::collections::HashSet<StepId>,
+) -> std::collections::HashSet<StepId> {
     let mut out = std::collections::HashSet::new();
-    for e in steps.iter().filter(|s| when_excluded(s, steps)) {
+    for e in excluded {
         out.extend(
-            crate::invalidation_set(&e.step, steps)
+            crate::invalidation_set(e, steps)
                 .into_iter()
                 .filter(|d| {
                     steps
@@ -845,18 +850,25 @@ fn skipped_by_when(steps: &[StepRun]) -> std::collections::HashSet<StepId> {
     out
 }
 
-/// Was `step` skipped by its `when:` at Run creation? A Step that is not a
-/// gate, `Skipped`, with every need `Succeeded` (or none): the scheduler
-/// skips a Step only for a need that did not succeed, so nothing else skips
-/// such a Step. A `when:`-excluded Step that also has a skipped need reads
-/// as skipped by that need, which a rerun skips again.
-fn when_excluded(step: &StepRun, steps: &[StepRun]) -> bool {
-    let succeeded = |id: &StepId| {
-        steps
-            .iter()
-            .any(|s| &s.step == id && s.status == StepStatus::Succeeded)
-    };
-    !step.is_gate() && step.status == StepStatus::Skipped && step.needs.iter().all(succeeded)
+/// The Steps Run creation skipped for their `when:` (ADR-0033), read from
+/// the Run's `events`: each such skip is journalled before the Run's first
+/// `RunTransitioned`, when the scheduler has started nothing and so skipped
+/// nothing for a need. The statuses cannot tell: a Step skipped for a need
+/// that did not succeed looks the same as one its `when:` skipped while that
+/// need has not Succeeded.
+fn when_excluded(events: &[EventKind]) -> std::collections::HashSet<StepId> {
+    events
+        .iter()
+        .take_while(|e| !matches!(e.kind, EventPayload::RunTransitioned { .. }))
+        .filter_map(|e| match &e.kind {
+            EventPayload::StepTransitioned {
+                step,
+                from: StepStatus::Pending,
+                to: StepStatus::Skipped,
+            } => Some(step.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The first `need` of `step` that is **not** in a non-failing terminal state
