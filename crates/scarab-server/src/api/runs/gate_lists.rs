@@ -609,8 +609,10 @@ pub(crate) async fn list_waiting_gates(
 /// wait waits on the caller's approval; `None` when it does not. The caller's
 /// person has write in the repository (checked before); what is left is the
 /// approve route's: a Step inlined from a yanked library version takes no
-/// approval, and the gate's [`ApprovalRule`] under the Environment's rules
-/// resolved now decides whom it waits on ([`ApprovalRule::awaits`]).
+/// approval, no gate of a Run whose Environment cannot be resolved releases
+/// (the gate is held: a reject on its Run's page is the way out), and the
+/// gate's [`ApprovalRule`] under the Environment's rules resolved now
+/// decides whom it waits on ([`ApprovalRule::awaits`]).
 async fn awaited_approvals(
     st: &AppState,
     caller: &Caller,
@@ -637,7 +639,7 @@ async fn awaited_approvals(
         "the gate cannot release",
     )
     .await;
-    if release.step.is_err() {
+    if release.step.is_err() || release.environment.is_err() {
         return Ok(None);
     }
     // Approver lists and approvals compare as ids, as the approve route

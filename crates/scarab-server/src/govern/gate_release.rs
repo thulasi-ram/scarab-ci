@@ -95,8 +95,9 @@ pub(crate) enum ApprovalRule<'a> {
     Approvers(&'a EffectiveProtection),
     /// An Environment approval gate whose rules cannot be resolved (the
     /// Environment is gone, no longer admits the Project, or the store
-    /// failed): an approval needs a step-up and is recorded, and nothing
-    /// releases the gate until the rules resolve. A reject is the way out.
+    /// failed): an approval needs a step-up. The approve route records it
+    /// and releases no gate of the Run, of any kind, until the rules
+    /// resolve; a reject is the way out.
     Held,
 }
 
@@ -122,8 +123,11 @@ impl<'a> ApprovalRule<'a> {
     /// The static part of what the approve route judges: someone who
     /// already approved is not waited on again, nor is someone whose
     /// approval an Environment's rules would not count, nor anyone while the
-    /// gate is held. What is decided only when an approval arrives — a
-    /// `gate.resolve` Policy's `require_approval` or `require_step_up`, the
+    /// gate is held. (A plain or Fork Run approval gate of a Run whose
+    /// Environment cannot be resolved is held too, though its rule is
+    /// [`Plain`](Self::Plain): its caller checks
+    /// [`GateRelease::environment`].) What is decided only when an
+    /// approval arrives — a `gate.resolve` Policy's `require_approval` or `require_step_up`, the
     /// step-up itself, a token's kind — is not judged here: a person who
     /// passes these checks counts as one the wait waits on.
     pub(crate) fn awaits(&self, given: &[String], person: &str) -> bool {
@@ -134,12 +138,14 @@ impl<'a> ApprovalRule<'a> {
         }
     }
 
-    /// How many of `given` count toward the release: every one on a plain
-    /// gate, the approvers' on an Environment approval gate with approvers
-    /// (anyone else's approval is recorded and counts for nothing).
+    /// How many of `given` count toward [`needed`](Self::needed): every
+    /// one on a plain gate; on an Environment approval gate with approvers,
+    /// the ones its rules count
+    /// ([`approvals_counted`](EffectiveProtection::approvals_counted)), so
+    /// an approval from anyone else is recorded and counts for nothing.
     pub(crate) fn counted(&self, given: &[String]) -> usize {
         match self {
-            ApprovalRule::Approvers(p) => given.iter().filter(|g| p.approvers.contains(g)).count(),
+            ApprovalRule::Approvers(p) => p.approvals_counted(given),
             ApprovalRule::Plain | ApprovalRule::Held => given.len(),
         }
     }

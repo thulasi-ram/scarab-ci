@@ -322,6 +322,14 @@ async fn the_waiting_list_holds_the_gates_the_caller_may_approve() {
         w.h.cookie("GET", "/v1/gates/waiting?org=", None, &bob)
             .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // With `prod` gone, the deploy's gate is held: no approval releases
+    // it, so it waits on nobody. The gates of Runs no Environment governs
+    // still wait.
+    w.governance.remove_environment("acme", "prod");
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(run_ids(&page), vec![css.0.clone(), web.0.clone()], "{page}");
 }
 
 /// The failed list holds the rejections of the window (7 days unless
