@@ -12,7 +12,8 @@ use scarab_plugin::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::plugin::state::PluginState;
 
 /// One entry of the closed PluginCapability vocabulary.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
@@ -351,16 +352,16 @@ impl PluginStorageRequest {
 
 /// [`installation_dto`] with each person shown by handle (ADR-0080 §3).
 pub(super) async fn installation_view(
-    st: &AppState,
+    st: &PluginState,
     i: &PluginInstallation,
 ) -> PluginInstallationDto {
-    let people = st
-        .people(
-            [i.approved_by.as_str()]
-                .into_iter()
-                .chain(i.killed_by.as_deref()),
-        )
-        .await;
+    let people = crate::base::people::People::lookup(
+        st.identities.as_deref(),
+        [i.approved_by.as_str()]
+            .into_iter()
+            .chain(i.killed_by.as_deref()),
+    )
+    .await;
     PluginInstallationDto {
         approved_by: people.handle(&i.approved_by),
         killed_by: people.handle_opt(i.killed_by.as_deref()),

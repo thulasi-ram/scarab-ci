@@ -9,7 +9,10 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::api::auth::rbac::PrincipalIdentityDto;
-use crate::{authenticate, token_owner_roles, ApiError, AppState, Caller};
+use crate::auth::tokens::token_owner_roles;
+use crate::auth::{authenticate, Caller};
+use crate::base::error::ApiError;
+use crate::state::AppState;
 
 /// The authenticated principal — powers the UI's identity menu.
 #[derive(Debug, Serialize, ToSchema)]

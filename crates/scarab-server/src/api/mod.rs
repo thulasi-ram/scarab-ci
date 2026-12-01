@@ -5,11 +5,23 @@ pub mod auth;
 pub mod forge;
 /// An org's Fork Run approval setting (ADR-0086 §9).
 pub mod fork_run_approval;
+/// Org-installed libraries (ADR-0076): fetch, install, trust, yank.
+pub mod libraries;
+/// ADR-0071: the org-level Environment — its admin and read API.
+pub mod org_environments;
+/// Plugins (ADR-0072, ADR-0086): installations, endpoints, their OAuth
+/// server, the gate API and the PluginApi middleware.
+pub mod plugin;
 /// ADR-0075: the Policy API — org Policies, Project typed settings, the
 /// decision logs and the policy test API.
 pub mod policies;
 /// Runs: create, read, logs, rerun, gates, results and the Run page views.
 pub mod runs;
+/// A Project's cron schedules and their fires.
+pub mod schedules;
 pub mod secret_match;
 pub mod secrets;
+/// Step-up (ADR-0073): the passkey ceremonies, confirmation requests, the
+/// security event log, passkey resets and the guard middleware.
+pub mod step_up;
 pub mod system;

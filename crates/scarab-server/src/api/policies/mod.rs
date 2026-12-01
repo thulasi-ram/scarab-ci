@@ -77,9 +77,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
+use crate::base::run_facts::run_scope;
+use crate::state::AppState;
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, run_scope, ApiError, AppState};
 
 use crate::api::policies::dry_run::checkpoint_named;
 
@@ -445,7 +448,6 @@ fn update_loosenings(stored: &StoredPolicy, new: &Policy) -> Result<&'static str
 }
 
 async fn judge(
-    st: &AppState,
     guard: &GuardCtx,
     judged: Result<&'static str, Vec<String>>,
 ) -> Result<(), ApiError> {
@@ -454,7 +456,7 @@ async fn judge(
             guard.exempt(why);
             Ok(())
         }
-        Err(loosenings) => guard.require(st, loosenings).await,
+        Err(loosenings) => guard.require(loosenings).await,
     }
 }
 
@@ -496,7 +498,7 @@ async fn create_at(
              ({MAX_POLICIES_PER_SCOPE}); delete one first"
         )));
     }
-    crate::base::orgs::note_org(st, scope.org()).await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), scope.org()).await?;
     let now = st.clock.now().await.0;
     let stored = store
         .create(&NewPolicy {
@@ -566,7 +568,7 @@ async fn update_at(
     let reason = reason_of(body.reason)?;
     let stored = live_at_version(store, &scope, id, body.expected_version).await?;
     let policy = compiled_body(body.policy, scope.level()).await?;
-    judge(st, guard, update_loosenings(&stored, &policy)).await?;
+    judge(guard, update_loosenings(&stored, &policy)).await?;
     let now = st.clock.now().await.0;
     let saved = store
         .update(
@@ -613,7 +615,7 @@ async fn delete_at(
             stored.name
         )])
     };
-    judge(st, guard, judged).await?;
+    judge(guard, judged).await?;
     let now = st.clock.now().await.0;
     let deleted = store
         .delete(
@@ -1037,7 +1039,7 @@ pub(crate) async fn list_run_policy_decisions(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<PolicyDecisionRecordDto>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);

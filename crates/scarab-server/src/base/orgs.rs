@@ -1,12 +1,20 @@
 //! Org names and scopes: which org names are reserved or malformed, the RBAC
 //! scope of an org or a repo, a typed subject resolved to a Principal, and a
 //! secret-store error as an API error.
+//!
+//! Org names Scarab keeps for itself ([`is_reserved_org`]): every
+//! `_`-prefixed name. Its own credential scopes live there —
+//! [`FORGE_CREDENTIALS_ORG`] and
+//! [`crate::plugin::store::PLUGIN_CONNECTION_CREDENTIALS_ORG`] — so no
+//! Project is homed in one (it would inherit those secrets; the registry's
+//! `bind_repo` refuses it on every path), no plugin is installed into one,
+//! and `/v1/secrets` reaches only `_forge` among them (git-bug 97223c7).
 
 use scarab_engine::DbError;
 
 use scarab_forge::is_reserved_org;
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
 
 /// The API base every GitHub App installation connection talks to.
 pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";
@@ -18,13 +26,13 @@ pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";
 /// to whoever next produced that string at sign-in — the recycled-login
 /// takeover, re-opened for every pre-assigned surface.
 pub(crate) async fn resolve_typed_subject(
-    st: &AppState,
+    identities: Option<&dyn scarab_identity::IdentityStore>,
     subject: &str,
 ) -> Result<String, ApiError> {
-    let Some(store) = st.identities.as_ref() else {
+    let Some(store) = identities else {
         return Ok(subject.to_string());
     };
-    scarab_identity::resolve_principal(store.as_ref(), subject)
+    scarab_identity::resolve_principal(store, subject)
         .await
         .map_err(|e| match e {
             scarab_identity::IdentityError::Conflict(why) => ApiError::BadRequest(why),
@@ -149,8 +157,11 @@ pub fn org_name_problem(org: &str) -> Option<String> {
 /// exists as soon as anything in it does, and an installation of a
 /// same-named account does not join it by name. No registry wired = no Org
 /// list to keep.
-pub(crate) async fn note_org(st: &AppState, org: &str) -> Result<(), ApiError> {
-    if let Some(connections) = st.connections.as_ref() {
+pub(crate) async fn note_org(
+    connections: Option<&dyn scarab_forge::ForgeConnectionStore>,
+    org: &str,
+) -> Result<(), ApiError> {
+    if let Some(connections) = connections {
         connections
             .record_org(org)
             .await

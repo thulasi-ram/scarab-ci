@@ -31,7 +31,8 @@ use super::{
     store_err, webauthn_refused, Mode, StepUpChallengeContext, StepUpRefusalLimiter,
     WebauthnChallengeDto, DIGEST_KEY_LABEL, LINK_KEY_LABEL,
 };
-use crate::{ApiError, SessionFacts};
+use crate::auth::SessionFacts;
+use crate::base::error::ApiError;
 
 /// Everything enforcement needs: the step-up stores, the KEK sealer (and the
 /// digest key derived from it) and the relying party.
@@ -234,7 +235,7 @@ impl StepUpService {
             .map_err(store_err)
     }
 
-    /// The log this service writes, for [`AppState`](crate::AppState) to
+    /// The log this service writes, for `AppState` to
     /// hand to the other writers of the same log (the leak check, Fork Run
     /// approval).
     pub(crate) fn event_log(&self) -> Arc<dyn OrgSecurityEventLog> {
@@ -330,7 +331,7 @@ impl StepUpService {
 
 /// Who a ceremony is for, as the service knows them: the Principal, how
 /// the events about them name the caller, and the session they act in.
-/// [`Caller::step_up_actor`](crate::Caller) makes one; the service never
+/// [`Actor::of`] makes one from a [`Caller`](crate::auth::Caller); the service never
 /// sees a `Caller` (its grant, its roles), so nothing here can decide by
 /// them.
 #[derive(Debug, Clone)]

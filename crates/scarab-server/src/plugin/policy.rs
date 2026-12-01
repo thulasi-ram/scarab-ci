@@ -8,7 +8,7 @@ use scarab_plugin::{
     AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, PluginManifest, TrustRefusal,
 };
 
-use crate::ApiError;
+use crate::base::error::ApiError;
 
 /// The plugin runtime's policy as the API enforces it (from
 /// [`crate::base::config::PluginsConfig`]).
@@ -37,7 +37,7 @@ impl PluginPolicy {
         }
     }
 
-    /// Plugins off, every default — a hand-built [`AppState`]'s policy.
+    /// Plugins off, every default — a hand-built `AppState`'s policy.
     pub fn off() -> Self {
         Self::from_config(&crate::base::config::PluginsConfig::off())
     }

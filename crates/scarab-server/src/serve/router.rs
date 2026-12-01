@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::serve::routes;
 use crate::serve::routes::route_table;
+use crate::state::AppState;
 use crate::step_up;
-use crate::AppState;
 
 /// Request-id middleware (ADR-0053): every response carries `x-request-id`
 /// (honoring an inbound one), and a tracing span correlates the logs.
@@ -54,7 +54,7 @@ fn router_inner(state: AppState) -> Router {
             |State(st): State<AppState>,
              req: axum::extract::Request,
              next: axum::middleware::Next| {
-                step_up::guard::guard(route_table(), st, req, next)
+                crate::api::step_up::guard::guard(route_table(), st, req, next)
             },
         ))
         // The embedded web UI (ADR-0054): a GET or HEAD no API route claimed
@@ -64,7 +64,10 @@ fn router_inner(state: AppState) -> Router {
         // Same-origin by construction: no CORS anywhere.
         .fallback(serve_ui)
         // A confirmed step-up request replays through this same router.
-        .layer(Extension(step_up::requests::ReplayRouter(router_inner)))
+        .layer(Extension(step_up::requests::ReplayRouter::new({
+            let state = state.clone();
+            move || router_inner(state.clone())
+        })))
         // Request-id correlation on every route (ADR-0053).
         .layer(axum::middleware::from_fn(request_id_middleware))
         .with_state(state)

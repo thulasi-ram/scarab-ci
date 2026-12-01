@@ -20,6 +20,7 @@ use scarab_engine::{Clock, Db, Executor};
 use scarab_executor_k8s::{K8sExecutor, PlacementConfig, ResultsEgress, WorkspaceFetch};
 use scarab_executor_local::LocalExecutor;
 use scarab_server::config::{Cli, Config, ExecutorKind, Role, StepUpMode, StoreConfig};
+use scarab_server::state::health::DriverHealth;
 use scarab_server::{
     converged, router, AppState, LogService, SecretInjectingExecutor, SystemClock,
 };
@@ -847,7 +848,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut driver_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut ledger_sweep_handle: Option<tokio::task::JoinHandle<()>> = None;
     // The driver's health, shared with `/livez` (git-bug afa9f07).
-    let mut driver_health: Option<Arc<converged::DriverHealth>> = None;
+    let mut driver_health: Option<Arc<DriverHealth>> = None;
     if config.role.runs_driver() {
         let executor: Option<Arc<dyn Executor>> = match config.executor {
             ExecutorKind::Local => {
@@ -993,7 +994,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             // Forge-status posting (ADR-0046): the registry-routed forge posts
             // Running/Succeeded/Failed commit statuses with run deep-links.
-            let health = Arc::new(converged::DriverHealth::with_limits(
+            let health = Arc::new(DriverHealth::with_limits(
                 Duration::from_secs(config.driver_stall_cutoff_secs),
                 Duration::from_secs(config.driver_stalled_after_secs),
             ));
@@ -1518,14 +1519,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.
     if config.role.runs_driver() {
-        scarab_server::schedules::CronScheduler::new(state.clone(), replica_id.clone()).spawn();
+        scarab_server::schedules::CronScheduler::new(state.launch_ports(), replica_id.clone())
+            .spawn();
         tracing::info!(
             "cron: scheduler loop started (lease {})",
             scarab_server::schedules::CRON_LEASE
         );
         // `on: upstream:` follow-ups (git-bug 149b4db): every driver replica
         // drains `run_finished`; the outbox lease keeps them apart.
-        scarab_server::followups::spawn(state.clone(), replica_id.clone());
+        scarab_server::followups::spawn(state.launch_ports(), replica_id.clone());
         tracing::info!("upstream: follow-up loop started");
     }
     let deliveries_state = state.clone();

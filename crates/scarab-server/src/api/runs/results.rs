@@ -6,7 +6,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_engine::{AttemptId, DbError, RunId, StepId};
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::state::AppState;
 
 /// HTTP header carrying the fence-scoped step-results ingest token (`sha256=<hex>`).
 const RESULTS_TOKEN_HEADER: &str = "x-scarab-results-token";
@@ -51,7 +52,7 @@ pub fn results_token_message(run: &str, step: &str, attempt: &str) -> String {
 pub(crate) async fn ingest_step_results(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Json(results): Json<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<StatusCode, ApiError> {
     // A Step's results are its own output: a NUL in one is replaced, not

@@ -27,7 +27,10 @@ use utoipa::ToSchema;
 use scarab_engine::{RunId, StepId, StepRun};
 use scarab_identity::Action;
 
-use crate::{authorize_scoped, run_scope, ApiError, AppState};
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
+use crate::base::run_facts::run_scope;
+use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
 // The stored IR, as far as these views read it
@@ -563,7 +566,7 @@ pub(crate) async fn get_run_manifest(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<RunManifestDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let file = st.db.run_pipeline_source(&run).await?;
@@ -622,10 +625,10 @@ fn bound_inputs(scope: Option<&serde_json::Value>) -> Vec<BoundInputDto> {
 pub(crate) async fn get_step_origin(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<Json<StepOriginDto>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let ir = read_ir(&st, &run).await?;
     let s = ir

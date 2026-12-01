@@ -50,6 +50,7 @@ use scarab_secrets::Sealer;
 use scarab_storage::ObjectStore;
 
 use crate::base::config::AUTOMATA_BUDGET_BYTES;
+use crate::base::error::ApiError;
 
 /// Replay and live tail of a stored log as one stream, for the SSE routes.
 pub mod log_stream;
@@ -65,6 +66,12 @@ pub enum LogError {
     Gzip(String),
     #[error(transparent)]
     Redactor(#[from] PrepareError),
+}
+
+impl From<LogError> for ApiError {
+    fn from(e: LogError) -> Self {
+        ApiError::LogRead(e.to_string())
+    }
 }
 
 /// Why a unit's values could not be loaded.

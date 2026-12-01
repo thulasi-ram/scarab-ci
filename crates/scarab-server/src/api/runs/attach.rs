@@ -11,8 +11,11 @@ use futures::SinkExt;
 use scarab_engine::{Db, RunId, StepId, StepStatus};
 use scarab_identity::Action;
 
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
+use crate::base::run_facts::run_scope;
 use crate::govern::gate_rules::refuse_yanked_step;
-use crate::{authorize_scoped, run_scope, ApiError, AppState, WS_PROTOCOL};
+use crate::state::AppState;
 
 /// WebSocket: an interactive debug shell into a **running** step's Pod (the
 /// debug surface). Gated behind `Administer` — exec is the most privileged
@@ -37,10 +40,10 @@ pub(crate) async fn attach_step(
     ws: WebSocketUpgrade,
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
     let attacher = st.attacher.as_ref().ok_or(ApiError::NotFound)?.clone();
     let step_id = StepId(step);
@@ -128,10 +131,10 @@ pub(crate) async fn debug_pod_step(
     ws: WebSocketUpgrade,
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Administer, scope.as_ref()).await?;
     let launcher = st
         .debug_launcher
@@ -142,7 +145,14 @@ pub(crate) async fn debug_pod_step(
     let (sr, image, resources, snapshot) = debug_pod_plan(st.db.as_ref(), &run, &step).await?;
     // ADR-0076 §6: a debug Pod runs the Step's image, so a Step inlined from
     // a yanked library version gets none, as a launch would not.
-    refuse_yanked_step(&st, &run, &step, "no debug Pod starts").await?;
+    refuse_yanked_step(
+        st.db.as_ref(),
+        st.libraries.as_deref(),
+        &run,
+        &step,
+        "no debug Pod starts",
+    )
+    .await?;
     Ok(ws
         .protocols([WS_PROTOCOL])
         .on_upgrade(move |mut socket| async move {
@@ -214,6 +224,10 @@ async fn debug_pod_plan(
     let snapshot = db.step_output(run, step).await?;
     Ok((sr, spec.image, spec.resources, snapshot))
 }
+
+/// The subprotocol the debug shell's WebSocket speaks. The server selects it,
+/// never the CSRF entry, so the token is not echoed back.
+pub const WS_PROTOCOL: &str = "scarab.v1";
 
 #[cfg(test)]
 mod debug_pod_tests {

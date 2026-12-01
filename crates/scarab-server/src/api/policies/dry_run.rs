@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::{ApiError, AppState};
+use crate::state::AppState;
 
 use crate::api::policies::check::{rule_reads, RuleReadsDto};
 use crate::api::policies::{blocking, compiled_body, org_scope, store, store_api_error};
@@ -686,7 +687,7 @@ pub(crate) async fn policy_test(
     } else {
         Action::Read
     };
-    let caller = crate::authenticate(&st, &headers, action).await?;
+    let caller = crate::auth::authenticate(&st, &headers, action).await?;
     let org_allowed =
         caller.may_globally(action) || caller.may(&st, action, &rbac_scope(&org, None)).await?;
     if body.policy.is_some() && !org_allowed {

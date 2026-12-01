@@ -7,8 +7,9 @@
 //! It serves identity (`whoami`) and the read proxy over PluginConnections
 //! ([`crate::plugin::broker_proxy`], slice d3). Report ingest went with the
 //! Deployment record (ADR-0074). It also serves the three gate API routes a
-//! plugin that resolves gates calls ([`crate::plugin::gates`], ADR-0076 §7),
-//! at their public API paths, and PluginApi ([`crate::plugin::api`], ADR-0086
+//! plugin that resolves gates calls ([`crate::api::plugin::gates`], ADR-0076 §7),
+//! at their public API paths, and PluginApi ([`crate::plugin::api`], its
+//! middleware [`crate::api::plugin::api`]; ADR-0086
 //! §4): the public API's routes a plugin calls for one caller, each with a
 //! DelegatedCallerHandle.
 //!
@@ -47,10 +48,11 @@ use scarab_plugin::{
     PluginStoreError, PluginTokenVerifier, TokenRejected, VerifiedServiceAccount,
 };
 
+use crate::base::error::ApiError;
 use crate::plugin::broker_proxy;
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 use crate::plugin::store::plugin_store_api_error;
-use crate::{ApiError, AppState};
+use crate::state::AppState;
 
 /// The broker's request body cap. The read proxy forwards reads only, so a
 /// plugin has no reason to send a large body.
@@ -93,6 +95,8 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .map(|store| {
             let (proxy, journal) = broker_proxy::BrokerProxy::spawn_with_drain(
                 store,
+                state.clock.clone(),
+                state.secrets.clone(),
                 state.broker_journal_queue,
                 state.broker_upstream_loopback_allowed,
             );
@@ -118,19 +122,19 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
     let gate_api = Router::new()
         .route(
             "/v1/orgs/{org}/gates",
-            get(crate::plugin::gates::list_pending_gates),
+            get(crate::api::plugin::gates::list_pending_gates),
         )
         .route(
             "/v1/runs/{id}/gates/{step}/release",
-            axum::routing::post(crate::plugin::gates::release_on_broker),
+            axum::routing::post(crate::api::plugin::gates::release_on_broker),
         )
         .route(
             "/v1/runs/{id}/gates/{step}/note",
-            axum::routing::post(crate::plugin::gates::note_on_broker),
+            axum::routing::post(crate::api::plugin::gates::note_on_broker),
         );
     // PluginApi (ADR-0086 §4): the public API's own routes and handlers for
     // a Plugin acting for one caller, each call with its installation token
-    // AND a DelegatedCallerHandle ([`crate::plugin::api`]). Only the routes a
+    // AND a DelegatedCallerHandle ([`crate::api::plugin::api`]). Only the routes a
     // handle could name, never the gate routes above. The step-up guard runs
     // inside, as on the public API, so each route's operation is set for
     // `authenticate`. The read proxy's per-installation permits ride in as an
@@ -139,13 +143,23 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             |State(st): State<AppState>, req: Request, next: Next| {
-                crate::step_up::guard::guard(crate::route_table(), st, req, next)
+                crate::api::step_up::guard::guard(
+                    crate::serve::routes::route_table(),
+                    st,
+                    req,
+                    next,
+                )
             },
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            |State(st): State<AppState>, req: Request, next: Next| {
-                crate::plugin::api::authenticate_delegated_call(crate::route_table(), st, req, next)
+            |State(st): State<crate::plugin::state::PluginState>, req: Request, next: Next| {
+                crate::api::plugin::api::authenticate_delegated_call(
+                    crate::serve::routes::route_table(),
+                    st,
+                    req,
+                    next,
+                )
             },
         ));
     if let Some(proxy) = shared_proxy {
@@ -268,7 +282,7 @@ async fn authenticate(st: AppState, mut req: Request, next: Next, gate: Gate) ->
         };
         let method = req.method().as_str().to_string();
         let path = req.uri().path().to_string();
-        match broker_proxy::take_permit(&st, &proxy, &id, &method, &path).await {
+        match broker_proxy::take_permit(&proxy, &id, &method, &path).await {
             Ok(permit) => {
                 req.extensions_mut().insert(permit);
             }

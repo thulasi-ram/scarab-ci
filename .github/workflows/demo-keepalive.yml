@@ -25,7 +25,7 @@
 # as a Write. There is no machine credential that can make that call:
 #
 #   * Requests authenticate with `Authorization: Bearer <session-id>` (or the
-#     `scarab_session` cookie) — `session_id()` in crates/scarab-server/src/lib.rs.
+#     `scarab_session` cookie) — `session_id()` in crates/scarab-server/src/auth/session.rs.
 #     A session id is the ONLY bearer credential the server knows.
 #   * Sessions are minted in exactly one place: `POST /v1/auth/login`, which
 #     takes an OAuth AUTHORIZATION CODE and exchanges it at the provider

@@ -32,8 +32,8 @@ use tokio::task::JoinHandle;
 
 use crate::launch::governance::AdmissionPorts;
 use crate::launch::origin::{read_event_pipelines, TriggerError};
+use crate::launch::ports::LaunchPorts;
 use crate::launch::trigger::trigger_runs_from_files;
-use crate::AppState;
 
 /// How often the drain runs.
 const TICK_MS: u64 = 2_000;
@@ -47,7 +47,7 @@ const VISIBILITY_MS: i64 = 60_000;
 
 /// Run [`drain_followups`] every [`TICK_MS`] on every replica; the outbox
 /// lease keeps two replicas off one message.
-pub fn spawn(st: AppState, owner: String) -> JoinHandle<()> {
+pub fn spawn(st: LaunchPorts, owner: String) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             if let Some(forge) = st.forge.clone() {

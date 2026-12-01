@@ -15,7 +15,10 @@ use serde::Deserialize;
 use std::convert::Infallible;
 
 use crate::api::runs::read::{service_status_dto, ServiceStatusDto};
-use crate::{authorize_scoped, run_scope, ApiError, AppState};
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
+use crate::base::run_facts::run_scope;
+use crate::state::AppState;
 
 /// Server-Sent-Events of step **log bodies**: replays every
 /// committed chunk of every step and attempt (decompressed from the object
@@ -35,13 +38,14 @@ pub(crate) async fn get_logs(
     Path(id): Path<String>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     // Attempt ids repeat across steps ("a1"), so a run-wide cursor would be
     // ambiguous: this route sends ids but always replays from the start.
     crate::logs::log_stream::sse(
-        &st,
+        &st.db,
+        &st.logs,
         run,
         crate::logs::log_stream::Scope::Run,
         crate::logs::log_stream::Start::Full,
@@ -102,12 +106,12 @@ pub(crate) struct StepLogsQuery {
 pub(crate) async fn get_step_logs(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<StepLogsQuery>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
     let step = StepId(step);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let sr = st
@@ -145,7 +149,8 @@ pub(crate) async fn get_step_logs(
         (Some(p), Some(latest)) => &latest.id == p,
     };
     crate::logs::log_stream::sse(
-        &st,
+        &st.db,
+        &st.logs,
         run,
         crate::logs::log_stream::Scope::Step {
             step,
@@ -304,12 +309,12 @@ async fn raw_log_response(
 pub(crate) async fn get_step_logs_raw(
     State(st): State<AppState>,
     headers: HeaderMap,
-    crate::base::step_path::RunStep { run: id, step }: crate::base::step_path::RunStep,
+    crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
     Query(q): Query<RawLogsQuery>,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let step = StepId(step);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let sr = st
@@ -375,7 +380,7 @@ pub(crate) async fn get_services(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ServiceStatusDto>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     if st.db.run_status(&run).await?.is_none() {
         return Err(ApiError::NotFound);
@@ -436,7 +441,7 @@ pub(crate) async fn get_service_logs(
     Query(q): Query<ServiceLogsQuery>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     let status = st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let services = st.db.run_services(&run).await?;
@@ -444,7 +449,8 @@ pub(crate) async fn get_service_logs(
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
     let cursor = crate::logs::log_stream::cursor_from(q.from.as_deref(), &headers)?;
     crate::logs::log_stream::sse(
-        &st,
+        &st.db,
+        &st.logs,
         run,
         crate::logs::log_stream::Scope::Fixed { step, attempt },
         crate::logs::log_stream::start_of(cursor, q.tail),
@@ -512,7 +518,7 @@ pub(crate) async fn get_service_logs_raw(
     Query(q): Query<ServiceRawLogsQuery>,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
-    let scope = run_scope(&st, &run).await;
+    let scope = run_scope(st.db.as_ref(), &run).await;
     authorize_scoped(&st, &headers, Action::Read, scope.as_ref()).await?;
     st.db.run_status(&run).await?.ok_or(ApiError::NotFound)?;
     let services = st.db.run_services(&run).await?;

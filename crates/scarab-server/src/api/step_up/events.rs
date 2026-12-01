@@ -28,8 +28,10 @@ use scarab_identity::{
     security_event_kind as kind, Action, Role, Scope, SecurityEvent, SecurityEventFilter,
 };
 
-use super::store_err;
-use crate::{authenticate, ApiError, AppState};
+use crate::auth::{authenticate, AuthState};
+use crate::base::error::ApiError;
+use crate::step_up::state::StepUpState;
+use crate::step_up::store_err;
 
 /// The default page size.
 pub const DEFAULT_EVENT_LIMIT: u32 = 50;
@@ -225,7 +227,7 @@ fn filter_of(q: &EventsQuery) -> Result<SecurityEventFilter, ApiError> {
 }
 
 async fn page(
-    st: &AppState,
+    st: &StepUpState,
     filter: SecurityEventFilter,
 ) -> Result<SecurityEventsResponse, ApiError> {
     // Step-up off: there is no log to read (nothing is recorded).
@@ -243,7 +245,12 @@ async fn page(
     // (ADR-0080 §3).
     let mut filter = filter;
     if let Some(who) = filter.subject.clone() {
-        if let Some(p) = st.people([who.as_str()]).await.get(&who).cloned() {
+        if let Some(p) =
+            crate::base::people::People::lookup(st.identities.as_deref(), [who.as_str()])
+                .await
+                .get(&who)
+                .cloned()
+        {
             filter.subject = Some(p.id.clone());
             for name in [p.handle, who] {
                 if name != p.id && !filter.subject_aliases.contains(&name) {
@@ -262,7 +269,11 @@ async fn page(
     events.truncate(limit as usize);
     let next_before = more.then(|| events.last().map(|e| e.seq)).flatten();
     // Each row names its person by handle, whichever form it stored.
-    let people = st.people(events.iter().map(|e| e.subject.as_str())).await;
+    let people = crate::base::people::People::lookup(
+        st.identities.as_deref(),
+        events.iter().map(|e| e.subject.as_str()),
+    )
+    .await;
     Ok(SecurityEventsResponse {
         events: events
             .into_iter()
@@ -300,7 +311,7 @@ async fn page(
     )
 )]
 pub(crate) async fn org_security_events(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Query(q): Query<EventsQuery>,
@@ -384,7 +395,7 @@ fn redact_orgless_confirmation(e: &mut SecurityEventDto) {
     )
 )]
 pub(crate) async fn my_security_events(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<SecurityEventsResponse>, ApiError> {
@@ -427,7 +438,7 @@ pub(crate) async fn my_security_events(
     )
 )]
 pub(crate) async fn security_events(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<SecurityEventsResponse>, ApiError> {
@@ -438,10 +449,6 @@ pub(crate) async fn security_events(
     Ok(Json(page(&st, filter_of(&q)?).await?))
 }
 
-fn role_name(r: Role) -> String {
-    format!("{r:?}").to_lowercase()
-}
-
 /// The Org's admins: Admin/Owner bindings on the Org scope — plus, for a
 /// global caller only, the bootstrap owners entries. Who the install's
 /// owners are, and which of them hold no passkey, is install posture: an Org
@@ -450,7 +457,7 @@ fn role_name(r: Role) -> String {
 /// Returns the admins and how many owners entries match only by email
 /// (not counted: no passkey is ever stored under one — git-bug 08d676d).
 async fn org_admins(
-    st: &AppState,
+    st: &StepUpState,
     org: &str,
     include_owners: bool,
 ) -> Result<(BTreeSet<String>, u64), ApiError> {
@@ -465,11 +472,13 @@ async fn org_admins(
     let mut email_matchers = 0;
     if include_owners {
         let entries: Vec<String> = st
+            .auth_ports()
             .oauth_providers
             .iter()
             .flat_map(|p| p.owners().iter().cloned())
             .collect();
-        let owners = super::resolve_owner_entries(st.identities.as_deref(), &entries).await;
+        let owners =
+            crate::step_up::resolve_owner_entries(st.identities.as_deref(), &entries).await;
         admins.extend(owners.principals);
         email_matchers = owners.email_matchers.len() as u64;
     }
@@ -489,7 +498,7 @@ async fn org_admins(
     )
 )]
 pub(crate) async fn org_security_summary(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<OrgSecuritySummary>, ApiError> {
@@ -505,7 +514,7 @@ pub(crate) async fn org_security_summary(
     let Some(svc) = st.step_up.service() else {
         return Ok(Json(OrgSecuritySummary {
             enforced: false,
-            caller_role: role.map(role_name),
+            caller_role: role.map(|r| r.as_str().to_string()),
             admins_without_passkey: vec![],
             admins_total,
             unresolved_owner_entries,
@@ -529,14 +538,14 @@ pub(crate) async fn org_security_summary(
         .map(SecurityEventDto::from)
         .collect::<Vec<_>>();
     // People by handle (ADR-0080 §3).
-    let people = st
-        .people(
-            admins_without_passkey
-                .iter()
-                .map(String::as_str)
-                .chain(recent_refusals.iter().map(|e| e.subject.as_str())),
-        )
-        .await;
+    let people = crate::base::people::People::lookup(
+        st.identities.as_deref(),
+        admins_without_passkey
+            .iter()
+            .map(String::as_str)
+            .chain(recent_refusals.iter().map(|e| e.subject.as_str())),
+    )
+    .await;
     let admins_without_passkey = people.handles(&admins_without_passkey);
     let recent_refusals: Vec<SecurityEventDto> = recent_refusals
         .into_iter()
@@ -548,7 +557,7 @@ pub(crate) async fn org_security_summary(
     let pending_requests = svc.pending_requests_in(&org, now).await?;
     Ok(Json(OrgSecuritySummary {
         enforced: true,
-        caller_role: role.map(role_name),
+        caller_role: role.map(|r| r.as_str().to_string()),
         admins_without_passkey,
         admins_total,
         unresolved_owner_entries,

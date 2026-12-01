@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn a_fresh_login_refusal_points_at_an_absolute_login_url() {
-        // The server's body (lib.rs `ApiError::FreshLoginRequired`).
+        // The server's body (base/error.rs `ApiError::FreshLoginRequired`).
         let body = serde_json::json!({
             "code": "fresh_login_required",
             "message": "Log in again to enroll your first passkey.",

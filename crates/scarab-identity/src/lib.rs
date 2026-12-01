@@ -115,6 +115,27 @@ pub enum Action {
 }
 
 impl Role {
+    /// The stored and wire name: `viewer`, `member`, `admin` or `owner`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Member => "member",
+            Role::Admin => "admin",
+            Role::Owner => "owner",
+        }
+    }
+
+    /// The role a name reads as; `None` for a name that is not one.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "viewer" => Some(Role::Viewer),
+            "member" => Some(Role::Member),
+            "admin" => Some(Role::Admin),
+            "owner" => Some(Role::Owner),
+            _ => None,
+        }
+    }
+
     /// Does this role grant `action`? Viewer reads; Member also writes; Admin and
     /// Owner also administer.
     pub fn allows(self, action: Action) -> bool {

@@ -63,7 +63,7 @@ impl H {
         let st = AppState::new(db.clone(), clock.clone(), logs)
             .with_forge(forge.clone())
             .with_schedules(store.clone());
-        let leader = CronScheduler::new(st.clone(), "replica-a");
+        let leader = CronScheduler::new(st.launch_ports(), "replica-a");
         H {
             st,
             db,
@@ -152,7 +152,7 @@ async fn a_push_to_the_default_branch_indexes_a_schedule_and_its_slot_fires_once
 
     h.tick_at(eleven + 2_000).await;
     // A second replica finds the lease held and does nothing.
-    tick(&CronScheduler::new(h.st.clone(), "replica-b")).await;
+    tick(&CronScheduler::new(h.st.launch_ports(), "replica-b")).await;
     h.tick_at(eleven + 7_000).await;
     let runs = h.runs().await;
     assert_eq!(runs.len(), 1, "one Run per slot");

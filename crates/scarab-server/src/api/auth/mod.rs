@@ -6,3 +6,14 @@ pub mod me;
 pub mod rbac;
 pub mod session;
 pub mod tokens;
+
+/// A role named in a request body, or 400 naming the four.
+pub(crate) fn parse_role_name(
+    name: &str,
+) -> Result<scarab_identity::Role, crate::base::error::ApiError> {
+    scarab_identity::Role::parse(name).ok_or_else(|| {
+        crate::base::error::ApiError::BadRequest(format!(
+            "unknown role `{name}` (want viewer|member|admin|owner)"
+        ))
+    })
+}

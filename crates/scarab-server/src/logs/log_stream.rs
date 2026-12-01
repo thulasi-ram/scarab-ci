@@ -66,8 +66,8 @@ use futures::stream::{self, BoxStream, StreamExt};
 use scarab_engine::{AttemptId, AttemptOutcome, Db, LogChunkMeta, RunId, StepId};
 use tokio::time::Instant;
 
+use crate::base::error::ApiError;
 use crate::logs::{legacy_tail_lease_resource, LogError, LogService};
-use crate::ApiError;
 
 /// The most bytes one `data` event carries (a single bigger chunk goes alone).
 pub const BATCH_BYTES: u64 = 256 * 1024;
@@ -820,13 +820,14 @@ pub fn incomplete_utf8_tail(buf: &[u8]) -> usize {
 /// response starts, so a log whose first promised chunk will not read is a 500
 /// (ADR-0063 part 5); a later failure is an `event: error` and the end.
 pub async fn sse(
-    st: &crate::AppState,
+    db: &Arc<dyn Db>,
+    logs: &Arc<LogService>,
     run: RunId,
     scope: Scope,
     start: Start,
     live: bool,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
-    let mut s = LogStream::open(st.logs.clone(), st.db.clone(), run, scope, start, live).await?;
+    let mut s = LogStream::open(logs.clone(), db.clone(), run, scope, start, live).await?;
     let mut head = Vec::new();
     while let Some(item) = s.next(false).await? {
         let data = matches!(item, Item::Data { .. });

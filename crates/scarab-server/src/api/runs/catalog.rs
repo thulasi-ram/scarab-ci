@@ -8,12 +8,14 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
 use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
 };
 use crate::launch::dispatch::{read_named_pipeline, DispatchError};
 use crate::launch::origin::{bare_pipeline_name, is_pipeline_file, CONFIG_DIR};
-use crate::{authorize_scoped, ApiError, AppState};
+use crate::state::AppState;
 
 /// Query for the manual-dispatch catalog + interface describe endpoints
 /// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit
@@ -370,9 +372,11 @@ pub(crate) async fn pipeline_interface(
         Ok(i) => Ok(Json(i)),
         // A compile failure answers with each error's fields (ADR-0076), so
         // the form can show what is wrong and the fix line by line.
-        Err(DispatchError::Pipeline(text)) => Err(ApiError::Compile(Box::new(
-            CompileErrorResponse::from_text(format!("pipeline: {text}"), resolved),
-        ))),
+        Err(DispatchError::Pipeline(text)) => Err(CompileErrorResponse::from_text(
+            format!("pipeline: {text}"),
+            resolved,
+        )
+        .into_api_error()),
         Err(e) => Err(e.into()),
     }
 }

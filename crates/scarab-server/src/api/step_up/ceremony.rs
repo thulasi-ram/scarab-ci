@@ -19,18 +19,19 @@
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use scarab_identity::{security_event_kind as kind, Action, ChallengePurpose, Passkey};
 
-use super::{
-    ceremony_error, event, GuardCtx, PasskeyStanding, StepUpService, WebauthnChallengeDto,
-    MSG_FLAGGED_RESET,
+use crate::auth::{authenticate, AuthState, Caller, SessionFacts};
+use crate::base::error::ApiError;
+use crate::step_up::state::StepUpState;
+use crate::step_up::{
+    ceremony_error, event, Actor, GuardCtx, PasskeyStanding, StepUpPolicy, StepUpService,
+    WebauthnChallengeDto, MSG_FLAGGED_RESET,
 };
-use crate::{authenticate, ApiError, AppState, Caller, SessionFacts};
 
 /// The longest passkey label.
 pub const MAX_LABEL_LEN: usize = 64;
@@ -134,29 +135,25 @@ pub struct StepUpConfirmResponse {
     pub expires_at: i64,
 }
 
-pub(crate) fn service(st: &AppState) -> Result<std::sync::Arc<StepUpService>, ApiError> {
-    st.step_up.service().cloned().ok_or(ApiError::NotFound)
+pub(crate) fn service(step_up: &StepUpPolicy) -> Result<std::sync::Arc<StepUpService>, ApiError> {
+    step_up.service().cloned().ok_or(ApiError::NotFound)
 }
 
 /// The caller, who must be a human in a browser: a cookie session, never a
 /// token or a session presented as Bearer. Passkeys are browser-only
 /// (ADR-0073 §8).
-pub(crate) async fn browser_session(
-    st: &AppState,
+pub(crate) async fn browser_session<S: AuthState + ?Sized>(
+    st: &S,
+    step_up: &StepUpPolicy,
     headers: &HeaderMap,
     action: Action,
 ) -> Result<(Caller, SessionFacts), ApiError> {
     let caller = authenticate(st, headers, action).await?;
     if !caller.is_browser_session() {
-        if let Some(svc) = st.step_up.service() {
-            let now = st.clock.now().await.0;
-            svc.record_ceremony_refusal(
-                &caller.step_up_actor(),
-                "browser_session_required",
-                None,
-                now,
-            )
-            .await;
+        if let Some(svc) = step_up.service() {
+            let now = st.auth_ports().clock.now().await.0;
+            svc.record_ceremony_refusal(&Actor::of(&caller), "browser_session_required", None, now)
+                .await;
         }
         return Err(ceremony_error(
             StatusCode::FORBIDDEN,
@@ -176,7 +173,7 @@ pub(crate) async fn browser_session(
     responses((status = 200, body = MeSecurityResponse), (status = 401, description = "not signed in"))
 )]
 pub(crate) async fn me_security(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
 ) -> Result<Json<MeSecurityResponse>, ApiError> {
     let caller = authenticate(&st, &headers, Action::Read).await?;
@@ -187,7 +184,7 @@ pub(crate) async fn me_security(
         .as_ref()
         .and_then(|s| s.fresh_login_until)
         .filter(|_| caller.is_browser_session());
-    let fresh_login_url = st.fresh_login_url(&subject).await;
+    let fresh_login_url = crate::auth::login::fresh_login_url(&st.auth_ports(), &subject).await;
     let Some(svc) = st.step_up.service() else {
         return Ok(Json(MeSecurityResponse {
             subject,
@@ -253,13 +250,13 @@ pub(crate) async fn me_security(
     )
 )]
 pub(crate) async fn passkey_registration_options(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     Extension(ctx): Extension<GuardCtx>,
     headers: HeaderMap,
     body: Option<Json<PasskeyRegistrationOptionsRequest>>,
 ) -> Result<Json<WebauthnChallengeDto>, ApiError> {
-    let svc = service(&st)?;
-    let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
+    let svc = service(&st.step_up)?;
+    let (caller, facts) = browser_session(&st, &st.step_up, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let subject = caller.principal.subject.as_str();
     let label = body
@@ -315,17 +312,16 @@ pub(crate) async fn passkey_registration_options(
             ev.detail = serde_json::json!({ "mode": "enroll", "reason": "fresh login required" });
             svc.record_refusal(ev).await;
             return Err(ApiError::FreshLoginRequired {
-                login_url: st.fresh_login_url(subject).await,
+                login_url: crate::auth::login::fresh_login_url(&st.auth_ports(), subject).await,
             });
         }
         ctx.exempt("first passkey: gated by a fresh browser login instead");
     } else {
         // A later passkey is the always-ask crown jewel `passkey.add`.
-        ctx.require(&st, vec![format!("add passkey `{label}`")])
-            .await?;
+        ctx.require(vec![format!("add passkey `{label}`")]).await?;
     }
     let dto = svc
-        .registration_options(&caller.step_up_actor(), &facts, label, all, now)
+        .registration_options(&Actor::of(&caller), &facts, label, all, now)
         .await?;
     Ok(Json(dto))
 }
@@ -344,16 +340,16 @@ pub(crate) async fn passkey_registration_options(
     )
 )]
 pub(crate) async fn passkey_registration(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
     Json(req): Json<PasskeyRegistrationRequest>,
 ) -> Result<(StatusCode, Json<PasskeyDto>), ApiError> {
-    let svc = service(&st)?;
-    let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
+    let svc = service(&st.step_up)?;
+    let (caller, facts) = browser_session(&st, &st.step_up, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let passkey = svc
         .enroll(
-            &caller.step_up_actor(),
+            &Actor::of(&caller),
             &facts,
             &req.challenge_id,
             req.credential,
@@ -376,12 +372,12 @@ pub(crate) async fn passkey_registration(
     )
 )]
 pub(crate) async fn remove_passkey(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     ctx: Option<Extension<GuardCtx>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let svc = service(&st)?;
+    let svc = service(&st.step_up)?;
     let caller = authenticate(&st, &headers, Action::Write).await?;
     let subject = caller.principal.subject.clone();
     let now = st.clock.now().await.0;
@@ -415,11 +411,11 @@ pub(crate) async fn remove_passkey(
     )
 )]
 pub(crate) async fn step_up_options(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
 ) -> Result<Json<WebauthnChallengeDto>, ApiError> {
-    let svc = service(&st)?;
-    let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
+    let svc = service(&st.step_up)?;
+    let (caller, facts) = browser_session(&st, &st.step_up, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let subject = caller.principal.subject.as_str();
     let passkeys = svc.usable_passkeys(subject).await?;
@@ -463,16 +459,16 @@ pub(crate) async fn step_up_options(
     )
 )]
 pub(crate) async fn step_up_confirm(
-    State(st): State<AppState>,
+    State(st): State<StepUpState>,
     headers: HeaderMap,
     Json(req): Json<StepUpConfirmRequest>,
 ) -> Result<Json<StepUpConfirmResponse>, ApiError> {
-    let svc = service(&st)?;
-    let (caller, facts) = browser_session(&st, &headers, Action::Write).await?;
+    let svc = service(&st.step_up)?;
+    let (caller, facts) = browser_session(&st, &st.step_up, &headers, Action::Write).await?;
     let now = st.clock.now().await.0;
     let confirmation = svc
         .confirm(
-            &caller.step_up_actor(),
+            &Actor::of(&caller),
             &facts,
             &req.challenge_id,
             req.credential,
@@ -485,10 +481,4 @@ pub(crate) async fn step_up_confirm(
         confirmed_at: now,
         expires_at: confirmation.expires_at,
     }))
-}
-
-impl IntoResponse for super::StepUpRefusal {
-    fn into_response(self) -> Response {
-        (StatusCode::FORBIDDEN, Json(self)).into_response()
-    }
 }

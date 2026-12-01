@@ -14,9 +14,10 @@
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
-use scarab_engine::{RunId, StepId};
+use scarab_engine::{Db, RunId, StepId};
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::state::AppState;
 
 /// A step route's run id and the step its `{step}` segment names, as the
 /// authored step id: the segment resolved by [`resolve_step`].
@@ -33,7 +34,7 @@ impl FromRequestParts<AppState> for RunStep {
         let Path((run, segment)) = Path::<(String, String)>::from_request_parts(parts, st)
             .await
             .map_err(IntoResponse::into_response)?;
-        let step = resolve_step(st, &RunId(run.clone()), segment)
+        let step = resolve_step(st.db.as_ref(), &RunId(run.clone()), segment)
             .await
             .map_err(IntoResponse::into_response)?;
         Ok(RunStep { run, step: step.0 })
@@ -45,12 +46,12 @@ impl FromRequestParts<AppState> for RunStep {
 /// run's step is not a key of this run, so it is taken as an id and names no
 /// step.
 pub(crate) async fn resolve_step(
-    st: &AppState,
+    db: &dyn Db,
     run: &RunId,
     segment: String,
 ) -> Result<StepId, ApiError> {
     if scarab_engine::is_step_key_shape(&segment) {
-        if let Some(step) = st.db.step_by_key(run, &segment).await? {
+        if let Some(step) = db.step_by_key(run, &segment).await? {
             return Ok(step);
         }
     }

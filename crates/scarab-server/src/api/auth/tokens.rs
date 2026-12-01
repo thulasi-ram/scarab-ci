@@ -16,13 +16,15 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::auth::roles::live_role_in;
+use crate::auth::tokens::token_owner_roles;
+use crate::auth::{authenticate, authorize_scoped, Caller};
+use crate::base::error::ApiError;
 use crate::base::orgs::note_org;
 use crate::base::people;
+use crate::state::flush_api_token_uses;
+use crate::state::AppState;
 use crate::step_up;
-use crate::{
-    authenticate, authorize_scoped, flush_api_token_uses, live_role_in, parse_role, role_name,
-    token_owner_roles, ApiError, AppState, Caller,
-};
 
 /// `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
 /// credential with no verb and no expiry is the shape this repo already learned
@@ -138,7 +140,7 @@ impl From<scarab_identity::ApiToken> for ApiTokenDto {
             owner_subject: t.owner_subject,
             org,
             project,
-            role: role_name(t.role).to_string(),
+            role: t.role.as_str().to_string(),
             created_by: t.created_by,
             created_at: t.created_at,
             expires_at: t.expires_at,
@@ -283,7 +285,7 @@ async fn mint_personal_token(
             scarab_identity::MAX_API_TOKEN_DAYS
         )));
     }
-    let role = parse_role(&req.role)?;
+    let role = crate::api::auth::parse_role_name(&req.role)?;
     let operations = token_operation_list(req.operations)?;
 
     // Least privilege, enforced at mint: the grant may not exceed what the
@@ -309,8 +311,8 @@ async fn mint_personal_token(
         Some(held) => {
             return Err(ApiError::BadRequest(format!(
                 "cannot mint a `{}` token: you hold `{}` in this scope, and a token may not exceed its minter",
-                role_name(role),
-                role_name(held)
+                role.as_str(),
+                held.as_str()
             )))
         }
         // Someone whose session snapshot administers everything (the C1
@@ -350,7 +352,7 @@ async fn mint_personal_token(
         audience: None,
         oauth_client: None,
     };
-    note_org(st, token.scope.org()).await?;
+    note_org(st.connections.as_deref(), token.scope.org()).await?;
     store
         .put(&token, &token.stored_hash(&plaintext))
         .await

@@ -13,13 +13,14 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::{authorize_scoped, ApiError, AppState};
+use crate::govern::state::GovernState;
 
-use crate::govern::org_environments::governance::{governance_store, stored_environment};
-use crate::govern::org_environments::{
-    org_environment_api_error, release_claim, OrgEnvironmentDto,
-};
+use crate::api::org_environments::governance::{governance_store, stored_environment};
+use crate::api::org_environments::OrgEnvironmentDto;
+use crate::govern::org_environments::{org_environment_api_error, release_claim};
 
 // ---------------------------------------------------------------------------
 // Duplicate (git-bug d002a0c).
@@ -278,7 +279,7 @@ async fn remove_copied_secrets(
     )
 )]
 pub(crate) async fn duplicate_org_environment(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<DuplicateOrgEnvironmentRequest>,
@@ -292,7 +293,7 @@ pub(crate) async fn duplicate_org_environment(
 /// [`duplicate_org_environment`], keeping the claim it takes in `claim`
 /// for the caller to release.
 async fn duplicate_org_environment_holding(
-    st: AppState,
+    st: GovernState,
     headers: HeaderMap,
     org: String,
     env: String,

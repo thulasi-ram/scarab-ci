@@ -8,9 +8,11 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
 use crate::base::orgs::{note_org, resolve_typed_subject};
 use crate::base::people;
-use crate::{authorize_scoped, parse_role, role_name, ApiError, AppState};
+use crate::state::AppState;
 
 /// `PUT /v1/orgs/{org}/bindings` body — a native grant. `project` absent =
 /// org-scoped (inherits down to every project of the org).
@@ -111,7 +113,7 @@ fn binding_dto(
             }
             .to_string()
         }),
-        role: role_name(b.role).to_string(),
+        role: b.role.as_str().to_string(),
         project: match b.scope {
             scarab_identity::Scope::Org(_) => String::new(),
             scarab_identity::Scope::Project { name, .. } => name,
@@ -195,14 +197,14 @@ pub(crate) async fn put_binding(
         return Err(ApiError::BadRequest("subject is required".into()));
     }
     let binding = scarab_identity::Binding {
-        subject: resolve_typed_subject(&st, &req.subject).await?,
+        subject: resolve_typed_subject(st.identities.as_deref(), &req.subject).await?,
         scope: match req.project.filter(|p| !p.is_empty()) {
             Some(name) => scarab_identity::Scope::Project { org, name },
             None => org_scope,
         },
-        role: parse_role(&req.role)?,
+        role: crate::api::auth::parse_role_name(&req.role)?,
     };
-    note_org(&st, binding.scope.org()).await?;
+    note_org(st.connections.as_deref(), binding.scope.org()).await?;
     rbac.grant(&binding, scarab_identity::BindingOrigin::Native)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -301,7 +303,7 @@ pub(crate) async fn delete_binding(
         None => org_scope,
     };
     // A handle or an id (ADR-0080 §2); the row is keyed by the id.
-    let subject = resolve_typed_subject(&st, &q.subject).await?;
+    let subject = resolve_typed_subject(st.identities.as_deref(), &q.subject).await?;
     rbac.revoke(&subject, &scope)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;

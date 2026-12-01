@@ -41,21 +41,22 @@ pub use governance::{
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
-use scarab_engine::DbError;
 use scarab_identity::Action;
 use scarab_project::{
-    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentNameClaim,
-    EnvironmentProjectEligibility, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentError,
-    WritePrecondition,
+    normalize_display_name, DeployGovernance, EffectiveProtection, EnvironmentProjectEligibility,
+    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, MissingGateMode,
+    NewOrgEnvironmentName, OrgEnvironment, WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::{authorize_scoped, ApiError, AppState};
+use crate::govern::org_environments::{org_environment_api_error, release_claim};
+use crate::govern::state::GovernState;
 
-use crate::govern::org_environments::duplicate::refuse_leftover_secrets;
+use crate::api::org_environments::duplicate::refuse_leftover_secrets;
 
 /// An org-level Environment in its minimal shape (MMP step 1).
 #[derive(Debug, Serialize, ToSchema)]
@@ -332,20 +333,6 @@ impl From<&DeployGovernance> for ProjectEnvironmentDto {
     }
 }
 
-/// An [`OrgEnvironmentError`] as the API answers it.
-pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
-    match e {
-        OrgEnvironmentError::Invalid(m) => ApiError::BadRequest(m),
-        OrgEnvironmentError::NotFound { .. } => ApiError::NotFound,
-        // ADR-0071 §3, §8: a Project's overlay or grant pins the Environment.
-        in_use @ OrgEnvironmentError::InUse(_) => ApiError::Conflict(in_use.to_string()),
-        // ADR-0073 §3: a governance change lost to a concurrent one.
-        OrgEnvironmentError::Conflict(m) => ApiError::Conflict(m),
-        OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
-        OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
-    }
-}
-
 /// The org's Environments, by name. Read on the Org.
 #[utoipa::path(
     get,
@@ -359,7 +346,7 @@ pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
     )
 )]
 pub(crate) async fn list_org_environments(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<OrgEnvironmentDto>>, ApiError> {
@@ -394,7 +381,7 @@ pub(crate) async fn list_org_environments(
     )
 )]
 pub(crate) async fn get_org_environment(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
 ) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
@@ -493,7 +480,7 @@ fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, ApiError
     )
 )]
 pub(crate) async fn put_org_environment(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<PutOrgEnvironmentRequest>,
@@ -561,7 +548,7 @@ pub(crate) async fn put_org_environment(
         if let (true, Some(secrets)) = (creating, st.secrets.as_deref()) {
             refuse_leftover_secrets(secrets, &environment.org, &environment.name).await?;
         }
-        crate::base::orgs::note_org(&st, &environment.org).await?;
+        crate::base::orgs::note_org(st.connections.as_deref(), &environment.org).await?;
         store
             .put_org_environment_if(&environment, &precondition)
             .await
@@ -575,15 +562,6 @@ pub(crate) async fn put_org_environment(
         etag_header(&stored),
         Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
     ))
-}
-
-/// Free a handler's claim on an Environment name, and wait until it is
-/// free, before the handler answers: a caller's next request on the name
-/// must not find it still held. See [`EnvironmentNameClaim`].
-pub(crate) async fn release_claim(claim: Option<EnvironmentNameClaim>) {
-    if let Some(claim) = claim {
-        claim.release().await;
-    }
 }
 
 impl crate::base::people::ShowsPeople for EnvironmentProtectionRulesDto {

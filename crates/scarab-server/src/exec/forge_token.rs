@@ -438,7 +438,7 @@ pub struct ForgeCredentialExecutor {
     /// was given, by whichever replica minted it; the tokens revoked come
     /// from there (git-bug 2d78464). A launch whose token the ledger does
     /// not hold fails (see `launch`).
-    logs: Arc<crate::LogService>,
+    logs: Arc<crate::logs::LogService>,
 }
 
 impl ForgeCredentialExecutor {
@@ -449,7 +449,7 @@ impl ForgeCredentialExecutor {
     pub fn new(
         inner: Arc<dyn Executor>,
         forge: Arc<dyn ForgePort>,
-        logs: Arc<crate::LogService>,
+        logs: Arc<crate::logs::LogService>,
     ) -> Self {
         Self {
             inner,
@@ -457,7 +457,7 @@ impl ForgeCredentialExecutor {
             secrets: None,
             libraries: None,
             governance: None,
-            clock: Arc::new(crate::SystemClock),
+            clock: Arc::new(crate::base::clock::SystemClock),
             identities: None,
             logs,
         }
@@ -930,7 +930,7 @@ async fn revoke_one(forge: &dyn ForgePort, repo: &RepoRef, token: &str) -> bool 
 /// left to revoke. A token not revoked here is retried by the ledger
 /// sweep; it expires on its own.
 pub async fn revoke_ledger_generations(
-    logs: &crate::LogService,
+    logs: &crate::logs::LogService,
     forge: &dyn ForgePort,
     unit: &scarab_engine::LogStreamId,
     scope: RevokeScope<'_>,
@@ -1430,7 +1430,7 @@ mod tests {
     async fn forwards_launch_service_to_inner() {
         let inner = Arc::new(FakeExecutor::new());
         let forge: Arc<dyn ForgePort> = Arc::new(FakeForge::new());
-        let logs = Arc::new(crate::LogService::new(
+        let logs = Arc::new(crate::logs::LogService::new(
             Arc::new(scarab_testkit::InMemoryObjectStore::new()),
             Arc::new(scarab_testkit::InMemoryDb::new()),
         ));

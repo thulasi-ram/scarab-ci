@@ -105,3 +105,12 @@ pub(crate) fn step_status_name(s: StepStatus) -> &'static str {
         StepStatus::Cancelled => "cancelled",
     }
 }
+
+/// The tenant scope of a run (ADR-0049), if it was stamped at creation.
+pub(crate) async fn run_scope(db: &dyn Db, run: &RunId) -> Option<scarab_identity::Scope> {
+    db.run_tenant(run)
+        .await
+        .ok()
+        .flatten()
+        .map(|(org, name)| scarab_identity::Scope::Project { org, name })
+}
