@@ -1,6 +1,5 @@
 //! What a gate release must meet: the reject reason, the Environment rules
-//! at release time, and the refusal of a Step whose library was yanked. Also
-//! the refusal sentences admission and a gate release both use.
+//! at release time, and the refusal of a Step whose library was yanked.
 //!
 //! The public gate handlers and the Plugin gate routes both call these, so
 //! they sit below both.
@@ -10,53 +9,8 @@ use serde::Deserialize;
 use utoipa::ToSchema;
 
 use crate::base::error::ApiError;
+use crate::govern::refusal::Refusal;
 use crate::govern::{libraries, org_environments};
-
-pub(crate) fn event_field_message(messages: &[String]) -> String {
-    format!(
-        "this Run reads a trigger value it cannot use: {}",
-        messages.join("; ")
-    )
-}
-
-pub(crate) fn forge_token_message(messages: &[String]) -> String {
-    format!(
-        "this Run asks for a forge credential it may not have: {}",
-        messages.join("; ")
-    )
-}
-
-pub(crate) fn sandbox_message(messages: &[String]) -> String {
-    format!(
-        "this Run asks for a sandbox it may not have: {}",
-        messages.join("; ")
-    )
-}
-
-pub(crate) fn library_yanked_message(messages: &[String]) -> String {
-    format!("this Run uses a yanked library: {}", messages.join("; "))
-}
-
-pub(crate) fn policy_denied_message(decision_id: &str, messages: &[String]) -> String {
-    format!(
-        "a run.create Policy refused this Run (decision {decision_id}): {}",
-        messages.join("; ")
-    )
-}
-
-pub(crate) fn unknown_environment_message(org: &str, project: &str, environment: &str) -> String {
-    format!(
-        "environment `{environment}` does not exist in org `{org}`: an org admin must create \
-         it and make `{project}` eligible for `{environment}` (ADR-0071)"
-    )
-}
-
-pub(crate) fn not_eligible_message(org: &str, project: &str, environment: &str) -> String {
-    format!(
-        "project `{project}` may not deploy to environment `{environment}` in org `{org}`: an \
-         org admin must make `{project}` eligible for `{environment}` (ADR-0071)"
-    )
-}
 
 /// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -116,11 +70,19 @@ pub(crate) async fn gate_release_governance(
     match governance {
         None => Err(ApiError::Conflict(format!(
             "{held}: {}",
-            unknown_environment_message(&c.org, &c.project, &c.environment)
+            Refusal::UnknownEnvironment {
+                org: &c.org,
+                project: &c.project,
+                environment: &c.environment,
+            }
         ))),
         Some(g) if !g.eligible => Err(ApiError::Conflict(format!(
             "{held}: {}",
-            not_eligible_message(&c.org, &c.project, &c.environment)
+            Refusal::NotEligible {
+                org: &c.org,
+                project: &c.project,
+                environment: &c.environment,
+            }
         ))),
         Some(g) => Ok(Some(g.effective_protection())),
     }

@@ -4,10 +4,7 @@
 use scarab_engine::{Clock, Db, DbError, RunId};
 
 use crate::base::error::ApiError;
-use crate::govern::gate_rules::{
-    event_field_message, forge_token_message, library_yanked_message, not_eligible_message,
-    policy_denied_message, sandbox_message, unknown_environment_message,
-};
+use crate::govern::refusal::Refusal;
 use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_path_filter_note,
@@ -68,7 +65,7 @@ pub enum DispatchError {
     ReasonRequired(String),
     /// The pipeline names an Environment its Org does not have (ADR-0071
     /// §10) — fail-closed; the message says who can fix it.
-    #[error("{}", unknown_environment_message(.org, .project, .environment))]
+    #[error("{}", Refusal::UnknownEnvironment { org: (.org), project: (.project), environment: (.environment) })]
     UnknownEnvironment {
         org: String,
         project: String,
@@ -76,7 +73,7 @@ pub enum DispatchError {
     },
     /// The Environment does not admit this Project (ADR-0071 §2) —
     /// fail-closed; the message says who can fix it.
-    #[error("{}", not_eligible_message(.org, .project, .environment))]
+    #[error("{}", Refusal::NotEligible { org: (.org), project: (.project), environment: (.environment) })]
     NotEligible {
         org: String,
         project: String,
@@ -84,24 +81,24 @@ pub enum DispatchError {
     },
     /// A `run.create` Policy denied the Run (ADR-0075) — fail-closed; the
     /// message carries every deny and the recorded decision's id.
-    #[error("{}", policy_denied_message(.decision_id, .messages))]
+    #[error("{}", Refusal::PolicyDenied { decision_id: (.decision_id), messages: (.messages) })]
     PolicyDenied {
         decision_id: String,
         messages: Vec<String>,
     },
     /// The Run uses a yanked library version (ADR-0076 §6).
-    #[error("{}", library_yanked_message(.0))]
+    #[error("{}", Refusal::LibraryYanked(.0))]
     LibraryYanked(Vec<String>),
     /// The Pipeline reads an `event` field the dispatch cannot give it
     /// (ADR-0076 §9).
-    #[error("{}", event_field_message(.0))]
+    #[error("{}", Refusal::EventField(.0))]
     EventField(Vec<String>),
     /// A Step asks for a forge credential it may not have (ADR-0076 §9).
-    #[error("{}", forge_token_message(.0))]
+    #[error("{}", Refusal::ForgeToken(.0))]
     ForgeToken(Vec<String>),
     /// A Step asks for a sandbox its library is not trusted for (ADR-0018,
     /// amendment of 2026-11-12).
-    #[error("{}", sandbox_message(.0))]
+    #[error("{}", Refusal::Sandbox(.0))]
     Sandbox(Vec<String>),
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment refuses such a Run (ADR-0078 §3).
