@@ -431,10 +431,12 @@ impl IdentitiesState {
         principal: &str,
         provider: &str,
         orgs: &[String],
+        kept: &[String],
         now_ms: i64,
     ) {
-        self.memberships
-            .retain(|(_, p, prov), _| !(p == principal && prov == provider));
+        self.memberships.retain(|(org, p, prov), _| {
+            !(p == principal && prov == provider) || kept.contains(org)
+        });
         for org in orgs {
             self.memberships.insert(
                 (org.clone(), principal.to_string(), provider.to_string()),
@@ -662,10 +664,11 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         principal: &str,
         provider: &str,
         orgs: &[String],
+        kept: &[String],
         now_ms: i64,
     ) -> Result<(), IdentityError> {
         self.state()
-            .replace_forge_org_memberships(principal, provider, orgs, now_ms);
+            .replace_forge_org_memberships(principal, provider, orgs, kept, now_ms);
         Ok(())
     }
 

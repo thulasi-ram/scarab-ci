@@ -343,32 +343,16 @@ impl GithubForge {
         self.check_owner(repo)?;
 
         let key = format!("{}/{}", repo.owner, repo.name);
-        let now = now_unix_secs();
-        // Fast path: a cached, still-fresh installation token.
-        let cached_installation = {
-            let c = cache.lock().unwrap();
-            // A pinned installation (the connection's own) wins over the
-            // per-repo mapping, so no token is ever minted from another one.
-            if let Some(id) = self
-                .installation
-                .or_else(|| c.installations.get(&key).copied())
-            {
-                if let Some((token, exp)) = c.tokens.get(&id) {
-                    if *exp - now > TOKEN_REFRESH_SLACK_SECS {
-                        return Ok(token.clone());
-                    }
-                }
-                Some(id)
-            } else {
-                None
-            }
-        };
-
-        let jwt = sign_app_jwt(app, now)?;
-        let installation_id = match cached_installation {
+        // A pinned installation (the connection's own) wins over the
+        // per-repo mapping, so no token is ever minted from another one.
+        let known = self
+            .installation
+            .or_else(|| cache.lock().unwrap().installations.get(&key).copied());
+        let installation_id = match known {
             Some(id) => id,
             None => {
                 // Which installation serves this repo? (JWT-authenticated.)
+                let jwt = sign_app_jwt(app, now_unix_secs())?;
                 let url = self.url(&format!("/repos/{}/{}/installation", repo.owner, repo.name));
                 let resp = self.send(|| self.client.get(&url), &jwt).await?;
                 let body: Value = ok_json(resp).await?;
@@ -380,8 +364,39 @@ impl GithubForge {
                 id
             }
         };
+        self.installation_token(app, cache, installation_id).await
+    }
 
-        // Exchange the JWT for an installation access token (~1h).
+    /// The token for this adapter's own credential, not tied to a repo
+    /// (git-bug 205c39b): fixed-token mode's token, or in App mode the pinned
+    /// installation's token. An unpinned App adapter has no installation of
+    /// its own to ask with.
+    async fn connection_token(&self) -> Result<String, ForgeError> {
+        match (&self.auth, self.installation) {
+            (Auth::Token(t), _) => Ok(t.clone()),
+            (Auth::App { app, cache }, Some(id)) => self.installation_token(app, cache, id).await,
+            (Auth::App { .. }, None) => Err(ForgeError::Unsupported(
+                "this GitHub App connection is not pinned to an installation".into(),
+            )),
+        }
+    }
+
+    /// An installation access token (~1h) for `installation_id`: the cached
+    /// one while it is fresh, else a new one minted with the App JWT and
+    /// cached. Minted with the installation's full permissions.
+    async fn installation_token(
+        &self,
+        app: &GithubApp,
+        cache: &std::sync::Mutex<AppTokenCache>,
+        installation_id: u64,
+    ) -> Result<String, ForgeError> {
+        let now = now_unix_secs();
+        if let Some((token, exp)) = cache.lock().unwrap().tokens.get(&installation_id) {
+            if *exp - now > TOKEN_REFRESH_SLACK_SECS {
+                return Ok(token.clone());
+            }
+        }
+        let jwt = sign_app_jwt(app, now)?;
         let url = self.url(&format!(
             "/app/installations/{installation_id}/access_tokens"
         ));
@@ -916,6 +931,38 @@ impl ForgePort for GithubForge {
             .send(|| self.client.post(&url).json(&payload), &token)
             .await?;
         ok_json(resp).await.map(|_| ())
+    }
+
+    /// `GET /orgs/{org}/members/{user}` with the connection's own token (in
+    /// App mode its installation's token, which needs the Organization
+    /// permission Members: read to see private memberships). `204` is a
+    /// member, `404` is not. Anything else is an error: a `403` (the App
+    /// lacks Members: read), and a `302`, which GitHub sends when the
+    /// requester is not in the org. The client follows redirects, so a
+    /// response from another URL than the one asked counts as that `302`:
+    /// the public-members answer it leads to is not the full one.
+    async fn is_org_member(&self, org: &str, user: &str) -> Result<bool, ForgeError> {
+        let token = self.connection_token().await?;
+        let url = self.url(&format!(
+            "/orgs/{}/members/{}",
+            scarab_forge::encode_url_component(org),
+            scarab_forge::encode_url_component(user)
+        ));
+        let resp = self.send(|| self.client.get(&url), &token).await?;
+        if resp.url().as_str() != url {
+            return Err(ForgeError::Api(format!(
+                "GitHub redirected the membership check of `{org}`: the installation is not \
+                 in that org"
+            )));
+        }
+        match resp.status() {
+            reqwest::StatusCode::NO_CONTENT => Ok(true),
+            reqwest::StatusCode::NOT_FOUND => Ok(false),
+            status => Err(ForgeError::Api(format!(
+                "{status}: {}",
+                error_text(resp).await
+            ))),
+        }
     }
 
     /// `affiliation=all`: outside collaborators, org members with access, and

@@ -995,12 +995,15 @@ pub trait IdentityStore: Send + Sync {
     /// Replace the orgs `principal` belongs to through `provider` with
     /// `orgs`, each seen at `now_ms` (git-bug 205c39b). A sign-in records
     /// what the forge reported, so an org the person has left drops out at
-    /// their next sign-in. Other providers' memberships are kept.
+    /// their next sign-in. A row for an org in `kept` stays as it was: the
+    /// forge did not say whether the person is still a member. Other
+    /// providers' memberships are kept.
     async fn replace_forge_org_memberships(
         &self,
         principal: &str,
         provider: &str,
         orgs: &[String],
+        kept: &[String],
         now_ms: i64,
     ) -> Result<(), IdentityError>;
     /// The forge memberships recorded for `org`, one per Principal and

@@ -109,6 +109,15 @@ pub trait ForgePort: Send + Sync {
         Err(ForgeError::Unsupported("listing repo collaborators".into()))
     }
 
+    /// Whether the forge account `user` (a login) is a member of the org
+    /// account `org`, asked with this connection's own credential (git-bug
+    /// 205c39b). `Ok(true)` is a member, `Ok(false)` is not. An `Err` means
+    /// the forge did not say (the credential may not read the org's members,
+    /// or the call failed), and a caller keeps what it knew before.
+    async fn is_org_member(&self, _org: &str, _user: &str) -> Result<bool, ForgeError> {
+        Err(ForgeError::Unsupported("checking org membership".into()))
+    }
+
     /// What this connection's credential is **actually** granted and subscribed
     /// to, as the forge reports it now — the *actual* half of the connection
     /// preflight ([`preflight`]).

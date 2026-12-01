@@ -1086,15 +1086,20 @@ impl scarab_identity::IdentityStore for PostgresDb {
         principal: &str,
         provider: &str,
         orgs: &[String],
+        kept: &[String],
         now_ms: i64,
     ) -> Result<(), scarab_identity::IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        sqlx::query("DELETE FROM forge_org_memberships WHERE principal_id = $1 AND provider = $2")
-            .bind(principal)
-            .bind(provider)
-            .execute(&mut *tx)
-            .await
-            .map_err(identity_err)?;
+        sqlx::query(
+            "DELETE FROM forge_org_memberships
+             WHERE principal_id = $1 AND provider = $2 AND NOT (org = ANY($3::TEXT[]))",
+        )
+        .bind(principal)
+        .bind(provider)
+        .bind(kept)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
         sqlx::query(
             "INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
              SELECT DISTINCT o, $2, $3, $4 FROM unnest($1::TEXT[]) AS o

@@ -385,13 +385,15 @@ impl OAuthAuthenticator {
 
     /// At each sign-in, ask the forge which orgs the person belongs to and
     /// record each Scarab org one of `connections` serves for them
-    /// (git-bug 205c39b). Only a provider with a `forge_url` and an
-    /// identity store records anything.
+    /// (git-bug 205c39b). GitHub is asked through each connection's adapter
+    /// from `adapters`, with its installation token. Only a provider with a
+    /// `forge_url` and an identity store records anything.
     pub fn with_forge_org_memberships(
         mut self,
         connections: Arc<dyn scarab_forge::ForgeConnectionStore>,
+        adapters: Arc<dyn scarab_forge::ForgeAdapters>,
     ) -> Self {
-        self.forge_org_memberships = Some(ForgeOrgMemberships::new(connections));
+        self.forge_org_memberships = Some(ForgeOrgMemberships::new(connections, adapters));
         self
     }
 
@@ -459,14 +461,20 @@ impl OAuthAuthenticator {
         principal: &str,
         access_token: Option<&str>,
     ) {
-        if let (Some(memberships), Some(store), Some(forge_url), Some(token)) = (
+        if let (Some(memberships), Some(store), Some(forge_url)) = (
             self.forge_org_memberships.as_ref(),
             self.identities.as_deref(),
             self.cfg.forge_url.as_deref(),
-            access_token,
         ) {
             memberships
-                .record(store, forge_url, identity, principal, token, now_ms())
+                .record(
+                    store,
+                    forge_url,
+                    identity,
+                    principal,
+                    access_token,
+                    now_ms(),
+                )
                 .await;
         }
     }
@@ -489,7 +497,7 @@ impl OAuthAuthenticator {
 
     /// Code → verified claims, whether they came from a verified
     /// `id_token` (else userinfo), and the access token the provider issued,
-    /// if any (what a forge's org list is asked with).
+    /// if any (what Forgejo's org list is asked with).
     async fn exchange_claims(
         &self,
         code: &str,

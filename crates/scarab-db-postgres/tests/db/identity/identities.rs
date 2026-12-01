@@ -585,13 +585,13 @@ async fn forge_org_memberships_are_replaced_per_principal_and_provider() {
         .id;
     let orgs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-    db.replace_forge_org_memberships(&ada, "github", &orgs(&["acme", "globex", "acme"]), 10)
+    db.replace_forge_org_memberships(&ada, "github", &orgs(&["acme", "globex", "acme"]), &[], 10)
         .await
         .unwrap();
-    db.replace_forge_org_memberships(&ada, "okta", &orgs(&["acme"]), 11)
+    db.replace_forge_org_memberships(&ada, "okta", &orgs(&["acme"]), &[], 11)
         .await
         .unwrap();
-    db.replace_forge_org_memberships(&bob, "github", &orgs(&["globex"]), 12)
+    db.replace_forge_org_memberships(&bob, "github", &orgs(&["globex"]), &[], 12)
         .await
         .unwrap();
     let acme = db.forge_org_memberships("acme").await.unwrap();
@@ -603,13 +603,23 @@ async fn forge_org_memberships_are_replaced_per_principal_and_provider() {
     );
 
     // Ada left acme on GitHub: her next GitHub sign-in drops that row only.
-    db.replace_forge_org_memberships(&ada, "github", &orgs(&["globex"]), 20)
+    db.replace_forge_org_memberships(&ada, "github", &orgs(&["globex"]), &[], 20)
         .await
         .unwrap();
     let acme = db.forge_org_memberships("acme").await.unwrap();
     assert_eq!(acme.len(), 1);
     assert_eq!(acme[0].provider, "okta");
     assert_eq!(db.forge_org_memberships("globex").await.unwrap().len(), 2);
+
+    // The forge did not say whether Ada is still in globex: that row stays
+    // as it was, seen at 20.
+    db.replace_forge_org_memberships(&ada, "github", &[], &orgs(&["globex"]), 30)
+        .await
+        .unwrap();
+    let globex = db.forge_org_memberships("globex").await.unwrap();
+    assert!(globex
+        .iter()
+        .any(|m| m.principal == ada && m.provider == "github" && m.seen_at == 20));
 
     // Unlinking Okta drops what Okta sign-ins recorded.
     db.unlink(&ada, "okta").await.unwrap();
