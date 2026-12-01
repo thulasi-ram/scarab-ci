@@ -11,7 +11,7 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 use scarab_engine::stores::*;
-use scarab_engine::{Attempt, AttemptId, AttemptOutcome, Db, RunId, StepId, StepStatus, Timestamp};
+use scarab_engine::{Attempt, AttemptId, AttemptOutcome, RunId, StepId, StepStatus, Timestamp};
 use scarab_server::{results_token_message, router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};
 

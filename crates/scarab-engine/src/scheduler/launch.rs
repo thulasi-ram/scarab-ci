@@ -193,7 +193,7 @@ impl<'a> Scheduler<'a> {
     ///
     /// A launch can create its unit and still fail (k8s: Pod accepted, then
     /// the Secret upsert failed, or the create response was lost), and a
-    /// replica can die between a launch and [`Db::set_attempt_handle`]. No
+    /// replica can die between a launch and [`StepStore::set_attempt_handle`](crate::stores::StepStore::set_attempt_handle). No
     /// handle is durable then, the launch intent is redelivered — and if a
     /// cancel, supersession or finalization landed meanwhile, the redelivery
     /// is refused. Dispatched as-is, the attempt's teardown (which waits out

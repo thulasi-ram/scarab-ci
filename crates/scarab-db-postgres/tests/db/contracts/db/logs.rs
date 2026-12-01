@@ -2,7 +2,6 @@
 //! index rows, the value ledger and its purge, retention tombstones.
 
 use super::*;
-use scarab_engine::stores::*;
 
 fn stream_id(step: &str, attempt: &str) -> LogStreamId {
     LogStreamId::new(

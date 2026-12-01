@@ -44,6 +44,7 @@ pub mod stores {
     pub use crate::ports::JournalStore;
     pub use crate::ports::RetentionStore;
     pub use crate::ports::RunFactStore;
+    pub use crate::ports::StepStore;
 }
 
 pub use delivery::{
@@ -512,15 +513,15 @@ impl AttemptOutcome {
 }
 
 /// What a won step transition stamps on one of the step's Attempts, in the
-/// SAME commit as the CAS and its events ([`Db::commit_step_transition`],
+/// SAME commit as the CAS and its events ([`StepStore::commit_step_transition`](crate::stores::StepStore::commit_step_transition),
 /// git-bug 586187a). Both keep the terminal-by-intent guard of the
 /// standalone writes: a `Superseded`/`Cancelled` outcome is never
 /// overwritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptStamp {
-    /// As [`Db::set_attempt_outcome`].
+    /// As [`StepStore::set_attempt_outcome`](crate::stores::StepStore::set_attempt_outcome).
     Outcome(AttemptOutcome),
-    /// As [`Db::set_attempt_failure`]: the classification, its cause, and
+    /// As [`StepStore::set_attempt_failure`](crate::stores::StepStore::set_attempt_failure): the classification, its cause, and
     /// the `Failed` outcome together.
     Failure {
         kind: FailureKind,
@@ -529,7 +530,7 @@ pub enum AttemptStamp {
 }
 
 /// What a step transition's CAS requires of the step's **latest** Attempt,
-/// besides its status ([`Db::commit_step_transition`]).
+/// besides its status ([`StepStore::commit_step_transition`](crate::stores::StepStore::commit_step_transition)).
 ///
 /// A status-only CAS is ABA-blind (red team R2-E3): a step read `Running` on
 /// `a1` can be cancelled, rerun and claimed `Running` on `a2` before the

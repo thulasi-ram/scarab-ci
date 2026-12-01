@@ -831,7 +831,7 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
     Ok(affected > 0)
 }
 
-/// [`Db::set_attempt_outcome`] on any executor (see it for the
+/// [`StepStore::set_attempt_outcome`](scarab_engine::stores::StepStore::set_attempt_outcome) on any executor (see it for the
 /// terminal-by-intent guard).
 async fn update_attempt_outcome<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
@@ -856,7 +856,7 @@ async fn update_attempt_outcome<'e, E: sqlx::PgExecutor<'e>>(
     Ok(())
 }
 
-/// [`Db::set_attempt_failure`] on any executor (see it for the guard and
+/// [`StepStore::set_attempt_failure`](scarab_engine::stores::StepStore::set_attempt_failure) on any executor (see it for the guard and
 /// why failure, cause and outcome move together).
 async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
@@ -1032,7 +1032,7 @@ fn db_err(e: sqlx::Error) -> DbError {
 
 /// The unique index on a step's key within its run (migration 0098).
 const STEP_KEY_INDEX: &str = "step_runs_run_id_step_key";
-/// How many times [`Db::create_step_run`] draws a new key after a collision.
+/// How many times [`StepStore::create_step_run`](scarab_engine::stores::StepStore::create_step_run) draws a new key after a collision.
 const STEP_KEY_TRIES: u32 = 4;
 
 /// SQLSTATE `lock_not_available`: a lock wait passed `lock_timeout`.

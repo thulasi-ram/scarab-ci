@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 use scarab_engine::stores::*;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, Db, FailureKind, RunId, RunStatus, StepId, Timestamp,
+    Attempt, AttemptId, AttemptOutcome, FailureKind, RunId, RunStatus, StepId, Timestamp,
 };
 use scarab_server::{router, AppState, LogService};
 use scarab_storage::{BlobHash, Cas, Snapshot, StorageError, TreeEntry, TreeHash, TreeTarget};

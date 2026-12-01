@@ -27,6 +27,7 @@ mod logs;
 mod retention;
 mod run_creation;
 mod run_facts;
+mod steps;
 mod store;
 
 /// A log stream's (or unit's) key in the in-memory state.
@@ -408,12 +409,12 @@ struct InMemoryState {
     /// Test-only one-shot crash injector (git-bug 586187a): the next event
     /// write whose payload matches fails with a backend error. A standalone
     /// [`append_event`](scarab_engine::stores::JournalStore::append_event) fails alone; inside an atomic unit
-    /// ([`commit_step_transition`](Db::commit_step_transition)) the whole unit
+    /// ([`commit_step_transition`](scarab_engine::stores::StepStore::commit_step_transition)) the whole unit
     /// fails with nothing landed — the Postgres rollback. See
     /// [`InMemoryDb::fail_next_event_append`].
     event_append_failure: Option<fn(&scarab_engine::EventPayload) -> bool>,
     /// Test-only one-shot interleaving (slice b1-fix): when armed for a gate,
-    /// the next [`close_running_attempt`](Db::close_running_attempt) on it
+    /// the next [`close_running_attempt`](scarab_engine::stores::StepStore::close_running_attempt) on it
     /// first resolves the gate (pass, unfenced, at the armed instant) — a
     /// concurrent release that committed between a caller's snapshot and its
     /// close. See [`InMemoryDb::arm_gate_resolve_race`].
@@ -640,7 +641,7 @@ impl InMemoryDb {
     }
 
     /// Arm a one-shot TOCTOU race (test seam for the ADR-0056 orphan fix): the
-    /// next [`record_step_transition`](Db::record_step_transition) targeting
+    /// next [`record_step_transition`](scarab_engine::stores::StepStore::record_step_transition) targeting
     /// `step` is rejected as a `Conflict` after the store flips `step` to
     /// `Running` with a freshly-minted `attempt` — modelling a descendant that
     /// raced into `Running` between a rerun's snapshot and its guarded re-arm.
@@ -680,7 +681,7 @@ impl InMemoryDb {
     }
 
     /// Arm a one-shot gate-resolve race (test seam for the b1-fix re-arm
-    /// ordering): the next [`close_running_attempt`](Db::close_running_attempt)
+    /// ordering): the next [`close_running_attempt`](scarab_engine::stores::StepStore::close_running_attempt)
     /// targeting gate `step` is preceded, under the same lock, by a passing
     /// unfenced [`resolve_gate_wait`](scarab_engine::stores::GateStore::resolve_gate_wait) at `at` — a
     /// release that landed between a rerun's snapshot (gate waiting) and its
@@ -745,7 +746,7 @@ fn enqueue_outbox_locked(st: &mut InMemoryState, msg: &OutboxMessage) {
     });
 }
 
-/// [`Db::set_attempt_outcome`] / [`Db::set_attempt_failure`] under the
+/// [`StepStore::set_attempt_outcome`](scarab_engine::stores::StepStore::set_attempt_outcome) / [`StepStore::set_attempt_failure`](scarab_engine::stores::StepStore::set_attempt_failure) under the
 /// caller's lock, with their terminal-by-intent guard.
 fn stamp_attempt_locked(
     st: &mut InMemoryState,
@@ -781,7 +782,7 @@ fn stamp_attempt_locked(
     }
 }
 
-/// [`Db::record_step_transition`]'s guard under the caller's lock, with the
+/// [`StepStore::record_step_transition`](scarab_engine::stores::StepStore::record_step_transition)'s guard under the caller's lock, with the
 /// [`InMemoryDb::arm_toctou_race`] seam: `Err(Conflict)` = the step is not in
 /// `from`; `Ok` = it is, and NOTHING has been written yet.
 fn check_step_transition_locked(
@@ -966,7 +967,7 @@ pub async fn seed_log_row(
 mod tests {
     use super::*;
     use scarab_engine::stores::*;
-    use scarab_engine::{Db, RunId, StepId, Timestamp};
+    use scarab_engine::{RunId, StepId, Timestamp};
 
     /// The InMemoryDb round-trips a step's typed named results (ADR-0041): absent
     /// is the empty map, and a set map reads back with types preserved.

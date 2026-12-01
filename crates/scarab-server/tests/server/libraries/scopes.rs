@@ -15,7 +15,8 @@ use std::sync::Arc;
 use serde_json::json;
 
 use scarab_engine::ports::{ExecHandle, ExecState};
-use scarab_engine::{Db, FailureKind, RunId, Scheduler, StepId, StepSpec, StepStatus};
+use scarab_engine::stores::*;
+use scarab_engine::{FailureKind, RunId, Scheduler, StepId, StepSpec, StepStatus};
 use scarab_forge::RepoRef;
 use scarab_server::{dispatch_run, DispatchKind};
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb};

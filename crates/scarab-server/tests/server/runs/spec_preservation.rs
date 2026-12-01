@@ -16,6 +16,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt;
 
+use scarab_engine::stores::*;
 use scarab_engine::{Clock, Db, RunId, Scheduler, StepId};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};

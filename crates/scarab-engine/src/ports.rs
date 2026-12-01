@@ -22,7 +22,7 @@ use crate::{
 pub const SCHEDULER_LEASE: &str = "scheduler";
 
 /// What a claimed step launches with, committed in the claim's own fenced
-/// transaction ([`Db::claim_ready_steps`], git-bug 0f29112): its next
+/// transaction ([`StepStore::claim_ready_steps`], git-bug 0f29112): its next
 /// Attempt, the events that journal it, and its launch intent(s).
 #[derive(Debug, Clone)]
 pub struct StepLaunch {
@@ -126,58 +126,8 @@ pub trait Db:
     + EvidenceStore
     + AdmissionStore
     + RunFactStore
+    + StepStore
 {
-    /// Atomically claim up to `limit` ready steps for this worker, using a
-    /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
-    /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
-    /// events and outbox rows commit in the SAME transaction as the
-    /// `ready → running` flip (git-bug 0f29112). No step is ever `Running`
-    /// without its Attempt and launch intent: a leader deposed or stopped
-    /// around the claim leaves the steps `Ready` or fully launched. A `mint`
-    /// error rolls the whole claim back. Returns the claimed steps as the
-    /// claim found them (Attempts before this launch's).
-    ///
-    /// Leader-only, fenced on `leader` in this transaction (see
-    /// [`LeaderTerm`]).
-    async fn claim_ready_steps(
-        &self,
-        leader: &LeaderTerm,
-        limit: u32,
-        mint: MintLaunch<'_>,
-    ) -> Result<Vec<StepRun>, DbError>;
-
-    /// Create a step projection in `Pending`, storing its durable launch `spec`
-    /// and its `needs` (dependency in-edges) for dependency-aware admission.
-    /// The store mints the step's key ([`StepRun::key`]): random, unique
-    /// within the run, and kept for the life of the row.
-    async fn create_step_run(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        spec: Option<&StepSpec>,
-        needs: &[StepId],
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Admission's promotion of one step (ADR-0027): record the input
-    /// `signature` it will consume ([`set_step_input`](EvidenceStore::set_step_input))
-    /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
-    /// longer `Pending` is a [`DbError::Conflict`] with nothing written — the
-    /// signature never lands without the promotion it belongs to.
-    ///
-    /// Leader-only, fenced on `leader` in this transaction (see
-    /// [`LeaderTerm`]): a deposed leader's late write could otherwise
-    /// overwrite the signature a step really consumed, and a later
-    /// skip-if-unchanged would compare against the wrong one.
-    async fn promote_step(
-        &self,
-        leader: &LeaderTerm,
-        run: &RunId,
-        step: &StepId,
-        signature: &str,
-        events: &[EventKind],
-    ) -> Result<(), DbError>;
-
     /// Create the durable [`RunService`] row for a shared service (ADR-0058),
     /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
     /// a re-create (crash resume, re-tick) is a no-op, never a second instance.
@@ -275,32 +225,6 @@ pub trait Db:
         environment: &str,
     ) -> Result<Vec<String>, DbError>;
 
-    /// All step projections of a run (with their attempts) — the DAG snapshot
-    /// the scheduler folds to decide admission and completion.
-    async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
-
-    /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
-    /// unknown step.
-    async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// The step of `run` whose key is `key`, or `None` when no step of that
-    /// run has it. A key of another run's step is `None`.
-    async fn step_by_key(&self, run: &RunId, key: &str) -> Result<Option<StepId>, DbError>;
-
-    /// [`Self::steps_of_run`] for many runs in a fixed number of round trips
-    /// (review fit-F8 / safety S9): each run with steps maps to exactly what
-    /// `steps_of_run` returns for it; a run with none (or unknown) is absent.
-    /// For a read that annotates a list — the polled run lists' waiting gates
-    /// — where one query per run grows with the page.
-    async fn steps_of_runs(
-        &self,
-        runs: &[RunId],
-    ) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError>;
-
-    /// The durable launch spec for a step, or `None` if unset. Stored at run
-    /// creation so a resumed run can re-launch the same step after a crash.
-    async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError>;
-
     /// Record a run status transition (guarded by optimistic concurrency).
     async fn record_transition(
         &self,
@@ -340,150 +264,6 @@ pub trait Db:
         events: &[EventKind],
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError>;
-
-    /// Record a step status transition (guarded by optimistic concurrency on
-    /// `from`, so a duplicate/stale writer is rejected rather than double-applied).
-    async fn record_step_transition(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        from: StepStatus,
-        to: StepStatus,
-    ) -> Result<(), DbError>;
-
-    /// One step transition as ONE commit (git-bug 586187a): the guarded
-    /// `from → to` CAS (exactly [`record_step_transition`](Db::record_step_transition),
-    /// plus the `frontier` requirement on the step's latest Attempt), then —
-    /// only if it won — `stamp` on its Attempt, every one of `events`, in
-    /// order, and every one of `outbox` (each idempotent on its key, as
-    /// [`enqueue_outbox`](JournalStore::enqueue_outbox)). The outbox carries the
-    /// attempt-scoped teardown intent a cancel or a supersession owes the
-    /// unit this transition abandons (red team A3/A6, R2-E1): written in a
-    /// separate, earlier commit, an intent could outlive a transition that
-    /// then failed — and kill a live attempt of a Run nobody cancelled. All
-    /// of it lands or none of it does:
-    ///
-    /// - the step is no longer in `from`, or its latest Attempt is not what
-    ///   `frontier` names → [`DbError::Conflict`], nothing written (the
-    ///   duplicate/stale finalizer writes no events);
-    /// - any later write fails → an error, and the CAS rolls back with it: the
-    ///   step stays in `from` for the caller's re-drive.
-    ///
-    /// The separate CAS-then-append it replaces could crash in between and
-    /// leave a terminal step with no journal entry — and no re-drive could
-    /// ever write one, because its CAS now conflicts.
-    #[allow(clippy::too_many_arguments)]
-    async fn commit_step_transition(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        from: StepStatus,
-        to: StepStatus,
-        frontier: crate::AttemptFrontier<'_>,
-        stamp: Option<(&AttemptId, &crate::AttemptStamp)>,
-        events: &[EventKind],
-        outbox: &[OutboxMessage],
-    ) -> Result<(), DbError>;
-
-    /// Persist an attempt (idempotent on its id — restart-safe). Serialized
-    /// against [`commit_step_transition`](Db::commit_step_transition) on the
-    /// same step (Postgres: it holds the step row `FOR SHARE`), so a
-    /// transition's [`AttemptFrontier`](crate::AttemptFrontier) check never
-    /// misses an Attempt minted concurrently with its commit.
-    async fn record_attempt(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &Attempt,
-    ) -> Result<(), DbError>;
-
-    /// All attempts of a step, in start order — the retry loop's budget source
-    /// (ADR-0047: every retry consumes the attempt budget).
-    async fn attempts_of_step(&self, run: &RunId, step: &StepId) -> Result<Vec<Attempt>, DbError>;
-
-    /// Record the executor handle an attempt was launched with — the durable
-    /// "launch happened" marker (ADR-0047). Its presence turns a later missing
-    /// backend object into `Lost` (assertion-gated retry on a NEW fence)
-    /// instead of a blind same-fence relaunch, which would make a zombie and a
-    /// retry indistinguishable.
-    async fn set_attempt_handle(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        handle: &str,
-    ) -> Result<(), DbError>;
-
-    /// The stored launch handle of an attempt, or `None` if that attempt was
-    /// never observed launching (crash before the marker → safe to launch:
-    /// the deterministic fence makes it create-or-adopt).
-    async fn attempt_handle(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<String>, DbError>;
-
-    /// Record that the attempt's step process was first seen running at `at`
-    /// (git-bug cfb5edb). The first write wins; later calls change nothing.
-    /// Returns the stored time.
-    async fn mark_attempt_execution_started(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        at: Timestamp,
-    ) -> Result<Timestamp, DbError>;
-
-    /// When the attempt's step process was first seen running, or `None`
-    /// when it has not been yet (or the attempt predates the record).
-    async fn attempt_execution_started(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<Timestamp>, DbError>;
-
-    /// Record the classified failure on a finished attempt (ADR-0047). Also
-    /// stamps the attempt's [`AttemptOutcome::Failed`] outcome, so `failure` and
-    /// `outcome` never diverge. `detail` is the executor's human-readable cause
-    /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
-    /// an operator sees WHY, not just which retry policy applied; `None` writes
-    /// NULL (the class alone is the whole story).
-    async fn set_attempt_failure(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        failure: FailureKind,
-        detail: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt
-    /// (ADR-0056 amendment) — the non-failure outcomes (`Succeeded`,
-    /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](Db::set_attempt_failure)
-    /// does not cover. `Failed` is recorded through `set_attempt_failure` (which
-    /// also carries the classification).
-    async fn set_attempt_outcome(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        outcome: crate::AttemptOutcome,
-    ) -> Result<(), DbError>;
-
-    /// Close `attempt` with `outcome` only while it is still `Running`, and
-    /// then (same transaction) append `event` when given. Returns whether it
-    /// was closed: `false` means someone else already ended it (a concurrent
-    /// resolve, supersede or cancel), and `event` was NOT appended.
-    async fn close_running_attempt(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        outcome: crate::AttemptOutcome,
-        event: Option<&EventKind>,
-    ) -> Result<bool, DbError>;
 
     /// Current run counts by status token (ADR-0053 metrics gauge).
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
@@ -697,7 +477,7 @@ pub trait AdmissionStore: Send + Sync {
     /// replicas (ADR-0011).
     ///
     /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
-    /// transaction, like [`claim_ready_steps`](Db::claim_ready_steps).
+    /// transaction, like [`claim_ready_steps`](StepStore::claim_ready_steps).
     async fn acquire_slot(
         &self,
         leader: &LeaderTerm,
@@ -753,6 +533,233 @@ pub trait AdmissionStore: Send + Sync {
     /// `Suspended` run, waiting on a gate, holds no Pods and is not counted:
     /// runs waiting for approval must not stop the project's other runs.
     async fn count_running_runs(&self, project: &str) -> Result<u32, DbError>;
+}
+
+/// Steps and their Attempts: creation, the leader's claim of ready steps,
+/// promotion, guarded status transitions, and each Attempt's launch,
+/// handle, outcome and failure.
+#[async_trait]
+pub trait StepStore: Send + Sync {
+    /// Atomically claim up to `limit` ready steps for this worker, using a
+    /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
+    /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
+    /// events and outbox rows commit in the SAME transaction as the
+    /// `ready → running` flip (git-bug 0f29112). No step is ever `Running`
+    /// without its Attempt and launch intent: a leader deposed or stopped
+    /// around the claim leaves the steps `Ready` or fully launched. A `mint`
+    /// error rolls the whole claim back. Returns the claimed steps as the
+    /// claim found them (Attempts before this launch's).
+    ///
+    /// Leader-only, fenced on `leader` in this transaction (see
+    /// [`LeaderTerm`]).
+    async fn claim_ready_steps(
+        &self,
+        leader: &LeaderTerm,
+        limit: u32,
+        mint: MintLaunch<'_>,
+    ) -> Result<Vec<StepRun>, DbError>;
+
+    /// Create a step projection in `Pending`, storing its durable launch `spec`
+    /// and its `needs` (dependency in-edges) for dependency-aware admission.
+    /// The store mints the step's key ([`StepRun::key`]): random, unique
+    /// within the run, and kept for the life of the row.
+    async fn create_step_run(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        spec: Option<&StepSpec>,
+        needs: &[StepId],
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Admission's promotion of one step (ADR-0027): record the input
+    /// `signature` it will consume ([`set_step_input`](EvidenceStore::set_step_input))
+    /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
+    /// longer `Pending` is a [`DbError::Conflict`] with nothing written — the
+    /// signature never lands without the promotion it belongs to.
+    ///
+    /// Leader-only, fenced on `leader` in this transaction (see
+    /// [`LeaderTerm`]): a deposed leader's late write could otherwise
+    /// overwrite the signature a step really consumed, and a later
+    /// skip-if-unchanged would compare against the wrong one.
+    async fn promote_step(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError>;
+
+    /// All step projections of a run (with their attempts) — the DAG snapshot
+    /// the scheduler folds to decide admission and completion.
+    async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
+
+    /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
+    /// unknown step.
+    async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// The step of `run` whose key is `key`, or `None` when no step of that
+    /// run has it. A key of another run's step is `None`.
+    async fn step_by_key(&self, run: &RunId, key: &str) -> Result<Option<StepId>, DbError>;
+
+    /// [`Self::steps_of_run`] for many runs in a fixed number of round trips
+    /// (review fit-F8 / safety S9): each run with steps maps to exactly what
+    /// `steps_of_run` returns for it; a run with none (or unknown) is absent.
+    /// For a read that annotates a list — the polled run lists' waiting gates
+    /// — where one query per run grows with the page.
+    async fn steps_of_runs(
+        &self,
+        runs: &[RunId],
+    ) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError>;
+
+    /// The durable launch spec for a step, or `None` if unset. Stored at run
+    /// creation so a resumed run can re-launch the same step after a crash.
+    async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError>;
+
+    /// Record a step status transition (guarded by optimistic concurrency on
+    /// `from`, so a duplicate/stale writer is rejected rather than double-applied).
+    async fn record_step_transition(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+        to: StepStatus,
+    ) -> Result<(), DbError>;
+
+    /// One step transition as ONE commit (git-bug 586187a): the guarded
+    /// `from → to` CAS (exactly [`record_step_transition`](StepStore::record_step_transition),
+    /// plus the `frontier` requirement on the step's latest Attempt), then —
+    /// only if it won — `stamp` on its Attempt, every one of `events`, in
+    /// order, and every one of `outbox` (each idempotent on its key, as
+    /// [`enqueue_outbox`](JournalStore::enqueue_outbox)). The outbox carries the
+    /// attempt-scoped teardown intent a cancel or a supersession owes the
+    /// unit this transition abandons (red team A3/A6, R2-E1): written in a
+    /// separate, earlier commit, an intent could outlive a transition that
+    /// then failed — and kill a live attempt of a Run nobody cancelled. All
+    /// of it lands or none of it does:
+    ///
+    /// - the step is no longer in `from`, or its latest Attempt is not what
+    ///   `frontier` names → [`DbError::Conflict`], nothing written (the
+    ///   duplicate/stale finalizer writes no events);
+    /// - any later write fails → an error, and the CAS rolls back with it: the
+    ///   step stays in `from` for the caller's re-drive.
+    ///
+    /// The separate CAS-then-append it replaces could crash in between and
+    /// leave a terminal step with no journal entry — and no re-drive could
+    /// ever write one, because its CAS now conflicts.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_step_transition(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+        to: StepStatus,
+        frontier: crate::AttemptFrontier<'_>,
+        stamp: Option<(&AttemptId, &crate::AttemptStamp)>,
+        events: &[EventKind],
+        outbox: &[OutboxMessage],
+    ) -> Result<(), DbError>;
+
+    /// Persist an attempt (idempotent on its id — restart-safe). Serialized
+    /// against [`commit_step_transition`](StepStore::commit_step_transition) on the
+    /// same step (Postgres: it holds the step row `FOR SHARE`), so a
+    /// transition's [`AttemptFrontier`](crate::AttemptFrontier) check never
+    /// misses an Attempt minted concurrently with its commit.
+    async fn record_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &Attempt,
+    ) -> Result<(), DbError>;
+
+    /// All attempts of a step, in start order — the retry loop's budget source
+    /// (ADR-0047: every retry consumes the attempt budget).
+    async fn attempts_of_step(&self, run: &RunId, step: &StepId) -> Result<Vec<Attempt>, DbError>;
+
+    /// Record the executor handle an attempt was launched with — the durable
+    /// "launch happened" marker (ADR-0047). Its presence turns a later missing
+    /// backend object into `Lost` (assertion-gated retry on a NEW fence)
+    /// instead of a blind same-fence relaunch, which would make a zombie and a
+    /// retry indistinguishable.
+    async fn set_attempt_handle(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &str,
+    ) -> Result<(), DbError>;
+
+    /// The stored launch handle of an attempt, or `None` if that attempt was
+    /// never observed launching (crash before the marker → safe to launch:
+    /// the deterministic fence makes it create-or-adopt).
+    async fn attempt_handle(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<String>, DbError>;
+
+    /// Record that the attempt's step process was first seen running at `at`
+    /// (git-bug cfb5edb). The first write wins; later calls change nothing.
+    /// Returns the stored time.
+    async fn mark_attempt_execution_started(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        at: Timestamp,
+    ) -> Result<Timestamp, DbError>;
+
+    /// When the attempt's step process was first seen running, or `None`
+    /// when it has not been yet (or the attempt predates the record).
+    async fn attempt_execution_started(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<Timestamp>, DbError>;
+
+    /// Record the classified failure on a finished attempt (ADR-0047). Also
+    /// stamps the attempt's [`AttemptOutcome::Failed`] outcome, so `failure` and
+    /// `outcome` never diverge. `detail` is the executor's human-readable cause
+    /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
+    /// an operator sees WHY, not just which retry policy applied; `None` writes
+    /// NULL (the class alone is the whole story).
+    async fn set_attempt_failure(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        failure: FailureKind,
+        detail: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt
+    /// (ADR-0056 amendment) — the non-failure outcomes (`Succeeded`,
+    /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](StepStore::set_attempt_failure)
+    /// does not cover. `Failed` is recorded through `set_attempt_failure` (which
+    /// also carries the classification).
+    async fn set_attempt_outcome(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        outcome: crate::AttemptOutcome,
+    ) -> Result<(), DbError>;
+
+    /// Close `attempt` with `outcome` only while it is still `Running`, and
+    /// then (same transaction) append `event` when given. Returns whether it
+    /// was closed: `false` means someone else already ended it (a concurrent
+    /// resolve, supersede or cancel), and `event` was NOT appended.
+    async fn close_running_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        outcome: crate::AttemptOutcome,
+        event: Option<&EventKind>,
+    ) -> Result<bool, DbError>;
 }
 
 /// Evidence (ADR-0056): what each step and Attempt produced and consumed —
