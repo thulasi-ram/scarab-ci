@@ -537,6 +537,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/gates/rejected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The gates a person rejected in the Runs the caller may read, since
+         *     `since` (default 7 days ago, at most 30), newest first: who rejected
+         *     each, and, when a token or a plugin installation acted for that person,
+         *     which (`via`). `total`, `agent_total` and `latest_agent` cover the whole
+         *     window. Paged by a cursor.
+         */
+        get: operations["list_rejected_gates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/gates/waiting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The gates waiting for a decision in the Runs the caller may read,
+         *     newest wait first: `manual` gates, Environment approval gates and Fork
+         *     Run approval gates. Each says whether the viewer may decide it
+         *     (`can_act`) and the approvals so far. Paged by a cursor; `total` counts
+         *     the whole list.
+         */
+        get: operations["list_waiting_gates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me": {
         parameters: {
             query?: never;
@@ -1202,6 +1248,23 @@ export interface paths {
         };
         /** The Runs in progress that use a library version */
         get: operations["get_yank_impact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an org's members */
+        get: operations["list_members"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3693,6 +3756,31 @@ export interface components {
             id: string;
         };
         /**
+         * @description How a write arrived when a token made it for a person rather than the
+         *     person's own session (the DelegationTrail): an API token, an app's
+         *     `oauth` token, or a plugin installation acting with one.
+         */
+        DelegationTrailDto: {
+            /** @description The app an `oauth` token was granted to. */
+            oauth_client?: string | null;
+            /**
+             * @description The id of the plugin installation the write came through, when a
+             *     plugin made it for the person.
+             */
+            plugin_installation?: string | null;
+            /**
+             * @description That installation's name: `null` once the plugin was removed, and
+             *     when no plugin made the write.
+             */
+            plugin_name?: string | null;
+            /** @description The token's id. Never the secret. */
+            token_id: string;
+            /** @description `issued` (an API token) or `oauth` (a token granted to an app). */
+            token_kind: string;
+            /** @description The token's name, while the token is on record. */
+            token_name?: string | null;
+        };
+        /**
          * @description Which trigger a dispatch opts into: a human [`Manual`](DispatchKind::Manual)
          *     dispatch (the default) or its programmatic [`Api`](DispatchKind::Api) sibling.
          *     The named pipeline must declare the matching `on:` trigger to
@@ -4158,6 +4246,23 @@ export interface components {
              */
             releases_at?: number | null;
         };
+        /** @description The approvals of a waiting approval gate's current wait. */
+        GateApprovalsDto: {
+            /** @description The viewer is among those who approved. */
+            by_viewer: boolean;
+            /**
+             * Format: int32
+             * @description How many people have approved.
+             */
+            given: number;
+            /**
+             * Format: int32
+             * @description How many must: 1 for a plain or Fork Run approval gate, the
+             *     Environment's rules for an Environment approval gate. Absent when
+             *     the Environment's rules cannot be resolved (the gate is held).
+             */
+            needed?: number | null;
+        };
         /**
          * @description A gate a plugin resolves: a Pipeline waits on it with `invoke:
          *     plugin:<installation>/<name>`.
@@ -4196,6 +4301,63 @@ export interface components {
             /** @description The value the plugin released the gate with; absent until then. */
             value?: Record<string, never> | null;
         };
+        /** @description The plugin a plugin gate waits on. */
+        GatePluginDto: {
+            /** @description The plugin installation's name. */
+            name: string;
+        };
+        /** @description One gate a person rejected. */
+        GateRejectionDto: components["schemas"]["GateRunDto"] & {
+            /** @description The wait's Attempt the rejection closed. */
+            attempt: string;
+            /** @description Who rejected it: the person's handle. */
+            by?: string | null;
+            /** @description The gate's step key, while the step is on record. */
+            key?: string | null;
+            /**
+             * @description As on a waiting gate: `manual`, `environment_approval`,
+             *     `fork_approval`, `timer`, `external` or `plugin`.
+             */
+            kind: string;
+            /** @description The reason given. */
+            reason?: string | null;
+            /**
+             * Format: int64
+             * @description When it was rejected (Unix ms).
+             */
+            rejected_at: number;
+            /** @description The gate's step id. */
+            step: string;
+            via?: null | components["schemas"]["DelegationTrailDto"];
+        };
+        /** @description A page of rejected gates, newest first, and the window's totals. */
+        GateRejectionsPage: {
+            /**
+             * Format: int32
+             * @description How many of those a token or a plugin installation rejected for a
+             *     person.
+             */
+            agent_total: number;
+            gates: components["schemas"]["GateRejectionDto"][];
+            latest_agent?: null | components["schemas"]["GateRejectionDto"];
+            /** @description Pass as `after` for the next page; absent on the last. */
+            next?: string | null;
+            /**
+             * Format: int64
+             * @description The window's start (Unix ms).
+             */
+            since: number;
+            /**
+             * Format: int32
+             * @description How many gates were rejected in the window, every page together.
+             */
+            total: number;
+            /**
+             * @description The window held more failed gates than one request reads (1000): the
+             *     list and its totals cover the newest of them only.
+             */
+            truncated?: boolean;
+        };
         /** @description How a gate's wait resolved: its `GateResolved` journal entry. */
         GateResolutionDto: {
             /**
@@ -4214,6 +4376,75 @@ export interface components {
             passed: boolean;
             /** @description Why — a timer elapsing, an expiry, a rejection's reason. */
             reason?: string | null;
+            via?: null | components["schemas"]["DelegationTrailDto"];
+        };
+        /** @description The Run a listed gate belongs to. */
+        GateRunDto: {
+            /** @description The Environment a deploy Run deploys into. */
+            environment?: string | null;
+            org: string;
+            /** @description The pipeline the Run executed. */
+            pipeline?: string | null;
+            /** @description The repository (Project). */
+            project: string;
+            run_id: string;
+            /**
+             * Format: int64
+             * @description The Run's number in its repository.
+             */
+            run_number?: number | null;
+            /**
+             * @description The Run's Headline: a commit subject, a pull request title, a
+             *     dispatch reason.
+             */
+            run_title?: string | null;
+        };
+        /** @description One gate waiting for a decision. */
+        GateWaitDto: components["schemas"]["GateRunDto"] & {
+            approvals?: null | components["schemas"]["GateApprovalsDto"];
+            /** @description The wait's Attempt. */
+            attempt: string;
+            /**
+             * @description The viewer's role in the repository lets them approve or reject
+             *     gates. An Environment approval gate's approval also needs the viewer
+             *     among its approvers; a rejection does not.
+             */
+            can_act: boolean;
+            /**
+             * Format: int64
+             * @description When the wait expires and fails the gate (Unix ms), if it does.
+             */
+            expires_at?: number | null;
+            /** @description A Fork Run approval gate's Run's author: who opened the pull request. */
+            fork_author?: string | null;
+            gate_note?: null | components["schemas"]["GateNoteDto"];
+            /** @description The gate's step key: the `{step}` of the approve and reject routes. */
+            key: string;
+            /**
+             * @description `manual`, `environment_approval` (a `manual` gate the Environment's
+             *     approvers release) or `fork_approval` (the gate a Run of fork code
+             *     waits at); `timer`, `external` or `plugin` if the list holds them.
+             */
+            kind: string;
+            plugin?: null | components["schemas"]["GatePluginDto"];
+            /**
+             * Format: int64
+             * @description When the gate was reached and its wait opened (Unix ms).
+             */
+            reached_at: number;
+            /** @description The gate's step id. */
+            step: string;
+        };
+        /** @description A page of waiting gates, newest wait first. */
+        GateWaitsPage: {
+            gates: components["schemas"]["GateWaitDto"][];
+            /** @description Pass as `after` for the next page; absent on the last. */
+            next?: string | null;
+            /**
+             * Format: int32
+             * @description How many gates the whole list holds, every page together.
+             */
+            total: number;
         };
         /**
          * @description How this server takes GitHub connections: whether it runs a GitHub App,
@@ -4646,6 +4877,11 @@ export interface components {
             id: string;
         };
         /**
+         * @description Why a person is listed as a member of an org.
+         * @enum {string}
+         */
+        MemberVia: "binding" | "forge_membership";
+        /**
          * @description `POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the
          *     personal route cannot take from its path.
          */
@@ -4776,6 +5012,28 @@ export interface components {
              */
             trusted_sources: components["schemas"]["TrustedSourceDto"][];
             yanks: components["schemas"]["LibraryYankDto"][];
+        };
+        /** @description One row of an org's Members list. */
+        OrgMemberDto: {
+            /**
+             * @description `false` = created by a forge import and not signed into yet. Absent
+             *     when no identity store knows them.
+             */
+            claimed?: boolean | null;
+            display_name?: string | null;
+            /** @description What people read and type (`github:alice`). */
+            handle: string;
+            /** @description The Principal's id: what the member page's URL carries. */
+            id: string;
+            /**
+             * @description Their org role (`viewer` | `member` | `admin` | `owner`); absent =
+             *     none.
+             */
+            org_role?: string | null;
+            /** @description The repositories they hold a role in, by name. */
+            repositories: string[];
+            /** @description Why they are listed: one or both. */
+            via: components["schemas"]["MemberVia"][];
         };
         /**
          * @description One repository of an org: enabled (a Project, bound through a connection)
@@ -8022,6 +8280,93 @@ export interface operations {
             };
         };
     };
+    list_rejected_gates: {
+        parameters: {
+            query?: {
+                /** @description Only this org's gates. Must not be empty. */
+                org?: string;
+                /**
+                 * @description The window's start (Unix ms): rejections at or after it. Default 7
+                 *     days ago; at most 30 days ago.
+                 */
+                since?: number;
+                /** @description The `next` cursor of the previous page. */
+                after?: string;
+                /** @description At most this many gates (default 50, at most 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description a page of rejected gates and the window's totals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateRejectionsPage"];
+                };
+            };
+            /** @description `org` present but empty, `since` more than 30 days ago, or a bad cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_waiting_gates: {
+        parameters: {
+            query?: {
+                /** @description Only this org's gates. Must not be empty. */
+                org?: string;
+                /** @description The `next` cursor of the previous page. */
+                after?: string;
+                /** @description At most this many gates (default 50, at most 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description a page of waiting gates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateWaitsPage"];
+                };
+            };
+            /** @description `org` present but empty, or a bad cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -10226,6 +10571,42 @@ export interface operations {
             };
             /** @description not an org admin */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMemberDto"][];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no role store (authorization off) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
