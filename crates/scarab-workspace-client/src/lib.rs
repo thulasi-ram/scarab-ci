@@ -67,7 +67,6 @@ pub use fan_in::{
 pub use labels::CacheSaveRoute;
 pub use limits::{put_timeout, HttpTuning, DEFAULT_TRANSFER_BYTE_BUDGET};
 pub use memo::MemoCas;
-pub use scan::exclude_paths;
 pub use wsfetch_contract::{
     EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS,
     EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV, TRANSFER_BYTE_BUDGET_ENV,

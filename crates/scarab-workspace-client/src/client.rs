@@ -21,10 +21,7 @@ use crate::limits::{
 use crate::local_fs::{
     apply_metadata, io_err, read_blob_source, safe_join, write_entry, BlobSource,
 };
-use crate::scan::{
-    cache_excluded_label_plan, closure_of, durable_label_plan, scan_dir, subtree_root_of,
-    ScanTreeCas,
-};
+use crate::scan::{closure_of, durable_label_plan, scan_dir, subtree_root_of, ScanTreeCas};
 
 /// The drain's [`LabelPlan`] plus the Cache's home (git-bug 12e2f6b): which
 /// label each hash carries, and which Depot each PUT goes to.
@@ -699,14 +696,11 @@ impl WorkspaceClient {
         let plan = match drain {
             None => LabelPlan::Unlabelled,
             Some(outputs) if outputs.is_empty() && cache_dirs.is_empty() => LabelPlan::AllDurable,
-            // No declared outputs but cache dirs: durable = the closure of
-            // the root with the cache dirs EXCLUDED (ADR-0065 s1) — same
-            // local walk, zero HTTP; the exclusion-minted parents are PUT
-            // later by the caller's real exclusion walk over [`MemoCas`].
-            Some(outputs) if outputs.is_empty() => {
-                cache_excluded_label_plan(&scan, cache_dirs).await?
-            }
-            Some(outputs) => durable_label_plan(&scan, outputs).await?,
+            // Declared outputs, or cache dirs: durable = the closure of the
+            // root the drain publishes (ADR-0065 s1, ADR-0067 part 6) — a
+            // local walk, zero HTTP; the minted parents are PUT later by the
+            // caller's real `published_root` over [`MemoCas`].
+            Some(outputs) => durable_label_plan(&scan, outputs, cache_dirs).await?,
         };
         // Each declared cache dir's subtree root, read straight off the scan
         // (ADR-0065 s1). Only PRESENT dirs report — a dir the step never

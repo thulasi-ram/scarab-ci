@@ -43,17 +43,16 @@ async fn a_cache_dir_is_excluded_from_the_publish_and_never_packs() {
 
     // The helper's real exclusion over MemoCas — what run_drain publishes.
     let memo = MemoCas::new(&helper, report.trees);
-    let excluded =
-        scarab_workspace_client::exclude_paths(&memo, &report.snapshot.root, &cache_dirs)
-            .await
-            .expect("exclusion");
+    let published = scarab_storage::published_root(&memo, &report.snapshot, &[], &cache_dirs)
+        .await
+        .expect("exclusion")
+        .expect("a present cache dir narrows the published root");
+    let excluded = published.root;
     assert_ne!(
         excluded, report.snapshot.root,
         "a present cache dir must narrow the published root"
     );
-    let identity = scarab_storage::content_identity(&memo, &excluded)
-        .await
-        .expect("excluded identity");
+    let identity = published.identity.expect("excluded identity");
 
     helper
         .post_drain_record(&DrainRecord {
@@ -231,13 +230,13 @@ async fn a_wiped_warm_tier_degrades_to_a_miss_and_the_rerun_publishes_identicall
                 .await
                 .expect("drain ingest");
             let memo = MemoCas::new(&helper, report.trees);
-            let excluded =
-                scarab_workspace_client::exclude_paths(&memo, &report.snapshot.root, &cache_dirs)
+            let published =
+                scarab_storage::published_root(&memo, &report.snapshot, &[], &cache_dirs)
                     .await
-                    .expect("exclusion");
-            let identity = scarab_storage::content_identity(&memo, &excluded)
-                .await
-                .expect("identity");
+                    .expect("exclusion")
+                    .expect("a present cache dir narrows the published root");
+            let excluded = published.root;
+            let identity = published.identity.expect("identity");
             helper
                 .post_drain_record(&DrainRecord {
                     root: report.snapshot.root.0.clone(),

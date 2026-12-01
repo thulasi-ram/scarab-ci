@@ -421,6 +421,108 @@ pub async fn content_identity(cas: &dyn Cas, root: &TreeHash) -> Result<TreeHash
     content_identity_of(&resolved)
 }
 
+/// One directory level of a snapshot, sealed by [`seal_tree_level`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedTree {
+    /// The level's tree hash: its address.
+    pub hash: TreeHash,
+    /// The canonical bytes `hash` addresses — what gets stored.
+    pub bytes: Vec<u8>,
+    /// The level's [content identity](content_identity_of).
+    pub identity: TreeHash,
+}
+
+/// Seal one directory level of a snapshot built bottom-up: its canonical
+/// bytes, the tree hash they address, and its content identity, with each
+/// sub-tree entry named by the identity `sub_identities` holds for its tree
+/// hash.
+///
+/// The one fold every writer that builds a snapshot from a directory runs
+/// (`ingest` in `scarab-storage-s3`, the scan in `scarab-workspace-client`),
+/// so the address and the identity of a level come from one place: a writer
+/// cannot name a sub-tree by its hash in the identity by mistake, which would
+/// let a nested mtime reach the root and buy nothing.
+///
+/// A sub-tree with no identity in `sub_identities` is an error: levels are
+/// sealed deepest first, so every sub-tree was sealed before its parent.
+pub fn seal_tree_level(
+    entries: Vec<TreeEntry>,
+    sub_identities: &std::collections::HashMap<TreeHash, TreeHash>,
+) -> Result<SealedTree, StorageError> {
+    let id_entries = entries
+        .iter()
+        .map(|entry| {
+            let target = match &entry.target {
+                TreeTarget::Tree(sub) => {
+                    TreeTarget::Tree(sub_identities.get(sub).cloned().ok_or_else(|| {
+                        StorageError::Backend(format!(
+                            "internal: sub-tree {} was sealed with no content identity",
+                            sub.0
+                        ))
+                    })?)
+                }
+                blob => blob.clone(),
+            };
+            Ok(TreeEntry {
+                target,
+                ..entry.clone()
+            })
+        })
+        .collect::<Result<Vec<_>, StorageError>>()?;
+    let identity = content_identity_of(&id_entries)?;
+    let (hash, bytes) = canonical_tree(entries)?;
+    Ok(SealedTree {
+        hash,
+        bytes,
+        identity,
+    })
+}
+
+/// Why [`verify_tree_body`] refused a tree body.
+#[derive(Debug)]
+pub enum TreeBodyRefusal {
+    /// The body does not hash to the address it was sent for; `actual` is
+    /// what it hashes to.
+    WrongHash { actual: String },
+    /// The body is not a tree entry list.
+    NotATree(serde_json::Error),
+    /// The body parses as a tree entry list but is not this binary's
+    /// canonical form for it: canonicalisation skew between the binary that
+    /// wrote it and this one. `canonical_len` is the length of this binary's
+    /// canonical form.
+    Skew { canonical_len: usize },
+    /// The parsed entries could not be serialised again.
+    Canonicalise(StorageError),
+}
+
+/// Check a tree body sent to be stored under `addr` (bare hex), in order:
+/// it hashes to `addr`, it parses as a tree entry list, and re-serialising
+/// what it parses to through **this** binary's [`canonical_tree_bytes`]
+/// gives the body back byte for byte.
+///
+/// The last check is the cross-binary canonicalisation-skew tripwire
+/// (ADR-0061 s8): the body was canonicalised by the sender's linked copy of
+/// this crate, so a difference means the two binaries disagree on canonical
+/// form. Storing such a body would file, under one address, bytes this
+/// binary can never reproduce from their parse. The evolution rule on
+/// [`canonical_tree_bytes`] (additive `Option` fields only) is what keeps the
+/// refusal unreachable across a compatible rollout.
+pub fn verify_tree_body(addr: &str, body: &[u8]) -> Result<(), TreeBodyRefusal> {
+    let actual = sha256_hex(body);
+    if actual != addr {
+        return Err(TreeBodyRefusal::WrongHash { actual });
+    }
+    let entries =
+        serde_json::from_slice::<Vec<TreeEntry>>(body).map_err(TreeBodyRefusal::NotATree)?;
+    let canonical = canonical_tree_bytes(entries).map_err(TreeBodyRefusal::Canonicalise)?;
+    if canonical != body {
+        return Err(TreeBodyRefusal::Skew {
+            canonical_len: canonical.len(),
+        });
+    }
+    Ok(())
+}
+
 /// Errors from storage operations.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -510,15 +612,22 @@ pub trait Cas: Send + Sync {
     async fn ingest(&self, path: &str) -> Result<Snapshot, StorageError>;
 }
 
-/// A path selection that could not be honored when pruning a tree.
+/// Why [`published_root`] (or [`prune_tree`]) could not narrow a snapshot.
 #[derive(Debug, thiserror::Error)]
 pub enum PruneError {
     #[error("declared output path not produced by the step: {0}")]
     MissingPath(String),
     #[error("declared output path must be workspace-relative with no `..` segment: {0}")]
     UnsafePath(String),
+    /// The prune could not read or write a tree.
     #[error(transparent)]
     Storage(#[from] StorageError),
+    /// Excluding the cache dirs could not read or write a tree.
+    #[error("cache exclusion: {0}")]
+    CacheExclusion(StorageError),
+    /// The published root's content identity could not be walked.
+    #[error("content identity: {0}")]
+    Identity(StorageError),
 }
 
 /// Restrict `root` to exactly `paths`, returning the root of a new tree that
@@ -615,6 +724,122 @@ pub async fn prune_tree(
     // Deterministic order — the tree hash must not depend on authoring order.
     kept.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(cas.put_tree(kept).await?)
+}
+
+/// The root a drain publishes for `snapshot` and its content identity, or
+/// `None` when it publishes `snapshot` as it is.
+///
+/// Declared `outputs` win: the root is [pruned](prune_tree) to exactly them
+/// (ADR-0007 `outputs:`), and is always a new snapshot, even when the prune
+/// selects everything. With no outputs but `cache_dirs` (ADR-0065 s1), the
+/// root is the snapshot with the cache dirs **excluded**, since a cached dir
+/// flows through the cache, not the workspace; when none of them is present
+/// nothing is excluded and the answer is `None`. With neither, `None`.
+///
+/// Both rebuilds mint their narrower parent trees through `cas.put_tree`, so
+/// run this over a [`Cas`] whose writes land where the published root must be
+/// readable. The new root's identity is [walked](content_identity) over the
+/// same `cas`.
+///
+/// Errors say which step failed: the prune ([`PruneError::MissingPath`],
+/// [`PruneError::UnsafePath`], [`PruneError::Storage`]), the exclusion
+/// ([`PruneError::CacheExclusion`]) or the identity walk
+/// ([`PruneError::Identity`]).
+pub async fn published_root(
+    cas: &dyn Cas,
+    snapshot: &Snapshot,
+    outputs: &[String],
+    cache_dirs: &[String],
+) -> Result<Option<Snapshot>, PruneError> {
+    let root = if !outputs.is_empty() {
+        prune_tree(cas, &snapshot.root, outputs).await?
+    } else if cache_dirs.is_empty() {
+        return Ok(None);
+    } else {
+        let excluded = exclude_paths(cas, &snapshot.root, cache_dirs)
+            .await
+            .map_err(PruneError::CacheExclusion)?;
+        if excluded == snapshot.root {
+            // No declared dir was present: nothing was excluded.
+            return Ok(None);
+        }
+        excluded
+    };
+    // A narrower root is a different tree, so its identity has to be walked.
+    let identity = content_identity(cas, &root)
+        .await
+        .map_err(PruneError::Identity)?;
+    Ok(Some(Snapshot {
+        root,
+        identity: Some(identity),
+    }))
+}
+
+/// Rebuild `root` with the entries at `paths` **removed**, minting the
+/// narrower parent chain through `cas.put_tree` (ADR-0065 s1: a cache dir is
+/// pruned from the published root even when `outputs:` is empty). A path that
+/// is absent, or whose intermediate components are not directories, excludes
+/// nothing. Returns the (possibly unchanged) root.
+async fn exclude_paths(
+    cas: &dyn Cas,
+    root: &TreeHash,
+    paths: &[String],
+) -> Result<TreeHash, StorageError> {
+    let mut current = root.clone();
+    for path in paths {
+        current = exclude_one(cas, &current, path).await?;
+    }
+    Ok(current)
+}
+
+async fn exclude_one(cas: &dyn Cas, root: &TreeHash, path: &str) -> Result<TreeHash, StorageError> {
+    let comps: Vec<&str> = path
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|c| !c.is_empty())
+        .collect();
+    if comps.is_empty() {
+        return Ok(root.clone());
+    }
+    // Descend, remembering each parent's entries and which entry we followed,
+    // then rebuild bottom-up with the leaf entry dropped.
+    let mut chain: Vec<(Vec<TreeEntry>, usize)> = Vec::new();
+    let mut tree = root.clone();
+    for (depth, comp) in comps.iter().enumerate() {
+        let entries = cas.tree_entries(&tree).await?;
+        let Some(idx) = entries.iter().position(|e| e.name == *comp) else {
+            return Ok(root.clone());
+        };
+        if depth == comps.len() - 1 {
+            let mut trimmed = entries;
+            trimmed.remove(idx);
+            let mut child = cas.put_tree(trimmed).await?;
+            for (mut parent, pidx) in chain.into_iter().rev() {
+                match &mut parent[pidx].target {
+                    TreeTarget::Tree(t) => *t = child,
+                    // Unreachable: we only pushed tree-targeted entries.
+                    TreeTarget::Blob(_) => {
+                        return Err(StorageError::Backend(
+                            "exclusion chain crossed a blob entry".to_string(),
+                        ))
+                    }
+                }
+                child = cas.put_tree(parent).await?;
+            }
+            return Ok(child);
+        }
+        match &entries[idx].target {
+            TreeTarget::Tree(sub) => {
+                let next = sub.clone();
+                chain.push((entries, idx));
+                tree = next;
+            }
+            // An intermediate component is a file: the declared dir cannot
+            // exist beneath it — nothing to exclude.
+            TreeTarget::Blob(_) => return Ok(root.clone()),
+        }
+    }
+    Ok(root.clone())
 }
 
 #[cfg(test)]

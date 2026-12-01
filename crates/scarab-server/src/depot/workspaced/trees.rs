@@ -8,7 +8,7 @@ use axum::Json;
 
 use scarab_executor_k8s::workspace_token::Scope;
 use scarab_storage::content::{FlatDir, FlatEntry, FlatManifest};
-use scarab_storage::{BlobHash, ObjectStore, StorageError, TreeEntry, TreeHash, TreeTarget};
+use scarab_storage::{BlobHash, ObjectStore, StorageError, TreeBodyRefusal, TreeHash, TreeTarget};
 use scarab_storage_s3::pack::PackMemberKind;
 
 use crate::base::config::BlobAuthzMode;
@@ -17,7 +17,6 @@ use crate::depot::workspaced::auth::{
     authenticate, authorize_tree, fence_claim, ledger_append, valid_address, TreeRead,
 };
 use crate::depot::workspaced::blob_authz::{blob_authz_key, hex32};
-use crate::depot::workspaced::hash_hex;
 use crate::depot::workspaced::pack::{
     blob_size_via_pack_then_loose, durability_of, pack_append, tree_bytes_via_pack_then_loose,
     tree_entries_anywhere, Durability,
@@ -80,31 +79,36 @@ pub(super) async fn put_tree(
     let hash = valid_address(&hash)?;
     let durability = durability_of(&headers, fence_claim(&claims))?;
 
-    let actual = hash_hex(&body);
-    if actual != hash {
-        tracing::warn!(
-            claimed = %hash,
-            actual = %actual,
-            "workspace service: 400 — tree body does not hash to its address"
-        );
-        return Err(WsError::BadRequest(format!(
-            "body hashes to {actual}, not {hash}"
-        )));
-    }
-    let entries = match serde_json::from_slice::<Vec<TreeEntry>>(&body) {
-        Ok(entries) => entries,
-        Err(e) => {
+    let skew = match scarab_storage::verify_tree_body(&hash, &body) {
+        Ok(()) => None,
+        Err(TreeBodyRefusal::WrongHash { actual }) => {
+            tracing::warn!(
+                claimed = %hash,
+                actual = %actual,
+                "workspace service: 400 — tree body does not hash to its address"
+            );
+            return Err(WsError::BadRequest(format!(
+                "body hashes to {actual}, not {hash}"
+            )));
+        }
+        Err(TreeBodyRefusal::NotATree(e)) => {
             return Err(WsError::BadRequest(format!(
                 "body is not a canonical tree entry list: {e}"
             )))
         }
+        Err(TreeBodyRefusal::Canonicalise(e)) => {
+            return Err(WsError::Backend(format!(
+                "re-canonicalising a tree body: {e}"
+            )))
+        }
+        Err(TreeBodyRefusal::Skew { canonical_len }) => Some(canonical_len),
     };
 
     // The canonicalisation-skew tripwire (ADR-0061 s8), at the one boundary where
     // it is a genuine cross-binary comparison. The body was canonicalised by the
-    // CLIENT's linked `scarab_storage::canonical_tree_bytes`; re-serialising the
-    // parsed entries through THIS binary's copy of the same function and comparing
-    // bytes is the client-version-vs-Depot-version check the old `TieredCas`
+    // CLIENT's linked `scarab_storage::canonical_tree_bytes`; `verify_tree_body`
+    // re-serialised the parsed entries through THIS binary's copy of the same
+    // function and compared bytes: the client-version-vs-Depot-version check the old `TieredCas`
     // tripwire claimed to be and could not be (both of its hashes came from one
     // compiled function in one process — see `scarab_storage::tiered`'s module
     // docs). A mismatch here means the two binaries disagree on canonical form:
@@ -115,13 +119,11 @@ pub(super) async fn put_tree(
     // at the door, fail-closed: the evolution rule on `canonical_tree_bytes`
     // (additive `Option` fields only) is what keeps this 400 unreachable across a
     // compatible rollout.
-    let canonical = scarab_storage::canonical_tree_bytes(entries)
-        .map_err(|e| WsError::Backend(format!("re-canonicalising a tree body: {e}")))?;
-    if canonical != body.as_ref() {
+    if let Some(canonical_len) = skew {
         tracing::error!(
             claimed = %hash,
             body_len = body.len(),
-            canonical_len = canonical.len(),
+            canonical_len = canonical_len,
             "workspace service: 400 — tree canonicalisation SKEW between the client's linked \
              scarab-storage and this Depot's (ADR-0061 s8)"
         );
@@ -132,7 +134,7 @@ pub(super) async fn put_tree(
              scarab_storage::canonical_tree_bytes; the tree format may only evolve by \
              additive Option fields",
             body.len(),
-            canonical.len()
+            canonical_len
         )));
     }
 

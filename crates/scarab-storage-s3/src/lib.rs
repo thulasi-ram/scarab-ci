@@ -229,14 +229,6 @@ fn hash_hex(data: &[u8]) -> String {
     scarab_storage::sha256_hex(data)
 }
 
-/// The canonical byte form of a tree — **the hash preimage**. Lives in
-/// `scarab-storage` ([`scarab_storage::canonical_tree_bytes`]) because
-/// `scarab-workspace-client` must produce the same bytes to the last byte, and
-/// two copies of a hash preimage is a drift waiting to happen.
-fn canonical_tree(entries: Vec<TreeEntry>) -> Result<Vec<u8>, StorageError> {
-    scarab_storage::canonical_tree_bytes(entries)
-}
-
 /// What storing one content-addressed object cost, and whether it was already
 /// there.
 ///
@@ -476,8 +468,7 @@ impl S3Storage {
     }
 
     /// Hash `bytes`, store them at `<prefix>/<hash>` if absent, and report what
-    /// that cost. The single place both `put_blob` and `put_tree` go through, so
-    /// the counters cannot drift from the behaviour they describe.
+    /// that cost. What `put_blob` and the blob pass of `ingest` go through.
     async fn store_addressed(
         &self,
         prefix: &str,
@@ -486,20 +477,34 @@ impl S3Storage {
         let t = Instant::now();
         let hash = hash_hex(&bytes);
         let hash_ns = elapsed_ns(t);
+        let stored = self.store_at(prefix, &hash, bytes, hash_ns).await?;
+        Ok((hash, stored))
+    }
+
+    /// Store `bytes`, which hash to `hash` (computing it took `hash_ns`), at
+    /// `<prefix>/<hash>` if absent, and report what that cost. The single
+    /// place every content-addressed write goes through, so the counters
+    /// cannot drift from the behaviour they describe. Trees reach it with the
+    /// hash their seal computed ([`scarab_storage::seal_tree_level`],
+    /// [`scarab_storage::canonical_tree`]).
+    async fn store_at(
+        &self,
+        prefix: &str,
+        hash: &str,
+        bytes: Vec<u8>,
+        hash_ns: u64,
+    ) -> Result<Stored, StorageError> {
         let len = bytes.len() as u64;
         let t = Instant::now();
         let uploaded = self
             .put_if_absent(&format!("{prefix}/{hash}"), bytes)
             .await?;
-        Ok((
-            hash,
-            Stored {
-                len,
-                uploaded,
-                hash_ns,
-                store_ns: elapsed_ns(t),
-            },
-        ))
+        Ok(Stored {
+            len,
+            uploaded,
+            hash_ns,
+            store_ns: elapsed_ns(t),
+        })
     }
 
     /// Snapshot a directory tree into the CAS in three phases: a synchronous
@@ -583,10 +588,12 @@ impl S3Storage {
             by_depth[dir.depth].push(i);
         }
         let mut trees: Vec<Option<TreeHash>> = vec![None; arena.len()];
-        // The content identity of each directory, folded up beside its tree hash
-        // (ADR-0061 s8). Costs one extra SHA-256 per directory and **no**
-        // round-trip: an identity is not an address, so it is never stored.
-        let mut identities: Vec<Option<TreeHash>> = vec![None; arena.len()];
+        // The content identity of each directory, by its tree hash, sealed
+        // beside it (ADR-0061 s8). Costs one extra SHA-256 per directory and
+        // **no** round-trip: an identity is not an address, so it is never
+        // stored.
+        let mut identities: std::collections::HashMap<TreeHash, TreeHash> =
+            std::collections::HashMap::new();
         for level in by_depth.into_iter().rev() {
             let mut batch = Vec::with_capacity(level.len());
             for i in level {
@@ -627,29 +634,19 @@ impl S3Storage {
                         },
                     });
                 }
-                // The identity fold, same order as `entries` (both were pushed
-                // walking `arena[i].entries`): a sub-directory contributes its
-                // *identity*, never its tree hash, or a nested mtime would reach
-                // the root through a child and the fold would buy nothing.
-                let mut id_entries = Vec::with_capacity(entries.len());
-                for (e, entry) in arena[i].entries.iter().enumerate() {
-                    let mut ide = entries[e].clone();
-                    if let WalkEntry::Dir { idx, .. } = entry {
-                        ide.target = TreeTarget::Tree(
-                            identities[*idx]
-                                .clone()
-                                .ok_or_else(|| missing("a sub-tree identity"))?,
-                        );
-                    }
-                    id_entries.push(ide);
-                }
-                identities[i] = Some(scarab_storage::content_identity_of(&id_entries)?);
-                batch.push((i, canonical_tree(entries)?));
+                // The seal names each sub-directory by its *identity*, never
+                // its tree hash, or a nested mtime would reach the root through
+                // a child and the fold would buy nothing.
+                let t = Instant::now();
+                let sealed = scarab_storage::seal_tree_level(entries, &identities)?;
+                let hash_ns = elapsed_ns(t);
+                identities.insert(sealed.hash.clone(), sealed.identity);
+                batch.push((i, sealed.hash, sealed.bytes, hash_ns));
             }
             let mut stream = futures::stream::iter(batch)
-                .map(|(i, bytes)| async move {
-                    let (hash, stored) = self.store_addressed("trees", bytes).await?;
-                    Ok::<_, StorageError>((i, TreeHash(hash), stored))
+                .map(|(i, hash, bytes, hash_ns)| async move {
+                    let stored = self.store_at("trees", &hash.0, bytes, hash_ns).await?;
+                    Ok::<_, StorageError>((i, hash, stored))
                 })
                 .buffer_unordered(limit);
             while let Some(result) = stream.next().await {
@@ -684,8 +681,8 @@ impl S3Storage {
             .flatten()
             .ok_or_else(|| missing("the root tree"))?;
         Ok(Snapshot {
+            identity: identities.remove(&root),
             root,
-            identity: identities.into_iter().next().flatten(),
         })
     }
 }
@@ -904,10 +901,9 @@ impl Cas for S3Storage {
     }
 
     async fn put_tree(&self, entries: Vec<TreeEntry>) -> Result<TreeHash, StorageError> {
-        let (hash, _) = self
-            .store_addressed("trees", canonical_tree(entries)?)
-            .await?;
-        Ok(TreeHash(hash))
+        let (hash, bytes) = scarab_storage::canonical_tree(entries)?;
+        self.store_at("trees", &hash.0, bytes, 0).await?;
+        Ok(hash)
     }
 
     /// Check a tree out into `path` in three phases: fetch the shape a depth

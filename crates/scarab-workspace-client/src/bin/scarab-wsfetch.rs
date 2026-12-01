@@ -101,12 +101,12 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use scarab_storage::{PruneError, StorageError, TreeHash};
+use scarab_storage::{published_root, PruneError, StorageError, TreeHash};
 use scarab_workspace_client::{
-    exclude_paths, fold_manifests, termination_summary, CacheSaveRoute, DrainErrorKind,
-    DrainErrorRecord, DrainPostOutcome, DrainRecord, FanInReport, IngestReport, MemoCas,
-    WorkspaceClient, EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_INPUT_CONFLICT,
-    EXIT_FETCH_MISSING_INPUTS, EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
+    fold_manifests, termination_summary, CacheSaveRoute, DrainErrorKind, DrainErrorRecord,
+    DrainPostOutcome, DrainRecord, FanInReport, IngestReport, MemoCas, WorkspaceClient,
+    EXIT_FETCH_CONFIG, EXIT_FETCH_DENIED, EXIT_FETCH_INPUT_CONFLICT, EXIT_FETCH_MISSING_INPUTS,
+    EXIT_FETCH_TRANSIENT, STEP_TIMEOUT_ENV,
 };
 
 /// The env var naming the tmpfs file holding the workspace token. Must agree
@@ -1176,88 +1176,59 @@ async fn run_drain(
     // posted record names.
     let memo = MemoCas::new(client, trees);
     let t_prune = std::time::Instant::now();
-    let (pruned_root, identity) = if outputs.is_empty() && !cache_dirs.is_empty() {
-        // No declared outputs, but cache dirs (ADR-0065 s1): the published
-        // root is the full snapshot with the cache dirs EXCLUDED — a cached
-        // dir flows via the cache, not via the workspace. The exclusion runs
-        // over the memo, so the minted parents are real writes: warm and this
-        // fence's write ledger hold everything the record names (that is
-        // what lets `pruned_root` validate).
-        let excluded = match exclude_paths(&memo, &snapshot.root, cache_dirs).await {
-            Ok(excluded) => excluded,
-            Err(e) => {
-                eprintln!("scarab-wsfetch: drain: cache exclusion: {e}");
-                return EXIT_DRAIN_TRANSIENT;
-            }
-        };
-        if excluded == snapshot.root {
-            // No declared dir was actually present — nothing was excluded.
-            (None, snapshot.identity.as_ref().map(|t| t.0.clone()))
-        } else {
-            let identity = match scarab_storage::content_identity(&memo, &excluded).await {
-                Ok(id) => id,
-                Err(e) => {
-                    eprintln!("scarab-wsfetch: drain: excluded identity: {e}");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-            };
-            (Some(excluded.0), Some(identity.0))
-        }
-    } else if outputs.is_empty() {
+    // No declared outputs but cache dirs (ADR-0065 s1): the published root
+    // is the full snapshot with the cache dirs EXCLUDED — a cached dir flows
+    // via the cache, not via the workspace. The prune and the exclusion run
+    // over the memo, so the minted parents are real writes: warm and this
+    // fence's write ledger hold everything the record names (that is what
+    // lets `pruned_root` validate). A narrower root's identity is walked over
+    // the memo too, where every tree it can name already sits.
+    let (pruned_root, identity) = match published_root(&memo, &snapshot, outputs, cache_dirs).await
+    {
         // `ingest` folded the identity for free; nothing to walk.
-        (None, snapshot.identity.as_ref().map(|t| t.0.clone()))
-    } else {
-        let pruned = match scarab_storage::prune_tree(&memo, &snapshot.root, outputs).await {
-            Ok(pruned) => pruned,
-            Err(e) => match classify_prune(e, outputs) {
-                PruneVerdict::Transient(detail) => {
-                    eprintln!("scarab-wsfetch: drain: {detail}");
-                    return EXIT_DRAIN_TRANSIENT;
-                }
-                PruneVerdict::OutputContract(detail) => {
-                    // Post the error record best-effort, then exit 11 either
-                    // way: the CP is record-first, and its no-record +
-                    // exit-hint-11 arm is the designed fallback when this
-                    // POST cannot land.
-                    let rec = DrainRecord {
-                        root: snapshot.root.0.clone(),
-                        pruned_root: None,
-                        identity: None,
-                        files,
-                        tree_bytes,
-                        blobs_uploaded,
-                        bytes_uploaded,
-                        have_hits,
-                        ingest_ms,
-                        prune_ms: t_prune.elapsed().as_millis() as u64,
-                        // An error record publishes nothing — no saves either.
-                        cache_roots: Default::default(),
-                        error: Some(DrainErrorRecord {
-                            kind: DrainErrorKind::OutputContract,
-                            detail: detail.clone(),
-                        }),
-                    };
-                    if let Err(e) = client.post_drain_record(&rec).await {
-                        eprintln!(
-                            "scarab-wsfetch: drain: OutputContract error record POST failed \
-                             (the exit code carries the verdict instead): {e}"
-                        );
-                    }
-                    eprintln!("scarab-wsfetch: drain: OUTPUT CONTRACT: {detail}");
-                    return EXIT_DRAIN_OUTPUT_CONTRACT;
-                }
-            },
-        };
-        // A pruned root is a different tree, so its identity has to be walked
-        // — over the memo, where every tree it can name already sits.
-        let identity = match scarab_storage::content_identity(&memo, &pruned).await {
-            Ok(id) => id,
-            Err(e) => {
-                eprintln!("scarab-wsfetch: drain: outputs identity: {e}");
+        Ok(None) => (None, snapshot.identity.as_ref().map(|t| t.0.clone())),
+        Ok(Some(published)) => (
+            Some(published.root.0),
+            published.identity.map(|identity| identity.0),
+        ),
+        Err(e) => match classify_prune(e, outputs) {
+            PruneVerdict::Transient(detail) => {
+                eprintln!("scarab-wsfetch: drain: {detail}");
                 return EXIT_DRAIN_TRANSIENT;
             }
-        };
-        (Some(pruned.0), Some(identity.0))
+            PruneVerdict::OutputContract(detail) => {
+                // Post the error record best-effort, then exit 11 either
+                // way: the CP is record-first, and its no-record +
+                // exit-hint-11 arm is the designed fallback when this
+                // POST cannot land.
+                let rec = DrainRecord {
+                    root: snapshot.root.0.clone(),
+                    pruned_root: None,
+                    identity: None,
+                    files,
+                    tree_bytes,
+                    blobs_uploaded,
+                    bytes_uploaded,
+                    have_hits,
+                    ingest_ms,
+                    prune_ms: t_prune.elapsed().as_millis() as u64,
+                    // An error record publishes nothing — no saves either.
+                    cache_roots: Default::default(),
+                    error: Some(DrainErrorRecord {
+                        kind: DrainErrorKind::OutputContract,
+                        detail: detail.clone(),
+                    }),
+                };
+                if let Err(e) = client.post_drain_record(&rec).await {
+                    eprintln!(
+                        "scarab-wsfetch: drain: OutputContract error record POST failed \
+                             (the exit code carries the verdict instead): {e}"
+                    );
+                }
+                eprintln!("scarab-wsfetch: drain: OUTPUT CONTRACT: {detail}");
+                return EXIT_DRAIN_OUTPUT_CONTRACT;
+            }
+        },
     };
     let prune_ms = t_prune.elapsed().as_millis() as u64;
 
@@ -1359,10 +1330,19 @@ enum PruneVerdict {
 fn classify_prune(err: PruneError, declared: &[String]) -> PruneVerdict {
     match err {
         PruneError::Storage(e) => PruneVerdict::Transient(format!("prune outputs: {e}")),
-        permanent => PruneVerdict::OutputContract(format!(
-            "outputs: {permanent} (declared: {})",
-            declared.join(", ")
-        )),
+        PruneError::CacheExclusion(e) => PruneVerdict::Transient(format!("cache exclusion: {e}")),
+        // The identity walk runs over the excluded root when no outputs are
+        // declared, over the pruned one otherwise.
+        PruneError::Identity(e) if declared.is_empty() => {
+            PruneVerdict::Transient(format!("excluded identity: {e}"))
+        }
+        PruneError::Identity(e) => PruneVerdict::Transient(format!("outputs identity: {e}")),
+        permanent @ (PruneError::MissingPath(_) | PruneError::UnsafePath(_)) => {
+            PruneVerdict::OutputContract(format!(
+                "outputs: {permanent} (declared: {})",
+                declared.join(", ")
+            ))
+        }
     }
 }
 
@@ -1721,6 +1701,31 @@ mod tests {
             }
             PruneVerdict::OutputContract(d) => {
                 panic!("a storage failure must be Transient, got OutputContract({d})")
+            }
+        }
+        // The exclusion and the identity walk are transient too, each with
+        // the prefix it had before they shared one error type.
+        let down = || StorageError::Backend("connection refused".into());
+        for (err, declared, prefix) in [
+            (
+                PruneError::CacheExclusion(down()),
+                &[][..],
+                "cache exclusion: ",
+            ),
+            (PruneError::Identity(down()), &[][..], "excluded identity: "),
+            (
+                PruneError::Identity(down()),
+                &declared[..],
+                "outputs identity: ",
+            ),
+        ] {
+            match classify_prune(err, declared) {
+                PruneVerdict::Transient(detail) => {
+                    assert!(detail.starts_with(prefix), "{detail}");
+                }
+                PruneVerdict::OutputContract(d) => {
+                    panic!("a storage failure must be Transient, got OutputContract({d})")
+                }
             }
         }
     }
