@@ -38,8 +38,7 @@ use crate::base::error::ApiError;
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::govern::libraries::{
-    check_compiles, line_diff, read_source, resolve_ref, store_api_error, yank_impact,
-    YankImpactDto,
+    check_compiles, line_diff, read_source, resolve_ref, yank_impact, YankImpactDto,
 };
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
@@ -406,8 +405,7 @@ async fn described_yank(
 ) -> Result<LibraryYankDto, ApiError> {
     let v = store
         .version(&y.org, &y.content_hash)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .ok_or_else(|| {
             ApiError::Db(DbError::Other(format!(
                 "yank of {} in org {} has no stored version",
@@ -437,9 +435,9 @@ pub(crate) async fn list_libraries(
 ) -> Result<Json<OrgLibrariesDto>, ApiError> {
     org_caller(&st, &headers, &org, Action::Read).await?;
     let store = store(&st)?;
-    let installations = store.installations(&org).await.map_err(store_api_error)?;
-    let yanks = store.yanks(&org).await.map_err(store_api_error)?;
-    let trusted = store.trusted_sources(&org).await.map_err(store_api_error)?;
+    let installations = store.installations(&org).await?;
+    let yanks = store.yanks(&org).await?;
+    let trusted = store.trusted_sources(&org).await?;
     let mut described = Vec::with_capacity(yanks.len());
     for y in &yanks {
         described.push(described_yank(store, y).await?);
@@ -482,10 +480,9 @@ pub(crate) async fn get_library_installation(
     let store = store(&st)?;
     let installation = store
         .installation_by_id(&org, &id)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
-    let yanks = store.yanks(&org).await.map_err(store_api_error)?;
+    let yanks = store.yanks(&org).await?;
     Ok(Json(installation_dto(&installation, &yanks)))
 }
 
@@ -510,8 +507,7 @@ async fn carried_grants(
     let key = scarab_policy::library::trust_key(source);
     Ok(store
         .trusted_sources(org)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .into_iter()
         .filter(|t| t.source == key)
         .map(|t| t.grant)
@@ -619,8 +615,7 @@ pub(crate) async fn trust_library_source(
             trusted_at: now,
             step_up_ref: guard.and_then(|Extension(g)| g.confirmation_id()),
         })
-        .await
-        .map_err(store_api_error)?;
+        .await?;
     tracing::warn!(
         org = %t.org,
         source = %t.source,
@@ -675,11 +670,7 @@ pub(crate) async fn untrust_library_source(
     };
     let mut removed = false;
     for grant in grants {
-        removed |= store
-            .untrust_source(&org, &source, grant)
-            .await
-            .map_err(store_api_error)?
-            .is_some();
+        removed |= store.untrust_source(&org, &source, grant).await?.is_some();
     }
     if !removed {
         return Err(ApiError::NotFound);
@@ -774,8 +765,7 @@ pub(crate) async fn fetch_library(
             requested_ref: requested_ref.map(str::to_string),
             resolved_commit: src.commit.clone(),
         })
-        .await
-        .map_err(store_api_error)?;
+        .await?;
     // Bound what fetches store: an org keeps its most recent fetched
     // versions that were never installed, and the older ones go. A failed
     // prune does not fail the fetch; the next fetch prunes again.
@@ -785,16 +775,12 @@ pub(crate) async fn fetch_library(
     {
         tracing::warn!(org = %org, error = %e, "pruning fetched library versions failed");
     }
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(store_api_error)?;
+    let current = store.installation(&org, &name).await?;
     let diff = match &current {
         Some(c) => {
             let old = store
                 .version(&org, &c.content_hash)
-                .await
-                .map_err(store_api_error)?
+                .await?
                 .map(|v| v.content)
                 .unwrap_or_default();
             line_diff(&old, &content)
@@ -864,10 +850,9 @@ pub(crate) async fn install_library(
     let store = store(&st)?;
     let version = store
         .version(&org, &body.content_hash)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .ok_or_else(|| {
-            store_api_error(LibraryStoreError::UnknownVersion(body.content_hash.clone()))
+            ApiError::from(LibraryStoreError::UnknownVersion(body.content_hash.clone()))
         })?;
     // Checked again: the org's other libraries may have changed since the
     // fetch, and a version fetched under another name is installed here.
@@ -911,10 +896,7 @@ pub(crate) async fn install_library(
         None => {}
     }
     let fetched = fetched_as(version.requested_ref.as_deref(), &version_commit);
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(store_api_error)?;
+    let current = store.installation(&org, &name).await?;
     // The same content at another ref or commit moves the installation
     // there; the same content at the same ref and commit changes nothing.
     if let Some(c) = &current {
@@ -968,10 +950,10 @@ pub(crate) async fn install_library(
             LibraryStoreError::CarriedGrants(held) => {
                 match carry_refusal(&version.source, &held, &acked) {
                     Some(why) => ApiError::BadRequest(why),
-                    None => store_api_error(LibraryStoreError::CarriedGrants(held)),
+                    None => ApiError::from(LibraryStoreError::CarriedGrants(held)),
                 }
             }
-            e => store_api_error(e),
+            e => ApiError::from(e),
         })?;
     // The install committed with exactly the acknowledged grants.
     let carried = acked;
@@ -1013,7 +995,7 @@ pub(crate) async fn install_library(
             "library version installed with the grants its source holds"
         );
     }
-    let yanks = store.yanks(&org).await.map_err(store_api_error)?;
+    let yanks = store.yanks(&org).await?;
     Ok(Json(
         crate::base::people::shown(
             st.identities.as_deref(),
@@ -1047,11 +1029,7 @@ pub(crate) async fn remove_library(
 ) -> Result<StatusCode, ApiError> {
     org_caller(&st, &headers, &org, Action::Administer).await?;
     let store = store(&st)?;
-    store
-        .remove(&org, &id)
-        .await
-        .map_err(store_api_error)?
-        .ok_or(ApiError::NotFound)?;
+    store.remove(&org, &id).await?.ok_or(ApiError::NotFound)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1105,8 +1083,7 @@ pub(crate) async fn yank_library(
             yanked_by: by.clone(),
             yanked_at: now,
         })
-        .await
-        .map_err(store_api_error)?;
+        .await?;
     tracing::warn!(org = %y.org, version = %y.content_hash, by = %by, "library version yanked");
     let mut dto = described_yank(store, &y).await?;
     // After the yank is stored, so no Step from the version launches while
@@ -1189,11 +1166,7 @@ pub(crate) async fn unyank_library(
 ) -> Result<Json<LibraryYankDto>, ApiError> {
     org_caller(&st, &headers, &org, Action::Administer).await?;
     let store = store(&st)?;
-    let y = store
-        .unyank(&org, &hash)
-        .await
-        .map_err(store_api_error)?
-        .ok_or(ApiError::NotFound)?;
+    let y = store.unyank(&org, &hash).await?.ok_or(ApiError::NotFound)?;
     let dto = described_yank(store, &y).await?;
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dto).await,

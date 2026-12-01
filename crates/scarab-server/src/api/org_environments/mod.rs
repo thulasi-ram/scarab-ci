@@ -53,7 +53,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::govern::org_environments::{org_environment_api_error, release_claim};
+use crate::govern::org_environments::release_claim;
 use crate::govern::state::GovernState;
 
 use crate::api::org_environments::duplicate::refuse_leftover_secrets;
@@ -353,10 +353,7 @@ pub(crate) async fn list_org_environments(
     let scope = rbac_scope(&org, None);
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
-    let environments = store
-        .list_org_environments(&org)
-        .await
-        .map_err(org_environment_api_error)?;
+    let environments = store.list_org_environments(&org).await?;
     let dtos: Vec<OrgEnvironmentDto> = environments.iter().map(Into::into).collect();
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dtos).await,
@@ -390,8 +387,7 @@ pub(crate) async fn get_org_environment(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environment = store
         .get_org_environment(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let dto: OrgEnvironmentDto = (&environment).into();
     Ok((
@@ -504,17 +500,16 @@ pub(crate) async fn put_org_environment(
         updated_at: now,
         updated_by: principal.subject,
     };
-    environment.validate().map_err(org_environment_api_error)?;
+    environment.validate()?;
     // A reserved name may not be created; an Environment that already has
     // it (created before the rule) can still be written.
     if let Err(reserved) = NewOrgEnvironmentName::parse(&environment.name) {
         let exists = store
             .get_org_environment(&environment.org, &environment.name)
-            .await
-            .map_err(org_environment_api_error)?
+            .await?
             .is_some();
         if !exists {
-            return Err(org_environment_api_error(reserved));
+            return Err(ApiError::from(reserved));
         }
     }
     // Held through the write and released before the answer. Only a create
@@ -523,14 +518,12 @@ pub(crate) async fn put_org_environment(
         Some(governance)
             if store
                 .get_org_environment(&environment.org, &environment.name)
-                .await
-                .map_err(org_environment_api_error)?
+                .await?
                 .is_none() =>
         {
             let Some(claim) = governance
                 .claim_environment_name(&environment.org, &environment.name)
-                .await
-                .map_err(org_environment_api_error)?
+                .await?
             else {
                 return Err(ApiError::Conflict(format!(
                     "a duplicate to environment `{}` is in progress; retry when it has finished",
@@ -552,7 +545,7 @@ pub(crate) async fn put_org_environment(
         store
             .put_org_environment_if(&environment, &precondition)
             .await
-            .map_err(org_environment_api_error)
+            .map_err(ApiError::from)
     }
     .await;
     release_claim(claim).await;

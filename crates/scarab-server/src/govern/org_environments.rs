@@ -9,16 +9,18 @@ use crate::base::error::ApiError;
 use crate::base::orgs::resolve_typed_subject;
 
 /// An [`OrgEnvironmentError`] as the API answers it.
-pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
-    match e {
-        OrgEnvironmentError::Invalid(m) => ApiError::BadRequest(m),
-        OrgEnvironmentError::NotFound { .. } => ApiError::NotFound,
-        // ADR-0071 §3, §8: a Project's overlay or grant pins the Environment.
-        in_use @ OrgEnvironmentError::InUse(_) => ApiError::Conflict(in_use.to_string()),
-        // ADR-0073 §3: a governance change lost to a concurrent one.
-        OrgEnvironmentError::Conflict(m) => ApiError::Conflict(m),
-        OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
-        OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
+impl From<OrgEnvironmentError> for ApiError {
+    fn from(e: OrgEnvironmentError) -> Self {
+        match e {
+            OrgEnvironmentError::Invalid(m) => ApiError::BadRequest(m),
+            OrgEnvironmentError::NotFound { .. } => ApiError::NotFound,
+            // ADR-0071 §3, §8: a Project's overlay or grant pins the Environment.
+            in_use @ OrgEnvironmentError::InUse(_) => ApiError::Conflict(in_use.to_string()),
+            // ADR-0073 §3: a governance change lost to a concurrent one.
+            OrgEnvironmentError::Conflict(m) => ApiError::Conflict(m),
+            OrgEnvironmentError::PreconditionFailed(m) => ApiError::PreconditionFailed(m),
+            OrgEnvironmentError::Store(m) => ApiError::Db(DbError::Other(m)),
+        }
     }
 }
 
@@ -79,9 +81,7 @@ pub(crate) async fn checked_rules_with_gate(
             resolved.push(principal);
         }
     }
-    approval_gate
-        .validate(&resolved)
-        .map_err(org_environment_api_error)?;
+    approval_gate.validate(&resolved)?;
     Ok(EnvironmentProtectionRules {
         approvers: resolved,
         allowed_refs,

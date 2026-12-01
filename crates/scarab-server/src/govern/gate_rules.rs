@@ -9,8 +9,8 @@ use serde::Deserialize;
 use utoipa::ToSchema;
 
 use crate::base::error::ApiError;
+use crate::govern::libraries;
 use crate::govern::refusal::Refusal;
-use crate::govern::{libraries, org_environments};
 
 /// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -65,8 +65,7 @@ pub(crate) async fn gate_release_governance(
     };
     let governance = store
         .deploy_governance(&c.org, &c.project, &c.environment)
-        .await
-        .map_err(org_environments::org_environment_api_error)?;
+        .await?;
     match governance {
         None => Err(ApiError::Conflict(format!(
             "{held}: {}",

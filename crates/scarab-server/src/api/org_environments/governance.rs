@@ -25,8 +25,7 @@ use crate::api::org_environments::{
     MissingGateModeDto, OrgEnvironmentDto,
 };
 use crate::govern::org_environments::{
-    checked_rules, checked_rules_with_gate, org_environment_api_error,
-    refuse_wait_timer_without_approvers,
+    checked_rules, checked_rules_with_gate, refuse_wait_timer_without_approvers,
 };
 
 /// Which Projects may run Deploy Runs into an Environment:
@@ -85,8 +84,7 @@ pub(crate) async fn get_environment_eligibility(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environment = store
         .get_org_environment(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     Ok(Json((&environment.eligibility).into()))
 }
@@ -134,7 +132,7 @@ pub(crate) async fn put_environment_eligibility(
     }
     // Patterns are stored trimmed; the rules and the loosening judge that.
     .normalized();
-    eligibility.validate().map_err(org_environment_api_error)?;
+    eligibility.validate()?;
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     let change = EnvironmentGovernanceChange::Eligibility {
@@ -175,8 +173,7 @@ pub(super) async fn stored_environment(
 ) -> Result<OrgEnvironment, ApiError> {
     store
         .org_environment(org, env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)
 }
 
@@ -207,8 +204,7 @@ async fn changed_environment(
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, updated_by, now)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or_else(|| {
             ApiError::Db(DbError::Other(
                 "the governance store answered an Environment change without the Environment"
@@ -364,8 +360,7 @@ pub(crate) async fn get_environment_protection(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environment = store
         .get_org_environment(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProtectionRulesDto = (&environment.protection).into();
     Ok(Json(
@@ -477,8 +472,7 @@ pub(crate) async fn list_environment_projects(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let records = governance_store(&st)?
         .environment_projects(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?;
+        .await?;
     let dtos: Vec<EnvironmentProjectDto> = records.iter().map(Into::into).collect();
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dtos).await,
@@ -511,8 +505,7 @@ pub(crate) async fn get_environment_project_overlay(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let overlay = governance.overlay.as_ref().ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProjectOverlayDto = overlay.into();
@@ -562,8 +555,7 @@ pub(crate) async fn put_environment_project_overlay(
     let store = governance_store(&st)?;
     let governance = store
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     if !governance.eligible && governance.overlay.is_none() {
         return Err(ApiError::Conflict(format!(
@@ -618,8 +610,7 @@ pub(crate) async fn put_environment_project_overlay(
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, &principal.subject, now)
-        .await
-        .map_err(org_environment_api_error)?;
+        .await?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dto).await,
@@ -652,8 +643,7 @@ pub(crate) async fn delete_environment_project_overlay(
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     if governance_store(&st)?
         .delete_environment_project_overlay(&org, &env, &project)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -687,8 +677,7 @@ pub(crate) async fn get_environment_project_privilege_grant(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let grant = governance
         .privilege_grant
@@ -758,8 +747,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     // crown jewel; a first grant reads as "nothing granted before".
     let old = store
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?
         .privilege_grant;
     let grant = EnvironmentProjectPrivilegeGrant {
@@ -777,8 +765,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, &principal.subject, now)
-        .await
-        .map_err(org_environment_api_error)?;
+        .await?;
     Ok(Json((&grant).into()))
 }
 
@@ -808,8 +795,7 @@ pub(crate) async fn delete_environment_project_privilege_grant(
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     if governance_store(&st)?
         .delete_environment_project_privilege_grant(&org, &env, &project)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
     {
         Ok(StatusCode::NO_CONTENT)
     } else {

@@ -50,18 +50,21 @@ pub struct YankImpactDto {
 // Helpers
 // ---------------------------------------------------------------------------
 
-pub(crate) fn store_api_error(e: LibraryStoreError) -> ApiError {
-    match e {
-        LibraryStoreError::UnknownVersion(h) => ApiError::BadRequest(format!(
-            "version {h} has not been fetched into this org; fetch it first"
-        )),
-        LibraryStoreError::Conflict => ApiError::Conflict(
-            "the installation changed since you read it; fetch again to see the current diff"
-                .into(),
-        ),
-        LibraryStoreError::Invalid(m) => ApiError::BadRequest(m),
-        e @ LibraryStoreError::CarriedGrants(_) => ApiError::BadRequest(e.to_string()),
-        LibraryStoreError::Store(m) => ApiError::Db(DbError::Other(m)),
+/// A [`LibraryStoreError`] as the API answers it.
+impl From<LibraryStoreError> for ApiError {
+    fn from(e: LibraryStoreError) -> Self {
+        match e {
+            LibraryStoreError::UnknownVersion(h) => ApiError::BadRequest(format!(
+                "version {h} has not been fetched into this org; fetch it first"
+            )),
+            LibraryStoreError::Conflict => ApiError::Conflict(
+                "the installation changed since you read it; fetch again to see the current diff"
+                    .into(),
+            ),
+            LibraryStoreError::Invalid(m) => ApiError::BadRequest(m),
+            e @ LibraryStoreError::CarriedGrants(_) => ApiError::BadRequest(e.to_string()),
+            LibraryStoreError::Store(m) => ApiError::Db(DbError::Other(m)),
+        }
     }
 }
 
@@ -441,10 +444,7 @@ pub(crate) async fn check_compiles(
     name: &str,
     content: &str,
 ) -> Result<(), ApiError> {
-    let mut installed = store
-        .installed_for_compile(org)
-        .await
-        .map_err(store_api_error)?;
+    let mut installed = store.installed_for_compile(org).await?;
     installed.remove(name);
     let content = content.to_string();
     let owned_name = name.to_string();

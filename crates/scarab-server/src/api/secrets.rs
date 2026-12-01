@@ -217,8 +217,7 @@ pub(crate) async fn put_secret(
         (Some((org, environment)), Some(governance)) => Some(
             governance
                 .claim_environment_name(org, environment)
-                .await
-                .map_err(org_environments::org_environment_api_error)?
+                .await?
                 .ok_or_else(|| {
                     ApiError::Conflict(format!(
                         "environment `{environment}` is being changed (created, duplicated or \
@@ -232,11 +231,7 @@ pub(crate) async fn put_secret(
         if let (Some((org, environment)), Some(envs)) =
             (scope_environment(&scope), st.org_environments.as_ref())
         {
-            let exists = envs
-                .get_org_environment(org, environment)
-                .await
-                .map_err(org_environments::org_environment_api_error)?
-                .is_some();
+            let exists = envs.get_org_environment(org, environment).await?.is_some();
             if !exists {
                 return Err(ApiError::Conflict(format!(
                     "environment `{environment}` does not exist in `{org}`: create it before \
@@ -370,8 +365,7 @@ pub(crate) async fn get_environment(
         .ok_or(ApiError::NotFound)?;
     let governance = store
         .deploy_governance(&org, &repo, &name)
-        .await
-        .map_err(org_environments::org_environment_api_error)?
+        .await?
         .filter(|g| g.eligible || g.overlay.is_some() || g.privilege_grant.is_some())
         .ok_or(ApiError::NotFound)?;
     let dto: crate::api::org_environments::ProjectEnvironmentDto = (&governance).into();
@@ -393,10 +387,7 @@ pub(crate) async fn list_environments(
         .environment_governance
         .as_ref()
         .ok_or(ApiError::NotFound)?;
-    let governance = store
-        .project_environment_governance(&org, &repo)
-        .await
-        .map_err(org_environments::org_environment_api_error)?;
+    let governance = store.project_environment_governance(&org, &repo).await?;
     let dtos: Vec<crate::api::org_environments::ProjectEnvironmentDto> =
         governance.iter().map(Into::into).collect();
     Ok(Json(people::shown(st.identities.as_deref(), dtos).await))
@@ -445,8 +436,7 @@ pub(crate) async fn secret_matrix(
     // of another Project's.
     let env_governance = governance
         .project_environment_governance(&org, &repo)
-        .await
-        .map_err(org_environments::org_environment_api_error)?;
+        .await?;
     // The Environments it may deploy into: the only ones whose org values
     // its Runs can resolve, so the only ones whose org key names it reads.
     let eligible: std::collections::BTreeSet<String> = env_governance
@@ -611,8 +601,7 @@ pub(crate) async fn org_secret_matrix(
     let mut env_names: Vec<String> = match st.org_environments.as_ref() {
         Some(store) => store
             .list_org_environments(&org)
-            .await
-            .map_err(org_environments::org_environment_api_error)?
+            .await?
             .into_iter()
             .map(|e| e.name)
             .collect(),

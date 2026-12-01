@@ -19,7 +19,7 @@ use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
 use crate::api::org_environments::duplicate::environment_secret_keys;
-use crate::govern::org_environments::{org_environment_api_error, release_claim};
+use crate::govern::org_environments::release_claim;
 
 /// `DELETE /v1/orgs/{org}/environments/{env}?cascade=true`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
@@ -119,11 +119,7 @@ async fn environment_holdings(
 ) -> Result<EnvironmentHoldings, ApiError> {
     let mut holdings = EnvironmentHoldings::default();
     if let Some(governance) = governance {
-        for record in governance
-            .environment_projects(org, env)
-            .await
-            .map_err(org_environment_api_error)?
-        {
+        for record in governance.environment_projects(org, env).await? {
             if record.overlay.is_some() {
                 holdings.overlays.push(record.project.clone());
             }
@@ -220,8 +216,7 @@ async fn delete_org_environment_holding(
         Some(governance) => Some(
             governance
                 .claim_environment_name(&org, &env)
-                .await
-                .map_err(org_environment_api_error)?
+                .await?
                 .ok_or_else(|| {
                     ApiError::Conflict(format!(
                         "environment `{env}` is being changed (created, duplicated or a \
@@ -238,11 +233,7 @@ async fn delete_org_environment_holding(
         if !holdings.is_empty() {
             return Ok((StatusCode::CONFLICT, Json(holdings.blockers(&env))).into_response());
         }
-        return if store
-            .delete_org_environment(&org, &env)
-            .await
-            .map_err(org_environment_api_error)?
-        {
+        return if store.delete_org_environment(&org, &env).await? {
             Ok(StatusCode::NO_CONTENT.into_response())
         } else {
             Err(ApiError::NotFound)
@@ -283,8 +274,7 @@ async fn delete_org_environment_holding(
     }
     let deleted = governance
         .delete_environment_cascade(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let secret_count = holdings.secret_count();
     tracing::info!(
@@ -351,8 +341,7 @@ pub(crate) async fn list_orphaned_secrets(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let live: std::collections::BTreeSet<String> = store
         .list_org_environments(&org)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .into_iter()
         .map(|e| e.name)
         .collect();
