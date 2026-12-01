@@ -24,9 +24,7 @@ use crate::api::org_environments::{
     EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto, ImageGrantDto,
     MissingGateModeDto, OrgEnvironmentDto,
 };
-use crate::govern::org_environments::{
-    checked_rules, checked_rules_with_gate, refuse_wait_timer_without_approvers,
-};
+use crate::govern::org_environments::checked_rules;
 
 /// Which Projects may run Deploy Runs into an Environment:
 /// every Project in the org, or exactly those matching one of `projects`
@@ -397,24 +395,26 @@ pub(crate) async fn put_environment_protection(
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = governance_store(&st)?;
-    let rules = checked_rules_with_gate(
+    let rules = checked_rules(
         st.identities.as_deref(),
-        body.approvers,
-        body.allowed_refs,
-        body.wait_timer_s,
-        body.require_reason,
-        scarab_project::ApprovalGateRules {
-            missing_gate: body.approval_gate.missing_gate_mode.into(),
-            added_gate_expiry_s: body.approval_gate.added_gate_expiry_s,
-            required_approvals: body.approval_gate.required_approvals,
-            max_approval_age_s: body
-                .approval_gate
-                .max_approval_age_s
-                .unwrap_or(scarab_project::DEFAULT_MAX_APPROVAL_AGE_S),
+        scarab_project::EnvironmentProtectionRules {
+            approvers: body.approvers,
+            allowed_refs: body.allowed_refs,
+            wait_timer_s: body.wait_timer_s,
+            require_reason: body.require_reason,
+            approval_gate: scarab_project::ApprovalGateRules {
+                missing_gate: body.approval_gate.missing_gate_mode.into(),
+                added_gate_expiry_s: body.approval_gate.added_gate_expiry_s,
+                required_approvals: body.approval_gate.required_approvals,
+                max_approval_age_s: body
+                    .approval_gate
+                    .max_approval_age_s
+                    .unwrap_or(scarab_project::DEFAULT_MAX_APPROVAL_AGE_S),
+            },
         },
+        &[],
     )
     .await?;
-    refuse_wait_timer_without_approvers(rules.wait_timer_s, &rules.approvers)?;
     // ADR-0073 §3 rule E1: loosening the baseline is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     // Judged over handles, so the person confirming reads "removes approver
@@ -563,23 +563,20 @@ pub(crate) async fn put_environment_project_overlay(
              tighten; an org admin must make `{project}` eligible for `{env}` first"
         )));
     }
+    // An overlay carries the default approval gate: the baseline's is the
+    // one that applies.
     let rules = checked_rules(
         st.identities.as_deref(),
-        body.approvers,
-        body.allowed_refs,
-        body.wait_timer_s,
-        body.require_reason,
+        scarab_project::EnvironmentProtectionRules {
+            approvers: body.approvers,
+            allowed_refs: body.allowed_refs,
+            wait_timer_s: body.wait_timer_s,
+            require_reason: body.require_reason,
+            approval_gate: Default::default(),
+        },
+        &governance.environment.protection.approvers,
     )
     .await?;
-    let effective_approvers: Vec<String> = governance
-        .environment
-        .protection
-        .approvers
-        .iter()
-        .chain(&rules.approvers)
-        .cloned()
-        .collect();
-    refuse_wait_timer_without_approvers(rules.wait_timer_s, &effective_approvers)?;
     let overlay = EnvironmentProjectOverlay {
         org,
         environment: env,

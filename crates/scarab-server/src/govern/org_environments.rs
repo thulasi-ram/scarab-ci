@@ -33,38 +33,32 @@ pub(crate) async fn release_claim(claim: Option<EnvironmentNameClaim>) {
     }
 }
 
-/// The four rules from a request, checked: no empty entry (an empty
+/// The rules a request writes, checked: no empty entry (an empty
 /// approver or ref glob matches nobody, so it is a typo, not a rule), and
 /// every approver resolved to the Principal
 /// it names (ADR-0069 §3) — exactly what the retired per-repo PUT checked,
-/// because approvers are matched by exact string at the gate.
+/// because approvers are matched by exact string at the gate. Then the
+/// approval gate's settings (a baseline's; an overlay carries the default)
+/// against the resolved approvers.
+///
+/// Last, a wait timer: it is a minimum wait on the Environment approval
+/// gate (ADR-0078 §4), so it needs approvers: a non-zero one is refused
+/// where the effective approvers, `inherited_approvers` (the baseline's,
+/// under an overlay; none for the baseline itself) and the resolved ones,
+/// are empty. Stored data from before this check keeps a timer with no
+/// approvers; it is read back and does nothing.
 pub(crate) async fn checked_rules(
     identities: Option<&dyn scarab_identity::IdentityStore>,
-    approvers: Vec<String>,
-    allowed_refs: Vec<String>,
-    wait_timer_s: u32,
-    require_reason: bool,
+    requested: EnvironmentProtectionRules,
+    inherited_approvers: &[String],
 ) -> Result<EnvironmentProtectionRules, ApiError> {
-    checked_rules_with_gate(
-        identities,
+    let EnvironmentProtectionRules {
         approvers,
         allowed_refs,
         wait_timer_s,
         require_reason,
-        Default::default(),
-    )
-    .await
-}
-
-/// [`checked_rules`] with the approval gate settings a baseline carries.
-pub(crate) async fn checked_rules_with_gate(
-    identities: Option<&dyn scarab_identity::IdentityStore>,
-    approvers: Vec<String>,
-    allowed_refs: Vec<String>,
-    wait_timer_s: u32,
-    require_reason: bool,
-    approval_gate: scarab_project::ApprovalGateRules,
-) -> Result<EnvironmentProtectionRules, ApiError> {
+        approval_gate,
+    } = requested;
     if allowed_refs.iter().any(|r| r.trim().is_empty()) {
         return Err(ApiError::BadRequest(
             "an allowed ref must not be empty".into(),
@@ -82,24 +76,7 @@ pub(crate) async fn checked_rules_with_gate(
         }
     }
     approval_gate.validate(&resolved)?;
-    Ok(EnvironmentProtectionRules {
-        approvers: resolved,
-        allowed_refs,
-        wait_timer_s,
-        require_reason,
-        approval_gate,
-    })
-}
-
-/// A wait timer is a minimum wait on the Environment approval gate
-/// (ADR-0078 §4), so it needs approvers: refuse a non-zero one where the
-/// effective approvers (`approvers`) are empty. Stored data from before this
-/// check keeps a timer with no approvers; it is read back and does nothing.
-pub(crate) fn refuse_wait_timer_without_approvers(
-    wait_timer_s: u32,
-    approvers: &[String],
-) -> Result<(), ApiError> {
-    if wait_timer_s > 0 && approvers.is_empty() {
+    if wait_timer_s > 0 && inherited_approvers.is_empty() && resolved.is_empty() {
         return Err(ApiError::BadRequest(
             "a wait timer needs approvers: it is a minimum wait on the Environment's approval \
              gate, and an Environment with no approvers has none; add an approver or set the \
@@ -107,5 +84,11 @@ pub(crate) fn refuse_wait_timer_without_approvers(
                 .into(),
         ));
     }
-    Ok(())
+    Ok(EnvironmentProtectionRules {
+        approvers: resolved,
+        allowed_refs,
+        wait_timer_s,
+        require_reason,
+        approval_gate,
+    })
 }
