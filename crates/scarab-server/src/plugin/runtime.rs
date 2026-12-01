@@ -42,7 +42,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use scarab_engine::{Clock, Db};
+use scarab_engine::stores::LeaseStore;
+use scarab_engine::Clock;
 use scarab_plugin::{InstallationState, PluginInstallation, PluginStore, RuntimeStatus};
 use scarab_plugin_k8s::probe_protocol::ProbeVerdict;
 use scarab_plugin_k8s::{K8sPluginRuntime, RuntimeError, WorkloadState};
@@ -303,7 +304,7 @@ fn capped(message: &str) -> String {
 struct LeaseRenewer(tokio::task::JoinHandle<()>);
 
 impl LeaseRenewer {
-    fn spawn(db: Arc<dyn Db>, owner: String) -> Self {
+    fn spawn(db: Arc<dyn LeaseStore>, owner: String) -> Self {
         Self(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(LEASE_RENEW_INTERVAL).await;
@@ -339,7 +340,7 @@ impl Drop for LeaseRenewer {
 
 /// The loop's state and handles.
 pub struct PluginRuntimeLoop {
-    db: Arc<dyn Db>,
+    db: Arc<dyn LeaseStore>,
     store: Arc<dyn PluginStore>,
     runtime: Arc<K8sPluginRuntime>,
     clock: Arc<dyn Clock>,
@@ -349,7 +350,7 @@ pub struct PluginRuntimeLoop {
 
 impl PluginRuntimeLoop {
     pub fn new(
-        db: Arc<dyn Db>,
+        db: Arc<dyn LeaseStore>,
         store: Arc<dyn PluginStore>,
         runtime: Arc<K8sPluginRuntime>,
         clock: Arc<dyn Clock>,

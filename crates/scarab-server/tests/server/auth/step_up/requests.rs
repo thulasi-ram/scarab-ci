@@ -1394,7 +1394,7 @@ async fn sweep(h: &Harness) -> u64 {
     let db: Arc<dyn scarab_engine::Db> = h.db.clone();
     let clock: Arc<dyn scarab_engine::Clock> = h.clock.clone();
     scarab_server::retention::sweep_step_up(
-        &db,
+        db.as_ref(),
         h.challenge_store.as_ref(),
         h.requests.as_ref(),
         h.log.as_ref(),

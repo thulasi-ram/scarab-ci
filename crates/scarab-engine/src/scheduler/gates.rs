@@ -3,6 +3,7 @@
 
 use super::run_status::{ensure_creation_finished, reopen};
 use super::*;
+use crate::stores::{GateStore, JournalStore, StepStore};
 
 /// Release a gate `step`: mark it Succeeded and resume its suspended run so the
 /// DAG continues (ADR-0008, 0011). Needs only the [`Db`] + [`Clock`] ports (no
@@ -575,7 +576,7 @@ pub fn wait_began_at(events: &[EventKind], gate: &StepRun, now: Timestamp) -> Ti
 /// [`GateStore::resolve_gate_wait`]: crate::stores::GateStore::resolve_gate_wait
 #[allow(clippy::too_many_arguments)] // the verdict's arguments plus who decided and how
 async fn resolve_gate(
-    db: &dyn Db,
+    db: &(impl GateStore + JournalStore + ?Sized),
     clock: &dyn Clock,
     run: &RunId,
     gate: &StepRun,
@@ -613,7 +614,7 @@ async fn resolve_gate(
 /// same transaction, and only when this call closed the wait: `false` means
 /// the wait had already ended (a concurrent resolve or cancel).
 pub(super) async fn supersede_gate_attempt(
-    db: &dyn Db,
+    db: &dyn StepStore,
     clock: &dyn Clock,
     run: &RunId,
     step: &StepId,
@@ -644,7 +645,7 @@ pub(super) async fn supersede_gate_attempt(
 /// holds the step row) is seen and closed, and one attempted after it finds
 /// the gate `Cancelled` and mints nothing.
 pub(super) async fn cancel_open_gate_attempt(
-    db: &dyn Db,
+    db: &dyn StepStore,
     run: &RunId,
     step: &StepRun,
 ) -> Result<(), DbError> {

@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use scarab_engine::stores::{EvidenceStore, LeaseStore, RetentionStore};
 use scarab_engine::{Clock, Db, RunId, Timestamp};
 use scarab_storage::ObjectStore;
 
@@ -36,7 +37,7 @@ const SWEEP_BATCH: u32 = 100;
 /// One sweep pass. Returns the number of runs whose logs were pruned.
 /// A non-leader replica returns 0 without touching anything.
 pub async fn sweep_retention(
-    db: &Arc<dyn Db>,
+    db: &(impl LeaseStore + RetentionStore + EvidenceStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
     clock: &Arc<dyn scarab_engine::Clock>,
     owner: &str,
@@ -97,7 +98,7 @@ pub const WEBHOOK_DELIVERY_SWEEP_BATCH: u32 = 1_000;
 /// lease as the log sweep. A delivery and its outcomes go together, so no
 /// later try of a delivery finds some of its outcomes and not others.
 pub async fn sweep_webhook_deliveries(
-    db: &Arc<dyn Db>,
+    db: &(impl LeaseStore + RetentionStore + ?Sized),
     clock: &Arc<dyn Clock>,
     owner: &str,
     ttl_ms: i64,
@@ -120,7 +121,7 @@ pub async fn sweep_webhook_deliveries(
 /// (ADR-0072 §5; owner default 9: 14 days), under the same leader lease as
 /// the log sweep.
 pub async fn sweep_plugin_broker_journal(
-    db: &Arc<dyn Db>,
+    db: &dyn LeaseStore,
     plugins: &dyn scarab_plugin::PluginStore,
     clock: &Arc<dyn Clock>,
     owner: &str,
@@ -143,7 +144,7 @@ pub async fn sweep_plugin_broker_journal(
 /// (ADR-0086 §4), under the same leader lease as the log sweep. Returns how
 /// many rows went.
 pub async fn sweep_delegated_calls(
-    db: &Arc<dyn Db>,
+    db: &dyn LeaseStore,
     store: &dyn scarab_plugin::DelegatedCallStore,
     clock: &Arc<dyn Clock>,
     owner: &str,
@@ -164,7 +165,7 @@ pub async fn sweep_delegated_calls(
 /// Delete expired OAuth authorization codes (ADR-0086 §7): a code lives two
 /// minutes and is never read after, spent or not.
 pub async fn sweep_oauth_authorization_codes(
-    db: &Arc<dyn Db>,
+    db: &dyn LeaseStore,
     store: &dyn scarab_identity::OAuthStore,
     clock: &Arc<dyn Clock>,
     owner: &str,
@@ -204,7 +205,7 @@ pub struct OrphanedConnectionSecrets {
 /// touched. Under the same leader lease as the log sweep; returns how many
 /// it deleted.
 pub async fn sweep_orphaned_connection_secrets(
-    db: &Arc<dyn Db>,
+    db: &dyn LeaseStore,
     plugins: &dyn scarab_plugin::PluginStore,
     secrets: &dyn scarab_secrets::SecretProvider,
     clock: &Arc<dyn Clock>,
@@ -286,7 +287,7 @@ pub const STEP_UP_REQUEST_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// A failure there is logged and the reap still runs. The count returned is
 /// the rows reaped, as before.
 pub async fn sweep_step_up(
-    db: &Arc<dyn Db>,
+    db: &dyn LeaseStore,
     challenges: &dyn scarab_identity::ChallengeStore,
     step_up: &dyn scarab_identity::StepUpStore,
     events: &dyn scarab_identity::OrgSecurityEventLog,
@@ -335,7 +336,7 @@ pub type StepUpStores = (
 /// that delete, so the prefix is deleted once more on a later pass
 /// ([`redelete_pruned_logs`]).
 async fn prune_run_logs(
-    db: &Arc<dyn Db>,
+    db: &(impl RetentionStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
     run: &RunId,
     now: Timestamp,
@@ -371,7 +372,7 @@ const REDELETE_AFTER_MS: i64 = 10 * 60 * 1000;
 /// The second delete by prefix of runs pruned more than
 /// [`REDELETE_AFTER_MS`] ago.
 async fn redelete_pruned_logs(
-    db: &Arc<dyn Db>,
+    db: &(impl RetentionStore + ?Sized),
     store: &Arc<dyn ObjectStore>,
     now: Timestamp,
 ) -> Result<(), String> {
@@ -590,7 +591,7 @@ const RESIDUE_LOG_CAP: usize = 50;
 /// the residue detector runs on the loose listing alone, status quo. See
 /// [`DepotDurableIndex`] for the one decision it drives.
 pub async fn sweep_cas(
-    db: &Arc<dyn Db>,
+    db: &(impl LeaseStore + RetentionStore + ?Sized),
     cas: &Arc<dyn scarab_storage::Cas>,
     store: &Arc<dyn ObjectStore>,
     clock: &Arc<dyn Clock>,
@@ -923,25 +924,29 @@ pub fn spawn_sweeper(
     tokio::spawn(async move {
         let mut orphans = OrphanedConnectionSecrets::default();
         loop {
-            match sweep_retention(&db, &store, &clock, &owner, cfg).await {
+            match sweep_retention(db.as_ref(), &store, &clock, &owner, cfg).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(runs = n, "retention sweep pass complete"),
                 Err(e) => tracing::warn!(error = %e, "retention sweep pass failed"),
             }
-            match sweep_webhook_deliveries(&db, &clock, &owner, cfg.webhook_delivery_ttl_ms).await {
+            match sweep_webhook_deliveries(db.as_ref(), &clock, &owner, cfg.webhook_delivery_ttl_ms)
+                .await
+            {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(deliveries = n, "retention: pruned webhook deliveries"),
                 Err(e) => tracing::warn!(error = %e, "webhook delivery prune failed"),
             }
             if let Some(delegated) = &delegated_calls {
-                match sweep_delegated_calls(&db, delegated.as_ref(), &clock, &owner).await {
+                match sweep_delegated_calls(db.as_ref(), delegated.as_ref(), &clock, &owner).await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(rows = n, "retention: pruned delegated calls"),
                     Err(e) => tracing::warn!(error = %e, "delegated call prune failed"),
                 }
             }
             if let Some(oauth) = &oauth {
-                match sweep_oauth_authorization_codes(&db, oauth.as_ref(), &clock, &owner).await {
+                match sweep_oauth_authorization_codes(db.as_ref(), oauth.as_ref(), &clock, &owner)
+                    .await
+                {
                     Ok(0) => {}
                     Ok(n) => {
                         tracing::info!(codes = n, "retention: pruned OAuth authorization codes")
@@ -950,14 +955,16 @@ pub fn spawn_sweeper(
                 }
             }
             if let Some(plugins) = &plugins {
-                match sweep_plugin_broker_journal(&db, plugins.as_ref(), &clock, &owner).await {
+                match sweep_plugin_broker_journal(db.as_ref(), plugins.as_ref(), &clock, &owner)
+                    .await
+                {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(entries = n, "retention: pruned broker journal"),
                     Err(e) => tracing::warn!(error = %e, "broker journal prune failed"),
                 }
                 if let Some(secrets) = &connection_secrets {
                     match sweep_orphaned_connection_secrets(
-                        &db,
+                        db.as_ref(),
                         plugins.as_ref(),
                         secrets.as_ref(),
                         &clock,
@@ -979,7 +986,7 @@ pub fn spawn_sweeper(
             }
             if let Some((challenges, step_up, events)) = &step_up {
                 match sweep_step_up(
-                    &db,
+                    db.as_ref(),
                     challenges.as_ref(),
                     step_up.as_ref(),
                     events.as_ref(),
@@ -1010,7 +1017,16 @@ pub fn spawn_sweeper(
                     tracing::warn!(error = %e, "step pod sweep failed");
                 }
             }
-            if let Err(e) = sweep_cas(&db, &cas, &store, &clock, &owner, gc, depot.as_deref()).await
+            if let Err(e) = sweep_cas(
+                db.as_ref(),
+                &cas,
+                &store,
+                &clock,
+                &owner,
+                gc,
+                depot.as_deref(),
+            )
+            .await
             {
                 tracing::warn!(error = %e, "cas gc pass failed");
             }

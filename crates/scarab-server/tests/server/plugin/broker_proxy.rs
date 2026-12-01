@@ -1407,7 +1407,7 @@ async fn an_orphaned_connection_credential_is_swept_after_its_grace() {
     let clock: Arc<dyn Clock> = fake.clone();
     let mut seen = OrphanedConnectionSecrets::default();
     let n = sweep_orphaned_connection_secrets(
-        &db,
+        db.as_ref(),
         h.pg.as_ref(),
         h.secrets.as_ref(),
         &clock,
@@ -1431,7 +1431,7 @@ async fn an_orphaned_connection_credential_is_swept_after_its_grace() {
         .await
         .unwrap();
     let n = sweep_orphaned_connection_secrets(
-        &db,
+        db.as_ref(),
         h.pg.as_ref(),
         h.secrets.as_ref(),
         &clock,
@@ -1444,7 +1444,7 @@ async fn an_orphaned_connection_credential_is_swept_after_its_grace() {
 
     fake.advance(1);
     let n = sweep_orphaned_connection_secrets(
-        &db,
+        db.as_ref(),
         h.pg.as_ref(),
         h.secrets.as_ref(),
         &clock,
