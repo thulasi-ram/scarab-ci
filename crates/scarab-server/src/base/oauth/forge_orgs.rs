@@ -206,8 +206,7 @@ impl ForgeOrgMemberships {
         }
         let listed = match token {
             None => Err(
-                "the provider issued no access token to list the person's Forgejo orgs"
-                    .to_string(),
+                "the provider issued no access token to list the person's Forgejo orgs".to_string(),
             ),
             Some(token) => {
                 match tokio::time::timeout_at(deadline, self.forgejo_user_orgs(forge_url, token))

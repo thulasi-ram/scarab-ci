@@ -570,7 +570,12 @@ async fn forge_org_memberships_follow_a_merge() {
         .unwrap()
         .id;
     let stray = db
-        .sign_in(&ident("1001", "ada-gh"), "github:ada-gh", Placeholder::Never, 2)
+        .sign_in(
+            &ident("1001", "ada-gh"),
+            "github:ada-gh",
+            Placeholder::Never,
+            2,
+        )
         .await
         .unwrap()
         .id;

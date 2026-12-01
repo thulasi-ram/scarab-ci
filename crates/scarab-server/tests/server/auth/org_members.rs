@@ -145,7 +145,10 @@ async fn forge() -> Forge {
                             // The same path on another host, which says 204.
                             return (
                                 StatusCode::TEMPORARY_REDIRECT,
-                                [("location", format!("{elsewhere}/orgs/{org}/members/{login}"))],
+                                [(
+                                    "location",
+                                    format!("{elsewhere}/orgs/{org}/members/{login}"),
+                                )],
                             )
                                 .into_response();
                         }
