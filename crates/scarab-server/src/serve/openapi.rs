@@ -34,13 +34,17 @@ use crate::api::runs::catalog::{
 use crate::api::runs::create::{
     CreateRunRequest, CreateRunResponse, DispatchRequest, PipelineDto, StepDto,
 };
+use crate::api::runs::gate_lists::{
+    GateApprovalsDto, GatePluginDto, GateRejectionDto, GateRejectionsPage, GateRunDto, GateWaitDto,
+    GateWaitsPage,
+};
 use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto, RejectGateRequest};
 use crate::api::runs::read::{
     AttemptDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
-use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
+use crate::api::runs::run_gate_view::{DelegationTrailDto, GateNoteDto, GateResolutionDto};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secret_match;
@@ -529,6 +533,8 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::catalog::list_pipelines,
         api::runs::catalog::pipeline_interface,
         api::runs::read::list_runs,
+        api::runs::gate_lists::list_waiting_gates,
+        api::runs::gate_lists::list_rejected_gates,
         api::forge::repos::list_projects,
         api::runs::read::list_repo_runs,
         api::runs::read::get_run,
@@ -599,6 +605,14 @@ impl utoipa::Modify for StepUpResponses {
         StepStatusDto,
         GateResolutionDto,
         GateNoteDto,
+        DelegationTrailDto,
+        GateRunDto,
+        GateWaitDto,
+        GateWaitsPage,
+        GateApprovalsDto,
+        GatePluginDto,
+        GateRejectionDto,
+        GateRejectionsPage,
         StepServiceDto,
         AttemptDto,
         ServiceStatusDto,

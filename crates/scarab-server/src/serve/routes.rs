@@ -435,6 +435,16 @@ fn route_list(routes: Routes) -> Routes {
         )
         .post("/v1/runs", &ops::RUN_CREATE, create_run)
         .get("/v1/runs", &ops::RUN_READ, list_runs)
+        .get(
+            "/v1/gates/waiting",
+            &ops::RUN_READ,
+            crate::api::runs::gate_lists::list_waiting_gates,
+        )
+        .get(
+            "/v1/gates/rejected",
+            &ops::RUN_READ,
+            crate::api::runs::gate_lists::list_rejected_gates,
+        )
         .get("/v1/runs/{id}", &ops::RUN_READ, get_run)
         .get("/v1/runs/{id}/events", &ops::RUN_READ, get_events)
         .get("/v1/runs/{id}/logs", &ops::STEP_LOGS_READ, get_logs)

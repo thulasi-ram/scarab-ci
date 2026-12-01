@@ -135,6 +135,21 @@ impl Caller {
             })
     }
 
+    /// May the person behind this caller perform `action` in `scope`, by
+    /// their own live role, whatever the token they called with is capped
+    /// to? What a list of what waits on a person asks: a read-only token
+    /// may list the gates its owner can decide.
+    pub(crate) async fn person_may<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        action: Action,
+        scope: &scarab_identity::Scope,
+    ) -> Result<bool, ApiError> {
+        Ok(live_role_in(st, &self.principal, scope)
+            .await?
+            .is_some_and(|role| role.allows(action)))
+    }
+
     /// May this caller perform `action` in `scope`?
     pub(crate) async fn may<S: AuthState + ?Sized>(
         &self,

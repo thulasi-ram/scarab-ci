@@ -314,6 +314,29 @@ impl EffectiveProtection {
         violations
     }
 
+    /// How many people must approve before [`approval_violations`] is
+    /// empty: every approver with no `required_approvals`; with `n`, every
+    /// overlay approver and `n` of the baseline's (an overlay approver who
+    /// is also a baseline one counts toward both). At least one: a gate
+    /// with no approvers releases on the first approval.
+    ///
+    /// [`approval_violations`]: EffectiveProtection::approval_violations
+    pub fn approvals_needed(&self) -> usize {
+        let needed = match self.approval_gate.required_approvals {
+            None => self.approvers.len(),
+            Some(n) => {
+                let need = (n as usize).min(self.baseline_approvers.len());
+                let shared = self
+                    .overlay_approvers
+                    .iter()
+                    .filter(|a| self.baseline_approvers.contains(a))
+                    .count();
+                self.overlay_approvers.len() - shared + need.max(shared)
+            }
+        };
+        needed.max(1)
+    }
+
     /// The wait timer that applies: none without approvers (ADR-0078 §4).
     fn effective_wait_timer_s(&self) -> u32 {
         if self.approvers.is_empty() {
