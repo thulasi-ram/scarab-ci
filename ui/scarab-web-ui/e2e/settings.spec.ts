@@ -707,6 +707,10 @@ test("an upgrade whose source holds trust grants asks to confirm each one", asyn
   await expect(boxes).toContainText("github.com/acme/scarab-libs//deploy-helm.yaml");
   const upgrade = page.getByRole("button", { name: "Upgrade", exact: true });
   await expect(upgrade).toBeDisabled();
+  // Each box is named by its sentence, not by its value ("on").
+  await expect(boxes.getByRole("checkbox", { name: "Give this version the build sandbox", exact: true })).toHaveAccessibleDescription(
+    "A Step from it may run in a security.sandbox.",
+  );
   await boxes.getByText("Give this version forge credentials").click();
   await expect(upgrade).toBeDisabled();
   await boxes.getByText("Give this version the registry credential").click();
