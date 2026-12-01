@@ -313,8 +313,15 @@ confirmations it removed.
 
 Members lists one row per person: their org role, which applies to every repository in the org,
 and how many repositories they hold a role in. Someone who holds roles on single repositories only
-is listed with no org role. **Grant role**, at the right of the list's header, grants an org role
-in a dialog. **Manage** on a row opens the person's page
+is listed with no org role. So is someone with no role at all whom the forge listed as a member of
+the org's account when they last signed in, and their row has **Grant role**. Scarab asks the forge
+for that list at each sign-in through a login provider with a `forge_url`, using the person's own
+token: GitHub `GET /user/orgs`, Forgejo `GET /api/v1/user/orgs`. A GitHub OAuth App needs the
+`read:org` scope for it (add it to the provider's `scopes`, e.g. `read:user read:org`); without it
+GitHub refuses the list, the sign-in still works, and nobody is added. A GitHub App's user token
+lists the orgs where the App is installed. Someone who leaves the forge org drops off the list at
+their next sign-in. Being listed grants nothing. **Grant role**, at the right of the list's header,
+grants an org role to anyone in a dialog. **Manage** on a row opens the person's page
 (`/orgs/<org>/settings/members/<subject>/manage`), where you change or revoke their org role
 (revoking asks you to type the subject) and see their repository roles, each linking to that
 repository's Access. A role on one repository
