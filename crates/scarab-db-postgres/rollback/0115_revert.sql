@@ -1,4 +1,4 @@
--- Revert migration 0115 (`org_memberships`: the orgs a Principal belongs to
+-- Revert migration 0115 (`forge_org_memberships`: the orgs a Principal belongs to
 -- as the forge reported it at sign-in), so a server built before it starts
 -- on this database again. Not a migration: the migrator never runs this
 -- file. A second run changes nothing.
@@ -20,7 +20,7 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
-DROP TABLE IF EXISTS org_memberships;
+DROP TABLE IF EXISTS forge_org_memberships;
 
 DELETE FROM _sqlx_migrations WHERE version = 115;
 

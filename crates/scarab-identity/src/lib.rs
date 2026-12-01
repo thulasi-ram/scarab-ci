@@ -752,7 +752,7 @@ pub struct PrincipalMatch {
 /// on the org's Members page and grants nothing: roles come only from
 /// bindings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrgMembership {
+pub struct ForgeOrgMembership {
     /// The Principal's id.
     pub principal: String,
     /// The login provider whose sign-in reported it.
@@ -996,7 +996,7 @@ pub trait IdentityStore: Send + Sync {
     /// `orgs`, each seen at `now_ms` (git-bug 205c39b). A sign-in records
     /// what the forge reported, so an org the person has left drops out at
     /// their next sign-in. Other providers' memberships are kept.
-    async fn replace_org_memberships(
+    async fn replace_forge_org_memberships(
         &self,
         principal: &str,
         provider: &str,
@@ -1006,7 +1006,10 @@ pub trait IdentityStore: Send + Sync {
     /// The forge memberships recorded for `org`, one per Principal and
     /// provider, by Principal id. A Principal merged into another is left
     /// out: the person signs in as the merge target from then on.
-    async fn org_memberships(&self, org: &str) -> Result<Vec<OrgMembership>, IdentityError>;
+    async fn forge_org_memberships(
+        &self,
+        org: &str,
+    ) -> Result<Vec<ForgeOrgMembership>, IdentityError>;
 }
 
 /// The Principal `reference` names, by id or by exact handle (ADR-0080 §3):

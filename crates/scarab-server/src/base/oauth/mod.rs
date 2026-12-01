@@ -327,7 +327,7 @@ pub struct OAuthAuthenticator {
     identities: Option<Arc<dyn IdentityStore>>,
     /// Records, at each sign-in, the orgs the person belongs to on the
     /// forge (git-bug 205c39b). `None` = not recorded (no forge, or a test).
-    org_memberships: Option<ForgeOrgMemberships>,
+    forge_org_memberships: Option<ForgeOrgMemberships>,
 }
 
 impl OAuthAuthenticator {
@@ -343,7 +343,7 @@ impl OAuthAuthenticator {
                 .expect("build the sign-in HTTP client"),
             jwks: RwLock::new(HashMap::new()),
             identities: None,
-            org_memberships: None,
+            forge_org_memberships: None,
         }
     }
 
@@ -387,11 +387,11 @@ impl OAuthAuthenticator {
     /// record each Scarab org one of `connections` serves for them
     /// (git-bug 205c39b). Only a provider with a `forge_url` and an
     /// identity store records anything.
-    pub fn with_org_memberships(
+    pub fn with_forge_org_memberships(
         mut self,
         connections: Arc<dyn scarab_forge::ForgeConnectionStore>,
     ) -> Self {
-        self.org_memberships = Some(ForgeOrgMemberships::new(connections));
+        self.forge_org_memberships = Some(ForgeOrgMemberships::new(connections));
         self
     }
 
@@ -460,7 +460,7 @@ impl OAuthAuthenticator {
         access_token: Option<&str>,
     ) {
         if let (Some(memberships), Some(store), Some(forge_url), Some(token)) = (
-            self.org_memberships.as_ref(),
+            self.forge_org_memberships.as_ref(),
             self.identities.as_deref(),
             self.cfg.forge_url.as_deref(),
             access_token,

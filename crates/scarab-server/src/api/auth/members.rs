@@ -66,7 +66,7 @@ pub(crate) async fn list_members(
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let memberships = match st.identities.as_ref() {
         Some(store) => store
-            .org_memberships(&org)
+            .forge_org_memberships(&org)
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?,
         None => Vec::new(),

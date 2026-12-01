@@ -11,8 +11,8 @@
 //! What the forge needs to answer:
 //!
 //! - **GitHub** `GET /user/orgs`: an OAuth App token needs the `read:org`
-//!   (or `user`) scope and gets a 403 without it. A GitHub App user token
-//!   lists the orgs where the App is installed.
+//!   (or `user`) scope and gets a 403 without it. What a GitHub App's user
+//!   token gets here is not confirmed: an empty list would record nothing.
 //! - **Forgejo** `GET /api/v1/user/orgs`: an OAuth2 token carries the
 //!   person's full rights, so no scope is needed.
 //!
@@ -100,7 +100,7 @@ impl ForgeOrgMemberships {
             }
         };
         if let Err(e) = identities
-            .replace_org_memberships(principal, &account.provider, &orgs, now_ms)
+            .replace_forge_org_memberships(principal, &account.provider, &orgs, now_ms)
             .await
         {
             tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not record org memberships");

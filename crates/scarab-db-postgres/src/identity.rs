@@ -932,7 +932,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
             .await
             .map_err(identity_err)?;
         // What that account's sign-ins reported goes with it.
-        sqlx::query("DELETE FROM org_memberships WHERE principal_id = $1 AND provider = $2")
+        sqlx::query("DELETE FROM forge_org_memberships WHERE principal_id = $1 AND provider = $2")
             .bind(principal)
             .bind(provider)
             .execute(&mut *tx)
@@ -1081,7 +1081,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
         Ok(out)
     }
 
-    async fn replace_org_memberships(
+    async fn replace_forge_org_memberships(
         &self,
         principal: &str,
         provider: &str,
@@ -1089,15 +1089,16 @@ impl scarab_identity::IdentityStore for PostgresDb {
         now_ms: i64,
     ) -> Result<(), scarab_identity::IdentityError> {
         let mut tx = self.pool().begin().await.map_err(identity_err)?;
-        sqlx::query("DELETE FROM org_memberships WHERE principal_id = $1 AND provider = $2")
+        sqlx::query("DELETE FROM forge_org_memberships WHERE principal_id = $1 AND provider = $2")
             .bind(principal)
             .bind(provider)
             .execute(&mut *tx)
             .await
             .map_err(identity_err)?;
         sqlx::query(
-            "INSERT INTO org_memberships (org, principal_id, provider, seen_at)
-             SELECT DISTINCT o, $2, $3, $4 FROM unnest($1::TEXT[]) AS o",
+            "INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
+             SELECT DISTINCT o, $2, $3, $4 FROM unnest($1::TEXT[]) AS o
+             ON CONFLICT (org, principal_id, provider) DO UPDATE SET seen_at = EXCLUDED.seen_at",
         )
         .bind(orgs)
         .bind(principal)
@@ -1109,13 +1110,13 @@ impl scarab_identity::IdentityStore for PostgresDb {
         tx.commit().await.map_err(identity_err)
     }
 
-    async fn org_memberships(
+    async fn forge_org_memberships(
         &self,
         org: &str,
-    ) -> Result<Vec<scarab_identity::OrgMembership>, scarab_identity::IdentityError> {
+    ) -> Result<Vec<scarab_identity::ForgeOrgMembership>, scarab_identity::IdentityError> {
         let rows = sqlx::query(
             "SELECT m.principal_id, m.provider, m.seen_at
-             FROM org_memberships m JOIN principals p ON p.id = m.principal_id
+             FROM forge_org_memberships m JOIN principals p ON p.id = m.principal_id
              WHERE m.org = $1 AND p.merged_into IS NULL
              ORDER BY m.principal_id, m.provider",
         )
@@ -1125,7 +1126,7 @@ impl scarab_identity::IdentityStore for PostgresDb {
         .map_err(identity_err)?;
         Ok(rows
             .iter()
-            .map(|r| scarab_identity::OrgMembership {
+            .map(|r| scarab_identity::ForgeOrgMembership {
                 principal: r.get("principal_id"),
                 provider: r.get("provider"),
                 seen_at: r.get("seen_at"),

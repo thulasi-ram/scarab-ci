@@ -123,7 +123,7 @@ async fn app(f: &Forge, rbac: Arc<InMemoryRbac>) -> axum::Router {
             forge_url: Some(f.base.clone()),
         })
         .with_identities(identities.clone())
-        .with_org_memberships(db.clone()),
+        .with_forge_org_memberships(db.clone()),
     );
     let logs = Arc::new(LogService::new(
         Arc::new(InMemoryObjectStore::new()),

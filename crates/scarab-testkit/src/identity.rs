@@ -426,7 +426,7 @@ impl IdentitiesState {
         Ok(())
     }
 
-    fn replace_org_memberships(
+    fn replace_forge_org_memberships(
         &mut self,
         principal: &str,
         provider: &str,
@@ -443,7 +443,7 @@ impl IdentitiesState {
         }
     }
 
-    fn org_memberships(&self, org: &str) -> Vec<scarab_identity::OrgMembership> {
+    fn forge_org_memberships(&self, org: &str) -> Vec<scarab_identity::ForgeOrgMembership> {
         self.memberships
             .iter()
             .filter(|((o, p, _), _)| {
@@ -453,11 +453,13 @@ impl IdentitiesState {
                         .get(p)
                         .is_some_and(|r| r.merged_into.is_none())
             })
-            .map(|((_, p, prov), seen_at)| scarab_identity::OrgMembership {
-                principal: p.clone(),
-                provider: prov.clone(),
-                seen_at: *seen_at,
-            })
+            .map(
+                |((_, p, prov), seen_at)| scarab_identity::ForgeOrgMembership {
+                    principal: p.clone(),
+                    provider: prov.clone(),
+                    seen_at: *seen_at,
+                },
+            )
             .collect()
     }
 
@@ -655,7 +657,7 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         Ok(self.state().search(query, limit))
     }
 
-    async fn replace_org_memberships(
+    async fn replace_forge_org_memberships(
         &self,
         principal: &str,
         provider: &str,
@@ -663,15 +665,15 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         now_ms: i64,
     ) -> Result<(), IdentityError> {
         self.state()
-            .replace_org_memberships(principal, provider, orgs, now_ms);
+            .replace_forge_org_memberships(principal, provider, orgs, now_ms);
         Ok(())
     }
 
-    async fn org_memberships(
+    async fn forge_org_memberships(
         &self,
         org: &str,
-    ) -> Result<Vec<scarab_identity::OrgMembership>, IdentityError> {
-        Ok(self.state().org_memberships(org))
+    ) -> Result<Vec<scarab_identity::ForgeOrgMembership>, IdentityError> {
+        Ok(self.state().forge_org_memberships(org))
     }
 }
 
