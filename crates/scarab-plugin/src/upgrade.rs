@@ -3,8 +3,8 @@
 //!
 //! A manifest that is **wider** than the installed one is governed like an
 //! install. (So is any new image digest, whatever the manifest: a new digest
-//! is new code. That is the server's check on the image, not this diff's;
-//! only a same-or-narrower manifest on the installed digest is exempt.) Wider
+//! is new code. [`ManifestDiff::upgrade`] adds that check on the image to the
+//! diff; only a same-or-narrower manifest on the installed digest is exempt.) Wider
 //! means
 //! the new manifest asks for something the installed one did not: a
 //! capability, a connection slot, an auth scheme on a slot, a read rule, or a
@@ -16,7 +16,7 @@
 //! admin, never by the plugin. The server decides this from the two
 //! manifests it holds, never from what a client says.
 
-use crate::{PluginCapability, PluginManifest};
+use crate::{image_repository, PluginCapability, PluginInstallation, PluginManifest};
 
 /// One group of a [`ManifestDiff`]: what only the new manifest has, what
 /// only the installed one has, and what both have.
@@ -70,7 +70,35 @@ pub struct ManifestDiff {
 }
 
 impl ManifestDiff {
-    pub fn between(old: &PluginManifest, new: &PluginManifest) -> Self {
+    /// The installed manifest against `new`, and why the upgrade needs a
+    /// step-up: each thing the new manifest asks for that the installed one
+    /// did not, and a new image. A new digest is new code (ADR-0072 §10), so
+    /// any image other than the installed one is confirmed like an install,
+    /// whatever the manifest; a move to another repository says so.
+    /// `image: None` judges an upgrade that keeps the installed image.
+    /// Decided from what the server holds and reads, never from the client.
+    pub fn upgrade(
+        current: &PluginInstallation,
+        new: &PluginManifest,
+        image: Option<&str>,
+    ) -> (ManifestDiff, Vec<String>) {
+        let diff = ManifestDiff::between(&current.manifest, new);
+        let mut reasons = diff.widenings();
+        if let Some(image) = image.filter(|i| *i != current.image) {
+            let (was, now) = (image_repository(&current.image), image_repository(image));
+            if was != now {
+                reasons.push(format!("moves the image from `{was}` to `{now}`"));
+            } else {
+                reasons.push(format!(
+                    "runs new code: image `{image}` instead of `{}`",
+                    current.image
+                ));
+            }
+        }
+        (diff, reasons)
+    }
+
+    pub(crate) fn between(old: &PluginManifest, new: &PluginManifest) -> Self {
         let slots = |m: &PluginManifest| -> Vec<String> {
             m.connections.iter().map(|s| s.name.clone()).collect()
         };
@@ -135,7 +163,7 @@ impl ManifestDiff {
 
     /// What the new manifest asks for that the installed one did not, each
     /// as a sentence an admin confirms. Empty = same or narrower.
-    pub fn widenings(&self) -> Vec<String> {
+    pub(crate) fn widenings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for c in &self.capabilities.added {
             out.push(format!("adds capability `{c}`"));

@@ -216,6 +216,18 @@ pub struct JournaledCall<'s> {
 }
 
 impl<'a> dyn DelegatedCallStore + 'a {
+    /// The retention sweep (ADR-0086 §4): delete the handles expired at
+    /// `now_ms`, then the journal rows older than
+    /// [`DELEGATED_CALL_JOURNAL_RETENTION_MS`]. Returns how many rows went.
+    /// A failed handle delete stops the sweep before the journal.
+    pub async fn expire(&self, now_ms: i64) -> Result<u64, PluginStoreError> {
+        let handles = self.delete_expired_delegated_caller_handles(now_ms).await?;
+        let journal = self
+            .prune_delegated_call_journal(now_ms - DELEGATED_CALL_JOURNAL_RETENTION_MS)
+            .await?;
+        Ok(handles + journal)
+    }
+
     /// The handle a presented value hashes to, if installation
     /// `installation_id` of `org` may present it now. `now_ms` is awaited
     /// after the handle is read, so a handle that expires while it is read
