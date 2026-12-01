@@ -14,6 +14,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt; // oneshot
 
+use scarab_engine::stores::*;
 use scarab_engine::{Db, EventPayload, RunId, RunStatus, StepId, Timestamp};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};

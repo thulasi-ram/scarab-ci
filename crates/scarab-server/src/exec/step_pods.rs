@@ -110,7 +110,7 @@ pub fn candidate_runs(objects: &[ManagedObject]) -> Vec<RunId> {
 }
 
 /// Which of `objects` to delete, given what this database knows about their
-/// Runs (`runs`, as [`Db::run_settlements`] returned it), the time `now`, the
+/// Runs (`runs`, as [`RetentionStore::run_settlements`](scarab_engine::stores::RetentionStore::run_settlements) returned it), the time `now`, the
 /// grace period and how many deletions are left this pass. Pure; see the
 /// module docs for the rules. A Run is matched to an object only when the
 /// executor's label for that Run's id equals the object's label, so an id the

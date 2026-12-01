@@ -19,6 +19,7 @@ use crate::clock::FakeClock;
 mod connections;
 mod leases;
 mod logs;
+mod retention;
 mod store;
 
 /// A log stream's (or unit's) key in the in-memory state.

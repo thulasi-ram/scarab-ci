@@ -36,6 +36,7 @@ pub mod stores {
     pub use crate::lease::LeaseStore;
     pub use crate::logstore::LogStore;
     pub use crate::ports::Db;
+    pub use crate::ports::RetentionStore;
 }
 
 pub use delivery::{

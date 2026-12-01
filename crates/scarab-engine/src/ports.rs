@@ -51,7 +51,7 @@ pub struct SnapshotRetention {
     /// unconditionally.
     pub terminal: bool,
     /// The Run's last transition — the instant the cold-tier TTL is measured
-    /// from. Exactly the column [`Db::gc_workspace_roots`] compares against its
+    /// from. Exactly the column [`RetentionStore::gc_workspace_roots`] compares against its
     /// cutoff, so a caller computing "expires at" agrees with the sweeper by
     /// construction rather than by coincidence.
     pub settled_at: Timestamp,
@@ -64,7 +64,7 @@ pub struct SnapshotRetention {
 }
 
 /// A Run's status and the time of its last status change, as
-/// [`Db::run_settlements`] reports it. For a terminal Run the time is when it
+/// [`RetentionStore::run_settlements`] reports it. For a terminal Run the time is when it
 /// finished.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSettlement {
@@ -112,7 +112,7 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 #[async_trait]
-pub trait Db: Send + Sync + LeaseStore + LogStore {
+pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
     /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
@@ -221,13 +221,6 @@ pub trait Db: Send + Sync + LeaseStore + LogStore {
     /// (`webhook_deliveries.head_scope`) arrived later, at another commit.
     /// No Run is read.
     async fn head_moved(&self, q: &crate::HeadQuery) -> Result<bool, DbError>;
-
-    /// Delete up to `limit` webhook deliveries that arrived before `before`
-    /// and that no try holds (a live lease keeps a delivery), each with
-    /// every outcome recorded for it, in one transaction (ADR-0083 §8).
-    /// Returns how many deliveries were deleted.
-    async fn prune_webhook_deliveries(&self, before: Timestamp, limit: u32)
-        -> Result<u64, DbError>;
 
     /// Whether `run` came from [`begin_run_creation`](Db::begin_run_creation)
     /// and its creation never finished — still being written, or failed
@@ -1285,6 +1278,47 @@ pub trait Db: Send + Sync + LeaseStore + LogStore {
     /// claimed again but retained for diagnosis.
     async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError>;
 
+    /// Current run counts by status token (ADR-0053 metrics gauge).
+    async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
+
+    /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
+    /// backlog a stalled driver shows up as).
+    async fn outbox_depth(&self) -> Result<u64, DbError>;
+
+    /// Persist a step's published artifacts (ADR-0052, keyed per attempt by
+    /// ADR-0056): immutable per `(name, step, attempt)` — a re-drive of the
+    /// SAME attempt overwrites deterministically (same fence, same bytes),
+    /// but a new attempt writes a NEW version and never destroys a prior
+    /// attempt's evidence. `succeeded` records the attempt's verdict so the
+    /// of-record resolution can prefer successful versions.
+    async fn put_artifacts(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        succeeded: bool,
+        artifacts: &[crate::ArtifactMeta],
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Every persisted artifact version of a run with its provenance,
+    /// name-then-attempt ordered. The name-addressed of-record resolution
+    /// (latest successful version per name) is the caller's projection.
+    async fn artifacts_of_run(&self, run: &RunId) -> Result<Vec<crate::ArtifactRecord>, DbError>;
+}
+
+/// Retention (ADR-0050): the sweeps' work lists and deletes for log
+/// indexes, artifacts, webhook deliveries and workspace-CAS roots, and the
+/// pins that hold a Run's Workspace Snapshots past their TTL.
+#[async_trait]
+pub trait RetentionStore: Send + Sync {
+    /// Delete up to `limit` webhook deliveries that arrived before `before`
+    /// and that no try holds (a live lease keeps a delivery), each with
+    /// every outcome recorded for it, in one transaction (ADR-0083 §8).
+    /// Returns how many deliveries were deleted.
+    async fn prune_webhook_deliveries(&self, before: Timestamp, limit: u32)
+        -> Result<u64, DbError>;
+
     /// Runs that still hold log chunks, are TERMINAL, and settled before
     /// `cutoff` — the retention sweeper's work list (ADR-0050). Lifecycle-keyed
     /// by contract: a non-terminal run (including one suspended on a gate for
@@ -1320,34 +1354,6 @@ pub trait Db: Send + Sync + LeaseStore + LogStore {
     /// The second delete of `run`'s bodies is done.
     async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError>;
 
-    /// Current run counts by status token (ADR-0053 metrics gauge).
-    async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
-
-    /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
-    /// backlog a stalled driver shows up as).
-    async fn outbox_depth(&self) -> Result<u64, DbError>;
-
-    /// Persist a step's published artifacts (ADR-0052, keyed per attempt by
-    /// ADR-0056): immutable per `(name, step, attempt)` — a re-drive of the
-    /// SAME attempt overwrites deterministically (same fence, same bytes),
-    /// but a new attempt writes a NEW version and never destroys a prior
-    /// attempt's evidence. `succeeded` records the attempt's verdict so the
-    /// of-record resolution can prefer successful versions.
-    async fn put_artifacts(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        succeeded: bool,
-        artifacts: &[crate::ArtifactMeta],
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Every persisted artifact version of a run with its provenance,
-    /// name-then-attempt ordered. The name-addressed of-record resolution
-    /// (latest successful version per name) is the caller's projection.
-    async fn artifacts_of_run(&self, run: &RunId) -> Result<Vec<crate::ArtifactRecord>, DbError>;
-
     /// Runs that still hold artifacts, are TERMINAL, and settled before
     /// `cutoff` — the artifact class's sweep list (ADR-0050/0052).
     async fn prunable_artifact_runs(
@@ -1366,7 +1372,7 @@ pub trait Db: Send + Sync + LeaseStore + LogStore {
     /// Covers EVERY attempt's snapshot, not just each step's latest
     /// (ADR-0056): an old Take's workspace view must never race the GC.
     ///
-    /// A **pinned** run (ADR-0061 s5 — [`pin_run_snapshots`](Db::pin_run_snapshots))
+    /// A **pinned** run (ADR-0061 s5 — [`pin_run_snapshots`](RetentionStore::pin_run_snapshots))
     /// is in the mark set unconditionally, exactly like a non-terminal one. The
     /// pin belongs *here*, in the mark, and never as a filter over the delete
     /// list: a pinned root's whole transitive tree — every shared subtree and
@@ -1399,7 +1405,7 @@ pub trait Db: Send + Sync + LeaseStore + LogStore {
         at: Timestamp,
     ) -> Result<bool, DbError>;
 
-    /// Release a [pin](Db::pin_run_snapshots), returning the Run's snapshots to
+    /// Release a [pin](RetentionStore::pin_run_snapshots), returning the Run's snapshots to
     /// the ordinary TTL. Idempotent; `false` when there is no such Run.
     async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError>;
 
