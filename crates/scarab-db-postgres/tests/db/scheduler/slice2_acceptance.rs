@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
-    rerun_step, AttemptId, Db, RunId, RunStatus, Scheduler, StepId, StepStatus, Timestamp,
+    rerun_step, AttemptId, RunId, RunStatus, Scheduler, StepId, StepStatus, Timestamp,
 };
 use scarab_storage::Cas;
 use scarab_storage_s3::S3Storage;

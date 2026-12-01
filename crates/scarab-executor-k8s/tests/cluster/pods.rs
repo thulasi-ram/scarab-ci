@@ -6,6 +6,7 @@ use crate::support::{
     step, step_run_of, tier_var, unique_run,
 };
 use scarab_engine::ports::{ExecHandle, ExecState, LogFrom};
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Executor, RunId, StepId, StepRun, StepSpec, StepStatus,
     Timestamp,
@@ -493,7 +494,7 @@ async fn image_pull_failure_fails_the_attempt_fast() {
 #[tokio::test]
 #[ignore = "requires a dev kubernetes cluster; opt in with SCARAB_TEST_KUBE=1"]
 async fn rerun_supersede_tears_down_the_in_flight_descendant_pod() {
-    use scarab_engine::{rerun_step, Db, RunStatus, Scheduler};
+    use scarab_engine::{rerun_step, RunStatus, Scheduler};
     use scarab_testkit::{FakeClock, InMemoryDb};
 
     let ns = enter_tier();

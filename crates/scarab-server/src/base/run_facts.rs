@@ -5,8 +5,10 @@ use scarab_engine::{Db, DbError, RunId, RunStatus, StepStatus};
 
 /// The trigger context (`event`) a Run was created from, and its actor, as
 /// [`persist_run_from_ir`] recorded them on the Run's event log. Reads only
-/// that record ([`Db::run_trigger_record`]), not the whole log: a launch
+/// that record ([`JournalStore::run_trigger_record`]), not the whole log: a launch
 /// reads it for every Step.
+///
+/// [`JournalStore::run_trigger_record`]: scarab_engine::stores::JournalStore::run_trigger_record
 pub(crate) async fn run_trigger(
     db: &dyn Db,
     run: &RunId,

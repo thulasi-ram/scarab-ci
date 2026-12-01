@@ -9,9 +9,11 @@ pub use crate::executor::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::lease::{LeaderTerm, Lease};
+use crate::delivery::RunCreationStore;
+use crate::lease::{LeaderTerm, LeaseStore};
+use crate::logstore::LogStore;
 use crate::{
-    Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, FailureKind, LogChunkMeta, OutboxId,
+    Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, FailureKind, OutboxId,
     OutboxMessage, RunId, RunListFilter, RunService, RunStatus, RunSummary, ServiceStatus, StepId,
     StepRun, StepSpec, StepStatus, Timestamp,
 };
@@ -19,21 +21,8 @@ use crate::{
 /// The lease resource the scheduler's leader holds (ADR-0003).
 pub const SCHEDULER_LEASE: &str = "scheduler";
 
-/// The ledger sweep's wait after a unit's first failed revocation; it
-/// doubles with each failure up to [`LEDGER_REVOKE_BACKOFF_MAX_MS`].
-pub const LEDGER_REVOKE_BACKOFF_MS: i64 = 60 * 1000;
-pub const LEDGER_REVOKE_BACKOFF_MAX_MS: i64 = 3600 * 1000;
-
-/// The wait after `failures` failed revocations of a unit.
-pub fn ledger_revoke_backoff_ms(failures: i32) -> i64 {
-    let doublings = failures.saturating_sub(1).clamp(0, 16) as u32;
-    LEDGER_REVOKE_BACKOFF_MS
-        .saturating_mul(1 << doublings)
-        .min(LEDGER_REVOKE_BACKOFF_MAX_MS)
-}
-
 /// What a claimed step launches with, committed in the claim's own fenced
-/// transaction ([`Db::claim_ready_steps`], git-bug 0f29112): its next
+/// transaction ([`StepStore::claim_ready_steps`], git-bug 0f29112): its next
 /// Attempt, the events that journal it, and its launch intent(s).
 #[derive(Debug, Clone)]
 pub struct StepLaunch {
@@ -63,7 +52,7 @@ pub struct SnapshotRetention {
     /// unconditionally.
     pub terminal: bool,
     /// The Run's last transition — the instant the cold-tier TTL is measured
-    /// from. Exactly the column [`Db::gc_workspace_roots`] compares against its
+    /// from. Exactly the column [`RetentionStore::gc_workspace_roots`] compares against its
     /// cutoff, so a caller computing "expires at" agrees with the sweeper by
     /// construction rather than by coincidence.
     pub settled_at: Timestamp,
@@ -76,7 +65,7 @@ pub struct SnapshotRetention {
 }
 
 /// A Run's status and the time of its last status change, as
-/// [`Db::run_settlements`] reports it. For a terminal Run the time is when it
+/// [`RetentionStore::run_settlements`] reports it. For a terminal Run the time is when it
 /// finished.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSettlement {
@@ -123,153 +112,210 @@ pub trait WorkspaceSnapshots: Send + Sync {
 
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
+///
+/// `Db` is the sum of twelve sub-traits, mostly one per aggregate (Runs,
+/// Steps, Gates, logs …); a few group what one caller needs, such as the
+/// retention sweeps and the leases. They are facets of one store, all
+/// implemented on one type (`PostgresDb`, and the in-memory fake), and the
+/// engine holds `&dyn Db`. A sub-trait does not make its methods atomic
+/// together: each method is as atomic as its own implementation, and some
+/// run several statements outside one transaction.
+///
+/// A method that writes several aggregates belongs to the sub-trait of the
+/// aggregate whose invariant it defends: [`StepStore::claim_ready_steps`]
+/// also writes Attempts, events and outbox rows, and is a step claim.
+/// Helpers several sub-traits share stay where they are: the Postgres
+/// crate root's `insert_event`, `insert_outbox`, `cas_*`, `insert_attempt`
+/// and `close_attempt_on`, and the fake's `*_locked` helpers.
+///
+/// Callers holding a concrete store bring every method into scope with
+/// `use scarab_engine::stores::*;`.
+pub trait Db:
+    RunStore
+    + RunFactStore
+    + AdmissionStore
+    + StepStore
+    + EvidenceStore
+    + GateStore
+    + JournalStore
+    + RetentionStore
+    + CacheStore
+    + RunCreationStore
+    + LogStore
+    + LeaseStore
+{
+}
+
+impl<
+        T: ?Sized
+            + RunStore
+            + RunFactStore
+            + AdmissionStore
+            + StepStore
+            + EvidenceStore
+            + GateStore
+            + JournalStore
+            + RetentionStore
+            + CacheStore
+            + RunCreationStore
+            + LogStore
+            + LeaseStore,
+    > Db for T
+{
+}
+
+/// Runs: each Run's status and guarded transitions, the run lists the API
+/// reads, and the Run's shared services.
 #[async_trait]
-pub trait Db: Send + Sync {
-    /// Atomically claim up to `limit` ready steps for this worker, using a
-    /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
-    /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
-    /// events and outbox rows commit in the SAME transaction as the
-    /// `ready → running` flip (git-bug 0f29112). No step is ever `Running`
-    /// without its Attempt and launch intent: a leader deposed or stopped
-    /// around the claim leaves the steps `Ready` or fully launched. A `mint`
-    /// error rolls the whole claim back. Returns the claimed steps as the
-    /// claim found them (Attempts before this launch's).
+pub trait RunStore: Send + Sync {
+    /// Create the durable [`RunService`] row for a shared service (ADR-0058),
+    /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
+    /// a re-create (crash resume, re-tick) is a no-op, never a second instance.
     ///
-    /// Leader-only, fenced on `leader` in this transaction (see
-    /// [`LeaderTerm`]).
-    async fn claim_ready_steps(
+    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]):
+    /// the leader's service reconcile passes its term; a Rerun creating the
+    /// next Take's rows passes `None`.
+    async fn create_run_service(
         &self,
-        leader: &LeaderTerm,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Update a shared service's lifecycle status (and, when launched, its
+    /// executor handle) — the `starting → ready → running → torn-down | failed`
+    /// transition. Unconditional (last-writer-wins); the scheduler owns ordering.
+    ///
+    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]).
+    /// The leader's readiness verdicts pass its term: unconditional, a
+    /// deposed leader's late `Failed` or `Ready` from a stale poll would
+    /// overwrite its successor's. Non-leader teardowns of a settled or
+    /// cancelled Run pass `None` (`TornDown` is the verdict every writer
+    /// reaches there).
+    async fn set_run_service(
+        &self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        status: ServiceStatus,
+        handle: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// All shared-service instances of a run, across every Take, name-ordered
+    /// then take-ordered. The scheduler folds these to find the current Take
+    /// (`max(take)`), gate opt-in steps on readiness, and drive teardown.
+    async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError>;
+
+    /// Current status of a run, or `None` if it does not exist.
+    async fn run_status(&self, run: &RunId) -> Result<Option<RunStatus>, DbError>;
+
+    /// How many times `run` has been reopened out of a terminal status (a
+    /// rerun or retry of a settled run); `0` for a run never reopened, or
+    /// unknown. The guarded run-status CAS bumps it in the same write that
+    /// moves the run out of a terminal status
+    /// ([`record_transition`](Self::record_transition),
+    /// [`commit_run_transition`](Self::commit_run_transition)).
+    ///
+    /// Outbox idempotency keys are unique forever, so a status post that
+    /// may recur on one run — the second `Succeeded` after a `Failed` rerun
+    /// — is keyed to this generation (red team A7), and carries it, so the
+    /// forge-status drainer can drop a redelivered post an older generation
+    /// left behind (red team R2-E5). A run transition commits only against
+    /// the generation its caller read ([`commit_run_transition`](Self::commit_run_transition)),
+    /// so the generation a post names is the one its transition happened in.
+    async fn run_reopen_generation(&self, run: &RunId) -> Result<u64, DbError>;
+
+    /// Ids of all non-terminal runs — the work list a converged scheduler
+    /// drives. A run still being created
+    /// ([`begin_run_creation`]) is not in it.
+    ///
+    /// [`begin_run_creation`]: crate::stores::RunCreationStore::begin_run_creation
+    async fn active_runs(&self) -> Result<Vec<RunId>, DbError>;
+
+    /// The most recent runs (any status), newest first, capped at `limit` — the
+    /// source for the `GET /v1/runs` list view.
+    async fn list_runs(&self, limit: u32) -> Result<Vec<RunSummary>, DbError>;
+
+    /// The most recent runs of one org (`tenant_org`), newest first, capped at
+    /// `limit` — `GET /v1/runs?org=`, the org page's counts. The org filter is
+    /// applied before the `limit`, so the page holds that org's newest runs.
+    async fn list_runs_for_org(&self, org: &str, limit: u32) -> Result<Vec<RunSummary>, DbError>;
+
+    /// The most recent runs for one tenant `(org, project)`, newest first, capped
+    /// at `limit` — the source for a repo's `GET /v1/repos/{org}/{repo}/runs`
+    /// history and the dashboard's per-repo pass/fail chart. `filter` narrows
+    /// it by Environment and by the deploy marker (ADR-0074 §2), applied
+    /// before the `limit`, so a page holds the newest *matching* runs.
+    async fn list_runs_for_tenant(
+        &self,
+        org: &str,
+        project: &str,
+        filter: &RunListFilter,
         limit: u32,
-        mint: MintLaunch<'_>,
-    ) -> Result<Vec<StepRun>, DbError>;
+    ) -> Result<Vec<RunSummary>, DbError>;
 
-    /// Create a new run in `Pending`, self-describing its `{ir_version,
-    /// event_schema_version}` (ADR-0022).
-    async fn create_run(
+    /// The Projects of `org` whose Runs named `environment` — every Run
+    /// carrying that deploy context, whatever its status — sorted.
+    /// Read from Run history, so it names the Projects whose Pipeline YAML
+    /// named the Environment, including ones no longer eligible for it.
+    async fn projects_with_runs_in(
+        &self,
+        org: &str,
+        environment: &str,
+    ) -> Result<Vec<String>, DbError>;
+
+    /// Record a run status transition (guarded by optimistic concurrency).
+    async fn record_transition(
         &self,
         run: &RunId,
-        ir_version: u32,
-        event_schema_version: u32,
-        at: Timestamp,
+        from: RunStatus,
+        to: RunStatus,
     ) -> Result<(), DbError>;
 
-    /// Create a new run in `Pending`, as [`create_run`](Db::create_run) does,
-    /// but left out of [`active_runs`](Db::active_runs) until
-    /// [`finish_run_creation`](Db::finish_run_creation). For a caller that
-    /// writes the run's params, policy and steps in separate calls: a
-    /// scheduler tick between two of them would otherwise admit the run half
-    /// written — launch a step without its params, launch a step `when:`
-    /// excludes before it is Skipped, or start the run before its
-    /// concurrency group exists. A run whose creation never finishes is
-    /// never scheduled.
-    async fn begin_run_creation(
+    /// One run transition as ONE commit (review correctness F4, the run-level
+    /// residual of git-bug 586187a): the guarded `from → to` CAS (exactly
+    /// [`record_transition`](Self::record_transition), and ALSO requiring the
+    /// run's [`reopen generation`](Self::run_reopen_generation) still to be
+    /// `generation`, the one the caller read — so a run cancelled, rerun and
+    /// back in `from` between the read and the commit is a
+    /// [`DbError::Conflict`], never a status post or intent keyed to a
+    /// generation it does not belong to: red team R2-E3's ABA at run grain),
+    /// then — only if it won —
+    /// every one of `events` and every one of `outbox` (each idempotent on its
+    /// key, as [`enqueue_outbox`](JournalStore::enqueue_outbox)), in order. All of it
+    /// lands or none of it does: a lost CAS is [`DbError::Conflict`] with
+    /// nothing written; any later failure rolls the CAS back, leaving the run
+    /// in `from` for the caller's re-drive. Separately, a crash after the CAS
+    /// left a terminal run with no `RunTransitioned` and no forge status post,
+    /// and nothing could ever write them: the re-driven CAS conflicts.
+    ///
+    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]):
+    /// every run transition a scheduler leader leg makes passes its term
+    /// (admission is decided against the in-flight caps, which only the
+    /// leader may count on); API and non-leader paths pass `None`.
+    async fn commit_run_transition(
         &self,
+        leader: Option<&LeaderTerm>,
         run: &RunId,
-        ir_version: u32,
-        event_schema_version: u32,
-        at: Timestamp,
+        from: RunStatus,
+        to: RunStatus,
+        generation: u64,
+        events: &[EventKind],
+        outbox: &[OutboxMessage],
     ) -> Result<(), DbError>;
 
-    /// Make a run from [`begin_run_creation`](Db::begin_run_creation) visible
-    /// to [`active_runs`](Db::active_runs): a compare-and-set on a run still
-    /// creating, still `Pending` and not replaced (ADR-0083 §4). `false` when
-    /// the run was ended (the creation sweep, a failed write) or replaced by
-    /// a redelivery while it was being written: nothing changes, and the
-    /// caller must not treat the run as created.
-    async fn finish_run_creation(&self, run: &RunId) -> Result<bool, DbError>;
+    /// Current run counts by status token (ADR-0053 metrics gauge).
+    async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
+}
 
-    /// [`begin_run_creation`](Db::begin_run_creation) for a webhook delivery
-    /// (ADR-0083 §2): in one transaction, the run's first row and the
-    /// delivery outcome `run` naming it — or, with `claim.replaces`, the
-    /// outcome moved from that run to this one and that run marked replaced
-    /// by it. When the key is already recorded (or no longer names
-    /// `claim.replaces`), nothing is written and the answer is
-    /// [`OutcomeWrite::Claimed`].
-    async fn begin_delivery_run_creation(
-        &self,
-        run: &RunId,
-        ir_version: u32,
-        event_schema_version: u32,
-        claim: &crate::DeliveryRunClaim,
-    ) -> Result<crate::OutcomeWrite, DbError>;
-
-    /// A run's status, whether its creation finished, when it was created and
-    /// the run that replaced it, or `None` for an unknown run.
-    async fn run_creation_state(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<crate::RunCreationState>, DbError>;
-
-    /// A `refused` or `not_run` delivery outcome (ADR-0083 §2), in one
-    /// transaction with its `refused_runs` row and its `failure` status
-    /// outbox row, when it has them. With `refusal.replaces`, the outcome
-    /// is overwritten only while it still names that run. A key already
-    /// recorded is [`OutcomeWrite::Claimed`] and nothing is written.
-    async fn record_delivery_refusal(
-        &self,
-        key: &crate::DeliveryPipeline,
-        refusal: &crate::DeliveryRefusal,
-    ) -> Result<crate::OutcomeWrite, DbError>;
-
-    /// A `no_match`, `all_excluded` or `ref_not_allowed` delivery outcome:
-    /// one insert. A key already recorded is [`OutcomeWrite::Claimed`].
-    async fn record_delivery_outcome(
-        &self,
-        key: &crate::DeliveryPipeline,
-        outcome: crate::DeliveryOutcomeKind,
-        at: Timestamp,
-    ) -> Result<crate::OutcomeWrite, DbError>;
-
-    /// Every outcome recorded for one delivery, by Pipeline file.
-    async fn delivery_outcomes(
-        &self,
-        connection_id: &str,
-        delivery_id: &str,
-    ) -> Result<Vec<crate::DeliveryOutcome>, DbError>;
-
-    /// The head rule of a later try (ADR-0083 §5): whether the head of
-    /// `q.scope` moved after `q.after`: a webhook delivery of the same scope
-    /// (`webhook_deliveries.head_scope`) arrived later, at another commit.
-    /// No Run is read.
-    async fn head_moved(&self, q: &crate::HeadQuery) -> Result<bool, DbError>;
-
-    /// Delete up to `limit` webhook deliveries that arrived before `before`
-    /// and that no try holds (a live lease keeps a delivery), each with
-    /// every outcome recorded for it, in one transaction (ADR-0083 §8).
-    /// Returns how many deliveries were deleted.
-    async fn prune_webhook_deliveries(&self, before: Timestamp, limit: u32)
-        -> Result<u64, DbError>;
-
-    /// Whether `run` came from [`begin_run_creation`](Db::begin_run_creation)
-    /// and its creation never finished — still being written, or failed
-    /// partway. `false` for a run created any other way, and for an unknown
-    /// run.
-    async fn run_creation_unfinished(&self, run: &RunId) -> Result<bool, DbError>;
-
-    /// Runs still `Pending` whose creation never finished
-    /// ([`run_creation_unfinished`](Db::run_creation_unfinished)) and that were
-    /// created before `created_before`. The leader's sweep ends them `Failed`:
-    /// the server stopped between [`begin_run_creation`](Db::begin_run_creation)
-    /// and its finish or fail, and nothing else would.
-    async fn unfinished_creations_before(
-        &self,
-        created_before: Timestamp,
-    ) -> Result<Vec<RunId>, DbError>;
-
-    /// Create a step projection in `Pending`, storing its durable launch `spec`
-    /// and its `needs` (dependency in-edges) for dependency-aware admission.
-    /// The store mints the step's key ([`StepRun::key`]): random, unique
-    /// within the run, and kept for the life of the row.
-    async fn create_step_run(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        spec: Option<&StepSpec>,
-        needs: &[StepId],
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
+/// A Run's facts, set when the Run is created and read for the rest of its
+/// life: its compiled IR, parameters, event values, deploy context, tenant,
+/// run number, origin, Pipeline and Headline.
+#[async_trait]
+pub trait RunFactStore: Send + Sync {
     /// Store the compiled Pipeline IR on a run so it is self-describing (the
     /// "what to run" travels with the run, surviving a control-plane upgrade —
     /// ADR-0022). Overwrites any prior value.
@@ -336,286 +382,6 @@ pub trait Db: Send + Sync {
 
     /// The Steps of a run marked `deploy: true`; empty for an unmarked run.
     async fn deploy_steps_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError>;
-
-    /// Record the output workspace snapshot (CAS merkle-root hash) a step
-    /// produced, so a dependent can materialize it as input (workspace flows
-    /// along `needs` edges — ADR-0029). Attempt-grain evidence (ADR-0056):
-    /// writes the attempt's own immutable copy AND the step's latest-evidence
-    /// denormalization (what dependents consume) atomically, stamping which
-    /// attempt the denormalized row came from.
-    ///
-    /// **Two coordinates, ADR-0061 s8.** `snapshot` is *where the bytes are* —
-    /// the address a dependent materializes. `identity` is *what the bytes are* —
-    /// the mtime-free merkle fold that restart invalidation compares
-    /// (`Executor::output_identity`). `None` for a backend that cannot compute
-    /// one; readers then fall back to the root.
-    ///
-    /// (There used to be a third coordinate, `durability` — ADR-0064 s2's
-    /// per-attempt tier stamp. ADR-0067 part 4 made every successful drain
-    /// durable by construction, so the stamp became a constant and the column
-    /// was dropped rather than kept as ceremony.)
-    async fn set_step_output(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        snapshot: &str,
-        identity: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// The output workspace snapshot a step produced, or `None` if it has not
-    /// produced one (or the step is unknown). This is the hot-path
-    /// latest-evidence read (workspace inheritance); per-attempt history is
-    /// [`attempt_output`](Db::attempt_output).
-    async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// The **content identity** of that snapshot (ADR-0061 s8), or `None` if the
-    /// step produced no workspace or the producing backend recorded no identity
-    /// (a pre-0061-s8 row). Latest-evidence read, beside
-    /// [`step_output`](Db::step_output).
-    ///
-    /// A caller comparing snapshots for sameness must use this **falling back to
-    /// the root**, never one or the other alone: the fallback is what keeps an old
-    /// row safe (it cascades where it might have skipped), and using the root when
-    /// an identity exists is the bug `945b1f4` records.
-    async fn step_output_identity(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<Option<String>, DbError>;
-
-    /// A single attempt's output workspace snapshot (ADR-0056) — the evidence
-    /// a Take view reads; never overwritten by a later attempt.
-    async fn attempt_output(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<String>, DbError>;
-
-    /// Record a step's **named results** (ADR-0041) — the typed `name → value`
-    /// map it emitted via the results channel (ADR-0008), captured under the
-    /// fence. Attempt-grain evidence (ADR-0056): writes the attempt's own
-    /// immutable copy AND the step's latest-evidence denormalization (what
-    /// `${{ outputs.<step>.<name> }}` reads) atomically, stamping which
-    /// attempt the denormalized row came from.
-    async fn set_step_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        results: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<(), DbError>;
-
-    /// [`set_step_results`](Db::set_step_results) for results that arrive
-    /// from OUTSIDE the engine — the k8s results-egress sidecar's POST
-    /// (ADR-0042) — written only while `attempt` is the step's **frontier**
-    /// (its latest Attempt) and the step is still `Running`: the window in
-    /// which the engine has not yet read them. Otherwise
-    /// [`DbError::Conflict`], nothing written (review safety S1): a POST that
-    /// lands after the verdict was released — the drain bound of git-bug
-    /// f02588d can release it while the sidecar still retries — or from a
-    /// superseded attempt would overwrite results dependents already
-    /// consumed. The check and the write are one commit.
-    async fn ingest_attempt_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        results: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<(), DbError>;
-
-    /// A step's named results, or an empty map if it emitted none (or is unknown).
-    /// Latest-evidence read; per-attempt history is [`attempt_results`](Db::attempt_results).
-    async fn step_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
-
-    /// A single attempt's named results (ADR-0056) — empty if that attempt
-    /// emitted none. Never overwritten by a later attempt.
-    async fn attempt_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
-
-    /// Which attempt produced the step's current latest-evidence row (the
-    /// stamp written by `set_step_output`/`set_step_results`), or `None` if
-    /// the step has produced no evidence yet. The consumption-provenance
-    /// source (ADR-0056): read at a dependent's launch instant.
-    async fn step_evidence_attempt(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<Option<AttemptId>, DbError>;
-
-    /// Record which upstream attempts this attempt consumed at launch
-    /// (ADR-0056): a map `upstream step id → attempt id`, stamped once when
-    /// the launch spec is resolved. Recorded, not inferred — after a mid-run
-    /// restart the run is a patchwork of attempt generations, and this is the
-    /// durable fact of which generation each step actually built on.
-    async fn set_attempt_consumed(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        consumed: &std::collections::BTreeMap<String, String>,
-    ) -> Result<(), DbError>;
-
-    /// The consumption map recorded at an attempt's launch, or empty if none
-    /// was recorded (no upstream evidence existed, or a pre-ADR-0056 row).
-    async fn attempt_consumed(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<std::collections::BTreeMap<String, String>, DbError>;
-
-    /// Record the ordered upstream steps behind this attempt's workspace
-    /// input roots, as resolved at LAUNCH ([`crate::workspace_input_steps`]
-    /// — the index space of the fetcher's root list). Overwrites: a
-    /// re-driven launch re-resolves, and the last write is what launched.
-    /// Settle resolves a collision sample's root indices against it (git-bug
-    /// b6b8510), never against a settle-time re-derivation.
-    async fn set_attempt_workspace_input_steps(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        steps: &[StepId],
-    ) -> Result<(), DbError>;
-
-    /// The list [`set_attempt_workspace_input_steps`](Db::set_attempt_workspace_input_steps)
-    /// recorded, or `None` if none was (no workspace inputs, or an attempt
-    /// launched before the column existed).
-    async fn attempt_workspace_input_steps(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<Vec<StepId>>, DbError>;
-
-    /// Record (or clear, with `None`) the **input signature** a step consumed on
-    /// the attempt that is about to run — a deterministic digest of its `needs`'
-    /// output snapshots (see `input_signature`). On a restart, comparing a
-    /// re-armed step's recomputed signature to this stored one is what lets an
-    /// unchanged descendant be skipped rather than re-run (ADR-0027). Clearing it
-    /// (`None`) forces the step to re-run — used for the explicit restart target.
-    async fn set_step_input(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        signature: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// Admission's promotion of one step (ADR-0027): record the input
-    /// `signature` it will consume ([`set_step_input`](Db::set_step_input))
-    /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
-    /// longer `Pending` is a [`DbError::Conflict`] with nothing written — the
-    /// signature never lands without the promotion it belongs to.
-    ///
-    /// Leader-only, fenced on `leader` in this transaction (see
-    /// [`LeaderTerm`]): a deposed leader's late write could otherwise
-    /// overwrite the signature a step really consumed, and a later
-    /// skip-if-unchanged would compare against the wrong one.
-    async fn promote_step(
-        &self,
-        leader: &LeaderTerm,
-        run: &RunId,
-        step: &StepId,
-        signature: &str,
-        events: &[EventKind],
-    ) -> Result<(), DbError>;
-
-    /// The input signature a step consumed on its last run, or `None` if it has
-    /// not run (or was cleared to force a re-run, or the step is unknown).
-    async fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// Record a step's **explicit input workspaces** — the subset of its `needs`
-    /// whose output it consumes (ADR-0007). Absent (never set) means implicit-by-
-    /// default (all needs). Used to compute a precise skip-if-unchanged signature.
-    async fn set_step_inputs(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        inputs: &[StepId],
-    ) -> Result<(), DbError>;
-
-    /// A step's explicit input workspaces, or `None` when it inherits all its
-    /// `needs` (the implicit default).
-    async fn step_inputs(&self, run: &RunId, step: &StepId)
-        -> Result<Option<Vec<StepId>>, DbError>;
-
-    /// Assign a run to a named concurrency group with a policy (ADR-0011, 0032).
-    async fn set_run_concurrency(
-        &self,
-        run: &RunId,
-        group: &str,
-        policy: ConcurrencyPolicy,
-    ) -> Result<(), DbError>;
-
-    /// A run's concurrency group + policy, if it belongs to one.
-    async fn run_concurrency(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<(String, ConcurrencyPolicy)>, DbError>;
-
-    /// Atomically try to take `group`'s single slot for `run`. Returns `None`
-    /// when `run` now holds the slot (freshly, or it already did, or the prior
-    /// holder had settled), or `Some(holder)` when a *different, still-active*
-    /// run holds it. The atomicity is what serializes a concurrency group across
-    /// replicas (ADR-0011).
-    ///
-    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
-    /// transaction, like [`claim_ready_steps`](Db::claim_ready_steps).
-    async fn acquire_slot(
-        &self,
-        leader: &LeaderTerm,
-        group: &str,
-        run: &RunId,
-    ) -> Result<Option<RunId>, DbError>;
-
-    /// Release `group`'s slot if `run` holds it, letting a queued run acquire.
-    async fn release_slot(&self, group: &str, run: &RunId) -> Result<(), DbError>;
-
-    /// Set a run's supersede key `(repo, ref, pipeline)` — the group within which
-    /// a newer run auto-cancels older in-flight ones (ADR-0011, 0032). Absent for
-    /// deploy pipelines, which are never auto-cancelled.
-    async fn set_supersede_key(&self, run: &RunId, key: &str) -> Result<(), DbError>;
-
-    /// The non-terminal runs that `run` supersedes: those sharing its supersede
-    /// key but created earlier. Empty if `run` has no key (newest-wins is opt-in
-    /// per run).
-    async fn superseded_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError>;
-
-    /// Record that `by` took `run`'s place: the scheduler cancels `run`
-    /// because `by` started (newest-wins, or a `cancel-in-progress` group).
-    /// Written before the cancel, so a crash between the two leaves the mark
-    /// for the next pass to cancel under; the runs list shows it only once
-    /// `run` is `Cancelled`. Keeps the first mark. A reopen (a move out of a
-    /// terminal status) clears it in the same write, so a later cancel or
-    /// supersede records afresh.
-    async fn set_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
-
-    /// Remove the mark [`set_run_superseded_by`](Self::set_run_superseded_by)
-    /// wrote, if it still names `by`: the cancel it was written for did not
-    /// cancel `run` (it had ended, or a person cancelled it first).
-    async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
-
-    /// Set a run's `project` (for per-project fairness) and admission `priority`
-    /// (higher admits first) — ADR-0011, 0032.
-    async fn set_run_scheduling(
-        &self,
-        run: &RunId,
-        project: &str,
-        priority: i32,
-    ) -> Result<(), DbError>;
-
-    /// A run's project, if set.
-    async fn run_project(&self, run: &RunId) -> Result<Option<String>, DbError>;
 
     /// Stamp the run's owning tenant `(org, project)` (ADR-0049): resolved
     /// from the trigger's repo at creation; untenanted runs (inline dev
@@ -725,49 +491,80 @@ pub trait Db: Send + Sync {
 
     /// The DelegationTrail the Run's start recorded, if any.
     async fn run_origin_via(&self, run: &RunId) -> Result<Option<crate::DelegationTrail>, DbError>;
+}
 
-    /// Record one keyed-cache save (ADR-0065 s1): upsert the `(project, key,
-    /// dir) → tree_root` mapping, refreshing `saved_at` and the provenance on
-    /// conflict. **Advisory only**: under replica-local warm + eviction a row
-    /// means "a drain recently saved this tree warm somewhere" — a hint, never
-    /// a promise. Callers treat failures as best-effort (log, never fail the
-    /// step).
-    #[allow(clippy::too_many_arguments)]
-    async fn cache_record(
-        &self,
-        project: &str,
-        key: &str,
-        dir: &str,
-        tree_root: &str,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        now: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// The `(dir, tree_root)` rows recorded for `(project, key)`, if any —
-    /// the launch-time restore hints. Scoped by project: two tenants can
-    /// never resolve each other's rows (the key itself is also project-salted,
-    /// belt and braces).
-    async fn cache_lookup(
-        &self,
-        project: &str,
-        key: &str,
-    ) -> Result<Vec<(String, String)>, DbError>;
-
-    /// Stamp the Run's [`crate::CacheScope`], once at creation, beside the
-    /// origin facts it is derived from. Fixed for the life of the Run, so a
-    /// rerun or retry keys its Cache as the first launch did.
-    async fn set_run_cache_scope(
+/// Admission (ADR-0011, ADR-0032): concurrency groups and their slots,
+/// supersede keys, and the project, priority and counts per-project
+/// fairness reads.
+#[async_trait]
+pub trait AdmissionStore: Send + Sync {
+    /// Assign a run to a named concurrency group with a policy (ADR-0011, 0032).
+    async fn set_run_concurrency(
         &self,
         run: &RunId,
-        scope: &crate::CacheScope,
+        group: &str,
+        policy: ConcurrencyPolicy,
     ) -> Result<(), DbError>;
 
-    /// The Run's cache scope, or `None` when it has none (no ref and no
-    /// Environment, a Run created before scopes were stored, or an unknown
-    /// Run). A Run with no scope has its Cache off.
-    async fn run_cache_scope(&self, run: &RunId) -> Result<Option<crate::CacheScope>, DbError>;
+    /// A run's concurrency group + policy, if it belongs to one.
+    async fn run_concurrency(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<(String, ConcurrencyPolicy)>, DbError>;
+
+    /// Atomically try to take `group`'s single slot for `run`. Returns `None`
+    /// when `run` now holds the slot (freshly, or it already did, or the prior
+    /// holder had settled), or `Some(holder)` when a *different, still-active*
+    /// run holds it. The atomicity is what serializes a concurrency group across
+    /// replicas (ADR-0011).
+    ///
+    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
+    /// transaction, like [`claim_ready_steps`](StepStore::claim_ready_steps).
+    async fn acquire_slot(
+        &self,
+        leader: &LeaderTerm,
+        group: &str,
+        run: &RunId,
+    ) -> Result<Option<RunId>, DbError>;
+
+    /// Release `group`'s slot if `run` holds it, letting a queued run acquire.
+    async fn release_slot(&self, group: &str, run: &RunId) -> Result<(), DbError>;
+
+    /// Set a run's supersede key `(repo, ref, pipeline)` — the group within which
+    /// a newer run auto-cancels older in-flight ones (ADR-0011, 0032). Absent for
+    /// deploy pipelines, which are never auto-cancelled.
+    async fn set_supersede_key(&self, run: &RunId, key: &str) -> Result<(), DbError>;
+
+    /// The non-terminal runs that `run` supersedes: those sharing its supersede
+    /// key but created earlier. Empty if `run` has no key (newest-wins is opt-in
+    /// per run).
+    async fn superseded_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError>;
+
+    /// Record that `by` took `run`'s place: the scheduler cancels `run`
+    /// because `by` started (newest-wins, or a `cancel-in-progress` group).
+    /// Written before the cancel, so a crash between the two leaves the mark
+    /// for the next pass to cancel under; the runs list shows it only once
+    /// `run` is `Cancelled`. Keeps the first mark. A reopen (a move out of a
+    /// terminal status) clears it in the same write, so a later cancel or
+    /// supersede records afresh.
+    async fn set_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
+
+    /// Remove the mark [`set_run_superseded_by`](Self::set_run_superseded_by)
+    /// wrote, if it still names `by`: the cancel it was written for did not
+    /// cancel `run` (it had ended, or a person cancelled it first).
+    async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
+
+    /// Set a run's `project` (for per-project fairness) and admission `priority`
+    /// (higher admits first) — ADR-0011, 0032.
+    async fn set_run_scheduling(
+        &self,
+        run: &RunId,
+        project: &str,
+        priority: i32,
+    ) -> Result<(), DbError>;
+
+    /// A run's project, if set.
+    async fn run_project(&self, run: &RunId) -> Result<Option<String>, DbError>;
 
     /// How many runs are in-flight (started, not terminal). With `project`,
     /// scoped to that project (fairness cap); without, the global count
@@ -778,7 +575,463 @@ pub trait Db: Send + Sync {
     /// `Suspended` run, waiting on a gate, holds no Pods and is not counted:
     /// runs waiting for approval must not stop the project's other runs.
     async fn count_running_runs(&self, project: &str) -> Result<u32, DbError>;
+}
 
+/// Steps and their Attempts: creation, the leader's claim of ready steps,
+/// promotion, guarded status transitions, and each Attempt's launch,
+/// handle, outcome and failure.
+#[async_trait]
+pub trait StepStore: Send + Sync {
+    /// Atomically claim up to `limit` ready steps for this worker, using a
+    /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
+    /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
+    /// events and outbox rows commit in the SAME transaction as the
+    /// `ready → running` flip (git-bug 0f29112). No step is ever `Running`
+    /// without its Attempt and launch intent: a leader deposed or stopped
+    /// around the claim leaves the steps `Ready` or fully launched. A `mint`
+    /// error rolls the whole claim back. Returns the claimed steps as the
+    /// claim found them (Attempts before this launch's).
+    ///
+    /// Leader-only, fenced on `leader` in this transaction (see
+    /// [`LeaderTerm`]).
+    async fn claim_ready_steps(
+        &self,
+        leader: &LeaderTerm,
+        limit: u32,
+        mint: MintLaunch<'_>,
+    ) -> Result<Vec<StepRun>, DbError>;
+
+    /// Create a step projection in `Pending`, storing its durable launch `spec`
+    /// and its `needs` (dependency in-edges) for dependency-aware admission.
+    /// The store mints the step's key ([`StepRun::key`]): random, unique
+    /// within the run, and kept for the life of the row.
+    async fn create_step_run(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        spec: Option<&StepSpec>,
+        needs: &[StepId],
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Admission's promotion of one step (ADR-0027): record the input
+    /// `signature` it will consume ([`set_step_input`](EvidenceStore::set_step_input))
+    /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
+    /// longer `Pending` is a [`DbError::Conflict`] with nothing written — the
+    /// signature never lands without the promotion it belongs to.
+    ///
+    /// Leader-only, fenced on `leader` in this transaction (see
+    /// [`LeaderTerm`]): a deposed leader's late write could otherwise
+    /// overwrite the signature a step really consumed, and a later
+    /// skip-if-unchanged would compare against the wrong one.
+    async fn promote_step(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError>;
+
+    /// All step projections of a run (with their attempts) — the DAG snapshot
+    /// the scheduler folds to decide admission and completion.
+    async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
+
+    /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
+    /// unknown step.
+    async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// The step of `run` whose key is `key`, or `None` when no step of that
+    /// run has it. A key of another run's step is `None`.
+    async fn step_by_key(&self, run: &RunId, key: &str) -> Result<Option<StepId>, DbError>;
+
+    /// [`Self::steps_of_run`] for many runs in a fixed number of round trips
+    /// (review fit-F8 / safety S9): each run with steps maps to exactly what
+    /// `steps_of_run` returns for it; a run with none (or unknown) is absent.
+    /// For a read that annotates a list — the polled run lists' waiting gates
+    /// — where one query per run grows with the page.
+    async fn steps_of_runs(
+        &self,
+        runs: &[RunId],
+    ) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError>;
+
+    /// The durable launch spec for a step, or `None` if unset. Stored at run
+    /// creation so a resumed run can re-launch the same step after a crash.
+    async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError>;
+
+    /// Record a step status transition (guarded by optimistic concurrency on
+    /// `from`, so a duplicate/stale writer is rejected rather than double-applied).
+    async fn record_step_transition(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+        to: StepStatus,
+    ) -> Result<(), DbError>;
+
+    /// One step transition as ONE commit (git-bug 586187a): the guarded
+    /// `from → to` CAS (exactly [`record_step_transition`](Self::record_step_transition),
+    /// plus the `frontier` requirement on the step's latest Attempt), then —
+    /// only if it won — `stamp` on its Attempt, every one of `events`, in
+    /// order, and every one of `outbox` (each idempotent on its key, as
+    /// [`enqueue_outbox`](JournalStore::enqueue_outbox)). The outbox carries the
+    /// attempt-scoped teardown intent a cancel or a supersession owes the
+    /// unit this transition abandons (red team A3/A6, R2-E1): written in a
+    /// separate, earlier commit, an intent could outlive a transition that
+    /// then failed — and kill a live attempt of a Run nobody cancelled. All
+    /// of it lands or none of it does:
+    ///
+    /// - the step is no longer in `from`, or its latest Attempt is not what
+    ///   `frontier` names → [`DbError::Conflict`], nothing written (the
+    ///   duplicate/stale finalizer writes no events);
+    /// - any later write fails → an error, and the CAS rolls back with it: the
+    ///   step stays in `from` for the caller's re-drive.
+    ///
+    /// The separate CAS-then-append it replaces could crash in between and
+    /// leave a terminal step with no journal entry — and no re-drive could
+    /// ever write one, because its CAS now conflicts.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_step_transition(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+        to: StepStatus,
+        frontier: crate::AttemptFrontier<'_>,
+        stamp: Option<(&AttemptId, &crate::AttemptStamp)>,
+        events: &[EventKind],
+        outbox: &[OutboxMessage],
+    ) -> Result<(), DbError>;
+
+    /// Persist an attempt (idempotent on its id — restart-safe). Serialized
+    /// against [`commit_step_transition`](Self::commit_step_transition) on the
+    /// same step (Postgres: it holds the step row `FOR SHARE`), so a
+    /// transition's [`AttemptFrontier`](crate::AttemptFrontier) check never
+    /// misses an Attempt minted concurrently with its commit.
+    async fn record_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &Attempt,
+    ) -> Result<(), DbError>;
+
+    /// All attempts of a step, in start order — the retry loop's budget source
+    /// (ADR-0047: every retry consumes the attempt budget).
+    async fn attempts_of_step(&self, run: &RunId, step: &StepId) -> Result<Vec<Attempt>, DbError>;
+
+    /// Record the executor handle an attempt was launched with — the durable
+    /// "launch happened" marker (ADR-0047). Its presence turns a later missing
+    /// backend object into `Lost` (assertion-gated retry on a NEW fence)
+    /// instead of a blind same-fence relaunch, which would make a zombie and a
+    /// retry indistinguishable.
+    async fn set_attempt_handle(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &str,
+    ) -> Result<(), DbError>;
+
+    /// The stored launch handle of an attempt, or `None` if that attempt was
+    /// never observed launching (crash before the marker → safe to launch:
+    /// the deterministic fence makes it create-or-adopt).
+    async fn attempt_handle(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<String>, DbError>;
+
+    /// Record that the attempt's step process was first seen running at `at`
+    /// (git-bug cfb5edb). The first write wins; later calls change nothing.
+    /// Returns the stored time.
+    async fn mark_attempt_execution_started(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        at: Timestamp,
+    ) -> Result<Timestamp, DbError>;
+
+    /// When the attempt's step process was first seen running, or `None`
+    /// when it has not been yet (or the attempt predates the record).
+    async fn attempt_execution_started(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<Timestamp>, DbError>;
+
+    /// Record the classified failure on a finished attempt (ADR-0047). Also
+    /// stamps the attempt's [`AttemptOutcome::Failed`] outcome, so `failure` and
+    /// `outcome` never diverge. `detail` is the executor's human-readable cause
+    /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
+    /// an operator sees WHY, not just which retry policy applied; `None` writes
+    /// NULL (the class alone is the whole story).
+    ///
+    /// [`AttemptOutcome::Failed`]: crate::AttemptOutcome::Failed
+    async fn set_attempt_failure(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        failure: FailureKind,
+        detail: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt
+    /// (ADR-0056 amendment) — the non-failure outcomes (`Succeeded`,
+    /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](Self::set_attempt_failure)
+    /// does not cover. `Failed` is recorded through `set_attempt_failure` (which
+    /// also carries the classification).
+    ///
+    /// [`AttemptOutcome`]: crate::AttemptOutcome
+    async fn set_attempt_outcome(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        outcome: crate::AttemptOutcome,
+    ) -> Result<(), DbError>;
+
+    /// Close `attempt` with `outcome` only while it is still `Running`, and
+    /// then (same transaction) append `event` when given. Returns whether it
+    /// was closed: `false` means someone else already ended it (a concurrent
+    /// resolve, supersede or cancel), and `event` was NOT appended.
+    async fn close_running_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        outcome: crate::AttemptOutcome,
+        event: Option<&EventKind>,
+    ) -> Result<bool, DbError>;
+}
+
+/// Evidence (ADR-0056): what each step and Attempt produced and consumed —
+/// its output snapshot, named results, consumed upstream Attempts, input
+/// signature and inputs, and published artifacts.
+#[async_trait]
+pub trait EvidenceStore: Send + Sync {
+    /// Record the output workspace snapshot (CAS merkle-root hash) a step
+    /// produced, so a dependent can materialize it as input (workspace flows
+    /// along `needs` edges — ADR-0029). Attempt-grain evidence (ADR-0056):
+    /// writes the attempt's own immutable copy AND the step's latest-evidence
+    /// denormalization (what dependents consume) atomically, stamping which
+    /// attempt the denormalized row came from.
+    ///
+    /// **Two coordinates, ADR-0061 s8.** `snapshot` is *where the bytes are* —
+    /// the address a dependent materializes. `identity` is *what the bytes are* —
+    /// the mtime-free merkle fold that restart invalidation compares
+    /// (`Executor::output_identity`). `None` for a backend that cannot compute
+    /// one; readers then fall back to the root.
+    ///
+    /// (There used to be a third coordinate, `durability` — ADR-0064 s2's
+    /// per-attempt tier stamp. ADR-0067 part 4 made every successful drain
+    /// durable by construction, so the stamp became a constant and the column
+    /// was dropped rather than kept as ceremony.)
+    async fn set_step_output(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        snapshot: &str,
+        identity: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// The output workspace snapshot a step produced, or `None` if it has not
+    /// produced one (or the step is unknown). This is the hot-path
+    /// latest-evidence read (workspace inheritance); per-attempt history is
+    /// [`attempt_output`](Self::attempt_output).
+    async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// The **content identity** of that snapshot (ADR-0061 s8), or `None` if the
+    /// step produced no workspace or the producing backend recorded no identity
+    /// (a pre-0061-s8 row). Latest-evidence read, beside
+    /// [`step_output`](Self::step_output).
+    ///
+    /// A caller comparing snapshots for sameness must use this **falling back to
+    /// the root**, never one or the other alone: the fallback is what keeps an old
+    /// row safe (it cascades where it might have skipped), and using the root when
+    /// an identity exists is the bug `945b1f4` records.
+    async fn step_output_identity(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<String>, DbError>;
+
+    /// A single attempt's output workspace snapshot (ADR-0056) — the evidence
+    /// a Take view reads; never overwritten by a later attempt.
+    async fn attempt_output(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<String>, DbError>;
+
+    /// Record a step's **named results** (ADR-0041) — the typed `name → value`
+    /// map it emitted via the results channel (ADR-0008), captured under the
+    /// fence. Attempt-grain evidence (ADR-0056): writes the attempt's own
+    /// immutable copy AND the step's latest-evidence denormalization (what
+    /// `${{ outputs.<step>.<name> }}` reads) atomically, stamping which
+    /// attempt the denormalized row came from.
+    async fn set_step_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        results: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError>;
+
+    /// [`set_step_results`](Self::set_step_results) for results that arrive
+    /// from OUTSIDE the engine — the k8s results-egress sidecar's POST
+    /// (ADR-0042) — written only while `attempt` is the step's **frontier**
+    /// (its latest Attempt) and the step is still `Running`: the window in
+    /// which the engine has not yet read them. Otherwise
+    /// [`DbError::Conflict`], nothing written (review safety S1): a POST that
+    /// lands after the verdict was released — the drain bound of git-bug
+    /// f02588d can release it while the sidecar still retries — or from a
+    /// superseded attempt would overwrite results dependents already
+    /// consumed. The check and the write are one commit.
+    async fn ingest_attempt_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        results: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError>;
+
+    /// A step's named results, or an empty map if it emitted none (or is unknown).
+    /// Latest-evidence read; per-attempt history is [`attempt_results`](Self::attempt_results).
+    async fn step_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
+
+    /// A single attempt's named results (ADR-0056) — empty if that attempt
+    /// emitted none. Never overwritten by a later attempt.
+    async fn attempt_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
+
+    /// Which attempt produced the step's current latest-evidence row (the
+    /// stamp written by `set_step_output`/`set_step_results`), or `None` if
+    /// the step has produced no evidence yet. The consumption-provenance
+    /// source (ADR-0056): read at a dependent's launch instant.
+    async fn step_evidence_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<AttemptId>, DbError>;
+
+    /// Record which upstream attempts this attempt consumed at launch
+    /// (ADR-0056): a map `upstream step id → attempt id`, stamped once when
+    /// the launch spec is resolved. Recorded, not inferred — after a mid-run
+    /// restart the run is a patchwork of attempt generations, and this is the
+    /// durable fact of which generation each step actually built on.
+    async fn set_attempt_consumed(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        consumed: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), DbError>;
+
+    /// The consumption map recorded at an attempt's launch, or empty if none
+    /// was recorded (no upstream evidence existed, or a pre-ADR-0056 row).
+    async fn attempt_consumed(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<std::collections::BTreeMap<String, String>, DbError>;
+
+    /// Record the ordered upstream steps behind this attempt's workspace
+    /// input roots, as resolved at LAUNCH ([`crate::workspace_input_steps`]
+    /// — the index space of the fetcher's root list). Overwrites: a
+    /// re-driven launch re-resolves, and the last write is what launched.
+    /// Settle resolves a collision sample's root indices against it (git-bug
+    /// b6b8510), never against a settle-time re-derivation.
+    async fn set_attempt_workspace_input_steps(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        steps: &[StepId],
+    ) -> Result<(), DbError>;
+
+    /// The list [`set_attempt_workspace_input_steps`](Self::set_attempt_workspace_input_steps)
+    /// recorded, or `None` if none was (no workspace inputs, or an attempt
+    /// launched before the column existed).
+    async fn attempt_workspace_input_steps(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<Vec<StepId>>, DbError>;
+
+    /// Record (or clear, with `None`) the **input signature** a step consumed on
+    /// the attempt that is about to run — a deterministic digest of its `needs`'
+    /// output snapshots (see `input_signature`). On a restart, comparing a
+    /// re-armed step's recomputed signature to this stored one is what lets an
+    /// unchanged descendant be skipped rather than re-run (ADR-0027). Clearing it
+    /// (`None`) forces the step to re-run — used for the explicit restart target.
+    async fn set_step_input(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        signature: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// The input signature a step consumed on its last run, or `None` if it has
+    /// not run (or was cleared to force a re-run, or the step is unknown).
+    async fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// Record a step's **explicit input workspaces** — the subset of its `needs`
+    /// whose output it consumes (ADR-0007). Absent (never set) means implicit-by-
+    /// default (all needs). Used to compute a precise skip-if-unchanged signature.
+    async fn set_step_inputs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        inputs: &[StepId],
+    ) -> Result<(), DbError>;
+
+    /// A step's explicit input workspaces, or `None` when it inherits all its
+    /// `needs` (the implicit default).
+    async fn step_inputs(&self, run: &RunId, step: &StepId)
+        -> Result<Option<Vec<StepId>>, DbError>;
+
+    /// Persist a step's published artifacts (ADR-0052, keyed per attempt by
+    /// ADR-0056): immutable per `(name, step, attempt)` — a re-drive of the
+    /// SAME attempt overwrites deterministically (same fence, same bytes),
+    /// but a new attempt writes a NEW version and never destroys a prior
+    /// attempt's evidence. `succeeded` records the attempt's verdict so the
+    /// of-record resolution can prefer successful versions.
+    async fn put_artifacts(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        succeeded: bool,
+        artifacts: &[crate::ArtifactMeta],
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Every persisted artifact version of a run with its provenance,
+    /// name-then-attempt ordered. The name-addressed of-record resolution
+    /// (latest successful version per name) is the caller's projection.
+    async fn artifacts_of_run(&self, run: &RunId) -> Result<Vec<crate::ArtifactRecord>, DbError>;
+}
+
+/// Gates (ADR-0008, ADR-0076 §7): which steps are gates and who may release
+/// them, and each gate wait's open, inputs, note and resolution.
+#[async_trait]
+pub trait GateStore: Send + Sync {
     /// Mark a step as a gate of `kind` (`manual`/`timer`/`external`) — a durable
     /// suspend point that launches no Pod (ADR-0008). For a `timer` gate,
     /// `timer_seconds` is the wait after which the run auto-releases; `None` for
@@ -858,6 +1111,8 @@ pub trait Db: Send + Sync {
     /// with its inputs stored. Ordered by [`PendingGateKey`], those after
     /// `after`, at most `limit`. The org is the Run's tenant org: a Run with
     /// none is in no org's list.
+    ///
+    /// [`PendingGateKey`]: crate::PendingGateKey
     async fn pending_plugin_gates(
         &self,
         org: &str,
@@ -866,561 +1121,13 @@ pub trait Db: Send + Sync {
         limit: u32,
     ) -> Result<Vec<crate::PendingGateWait>, DbError>;
 
-    /// Create the durable [`RunService`] row for a shared service (ADR-0058),
-    /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
-    /// a re-create (crash resume, re-tick) is a no-op, never a second instance.
-    ///
-    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]):
-    /// the leader's service reconcile passes its term; a Rerun creating the
-    /// next Take's rows passes `None`.
-    async fn create_run_service(
-        &self,
-        leader: Option<&LeaderTerm>,
-        run: &RunId,
-        take: i64,
-        name: &str,
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Update a shared service's lifecycle status (and, when launched, its
-    /// executor handle) — the `starting → ready → running → torn-down | failed`
-    /// transition. Unconditional (last-writer-wins); the scheduler owns ordering.
-    ///
-    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]).
-    /// The leader's readiness verdicts pass its term: unconditional, a
-    /// deposed leader's late `Failed` or `Ready` from a stale poll would
-    /// overwrite its successor's. Non-leader teardowns of a settled or
-    /// cancelled Run pass `None` (`TornDown` is the verdict every writer
-    /// reaches there).
-    async fn set_run_service(
-        &self,
-        leader: Option<&LeaderTerm>,
-        run: &RunId,
-        take: i64,
-        name: &str,
-        status: ServiceStatus,
-        handle: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// All shared-service instances of a run, across every Take, name-ordered
-    /// then take-ordered. The scheduler folds these to find the current Take
-    /// (`max(take)`), gate opt-in steps on readiness, and drive teardown.
-    async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError>;
-
-    /// Current status of a run, or `None` if it does not exist.
-    async fn run_status(&self, run: &RunId) -> Result<Option<RunStatus>, DbError>;
-
-    /// How many times `run` has been reopened out of a terminal status (a
-    /// rerun or retry of a settled run); `0` for a run never reopened, or
-    /// unknown. The guarded run-status CAS bumps it in the same write that
-    /// moves the run out of a terminal status
-    /// ([`record_transition`](Db::record_transition),
-    /// [`commit_run_transition`](Db::commit_run_transition)).
-    ///
-    /// Outbox idempotency keys are unique forever, so a status post that
-    /// may recur on one run — the second `Succeeded` after a `Failed` rerun
-    /// — is keyed to this generation (red team A7), and carries it, so the
-    /// forge-status drainer can drop a redelivered post an older generation
-    /// left behind (red team R2-E5). A run transition commits only against
-    /// the generation its caller read ([`commit_run_transition`](Db::commit_run_transition)),
-    /// so the generation a post names is the one its transition happened in.
-    async fn run_reopen_generation(&self, run: &RunId) -> Result<u64, DbError>;
-
-    /// Ids of all non-terminal runs — the work list a converged scheduler
-    /// drives. A run still being created
-    /// ([`begin_run_creation`](Db::begin_run_creation)) is not in it.
-    async fn active_runs(&self) -> Result<Vec<RunId>, DbError>;
-
-    /// The most recent runs (any status), newest first, capped at `limit` — the
-    /// source for the `GET /v1/runs` list view.
-    async fn list_runs(&self, limit: u32) -> Result<Vec<RunSummary>, DbError>;
-
-    /// The most recent runs of one org (`tenant_org`), newest first, capped at
-    /// `limit` — `GET /v1/runs?org=`, the org page's counts. The org filter is
-    /// applied before the `limit`, so the page holds that org's newest runs.
-    async fn list_runs_for_org(&self, org: &str, limit: u32) -> Result<Vec<RunSummary>, DbError>;
-
-    /// The most recent runs for one tenant `(org, project)`, newest first, capped
-    /// at `limit` — the source for a repo's `GET /v1/repos/{org}/{repo}/runs`
-    /// history and the dashboard's per-repo pass/fail chart. `filter` narrows
-    /// it by Environment and by the deploy marker (ADR-0074 §2), applied
-    /// before the `limit`, so a page holds the newest *matching* runs.
-    async fn list_runs_for_tenant(
-        &self,
-        org: &str,
-        project: &str,
-        filter: &RunListFilter,
-        limit: u32,
-    ) -> Result<Vec<RunSummary>, DbError>;
-
-    /// The Projects of `org` whose Runs named `environment` — every Run
-    /// carrying that deploy context, whatever its status — sorted.
-    /// Read from Run history, so it names the Projects whose Pipeline YAML
-    /// named the Environment, including ones no longer eligible for it.
-    async fn projects_with_runs_in(
-        &self,
-        org: &str,
-        environment: &str,
-    ) -> Result<Vec<String>, DbError>;
-
-    /// Record a refused Run creation (ADR-0076).
-    async fn record_refused_run(&self, refused: &crate::RefusedRun) -> Result<(), DbError>;
-
-    /// A Project's refused Run creations, newest first, at most `limit`.
-    async fn refused_runs_for_tenant(
-        &self,
-        org: &str,
-        project: &str,
-        limit: u32,
-    ) -> Result<Vec<crate::RefusedRun>, DbError>;
-
-    /// The run's append-only event log, in append order (the SSE tail source).
-    async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError>;
-
-    /// The first [`EventPayload::Raw`](crate::EventPayload::Raw) event of the
-    /// run whose value holds a `trigger.event` object: the trigger context
-    /// Run creation records, `{ "trigger": { "event": … }, "actor": … }`.
-    /// `None` when the run recorded none. A launch reads it for every Step,
-    /// so a store should read only up to that event, not the whole log; this
-    /// default reads the whole log.
-    async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
-        Ok(self
-            .events(run)
-            .await?
-            .into_iter()
-            .find_map(|e| match e.kind {
-                crate::EventPayload::Raw(v) if v["trigger"]["event"].is_object() => Some(v),
-                _ => None,
-            }))
-    }
-
-    /// Append one row to `stream`'s index, fenced on `writer` (I3): the
-    /// lease of `writer.lease`'s kind **for this stream**, whose resource the
-    /// store derives from the stream id ([`crate::LogLease::resource`]), held
-    /// by `(owner, term)`. In one transaction: that lease row is held `FOR
-    /// SHARE`; the `log_streams` row is locked, or created from the rows
-    /// already stored when missing, unless the run's log was pruned (then
-    /// [`LogAppendError::Closed`]); a stream that is not `open` refuses
-    /// ([`LogAppendError::Closed`]); an `Output` row refuses a unit with no
-    /// `log_units` row, a purged one, or a `values_gen` that is not the
-    /// unit's current generation; the row takes the next `seq` and
-    /// `byte_offset` (a conflict is an error, never dropped); the stream's
-    /// `next_seq`, `byte_len`, `part_start_seq` (after a `source_restarted`
-    /// row) and `state` (`row.then`) are updated. The unit is the one the
-    /// stream belongs to ([`LogStreamId::unit`](crate::LogStreamId::unit)).
-    async fn append_log_row(
-        &self,
-        stream: &crate::LogStreamId,
-        row: &crate::NewLogRow,
-        writer: &crate::LogWriter,
-        now: Timestamp,
-    ) -> Result<LogChunkMeta, crate::LogAppendError>;
-
-    /// Set `stream`'s state to `Complete` or `Closed`, fenced like
-    /// [`append_log_row`](Self::append_log_row). A stream already terminal
-    /// refuses ([`LogAppendError::Closed`](crate::LogAppendError::Closed)).
-    /// Creates the row when missing.
-    async fn set_log_stream_state(
-        &self,
-        stream: &crate::LogStreamId,
-        writer: &crate::LogWriter,
-        state: crate::LogStreamState,
-        now: Timestamp,
-    ) -> Result<(), crate::LogAppendError>;
-
-    /// Start `stream`'s durable final-read budget at `now` if it has not
-    /// started, fenced like [`append_log_row`](Self::append_log_row); returns
-    /// when it started.
-    async fn start_log_final_budget(
-        &self,
-        stream: &crate::LogStreamId,
-        writer: &crate::LogWriter,
-        now: Timestamp,
-    ) -> Result<i64, crate::LogAppendError>;
-
-    /// `stream`'s `log_streams` row, if it has one.
-    async fn log_stream_row(
-        &self,
-        stream: &crate::LogStreamId,
-    ) -> Result<Option<crate::LogStreamRow>, DbError>;
-
-    /// The index rows of one attempt's stream, ordered by `seq`.
-    async fn log_chunks(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Vec<LogChunkMeta>, DbError> {
-        self.log_chunks_from(run, step, attempt, 0).await
-    }
-
-    /// The rows of [`Self::log_chunks`] with `seq >= from_seq`, ordered by
-    /// `seq`. A live log poll reads only the rows it has not seen (git-bug
-    /// 209ef14) instead of the whole index every pass.
-    async fn log_chunks_from(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        from_seq: u64,
-    ) -> Result<Vec<LogChunkMeta>, DbError>;
-
-    /// Write a unit's ledger at launch (I7): in one transaction, upsert its
-    /// `log_units` row (setting `handle` when given) and, with `sealed`,
-    /// insert generation `expected_gen + 1` sealed under that number and
-    /// clear the unit's `revoke_attempted_at` (the new generation's tokens
-    /// are not revoked yet). [`DbError::Conflict`] when the unit's generation is no longer
-    /// `expected_gen` (another launch wrote one; the caller reloads), or
-    /// when the unit is purged. Returns the unit's generation after it.
-    async fn write_log_unit(
-        &self,
-        unit: &crate::LogStreamId,
-        handle: Option<&str>,
-        expected_gen: i64,
-        sealed: Option<&[u8]>,
-        now: Timestamp,
-    ) -> Result<i64, DbError>;
-
-    /// A unit's ledger as stored: its row and every generation present.
-    /// `None`: the unit has no `log_units` row.
-    async fn log_unit_ledger(
-        &self,
-        unit: &crate::LogStreamId,
-    ) -> Result<Option<crate::LogLedgerRows>, DbError>;
-
-    /// The unit whose `log_units.handle` is `handle`; of several (a Pod
-    /// name hash collision), the newest row.
-    async fn log_unit_by_handle(&self, handle: &str)
-        -> Result<Option<crate::LogStreamId>, DbError>;
-
-    /// Record that the unit's process started (first write wins).
-    async fn mark_log_unit_started(
-        &self,
-        unit: &crate::LogStreamId,
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// How many stored ledger generations (`log_unit_values` rows; a purged
-    /// unit has none) do not start with `seal_prefix`: the version byte and
-    /// active key fingerprint every seal under the active master key starts
-    /// with. Key rotation counts them as rows under a non-active key.
-    async fn count_log_values_not_sealed_with(&self, seal_prefix: &[u8]) -> Result<u64, DbError>;
-
-    /// Record that every minted forge token of generation `gen` of `unit`'s
-    /// ledger was revoked (first write wins): it is not revoked again.
-    async fn mark_log_generation_revoked(
-        &self,
-        unit: &crate::LogStreamId,
-        gen: i64,
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Record a failed revocation of `unit`'s tokens by the ledger sweep:
-    /// one more failure, and no retry before
-    /// [`ledger_revoke_backoff_ms`] after
-    /// `now`.
-    async fn record_log_unit_revoke_failure(
-        &self,
-        unit: &crate::LogStreamId,
-        now: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Record that every revocation of the unit's minted tokens succeeded:
-    /// set `revoke_attempted_at` (first write wins) only while every
-    /// generation of its ledger is marked revoked, read in the same
-    /// statement, so a generation written since the caller read the ledger
-    /// leaves the unit unmarked.
-    async fn mark_log_unit_revoked(
-        &self,
-        unit: &crate::LogStreamId,
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Set `settled_at = now` on every unit that has none and is no longer
-    /// running in the store: a step attempt that has an outcome, a shared
-    /// service that is torn down or failed, or any unit of a terminal run.
-    /// Every settle path reaches it, because it reads the settled state
-    /// rather than being called by each path. Returns how many it set.
-    async fn settle_log_units(&self, now: Timestamp) -> Result<u64, DbError>;
-
-    /// Purge a unit's ledger in one transaction, only if its generation is
-    /// still `through_gen`, the one the caller decided on: delete its
-    /// generations and set `purged`. Returns whether it purged. A
-    /// generation written since the decision holds tokens the decision did
-    /// not see, so the unit stays for a later pass; a unit with no row, or
-    /// purged already, is not purged again. A purged unit reads as "not
-    /// ledger-complete".
-    async fn purge_log_unit(
-        &self,
-        unit: &crate::LogStreamId,
-        through_gen: i64,
-    ) -> Result<bool, DbError>;
-
-    /// Record how many streams `unit` has (its main stream and one per
-    /// sidecar service), before its launch writes anything the unit can
-    /// read. A unit whose launch never recorded it has 1.
-    async fn set_log_unit_stream_count(
-        &self,
-        unit: &crate::LogStreamId,
-        count: i32,
-    ) -> Result<(), DbError>;
-
-    /// Whether every stream of `unit` is terminal: `stream_count` of its
-    /// streams (its main stream and its sidecar streams) have a row in
-    /// `complete` or `closed`, and none is `open`. A stream that has stored
-    /// nothing yet has no row, so it is not terminal. `false` for a unit
-    /// with no `log_units` row.
-    async fn log_unit_streams_all_terminal(
-        &self,
-        unit: &crate::LogStreamId,
-    ) -> Result<bool, DbError>;
-
-    /// Units not purged that the purge sweep may purge at `now`: settled
-    /// more than [`LEDGER_SETTLED_KEEP_MS`](crate::LEDGER_SETTLED_KEEP_MS)
-    /// ago, of a run terminal that long, or not running in the store with
-    /// their oldest generation older than `hard_cap_ms`. A step still
-    /// running, or a live shared service, is never returned by age. A unit
-    /// whose revocation is backing off (`revoke_retry_at` after `now`) is
-    /// left out unless it is past the cap. Oldest first: by `settled_at`
-    /// (none first), then `(run, step, attempt)`.
-    async fn log_units_to_purge(
-        &self,
-        now: Timestamp,
-        hard_cap_ms: i64,
-        limit: u32,
-    ) -> Result<Vec<crate::PurgeCandidate>, DbError>;
-
-    /// Units that left `Running` with a stream that is not terminal, so a
-    /// replica reads them once more though no tail of this process saw them
-    /// end, in three legs of at most `limit` each, each resuming after
-    /// `cursor`'s key for it:
-    /// - settled `log_units` rows not purged, of a run not pruned, with
-    ///   fewer than `stream_count` terminal streams (a stream with no row
-    ///   is not terminal);
-    /// - `log_legacy_units` (units running when the ledger was added) that
-    ///   are no longer running;
-    /// - step attempts claimed since [`PENDING_EPOCH_SKEW_MS`](crate::PENDING_EPOCH_SKEW_MS)
-    ///   before the log store's epoch and within
-    ///   [`PENDING_RECENT_WINDOW_MS`](crate::PENDING_RECENT_WINDOW_MS) of
-    ///   `now`, that have an outcome, no `log_units` row, no legacy row,
-    ///   and a main stream that is not terminal.
-    async fn pending_final_reads(
-        &self,
-        now: Timestamp,
-        cursor: &crate::PendingReadCursor,
-        limit: u32,
-    ) -> Result<crate::PendingReads, DbError>;
-
-    /// Forget a unit of `log_legacy_units` once its streams are closed.
-    async fn forget_log_legacy_unit(&self, unit: &crate::LogStreamId) -> Result<(), DbError>;
-
-    /// All step projections of a run (with their attempts) — the DAG snapshot
-    /// the scheduler folds to decide admission and completion.
-    async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
-
-    /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
-    /// unknown step.
-    async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// The step of `run` whose key is `key`, or `None` when no step of that
-    /// run has it. A key of another run's step is `None`.
-    async fn step_by_key(&self, run: &RunId, key: &str) -> Result<Option<StepId>, DbError>;
-
-    /// [`Self::steps_of_run`] for many runs in a fixed number of round trips
-    /// (review fit-F8 / safety S9): each run with steps maps to exactly what
-    /// `steps_of_run` returns for it; a run with none (or unknown) is absent.
-    /// For a read that annotates a list — the polled run lists' waiting gates
-    /// — where one query per run grows with the page.
-    async fn steps_of_runs(
-        &self,
-        runs: &[RunId],
-    ) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError>;
-
-    /// The durable launch spec for a step, or `None` if unset. Stored at run
-    /// creation so a resumed run can re-launch the same step after a crash.
-    async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError>;
-
-    /// Record a run status transition (guarded by optimistic concurrency).
-    async fn record_transition(
-        &self,
-        run: &RunId,
-        from: RunStatus,
-        to: RunStatus,
-    ) -> Result<(), DbError>;
-
-    /// One run transition as ONE commit (review correctness F4, the run-level
-    /// residual of git-bug 586187a): the guarded `from → to` CAS (exactly
-    /// [`record_transition`](Db::record_transition), and ALSO requiring the
-    /// run's [`reopen generation`](Db::run_reopen_generation) still to be
-    /// `generation`, the one the caller read — so a run cancelled, rerun and
-    /// back in `from` between the read and the commit is a
-    /// [`DbError::Conflict`], never a status post or intent keyed to a
-    /// generation it does not belong to: red team R2-E3's ABA at run grain),
-    /// then — only if it won —
-    /// every one of `events` and every one of `outbox` (each idempotent on its
-    /// key, as [`enqueue_outbox`](Db::enqueue_outbox)), in order. All of it
-    /// lands or none of it does: a lost CAS is [`DbError::Conflict`] with
-    /// nothing written; any later failure rolls the CAS back, leaving the run
-    /// in `from` for the caller's re-drive. Separately, a crash after the CAS
-    /// left a terminal run with no `RunTransitioned` and no forge status post,
-    /// and nothing could ever write them: the re-driven CAS conflicts.
-    ///
-    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]):
-    /// every run transition a scheduler leader leg makes passes its term
-    /// (admission is decided against the in-flight caps, which only the
-    /// leader may count on); API and non-leader paths pass `None`.
-    async fn commit_run_transition(
-        &self,
-        leader: Option<&LeaderTerm>,
-        run: &RunId,
-        from: RunStatus,
-        to: RunStatus,
-        generation: u64,
-        events: &[EventKind],
-        outbox: &[OutboxMessage],
-    ) -> Result<(), DbError>;
-
-    /// Record a step status transition (guarded by optimistic concurrency on
-    /// `from`, so a duplicate/stale writer is rejected rather than double-applied).
-    async fn record_step_transition(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        from: StepStatus,
-        to: StepStatus,
-    ) -> Result<(), DbError>;
-
-    /// One step transition as ONE commit (git-bug 586187a): the guarded
-    /// `from → to` CAS (exactly [`record_step_transition`](Db::record_step_transition),
-    /// plus the `frontier` requirement on the step's latest Attempt), then —
-    /// only if it won — `stamp` on its Attempt, every one of `events`, in
-    /// order, and every one of `outbox` (each idempotent on its key, as
-    /// [`enqueue_outbox`](Db::enqueue_outbox)). The outbox carries the
-    /// attempt-scoped teardown intent a cancel or a supersession owes the
-    /// unit this transition abandons (red team A3/A6, R2-E1): written in a
-    /// separate, earlier commit, an intent could outlive a transition that
-    /// then failed — and kill a live attempt of a Run nobody cancelled. All
-    /// of it lands or none of it does:
-    ///
-    /// - the step is no longer in `from`, or its latest Attempt is not what
-    ///   `frontier` names → [`DbError::Conflict`], nothing written (the
-    ///   duplicate/stale finalizer writes no events);
-    /// - any later write fails → an error, and the CAS rolls back with it: the
-    ///   step stays in `from` for the caller's re-drive.
-    ///
-    /// The separate CAS-then-append it replaces could crash in between and
-    /// leave a terminal step with no journal entry — and no re-drive could
-    /// ever write one, because its CAS now conflicts.
-    #[allow(clippy::too_many_arguments)]
-    async fn commit_step_transition(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        from: StepStatus,
-        to: StepStatus,
-        frontier: crate::AttemptFrontier<'_>,
-        stamp: Option<(&AttemptId, &crate::AttemptStamp)>,
-        events: &[EventKind],
-        outbox: &[OutboxMessage],
-    ) -> Result<(), DbError>;
-
-    /// Persist an attempt (idempotent on its id — restart-safe). Serialized
-    /// against [`commit_step_transition`](Db::commit_step_transition) on the
-    /// same step (Postgres: it holds the step row `FOR SHARE`), so a
-    /// transition's [`AttemptFrontier`](crate::AttemptFrontier) check never
-    /// misses an Attempt minted concurrently with its commit.
-    async fn record_attempt(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &Attempt,
-    ) -> Result<(), DbError>;
-
-    /// All attempts of a step, in start order — the retry loop's budget source
-    /// (ADR-0047: every retry consumes the attempt budget).
-    async fn attempts_of_step(&self, run: &RunId, step: &StepId) -> Result<Vec<Attempt>, DbError>;
-
-    /// Record the executor handle an attempt was launched with — the durable
-    /// "launch happened" marker (ADR-0047). Its presence turns a later missing
-    /// backend object into `Lost` (assertion-gated retry on a NEW fence)
-    /// instead of a blind same-fence relaunch, which would make a zombie and a
-    /// retry indistinguishable.
-    async fn set_attempt_handle(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        handle: &str,
-    ) -> Result<(), DbError>;
-
-    /// The stored launch handle of an attempt, or `None` if that attempt was
-    /// never observed launching (crash before the marker → safe to launch:
-    /// the deterministic fence makes it create-or-adopt).
-    async fn attempt_handle(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<String>, DbError>;
-
-    /// Record that the attempt's step process was first seen running at `at`
-    /// (git-bug cfb5edb). The first write wins; later calls change nothing.
-    /// Returns the stored time.
-    async fn mark_attempt_execution_started(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        at: Timestamp,
-    ) -> Result<Timestamp, DbError>;
-
-    /// When the attempt's step process was first seen running, or `None`
-    /// when it has not been yet (or the attempt predates the record).
-    async fn attempt_execution_started(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<Timestamp>, DbError>;
-
-    /// Record the classified failure on a finished attempt (ADR-0047). Also
-    /// stamps the attempt's [`AttemptOutcome::Failed`] outcome, so `failure` and
-    /// `outcome` never diverge. `detail` is the executor's human-readable cause
-    /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
-    /// an operator sees WHY, not just which retry policy applied; `None` writes
-    /// NULL (the class alone is the whole story).
-    async fn set_attempt_failure(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        failure: FailureKind,
-        detail: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt
-    /// (ADR-0056 amendment) — the non-failure outcomes (`Succeeded`,
-    /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](Db::set_attempt_failure)
-    /// does not cover. `Failed` is recorded through `set_attempt_failure` (which
-    /// also carries the classification).
-    async fn set_attempt_outcome(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        outcome: crate::AttemptOutcome,
-    ) -> Result<(), DbError>;
-
-    /// Append one entry to the run's append-only event log.
-    async fn append_event(&self, event: &EventKind) -> Result<(), DbError>;
-
     /// Open gate `step`'s wait (slice b, criterion 3), atomically: with the
     /// step row locked, `None` when the gate is no longer `Pending`; the open
     /// Attempt as-is when its last Attempt is still `Running` (no write);
     /// otherwise mint `a{n+1}` `Running` with `started_at` (clamped to no
     /// later than `at`) and append its `AttemptStarted` at `at` — in one
     /// transaction. The step-row lock is what serialises a mint against a
-    /// concurrent [`resolve_gate_wait`](Db::resolve_gate_wait) or cancel: a
+    /// concurrent [`resolve_gate_wait`](Self::resolve_gate_wait) or cancel: a
     /// mint can never land on a gate that already resolved.
     ///
     /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
@@ -1449,19 +1156,34 @@ pub trait Db: Send + Sync {
         step: &StepId,
         res: &crate::GateResolution,
     ) -> Result<Option<AttemptId>, DbError>;
+}
 
-    /// Close `attempt` with `outcome` only while it is still `Running`, and
-    /// then (same transaction) append `event` when given. Returns whether it
-    /// was closed: `false` means someone else already ended it (a concurrent
-    /// resolve, supersede or cancel), and `event` was NOT appended.
-    async fn close_running_attempt(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        outcome: crate::AttemptOutcome,
-        event: Option<&EventKind>,
-    ) -> Result<bool, DbError>;
+/// The journal: each Run's append-only event log, and the transactional
+/// outbox whose messages are dispatched exactly once.
+#[async_trait]
+pub trait JournalStore: Send + Sync {
+    /// The run's append-only event log, in append order (the SSE tail source).
+    async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError>;
+
+    /// The first [`EventPayload::Raw`](crate::EventPayload::Raw) event of the
+    /// run whose value holds a `trigger.event` object: the trigger context
+    /// Run creation records, `{ "trigger": { "event": … }, "actor": … }`.
+    /// `None` when the run recorded none. A launch reads it for every Step,
+    /// so a store should read only up to that event, not the whole log; this
+    /// default reads the whole log.
+    async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
+        Ok(self
+            .events(run)
+            .await?
+            .into_iter()
+            .find_map(|e| match e.kind {
+                crate::EventPayload::Raw(v) if v["trigger"]["event"].is_object() => Some(v),
+                _ => None,
+            }))
+    }
+
+    /// Append one entry to the run's append-only event log.
+    async fn append_event(&self, event: &EventKind) -> Result<(), DbError>;
 
     /// Enqueue a message on the transactional outbox. Enqueuing the same
     /// `idempotency_key` twice is a no-op (the effect is enqueued exactly once).
@@ -1473,7 +1195,7 @@ pub trait Db: Send + Sync {
     /// (launch intents vs. forge-status posts) never steal each other's work.
     /// Uses `FOR UPDATE SKIP LOCKED` so concurrent drainers get disjoint sets —
     /// no message is handed to two drainers at once. If the owner crashes before
-    /// [`mark_dispatched`](Db::mark_dispatched), the claim expires and the
+    /// [`mark_dispatched`](Self::mark_dispatched), the claim expires and the
     /// message is redelivered (at-least-once); the consumer's fence makes the
     /// duplicate a no-op (ADR-0021).
     async fn claim_outbox(
@@ -1517,6 +1239,23 @@ pub trait Db: Send + Sync {
     /// claimed again but retained for diagnosis.
     async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError>;
 
+    /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
+    /// backlog a stalled driver shows up as).
+    async fn outbox_depth(&self) -> Result<u64, DbError>;
+}
+
+/// Retention (ADR-0050): the sweeps' work lists and deletes for log
+/// indexes, artifacts, webhook deliveries and workspace-CAS roots, and the
+/// pins that hold a Run's Workspace Snapshots past their TTL.
+#[async_trait]
+pub trait RetentionStore: Send + Sync {
+    /// Delete up to `limit` webhook deliveries that arrived before `before`
+    /// and that no try holds (a live lease keeps a delivery), each with
+    /// every outcome recorded for it, in one transaction (ADR-0083 §8).
+    /// Returns how many deliveries were deleted.
+    async fn prune_webhook_deliveries(&self, before: Timestamp, limit: u32)
+        -> Result<u64, DbError>;
+
     /// Runs that still hold log chunks, are TERMINAL, and settled before
     /// `cutoff` — the retention sweeper's work list (ADR-0050). Lifecycle-keyed
     /// by contract: a non-terminal run (including one suspended on a gate for
@@ -1552,34 +1291,6 @@ pub trait Db: Send + Sync {
     /// The second delete of `run`'s bodies is done.
     async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError>;
 
-    /// Current run counts by status token (ADR-0053 metrics gauge).
-    async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
-
-    /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
-    /// backlog a stalled driver shows up as).
-    async fn outbox_depth(&self) -> Result<u64, DbError>;
-
-    /// Persist a step's published artifacts (ADR-0052, keyed per attempt by
-    /// ADR-0056): immutable per `(name, step, attempt)` — a re-drive of the
-    /// SAME attempt overwrites deterministically (same fence, same bytes),
-    /// but a new attempt writes a NEW version and never destroys a prior
-    /// attempt's evidence. `succeeded` records the attempt's verdict so the
-    /// of-record resolution can prefer successful versions.
-    async fn put_artifacts(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        succeeded: bool,
-        artifacts: &[crate::ArtifactMeta],
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Every persisted artifact version of a run with its provenance,
-    /// name-then-attempt ordered. The name-addressed of-record resolution
-    /// (latest successful version per name) is the caller's projection.
-    async fn artifacts_of_run(&self, run: &RunId) -> Result<Vec<crate::ArtifactRecord>, DbError>;
-
     /// Runs that still hold artifacts, are TERMINAL, and settled before
     /// `cutoff` — the artifact class's sweep list (ADR-0050/0052).
     async fn prunable_artifact_runs(
@@ -1598,7 +1309,7 @@ pub trait Db: Send + Sync {
     /// Covers EVERY attempt's snapshot, not just each step's latest
     /// (ADR-0056): an old Take's workspace view must never race the GC.
     ///
-    /// A **pinned** run (ADR-0061 s5 — [`pin_run_snapshots`](Db::pin_run_snapshots))
+    /// A **pinned** run (ADR-0061 s5 — [`pin_run_snapshots`](Self::pin_run_snapshots))
     /// is in the mark set unconditionally, exactly like a non-terminal one. The
     /// pin belongs *here*, in the mark, and never as a filter over the delete
     /// list: a pinned root's whole transitive tree — every shared subtree and
@@ -1631,7 +1342,7 @@ pub trait Db: Send + Sync {
         at: Timestamp,
     ) -> Result<bool, DbError>;
 
-    /// Release a [pin](Db::pin_run_snapshots), returning the Run's snapshots to
+    /// Release a [pin](Self::pin_run_snapshots), returning the Run's snapshots to
     /// the ordinary TTL. Idempotent; `false` when there is no such Run.
     async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError>;
 
@@ -1653,31 +1364,55 @@ pub trait Db: Send + Sync {
     /// inner subtree (its parent still lists it, so its loss is real corruption
     /// to surface rather than a stale reference to drop).
     async fn forget_workspace_root(&self, root: &str) -> Result<u32, DbError>;
+}
 
-    /// Acquire (or renew) a time-bounded lease over a named `resource` (a step
-    /// id, `"scheduler"` leadership, …) for `owner`. Only an expired lease is
-    /// taken over; the returned [`Lease`] names the current holder and its
-    /// term. A takeover increments the term; a renewal keeps it.
-    ///
-    /// A caller that does not hold the lease and finds it live takes no lock
-    /// and never waits: a follower's tick is not slowed by the holder's
-    /// fenced transactions. Only a takeover of an expired lease waits for the
-    /// holder's in-flight fenced transaction (see [`LeaderTerm`]), and only
-    /// briefly: past a short bound it reports the holder unchanged and the
-    /// caller tries again next tick.
-    async fn lease(&self, resource: &str, owner: &str, ttl_ms: i64) -> Result<Lease, DbError>;
+/// The keyed cache (ADR-0065 s1): the `(project, key, dir) → tree_root`
+/// rows a save records and a launch restores from, and the cache scope each
+/// Run reads and writes under.
+#[async_trait]
+pub trait CacheStore: Send + Sync {
+    /// Record one keyed-cache save (ADR-0065 s1): upsert the `(project, key,
+    /// dir) → tree_root` mapping, refreshing `saved_at` and the provenance on
+    /// conflict. **Advisory only**: under replica-local warm + eviction a row
+    /// means "a drain recently saved this tree warm somewhere" — a hint, never
+    /// a promise. Callers treat failures as best-effort (log, never fail the
+    /// step).
+    #[allow(clippy::too_many_arguments)]
+    async fn cache_record(
+        &self,
+        project: &str,
+        key: &str,
+        dir: &str,
+        tree_root: &str,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        now: Timestamp,
+    ) -> Result<(), DbError>;
 
-    /// Give up `owner`'s lease over `resource` at once, so a peer takes it
-    /// over on its next request instead of after the TTL; its takeover
-    /// starts the next term, as any takeover does. A lease `owner` does not
-    /// hold is left alone. For a holder shutting down cleanly.
-    async fn release_lease(&self, resource: &str, owner: &str) -> Result<(), DbError>;
+    /// The `(dir, tree_root)` rows recorded for `(project, key)`, if any —
+    /// the launch-time restore hints. Scoped by project: two tenants can
+    /// never resolve each other's rows (the key itself is also project-salted,
+    /// belt and braces).
+    async fn cache_lookup(
+        &self,
+        project: &str,
+        key: &str,
+    ) -> Result<Vec<(String, String)>, DbError>;
 
-    /// Which of `resources` have a lease that has not expired, by any owner.
-    /// Read only: it takes no lease and waits for no holder. A reader of a
-    /// log asks it for the tail leases of the streams it follows, to tell a
-    /// log still being stored from a whole one.
-    async fn live_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError>;
+    /// Stamp the Run's [`crate::CacheScope`], once at creation, beside the
+    /// origin facts it is derived from. Fixed for the life of the Run, so a
+    /// rerun or retry keys its Cache as the first launch did.
+    async fn set_run_cache_scope(
+        &self,
+        run: &RunId,
+        scope: &crate::CacheScope,
+    ) -> Result<(), DbError>;
+
+    /// The Run's cache scope, or `None` when it has none (no ref and no
+    /// Environment, a Run created before scopes were stored, or an unknown
+    /// Run). A Run with no scope has its Cache off.
+    async fn run_cache_scope(&self, run: &RunId) -> Result<Option<crate::CacheScope>, DbError>;
 }
 
 /// The only source of "now" in the domain. Behind this port a real clock uses

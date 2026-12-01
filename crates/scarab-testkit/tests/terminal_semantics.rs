@@ -9,6 +9,7 @@
 //!   run; gate-suspended time never counts.
 
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
+use scarab_engine::stores::*;
 use scarab_engine::{
     rerun_step, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, OutboxId,
     OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,

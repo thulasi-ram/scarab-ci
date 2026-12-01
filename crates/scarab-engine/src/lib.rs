@@ -29,6 +29,19 @@ pub mod scheduler;
 pub mod schedules;
 mod state_machine;
 
+/// The [`Db`] port and the sub-traits it is made of, to import together:
+/// `use scarab_engine::stores::*;` brings every store method into scope on
+/// a concrete store type.
+pub mod stores {
+    pub use crate::delivery::RunCreationStore;
+    pub use crate::lease::LeaseStore;
+    pub use crate::logstore::LogStore;
+    pub use crate::ports::{
+        AdmissionStore, CacheStore, Db, EvidenceStore, GateStore, JournalStore, RetentionStore,
+        RunFactStore, RunStore, StepStore,
+    };
+}
+
 pub use delivery::{
     DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, DeliveryRunClaim,
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,
@@ -40,16 +53,16 @@ pub use inputs::{
 };
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
-    marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows, LogRowKind, LogStreamId,
-    LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo, MountedValue,
-    MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead, PendingReadCursor,
-    PendingReads, PurgeCandidate, SealedGeneration, LEDGER_SETTLED_KEEP_MS, PENDING_EPOCH_SKEW_MS,
-    PENDING_RECENT_WINDOW_MS,
+    ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,
+    LogRowKind, LogStreamId, LogStreamRow, LogStreamState, LogUnitRow, LogWriter, MountedRepo,
+    MountedValue, MountedValueKind, NewLogRow, NotStoredReason, PendingFinalRead,
+    PendingReadCursor, PendingReads, PurgeCandidate, SealedGeneration,
+    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, LEDGER_SETTLED_KEEP_MS,
+    PENDING_EPOCH_SKEW_MS, PENDING_RECENT_WINDOW_MS,
 };
 pub use ports::{
-    ledger_revoke_backoff_ms, Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef,
-    LogSourceState, RunSettlement, SnapshotRetention, StepLaunch, WorkspaceSnapshots,
-    LEDGER_REVOKE_BACKOFF_MAX_MS, LEDGER_REVOKE_BACKOFF_MS, SCHEDULER_LEASE,
+    Clock, Db, Executor, LogChunks, LogFrom, LogSourceRef, LogSourceState, RunSettlement,
+    SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
 };
 pub use scheduler::{
     cancel_run_request, environment_approval_met, fail_run_creation, gate_approvers,
@@ -495,16 +508,22 @@ impl AttemptOutcome {
 }
 
 /// What a won step transition stamps on one of the step's Attempts, in the
-/// SAME commit as the CAS and its events ([`Db::commit_step_transition`],
+/// SAME commit as the CAS and its events ([`StepStore::commit_step_transition`],
 /// git-bug 586187a). Both keep the terminal-by-intent guard of the
 /// standalone writes: a `Superseded`/`Cancelled` outcome is never
 /// overwritten.
+///
+/// [`StepStore::commit_step_transition`]: crate::stores::StepStore::commit_step_transition
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptStamp {
-    /// As [`Db::set_attempt_outcome`].
+    /// As [`StepStore::set_attempt_outcome`].
+    ///
+    /// [`StepStore::set_attempt_outcome`]: crate::stores::StepStore::set_attempt_outcome
     Outcome(AttemptOutcome),
-    /// As [`Db::set_attempt_failure`]: the classification, its cause, and
+    /// As [`StepStore::set_attempt_failure`]: the classification, its cause, and
     /// the `Failed` outcome together.
+    ///
+    /// [`StepStore::set_attempt_failure`]: crate::stores::StepStore::set_attempt_failure
     Failure {
         kind: FailureKind,
         detail: Option<String>,
@@ -512,7 +531,7 @@ pub enum AttemptStamp {
 }
 
 /// What a step transition's CAS requires of the step's **latest** Attempt,
-/// besides its status ([`Db::commit_step_transition`]).
+/// besides its status ([`StepStore::commit_step_transition`]).
 ///
 /// A status-only CAS is ABA-blind (red team R2-E3): a step read `Running` on
 /// `a1` can be cancelled, rerun and claimed `Running` on `a2` before the
@@ -520,6 +539,8 @@ pub enum AttemptStamp {
 /// tears down, the stale `a1` while `a2` runs on unowned. A transition that
 /// acts on the step's in-flight attempt names the one it read, so a frontier
 /// that moved is a [`DbError::Conflict`] and the caller re-reads.
+///
+/// [`StepStore::commit_step_transition`]: crate::stores::StepStore::commit_step_transition
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptFrontier<'a> {
     /// No requirement: the CAS is on the status alone.
@@ -529,9 +550,11 @@ pub enum AttemptFrontier<'a> {
     Is(Option<&'a AttemptId>),
 }
 
-/// How one gate wait ends — the verdict a [`Db::resolve_gate_wait`] writes in
+/// How one gate wait ends — the verdict a [`GateStore::resolve_gate_wait`] writes in
 /// ONE transaction: the open Attempt closed, the gate step's `Pending →
 /// Succeeded|Failed` CAS, and the events of [`gate_resolution_events`].
+///
+/// [`GateStore::resolve_gate_wait`]: crate::stores::GateStore::resolve_gate_wait
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateResolution {
     /// `true` → the gate step goes `Succeeded`; `false` → `Failed` with

@@ -9,6 +9,7 @@
 //! drained in insertion order, i.e. claim order — step ids sorted).
 
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
     gate_approvers, record_gate_approval, reject_gate, release_gate, rerun_step, retry_step,
     Attempt, AttemptId, AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, FailureKind,

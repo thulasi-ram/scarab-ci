@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Clock, Db, EventPayload, Executor, InfraCondition, RunId,
     StepId, StepRun, StepStatus, Timestamp,

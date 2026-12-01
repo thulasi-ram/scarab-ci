@@ -1,0 +1,565 @@
+//! `impl StepStore for PostgresDb`: steps, their Attempts and their
+//! transitions.
+
+use scarab_engine::stores::StepStore;
+
+use crate::*;
+
+#[async_trait]
+impl StepStore for PostgresDb {
+    async fn claim_ready_steps(
+        &self,
+        leader: &LeaderTerm,
+        limit: u32,
+        mint: MintLaunch<'_>,
+    ) -> Result<Vec<StepRun>, DbError> {
+        // Atomic dequeue: the inner SELECT locks up to `limit` ready rows with
+        // FOR UPDATE SKIP LOCKED (concurrent claimers skip each other's locked
+        // rows), and the outer UPDATE flips them to `running` in the same
+        // statement. After commit the rows are no longer `ready`, so a later
+        // claim cannot hand out the same step — no double-dispatch.
+        //
+        // Leader-only (git-bug aaf4e3e): the fence, the claim and every
+        // claimed step's Attempt, events and launch intent commit together
+        // (git-bug 0f29112), so no step is ever `running` without them.
+        let mut tx = self.begin_fenced(leader).await?;
+        let rows = sqlx::query(
+            "UPDATE step_runs
+             SET status = 'running',
+                 updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE (run_id, step_id) IN (
+                 SELECT run_id, step_id FROM step_runs
+                 WHERE status = 'ready'
+                 ORDER BY created_at, step_id
+                 FOR UPDATE SKIP LOCKED
+                 LIMIT $1
+             )
+             RETURNING run_id, step_id, status, needs, gate_kind, step_key",
+        )
+        .bind(limit as i64)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+        let mut claimed = Vec::with_capacity(rows.len());
+        for r in rows {
+            let run = RunId(r.get::<String, _>("run_id"));
+            let step = StepId(r.get::<String, _>("step_id"));
+            let status = step_status_from_str(r.get::<String, _>("status"))?;
+            let needs = needs_from_value(r.get::<Value, _>("needs"))?;
+            let gate_kind = r.get::<Option<String>, _>("gate_kind");
+            let key = r.get::<String, _>("step_key");
+            let attempts = attempts_on(&mut *tx, &run, &step).await?;
+            let step_run = StepRun {
+                run,
+                step,
+                status,
+                attempts,
+                needs,
+                gate_kind,
+                key: Some(key),
+            };
+            let launch = mint(&step_run)?;
+            insert_attempt(&mut tx, &step_run.run, &step_run.step, &launch.attempt).await?;
+            for event in &launch.events {
+                insert_event(&mut *tx, event).await?;
+            }
+            for msg in &launch.outbox {
+                insert_outbox(&mut *tx, msg).await?;
+            }
+            claimed.push(step_run);
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(claimed)
+    }
+
+    async fn create_step_run(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        spec: Option<&StepSpec>,
+        needs: &[StepId],
+        at: Timestamp,
+    ) -> Result<(), DbError> {
+        let spec_json = spec
+            .map(|s| serde_json::to_value(s).map_err(|e| DbError::Other(e.to_string())))
+            .transpose()?;
+        let needs_json = needs_to_value(needs);
+        // The column's DEFAULT (`scarab_step_key()`, migration 0098) mints
+        // the step's key. Two steps of one run drawing the same 60 bits fails
+        // the unique index; the insert then runs again with a fresh draw.
+        let mut tries = 0;
+        loop {
+            let inserted = sqlx::query(
+                "INSERT INTO step_runs (run_id, step_id, status, spec, needs, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $6)",
+            )
+            .bind(&run.0)
+            .bind(&step.0)
+            .bind(step_status_str(StepStatus::Pending))
+            .bind(&spec_json)
+            .bind(&needs_json)
+            .bind(at.0)
+            .execute(self.pool())
+            .await;
+            match inserted {
+                Ok(_) => return Ok(()),
+                Err(sqlx::Error::Database(d))
+                    if tries < STEP_KEY_TRIES && d.constraint() == Some(STEP_KEY_INDEX) =>
+                {
+                    tries += 1;
+                }
+                Err(e) => return Err(db_err(e)),
+            }
+        }
+    }
+
+    async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError> {
+        let row = sqlx::query("SELECT step_key FROM step_runs WHERE run_id = $1 AND step_id = $2")
+            .bind(&run.0)
+            .bind(&step.0)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|r| r.get::<String, _>("step_key")))
+    }
+
+    async fn step_by_key(&self, run: &RunId, key: &str) -> Result<Option<StepId>, DbError> {
+        let row = sqlx::query("SELECT step_id FROM step_runs WHERE run_id = $1 AND step_key = $2")
+            .bind(&run.0)
+            .bind(key)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|r| StepId(r.get::<String, _>("step_id"))))
+    }
+
+    async fn promote_step(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError> {
+        // One fenced transaction: the CAS takes the step row's lock, the
+        // signature lands only with the promotion, an early return rolls back.
+        let mut tx = self.begin_fenced(leader).await?;
+        let promoted = sqlx::query(
+            "UPDATE step_runs
+             SET status = 'ready', input_signature = $3,
+                 updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE run_id = $1 AND step_id = $2 AND status = 'pending'",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(signature)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if promoted == 0 {
+            return Err(DbError::Conflict);
+        }
+        for event in events {
+            insert_event(&mut *tx, event).await?;
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
+        let rows = sqlx::query(
+            "SELECT step_id, status, needs, gate_kind, step_key FROM step_runs
+             WHERE run_id = $1 ORDER BY step_id",
+        )
+        .bind(&run.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let mut steps = Vec::with_capacity(rows.len());
+        for r in rows {
+            let step = StepId(r.get::<String, _>("step_id"));
+            let status = step_status_from_str(r.get::<String, _>("status"))?;
+            let needs = needs_from_value(r.get::<Value, _>("needs"))?;
+            let gate_kind = r.get::<Option<String>, _>("gate_kind");
+            let key = r.get::<String, _>("step_key");
+            let attempts = self.attempts(run, &step).await?;
+            steps.push(StepRun {
+                run: run.clone(),
+                step,
+                status,
+                attempts,
+                needs,
+                gate_kind,
+                key: Some(key),
+            });
+        }
+        Ok(steps)
+    }
+
+    async fn steps_of_runs(
+        &self,
+        runs: &[RunId],
+    ) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError> {
+        let mut out: std::collections::HashMap<RunId, Vec<StepRun>> =
+            std::collections::HashMap::new();
+        if runs.is_empty() {
+            return Ok(out);
+        }
+        let ids: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
+        // Two queries for the whole page, in `steps_of_run`'s orders: steps by
+        // id, each step's attempts by their `a{n}` number.
+        let rows = sqlx::query(
+            "SELECT run_id, step_id, status, needs, gate_kind, step_key FROM step_runs
+             WHERE run_id = ANY($1) ORDER BY run_id, step_id",
+        )
+        .bind(&ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let attempt_rows = sqlx::query(
+            "SELECT run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome
+             FROM attempts
+             WHERE run_id = ANY($1)
+             ORDER BY run_id, step_id, CAST(substring(attempt_id FROM 2) AS INTEGER)",
+        )
+        .bind(&ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let mut attempts: std::collections::HashMap<(String, String), Vec<Attempt>> =
+            std::collections::HashMap::new();
+        for r in &attempt_rows {
+            attempts
+                .entry((r.get::<String, _>("run_id"), r.get::<String, _>("step_id")))
+                .or_default()
+                .push(attempt_from_row(r)?);
+        }
+        for r in rows {
+            let run = r.get::<String, _>("run_id");
+            let step = r.get::<String, _>("step_id");
+            let status = step_status_from_str(r.get::<String, _>("status"))?;
+            let needs = needs_from_value(r.get::<Value, _>("needs"))?;
+            let gate_kind = r.get::<Option<String>, _>("gate_kind");
+            let key = r.get::<String, _>("step_key");
+            let step_attempts = attempts
+                .remove(&(run.clone(), step.clone()))
+                .unwrap_or_default();
+            out.entry(RunId(run.clone())).or_default().push(StepRun {
+                run: RunId(run),
+                step: StepId(step),
+                status,
+                attempts: step_attempts,
+                needs,
+                gate_kind,
+                key: Some(key),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError> {
+        let row = sqlx::query("SELECT spec FROM step_runs WHERE run_id = $1 AND step_id = $2")
+            .bind(&run.0)
+            .bind(&step.0)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+        match row.and_then(|r| r.get::<Option<Value>, _>("spec")) {
+            Some(v) => Ok(Some(
+                serde_json::from_value(v).map_err(|e| DbError::Other(e.to_string()))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    async fn record_step_transition(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+        to: StepStatus,
+    ) -> Result<(), DbError> {
+        // Optimistic guard, like record_transition: the UPDATE fires only if the
+        // step is still in `from`, so a stale/duplicate finalize is a Conflict.
+        if !cas_step_status(self.pool(), run, step, from, to).await? {
+            return Err(DbError::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn commit_step_transition(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        from: StepStatus,
+        to: StepStatus,
+        frontier: scarab_engine::AttemptFrontier<'_>,
+        stamp: Option<(&AttemptId, &scarab_engine::AttemptStamp)>,
+        events: &[EventKind],
+        outbox: &[OutboxMessage],
+    ) -> Result<(), DbError> {
+        // ONE transaction (git-bug 586187a): the CAS takes the step row's
+        // lock first, so a peer's competing CAS waits and then sees the
+        // committed status (Conflict) — or, if we roll back, the old one. An
+        // early return drops `tx`, which rolls everything back.
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        if !cas_step_status(&mut *tx, run, step, from, to).await? {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(DbError::Conflict);
+        }
+        // The frontier (red team R2-E3), read only now that the CAS holds
+        // the step row: `record_attempt` holds it `FOR SHARE` while it mints,
+        // so an attempt minted concurrently is either visible to this
+        // statement (READ COMMITTED: a fresh snapshot) or minted after this
+        // commit, under the status it writes.
+        if let scarab_engine::AttemptFrontier::Is(expected) = frontier {
+            let latest: Option<String> = sqlx::query_scalar(
+                "SELECT attempt_id FROM attempts
+                 WHERE run_id = $1 AND step_id = $2
+                 ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER) DESC
+                 LIMIT 1",
+            )
+            .bind(&run.0)
+            .bind(&step.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if latest.as_deref() != expected.map(|a| a.0.as_str()) {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(DbError::Conflict);
+            }
+        }
+        match stamp {
+            Some((attempt, scarab_engine::AttemptStamp::Outcome(outcome))) => {
+                update_attempt_outcome(&mut *tx, run, step, attempt, *outcome).await?;
+            }
+            Some((attempt, scarab_engine::AttemptStamp::Failure { kind, detail })) => {
+                update_attempt_failure(&mut *tx, run, step, attempt, *kind, detail.as_deref())
+                    .await?;
+            }
+            None => {}
+        }
+        for event in events {
+            insert_event(&mut *tx, event).await?;
+        }
+        for msg in outbox {
+            insert_outbox(&mut *tx, msg).await?;
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn record_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &Attempt,
+    ) -> Result<(), DbError> {
+        // Idempotent AND non-downgrading on the monotonic attempt id (the
+        // fencing unit). `record_attempt` always mints a FRESH row
+        // (failure=NULL, outcome='running') at launch/adoption; a re-drive
+        // (crash re-adoption, idempotent re-launch) must therefore NEVER
+        // overwrite evidence a later `set_attempt_failure`/`set_attempt_outcome`
+        // already recorded on this id — a `DO UPDATE` would reset a real
+        // Failed/Superseded/Cancelled verdict (and its failure classification)
+        // back to running/NULL: silent evidence loss. The row already holds the
+        // authoritative evidence and nothing in this INSERT legitimately
+        // refreshes (the launch handle is a separate column, written by
+        // `set_attempt_handle`), so keep the existing row untouched.
+        //
+        // The mint holds the step row `FOR SHARE` (see the port): a step
+        // transition's frontier check either sees this attempt or commits
+        // first, so the attempt is minted under the status it wrote.
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        sqlx::query("SELECT 1 FROM step_runs WHERE run_id = $1 AND step_id = $2 FOR SHARE")
+            .bind(&run.0)
+            .bind(&step.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO attempts
+                 (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (run_id, step_id, attempt_id) DO NOTHING",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.id.0)
+        .bind(attempt.started_at.0)
+        .bind(attempt.failure.map(failure_str))
+        .bind(attempt.failure_detail.as_deref())
+        .bind(attempt.outcome.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn attempts_of_step(&self, run: &RunId, step: &StepId) -> Result<Vec<Attempt>, DbError> {
+        self.attempts(run, step).await
+    }
+
+    async fn set_attempt_handle(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &str,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE attempts SET handle = $4
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.0)
+        .bind(handle)
+        .execute(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn attempt_handle(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<String>, DbError> {
+        let row = sqlx::query(
+            "SELECT handle FROM attempts
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.0)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(row.and_then(|r| r.get::<Option<String>, _>("handle")))
+    }
+
+    async fn mark_attempt_execution_started(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        at: Timestamp,
+    ) -> Result<Timestamp, DbError> {
+        // Writes only while the column is NULL, so the poll of a Running
+        // attempt that is already stamped writes no new row version.
+        let row = sqlx::query(
+            "WITH stamped AS (
+                 UPDATE attempts SET execution_started_at = $4
+                 WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3
+                   AND execution_started_at IS NULL
+                 RETURNING execution_started_at
+             )
+             SELECT execution_started_at FROM stamped
+             UNION ALL
+             SELECT execution_started_at FROM attempts
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3
+               AND NOT EXISTS (SELECT 1 FROM stamped)",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.0)
+        .bind(at.0)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(row
+            .and_then(|r| r.get::<Option<i64>, _>("execution_started_at"))
+            .map(Timestamp)
+            .unwrap_or(at))
+    }
+
+    async fn attempt_execution_started(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<Timestamp>, DbError> {
+        let row = sqlx::query(
+            "SELECT execution_started_at FROM attempts
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.0)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(row
+            .and_then(|r| r.get::<Option<i64>, _>("execution_started_at"))
+            .map(Timestamp))
+    }
+
+    async fn set_attempt_failure(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        failure: FailureKind,
+        detail: Option<&str>,
+    ) -> Result<(), DbError> {
+        // Record the classification, the human-readable cause (4cf03d7) and the
+        // `Failed` outcome together so the columns never diverge (ADR-0056
+        // amendment). Defense in depth: never
+        // downgrade a terminal-by-intent outcome — a rerun (`superseded`) or a
+        // run cancel (`cancelled`) tore this attempt down on purpose, and the
+        // self-inflicted `Lost` its dying Pod reports must not clobber that
+        // verdict. Two `IS DISTINCT FROM` clauses (not `NOT IN`) keep NULL/other
+        // outcomes writable — `outcome` is nullable and `NULL NOT IN (…)` is NULL,
+        // which would wrongly refuse the legitimate write to a pre-outcome row.
+        update_attempt_failure(self.pool(), run, step, attempt, failure, detail).await
+    }
+
+    async fn set_attempt_outcome(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        outcome: AttemptOutcome,
+    ) -> Result<(), DbError> {
+        // Defense in depth (mirrors `set_attempt_failure`): a terminal-by-intent
+        // outcome (`superseded` from a rerun, `cancelled` from a run cancel) is
+        // never overwritten — the intentional teardown verdict wins over any later
+        // observation. Setting `Superseded`/`Cancelled` itself is still fine (the
+        // row is `running` at that point). `IS DISTINCT FROM` (not `NOT IN`) keeps
+        // the nullable pre-outcome rows writable.
+        update_attempt_outcome(self.pool(), run, step, attempt, outcome).await
+    }
+
+    async fn close_running_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        outcome: AttemptOutcome,
+        event: Option<&EventKind>,
+    ) -> Result<bool, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let closed = sqlx::query(&format!(
+            "UPDATE attempts SET outcome = $4
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3 AND {ATTEMPT_IS_RUNNING}"
+        ))
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.0)
+        .bind(outcome.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if closed == 0 {
+            return Ok(false);
+        }
+        if let Some(e) = event {
+            insert_event(&mut *tx, e).await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+}

@@ -9,7 +9,8 @@
 
 use std::sync::Arc;
 
-use scarab_engine::{Db, EventPayload, RunId, StepStatus};
+use scarab_engine::stores::*;
+use scarab_engine::{EventPayload, RunId, StepStatus};
 use scarab_forge::{ChangedPaths, Event, PathsUnknown, RepoRef};
 use scarab_server::trigger_run_from_event;
 use scarab_testkit::{FakeClock, FakeForge, InMemoryDb};

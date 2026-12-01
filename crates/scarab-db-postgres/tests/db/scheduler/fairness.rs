@@ -5,7 +5,8 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::{Db, RunId, RunStatus, Scheduler, Timestamp};
+use scarab_engine::stores::*;
+use scarab_engine::{RunId, RunStatus, Scheduler, Timestamp};
 use scarab_testkit::{FakeClock, FakeExecutor};
 
 /// Seed a run (no steps needed — we only exercise admission) in `project` with

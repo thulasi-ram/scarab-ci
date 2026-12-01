@@ -19,9 +19,10 @@ use std::time::Duration;
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, Db, EventPayload, RunId, RunStatus, Scheduler, StepId,
-    StepRun, StepSpec, StepStatus, Timestamp,
+    Attempt, AttemptId, AttemptOutcome, EventPayload, RunId, RunStatus, Scheduler, StepId, StepRun,
+    StepSpec, StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor};
 

@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 
+use scarab_engine::stores::*;
 use scarab_engine::{Db, RunId, StepId};
 use scarab_forge::{Event, RepoRef};
 use scarab_pipeline::{InstalledLibrary, Libraries};

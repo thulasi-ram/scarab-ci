@@ -14,7 +14,7 @@ use tower::ServiceExt;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::Db;
+use scarab_engine::stores::*;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
 use scarab_policy::policy::Policy;
 use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};

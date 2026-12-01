@@ -43,9 +43,11 @@ pub(super) async fn reopen(
 /// Move `run` `from → to` with its `RunTransitioned` — and, when `notify`,
 /// the exactly-once [`RUN_STATUS_CHANGED`] post for external observers (e.g.
 /// forge commit statuses) — as ONE commit
-/// ([`Db::commit_run_transition`]), with any `intents` the transition owes
+/// ([`RunStore::commit_run_transition`]), with any `intents` the transition owes
 /// (a cancel's services teardown). `Conflict` = a peer already moved it, or
 /// the run was reopened since this read its generation — nothing written.
+///
+/// [`RunStore::commit_run_transition`]: crate::stores::RunStore::commit_run_transition
 #[allow(clippy::too_many_arguments)] // the commit's arguments plus the leader fence
 pub(super) async fn commit_run_transition(
     db: &dyn Db,
@@ -60,11 +62,14 @@ pub(super) async fn commit_run_transition(
     commit_run_transition_after(db, leader, run, from, to, now, notify, intents, Vec::new()).await
 }
 
-/// End a run whose creation failed after [`Db::begin_run_creation`]:
+/// End a run whose creation failed after [`RunCreationStore::begin_run_creation`]:
 /// `Pending → Failed`, journalled with [`EventPayload::RunCreationFailed`]
 /// carrying `reason`, and the status post any failed run owes its forge — one
 /// commit. Its creation never finished, so the run never enters
-/// [`Db::active_runs`] and nothing schedules it.
+/// [`RunStore::active_runs`] and nothing schedules it.
+///
+/// [`RunStore::active_runs`]: crate::stores::RunStore::active_runs
+/// [`RunCreationStore::begin_run_creation`]: crate::stores::RunCreationStore::begin_run_creation
 pub async fn fail_run_creation(
     db: &dyn Db,
     run: &RunId,

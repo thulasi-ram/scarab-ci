@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use scarab_engine::stores::*;
 use scarab_engine::{
     AttemptId, Db, LogRowKind, LogStreamId, LogStreamState, NotStoredReason, StepId, Timestamp,
 };

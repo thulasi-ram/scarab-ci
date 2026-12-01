@@ -2,6 +2,7 @@
 //! secrets and its OIDC subject is downgraded to `env/none`, while a trusted
 //! (same-repo) run keeps its secrets and target environment. Hermetic.
 
+use scarab_engine::stores::*;
 use scarab_forge::{Event, RepoRef};
 use scarab_identity::Claims;
 use scarab_secrets::SecretScope;
@@ -98,7 +99,7 @@ fn same_repository_pr() -> Event {
 /// Trigger the same-repository pull request on `forge` and return whether
 /// its one Run was recorded as fork code.
 async fn recorded_fork(forge: &scarab_testkit::FakeForge) -> bool {
-    use scarab_engine::{Db, EventPayload};
+    use scarab_engine::EventPayload;
     let db = scarab_testkit::InMemoryDb::new();
     let outcome = scarab_server::trigger_runs_from_event(
         forge,

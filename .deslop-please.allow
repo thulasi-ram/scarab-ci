@@ -40,13 +40,6 @@ shallow-module scarab_server::auth
 # the handlers and the drivers use them by construction.
 shallow-module scarab_server::state
 
-# The two implementations of the engine's Db port (164 methods): Postgres and
-# the in-memory fake. A trait impl is one block and cannot span files, so each
-# file holds the whole port. Shrinking them means splitting the Db trait, a
-# separate design question.
-long-file crates/scarab-db-postgres/src/db.rs
-long-file crates/scarab-testkit/src/db/store.rs
-
 # Wide directories the owner accepts: grouping the crates or these files
 # further would move paths that every recipe, Docker build and CI job names,
 # for no reader benefit.

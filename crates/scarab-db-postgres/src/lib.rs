@@ -21,14 +21,14 @@ use sqlx::{PgPool, Row};
 use scarab_engine::lease::{LeaderTerm, Lease};
 use scarab_engine::ports::MintLaunch;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, ConcurrencyPolicy, Db, DbError, EventKind, EventPayload,
+    Attempt, AttemptId, AttemptOutcome, ConcurrencyPolicy, DbError, EventKind, EventPayload,
     FailureKind, LogChunkMeta, OutboxId, OutboxMessage, RunId, RunService, RunStatus, RunSummary,
     ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_forge::RegistryError;
 use scarab_project::ProjectError;
 
-/// `impl Db for PostgresDb`: the `Db` port over the pool.
+/// The `Db` port over the pool: one module per sub-trait of `Db`.
 mod db;
 mod delivery;
 /// `EnvironmentGovernanceStore` (ADR-0071 §2, §3, §8): baseline, eligibility,
@@ -86,7 +86,7 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
 /// rebuild an index together, and none drops an index another is building.
 const MIGRATE_LOCK: &str = "scarab:migrate";
 
-/// A Postgres-backed [`Db`]. Always connected: Postgres is mandatory for
+/// A Postgres-backed [`Db`](scarab_engine::Db). Always connected: Postgres is mandatory for
 /// every serving role (ADR-0048) — the unconnected/API-only construction was
 /// deleted, not guarded.
 pub struct PostgresDb {
@@ -455,8 +455,10 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
 // ---------------------------------------------------------------------------
 
 /// The first row of a Run whose creation has begun (`creating = TRUE`):
-/// [`Db::begin_run_creation`], and the `run.create` decision's transaction
+/// [`RunCreationStore::begin_run_creation`], and the `run.create` decision's transaction
 /// (git-bug bbc433e).
+///
+/// [`RunCreationStore::begin_run_creation`]: scarab_engine::stores::RunCreationStore::begin_run_creation
 pub(crate) async fn insert_creating_run<'e, E>(
     executor: E,
     run_id: &str,
@@ -502,7 +504,7 @@ fn run_status_str(s: RunStatus) -> &'static str {
 /// own columns, read in the same statement for the page's rows only.
 ///
 /// - `replaced_by_run`: for a `cancelled` run the newer Run that cancelled
-///   it ([`Db::set_run_superseded_by`]); null for any other run. Not the Run
+///   it ([`AdmissionStore::set_run_superseded_by`]); null for any other run. Not the Run
 ///   a redelivery created in its place (`replaced_by`, ADR-0083 §4).
 /// - `failed_step`, `failed_steps`: for a `failed` or `dead_lettered` run,
 ///   its `failed` steps, the first by the time its row last changed (its
@@ -511,6 +513,8 @@ fn run_status_str(s: RunStatus) -> &'static str {
 ///   governs, the `manual` gates of its stored IR not marked `false` and not
 ///   Fork Run approval gates (an `origin` link of that kind, ADR-0086 §9), as
 ///   `StepSpec::counts_as_environment_approval_gate` counts them.
+///
+/// [`AdmissionStore::set_run_superseded_by`]: scarab_engine::stores::AdmissionStore::set_run_superseded_by
 fn run_summaries_sql(page: &str) -> String {
     let fork = scarab_pipeline::FORK_RUN_APPROVAL_GATE_KIND;
     format!(
@@ -751,8 +755,11 @@ const TERMINAL_STREAMS: &str = "(SELECT count(*) FROM log_streams s
 /// The guarded run-status CAS on any executor: `true` iff the row was in
 /// `from` and is now `to`. Zero rows means a concurrent/duplicate writer
 /// already moved it. Moving a run OUT of a terminal status (a reopen) bumps
-/// its `reopen_generation` ([`Db::run_reopen_generation`]) and clears its
-/// `superseded_by` ([`Db::set_run_superseded_by`]) in the same write.
+/// its `reopen_generation` ([`RunStore::run_reopen_generation`]) and clears its
+/// `superseded_by` ([`AdmissionStore::set_run_superseded_by`]) in the same write.
+///
+/// [`RunStore::run_reopen_generation`]: scarab_engine::stores::RunStore::run_reopen_generation
+/// [`AdmissionStore::set_run_superseded_by`]: scarab_engine::stores::AdmissionStore::set_run_superseded_by
 async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,
@@ -831,8 +838,10 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
     Ok(affected > 0)
 }
 
-/// [`Db::set_attempt_outcome`] on any executor (see it for the
+/// [`StepStore::set_attempt_outcome`] on any executor (see it for the
 /// terminal-by-intent guard).
+///
+/// [`StepStore::set_attempt_outcome`]: scarab_engine::stores::StepStore::set_attempt_outcome
 async fn update_attempt_outcome<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,
@@ -856,8 +865,10 @@ async fn update_attempt_outcome<'e, E: sqlx::PgExecutor<'e>>(
     Ok(())
 }
 
-/// [`Db::set_attempt_failure`] on any executor (see it for the guard and
+/// [`StepStore::set_attempt_failure`] on any executor (see it for the guard and
 /// why failure, cause and outcome move together).
+///
+/// [`StepStore::set_attempt_failure`]: scarab_engine::stores::StepStore::set_attempt_failure
 async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,
@@ -1032,7 +1043,9 @@ fn db_err(e: sqlx::Error) -> DbError {
 
 /// The unique index on a step's key within its run (migration 0098).
 const STEP_KEY_INDEX: &str = "step_runs_run_id_step_key";
-/// How many times [`Db::create_step_run`] draws a new key after a collision.
+/// How many times [`StepStore::create_step_run`] draws a new key after a collision.
+///
+/// [`StepStore::create_step_run`]: scarab_engine::stores::StepStore::create_step_run
 const STEP_KEY_TRIES: u32 = 4;
 
 /// SQLSTATE `lock_not_available`: a lock wait passed `lock_timeout`.

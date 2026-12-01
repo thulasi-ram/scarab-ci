@@ -20,6 +20,7 @@ use tower::ServiceExt;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{ConcurrencyPolicy, Db, RunId};
 use scarab_forge::{Event, RepoRef};
 use scarab_server::{router, trigger_run_from_event, AppState, LogService};

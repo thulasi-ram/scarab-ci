@@ -9,7 +9,7 @@
 //!
 //! Hermetic — a FakeForge serves the in-repo pipeline, InMemoryDb is the store.
 
-use scarab_engine::Db;
+use scarab_engine::stores::*;
 use scarab_forge::{Event, RepoRef};
 use scarab_project::EnvironmentProtectionRules;
 use scarab_server::trigger_run_from_event;

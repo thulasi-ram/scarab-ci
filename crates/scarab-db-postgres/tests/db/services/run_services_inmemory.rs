@@ -3,7 +3,8 @@
 //! `{run, take, name}` keying: idempotent birth, status/handle transitions, and
 //! a fresh instance per Take that never collides with the prior Take's row.
 
-use scarab_engine::{Db, RunId, RunService, ServiceStatus, Timestamp};
+use scarab_engine::stores::*;
+use scarab_engine::{RunId, RunService, ServiceStatus, Timestamp};
 use scarab_testkit::InMemoryDb;
 
 fn svc<'a>(list: &'a [RunService], take: i64, name: &str) -> &'a RunService {

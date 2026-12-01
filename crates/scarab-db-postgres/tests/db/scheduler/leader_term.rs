@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use crate::common::fresh_db;
 use async_trait::async_trait;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Clock, Db, DbError, EventKind, EventPayload, LeaderTerm,
     RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepLaunch, StepRun, StepSpec, StepStatus,

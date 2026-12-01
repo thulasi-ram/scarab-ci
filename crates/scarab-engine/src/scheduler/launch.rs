@@ -193,7 +193,7 @@ impl<'a> Scheduler<'a> {
     ///
     /// A launch can create its unit and still fail (k8s: Pod accepted, then
     /// the Secret upsert failed, or the create response was lost), and a
-    /// replica can die between a launch and [`Db::set_attempt_handle`]. No
+    /// replica can die between a launch and [`StepStore::set_attempt_handle`]. No
     /// handle is durable then, the launch intent is redelivered — and if a
     /// cancel, supersession or finalization landed meanwhile, the redelivery
     /// is refused. Dispatched as-is, the attempt's teardown (which waits out
@@ -205,6 +205,8 @@ impl<'a> Scheduler<'a> {
     /// a pending attempt teardown sees it on its next pass — and a teardown
     /// is owed exactly as for a late launch. When no unit was ever created
     /// this costs one idempotent cancel of a missing unit.
+    ///
+    /// [`StepStore::set_attempt_handle`]: crate::stores::StepStore::set_attempt_handle
     async fn adopt_unit_of_refused_launch(
         &self,
         run: &RunId,

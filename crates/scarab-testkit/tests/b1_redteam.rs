@@ -5,6 +5,7 @@
 //! executor.
 
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
     gate_approvers, record_gate_approval, release_gate, rerun_step, AttemptOutcome, Clock, Db,
     EventKind, Executor, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus,

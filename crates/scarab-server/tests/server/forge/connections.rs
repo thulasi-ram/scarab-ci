@@ -22,7 +22,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use scarab_engine::Db;
+use scarab_engine::stores::*;
 use scarab_forge::{
     ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind, ForgePort, RepoRef,
 };

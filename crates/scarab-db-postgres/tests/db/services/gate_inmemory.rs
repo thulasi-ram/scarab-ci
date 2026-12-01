@@ -2,10 +2,11 @@
 //! fresh-per-Take instancing, and teardown. Driven over the in-memory store +
 //! fakes (no Postgres, no cluster), proving the engine behavior end to end.
 
+use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, Db, EventKind,
-    EventPayload, RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepSpec, StepStatus,
-    Timestamp, EVENT_VERSION,
+    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, EventKind, EventPayload,
+    RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepSpec, StepStatus, Timestamp,
+    EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;

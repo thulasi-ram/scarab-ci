@@ -18,7 +18,8 @@ use tokio::sync::Notify;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::{Db, DeployContext, RunId, Timestamp};
+use scarab_engine::stores::*;
+use scarab_engine::{DeployContext, RunId, Timestamp};
 use scarab_identity::{Role, Scope};
 use scarab_policy::policy::Policy;
 use scarab_policy::store::{NewPolicy, PolicyScope, PolicyStore};

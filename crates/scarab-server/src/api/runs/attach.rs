@@ -239,7 +239,8 @@ pub const WS_PROTOCOL: &str = "scarab.v1";
 #[cfg(test)]
 mod debug_pod_tests {
     use super::{debug_pod_plan, ApiError};
-    use scarab_engine::{Db, RunId, StepId, StepSpec, Timestamp};
+    use scarab_engine::stores::*;
+    use scarab_engine::{RunId, StepId, StepSpec, Timestamp};
     use scarab_testkit::InMemoryDb;
 
     /// The debug Pod starts the image the Step launched with: its stored

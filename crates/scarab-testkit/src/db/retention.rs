@@ -1,0 +1,267 @@
+//! `impl RetentionStore for InMemoryDb`: the retention sweeps' work lists
+//! and deletes, and snapshot pins.
+
+use async_trait::async_trait;
+use scarab_engine::stores::RetentionStore;
+use scarab_engine::{AttemptId, DbError, RunId, StepId, Timestamp};
+
+use super::{mem_stream_row, InMemoryDb};
+
+#[async_trait]
+impl RetentionStore for InMemoryDb {
+    async fn prune_webhook_deliveries(
+        &self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<u64, DbError> {
+        let now = self.store_now();
+        let mut st = self.state.lock().unwrap();
+        let mut gone: Vec<((String, String), i64)> = st
+            .webhook_deliveries
+            .iter()
+            // A delivery a try holds stays (ADR-0083 §8).
+            .filter(|(_, row)| row.at < before.0 && row.try_until.is_none_or(|u| u < now))
+            .map(|(k, row)| (k.clone(), row.at))
+            .collect();
+        gone.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        gone.truncate(limit as usize);
+        for ((forge, id), _) in &gone {
+            st.webhook_deliveries.remove(&(forge.clone(), id.clone()));
+            st.delivery_outcomes
+                .retain(|(_, d, _), (f, _)| !(d == id && f == forge));
+        }
+        Ok(gone.len() as u64)
+    }
+
+    async fn prunable_artifact_runs(
+        &self,
+        cutoff: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        let st = self.state.lock().unwrap();
+        let mut out: Vec<RunId> = st
+            .runs
+            .iter()
+            .filter(|(run, status)| {
+                status.is_terminal()
+                    && st.run_created.get(*run).copied().unwrap_or(Timestamp(0)).0 < cutoff.0
+                    && st.artifacts.keys().any(|(r, _, _, _)| r == *run)
+            })
+            .map(|(run, _)| run.clone())
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
+    async fn delete_artifacts_of_run(&self, run: &RunId) -> Result<(), DbError> {
+        self.state
+            .lock()
+            .unwrap()
+            .artifacts
+            .retain(|(r, _, _, _), _| r != run);
+        Ok(())
+    }
+
+    async fn prunable_log_runs(
+        &self,
+        cutoff: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        let st = self.state.lock().unwrap();
+        let mut out: Vec<RunId> = st
+            .runs
+            .iter()
+            .filter(|(run, status)| {
+                status.is_terminal()
+                    && st.run_created.get(*run).copied().unwrap_or(Timestamp(0)).0 < cutoff.0
+                    && st.logs.keys().any(|(r, _, _)| r == *run)
+            })
+            .map(|(run, _)| run.clone())
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
+    async fn run_settlements(
+        &self,
+        runs: &[RunId],
+    ) -> Result<Vec<scarab_engine::RunSettlement>, DbError> {
+        let st = self.state.lock().unwrap();
+        Ok(runs
+            .iter()
+            .filter_map(|run| {
+                let status = *st.runs.get(run)?;
+                Some(scarab_engine::RunSettlement {
+                    run: run.clone(),
+                    status,
+                    // The fake tracks only creation time; the retention
+                    // sweeps above use it as the settle clock too.
+                    settled_at: st.run_created.get(run).copied().unwrap_or(Timestamp(0)),
+                })
+            })
+            .collect())
+    }
+
+    async fn prune_log_run(&self, run: &RunId, now: Timestamp) -> Result<(), DbError> {
+        let mut st = self.state.lock().unwrap();
+        let keys: Vec<(RunId, StepId, AttemptId)> = st
+            .logs
+            .keys()
+            .filter(|(r, _, _)| r == run)
+            .cloned()
+            .collect();
+        for k in keys {
+            mem_stream_row(&mut st, &k, now);
+        }
+        for ((r, _, _), s) in st.log_streams.iter_mut() {
+            if r == run {
+                s.state = scarab_engine::LogStreamState::Closed;
+                s.pruned = true;
+            }
+        }
+        st.log_unit_values.retain(|(r, _, _), _| r != run);
+        st.log_units.retain(|(r, _, _), _| r != run);
+        st.log_legacy_units.retain(|(r, _, _)| r != run);
+        st.logs.retain(|(r, _, _), _| r != run);
+        st.log_prune_pending.insert(run.clone(), now);
+        Ok(())
+    }
+
+    async fn log_runs_to_redelete(
+        &self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<RunId>, DbError> {
+        let st = self.state.lock().unwrap();
+        let mut out: Vec<RunId> = st
+            .log_prune_pending
+            .iter()
+            .filter(|(_, at)| at.0 < before.0)
+            .map(|(r, _)| r.clone())
+            .collect();
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
+    async fn forget_log_run_redelete(&self, run: &RunId) -> Result<(), DbError> {
+        self.state.lock().unwrap().log_prune_pending.remove(run);
+        Ok(())
+    }
+
+    async fn gc_workspace_roots(
+        &self,
+        terminal_cutoff: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, DbError> {
+        let st = self.state.lock().unwrap();
+        // Third disjunct, matching the Postgres mark query (ADR-0061 s5): a
+        // PINNED run's roots are marked unconditionally, so its whole transitive
+        // tree survives the sweep.
+        let run_live = |run: &RunId| {
+            st.runs.get(run).is_some_and(|status| {
+                !status.is_terminal()
+                    || st.run_created.get(run).copied().unwrap_or(Timestamp(0)).0
+                        >= terminal_cutoff.0
+                    || st.snapshot_pins.contains_key(run)
+            })
+        };
+        // The pair's second half is the root's RECORDING clock — the sweeper's
+        // torn-cold suppression window. The fake keeps no per-row write stamp,
+        // so it reports run creation time, the same clock its TTL arm above
+        // already uses; earliest wins when several runs share a root, matching
+        // the Postgres `MIN` (one old recording proves the flush had time).
+        let recorded = |run: &RunId| st.run_created.get(run).copied().unwrap_or(Timestamp(0));
+        // Latest denorm roots + EVERY attempt's root (ADR-0056): an old
+        // Take's workspace must never race the sweeper.
+        let mut roots: std::collections::BTreeMap<String, Timestamp> =
+            std::collections::BTreeMap::new();
+        let mut note = |root: &String, at: Timestamp| {
+            roots
+                .entry(root.clone())
+                .and_modify(|t| {
+                    if at.0 < t.0 {
+                        *t = at;
+                    }
+                })
+                .or_insert(at);
+        };
+        for ((run, _), rec) in &st.steps {
+            if let Some(root) = &rec.output {
+                if run_live(run) {
+                    note(root, recorded(run));
+                }
+            }
+        }
+        for ((run, _, _), e) in &st.attempt_evidence {
+            if let Some(root) = &e.output {
+                if run_live(run) {
+                    note(root, recorded(run));
+                }
+            }
+        }
+        Ok(roots.into_iter().collect())
+    }
+
+    async fn pin_run_snapshots(
+        &self,
+        run: &RunId,
+        by: Option<&str>,
+        at: Timestamp,
+    ) -> Result<bool, DbError> {
+        let mut st = self.state.lock().unwrap();
+        if !st.runs.contains_key(run) {
+            return Ok(false);
+        }
+        st.snapshot_pins
+            .insert(run.clone(), (by.map(str::to_string), at));
+        Ok(true)
+    }
+
+    async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError> {
+        let mut st = self.state.lock().unwrap();
+        if !st.runs.contains_key(run) {
+            return Ok(false);
+        }
+        st.snapshot_pins.remove(run);
+        Ok(true)
+    }
+
+    async fn run_snapshot_retention(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<scarab_engine::SnapshotRetention>, DbError> {
+        let st = self.state.lock().unwrap();
+        let Some(status) = st.runs.get(run).copied() else {
+            return Ok(None);
+        };
+        let pin = st.snapshot_pins.get(run).cloned();
+        Ok(Some(scarab_engine::SnapshotRetention {
+            terminal: status.is_terminal(),
+            // The fake tracks only creation time, and `gc_workspace_roots` above
+            // already uses it as the TTL clock — so the two agree here too. The
+            // real adapter uses `updated_at` (the settle instant).
+            settled_at: st.run_created.get(run).copied().unwrap_or(Timestamp(0)),
+            pinned_at: pin.as_ref().map(|(_, at)| *at),
+            pinned_by: pin.and_then(|(by, _)| by),
+        }))
+    }
+
+    async fn forget_workspace_root(&self, root: &str) -> Result<u32, DbError> {
+        let mut st = self.state.lock().unwrap();
+        let mut cleared = 0u32;
+        for rec in st.steps.values_mut() {
+            if rec.output.as_deref() == Some(root) {
+                rec.output = None;
+                cleared += 1;
+            }
+        }
+        for e in st.attempt_evidence.values_mut() {
+            if e.output.as_deref() == Some(root) {
+                e.output = None;
+                cleared += 1;
+            }
+        }
+        Ok(cleared)
+    }
+}

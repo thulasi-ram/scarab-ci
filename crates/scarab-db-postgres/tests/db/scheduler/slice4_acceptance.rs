@@ -7,8 +7,9 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
-    release_gate, ConcurrencyPolicy, Db, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
+    release_gate, ConcurrencyPolicy, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus,
     Timestamp,
 };
 use scarab_testkit::{FakeClock, FakeExecutor};

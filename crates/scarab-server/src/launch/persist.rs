@@ -248,7 +248,7 @@ pub(crate) fn concurrency_group_key(
     })
 }
 
-/// End a run creation begun with [`Db::begin_run_creation`]. When every write
+/// End a run creation begun with [`RunCreationStore::begin_run_creation`]. When every write
 /// landed (`written` is `Ok`), make the run schedulable. Otherwise — or when
 /// that last write fails — end the run `Failed` with the error as its reason
 /// ([`scarab_engine::fail_run_creation`]), so a half-written run is never
@@ -258,6 +258,8 @@ pub(crate) fn concurrency_group_key(
 /// `Ok(false)`: the run was ended (the creation sweep) or replaced by a
 /// redelivery while it was being written (ADR-0083 §4), so it is not
 /// created and is left as it is.
+///
+/// [`RunCreationStore::begin_run_creation`]: scarab_engine::stores::RunCreationStore::begin_run_creation
 pub(crate) async fn end_run_creation<E>(
     db: &dyn Db,
     run: &RunId,

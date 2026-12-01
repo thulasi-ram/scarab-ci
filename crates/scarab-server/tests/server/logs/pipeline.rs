@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use scarab_engine::{AttemptId, Db, RunId, StepId};
+use scarab_engine::stores::*;
+use scarab_engine::{AttemptId, RunId, StepId};
 use scarab_server::LogService;
 use scarab_testkit::{InMemoryDb, InMemoryObjectStore};
 

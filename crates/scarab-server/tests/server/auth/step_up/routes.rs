@@ -11,6 +11,7 @@ use axum::response::Response;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use scarab_engine::stores::*;
 use scarab_identity::{Role, Scope};
 use scarab_server::step_up::Class;
 use scarab_server::{route_table, AppState, LogService};
@@ -1131,7 +1132,7 @@ async fn the_debug_shell_needs_a_step_up() {
 /// step by its authored id, not the key.
 #[tokio::test]
 async fn the_debug_shell_through_a_step_key_names_the_step_by_its_id() {
-    use scarab_engine::{Db, RunId, StepId, Timestamp};
+    use scarab_engine::{RunId, StepId, Timestamp};
     let h = harness();
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     let s = h.browser_session(owner("amy")).await;

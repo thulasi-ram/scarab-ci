@@ -7,9 +7,10 @@
 //! unit's main container, or a sidecar `(run, <step>::service-<i>, attempt)`
 //! of its step's unit. Both are named by a [`LogStreamId`].
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, DbError, RunId, StepId};
+use crate::{AttemptId, DbError, LogChunkMeta, RunId, StepId, Timestamp};
 
 /// One stream, or one unit: `(run, step key, attempt)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -617,4 +618,243 @@ mod tests {
         let back: Vec<MountedValue> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![v]);
     }
+}
+
+/// The ledger sweep's wait after a unit's first failed revocation; it
+/// doubles with each failure up to [`LEDGER_REVOKE_BACKOFF_MAX_MS`].
+pub const LEDGER_REVOKE_BACKOFF_MS: i64 = 60 * 1000;
+pub const LEDGER_REVOKE_BACKOFF_MAX_MS: i64 = 3600 * 1000;
+
+/// The wait after `failures` failed revocations of a unit.
+pub fn ledger_revoke_backoff_ms(failures: i32) -> i64 {
+    let doublings = failures.saturating_sub(1).clamp(0, 16) as u32;
+    LEDGER_REVOKE_BACKOFF_MS
+        .saturating_mul(1 << doublings)
+        .min(LEDGER_REVOKE_BACKOFF_MAX_MS)
+}
+
+/// The log store's index: each stream's rows and state, fenced on the
+/// writer's lease, and each unit's sealed ledger of minted values from its
+/// launch until the purge sweep deletes it.
+#[async_trait]
+pub trait LogStore: Send + Sync {
+    /// Append one row to `stream`'s index, fenced on `writer` (I3): the
+    /// lease of `writer.lease`'s kind **for this stream**, whose resource the
+    /// store derives from the stream id ([`crate::LogLease::resource`]), held
+    /// by `(owner, term)`. In one transaction: that lease row is held `FOR
+    /// SHARE`; the `log_streams` row is locked, or created from the rows
+    /// already stored when missing, unless the run's log was pruned (then
+    /// [`LogAppendError::Closed`]); a stream that is not `open` refuses
+    /// ([`LogAppendError::Closed`]); an `Output` row refuses a unit with no
+    /// `log_units` row, a purged one, or a `values_gen` that is not the
+    /// unit's current generation; the row takes the next `seq` and
+    /// `byte_offset` (a conflict is an error, never dropped); the stream's
+    /// `next_seq`, `byte_len`, `part_start_seq` (after a `source_restarted`
+    /// row) and `state` (`row.then`) are updated. The unit is the one the
+    /// stream belongs to ([`LogStreamId::unit`](crate::LogStreamId::unit)).
+    async fn append_log_row(
+        &self,
+        stream: &crate::LogStreamId,
+        row: &crate::NewLogRow,
+        writer: &crate::LogWriter,
+        now: Timestamp,
+    ) -> Result<LogChunkMeta, crate::LogAppendError>;
+
+    /// Set `stream`'s state to `Complete` or `Closed`, fenced like
+    /// [`append_log_row`](Self::append_log_row). A stream already terminal
+    /// refuses ([`LogAppendError::Closed`]).
+    /// Creates the row when missing.
+    async fn set_log_stream_state(
+        &self,
+        stream: &crate::LogStreamId,
+        writer: &crate::LogWriter,
+        state: crate::LogStreamState,
+        now: Timestamp,
+    ) -> Result<(), crate::LogAppendError>;
+
+    /// Start `stream`'s durable final-read budget at `now` if it has not
+    /// started, fenced like [`append_log_row`](Self::append_log_row); returns
+    /// when it started.
+    async fn start_log_final_budget(
+        &self,
+        stream: &crate::LogStreamId,
+        writer: &crate::LogWriter,
+        now: Timestamp,
+    ) -> Result<i64, crate::LogAppendError>;
+
+    /// `stream`'s `log_streams` row, if it has one.
+    async fn log_stream_row(
+        &self,
+        stream: &crate::LogStreamId,
+    ) -> Result<Option<crate::LogStreamRow>, DbError>;
+
+    /// The index rows of one attempt's stream, ordered by `seq`.
+    async fn log_chunks(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Vec<LogChunkMeta>, DbError> {
+        self.log_chunks_from(run, step, attempt, 0).await
+    }
+
+    /// The rows of [`Self::log_chunks`] with `seq >= from_seq`, ordered by
+    /// `seq`. A live log poll reads only the rows it has not seen (git-bug
+    /// 209ef14) instead of the whole index every pass.
+    async fn log_chunks_from(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        from_seq: u64,
+    ) -> Result<Vec<LogChunkMeta>, DbError>;
+
+    /// Write a unit's ledger at launch (I7): in one transaction, upsert its
+    /// `log_units` row (setting `handle` when given) and, with `sealed`,
+    /// insert generation `expected_gen + 1` sealed under that number and
+    /// clear the unit's `revoke_attempted_at` (the new generation's tokens
+    /// are not revoked yet). [`DbError::Conflict`] when the unit's generation is no longer
+    /// `expected_gen` (another launch wrote one; the caller reloads), or
+    /// when the unit is purged. Returns the unit's generation after it.
+    async fn write_log_unit(
+        &self,
+        unit: &crate::LogStreamId,
+        handle: Option<&str>,
+        expected_gen: i64,
+        sealed: Option<&[u8]>,
+        now: Timestamp,
+    ) -> Result<i64, DbError>;
+
+    /// A unit's ledger as stored: its row and every generation present.
+    /// `None`: the unit has no `log_units` row.
+    async fn log_unit_ledger(
+        &self,
+        unit: &crate::LogStreamId,
+    ) -> Result<Option<crate::LogLedgerRows>, DbError>;
+
+    /// The unit whose `log_units.handle` is `handle`; of several (a Pod
+    /// name hash collision), the newest row.
+    async fn log_unit_by_handle(&self, handle: &str)
+        -> Result<Option<crate::LogStreamId>, DbError>;
+
+    /// Record that the unit's process started (first write wins).
+    async fn mark_log_unit_started(
+        &self,
+        unit: &crate::LogStreamId,
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// How many stored ledger generations (`log_unit_values` rows; a purged
+    /// unit has none) do not start with `seal_prefix`: the version byte and
+    /// active key fingerprint every seal under the active master key starts
+    /// with. Key rotation counts them as rows under a non-active key.
+    async fn count_log_values_not_sealed_with(&self, seal_prefix: &[u8]) -> Result<u64, DbError>;
+
+    /// Record that every minted forge token of generation `gen` of `unit`'s
+    /// ledger was revoked (first write wins): it is not revoked again.
+    async fn mark_log_generation_revoked(
+        &self,
+        unit: &crate::LogStreamId,
+        gen: i64,
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Record a failed revocation of `unit`'s tokens by the ledger sweep:
+    /// one more failure, and no retry before
+    /// [`ledger_revoke_backoff_ms`] after
+    /// `now`.
+    async fn record_log_unit_revoke_failure(
+        &self,
+        unit: &crate::LogStreamId,
+        now: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Record that every revocation of the unit's minted tokens succeeded:
+    /// set `revoke_attempted_at` (first write wins) only while every
+    /// generation of its ledger is marked revoked, read in the same
+    /// statement, so a generation written since the caller read the ledger
+    /// leaves the unit unmarked.
+    async fn mark_log_unit_revoked(
+        &self,
+        unit: &crate::LogStreamId,
+        at: Timestamp,
+    ) -> Result<(), DbError>;
+
+    /// Set `settled_at = now` on every unit that has none and is no longer
+    /// running in the store: a step attempt that has an outcome, a shared
+    /// service that is torn down or failed, or any unit of a terminal run.
+    /// Every settle path reaches it, because it reads the settled state
+    /// rather than being called by each path. Returns how many it set.
+    async fn settle_log_units(&self, now: Timestamp) -> Result<u64, DbError>;
+
+    /// Purge a unit's ledger in one transaction, only if its generation is
+    /// still `through_gen`, the one the caller decided on: delete its
+    /// generations and set `purged`. Returns whether it purged. A
+    /// generation written since the decision holds tokens the decision did
+    /// not see, so the unit stays for a later pass; a unit with no row, or
+    /// purged already, is not purged again. A purged unit reads as "not
+    /// ledger-complete".
+    async fn purge_log_unit(
+        &self,
+        unit: &crate::LogStreamId,
+        through_gen: i64,
+    ) -> Result<bool, DbError>;
+
+    /// Record how many streams `unit` has (its main stream and one per
+    /// sidecar service), before its launch writes anything the unit can
+    /// read. A unit whose launch never recorded it has 1.
+    async fn set_log_unit_stream_count(
+        &self,
+        unit: &crate::LogStreamId,
+        count: i32,
+    ) -> Result<(), DbError>;
+
+    /// Whether every stream of `unit` is terminal: `stream_count` of its
+    /// streams (its main stream and its sidecar streams) have a row in
+    /// `complete` or `closed`, and none is `open`. A stream that has stored
+    /// nothing yet has no row, so it is not terminal. `false` for a unit
+    /// with no `log_units` row.
+    async fn log_unit_streams_all_terminal(
+        &self,
+        unit: &crate::LogStreamId,
+    ) -> Result<bool, DbError>;
+
+    /// Units not purged that the purge sweep may purge at `now`: settled
+    /// more than [`LEDGER_SETTLED_KEEP_MS`]
+    /// ago, of a run terminal that long, or not running in the store with
+    /// their oldest generation older than `hard_cap_ms`. A step still
+    /// running, or a live shared service, is never returned by age. A unit
+    /// whose revocation is backing off (`revoke_retry_at` after `now`) is
+    /// left out unless it is past the cap. Oldest first: by `settled_at`
+    /// (none first), then `(run, step, attempt)`.
+    async fn log_units_to_purge(
+        &self,
+        now: Timestamp,
+        hard_cap_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<crate::PurgeCandidate>, DbError>;
+
+    /// Units that left `Running` with a stream that is not terminal, so a
+    /// replica reads them once more though no tail of this process saw them
+    /// end, in three legs of at most `limit` each, each resuming after
+    /// `cursor`'s key for it:
+    /// - settled `log_units` rows not purged, of a run not pruned, with
+    ///   fewer than `stream_count` terminal streams (a stream with no row
+    ///   is not terminal);
+    /// - `log_legacy_units` (units running when the ledger was added) that
+    ///   are no longer running;
+    /// - step attempts claimed since [`PENDING_EPOCH_SKEW_MS`]
+    ///   before the log store's epoch and within
+    ///   [`PENDING_RECENT_WINDOW_MS`] of
+    ///   `now`, that have an outcome, no `log_units` row, no legacy row,
+    ///   and a main stream that is not terminal.
+    async fn pending_final_reads(
+        &self,
+        now: Timestamp,
+        cursor: &crate::PendingReadCursor,
+        limit: u32,
+    ) -> Result<crate::PendingReads, DbError>;
+
+    /// Forget a unit of `log_legacy_units` once its streams are closed.
+    async fn forget_log_legacy_unit(&self, unit: &crate::LogStreamId) -> Result<(), DbError>;
 }

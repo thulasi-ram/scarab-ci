@@ -16,6 +16,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
     cancel_run_request, rerun_step, Db, EventPayload, RunId, Scheduler, StepId, StepSpec,
     StepStatus, Timestamp,

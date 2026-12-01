@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Db, DbError, OutboxId, OutboxMessage, RunId, StepId,
     StepLaunch, StepRun, Timestamp,

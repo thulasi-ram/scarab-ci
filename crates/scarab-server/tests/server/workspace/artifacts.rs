@@ -15,6 +15,7 @@ use tower::ServiceExt;
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecState, FailureClass};
+use scarab_engine::stores::*;
 use scarab_engine::{
     ArtifactMeta, AttemptId, Clock, Db, Executor, RunId, RunStatus, Scheduler, StepId, StepSpec,
     Timestamp,

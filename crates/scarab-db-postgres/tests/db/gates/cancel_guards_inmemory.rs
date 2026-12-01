@@ -9,9 +9,10 @@
 //! #4: an operator-initiated cancel emits `RunCancelRequested { by }` carrying
 //!     the acting principal, distinguishing it from the system auto-cancel.
 
+use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, record_gate_approval, Db, EventPayload, RerunError, RunId, StepId,
-    StepSpec, StepStatus, Timestamp,
+    cancel_run_request, record_gate_approval, EventPayload, RerunError, RunId, StepId, StepSpec,
+    StepStatus, Timestamp,
 };
 use scarab_testkit::{FakeClock, InMemoryDb};
 

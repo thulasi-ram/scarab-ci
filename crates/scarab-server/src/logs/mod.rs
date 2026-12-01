@@ -7,7 +7,7 @@
 //! pure crate.
 //!
 //! **Writes** are fenced (git-bug 511a769): every row is appended through
-//! [`Db::append_log_row`] under the writer's lease for that stream (the
+//! [`LogStore::append_log_row`] under the writer's lease for that stream (the
 //! store derives its resource from the stream id), and an output
 //! row commits only while the ledger generation its bytes were redacted
 //! with is the unit's current one. A body's object key is its content
@@ -20,6 +20,8 @@
 //! with no ledger, or a purged one, is not ledger-complete and its source is
 //! never read. The process keeps a cache of loaded ledgers, evicted after
 //! [`VALUES_TTL`]: the ledger is the source.
+//!
+//! [`LogStore::append_log_row`]: scarab_engine::stores::LogStore::append_log_row
 
 mod redact;
 mod values;

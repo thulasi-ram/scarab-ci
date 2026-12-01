@@ -12,6 +12,7 @@ use tower::ServiceExt;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{Db, DeployContext, RunId, Timestamp};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryObjectStore};
