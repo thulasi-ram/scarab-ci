@@ -2,9 +2,10 @@
 //! (git-bug aaf4e3e): what the store ports take, and what a log stream's
 //! tail lease is built from.
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::Timestamp;
+use crate::{DbError, Timestamp};
 
 /// A time-bounded lease over a work item, used to guarantee single-owner
 /// processing across replicas.
@@ -85,3 +86,34 @@ impl LeaderTerm {
 /// the scheduler's 30 s lease TTL, so a leader stopped inside one loses the
 /// lease within TTL + this bound.
 pub const LEADER_TX_BOUND_MS: u64 = 5_000;
+
+/// Leases: a time-bounded claim by one owner on a named resource, such as
+/// the scheduler's leadership or a log stream's tail. Each takeover starts a
+/// new term, and a holder's writes are fenced on it (see [`LeaderTerm`]).
+#[async_trait]
+pub trait LeaseStore: Send + Sync {
+    /// Acquire (or renew) a time-bounded lease over a named `resource` (a step
+    /// id, `"scheduler"` leadership, …) for `owner`. Only an expired lease is
+    /// taken over; the returned [`Lease`] names the current holder and its
+    /// term. A takeover increments the term; a renewal keeps it.
+    ///
+    /// A caller that does not hold the lease and finds it live takes no lock
+    /// and never waits: a follower's tick is not slowed by the holder's
+    /// fenced transactions. Only a takeover of an expired lease waits for the
+    /// holder's in-flight fenced transaction (see [`LeaderTerm`]), and only
+    /// briefly: past a short bound it reports the holder unchanged and the
+    /// caller tries again next tick.
+    async fn lease(&self, resource: &str, owner: &str, ttl_ms: i64) -> Result<Lease, DbError>;
+
+    /// Give up `owner`'s lease over `resource` at once, so a peer takes it
+    /// over on its next request instead of after the TTL; its takeover
+    /// starts the next term, as any takeover does. A lease `owner` does not
+    /// hold is left alone. For a holder shutting down cleanly.
+    async fn release_lease(&self, resource: &str, owner: &str) -> Result<(), DbError>;
+
+    /// Which of `resources` have a lease that has not expired, by any owner.
+    /// Read only: it takes no lease and waits for no holder. A reader of a
+    /// log asks it for the tail leases of the streams it follows, to tell a
+    /// log still being stored from a whole one.
+    async fn live_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError>;
+}

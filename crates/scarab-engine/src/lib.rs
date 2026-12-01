@@ -29,6 +29,14 @@ pub mod scheduler;
 pub mod schedules;
 mod state_machine;
 
+/// The [`Db`] port and the sub-traits it is made of, to import together:
+/// `use scarab_engine::stores::*;` brings every store method into scope on
+/// a concrete store type.
+pub mod stores {
+    pub use crate::lease::LeaseStore;
+    pub use crate::ports::Db;
+}
+
 pub use delivery::{
     DeliveryOutcome, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, DeliveryRunClaim,
     HeadQuery, HeadScope, OutcomeWrite, RunCreationState, REASON_COMPILE, REASON_NOT_HEAD,

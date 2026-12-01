@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState};
+use scarab_engine::stores::*;
 use scarab_engine::{Db, Timestamp};
 use scarab_forge::ForgePort;
 use scarab_server::LogService;

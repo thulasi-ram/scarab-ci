@@ -9,7 +9,7 @@ pub use crate::executor::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::lease::{LeaderTerm, Lease};
+use crate::lease::{LeaderTerm, LeaseStore};
 use crate::{
     Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, FailureKind, LogChunkMeta, OutboxId,
     OutboxMessage, RunId, RunListFilter, RunService, RunStatus, RunSummary, ServiceStatus, StepId,
@@ -124,7 +124,7 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 #[async_trait]
-pub trait Db: Send + Sync {
+pub trait Db: Send + Sync + LeaseStore {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
     /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
@@ -1653,31 +1653,6 @@ pub trait Db: Send + Sync {
     /// inner subtree (its parent still lists it, so its loss is real corruption
     /// to surface rather than a stale reference to drop).
     async fn forget_workspace_root(&self, root: &str) -> Result<u32, DbError>;
-
-    /// Acquire (or renew) a time-bounded lease over a named `resource` (a step
-    /// id, `"scheduler"` leadership, …) for `owner`. Only an expired lease is
-    /// taken over; the returned [`Lease`] names the current holder and its
-    /// term. A takeover increments the term; a renewal keeps it.
-    ///
-    /// A caller that does not hold the lease and finds it live takes no lock
-    /// and never waits: a follower's tick is not slowed by the holder's
-    /// fenced transactions. Only a takeover of an expired lease waits for the
-    /// holder's in-flight fenced transaction (see [`LeaderTerm`]), and only
-    /// briefly: past a short bound it reports the holder unchanged and the
-    /// caller tries again next tick.
-    async fn lease(&self, resource: &str, owner: &str, ttl_ms: i64) -> Result<Lease, DbError>;
-
-    /// Give up `owner`'s lease over `resource` at once, so a peer takes it
-    /// over on its next request instead of after the TTL; its takeover
-    /// starts the next term, as any takeover does. A lease `owner` does not
-    /// hold is left alone. For a holder shutting down cleanly.
-    async fn release_lease(&self, resource: &str, owner: &str) -> Result<(), DbError>;
-
-    /// Which of `resources` have a lease that has not expired, by any owner.
-    /// Read only: it takes no lease and waits for no holder. A reader of a
-    /// log asks it for the tail leases of the streams it follows, to tell a
-    /// log still being stored from a whole one.
-    async fn live_leases(&self, resources: &[String]) -> Result<Vec<String>, DbError>;
 }
 
 /// The only source of "now" in the domain. Behind this port a real clock uses

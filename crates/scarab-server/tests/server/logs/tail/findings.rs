@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState, Executor, LogChunks, LogFrom};
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Db, ExecError, LogRowKind, LogSourceRef, LogSourceState,
     LogStreamId, LogStreamState, NotStoredReason, RunId, StepId, StepRun, StepSpec, Timestamp,

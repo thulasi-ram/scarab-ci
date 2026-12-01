@@ -28,7 +28,8 @@ use tower::ServiceExt;
 
 use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::PostgresDb;
-use scarab_engine::{Db, EventPayload, RunId};
+use scarab_engine::stores::*;
+use scarab_engine::{EventPayload, RunId};
 use scarab_identity::{
     ApiTokenStore, Binding, BindingOrigin, PrincipalToken, PrincipalTokenKind, RbacStore, Role,
     Scope,
@@ -328,7 +329,7 @@ async fn seed_run(w: &World, org: &str) -> RunId {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let run = RunId(body["id"].as_str().unwrap().to_string());
-    Db::set_run_tenant(&*w.pg, &run, org, "web").await.unwrap();
+    w.pg.set_run_tenant(&run, org, "web").await.unwrap();
     run
 }
 
@@ -481,7 +482,7 @@ async fn cancel_requests(
     pg: &PostgresDb,
     run: &RunId,
 ) -> Vec<(Option<String>, Option<scarab_engine::DelegationTrail>)> {
-    Db::events(pg, run)
+    pg.events(run)
         .await
         .unwrap()
         .into_iter()
