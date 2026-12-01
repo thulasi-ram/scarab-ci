@@ -31,9 +31,10 @@ shallow-module scarab_server::auth
 # than per rule) is a separate change.
 shallow-module scarab_server::govern
 
-# The composition root: AppState's constructor, the accessors the handlers
-# read and the slices it hands each domain. main.rs, the tests and the
-# handlers use them by construction.
+# The state layer: AppState's constructor, the accessors the handlers read
+# and the slices it hands each domain, the step route extractor (RunStep)
+# and the converged driver's health that /livez reads. main.rs, the tests,
+# the handlers and the drivers use them by construction.
 shallow-module scarab_server::state
 
 # The two implementations of the engine's Db port (164 methods): Postgres and

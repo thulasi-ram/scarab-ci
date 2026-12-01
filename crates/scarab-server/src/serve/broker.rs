@@ -7,8 +7,9 @@
 //! It serves identity (`whoami`) and the read proxy over PluginConnections
 //! ([`crate::plugin::broker_proxy`], slice d3). Report ingest went with the
 //! Deployment record (ADR-0074). It also serves the three gate API routes a
-//! plugin that resolves gates calls ([`crate::plugin::gates`], ADR-0076 §7),
-//! at their public API paths, and PluginApi ([`crate::plugin::api`], ADR-0086
+//! plugin that resolves gates calls ([`crate::api::plugin::gates`], ADR-0076 §7),
+//! at their public API paths, and PluginApi ([`crate::plugin::api`], its
+//! middleware [`crate::api::plugin::api`]; ADR-0086
 //! §4): the public API's routes a plugin calls for one caller, each with a
 //! DelegatedCallerHandle.
 //!
@@ -133,7 +134,7 @@ pub fn router_with_journal(state: AppState) -> (Router, Option<broker_proxy::Bro
         );
     // PluginApi (ADR-0086 §4): the public API's own routes and handlers for
     // a Plugin acting for one caller, each call with its installation token
-    // AND a DelegatedCallerHandle ([`crate::plugin::api`]). Only the routes a
+    // AND a DelegatedCallerHandle ([`crate::api::plugin::api`]). Only the routes a
     // handle could name, never the gate routes above. The step-up guard runs
     // inside, as on the public API, so each route's operation is set for
     // `authenticate`. The read proxy's per-installation permits ride in as an
