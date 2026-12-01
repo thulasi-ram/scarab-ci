@@ -438,7 +438,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    be durable on the Depot, so the cache-only label states on the wire
     //    what was always true — the durable copy is the direct cold write.
     // The rerun-widening oracle's OWN handle (git-bug 4afaa3e amendment F1):
-    // same warm + cold legs, but WITHOUT `fall_through_on_warm_error`. The
+    // same warm + cold legs, but with `WarmReadErrors::Propagate`. The
     // Depot answers presence over its warm cache + pack index, so a warm-leg
     // NotFound is definitive — but a warm-leg ERROR (Depot down, rolling,
     // 500ing) must propagate: falling through would consult only LOOSE cold
@@ -451,6 +451,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(scarab_storage::tiered::TieredCas::new(
             Arc::new(client.cache_only_cas()),
             cold_cas.clone(),
+            scarab_storage::tiered::WarmReadErrors::Propagate,
         )) as Arc<dyn scarab_storage::Cas>
     });
     let workspace_cas: Arc<dyn scarab_storage::Cas> = match &depot_client {
@@ -461,10 +462,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                  the object store, direct (ADR-0061 D1.6 reads fall through to cold; drains \
                  are in-Pod into the Depot's packs — ADR-0067, no flush pass)"
             );
-            Arc::new(
-                scarab_storage::tiered::TieredCas::new(Arc::new(client.cache_only_cas()), cold_cas)
-                    .fall_through_on_warm_error(),
-            )
+            Arc::new(scarab_storage::tiered::TieredCas::new(
+                Arc::new(client.cache_only_cas()),
+                cold_cas,
+                scarab_storage::tiered::WarmReadErrors::FallThrough,
+            ))
         }
         // No service configured: the object store IS the whole store. The
         // executor already refuses to launch a step that inherits a workspace in

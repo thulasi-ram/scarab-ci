@@ -257,7 +257,7 @@ scarab_secrets_rows_under_nonactive_key {}
     // the only place a service that is up-but-unreachable-from-here shows up at
     // all.
     {
-        use scarab_storage::tiered;
+        let tier = scarab_storage::tiered::counters();
         out.push_str(&format!(
             "# HELP scarab_workspace_warm_write_failed_total Snapshot writes that reached cold but not the workspace service (durable; a cache miss to come).
 # TYPE scarab_workspace_warm_write_failed_total counter
@@ -269,9 +269,9 @@ scarab_workspace_cold_fallback_total {}
 # TYPE scarab_workspace_warm_read_failed_total counter
 scarab_workspace_warm_read_failed_total {}
 ",
-            tiered::warm_write_failed_total(),
-            tiered::cold_fallback_total(),
-            tiered::warm_read_failed_total(),
+            tier.warm_write_failed,
+            tier.cold_fallback,
+            tier.warm_read_failed,
         ));
     }
 }

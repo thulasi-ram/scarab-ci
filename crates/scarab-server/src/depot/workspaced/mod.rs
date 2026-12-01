@@ -139,7 +139,7 @@ use axum::routing::{get, post};
 use axum::Router;
 
 use scarab_executor_k8s::workspace_token::{self, Fence};
-use scarab_storage::tiered::{TieredCas, TieredObjectStore};
+use scarab_storage::tiered::{TieredCas, TieredObjectStore, WarmReadErrors};
 use scarab_storage::{Cas, ObjectStore, StorageError};
 use scarab_storage_s3::S3Storage;
 use sha2::{Digest, Sha256};
@@ -768,7 +768,11 @@ fn open_state(
     Ok(WorkspaceState {
         // The tiered READ handles: a warm miss falls through to cold —
         // loose legacy objects and pack ranges alike — and backfills.
-        cas: Arc::new(TieredCas::new(warm_cas, cold_cas)),
+        cas: Arc::new(TieredCas::new(
+            warm_cas,
+            cold_cas,
+            WarmReadErrors::Propagate,
+        )),
         objects: Arc::new(TieredObjectStore::new(warm_objects, cold_objects)),
         warm: warm_store,
         cold,

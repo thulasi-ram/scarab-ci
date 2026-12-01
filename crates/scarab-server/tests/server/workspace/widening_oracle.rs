@@ -1,6 +1,6 @@
 //! Amendment F1 of git-bug 4afaa3e: a Depot outage must NEVER be laundered
 //! into "expired". The widening oracle (`CasSnapshots`) answers over a tiered
-//! handle WITHOUT `fall_through_on_warm_error`, so a warm-leg error propagates
+//! handle with `WarmReadErrors::Propagate`, so a warm-leg error propagates
 //! into its "a transient error is not proof of expiry" guard (assume present,
 //! widen nothing) — instead of falling through to a loose-only cold read that
 //! answers a definitive NotFound for content that lives in packs.
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use scarab_engine::{plan_rerun, AttemptId, Db, RunId, StepId, Timestamp, WorkspaceSnapshots};
 use scarab_server::retention::CasSnapshots;
-use scarab_storage::tiered::TieredCas;
+use scarab_storage::tiered::{TieredCas, WarmReadErrors};
 use scarab_storage::{BlobHash, Cas, Snapshot, StorageError, TreeEntry, TreeHash};
 use scarab_testkit::InMemoryDb;
 
@@ -83,7 +83,11 @@ async fn a_depot_outage_never_widens_the_plan_over_the_strict_handle() {
     seed(&db, &run).await;
 
     let (cold, _guard) = empty_cold();
-    let strict: Arc<dyn Cas> = Arc::new(TieredCas::new(Arc::new(DepotDown), cold));
+    let strict: Arc<dyn Cas> = Arc::new(TieredCas::new(
+        Arc::new(DepotDown),
+        cold,
+        WarmReadErrors::Propagate,
+    ));
     let oracle = CasSnapshots(strict);
     let snapshots: &dyn WorkspaceSnapshots = &oracle;
 
@@ -116,8 +120,11 @@ async fn the_fall_through_handle_would_launder_the_same_outage_into_expired() {
     seed(&db, &run).await;
 
     let (cold, _guard) = empty_cold();
-    let fall_through: Arc<dyn Cas> =
-        Arc::new(TieredCas::new(Arc::new(DepotDown), cold).fall_through_on_warm_error());
+    let fall_through: Arc<dyn Cas> = Arc::new(TieredCas::new(
+        Arc::new(DepotDown),
+        cold,
+        WarmReadErrors::FallThrough,
+    ));
     let oracle = CasSnapshots(fall_through);
     let snapshots: &dyn WorkspaceSnapshots = &oracle;
 

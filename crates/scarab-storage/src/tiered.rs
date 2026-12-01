@@ -94,8 +94,7 @@
 //!   HTTP, and cold is the object store the control plane already holds
 //!   credentials for. D1.6 point 2: *control-plane reads fall through to cold*,
 //!   because "a warm miss is slower, never wrong" and going direct crosses no
-//!   trust boundary. Opt in with
-//!   [`fall_through_on_warm_error`](TieredCas::fall_through_on_warm_error), which
+//!   trust boundary. Opt in with [`WarmReadErrors::FallThrough`], which
 //!   is the difference between Browse showing a snapshot and Browse showing 404
 //!   while the service restarts.
 //!
@@ -150,8 +149,7 @@ static WARM_BACKFILL_FAILED: AtomicU64 = AtomicU64::new(0);
 /// and the number that says whether the service is earning its volume.
 static COLD_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 /// Warm reads that failed with something other than `NotFound` and were served
-/// from cold anyway (only possible under
-/// [`fall_through_on_warm_error`](TieredCas::fall_through_on_warm_error)).
+/// from cold anyway (only possible under [`WarmReadErrors::FallThrough`]).
 ///
 /// Separate from [`COLD_FALLBACKS`] on purpose. A cold fallback is ordinary —
 /// it is what a cache miss looks like, and the hit rate is a tuning number. This
@@ -169,30 +167,32 @@ static WARM_READ_FAILED: AtomicU64 = AtomicU64::new(0);
 /// budget is set above what the volume actually holds.
 static WARM_FULL: AtomicU64 = AtomicU64::new(0);
 
-/// Writes that reached cold but not warm, since process start.
-pub fn warm_write_failed_total() -> u64 {
-    WARM_WRITE_FAILED.load(Ordering::Relaxed)
+/// The tiering counters, since process start: what the metrics endpoints
+/// report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TierCounters {
+    /// Writes that reached cold but not warm.
+    pub warm_write_failed: u64,
+    /// Cold reads that could not be re-seeded into warm.
+    pub warm_backfill_failed: u64,
+    /// Reads served from cold because warm did not have them.
+    pub cold_fallback: u64,
+    /// Warm writes that failed because the warm volume is out of space.
+    pub warm_full: u64,
+    /// Warm reads that ERRORED (not merely missed) and were served from cold.
+    /// Non-zero means the workspace service is unreachable or unwell.
+    pub warm_read_failed: u64,
 }
 
-/// Cold reads that could not be re-seeded into warm, since process start.
-pub fn warm_backfill_failed_total() -> u64 {
-    WARM_BACKFILL_FAILED.load(Ordering::Relaxed)
-}
-
-/// Reads served from cold because warm did not have them, since process start.
-pub fn cold_fallback_total() -> u64 {
-    COLD_FALLBACKS.load(Ordering::Relaxed)
-}
-
-/// Warm writes that failed because the warm volume is out of space.
-pub fn warm_full_total() -> u64 {
-    WARM_FULL.load(Ordering::Relaxed)
-}
-
-/// Warm reads that ERRORED (not merely missed) and were served from cold.
-/// Non-zero means the workspace service is unreachable or unwell.
-pub fn warm_read_failed_total() -> u64 {
-    WARM_READ_FAILED.load(Ordering::Relaxed)
+/// The tiering counters now.
+pub fn counters() -> TierCounters {
+    TierCounters {
+        warm_write_failed: WARM_WRITE_FAILED.load(Ordering::Relaxed),
+        warm_backfill_failed: WARM_BACKFILL_FAILED.load(Ordering::Relaxed),
+        cold_fallback: COLD_FALLBACKS.load(Ordering::Relaxed),
+        warm_full: WARM_FULL.load(Ordering::Relaxed),
+        warm_read_failed: WARM_READ_FAILED.load(Ordering::Relaxed),
+    }
 }
 
 /// Does this backend error look like "the disk is full"?
@@ -242,25 +242,22 @@ fn note_warm_write_failure(op: &str, err: &StorageError) {
 pub struct TieredCas {
     warm: Arc<dyn Cas>,
     cold: Arc<dyn Cas>,
-    /// Fall through to cold on **any** warm read error, not only `NotFound`.
-    /// See the module docs: the control plane opts in, the service does not.
-    tolerate_warm_read_errors: bool,
+    /// See the module docs: the control plane falls through, the service
+    /// does not.
+    warm_read_errors: WarmReadErrors,
 }
 
-impl TieredCas {
-    /// `warm` is the workspace service's own volume (in the standard
-    /// deployment, `S3Storage::local(<data dir>)`); `cold` is the configured
-    /// object store.
-    pub fn new(warm: Arc<dyn Cas>, cold: Arc<dyn Cas>) -> Self {
-        Self {
-            warm,
-            cold,
-            tolerate_warm_read_errors: false,
-        }
-    }
-
-    /// Serve reads from cold whenever the **warm tier errors at all** — not just
-    /// when it reports `NotFound` (ADR-0061 D1.6 point 2).
+/// What a [`TieredCas`] does when its warm tier **errors** on a read, as
+/// opposed to reporting `NotFound` (ADR-0061 D1.6 point 2). A `NotFound`
+/// always falls through to cold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmReadErrors {
+    /// The error is the caller's. For the service's own tiering: there, a
+    /// non-`NotFound` warm error means its PersistentVolume is broken, and
+    /// hiding that behind cold would make a corrupt volume look like an empty
+    /// one.
+    Propagate,
+    /// Serve the read from cold whenever the warm tier errors at all.
     ///
     /// For the control plane, where warm is the workspace service over HTTP and
     /// cold is the object store this process already has credentials for. A
@@ -269,18 +266,25 @@ impl TieredCas {
     /// worst it may do is make them slower. Without this, `StorageError::Backend`
     /// from the HTTP adapter would propagate and Browse would 404 a snapshot that
     /// is sitting in object storage.
-    ///
-    /// **Not** for the service's own tiering: there, a non-`NotFound` warm error
-    /// means its PersistentVolume is broken, and hiding that behind cold would
-    /// make a corrupt volume look like an empty one.
-    pub fn fall_through_on_warm_error(mut self) -> Self {
-        self.tolerate_warm_read_errors = true;
-        self
+    FallThrough,
+}
+
+impl TieredCas {
+    /// `warm` is the workspace service's own volume (in the standard
+    /// deployment, `S3Storage::local(<data dir>)`); `cold` is the configured
+    /// object store; `warm_read_errors` says what a warm read error does.
+    pub fn new(warm: Arc<dyn Cas>, cold: Arc<dyn Cas>, warm_read_errors: WarmReadErrors) -> Self {
+        Self {
+            warm,
+            cold,
+            warm_read_errors,
+        }
     }
 
     /// Should this warm read error be treated as "warm does not have it"?
     fn warm_read_miss(&self, err: &StorageError) -> bool {
-        matches!(err, StorageError::NotFound) || self.tolerate_warm_read_errors
+        matches!(err, StorageError::NotFound)
+            || self.warm_read_errors == WarmReadErrors::FallThrough
     }
 
     /// Count (and, when it was a real error, say out loud) that this read is
@@ -513,43 +517,6 @@ impl ObjectStore for TieredObjectStore {
     }
 }
 
-/// Space accounting for the warm tier (ADR-0061 retention: warm is bounded by
-/// **space**, cold by **time**).
-///
-/// **This trait has no implementation, on purpose — and eviction shipped
-/// without one** (git-bug cba7165). The access index it was waiting on turned
-/// out not to need a storage-crate abstraction: the Depot bumps a warm file's
-/// mtime on a hit (coarsely, once per grain), which makes `mtime`
-/// least-recently-**used** rather than least-recently-written, and its sweep
-/// lives beside the routes that own the warm directory
-/// (`scarab-server`'s `workspaced`) rather than behind this port. The trait
-/// stays as the record of the shape considered, in case a second warm-tier
-/// implementation ever needs a shared seam.
-///
-/// Only the warm tier ever implements this. Cold is bounded by time
-/// (ADR-0050's retention TTL + mark-sweep) and never by space.
-#[async_trait]
-pub trait WarmTier: Send + Sync {
-    /// Bytes currently held. Also the source of the
-    /// `scarab_workspace_warm_used_bytes` gauge.
-    async fn used_bytes(&self) -> Result<u64, StorageError>;
-
-    /// Record that these blobs were just read — the access index LRU needs and
-    /// `modified_ms` cannot provide.
-    async fn touch(&self, blobs: &[BlobHash]) -> Result<(), StorageError>;
-
-    /// Least-recently-touched first: `(hash, bytes, last_touch_unix_ms)`.
-    async fn eviction_candidates(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(BlobHash, u64, i64)>, StorageError>;
-
-    /// Drop these blobs from the warm tier, returning the bytes reclaimed.
-    /// Safe by construction: cold still holds them, so an eviction can only
-    /// make a later read slower.
-    async fn evict(&self, blobs: &[BlobHash]) -> Result<u64, StorageError>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +622,7 @@ mod tests {
         let tiered = TieredCas::new(
             Arc::new(FakeCas::default()),
             Arc::new(FakeCas::failing("cold is down")),
+            WarmReadErrors::Propagate,
         );
         assert!(matches!(
             tiered.put_blob(b"hello").await,
@@ -670,16 +638,20 @@ mod tests {
     /// Step — it must be counted and logged.
     #[tokio::test]
     async fn a_warm_write_failure_still_succeeds_and_is_counted() {
-        let before = warm_write_failed_total();
+        let before = counters().warm_write_failed;
         let cold = Arc::new(FakeCas::default());
-        let tiered = TieredCas::new(Arc::new(FakeCas::failing("os error 28")), cold.clone());
+        let tiered = TieredCas::new(
+            Arc::new(FakeCas::failing("os error 28")),
+            cold.clone(),
+            WarmReadErrors::Propagate,
+        );
 
         let hash = tiered.put_blob(b"hello").await.expect("cold accepted it");
         // And the durable tier really does hold it.
         assert_eq!(cold.get_blob(&hash).await.unwrap(), b"hello");
-        assert!(warm_write_failed_total() > before);
+        assert!(counters().warm_write_failed > before);
         // ENOSPC is broken out so an operator has one number to act on.
-        assert!(warm_full_total() > 0);
+        assert!(counters().warm_full > 0);
     }
 
     /// "A miss is slower, never wrong" — and the next read is not a miss.
@@ -693,7 +665,7 @@ mod tests {
             Err(StorageError::NotFound)
         ));
 
-        let tiered = TieredCas::new(warm.clone(), cold.clone());
+        let tiered = TieredCas::new(warm.clone(), cold.clone(), WarmReadErrors::Propagate);
         assert_eq!(tiered.get_blob(&hash).await.unwrap(), b"only in cold");
         // Backfilled: the warm tier can now answer on its own.
         assert_eq!(warm.get_blob(&hash).await.unwrap(), b"only in cold");
@@ -705,7 +677,7 @@ mod tests {
         let cold = Arc::new(FakeCas::default());
         let root = cold.put_tree(vec![entry("a"), entry("b")]).await.unwrap();
 
-        let tiered = TieredCas::new(warm.clone(), cold.clone());
+        let tiered = TieredCas::new(warm.clone(), cold.clone(), WarmReadErrors::Propagate);
         let entries = tiered.tree_entries(&root).await.unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(warm.tree_entries(&root).await.unwrap().len(), 2);
@@ -717,7 +689,11 @@ mod tests {
     async fn a_full_warm_tier_still_serves_every_read() {
         let cold = Arc::new(FakeCas::default());
         let hash = cold.put_blob(b"payload").await.unwrap();
-        let tiered = TieredCas::new(Arc::new(FakeCas::failing("No space left on device")), cold);
+        let tiered = TieredCas::new(
+            Arc::new(FakeCas::failing("No space left on device")),
+            cold,
+            WarmReadErrors::Propagate,
+        );
         assert_eq!(tiered.get_blob(&hash).await.unwrap(), b"payload");
     }
 
@@ -748,7 +724,11 @@ mod tests {
                 Err(StorageError::NotFound)
             }
         }
-        let tiered = TieredCas::new(Arc::new(Corrupt), Arc::new(FakeCas::default()));
+        let tiered = TieredCas::new(
+            Arc::new(Corrupt),
+            Arc::new(FakeCas::default()),
+            WarmReadErrors::Propagate,
+        );
         assert!(matches!(
             tiered.get_blob(&BlobHash("q".into())).await,
             Err(StorageError::HashMismatch)
@@ -768,12 +748,15 @@ mod tests {
 
         // `Unreachable` is what the HTTP adapter produces when the service is
         // down: a `Backend` error on every verb, not a `NotFound`.
-        let tiered =
-            TieredCas::new(Arc::new(Unreachable), cold.clone()).fall_through_on_warm_error();
+        let tiered = TieredCas::new(
+            Arc::new(Unreachable),
+            cold.clone(),
+            WarmReadErrors::FallThrough,
+        );
         assert_eq!(tiered.get_blob(&blob).await.unwrap(), b"in the archive");
         assert_eq!(tiered.tree_entries(&root).await.unwrap().len(), 1);
         // And it is NOT silent: this is a down data plane, not a cache miss.
-        assert!(warm_read_failed_total() > 0);
+        assert!(counters().warm_read_failed > 0);
     }
 
     /// The same error, in the **service's own** tiering, must still be an error:
@@ -783,7 +766,7 @@ mod tests {
     async fn a_broken_warm_volume_is_still_an_error_by_default() {
         let cold = Arc::new(FakeCas::default());
         let blob = cold.put_blob(b"in the archive").await.unwrap();
-        let tiered = TieredCas::new(Arc::new(Unreachable), cold);
+        let tiered = TieredCas::new(Arc::new(Unreachable), cold, WarmReadErrors::Propagate);
         assert!(matches!(
             tiered.get_blob(&blob).await,
             Err(StorageError::Backend(_))

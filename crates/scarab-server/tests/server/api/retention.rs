@@ -576,7 +576,7 @@ async fn cas_gc_skips_a_dangling_root_instead_of_aborting() {
 // (marked − cold listing) is the detector.
 // ---------------------------------------------------------------------------
 
-use scarab_storage::tiered::TieredCas;
+use scarab_storage::tiered::{TieredCas, WarmReadErrors};
 use scarab_storage::{TreeHash, TreeTarget};
 
 /// Seed a SUSPENDED (never-collectable, so always-marked) run whose workspace
@@ -642,8 +642,11 @@ async fn cas_gc_detects_reachable_objects_missing_from_cold_only() {
         Arc::new(scarab_storage_s3::S3Storage::local(warm_dir.path().to_str().unwrap()).unwrap());
     let cold =
         Arc::new(scarab_storage_s3::S3Storage::local(cold_dir.path().to_str().unwrap()).unwrap());
-    let tiered: Arc<dyn Cas> =
-        Arc::new(TieredCas::new(warm.clone(), cold.clone()).fall_through_on_warm_error());
+    let tiered: Arc<dyn Cas> = Arc::new(TieredCas::new(
+        warm.clone(),
+        cold.clone(),
+        WarmReadErrors::FallThrough,
+    ));
     let cold_store: Arc<dyn ObjectStore> = cold.clone();
 
     // Run A: untorn — so provenance has a WRONG root available to name.
@@ -806,8 +809,11 @@ async fn residue_under_a_fresh_root_is_suppressed_not_alarmed() {
         Arc::new(scarab_storage_s3::S3Storage::local(warm_dir.path().to_str().unwrap()).unwrap());
     let cold =
         Arc::new(scarab_storage_s3::S3Storage::local(cold_dir.path().to_str().unwrap()).unwrap());
-    let tiered: Arc<dyn Cas> =
-        Arc::new(TieredCas::new(warm.clone(), cold.clone()).fall_through_on_warm_error());
+    let tiered: Arc<dyn Cas> = Arc::new(TieredCas::new(
+        warm.clone(),
+        cold.clone(),
+        WarmReadErrors::FallThrough,
+    ));
     let cold_store: Arc<dyn ObjectStore> = cold.clone();
 
     let dir = tempfile::tempdir().unwrap();
@@ -896,8 +902,11 @@ async fn residue_gauges_are_zeroed_on_a_non_leader_pass() {
         Arc::new(scarab_storage_s3::S3Storage::local(warm_dir.path().to_str().unwrap()).unwrap());
     let cold =
         Arc::new(scarab_storage_s3::S3Storage::local(cold_dir.path().to_str().unwrap()).unwrap());
-    let tiered: Arc<dyn Cas> =
-        Arc::new(TieredCas::new(warm.clone(), cold.clone()).fall_through_on_warm_error());
+    let tiered: Arc<dyn Cas> = Arc::new(TieredCas::new(
+        warm.clone(),
+        cold.clone(),
+        WarmReadErrors::FallThrough,
+    ));
     let cold_store: Arc<dyn ObjectStore> = cold.clone();
 
     // A real torn state under an aged root, so the LEADER pass reports
@@ -1705,8 +1714,11 @@ async fn torn_fixture(
         Arc::new(scarab_storage_s3::S3Storage::local(warm_dir.path().to_str().unwrap()).unwrap());
     let cold =
         Arc::new(scarab_storage_s3::S3Storage::local(cold_dir.path().to_str().unwrap()).unwrap());
-    let tiered: Arc<dyn Cas> =
-        Arc::new(TieredCas::new(warm.clone(), cold.clone()).fall_through_on_warm_error());
+    let tiered: Arc<dyn Cas> = Arc::new(TieredCas::new(
+        warm.clone(),
+        cold.clone(),
+        WarmReadErrors::FallThrough,
+    ));
     let cold_store: Arc<dyn ObjectStore> = cold.clone();
 
     let dir = tempfile::tempdir().unwrap();
