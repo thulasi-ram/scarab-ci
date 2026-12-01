@@ -123,6 +123,7 @@ pub trait Db:
     + CacheStore
     + GateStore
     + JournalStore
+    + EvidenceStore
 {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
@@ -223,182 +224,8 @@ pub trait Db:
     /// The Steps of a run marked `deploy: true`; empty for an unmarked run.
     async fn deploy_steps_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError>;
 
-    /// Record the output workspace snapshot (CAS merkle-root hash) a step
-    /// produced, so a dependent can materialize it as input (workspace flows
-    /// along `needs` edges — ADR-0029). Attempt-grain evidence (ADR-0056):
-    /// writes the attempt's own immutable copy AND the step's latest-evidence
-    /// denormalization (what dependents consume) atomically, stamping which
-    /// attempt the denormalized row came from.
-    ///
-    /// **Two coordinates, ADR-0061 s8.** `snapshot` is *where the bytes are* —
-    /// the address a dependent materializes. `identity` is *what the bytes are* —
-    /// the mtime-free merkle fold that restart invalidation compares
-    /// (`Executor::output_identity`). `None` for a backend that cannot compute
-    /// one; readers then fall back to the root.
-    ///
-    /// (There used to be a third coordinate, `durability` — ADR-0064 s2's
-    /// per-attempt tier stamp. ADR-0067 part 4 made every successful drain
-    /// durable by construction, so the stamp became a constant and the column
-    /// was dropped rather than kept as ceremony.)
-    async fn set_step_output(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        snapshot: &str,
-        identity: Option<&str>,
-    ) -> Result<(), DbError>;
-
-    /// The output workspace snapshot a step produced, or `None` if it has not
-    /// produced one (or the step is unknown). This is the hot-path
-    /// latest-evidence read (workspace inheritance); per-attempt history is
-    /// [`attempt_output`](Db::attempt_output).
-    async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// The **content identity** of that snapshot (ADR-0061 s8), or `None` if the
-    /// step produced no workspace or the producing backend recorded no identity
-    /// (a pre-0061-s8 row). Latest-evidence read, beside
-    /// [`step_output`](Db::step_output).
-    ///
-    /// A caller comparing snapshots for sameness must use this **falling back to
-    /// the root**, never one or the other alone: the fallback is what keeps an old
-    /// row safe (it cascades where it might have skipped), and using the root when
-    /// an identity exists is the bug `945b1f4` records.
-    async fn step_output_identity(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<Option<String>, DbError>;
-
-    /// A single attempt's output workspace snapshot (ADR-0056) — the evidence
-    /// a Take view reads; never overwritten by a later attempt.
-    async fn attempt_output(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<String>, DbError>;
-
-    /// Record a step's **named results** (ADR-0041) — the typed `name → value`
-    /// map it emitted via the results channel (ADR-0008), captured under the
-    /// fence. Attempt-grain evidence (ADR-0056): writes the attempt's own
-    /// immutable copy AND the step's latest-evidence denormalization (what
-    /// `${{ outputs.<step>.<name> }}` reads) atomically, stamping which
-    /// attempt the denormalized row came from.
-    async fn set_step_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        results: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<(), DbError>;
-
-    /// [`set_step_results`](Db::set_step_results) for results that arrive
-    /// from OUTSIDE the engine — the k8s results-egress sidecar's POST
-    /// (ADR-0042) — written only while `attempt` is the step's **frontier**
-    /// (its latest Attempt) and the step is still `Running`: the window in
-    /// which the engine has not yet read them. Otherwise
-    /// [`DbError::Conflict`], nothing written (review safety S1): a POST that
-    /// lands after the verdict was released — the drain bound of git-bug
-    /// f02588d can release it while the sidecar still retries — or from a
-    /// superseded attempt would overwrite results dependents already
-    /// consumed. The check and the write are one commit.
-    async fn ingest_attempt_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        results: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<(), DbError>;
-
-    /// A step's named results, or an empty map if it emitted none (or is unknown).
-    /// Latest-evidence read; per-attempt history is [`attempt_results`](Db::attempt_results).
-    async fn step_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
-
-    /// A single attempt's named results (ADR-0056) — empty if that attempt
-    /// emitted none. Never overwritten by a later attempt.
-    async fn attempt_results(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
-
-    /// Which attempt produced the step's current latest-evidence row (the
-    /// stamp written by `set_step_output`/`set_step_results`), or `None` if
-    /// the step has produced no evidence yet. The consumption-provenance
-    /// source (ADR-0056): read at a dependent's launch instant.
-    async fn step_evidence_attempt(
-        &self,
-        run: &RunId,
-        step: &StepId,
-    ) -> Result<Option<AttemptId>, DbError>;
-
-    /// Record which upstream attempts this attempt consumed at launch
-    /// (ADR-0056): a map `upstream step id → attempt id`, stamped once when
-    /// the launch spec is resolved. Recorded, not inferred — after a mid-run
-    /// restart the run is a patchwork of attempt generations, and this is the
-    /// durable fact of which generation each step actually built on.
-    async fn set_attempt_consumed(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        consumed: &std::collections::BTreeMap<String, String>,
-    ) -> Result<(), DbError>;
-
-    /// The consumption map recorded at an attempt's launch, or empty if none
-    /// was recorded (no upstream evidence existed, or a pre-ADR-0056 row).
-    async fn attempt_consumed(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<std::collections::BTreeMap<String, String>, DbError>;
-
-    /// Record the ordered upstream steps behind this attempt's workspace
-    /// input roots, as resolved at LAUNCH ([`crate::workspace_input_steps`]
-    /// — the index space of the fetcher's root list). Overwrites: a
-    /// re-driven launch re-resolves, and the last write is what launched.
-    /// Settle resolves a collision sample's root indices against it (git-bug
-    /// b6b8510), never against a settle-time re-derivation.
-    async fn set_attempt_workspace_input_steps(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-        steps: &[StepId],
-    ) -> Result<(), DbError>;
-
-    /// The list [`set_attempt_workspace_input_steps`](Db::set_attempt_workspace_input_steps)
-    /// recorded, or `None` if none was (no workspace inputs, or an attempt
-    /// launched before the column existed).
-    async fn attempt_workspace_input_steps(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        attempt: &AttemptId,
-    ) -> Result<Option<Vec<StepId>>, DbError>;
-
-    /// Record (or clear, with `None`) the **input signature** a step consumed on
-    /// the attempt that is about to run — a deterministic digest of its `needs`'
-    /// output snapshots (see `input_signature`). On a restart, comparing a
-    /// re-armed step's recomputed signature to this stored one is what lets an
-    /// unchanged descendant be skipped rather than re-run (ADR-0027). Clearing it
-    /// (`None`) forces the step to re-run — used for the explicit restart target.
-    async fn set_step_input(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        signature: Option<&str>,
-    ) -> Result<(), DbError>;
-
     /// Admission's promotion of one step (ADR-0027): record the input
-    /// `signature` it will consume ([`set_step_input`](Db::set_step_input))
+    /// `signature` it will consume ([`set_step_input`](EvidenceStore::set_step_input))
     /// and move it `Pending → Ready`, with `events`, as ONE commit. A step no
     /// longer `Pending` is a [`DbError::Conflict`] with nothing written — the
     /// signature never lands without the promotion it belongs to.
@@ -415,25 +242,6 @@ pub trait Db:
         signature: &str,
         events: &[EventKind],
     ) -> Result<(), DbError>;
-
-    /// The input signature a step consumed on its last run, or `None` if it has
-    /// not run (or was cleared to force a re-run, or the step is unknown).
-    async fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
-
-    /// Record a step's **explicit input workspaces** — the subset of its `needs`
-    /// whose output it consumes (ADR-0007). Absent (never set) means implicit-by-
-    /// default (all needs). Used to compute a precise skip-if-unchanged signature.
-    async fn set_step_inputs(
-        &self,
-        run: &RunId,
-        step: &StepId,
-        inputs: &[StepId],
-    ) -> Result<(), DbError>;
-
-    /// A step's explicit input workspaces, or `None` when it inherits all its
-    /// `needs` (the implicit default).
-    async fn step_inputs(&self, run: &RunId, step: &StepId)
-        -> Result<Option<Vec<StepId>>, DbError>;
 
     /// Assign a run to a named concurrency group with a policy (ADR-0011, 0032).
     async fn set_run_concurrency(
@@ -931,6 +739,205 @@ pub trait Db:
 
     /// Current run counts by status token (ADR-0053 metrics gauge).
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
+}
+
+/// Evidence (ADR-0056): what each step and Attempt produced and consumed —
+/// its output snapshot, named results, consumed upstream Attempts, input
+/// signature and inputs, and published artifacts.
+#[async_trait]
+pub trait EvidenceStore: Send + Sync {
+    /// Record the output workspace snapshot (CAS merkle-root hash) a step
+    /// produced, so a dependent can materialize it as input (workspace flows
+    /// along `needs` edges — ADR-0029). Attempt-grain evidence (ADR-0056):
+    /// writes the attempt's own immutable copy AND the step's latest-evidence
+    /// denormalization (what dependents consume) atomically, stamping which
+    /// attempt the denormalized row came from.
+    ///
+    /// **Two coordinates, ADR-0061 s8.** `snapshot` is *where the bytes are* —
+    /// the address a dependent materializes. `identity` is *what the bytes are* —
+    /// the mtime-free merkle fold that restart invalidation compares
+    /// (`Executor::output_identity`). `None` for a backend that cannot compute
+    /// one; readers then fall back to the root.
+    ///
+    /// (There used to be a third coordinate, `durability` — ADR-0064 s2's
+    /// per-attempt tier stamp. ADR-0067 part 4 made every successful drain
+    /// durable by construction, so the stamp became a constant and the column
+    /// was dropped rather than kept as ceremony.)
+    async fn set_step_output(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        snapshot: &str,
+        identity: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// The output workspace snapshot a step produced, or `None` if it has not
+    /// produced one (or the step is unknown). This is the hot-path
+    /// latest-evidence read (workspace inheritance); per-attempt history is
+    /// [`attempt_output`](EvidenceStore::attempt_output).
+    async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// The **content identity** of that snapshot (ADR-0061 s8), or `None` if the
+    /// step produced no workspace or the producing backend recorded no identity
+    /// (a pre-0061-s8 row). Latest-evidence read, beside
+    /// [`step_output`](EvidenceStore::step_output).
+    ///
+    /// A caller comparing snapshots for sameness must use this **falling back to
+    /// the root**, never one or the other alone: the fallback is what keeps an old
+    /// row safe (it cascades where it might have skipped), and using the root when
+    /// an identity exists is the bug `945b1f4` records.
+    async fn step_output_identity(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<String>, DbError>;
+
+    /// A single attempt's output workspace snapshot (ADR-0056) — the evidence
+    /// a Take view reads; never overwritten by a later attempt.
+    async fn attempt_output(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<String>, DbError>;
+
+    /// Record a step's **named results** (ADR-0041) — the typed `name → value`
+    /// map it emitted via the results channel (ADR-0008), captured under the
+    /// fence. Attempt-grain evidence (ADR-0056): writes the attempt's own
+    /// immutable copy AND the step's latest-evidence denormalization (what
+    /// `${{ outputs.<step>.<name> }}` reads) atomically, stamping which
+    /// attempt the denormalized row came from.
+    async fn set_step_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        results: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError>;
+
+    /// [`set_step_results`](EvidenceStore::set_step_results) for results that arrive
+    /// from OUTSIDE the engine — the k8s results-egress sidecar's POST
+    /// (ADR-0042) — written only while `attempt` is the step's **frontier**
+    /// (its latest Attempt) and the step is still `Running`: the window in
+    /// which the engine has not yet read them. Otherwise
+    /// [`DbError::Conflict`], nothing written (review safety S1): a POST that
+    /// lands after the verdict was released — the drain bound of git-bug
+    /// f02588d can release it while the sidecar still retries — or from a
+    /// superseded attempt would overwrite results dependents already
+    /// consumed. The check and the write are one commit.
+    async fn ingest_attempt_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        results: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), DbError>;
+
+    /// A step's named results, or an empty map if it emitted none (or is unknown).
+    /// Latest-evidence read; per-attempt history is [`attempt_results`](EvidenceStore::attempt_results).
+    async fn step_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
+
+    /// A single attempt's named results (ADR-0056) — empty if that attempt
+    /// emitted none. Never overwritten by a later attempt.
+    async fn attempt_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, DbError>;
+
+    /// Which attempt produced the step's current latest-evidence row (the
+    /// stamp written by `set_step_output`/`set_step_results`), or `None` if
+    /// the step has produced no evidence yet. The consumption-provenance
+    /// source (ADR-0056): read at a dependent's launch instant.
+    async fn step_evidence_attempt(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Option<AttemptId>, DbError>;
+
+    /// Record which upstream attempts this attempt consumed at launch
+    /// (ADR-0056): a map `upstream step id → attempt id`, stamped once when
+    /// the launch spec is resolved. Recorded, not inferred — after a mid-run
+    /// restart the run is a patchwork of attempt generations, and this is the
+    /// durable fact of which generation each step actually built on.
+    async fn set_attempt_consumed(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        consumed: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), DbError>;
+
+    /// The consumption map recorded at an attempt's launch, or empty if none
+    /// was recorded (no upstream evidence existed, or a pre-ADR-0056 row).
+    async fn attempt_consumed(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<std::collections::BTreeMap<String, String>, DbError>;
+
+    /// Record the ordered upstream steps behind this attempt's workspace
+    /// input roots, as resolved at LAUNCH ([`crate::workspace_input_steps`]
+    /// — the index space of the fetcher's root list). Overwrites: a
+    /// re-driven launch re-resolves, and the last write is what launched.
+    /// Settle resolves a collision sample's root indices against it (git-bug
+    /// b6b8510), never against a settle-time re-derivation.
+    async fn set_attempt_workspace_input_steps(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        steps: &[StepId],
+    ) -> Result<(), DbError>;
+
+    /// The list [`set_attempt_workspace_input_steps`](EvidenceStore::set_attempt_workspace_input_steps)
+    /// recorded, or `None` if none was (no workspace inputs, or an attempt
+    /// launched before the column existed).
+    async fn attempt_workspace_input_steps(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+    ) -> Result<Option<Vec<StepId>>, DbError>;
+
+    /// Record (or clear, with `None`) the **input signature** a step consumed on
+    /// the attempt that is about to run — a deterministic digest of its `needs`'
+    /// output snapshots (see `input_signature`). On a restart, comparing a
+    /// re-armed step's recomputed signature to this stored one is what lets an
+    /// unchanged descendant be skipped rather than re-run (ADR-0027). Clearing it
+    /// (`None`) forces the step to re-run — used for the explicit restart target.
+    async fn set_step_input(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        signature: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    /// The input signature a step consumed on its last run, or `None` if it has
+    /// not run (or was cleared to force a re-run, or the step is unknown).
+    async fn step_input(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
+
+    /// Record a step's **explicit input workspaces** — the subset of its `needs`
+    /// whose output it consumes (ADR-0007). Absent (never set) means implicit-by-
+    /// default (all needs). Used to compute a precise skip-if-unchanged signature.
+    async fn set_step_inputs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        inputs: &[StepId],
+    ) -> Result<(), DbError>;
+
+    /// A step's explicit input workspaces, or `None` when it inherits all its
+    /// `needs` (the implicit default).
+    async fn step_inputs(&self, run: &RunId, step: &StepId)
+        -> Result<Option<Vec<StepId>>, DbError>;
 
     /// Persist a step's published artifacts (ADR-0052, keyed per attempt by
     /// ADR-0056): immutable per `(name, step, attempt)` — a re-drive of the

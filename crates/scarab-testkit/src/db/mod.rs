@@ -18,6 +18,7 @@ use crate::clock::FakeClock;
 
 mod cache;
 mod connections;
+mod evidence;
 mod gates;
 mod journal;
 mod leases;

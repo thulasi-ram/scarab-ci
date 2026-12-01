@@ -38,6 +38,7 @@ pub mod stores {
     pub use crate::logstore::LogStore;
     pub use crate::ports::CacheStore;
     pub use crate::ports::Db;
+    pub use crate::ports::EvidenceStore;
     pub use crate::ports::GateStore;
     pub use crate::ports::JournalStore;
     pub use crate::ports::RetentionStore;
