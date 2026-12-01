@@ -2,11 +2,13 @@
 //! waiting for a decision, and the gates rejected or expired recently,
 //! across every org the caller may read.
 //!
-//! - `GET /v1/gates/waiting`: the open waits of the gates a person decides
-//!   ([`WAITING_KINDS`]: `manual` gates, Environment and Fork Run approval
-//!   gates among them). Timer, external and plugin gates wait on a clock, an
-//!   outside system or a plugin; a person may still reject one from its
-//!   Run's page.
+//! - `GET /v1/gates/waiting`: the open waits of `manual` gates
+//!   ([`WAITING_KINDS`]: Environment and Fork Run approval gates among
+//!   them) that wait on the caller's approval: the caller may approve the
+//!   wait, by the rules the approve route applies
+//!   ([`ApprovalRule::awaits`]). A gate the caller may only reject, and a
+//!   timer, external or plugin gate (which waits on a clock, an outside
+//!   system or a plugin), stays on its Run's page.
 //! - `GET /v1/gates/failed?since=`: the gate waits that failed in a window
 //!   of at most 30 days and are listed ([`listed_failure`]): the ones a
 //!   person rejected, from a session or through a token or plugin
@@ -26,7 +28,10 @@
 //! it, and page it by a cursor: the totals are for the whole list, and a
 //! page is never short because rows the caller may not read were skipped.
 //! The operation is `run.read`, so an API token and a plugin acting for its
-//! caller (PluginApi) may read them.
+//! caller (PluginApi) may read them. A token's waiting list is its person's,
+//! narrowed by the token's scope: it lists what waits on the person, who
+//! approves in a browser or confirms the token's request, whatever the
+//! token itself may do.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
@@ -47,7 +52,7 @@ use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;
 use crate::base::people;
-use crate::govern::gate_release::GateRelease;
+use crate::govern::gate_release::{is_environment_approval_gate, ApprovalRule, GateRelease};
 use crate::state::AppState;
 
 /// The page size when none is asked for, and the most a page holds.
@@ -67,8 +72,6 @@ pub const FAILED_DEFAULT_WINDOW_MS: i64 = 7 * DAY_MS;
 pub const FAILED_MAX_WINDOW_MS: i64 = 30 * DAY_MS;
 
 /// The gate kinds the waiting list holds: the ones a person approves.
-/// Adding `timer`, `external` and `plugin` lists every gate a person may
-/// reject.
 const WAITING_KINDS: &[&str] = &["manual"];
 
 /// How a listed failed gate ended: `rejected` by a person, or `expired`.
@@ -161,18 +164,15 @@ impl GateRunDto {
     }
 }
 
-/// The approvals of a waiting approval gate's current wait.
+/// The approvals of a waiting gate's current wait.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GateApprovalsDto {
-    /// How many people have approved.
+    /// How many approvals count so far: on an Environment approval gate,
+    /// its approvers' only.
     pub given: u32,
     /// How many must: 1 for a plain or Fork Run approval gate, the
-    /// Environment's rules for an Environment approval gate. Absent when
-    /// the Environment's rules cannot be resolved (the gate is held).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub needed: Option<u32>,
-    /// The viewer is among those who approved.
-    pub by_viewer: bool,
+    /// Environment's rules for an Environment approval gate.
+    pub needed: u32,
 }
 
 /// The plugin a plugin gate waits on.
@@ -182,7 +182,7 @@ pub struct GatePluginDto {
     pub name: String,
 }
 
-/// One gate waiting for a decision.
+/// One gate waiting on the caller's approval.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GateWaitDto {
     #[serde(flatten)]
@@ -202,14 +202,8 @@ pub struct GateWaitDto {
     /// When the wait expires and fails the gate (Unix ms), if it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
-    /// The viewer's role in the repository lets them approve or reject
-    /// gates. An Environment approval gate's approval also needs the viewer
-    /// among its approvers; a rejection does not.
-    pub can_act: bool,
-    /// The approvals so far, for a `manual`, `environment_approval` or
-    /// `fork_approval` gate.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub approvals: Option<GateApprovalsDto>,
+    /// The approvals so far, and how many release the gate.
+    pub approvals: GateApprovalsDto,
     /// A Fork Run approval gate's Run's author: who opened the pull request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_author: Option<String>,
@@ -221,7 +215,8 @@ pub struct GateWaitDto {
     pub gate_note: Option<GateNoteDto>,
 }
 
-/// A page of waiting gates, newest wait first.
+/// A page of the gates waiting on the caller's approval, newest wait
+/// first.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GateWaitsPage {
     pub gates: Vec<GateWaitDto>,
@@ -407,9 +402,10 @@ impl<'a> Access<'a> {
         Ok(ok)
     }
 
-    /// May the person behind the caller approve or reject a gate in
-    /// `label`'s repository?
-    async fn acts(&mut self, label: &GateRunLabel) -> Result<bool, ApiError> {
+    /// Does the person behind the caller have write in `label`'s
+    /// repository, by their own role (a token's cap aside)? The role the
+    /// approve route asks for.
+    async fn writes(&mut self, label: &GateRunLabel) -> Result<bool, ApiError> {
         let k = (label.org.clone(), label.project.clone());
         if let Some(ok) = self.act.get(&k) {
             return Ok(*ok);
@@ -460,7 +456,7 @@ fn shown_kind(stored: &str, spec: Option<&StepSpec>, deploy_run: bool) -> String
     }
     if spec.is_some_and(StepSpec::is_fork_run_approval_gate) {
         "fork_approval".into()
-    } else if deploy_run && spec.is_none_or(StepSpec::counts_as_environment_approval_gate) {
+    } else if is_environment_approval_gate(deploy_run, spec) {
         "environment_approval".into()
     } else {
         "manual".into()
@@ -517,17 +513,20 @@ fn failure_key(f: &GateFailure) -> ListKey {
     }
 }
 
-/// The gates waiting for a decision in the Runs the caller may read,
-/// newest wait first: `manual` gates, Environment approval gates and Fork
-/// Run approval gates. Each says whether the viewer may decide it
-/// (`can_act`) and the approvals so far. Paged by a cursor; `total` counts
-/// the whole list.
+/// The gates waiting on the caller's approval in the Runs the caller may
+/// read, newest wait first: `manual` gates, Environment approval gates and
+/// Fork Run approval gates whose current wait the caller may approve, each
+/// with the approvals so far. That takes write in the repository; an
+/// Environment approval gate of an Environment with approvers also takes
+/// being an approver whose approval it still needs. A gate the caller
+/// already approved, or may only reject, is not listed. Paged by a cursor;
+/// `total` counts the whole list.
 #[utoipa::path(
     get,
     path = "/v1/gates/waiting",
     params(WaitingGatesQuery),
     responses(
-        (status = 200, description = "a page of waiting gates", body = GateWaitsPage),
+        (status = 200, description = "a page of the gates waiting on the caller's approval", body = GateWaitsPage),
         (status = 400, description = "`org` present but empty, or a bad cursor"),
         (status = 401, description = "not signed in")
     )
@@ -543,28 +542,36 @@ pub(crate) async fn list_waiting_gates(
     let after = q.after.as_deref().map(ListKey::decode).transpose()?;
     let mut access = Access::new(&st, &caller);
     let waits = st.db.open_gate_waits(org, SCAN_MAX).await?;
-    let mut waits = readable_reached(&st, &mut access, waits).await?;
-    waits.sort_by_key(wait_key);
-    let total = u32::try_from(waits.len()).unwrap_or(u32::MAX);
-    let (waits, next) = page(waits, wait_key, after.as_ref(), limit);
+    let waits = readable_reached(&st, &mut access, waits).await?;
 
+    // Cheapest first: the person's role in the repository (asked once per
+    // repository), then the Run's stored Steps, then the wait's approvals
+    // and the Environment's rules.
     let mut specs = RunSteps::default();
-    let mut gates = Vec::with_capacity(waits.len());
+    let mut listed = Vec::new();
     for w in waits {
+        if !access.writes(&w.label).await? {
+            continue;
+        }
         let spec = specs.spec(&st, &w.run, &w.step).await?;
         let kind = shown_kind(&w.gate_kind, spec, w.label.environment.is_some());
         let expires_at = spec
             .and_then(|s| s.gate_expires_after)
             .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
-        let can_act = access.acts(&w.label).await?;
-        let approvals = match kind.as_str() {
-            "manual" | "fork_approval" | "environment_approval" => {
-                Some(approvals(&st, &caller, &w, kind == "environment_approval").await?)
-            }
-            _ => None,
-        };
+        let approval_gate = kind == "environment_approval";
+        if let Some(approvals) = awaited_approvals(&st, &caller, &w, approval_gate).await? {
+            listed.push((w, kind, expires_at, approvals));
+        }
+    }
+    let key = |(w, ..): &(GateWait, String, Option<i64>, GateApprovalsDto)| wait_key(w);
+    listed.sort_by_key(key);
+    let total = u32::try_from(listed.len()).unwrap_or(u32::MAX);
+    let (rows, next) = page(listed, key, after.as_ref(), limit);
+
+    let mut gates = Vec::with_capacity(rows.len());
+    for (w, kind, expires_at, approvals) in rows {
         let plugin = (w.gate_kind == "plugin")
-            .then(|| w.releaser.as_deref())
+            .then_some(w.releaser.as_deref())
             .flatten()
             .and_then(|r| r.strip_prefix(scarab_plugin::PLUGIN_PRINCIPAL_PREFIX))
             .map(|name| GatePluginDto {
@@ -589,7 +596,6 @@ pub(crate) async fn list_waiting_gates(
             attempt: w.attempt.0.clone(),
             reached_at: w.started_at.0,
             expires_at,
-            can_act,
             approvals,
             fork_author,
             plugin,
@@ -599,44 +605,59 @@ pub(crate) async fn list_waiting_gates(
     Ok(Json(GateWaitsPage { gates, total, next }))
 }
 
-/// The approvals of `w`'s current wait, and how many its release needs.
-async fn approvals(
+/// The approvals of `w`'s current wait and how many release it, when the
+/// wait waits on the caller's approval; `None` when it does not. The caller's
+/// person has write in the repository (checked before); what is left is the
+/// approve route's: a Step inlined from a yanked library version takes no
+/// approval, and the gate's [`ApprovalRule`] under the Environment's rules
+/// resolved now decides whom it waits on ([`ApprovalRule::awaits`]).
+async fn awaited_approvals(
     st: &AppState,
     caller: &Caller,
     w: &GateWait,
-    environment_approval: bool,
-) -> Result<GateApprovalsDto, ApiError> {
+    approval_gate: bool,
+) -> Result<Option<GateApprovalsDto>, ApiError> {
     let events = st.db.events(&w.run).await?;
     let given = people::canonical_ids(
         st.identities.as_deref(),
         &scarab_engine::gate_approvers(&events, &w.step),
     )
     .await;
-    let needed = if environment_approval {
-        let ctx = st.db.run_deploy_context(&w.run).await?;
-        let release = GateRelease::check(
-            st.db.as_ref(),
-            st.environment_governance.as_deref(),
-            st.libraries.as_deref(),
-            ctx.as_ref(),
-            &w.run,
-            &w.step,
-            "the gate cannot release",
-        )
-        .await;
-        match release.environment {
-            Ok(Some(p)) => Some(p.approvals_needed()),
-            Ok(None) => Some(1),
-            Err(_) => None,
-        }
-    } else {
-        Some(1)
+    let ctx = match w.label.environment {
+        Some(_) => st.db.run_deploy_context(&w.run).await?,
+        None => None,
     };
-    Ok(GateApprovalsDto {
-        given: u32::try_from(given.len()).unwrap_or(u32::MAX),
-        needed: needed.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
-        by_viewer: given.contains(&caller.principal.subject),
-    })
+    let release = GateRelease::check(
+        st.db.as_ref(),
+        st.environment_governance.as_deref(),
+        st.libraries.as_deref(),
+        ctx.as_ref(),
+        &w.run,
+        &w.step,
+        "the gate cannot release",
+    )
+    .await;
+    if release.step.is_err() {
+        return Ok(None);
+    }
+    // Approver lists and approvals compare as ids, as the approve route
+    // compares them.
+    let environment = match release.environment {
+        Ok(Some(p)) => Ok(Some(
+            people::canonical_protection(st.identities.as_deref(), &p).await,
+        )),
+        other => other,
+    };
+    let rule = ApprovalRule::of(approval_gate, &environment);
+    let needed = match rule.needed() {
+        Some(n) if rule.awaits(&given, &caller.principal.subject) => n,
+        _ => return Ok(None),
+    };
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    Ok(Some(GateApprovalsDto {
+        given: count(rule.counted(&given)),
+        needed: count(needed),
+    }))
 }
 
 /// The gates a person rejected and the gates that expired in the Runs the

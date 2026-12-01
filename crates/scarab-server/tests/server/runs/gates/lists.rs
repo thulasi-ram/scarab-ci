@@ -4,10 +4,15 @@
 //! a plugin installation acted for that person, and the gates that expired;
 //! and the Run page's gate view carrying the same trail.
 //!
+//! The waiting list holds only the gates whose current wait the caller may
+//! approve, by the rules the approve route applies.
+//!
 //! Hermetic: the in-memory stores, a `FakeForge` and a `FakeExecutor` (the
 //! external ports), the real router, engine and authorization. bob is a
-//! Member of `acme/web` and a Viewer of `acme/docs`, and holds nothing in
-//! `acme/secret` or in the org `globex`. amy owns `acme`.
+//! Member of `acme/web` and `acme/api` and a Viewer of `acme/docs`, and
+//! holds nothing in `acme/secret` or in the org `globex`. amy owns `acme`.
+//! dan is a Member of `acme/api`. `prod` has no approvers, except for
+//! `acme/api`, whose overlay names amy and dan, both required.
 
 use std::sync::Arc;
 
@@ -22,7 +27,7 @@ use scarab_engine::{
 };
 use scarab_forge::RepoRef;
 use scarab_identity::{ApiTokenStore, PrincipalToken, PrincipalTokenKind, Role, Scope};
-use scarab_project::EnvironmentProjectEligibility;
+use scarab_project::{EnvironmentProjectEligibility, EnvironmentProtectionRules};
 use scarab_server::{dispatch_run, AdmissionPorts, DispatchKind};
 use scarab_testkit::{FakeExecutor, FakeForge, InMemoryEnvironmentGovernance};
 
@@ -65,13 +70,23 @@ struct World {
     governance: Arc<InMemoryEnvironmentGovernance>,
 }
 
-/// bob a Member of `acme/web` and a Viewer of `acme/docs`; `prod` in both
-/// orgs, admitting every Project.
+/// bob a Member of `acme/web` and `acme/api` and a Viewer of `acme/docs`,
+/// dan a Member of `acme/api`; `prod` in both orgs, admitting every
+/// Project, with amy and dan its approvers for `acme/api`.
 async fn world() -> World {
     let governance = Arc::new(
         InMemoryEnvironmentGovernance::new()
             .with_environment("acme", "prod", EnvironmentProjectEligibility::AllProjects)
-            .with_environment("globex", "prod", EnvironmentProjectEligibility::AllProjects),
+            .with_environment("globex", "prod", EnvironmentProjectEligibility::AllProjects)
+            .with_project_overlay(
+                "acme",
+                "api",
+                "prod",
+                EnvironmentProtectionRules {
+                    approvers: vec!["amy".into(), "dan".into()],
+                    ..EnvironmentProtectionRules::default()
+                },
+            ),
     );
     let wired = governance.clone();
     let h = harness_with(move |st| st.with_environment_governance(wired));
@@ -93,6 +108,17 @@ async fn world() -> World {
         Role::Viewer,
     )
     .await;
+    for who in ["bob", "dan"] {
+        h.grant(
+            who,
+            Scope::Project {
+                org: "acme".into(),
+                name: "api".into(),
+            },
+            Role::Member,
+        )
+        .await;
+    }
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     World { h, governance }
 }
@@ -181,6 +207,10 @@ fn reject_uri(run: &RunId) -> String {
     format!("/v1/runs/{}/gates/approve/reject", run.0)
 }
 
+fn approve_uri(run: &RunId) -> String {
+    format!("/v1/runs/{}/gates/approve/approve", run.0)
+}
+
 fn rows(page: &Value) -> Vec<Value> {
     page["gates"].as_array().cloned().unwrap_or_default()
 }
@@ -201,15 +231,18 @@ fn row<'a>(page: &'a Value, run: &RunId) -> &'a Value {
         .unwrap_or_else(|| panic!("{} is not listed: {page}", run.0))
 }
 
-/// bob's waiting list holds the gates of the repositories he may read, with
-/// each Run's label, the gate's kind and whether he may decide it; a
-/// repository he cannot read and an org he is not in hold none of his.
+/// bob's waiting list holds the gates he may approve, with each Run's
+/// label, the gate's kind and the approvals so far: a repository he only
+/// reads, a repository he cannot read and an org he is not in hold none of
+/// his.
 #[tokio::test]
-async fn the_waiting_list_holds_the_gates_of_the_repositories_the_caller_may_read() {
+async fn the_waiting_list_holds_the_gates_the_caller_may_approve() {
     let w = world().await;
     let web = at_gate(&w, "acme", "web", "plain", "fix the login page").await;
     w.h.clock.advance(1_000);
     let docs = at_gate(&w, "acme", "docs", "plain", "new guide").await;
+    w.h.clock.advance(1_000);
+    let css = at_gate(&w, "acme", "web", "plain", "tidy the css").await;
     w.h.clock.advance(1_000);
     let deploy = at_gate(&w, "acme", "web", "deploy", "ship 1.2").await;
     let secret = at_gate(&w, "acme", "secret", "plain", "rotate keys").await;
@@ -218,15 +251,16 @@ async fn the_waiting_list_holds_the_gates_of_the_repositories_the_caller_may_rea
 
     let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
     assert_eq!(st, StatusCode::OK, "{page}");
-    // Newest wait first; acme/secret and globex are not bob's to see.
+    // Newest wait first; acme/secret and globex are not bob's to see, and
+    // he only reads acme/docs.
     assert_eq!(
         run_ids(&page),
-        vec![deploy.0.clone(), docs.0.clone(), web.0.clone()],
+        vec![deploy.0.clone(), css.0.clone(), web.0.clone()],
         "{page}"
     );
     assert_eq!(page["total"], 3, "{page}");
     assert!(page.get("next").is_none(), "{page}");
-    for hidden in [&secret, &other] {
+    for hidden in [&secret, &other, &docs] {
         assert!(!run_ids(&page).contains(&hidden.0), "{page}");
     }
 
@@ -241,29 +275,28 @@ async fn the_waiting_list_holds_the_gates_of_the_repositories_the_caller_may_rea
     assert_eq!(g["kind"], "manual");
     assert!(g["reached_at"].as_i64().is_some(), "{g}");
     assert!(g.get("environment").is_none(), "{g}");
-    assert_eq!(g["can_act"], true, "a Member of acme/web decides its gates");
-    assert_eq!(
-        g["approvals"],
-        json!({ "given": 0, "needed": 1, "by_viewer": false })
-    );
+    assert!(g.get("can_act").is_none(), "{g}");
+    assert_eq!(g["approvals"], json!({ "given": 0, "needed": 1 }));
 
-    assert_eq!(
-        row(&page, &docs)["can_act"],
-        false,
-        "a Viewer of acme/docs reads its gates but decides none"
-    );
-
+    // An Environment approval gate of an Environment with no approvers:
+    // any writer approves it.
     let g = row(&page, &deploy);
     assert_eq!(g["kind"], "environment_approval", "{g}");
     assert_eq!(g["environment"], "prod", "{g}");
     assert_eq!(g["approvals"]["needed"], 1, "{g}");
+
+    // amy, who owns acme, is waited on for the docs gate.
+    let amy = w.h.browser_session(scoped("amy")).await;
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &amy).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert!(run_ids(&page).contains(&docs.0), "{page}");
 
     // Pages of two: the totals are the whole list's on each page.
     let (st, first) =
         w.h.cookie("GET", "/v1/gates/waiting?limit=2", None, &bob)
             .await;
     assert_eq!(st, StatusCode::OK, "{first}");
-    assert_eq!(run_ids(&first), vec![deploy.0.clone(), docs.0.clone()]);
+    assert_eq!(run_ids(&first), vec![deploy.0.clone(), css.0.clone()]);
     assert_eq!(first["total"], 3);
     let next = first["next"].as_str().expect("a next page").to_string();
     let (st, second) =
@@ -553,9 +586,8 @@ async fn a_token_limited_to_run_read_reads_both_lists() {
         w.h.bearer("GET", "/v1/gates/waiting", None, &plaintext)
             .await;
     assert_eq!(st, StatusCode::OK, "{page}");
+    // The token is a Viewer, but the gate waits on bob, who may approve it.
     assert_eq!(run_ids(&page), vec![web.0.clone()]);
-    // The token is a Viewer, but the gate waits on bob, who may decide it.
-    assert_eq!(row(&page, &web)["can_act"], true, "{page}");
     let (st, page) =
         w.h.bearer("GET", "/v1/gates/failed", None, &plaintext)
             .await;
@@ -646,9 +678,75 @@ async fn a_fork_run_approval_gate_lists_with_the_fork_s_author() {
     assert_eq!(g["run_title"], "Add a feature", "{g}");
     assert_eq!(g["pipeline"], "ci", "{g}");
     assert_eq!(g["reached_at"], now, "{g}");
-    assert_eq!(g["can_act"], true, "{g}");
+    assert_eq!(g["approvals"], json!({ "given": 0, "needed": 1 }));
+
+    // Any writer of the repository releases it; a reader may not.
+    w.h.grant(
+        "vic",
+        Scope::Project {
+            org: "acme".into(),
+            name: "web".into(),
+        },
+        Role::Viewer,
+    )
+    .await;
+    let vic = w.h.browser_session(scoped("vic")).await;
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &vic).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert!(!run_ids(&page).contains(&run.0), "{page}");
+}
+
+/// An Environment approval gate of an Environment with approvers waits on
+/// its approvers, not on a writer who is not one; once an approver
+/// approved, it no longer waits on them, and the other approver sees the
+/// approval counted. A writer who is not an approver may still approve, and
+/// the approval counts for nothing.
+#[tokio::test]
+async fn an_environment_approval_gate_waits_on_its_approvers_only() {
+    let w = world().await;
+    let run = at_gate(&w, "acme", "api", "deploy", "ship the api").await;
+    let amy = w.h.browser_session(scoped("amy")).await;
+    let dan = w.h.browser_session(scoped("dan")).await;
+    let bob = w.h.browser_session(scoped("bob")).await;
+    let waiting = |s: &Sess| {
+        let s = s.clone();
+        let h = &w.h;
+        async move {
+            let (st, page) = h.cookie("GET", "/v1/gates/waiting", None, &s).await;
+            assert_eq!(st, StatusCode::OK, "{page}");
+            page
+        }
+    };
+
+    for s in [&amy, &dan] {
+        let page = waiting(s).await;
+        let g = row(&page, &run);
+        assert_eq!(g["kind"], "environment_approval", "{g}");
+        assert_eq!(g["approvals"], json!({ "given": 0, "needed": 2 }), "{g}");
+    }
+    let page = waiting(&bob).await;
+    assert!(!run_ids(&page).contains(&run.0), "{page}");
+    assert_eq!(page["total"], 0, "{page}");
+
+    // amy and bob approve, each after a step-up (the Environment has
+    // approvers); neither releases the gate.
+    for s in [&amy, &bob] {
+        let mut soft = passkey();
+        w.h.enroll(s, &mut soft, "Laptop").await;
+        w.h.open_window(s, &mut soft).await;
+        let (st, b) = w.h.cookie("POST", &approve_uri(&run), None, s).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+        assert_eq!(b["released"], false, "{b}");
+    }
+
+    let page = waiting(&amy).await;
+    assert!(!run_ids(&page).contains(&run.0), "amy approved: {page}");
+    let page = waiting(&dan).await;
     assert_eq!(
-        g["approvals"],
-        json!({ "given": 0, "needed": 1, "by_viewer": false })
+        row(&page, &run)["approvals"],
+        json!({ "given": 1, "needed": 2 }),
+        "bob's approval does not count: {page}"
     );
+    let page = waiting(&bob).await;
+    assert!(!run_ids(&page).contains(&run.0), "{page}");
 }

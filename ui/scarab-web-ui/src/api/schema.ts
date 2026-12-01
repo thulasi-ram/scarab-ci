@@ -569,11 +569,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The gates waiting for a decision in the Runs the caller may read,
-         *     newest wait first: `manual` gates, Environment approval gates and Fork
-         *     Run approval gates. Each says whether the viewer may decide it
-         *     (`can_act`) and the approvals so far. Paged by a cursor; `total` counts
-         *     the whole list.
+         * The gates waiting on the caller's approval in the Runs the caller may
+         *     read, newest wait first: `manual` gates, Environment approval gates and
+         *     Fork Run approval gates whose current wait the caller may approve, each
+         *     with the approvals so far. That takes write in the repository; an
+         *     Environment approval gate of an Environment with approvers also takes
+         *     being an approver whose approval it still needs. A gate the caller
+         *     already approved, or may only reject, is not listed. Paged by a cursor;
+         *     `total` counts the whole list.
          */
         get: operations["list_waiting_gates"];
         put?: never;
@@ -4247,22 +4250,20 @@ export interface components {
              */
             releases_at?: number | null;
         };
-        /** @description The approvals of a waiting approval gate's current wait. */
+        /** @description The approvals of a waiting gate's current wait. */
         GateApprovalsDto: {
-            /** @description The viewer is among those who approved. */
-            by_viewer: boolean;
             /**
              * Format: int32
-             * @description How many people have approved.
+             * @description How many approvals count so far: on an Environment approval gate,
+             *     its approvers' only.
              */
             given: number;
             /**
              * Format: int32
              * @description How many must: 1 for a plain or Fork Run approval gate, the
-             *     Environment's rules for an Environment approval gate. Absent when
-             *     the Environment's rules cannot be resolved (the gate is held).
+             *     Environment's rules for an Environment approval gate.
              */
-            needed?: number | null;
+            needed: number;
         };
         /**
          * @description A gate a plugin resolves: a Pipeline waits on it with `invoke:
@@ -4419,17 +4420,12 @@ export interface components {
              */
             run_title?: string | null;
         };
-        /** @description One gate waiting for a decision. */
+        /** @description One gate waiting on the caller's approval. */
         GateWaitDto: components["schemas"]["GateRunDto"] & {
-            approvals?: null | components["schemas"]["GateApprovalsDto"];
+            /** @description The approvals so far, and how many release the gate. */
+            approvals: components["schemas"]["GateApprovalsDto"];
             /** @description The wait's Attempt. */
             attempt: string;
-            /**
-             * @description The viewer's role in the repository lets them approve or reject
-             *     gates. An Environment approval gate's approval also needs the viewer
-             *     among its approvers; a rejection does not.
-             */
-            can_act: boolean;
             /**
              * Format: int64
              * @description When the wait expires and fails the gate (Unix ms), if it does.
@@ -4455,7 +4451,10 @@ export interface components {
             /** @description The gate's step id. */
             step: string;
         };
-        /** @description A page of waiting gates, newest wait first. */
+        /**
+         * @description A page of the gates waiting on the caller's approval, newest wait
+         *     first.
+         */
         GateWaitsPage: {
             gates: components["schemas"]["GateWaitDto"][];
             /** @description Pass as `after` for the next page; absent on the last. */
@@ -8362,7 +8361,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description a page of waiting gates */
+            /** @description a page of the gates waiting on the caller's approval */
             200: {
                 headers: {
                     [name: string]: unknown;

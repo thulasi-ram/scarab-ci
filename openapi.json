@@ -1089,7 +1089,7 @@
         "tags": [
           "api::runs::gate_lists"
         ],
-        "summary": "The gates waiting for a decision in the Runs the caller may read,\nnewest wait first: `manual` gates, Environment approval gates and Fork\nRun approval gates. Each says whether the viewer may decide it\n(`can_act`) and the approvals so far. Paged by a cursor; `total` counts\nthe whole list.",
+        "summary": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed. Paged by a cursor;\n`total` counts the whole list.",
         "operationId": "list_waiting_gates",
         "parameters": [
           {
@@ -1124,7 +1124,7 @@
         ],
         "responses": {
           "200": {
-            "description": "a page of waiting gates",
+            "description": "a page of the gates waiting on the caller's approval",
             "content": {
               "application/json": {
                 "schema": {
@@ -12589,29 +12589,22 @@
       },
       "GateApprovalsDto": {
         "type": "object",
-        "description": "The approvals of a waiting approval gate's current wait.",
+        "description": "The approvals of a waiting gate's current wait.",
         "required": [
           "given",
-          "by_viewer"
+          "needed"
         ],
         "properties": {
-          "by_viewer": {
-            "type": "boolean",
-            "description": "The viewer is among those who approved."
-          },
           "given": {
             "type": "integer",
             "format": "int32",
-            "description": "How many people have approved.",
+            "description": "How many approvals count so far: on an Environment approval gate,\nits approvers' only.",
             "minimum": 0
           },
           "needed": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int32",
-            "description": "How many must: 1 for a plain or Fork Run approval gate, the\nEnvironment's rules for an Environment approval gate. Absent when\nthe Environment's rules cannot be resolved (the gate is held).",
+            "description": "How many must: 1 for a plain or Fork Run approval gate, the\nEnvironment's rules for an Environment approval gate.",
             "minimum": 0
           }
         }
@@ -12983,27 +12976,16 @@
               "kind",
               "attempt",
               "reached_at",
-              "can_act"
+              "approvals"
             ],
             "properties": {
               "approvals": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/components/schemas/GateApprovalsDto",
-                    "description": "The approvals so far, for a `manual`, `environment_approval` or\n`fork_approval` gate."
-                  }
-                ]
+                "$ref": "#/components/schemas/GateApprovalsDto",
+                "description": "The approvals so far, and how many release the gate."
               },
               "attempt": {
                 "type": "string",
                 "description": "The wait's Attempt."
-              },
-              "can_act": {
-                "type": "boolean",
-                "description": "The viewer's role in the repository lets them approve or reject\ngates. An Environment approval gate's approval also needs the viewer\namong its approvers; a rejection does not."
               },
               "expires_at": {
                 "type": [
@@ -13062,11 +13044,11 @@
             }
           }
         ],
-        "description": "One gate waiting for a decision."
+        "description": "One gate waiting on the caller's approval."
       },
       "GateWaitsPage": {
         "type": "object",
-        "description": "A page of waiting gates, newest wait first.",
+        "description": "A page of the gates waiting on the caller's approval, newest wait\nfirst.",
         "required": [
           "gates",
           "total"

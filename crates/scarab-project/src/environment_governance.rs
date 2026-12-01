@@ -275,6 +275,20 @@ impl EffectiveProtection {
         }
     }
 
+    /// Whether the release still waits on `who`'s approval, given
+    /// `approvals`: adding it would meet one more of
+    /// [`approval_violations`](Self::approval_violations). False for someone
+    /// who is not an approver, who already approved, or whose approval the
+    /// rules no longer need (`n` of the baseline's are in).
+    pub fn awaits_approval_of(&self, approvals: &[String], who: &str) -> bool {
+        if approvals.iter().any(|a| a == who) {
+            return false;
+        }
+        let mut with = approvals.to_vec();
+        with.push(who.to_string());
+        self.approval_violations(&with) != self.approval_violations(approvals)
+    }
+
     /// What `approvals` still lack (empty = enough). With no
     /// `required_approvals`, every approver must approve. With `n`, `n` of
     /// the baseline's approvers must, and every overlay approver as well.
