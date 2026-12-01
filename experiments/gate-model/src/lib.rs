@@ -239,14 +239,15 @@ mod tests {
         }
     }
 
-    /// G1 with a service already launched in the first Take: the Rerun
-    /// births the second Take's row, and it launches on the first release.
+    /// G1 with a service already launched in the first Take: with the
+    /// pre-fix birth the Rerun births the second Take's row, and it launches
+    /// on the first release.
     #[test]
     fn g1_relaunches_on_the_previous_takes_release() {
         use model::{ghost, Action};
         let s1 = &scenarios()[0];
-        let gaps = Gaps { g1_rerun_rearming_no_gate: true, ..Gaps::default() };
-        let m = model(s1, Flags::default(), gaps);
+        let flags = Flags { g1_rerun_births_without_gate: true, ..Flags::default() };
+        let m = model(s1, flags, Gaps::default());
         let report = m.ir.iter().position(|s| s.name == "report").unwrap();
         let mut st = m.init_states().remove(0);
         for a in [

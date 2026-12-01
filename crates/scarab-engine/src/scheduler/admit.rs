@@ -1,7 +1,7 @@
 //! Admission: starting a pending Run, promoting steps whose needs are met, and
 //! claiming ready steps with a launch intent.
 
-use super::gates::only_waits_outstanding;
+use super::gates::{fork_gates_upstream, fork_run_approval_gate_ids, only_waits_outstanding};
 use super::services::current_service_take;
 use super::*;
 
@@ -142,6 +142,18 @@ impl<'a> Scheduler<'a> {
             })
         };
 
+        // The Run's Fork Run approval gates (ADR-0086 §9), read from its IR
+        // only when it has a gate at all.
+        let fork_gates = if steps.iter().any(StepRun::is_gate) {
+            self.db
+                .run_ir(run)
+                .await?
+                .map(|ir| fork_run_approval_gate_ids(&ir))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         // Gate pre-pass (ADR-0008): a waiting gate no longer suspends the whole
         // run — it holds only the steps that need it (they stay Pending because
         // the gate is not Succeeded), and the run suspends below only once
@@ -197,7 +209,23 @@ impl<'a> Scheduler<'a> {
             if step.status != StepStatus::Pending || step.is_gate() {
                 continue;
             }
-            if deps_satisfied(step) {
+            // Behind a Fork Run approval gate a Step starts only while every
+            // such gate upstream of it has Succeeded, and is Skipped once one
+            // has ended otherwise, as the shared-service hold reads it. Its
+            // own `needs` can be met while such a gate waits again: a Rerun
+            // re-arms the gate and the path to its own cascade, not a Step
+            // on another branch that has not run yet.
+            let upstream = fork_gates_upstream(&step.step, &steps, &fork_gates);
+            if upstream
+                .iter()
+                .any(|g| g.status.is_terminal() && g.status != StepStatus::Succeeded)
+            {
+                self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
+                    .await?;
+                continue;
+            }
+            let gate_waits = upstream.iter().any(|g| g.status != StepStatus::Succeeded);
+            if deps_satisfied(step) && !gate_waits {
                 // Shared-service readiness gate (ADR-0058): a step that `uses:` a
                 // service waits until that service is ready — a durable suspend,
                 // per-step (never a whole-run suspend like a gate). A step with no

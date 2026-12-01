@@ -731,3 +731,160 @@ async fn a_retry_after_the_run_settled_runs_when_no_step_uses_a_torn_down_servic
         );
     }
 }
+
+// --- A Rerun beside a Step that still waits for a shared service ----------
+//
+// The Run: `approve` (the Fork Run approval gate) → `build` → `test`, and
+// `approve` → `lint`; `test` and `lint` use the shared service `db`.
+
+const BRANCHES: [&str; 4] = ["approve", "build", "test", "lint"];
+
+/// That Run in its first Take: the gate released, `build` and `lint` done,
+/// `test` Pending while `db` comes up.
+async fn seed_branches(db: &InMemoryDb, run: &RunId) {
+    db.create_run(run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "approve", "gate": "manual",
+                  "origin": [{ "kind": FORK, "name": "n", "content_hash": "" }] },
+                { "id": "build", "image": "busybox", "needs": ["approve"] },
+                { "id": "test", "image": "busybox", "needs": ["build"], "uses": ["db"] },
+                { "id": "lint", "image": "busybox", "needs": ["approve"], "uses": ["db"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    let steps: [(&str, &[&str], StepStatus, &[&str]); 4] = [
+        ("approve", &[], Succeeded, &[]),
+        ("build", &["approve"], Succeeded, &[]),
+        ("test", &["build"], Pending, &["db"]),
+        ("lint", &["approve"], Succeeded, &["db"]),
+    ];
+    for (step, needs, _, uses) in steps {
+        let needs: Vec<StepId> = needs.iter().map(|n| id(n)).collect();
+        let spec = (step != "approve").then(|| spec_using(uses));
+        db.create_step_run(run, &id(step), spec.as_ref(), &needs, Timestamp(0))
+            .await
+            .unwrap();
+    }
+    db.set_step_gate(run, &id("approve"), "manual", None)
+        .await
+        .unwrap();
+    for (step, _, status, _) in steps {
+        if status != Pending {
+            db.record_step_transition(run, &id(step), Pending, status)
+                .await
+                .unwrap();
+        }
+    }
+    db.create_run_service(None, run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    db.seed_run(run, RunStatus::Running);
+}
+
+async fn statuses_branches(db: &InMemoryDb, run: &RunId) -> [StepStatus; 4] {
+    let rows = db.steps_of_run(run).await.unwrap();
+    BRANCHES.map(|s| rows.iter().find(|r| r.step.0 == s).unwrap().status)
+}
+
+/// A Rerun of `lint` re-arms the gate. `test`, on the other branch, has not
+/// run: it now waits for the gate's new release too, with the new Take's
+/// `db`. Rejected, the gate stops `test` (Skipped, never launched) and the
+/// Run ends `Failed`; released, `test` and `lint` run.
+/// Kills: `test` left Pending for good after the reject, its needs met but
+/// its service held for a release that will not come; a `test` that runs
+/// after the reject.
+#[tokio::test]
+async fn a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch() {
+    for approve in [false, true] {
+        let db = InMemoryDb::new();
+        let run = RunId("run-1".into());
+        seed_branches(&db, &run).await;
+        let clock = FakeClock::new(1_000);
+        rerun_step_widened(&db, &clock, None, &run, &id("lint"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            statuses_branches(&db, &run).await,
+            [Pending, Succeeded, Pending, Pending]
+        );
+
+        let exec = FakeExecutor::new();
+        exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
+        tick(&db, &clock, &exec, &run).await; // the gate's wait opens
+        assert_eq!(attempts(&db, &run, "test").await, 0, "test waits");
+        if approve {
+            release_gate(&db, &clock, &run, &id("approve"))
+                .await
+                .unwrap();
+            exec.script_outcome(ExecState::Succeeded);
+            exec.script_outcome(ExecState::Succeeded);
+        } else {
+            scarab_engine::reject_gate(&db, &clock, &run, &id("approve"), "bob", "no", None)
+                .await
+                .unwrap();
+        }
+        tick_to_end(&db, &clock, &exec, &run, 20).await;
+
+        let status = db.run_status(&run).await.unwrap().unwrap();
+        let steps = statuses_branches(&db, &run).await;
+        if approve {
+            assert_eq!(status, RunStatus::Succeeded, "{steps:?}");
+            assert_eq!(steps, [Succeeded, Succeeded, Succeeded, Succeeded]);
+            assert_eq!(attempts(&db, &run, "test").await, 1);
+        } else {
+            assert_eq!(status, RunStatus::Failed, "the Run hangs: {steps:?}");
+            assert_eq!(steps, [Failed, Succeeded, Skipped, Skipped]);
+            assert_eq!(attempts(&db, &run, "test").await, 0, "test never ran");
+        }
+    }
+}
+
+/// A Rerun of `report`, behind the `when:`-skipped `docs`, re-arms no gate:
+/// nothing it can run is behind the gate. It births no new Take of `db`
+/// either, so no service starts on the first Take's release.
+/// Kills: a Rerun that births the next Take's services with no gate
+/// re-armed, which the gate's old release then lets launch.
+#[tokio::test]
+async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
+    let db = InMemoryDb::new();
+    let run = RunId("run-1".into());
+    seed_below(&db, &run, Some(FORK)).await;
+    let mut ir = ir_below(Some(FORK));
+    ir["services"] = json!([{ "name": "db", "image": "postgres:16" }]);
+    ir["steps"][2]["uses"] = json!(["db"]);
+    db.store_run_ir(&run, &ir).await.unwrap();
+    db.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    db.set_run_service(None, &run, 1, "db", scarab_engine::ServiceStatus::TornDown, None)
+        .await
+        .unwrap();
+
+    let clock = FakeClock::new(1_000);
+    rerun_step_widened(&db, &clock, None, &run, &id("report"), None, None)
+        .await
+        .unwrap();
+    let exec = FakeExecutor::new();
+    tick_to_end(&db, &clock, &exec, &run, 10).await;
+
+    assert!(exec.launched_services().is_empty(), "{:?}", exec.launched_services());
+    let takes: Vec<i64> = db
+        .run_services(&run)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.take)
+        .collect();
+    assert_eq!(takes, vec![1]);
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}

@@ -359,6 +359,53 @@ pub(super) fn is_fork_run_approval_gate(step: &serde_json::Value) -> bool {
         })
 }
 
+/// The ids of the Fork Run approval gates (ADR-0086 §9) of the Run whose
+/// stored IR is `ir`, read as JSON.
+pub(super) fn fork_run_approval_gate_ids(ir: &serde_json::Value) -> Vec<StepId> {
+    ir.get("steps")
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|s| is_fork_run_approval_gate(s))
+        .filter_map(|s| s.get("id").and_then(|i| i.as_str()))
+        .map(|id| StepId(id.to_string()))
+        .collect()
+}
+
+/// The rows of the Fork Run approval gates among `gates` that are upstream
+/// of `step` through `needs`. A Step may start only while each of them has
+/// Succeeded, and never once one has ended otherwise: admission reads this
+/// for the Step, and the shared-service hold for the Steps that use a
+/// service, so the two agree. Its direct `needs` alone do not say it: a
+/// Rerun puts a gate back to `Pending` without re-arming every Step behind
+/// it.
+pub(super) fn fork_gates_upstream<'a>(
+    step: &StepId,
+    steps: &'a [StepRun],
+    gates: &[StepId],
+) -> Vec<&'a StepRun> {
+    let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
+    let mut seen: std::collections::HashSet<&StepId> = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    let mut stack: Vec<&StepId> = by_id
+        .get(step)
+        .map(|s| s.needs.iter().collect())
+        .unwrap_or_default();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(row) = by_id.get(id) else {
+            continue;
+        };
+        if gates.contains(id) {
+            found.push(*row);
+        }
+        stack.extend(row.needs.iter());
+    }
+    found
+}
+
 /// A gate's settings that live only in the run's IR (see
 /// `Scheduler::gate_settings`).
 #[derive(Debug, Clone, Default)]

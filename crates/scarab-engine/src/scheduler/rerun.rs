@@ -1,6 +1,8 @@
 //! Rerun and Retry: planning which steps a request re-arms, and committing the re-arm.
 
-use super::gates::{is_fork_run_approval_gate, open_gate_attempt, supersede_gate_attempt};
+use super::gates::{
+    fork_gates_upstream, fork_run_approval_gate_ids, open_gate_attempt, supersede_gate_attempt,
+};
 use super::run_status::{ensure_creation_finished, reopen};
 use super::*;
 
@@ -139,19 +141,6 @@ pub async fn plan_rerun(
         return Err(RerunError::StepNotFound(target.clone()));
     }
     plan_rerun_over(db, snapshots, run, target, &steps, true).await
-}
-
-/// The ids of the Fork Run approval gates (ADR-0086 §9) of the Run whose
-/// stored IR is `ir`, read as JSON.
-fn fork_run_approval_gate_ids(ir: &serde_json::Value) -> Vec<StepId> {
-    ir.get("steps")
-        .and_then(|s| s.as_array())
-        .into_iter()
-        .flatten()
-        .filter(|s| is_fork_run_approval_gate(s))
-        .filter_map(|s| s.get("id").and_then(|i| i.as_str()))
-        .map(|id| StepId(id.to_string()))
-        .collect()
 }
 
 /// What a Rerun re-arms besides `base` (the target's cascade, widened for
@@ -669,8 +658,18 @@ pub async fn rerun_step_widened(
     // the birth (durable intent) happens here; launch/teardown ride the executor
     // in the scheduler's service reconcile. (A Retry stays in-Take, so it does
     // NOT bump the service generation — see `retry_step`.)
+    //
+    // In a Run with a Fork Run approval gate, only a Rerun whose new
+    // generation has a Step to serve births one (ADR-0086 §9): the gate
+    // holds the new generation until its next release, so a plan that
+    // re-arms no gate would launch it on the previous Take's release. Such
+    // a plan runs nothing behind the gate; the Steps that still use the
+    // current generation are the previous Take's, and keep it.
     let svc_rows = db.run_services(run).await?;
-    if let Some(cur) = svc_rows.iter().map(|r| r.take).max() {
+    let births = fork_gates.is_empty()
+        || plan.invalidated.iter().any(|s| fork_gates.contains(s))
+        || serves_outside_fork_gates(db, run, &plan, &steps, &fork_gates).await?;
+    if let Some(cur) = svc_rows.iter().map(|r| r.take).max().filter(|_| births) {
         let names: std::collections::BTreeSet<&str> = svc_rows
             .iter()
             .filter(|r| r.take == cur)
@@ -765,6 +764,28 @@ pub async fn retry_step_widened(
 
     rearm_invalidation_set(db, clock, run, target, &plan, &steps, by, via).await?;
     Ok(plan)
+}
+
+/// Whether a Step of `plan` uses a shared service and has none of `gates`
+/// upstream of it: a service such a Step uses is never held
+/// (`fork_approval_hold`), so its next generation needs no release.
+async fn serves_outside_fork_gates(
+    db: &dyn Db,
+    run: &RunId,
+    plan: &RerunPlan,
+    steps: &[StepRun],
+    gates: &[StepId],
+) -> Result<bool, DbError> {
+    for step in &plan.invalidated {
+        if !fork_gates_upstream(step, steps, gates).is_empty() {
+            continue;
+        }
+        let uses = db.step_spec(run, step).await?.map(|s| s.uses);
+        if uses.is_some_and(|u| !u.is_empty()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The first Step of `plan` that uses a shared service the Run tore down

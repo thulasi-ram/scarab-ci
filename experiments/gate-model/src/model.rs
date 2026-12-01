@@ -92,6 +92,14 @@ pub struct Flags {
     /// shared service the settled Run tore down (no
     /// `RerunError::ServicesTornDown`).
     pub g3_retry_uses_torn_down_service: bool,
+    /// G1 (04ff087): a Rerun births the next Take's services even when its
+    /// plan re-arms no fork gate and has no Step outside every gate that
+    /// uses one.
+    pub g1_rerun_births_without_gate: bool,
+    /// G4 (9f602b4): admission promotes a Step whose needs have Succeeded
+    /// while a fork gate upstream of it waits again or has failed, and the
+    /// service hold alone keeps it Pending.
+    pub g4_admit_ignores_upstream_gate: bool,
 }
 
 impl Flags {
@@ -106,7 +114,9 @@ impl Flags {
             ("4b release restarts a launched service's deadline", Flags { bug4b_release_restarts_every_deadline: true, ..f() }),
             ("5  unreleased gate holds services forever", Flags { bug5_hold_all_while_any_gate_unreleased: true, ..f() }),
             ("6  fork gate counts as Environment gate (extra)", Flags { bug6_fork_gate_counts_as_env_gate: true, ..f() }),
+            ("G1 rerun re-arming no gate births services", Flags { g1_rerun_births_without_gate: true, ..f() }),
             ("G3 retry waits on a torn-down service", Flags { g3_retry_uses_torn_down_service: true, ..f() }),
+            ("G4 admission ignores an upstream gate", Flags { g4_admit_ignores_upstream_gate: true, ..f() }),
         ]
     }
 }
@@ -116,25 +126,16 @@ impl Flags {
 /// reaches its gap; it changes no scheduler code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Gaps {
-    /// G1: a Rerun whose plan re-arms no Fork Run approval gate, in a Run
-    /// with such a gate and shared services.
-    pub g1_rerun_rearming_no_gate: bool,
     /// G2: a Rerun of a `when:`-excluded Step, or of one behind it, while a
     /// need of the excluded Step has not `Succeeded`.
     pub g2_rerun_while_excluded_need_unsettled: bool,
-    /// G4: a Rerun whose plan re-arms a Fork Run approval gate while a Step
-    /// outside the plan that uses a shared service has not finished or has
-    /// failed (so a Retry can re-arm it).
-    pub g4_rerun_while_other_branch_in_flight: bool,
 }
 
 impl Gaps {
     pub fn each() -> Vec<(&'static str, Gaps)> {
         let g = Gaps::default;
         vec![
-            ("G1", Gaps { g1_rerun_rearming_no_gate: true, ..g() }),
             ("G2", Gaps { g2_rerun_while_excluded_need_unsettled: true, ..g() }),
-            ("G4", Gaps { g4_rerun_while_other_branch_in_flight: true, ..g() }),
         ]
     }
 }
@@ -511,7 +512,19 @@ impl GateModel {
             if snapshot[i] != Status::Pending {
                 continue;
             }
-            if deps_satisfied(i) {
+            // `fork_gates_upstream`: behind a fork gate a Step starts only
+            // while every such gate upstream of it has Succeeded, and is
+            // Skipped once one has ended otherwise.
+            let mut gate_waits = false;
+            if !self.flags.g4_admit_ignores_upstream_gate {
+                let up = Self::upstream_in(&self.ir, i) & self.fork_gates();
+                if members(up).any(|g| snapshot[g].terminal() && snapshot[g] != Status::Succeeded) {
+                    st.steps[i].status = Status::Skipped;
+                    continue;
+                }
+                gate_waits = members(up).any(|g| snapshot[g] != Status::Succeeded);
+            }
+            if deps_satisfied(i) && !gate_waits {
                 let uses = &self.ir[i].uses;
                 if uses.iter().any(|&s| st.svcs[s].phase == Phase::Failed) {
                     st.steps[i].status = Status::Failed;
@@ -729,24 +742,6 @@ impl GateModel {
                 return false;
             }
         }
-        let gates = self.fork_gates();
-        let plan = self.plan_rerun_over(st, t, true);
-        if gates != 0
-            && !self.services.is_empty()
-            && plan & gates == 0
-            && !self.gaps.g1_rerun_rearming_no_gate
-        {
-            return false;
-        }
-        let in_flight_outside = (0..self.n()).any(|i| {
-            !self.is_gate(i)
-                && plan & bit(i) == 0
-                && !self.ir[i].uses.is_empty()
-                && !matches!(st.steps[i].status, Status::Succeeded | Status::Skipped)
-        });
-        if plan & gates != 0 && in_flight_outside && !self.gaps.g4_rerun_while_other_branch_in_flight {
-            return false;
-        }
         true
     }
 
@@ -790,6 +785,27 @@ impl GateModel {
             }
         }
         if partial {
+            return;
+        }
+        // In a Run with a fork gate, a new generation only for a plan that
+        // re-arms a fork gate or has a Step outside every gate that uses a
+        // service; otherwise the current one carries over.
+        let gates = self.fork_gates();
+        let serves_outside = members(invalid).any(|i| {
+            !self.is_gate(i)
+                && !self.ir[i].uses.is_empty()
+                && Self::upstream_in(&self.ir, i) & gates == 0
+        });
+        let births = gates == 0
+            || invalid & gates != 0
+            || serves_outside
+            || self.flags.g1_rerun_births_without_gate;
+        if !births {
+            for i in members(invalid) {
+                st.steps[i].status = Status::Pending;
+                st.steps[i].unneeded = false;
+                st.steps[i].armed_take = st.take;
+            }
             return;
         }
         // A new generation only when the current one has rows.
