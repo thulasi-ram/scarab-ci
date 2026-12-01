@@ -1,6 +1,8 @@
 //! `impl RunStore for InMemoryDb`: Run status, transitions, lists and
 //! shared services.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::RunStore;
@@ -8,7 +10,6 @@ use scarab_engine::{
     DbError, EventKind, OutboxMessage, RunId, RunService, RunStatus, RunSummary, ServiceStatus,
     StepId, StepStatus, Timestamp,
 };
-use std::collections::HashMap;
 
 use super::{
     bump_reopen_generation_locked, enqueue_outbox_locked, holds_leader_term,

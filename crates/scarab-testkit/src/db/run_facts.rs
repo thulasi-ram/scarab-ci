@@ -1,9 +1,10 @@
 //! `impl RunFactStore for InMemoryDb`: the facts a Run is created with.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use scarab_engine::stores::RunFactStore;
 use scarab_engine::{DbError, RunId, StepId};
-use std::collections::HashMap;
 
 use super::InMemoryDb;
 

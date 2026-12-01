@@ -662,7 +662,7 @@ pub trait LogStore: Send + Sync {
 
     /// Set `stream`'s state to `Complete` or `Closed`, fenced like
     /// [`append_log_row`](Self::append_log_row). A stream already terminal
-    /// refuses ([`LogAppendError::Closed`](crate::LogAppendError::Closed)).
+    /// refuses ([`LogAppendError::Closed`]).
     /// Creates the row when missing.
     async fn set_log_stream_state(
         &self,
@@ -820,7 +820,7 @@ pub trait LogStore: Send + Sync {
     ) -> Result<bool, DbError>;
 
     /// Units not purged that the purge sweep may purge at `now`: settled
-    /// more than [`LEDGER_SETTLED_KEEP_MS`](crate::LEDGER_SETTLED_KEEP_MS)
+    /// more than [`LEDGER_SETTLED_KEEP_MS`]
     /// ago, of a run terminal that long, or not running in the store with
     /// their oldest generation older than `hard_cap_ms`. A step still
     /// running, or a live shared service, is never returned by age. A unit
@@ -843,9 +843,9 @@ pub trait LogStore: Send + Sync {
     ///   is not terminal);
     /// - `log_legacy_units` (units running when the ledger was added) that
     ///   are no longer running;
-    /// - step attempts claimed since [`PENDING_EPOCH_SKEW_MS`](crate::PENDING_EPOCH_SKEW_MS)
+    /// - step attempts claimed since [`PENDING_EPOCH_SKEW_MS`]
     ///   before the log store's epoch and within
-    ///   [`PENDING_RECENT_WINDOW_MS`](crate::PENDING_RECENT_WINDOW_MS) of
+    ///   [`PENDING_RECENT_WINDOW_MS`] of
     ///   `now`, that have an outcome, no `log_units` row, no legacy row,
     ///   and a main stream that is not terminal.
     async fn pending_final_reads(

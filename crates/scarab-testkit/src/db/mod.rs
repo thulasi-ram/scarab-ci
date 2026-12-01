@@ -1,7 +1,8 @@
 //! InMemoryDb: the in-process stand-in for the durable store, as the
 //! engine's `Db` port and the forge's `ForgeConnectionStore`. This module
 //! holds its state and records, its inherent methods and test seams, and
-//! the helpers its `Db` impl shares.
+//! the helpers several of its store impls share; each sub-trait of `Db` is
+//! implemented in its own child module.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +30,6 @@ mod run_creation;
 mod run_facts;
 mod runs;
 mod steps;
-mod store;
 
 /// A log stream's (or unit's) key in the in-memory state.
 fn log_key(s: &scarab_engine::LogStreamId) -> (RunId, StepId, AttemptId) {
@@ -189,7 +189,9 @@ struct InMemoryState {
     events: Vec<EventKind>,
     /// Current run statuses — the "state table" the real store keeps.
     runs: HashMap<RunId, RunStatus>,
-    /// Per-run reopen generation ([`RunStore::run_reopen_generation`](scarab_engine::stores::RunStore::run_reopen_generation)); absent = 0.
+    /// Per-run reopen generation ([`RunStore::run_reopen_generation`]); absent = 0.
+    ///
+    /// [`RunStore::run_reopen_generation`]: scarab_engine::stores::RunStore::run_reopen_generation
     run_reopen_generations: HashMap<RunId, u64>,
     /// Compiled IR stored per run (self-describing runs, ADR-0022).
     run_ir: HashMap<RunId, serde_json::Value>,
@@ -310,7 +312,9 @@ struct InMemoryState {
     /// How many delivery try tokens were handed out.
     delivery_tokens: u64,
     /// Test-only one-shot failure of the next
-    /// [`record_delivery_refusal`](scarab_engine::stores::RunCreationStore::record_delivery_refusal).
+    /// [`record_delivery_refusal`].
+    ///
+    /// [`record_delivery_refusal`]: scarab_engine::stores::RunCreationStore::record_delivery_refusal
     delivery_refusal_failure: bool,
     /// Lease table: resource → (owner, expiry instant, term).
     leases: HashMap<String, (String, std::time::Instant, i64)>,
@@ -338,16 +342,21 @@ struct InMemoryState {
     poisoned_runs: std::collections::HashSet<RunId>,
     /// Test-only one-shot crash injector (git-bug 586187a): the next event
     /// write whose payload matches fails with a backend error. A standalone
-    /// [`append_event`](scarab_engine::stores::JournalStore::append_event) fails alone; inside an atomic unit
-    /// ([`commit_step_transition`](scarab_engine::stores::StepStore::commit_step_transition)) the whole unit
+    /// [`append_event`] fails alone; inside an atomic unit
+    /// ([`commit_step_transition`]) the whole unit
     /// fails with nothing landed — the Postgres rollback. See
     /// [`InMemoryDb::fail_next_event_append`].
+    ///
+    /// [`append_event`]: scarab_engine::stores::JournalStore::append_event
+    /// [`commit_step_transition`]: scarab_engine::stores::StepStore::commit_step_transition
     event_append_failure: Option<fn(&scarab_engine::EventPayload) -> bool>,
     /// Test-only one-shot interleaving (slice b1-fix): when armed for a gate,
-    /// the next [`close_running_attempt`](scarab_engine::stores::StepStore::close_running_attempt) on it
+    /// the next [`close_running_attempt`] on it
     /// first resolves the gate (pass, unfenced, at the armed instant) — a
     /// concurrent release that committed between a caller's snapshot and its
     /// close. See [`InMemoryDb::arm_gate_resolve_race`].
+    ///
+    /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
     gate_resolve_race: Option<(StepId, Timestamp)>,
 }
 
@@ -436,8 +445,10 @@ impl InMemoryDb {
             .map(|r| (r.unfinished, r.try_until.is_some(), r.pins.clone()))
     }
 
-    /// Fail the next [`record_delivery_refusal`](scarab_engine::stores::RunCreationStore::record_delivery_refusal)
+    /// Fail the next [`record_delivery_refusal`]
     /// with a store error, nothing written (test seam).
+    ///
+    /// [`record_delivery_refusal`]: scarab_engine::stores::RunCreationStore::record_delivery_refusal
     pub fn fail_next_delivery_refusal(&self) {
         self.state.lock().unwrap().delivery_refusal_failure = true;
     }
@@ -571,10 +582,12 @@ impl InMemoryDb {
     }
 
     /// Arm a one-shot TOCTOU race (test seam for the ADR-0056 orphan fix): the
-    /// next [`record_step_transition`](scarab_engine::stores::StepStore::record_step_transition) targeting
+    /// next [`record_step_transition`] targeting
     /// `step` is rejected as a `Conflict` after the store flips `step` to
     /// `Running` with a freshly-minted `attempt` — modelling a descendant that
     /// raced into `Running` between a rerun's snapshot and its guarded re-arm.
+    ///
+    /// [`record_step_transition`]: scarab_engine::stores::StepStore::record_step_transition
     pub fn arm_toctou_race(&self, step: &StepId, attempt: &AttemptId) {
         self.state.lock().unwrap().toctou_race = Some((step.clone(), attempt.clone()));
     }
@@ -611,11 +624,14 @@ impl InMemoryDb {
     }
 
     /// Arm a one-shot gate-resolve race (test seam for the b1-fix re-arm
-    /// ordering): the next [`close_running_attempt`](scarab_engine::stores::StepStore::close_running_attempt)
+    /// ordering): the next [`close_running_attempt`]
     /// targeting gate `step` is preceded, under the same lock, by a passing
-    /// unfenced [`resolve_gate_wait`](scarab_engine::stores::GateStore::resolve_gate_wait) at `at` — a
+    /// unfenced [`resolve_gate_wait`] at `at` — a
     /// release that landed between a rerun's snapshot (gate waiting) and its
     /// supersede of that wait.
+    ///
+    /// [`close_running_attempt`]: scarab_engine::stores::StepStore::close_running_attempt
+    /// [`resolve_gate_wait`]: scarab_engine::stores::GateStore::resolve_gate_wait
     pub fn arm_gate_resolve_race(&self, step: &StepId, at: Timestamp) {
         self.state.lock().unwrap().gate_resolve_race = Some((step.clone(), at));
     }
@@ -643,11 +659,13 @@ fn take_event_append_failure(st: &mut InMemoryState, events: &[EventKind]) -> Re
     Ok(())
 }
 
-/// [`JournalStore::enqueue_outbox`](scarab_engine::stores::JournalStore::enqueue_outbox) under the caller's lock. Idempotent on the key: a
+/// [`JournalStore::enqueue_outbox`] under the caller's lock. Idempotent on the key: a
 /// duplicate enqueue is a no-op.
 /// The run-status CAS's reopen bump (mirrors the Postgres `cas_run_status`):
 /// moving `run` out of a terminal `from` opens its next generation and
 /// clears the Run it was marked superseded by.
+///
+/// [`JournalStore::enqueue_outbox`]: scarab_engine::stores::JournalStore::enqueue_outbox
 fn bump_reopen_generation_locked(st: &mut InMemoryState, run: &RunId, from: RunStatus) {
     if from.is_terminal() {
         *st.run_reopen_generations.entry(run.clone()).or_default() += 1;
@@ -676,8 +694,11 @@ fn enqueue_outbox_locked(st: &mut InMemoryState, msg: &OutboxMessage) {
     });
 }
 
-/// [`StepStore::set_attempt_outcome`](scarab_engine::stores::StepStore::set_attempt_outcome) / [`StepStore::set_attempt_failure`](scarab_engine::stores::StepStore::set_attempt_failure) under the
+/// [`StepStore::set_attempt_outcome`] / [`StepStore::set_attempt_failure`] under the
 /// caller's lock, with their terminal-by-intent guard.
+///
+/// [`StepStore::set_attempt_outcome`]: scarab_engine::stores::StepStore::set_attempt_outcome
+/// [`StepStore::set_attempt_failure`]: scarab_engine::stores::StepStore::set_attempt_failure
 fn stamp_attempt_locked(
     st: &mut InMemoryState,
     run: &RunId,
@@ -712,9 +733,11 @@ fn stamp_attempt_locked(
     }
 }
 
-/// [`StepStore::record_step_transition`](scarab_engine::stores::StepStore::record_step_transition)'s guard under the caller's lock, with the
+/// [`StepStore::record_step_transition`]'s guard under the caller's lock, with the
 /// [`InMemoryDb::arm_toctou_race`] seam: `Err(Conflict)` = the step is not in
 /// `from`; `Ok` = it is, and NOTHING has been written yet.
+///
+/// [`StepStore::record_step_transition`]: scarab_engine::stores::StepStore::record_step_transition
 fn check_step_transition_locked(
     st: &mut InMemoryState,
     run: &RunId,
@@ -748,8 +771,10 @@ fn check_step_transition_locked(
     Ok(())
 }
 
-/// [`GateStore::resolve_gate_wait`](scarab_engine::stores::GateStore::resolve_gate_wait) under the caller's lock — shared by the port and
+/// [`GateStore::resolve_gate_wait`] under the caller's lock — shared by the port and
 /// the [`InMemoryDb::arm_gate_resolve_race`] seam.
+///
+/// [`GateStore::resolve_gate_wait`]: scarab_engine::stores::GateStore::resolve_gate_wait
 fn resolve_gate_wait_locked(
     st: &mut InMemoryState,
     run: &RunId,

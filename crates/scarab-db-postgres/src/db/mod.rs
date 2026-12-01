@@ -1,6 +1,6 @@
-//! `impl Db for PostgresDb`: the engine's `Db` port on Postgres. One trait
-//! impl is one block, so the whole port's SQL lives here; the shared helpers
-//! it calls stay in the crate root and in `delivery`.
+//! The engine's `Db` port on Postgres: one file per sub-trait of `Db`, each
+//! an `impl` on `PostgresDb`. The helpers several of them share stay in the
+//! crate root and in `delivery`.
 
 mod admission;
 mod cache;
@@ -14,8 +14,3 @@ mod run_creation;
 mod run_facts;
 mod runs;
 mod steps;
-
-use super::*;
-
-#[async_trait]
-impl Db for PostgresDb {}

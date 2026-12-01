@@ -563,7 +563,7 @@ pub fn wait_began_at(events: &[EventKind], gate: &StepRun, now: Timestamp) -> Ti
 /// Resolve gate `gate` per `verdict` — the ONE place a gate wait ends, shared
 /// by the scheduler's per-gate evaluation (`fence = Some(open attempt)`) and
 /// the API's [`release_gate`] / [`reject_gate`] (`fence = None`). A thin
-/// wrapper over [`GateStore::resolve_gate_wait`](crate::stores::GateStore::resolve_gate_wait), which does all of it in one
+/// wrapper over [`GateStore::resolve_gate_wait`], which does all of it in one
 /// transaction: close the wait's Attempt (or, unfenced with none open, mint
 /// one already closed), CAS the gate `Pending → Succeeded|Failed`, and journal
 /// [`gate_resolution_events`](crate::gate_resolution_events). A racing
@@ -571,6 +571,8 @@ pub fn wait_began_at(events: &[EventKind], gate: &StepRun, now: Timestamp) -> Ti
 /// writes nothing.
 ///
 /// Returns whether this call resolved it.
+///
+/// [`GateStore::resolve_gate_wait`]: crate::stores::GateStore::resolve_gate_wait
 #[allow(clippy::too_many_arguments)] // the verdict's arguments plus who decided and how
 async fn resolve_gate(
     db: &dyn Db,

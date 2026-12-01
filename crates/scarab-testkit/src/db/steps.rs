@@ -1,6 +1,8 @@
 //! `impl StepStore for InMemoryDb`: steps, their Attempts and their
 //! transitions.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::StepStore;
@@ -8,7 +10,6 @@ use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, DbError, EventKind, FailureKind, OutboxMessage, RunId,
     StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
-use std::collections::HashMap;
 
 use super::{
     attempt_order_key, check_step_transition_locked, enqueue_outbox_locked, holds_leader_term,

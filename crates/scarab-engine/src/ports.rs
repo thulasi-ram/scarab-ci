@@ -112,22 +112,53 @@ pub trait WorkspaceSnapshots: Send + Sync {
 
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
-#[async_trait]
+///
+/// `Db` is the sum of twelve sub-traits, one per aggregate. They are facets
+/// of one store, all implemented on one type (`PostgresDb`, and the
+/// in-memory fake), and the engine holds `&dyn Db`. Each method keeps its
+/// own transaction on Postgres and takes the state lock once on the fake;
+/// the split moves no write into or out of a transaction.
+///
+/// A method that writes several aggregates belongs to the sub-trait of the
+/// aggregate whose invariant it defends: [`StepStore::claim_ready_steps`]
+/// also writes Attempts, events and outbox rows, and is a step claim.
+/// Helpers several sub-traits share stay where they are: the Postgres
+/// crate root's `insert_event`, `insert_outbox`, `cas_*`, `insert_attempt`
+/// and `close_attempt_on`, and the fake's `*_locked` helpers.
+///
+/// Callers holding a concrete store bring every method into scope with
+/// `use scarab_engine::stores::*;`.
 pub trait Db:
-    Send
-    + Sync
-    + LeaseStore
-    + LogStore
-    + RetentionStore
-    + RunCreationStore
-    + CacheStore
+    RunStore
+    + RunFactStore
+    + AdmissionStore
+    + StepStore
+    + EvidenceStore
     + GateStore
     + JournalStore
-    + EvidenceStore
-    + AdmissionStore
-    + RunFactStore
-    + StepStore
-    + RunStore
+    + RetentionStore
+    + CacheStore
+    + RunCreationStore
+    + LogStore
+    + LeaseStore
+{
+}
+
+impl<
+        T: ?Sized
+            + RunStore
+            + RunFactStore
+            + AdmissionStore
+            + StepStore
+            + EvidenceStore
+            + GateStore
+            + JournalStore
+            + RetentionStore
+            + CacheStore
+            + RunCreationStore
+            + LogStore
+            + LeaseStore,
+    > Db for T
 {
 }
 
@@ -183,21 +214,23 @@ pub trait RunStore: Send + Sync {
     /// rerun or retry of a settled run); `0` for a run never reopened, or
     /// unknown. The guarded run-status CAS bumps it in the same write that
     /// moves the run out of a terminal status
-    /// ([`record_transition`](RunStore::record_transition),
-    /// [`commit_run_transition`](RunStore::commit_run_transition)).
+    /// ([`record_transition`](Self::record_transition),
+    /// [`commit_run_transition`](Self::commit_run_transition)).
     ///
     /// Outbox idempotency keys are unique forever, so a status post that
     /// may recur on one run — the second `Succeeded` after a `Failed` rerun
     /// — is keyed to this generation (red team A7), and carries it, so the
     /// forge-status drainer can drop a redelivered post an older generation
     /// left behind (red team R2-E5). A run transition commits only against
-    /// the generation its caller read ([`commit_run_transition`](RunStore::commit_run_transition)),
+    /// the generation its caller read ([`commit_run_transition`](Self::commit_run_transition)),
     /// so the generation a post names is the one its transition happened in.
     async fn run_reopen_generation(&self, run: &RunId) -> Result<u64, DbError>;
 
     /// Ids of all non-terminal runs — the work list a converged scheduler
     /// drives. A run still being created
-    /// ([`begin_run_creation`](crate::stores::RunCreationStore::begin_run_creation)) is not in it.
+    /// ([`begin_run_creation`]) is not in it.
+    ///
+    /// [`begin_run_creation`]: crate::stores::RunCreationStore::begin_run_creation
     async fn active_runs(&self) -> Result<Vec<RunId>, DbError>;
 
     /// The most recent runs (any status), newest first, capped at `limit` — the
@@ -242,8 +275,8 @@ pub trait RunStore: Send + Sync {
 
     /// One run transition as ONE commit (review correctness F4, the run-level
     /// residual of git-bug 586187a): the guarded `from → to` CAS (exactly
-    /// [`record_transition`](RunStore::record_transition), and ALSO requiring the
-    /// run's [`reopen generation`](RunStore::run_reopen_generation) still to be
+    /// [`record_transition`](Self::record_transition), and ALSO requiring the
+    /// run's [`reopen generation`](Self::run_reopen_generation) still to be
     /// `generation`, the one the caller read — so a run cancelled, rerun and
     /// back in `from` between the read and the commit is a
     /// [`DbError::Conflict`], never a status post or intent keyed to a
@@ -635,7 +668,7 @@ pub trait StepStore: Send + Sync {
     ) -> Result<(), DbError>;
 
     /// One step transition as ONE commit (git-bug 586187a): the guarded
-    /// `from → to` CAS (exactly [`record_step_transition`](StepStore::record_step_transition),
+    /// `from → to` CAS (exactly [`record_step_transition`](Self::record_step_transition),
     /// plus the `frontier` requirement on the step's latest Attempt), then —
     /// only if it won — `stamp` on its Attempt, every one of `events`, in
     /// order, and every one of `outbox` (each idempotent on its key, as
@@ -669,7 +702,7 @@ pub trait StepStore: Send + Sync {
     ) -> Result<(), DbError>;
 
     /// Persist an attempt (idempotent on its id — restart-safe). Serialized
-    /// against [`commit_step_transition`](StepStore::commit_step_transition) on the
+    /// against [`commit_step_transition`](Self::commit_step_transition) on the
     /// same step (Postgres: it holds the step row `FOR SHARE`), so a
     /// transition's [`AttemptFrontier`](crate::AttemptFrontier) check never
     /// misses an Attempt minted concurrently with its commit.
@@ -744,7 +777,7 @@ pub trait StepStore: Send + Sync {
 
     /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt
     /// (ADR-0056 amendment) — the non-failure outcomes (`Succeeded`,
-    /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](StepStore::set_attempt_failure)
+    /// `Superseded`, `Cancelled`) that [`set_attempt_failure`](Self::set_attempt_failure)
     /// does not cover. `Failed` is recorded through `set_attempt_failure` (which
     /// also carries the classification).
     async fn set_attempt_outcome(
@@ -803,13 +836,13 @@ pub trait EvidenceStore: Send + Sync {
     /// The output workspace snapshot a step produced, or `None` if it has not
     /// produced one (or the step is unknown). This is the hot-path
     /// latest-evidence read (workspace inheritance); per-attempt history is
-    /// [`attempt_output`](EvidenceStore::attempt_output).
+    /// [`attempt_output`](Self::attempt_output).
     async fn step_output(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
 
     /// The **content identity** of that snapshot (ADR-0061 s8), or `None` if the
     /// step produced no workspace or the producing backend recorded no identity
     /// (a pre-0061-s8 row). Latest-evidence read, beside
-    /// [`step_output`](EvidenceStore::step_output).
+    /// [`step_output`](Self::step_output).
     ///
     /// A caller comparing snapshots for sameness must use this **falling back to
     /// the root**, never one or the other alone: the fallback is what keeps an old
@@ -844,7 +877,7 @@ pub trait EvidenceStore: Send + Sync {
         results: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<(), DbError>;
 
-    /// [`set_step_results`](EvidenceStore::set_step_results) for results that arrive
+    /// [`set_step_results`](Self::set_step_results) for results that arrive
     /// from OUTSIDE the engine — the k8s results-egress sidecar's POST
     /// (ADR-0042) — written only while `attempt` is the step's **frontier**
     /// (its latest Attempt) and the step is still `Running`: the window in
@@ -863,7 +896,7 @@ pub trait EvidenceStore: Send + Sync {
     ) -> Result<(), DbError>;
 
     /// A step's named results, or an empty map if it emitted none (or is unknown).
-    /// Latest-evidence read; per-attempt history is [`attempt_results`](EvidenceStore::attempt_results).
+    /// Latest-evidence read; per-attempt history is [`attempt_results`](Self::attempt_results).
     async fn step_results(
         &self,
         run: &RunId,
@@ -925,7 +958,7 @@ pub trait EvidenceStore: Send + Sync {
         steps: &[StepId],
     ) -> Result<(), DbError>;
 
-    /// The list [`set_attempt_workspace_input_steps`](EvidenceStore::set_attempt_workspace_input_steps)
+    /// The list [`set_attempt_workspace_input_steps`](Self::set_attempt_workspace_input_steps)
     /// recorded, or `None` if none was (no workspace inputs, or an attempt
     /// launched before the column existed).
     async fn attempt_workspace_input_steps(
@@ -1086,7 +1119,7 @@ pub trait GateStore: Send + Sync {
     /// otherwise mint `a{n+1}` `Running` with `started_at` (clamped to no
     /// later than `at`) and append its `AttemptStarted` at `at` — in one
     /// transaction. The step-row lock is what serialises a mint against a
-    /// concurrent [`resolve_gate_wait`](GateStore::resolve_gate_wait) or cancel: a
+    /// concurrent [`resolve_gate_wait`](Self::resolve_gate_wait) or cancel: a
     /// mint can never land on a gate that already resolved.
     ///
     /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
@@ -1154,7 +1187,7 @@ pub trait JournalStore: Send + Sync {
     /// (launch intents vs. forge-status posts) never steal each other's work.
     /// Uses `FOR UPDATE SKIP LOCKED` so concurrent drainers get disjoint sets —
     /// no message is handed to two drainers at once. If the owner crashes before
-    /// [`mark_dispatched`](JournalStore::mark_dispatched), the claim expires and the
+    /// [`mark_dispatched`](Self::mark_dispatched), the claim expires and the
     /// message is redelivered (at-least-once); the consumer's fence makes the
     /// duplicate a no-op (ADR-0021).
     async fn claim_outbox(
@@ -1268,7 +1301,7 @@ pub trait RetentionStore: Send + Sync {
     /// Covers EVERY attempt's snapshot, not just each step's latest
     /// (ADR-0056): an old Take's workspace view must never race the GC.
     ///
-    /// A **pinned** run (ADR-0061 s5 — [`pin_run_snapshots`](RetentionStore::pin_run_snapshots))
+    /// A **pinned** run (ADR-0061 s5 — [`pin_run_snapshots`](Self::pin_run_snapshots))
     /// is in the mark set unconditionally, exactly like a non-terminal one. The
     /// pin belongs *here*, in the mark, and never as a filter over the delete
     /// list: a pinned root's whole transitive tree — every shared subtree and
@@ -1301,7 +1334,7 @@ pub trait RetentionStore: Send + Sync {
         at: Timestamp,
     ) -> Result<bool, DbError>;
 
-    /// Release a [pin](RetentionStore::pin_run_snapshots), returning the Run's snapshots to
+    /// Release a [pin](Self::pin_run_snapshots), returning the Run's snapshots to
     /// the ordinary TTL. Idempotent; `false` when there is no such Run.
     async fn unpin_run_snapshots(&self, run: &RunId) -> Result<bool, DbError>;
 

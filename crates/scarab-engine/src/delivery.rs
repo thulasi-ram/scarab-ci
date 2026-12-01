@@ -174,9 +174,10 @@ pub struct HeadQuery {
 }
 
 /// Run creation (ADR-0083): a Run's first row, the creation that keeps it
-/// out of [`active_runs`](crate::stores::RunStore::active_runs) until it
-/// finishes, a webhook delivery's outcome for each Pipeline file, and the
-/// refused creations.
+/// out of [`active_runs`] until it finishes, a webhook delivery's outcome for
+/// each Pipeline file, and the refused creations.
+///
+/// [`active_runs`]: crate::stores::RunStore::active_runs
 #[async_trait]
 pub trait RunCreationStore: Send + Sync {
     /// Create a new run in `Pending`, self-describing its `{ir_version,
@@ -189,15 +190,17 @@ pub trait RunCreationStore: Send + Sync {
         at: Timestamp,
     ) -> Result<(), DbError>;
 
-    /// Create a new run in `Pending`, as [`create_run`](RunCreationStore::create_run) does,
-    /// but left out of [`active_runs`](crate::stores::RunStore::active_runs) until
-    /// [`finish_run_creation`](RunCreationStore::finish_run_creation). For a caller that
+    /// Create a new run in `Pending`, as [`create_run`](Self::create_run) does,
+    /// but left out of [`active_runs`] until
+    /// [`finish_run_creation`](Self::finish_run_creation). For a caller that
     /// writes the run's params, policy and steps in separate calls: a
     /// scheduler tick between two of them would otherwise admit the run half
     /// written — launch a step without its params, launch a step `when:`
     /// excludes before it is Skipped, or start the run before its
     /// concurrency group exists. A run whose creation never finishes is
     /// never scheduled.
+    ///
+    /// [`active_runs`]: crate::stores::RunStore::active_runs
     async fn begin_run_creation(
         &self,
         run: &RunId,
@@ -206,15 +209,17 @@ pub trait RunCreationStore: Send + Sync {
         at: Timestamp,
     ) -> Result<(), DbError>;
 
-    /// Make a run from [`begin_run_creation`](RunCreationStore::begin_run_creation) visible
-    /// to [`active_runs`](crate::stores::RunStore::active_runs): a compare-and-set on a run still
+    /// Make a run from [`begin_run_creation`](Self::begin_run_creation) visible
+    /// to [`active_runs`]: a compare-and-set on a run still
     /// creating, still `Pending` and not replaced (ADR-0083 §4). `false` when
     /// the run was ended (the creation sweep, a failed write) or replaced by
     /// a redelivery while it was being written: nothing changes, and the
     /// caller must not treat the run as created.
+    ///
+    /// [`active_runs`]: crate::stores::RunStore::active_runs
     async fn finish_run_creation(&self, run: &RunId) -> Result<bool, DbError>;
 
-    /// [`begin_run_creation`](RunCreationStore::begin_run_creation) for a webhook delivery
+    /// [`begin_run_creation`](Self::begin_run_creation) for a webhook delivery
     /// (ADR-0083 §2): in one transaction, the run's first row and the
     /// delivery outcome `run` naming it — or, with `claim.replaces`, the
     /// outcome moved from that run to this one and that run marked replaced
@@ -269,16 +274,16 @@ pub trait RunCreationStore: Send + Sync {
     /// No Run is read.
     async fn head_moved(&self, q: &crate::HeadQuery) -> Result<bool, DbError>;
 
-    /// Whether `run` came from [`begin_run_creation`](RunCreationStore::begin_run_creation)
+    /// Whether `run` came from [`begin_run_creation`](Self::begin_run_creation)
     /// and its creation never finished — still being written, or failed
     /// partway. `false` for a run created any other way, and for an unknown
     /// run.
     async fn run_creation_unfinished(&self, run: &RunId) -> Result<bool, DbError>;
 
     /// Runs still `Pending` whose creation never finished
-    /// ([`run_creation_unfinished`](RunCreationStore::run_creation_unfinished)) and that were
+    /// ([`run_creation_unfinished`](Self::run_creation_unfinished)) and that were
     /// created before `created_before`. The leader's sweep ends them `Failed`:
-    /// the server stopped between [`begin_run_creation`](RunCreationStore::begin_run_creation)
+    /// the server stopped between [`begin_run_creation`](Self::begin_run_creation)
     /// and its finish or fail, and nothing else would.
     async fn unfinished_creations_before(
         &self,

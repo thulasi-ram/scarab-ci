@@ -40,7 +40,7 @@ impl Lease {
 /// checks, **inside its own transaction**, that `(owner, term)` still holds
 /// the lease, and holds the lease row shared until that transaction ends. A
 /// takeover must update the row, so it waits for the transaction. The write
-/// is therefore either refused with [`DbError::NotLeader`](crate::DbError::NotLeader) (nothing written)
+/// is therefore either refused with [`DbError::NotLeader`] (nothing written)
 /// or committed before the takeover — never committed after a peer's term
 /// began. No clock is assumed for that ordering.
 ///
@@ -49,7 +49,7 @@ impl Lease {
 /// mid-transaction (SIGSTOP, a GC pause, a VM suspend) has it rolled back by
 /// the store and loses the lease after its TTL like a holder stopped
 /// anywhere else; a live holder whose transaction hits the bound gets
-/// [`DbError::FenceTimeout`](crate::DbError::FenceTimeout), with nothing written.
+/// [`DbError::FenceTimeout`], with nothing written.
 ///
 /// Writes a leader leg makes WITHOUT a term are not fenced; the scheduler
 /// makes only writes whose own compare-and-set makes a late commit by a
