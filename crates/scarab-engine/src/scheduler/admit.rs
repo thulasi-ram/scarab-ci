@@ -1,7 +1,7 @@
 //! Admission: starting a pending Run, promoting steps whose needs are met, and
 //! claiming ready steps with a launch intent.
 
-use super::gates::{fork_gates_upstream, fork_run_approval_gate_ids, only_waits_outstanding};
+use super::gates::{fork_run_approval_gate_ids, only_waits_outstanding, NeedsGraph};
 use super::services::current_service_take;
 use super::*;
 
@@ -153,6 +153,7 @@ impl<'a> Scheduler<'a> {
         } else {
             Vec::new()
         };
+        let graph = NeedsGraph::of_rows(&steps);
 
         // Gate pre-pass (ADR-0008): a waiting gate no longer suspends the whole
         // run — it holds only the steps that need it (they stay Pending because
@@ -215,16 +216,20 @@ impl<'a> Scheduler<'a> {
             // own `needs` can be met while such a gate waits again: a Rerun
             // re-arms the gate and the path to its own cascade, not a Step
             // on another branch that has not run yet.
-            let upstream = fork_gates_upstream(&step.step, &steps, &fork_gates);
+            let upstream: Vec<StepStatus> = graph
+                .fork_gates_upstream(&step.step.0, &fork_gates)
+                .into_iter()
+                .map(|g| status_by_id.get(g).copied().unwrap_or(StepStatus::Pending))
+                .collect();
             if upstream
                 .iter()
-                .any(|g| g.status.is_terminal() && g.status != StepStatus::Succeeded)
+                .any(|g| g.is_terminal() && *g != StepStatus::Succeeded)
             {
                 self.transition_step(run, &step.step, StepStatus::Pending, StepStatus::Skipped)
                     .await?;
                 continue;
             }
-            let gate_waits = upstream.iter().any(|g| g.status != StepStatus::Succeeded);
+            let gate_waits = upstream.iter().any(|g| *g != StepStatus::Succeeded);
             if deps_satisfied(step) && !gate_waits {
                 // Shared-service readiness gate (ADR-0058): a step that `uses:` a
                 // service waits until that service is ready — a durable suspend,

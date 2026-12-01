@@ -372,38 +372,75 @@ pub(super) fn fork_run_approval_gate_ids(ir: &serde_json::Value) -> Vec<StepId> 
         .collect()
 }
 
-/// The rows of the Fork Run approval gates among `gates` that are upstream
-/// of `step` through `needs`. A Step may start only while each of them has
-/// Succeeded, and never once one has ended otherwise: admission reads this
-/// for the Step, and the shared-service hold for the Steps that use a
-/// service, so the two agree. Its direct `needs` alone do not say it: a
-/// Rerun puts a gate back to `Pending` without re-arming every Step behind
-/// it.
-pub(super) fn fork_gates_upstream<'a>(
-    step: &StepId,
-    steps: &'a [StepRun],
-    gates: &[StepId],
-) -> Vec<&'a StepRun> {
-    let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
-    let mut seen: std::collections::HashSet<&StepId> = std::collections::HashSet::new();
-    let mut found = Vec::new();
-    let mut stack: Vec<&StepId> = by_id
-        .get(step)
-        .map(|s| s.needs.iter().collect())
-        .unwrap_or_default();
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some(row) = by_id.get(id) else {
-            continue;
-        };
-        if gates.contains(id) {
-            found.push(*row);
-        }
-        stack.extend(row.needs.iter());
+/// The `needs` edges of a Run's Steps, by id, read once per pass: from its
+/// step rows (admission, a Rerun) or from its stored IR read as JSON (the
+/// shared-service hold, which reads the IR as the definition of the Run).
+pub(super) struct NeedsGraph<'a> {
+    needs: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> NeedsGraph<'a> {
+    pub(super) fn of_rows(steps: &'a [StepRun]) -> Self {
+        let needs = steps
+            .iter()
+            .map(|s| {
+                (
+                    s.step.0.as_str(),
+                    s.needs.iter().map(|n| n.0.as_str()).collect(),
+                )
+            })
+            .collect();
+        NeedsGraph { needs }
     }
-    found
+
+    pub(super) fn of_ir(ir: &'a serde_json::Value) -> Self {
+        let needs = ir
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let id = s.get("id")?.as_str()?;
+                let needs = s
+                    .get("needs")
+                    .and_then(|n| n.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str())
+                    .collect();
+                Some((id, needs))
+            })
+            .collect();
+        NeedsGraph { needs }
+    }
+
+    /// The members of `gates`, the Run's Fork Run approval gates, upstream
+    /// of `step` through `needs`. A Step may start only while each of them
+    /// has Succeeded, and never once one has ended otherwise: admission
+    /// reads this for the Step, and the shared-service hold for the Steps
+    /// that use a service, so the two agree. Its direct `needs` alone do not
+    /// say it: a Rerun puts a gate back to `Pending` without re-arming every
+    /// Step behind it.
+    pub(super) fn fork_gates_upstream<'g>(
+        &self,
+        step: &str,
+        gates: &'g [StepId],
+    ) -> Vec<&'g StepId> {
+        if gates.is_empty() {
+            return Vec::new();
+        }
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut stack: Vec<&str> = self.needs.get(step).cloned().unwrap_or_default();
+        while let Some(id) = stack.pop() {
+            if seen.insert(id) {
+                stack.extend(self.needs.get(id).into_iter().flatten());
+            }
+        }
+        gates
+            .iter()
+            .filter(|g| seen.contains(g.0.as_str()))
+            .collect()
+    }
 }
 
 /// A gate's settings that live only in the run's IR (see

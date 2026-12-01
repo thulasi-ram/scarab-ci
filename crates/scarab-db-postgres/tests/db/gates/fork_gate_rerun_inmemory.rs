@@ -927,9 +927,16 @@ async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
     db.create_run_service(None, &run, 1, "db", Timestamp(0))
         .await
         .unwrap();
-    db.set_run_service(None, &run, 1, "db", scarab_engine::ServiceStatus::TornDown, None)
-        .await
-        .unwrap();
+    db.set_run_service(
+        None,
+        &run,
+        1,
+        "db",
+        scarab_engine::ServiceStatus::TornDown,
+        None,
+    )
+    .await
+    .unwrap();
 
     let clock = FakeClock::new(1_000);
     rerun_step_widened(&db, &clock, None, &run, &id("report"), None, None)
@@ -938,7 +945,11 @@ async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
     let exec = FakeExecutor::new();
     tick_to_end(&db, &clock, &exec, &run, 10).await;
 
-    assert!(exec.launched_services().is_empty(), "{:?}", exec.launched_services());
+    assert!(
+        exec.launched_services().is_empty(),
+        "{:?}",
+        exec.launched_services()
+    );
     let takes: Vec<i64> = db
         .run_services(&run)
         .await
@@ -999,7 +1010,11 @@ async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() 
             "retry: {retry}"
         );
         assert_eq!(attempts(&db, &run, "docs").await, 0, "docs never launched");
-        assert_eq!(attempts(&db, &run, "report").await, 0, "report never launched");
+        assert_eq!(
+            attempts(&db, &run, "report").await,
+            0,
+            "report never launched"
+        );
         assert_eq!(
             db.run_status(&run).await.unwrap(),
             Some(RunStatus::Succeeded)

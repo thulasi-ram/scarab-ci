@@ -1,7 +1,7 @@
 //! A Run's shared services: launching them, holding them behind a Fork Run approval
 //! gate, and tearing them down.
 
-use super::gates::{fork_gates_upstream, fork_run_approval_gate_ids, gate_released_at};
+use super::gates::{fork_run_approval_gate_ids, gate_released_at, NeedsGraph};
 use super::*;
 
 /// The shared services a Fork Run approval gate (ADR-0086 §9) holds in one
@@ -45,9 +45,10 @@ impl<'a> Scheduler<'a> {
     /// [`pipeline_services`](Self::pipeline_services) is. A service may start
     /// once a Step that `uses:` it may run: once every Fork Run approval gate
     /// upstream of that Step, through `needs`, has Succeeded
-    /// ([`fork_gates_upstream`]), which is when admission may promote it (a
-    /// Step behind a Skipped or Failed gate is Skipped). A gate runs nothing, so its own `uses:` starts nothing. A
-    /// service no Step uses waits until every such gate has Succeeded. A Run
+    /// ([`NeedsGraph::fork_gates_upstream`]), which is when admission may
+    /// promote it (a Step behind a Skipped or Failed gate is Skipped). A gate
+    /// runs nothing, so its own `uses:` starts nothing. A service no Step
+    /// uses waits until every such gate has Succeeded. A Run
     /// whose IR has no such gate holds nothing, and its step rows are not
     /// read.
     async fn fork_approval_hold(
@@ -65,11 +66,17 @@ impl<'a> Scheduler<'a> {
             rows.iter()
                 .any(|r| &r.step == g && r.status == StepStatus::Succeeded)
         };
+        let graph = NeedsGraph::of_ir(ir);
         let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         // For each service, the upstream gates of each Step that uses it
         // and may run now.
         let mut runnable_users: BTreeMap<String, Vec<Vec<StepId>>> = BTreeMap::new();
-        for s in ir.get("steps").and_then(|s| s.as_array()).into_iter().flatten() {
+        for s in ir
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .into_iter()
+            .flatten()
+        {
             // A gate launches no Pod: its `uses:` needs no service.
             if s.get("gate").is_some_and(|g| !g.is_null()) {
                 continue;
@@ -77,12 +84,17 @@ impl<'a> Scheduler<'a> {
             let Some(id) = s.get("id").and_then(|i| i.as_str()) else {
                 continue;
             };
-            let upstream: Vec<StepId> = fork_gates_upstream(&StepId(id.to_string()), &rows, &gates)
+            let upstream: Vec<StepId> = graph
+                .fork_gates_upstream(id, &gates)
                 .into_iter()
-                .map(|g| g.step.clone())
+                .cloned()
                 .collect();
             let may_run = upstream.iter().all(released);
-            let uses = s.get("uses").and_then(|v| v.as_array()).into_iter().flatten();
+            let uses = s
+                .get("uses")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten();
             for name in uses.filter_map(|v| v.as_str()) {
                 if may_run {
                     runnable_users

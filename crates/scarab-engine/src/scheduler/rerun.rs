@@ -1,7 +1,7 @@
 //! Rerun and Retry: planning which steps a request re-arms, and committing the re-arm.
 
 use super::gates::{
-    fork_gates_upstream, fork_run_approval_gate_ids, open_gate_attempt, supersede_gate_attempt,
+    fork_run_approval_gate_ids, open_gate_attempt, supersede_gate_attempt, NeedsGraph,
 };
 use super::run_status::{ensure_creation_finished, reopen};
 use super::*;
@@ -778,8 +778,9 @@ async fn serves_outside_fork_gates(
     steps: &[StepRun],
     gates: &[StepId],
 ) -> Result<bool, DbError> {
+    let graph = NeedsGraph::of_rows(steps);
     for step in &plan.invalidated {
-        if !fork_gates_upstream(step, steps, gates).is_empty() {
+        if !graph.fork_gates_upstream(&step.0, gates).is_empty() {
             continue;
         }
         let uses = db.step_spec(run, step).await?.map(|s| s.uses);
@@ -837,15 +838,11 @@ fn skipped_by_when(
 ) -> std::collections::HashSet<StepId> {
     let mut out = std::collections::HashSet::new();
     for e in excluded {
-        out.extend(
-            crate::invalidation_set(e, steps)
-                .into_iter()
-                .filter(|d| {
-                    steps
-                        .iter()
-                        .any(|s| &s.step == d && s.status == StepStatus::Skipped)
-                }),
-        );
+        out.extend(crate::invalidation_set(e, steps).into_iter().filter(|d| {
+            steps
+                .iter()
+                .any(|s| &s.step == d && s.status == StepStatus::Skipped)
+        }));
     }
     out
 }
