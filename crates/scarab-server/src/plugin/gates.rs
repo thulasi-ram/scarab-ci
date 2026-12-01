@@ -343,14 +343,20 @@ pub(crate) async fn release(
         // stops the Run, so it skips them.
         let ctx = st.db.run_deploy_context(&run).await?;
         crate::govern::gate_rules::gate_release_governance(
-            st,
+            st.environment_governance.as_deref(),
             ctx.as_ref(),
             "the gate cannot release",
         )
         .await?;
         // ADR-0076 §6: never one inlined from a yanked library version.
-        crate::govern::gate_rules::refuse_yanked_step(st, &run, &step, "the gate cannot release")
-            .await?;
+        crate::govern::gate_rules::refuse_yanked_step(
+            st.db.as_ref(),
+            st.libraries.as_deref(),
+            &run,
+            &step,
+            "the gate cannot release",
+        )
+        .await?;
     }
     let resolved = scarab_engine::resolve_plugin_gate(
         st.db.as_ref(),

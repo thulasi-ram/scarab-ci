@@ -448,7 +448,6 @@ fn update_loosenings(stored: &StoredPolicy, new: &Policy) -> Result<&'static str
 }
 
 async fn judge(
-    st: &AppState,
     guard: &GuardCtx,
     judged: Result<&'static str, Vec<String>>,
 ) -> Result<(), ApiError> {
@@ -569,7 +568,7 @@ async fn update_at(
     let reason = reason_of(body.reason)?;
     let stored = live_at_version(store, &scope, id, body.expected_version).await?;
     let policy = compiled_body(body.policy, scope.level()).await?;
-    judge(st, guard, update_loosenings(&stored, &policy)).await?;
+    judge(guard, update_loosenings(&stored, &policy)).await?;
     let now = st.clock.now().await.0;
     let saved = store
         .update(
@@ -616,7 +615,7 @@ async fn delete_at(
             stored.name
         )])
     };
-    judge(st, guard, judged).await?;
+    judge(guard, judged).await?;
     let now = st.clock.now().await.0;
     let deleted = store
         .delete(

@@ -44,7 +44,8 @@ pub(crate) async fn get_logs(
     // Attempt ids repeat across steps ("a1"), so a run-wide cursor would be
     // ambiguous: this route sends ids but always replays from the start.
     crate::logs::log_stream::sse(
-        &st,
+        &st.db,
+        &st.logs,
         run,
         crate::logs::log_stream::Scope::Run,
         crate::logs::log_stream::Start::Full,
@@ -148,7 +149,8 @@ pub(crate) async fn get_step_logs(
         (Some(p), Some(latest)) => &latest.id == p,
     };
     crate::logs::log_stream::sse(
-        &st,
+        &st.db,
+        &st.logs,
         run,
         crate::logs::log_stream::Scope::Step {
             step,
@@ -447,7 +449,8 @@ pub(crate) async fn get_service_logs(
     let (step, attempt) = crate::logs::service_stream_key(&service, take);
     let cursor = crate::logs::log_stream::cursor_from(q.from.as_deref(), &headers)?;
     crate::logs::log_stream::sse(
-        &st,
+        &st.db,
+        &st.logs,
         run,
         crate::logs::log_stream::Scope::Fixed { step, attempt },
         crate::logs::log_stream::start_of(cursor, q.tail),

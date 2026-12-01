@@ -1519,14 +1519,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.
     if config.role.runs_driver() {
-        scarab_server::schedules::CronScheduler::new(state.clone(), replica_id.clone()).spawn();
+        scarab_server::schedules::CronScheduler::new(state.launch_ports(), replica_id.clone())
+            .spawn();
         tracing::info!(
             "cron: scheduler loop started (lease {})",
             scarab_server::schedules::CRON_LEASE
         );
         // `on: upstream:` follow-ups (git-bug 149b4db): every driver replica
         // drains `run_finished`; the outbox lease keeps them apart.
-        scarab_server::followups::spawn(state.clone(), replica_id.clone());
+        scarab_server::followups::spawn(state.launch_ports(), replica_id.clone());
         tracing::info!("upstream: follow-up loop started");
     }
     let deliveries_state = state.clone();

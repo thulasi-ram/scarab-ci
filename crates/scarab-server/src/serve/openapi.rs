@@ -40,6 +40,7 @@ use crate::api::runs::read::{
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
 use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
 use crate::api::runs::{refused_runs, run_origin};
+use crate::api::schedules;
 use crate::api::secret_match;
 use crate::api::secrets::{
     OrgSecretMatrix, OrgSecretMatrixRow, PutSecretRequest, SecretListResponse, SecretMatrix,
@@ -52,7 +53,6 @@ use crate::govern::gate_rules::RejectGateRequest;
 use crate::govern::{libraries, org_environments};
 use crate::launch::admission::{CompileErrorDto, CompileErrorResponse};
 use crate::launch::persist::DispatchKind;
-use crate::launch::schedules;
 use crate::plugin;
 use crate::serve::routes::route_table;
 use crate::step_up;
@@ -559,20 +559,20 @@ impl utoipa::Modify for StepUpResponses {
         api::secrets::put_secret,
         api::secrets::list_secrets,
         api::secrets::delete_secret,
-        step_up::ceremony::me_security,
-        step_up::ceremony::passkey_registration_options,
-        step_up::ceremony::passkey_registration,
-        step_up::ceremony::remove_passkey,
-        step_up::ceremony::step_up_options,
-        step_up::ceremony::step_up_confirm,
-        step_up::requests::get_request,
-        step_up::requests::request_options,
-        step_up::requests::confirm_request,
-        step_up::events::my_security_events,
-        step_up::events::security_events,
-        step_up::events::org_security_events,
-        step_up::events::org_security_summary,
-        step_up::admin::reset_member_passkeys
+        api::step_up::ceremony::me_security,
+        api::step_up::ceremony::passkey_registration_options,
+        api::step_up::ceremony::passkey_registration,
+        api::step_up::ceremony::remove_passkey,
+        api::step_up::ceremony::step_up_options,
+        api::step_up::ceremony::step_up_confirm,
+        api::step_up::requests::get_request,
+        api::step_up::requests::request_options,
+        api::step_up::requests::confirm_request,
+        api::step_up::events::my_security_events,
+        api::step_up::events::security_events,
+        api::step_up::events::org_security_events,
+        api::step_up::events::org_security_summary,
+        api::step_up::admin::reset_member_passkeys
     ),
     components(schemas(
         CreateRunRequest,
@@ -772,17 +772,17 @@ impl utoipa::Modify for StepUpResponses {
         step_up::OpSummary,
         step_up::StepUpRefusal,
         step_up::WebauthnChallengeDto,
-        step_up::ceremony::PasskeyDto,
-        step_up::ceremony::MeSecurityResponse,
-        step_up::ceremony::PasskeyRegistrationOptionsRequest,
-        step_up::ceremony::PasskeyRegistrationRequest,
-        step_up::ceremony::StepUpConfirmRequest,
-        step_up::ceremony::StepUpConfirmResponse,
-        step_up::requests::StepUpRequestDto,
-        step_up::requests::StepUpRequestResultDto,
-        step_up::events::SecurityEventDto,
-        step_up::events::SecurityEventsResponse,
-        step_up::events::OrgSecuritySummary,
+        api::step_up::ceremony::PasskeyDto,
+        api::step_up::ceremony::MeSecurityResponse,
+        api::step_up::ceremony::PasskeyRegistrationOptionsRequest,
+        api::step_up::ceremony::PasskeyRegistrationRequest,
+        api::step_up::ceremony::StepUpConfirmRequest,
+        api::step_up::ceremony::StepUpConfirmResponse,
+        api::step_up::requests::StepUpRequestDto,
+        api::step_up::requests::StepUpRequestResultDto,
+        api::step_up::events::SecurityEventDto,
+        api::step_up::events::SecurityEventsResponse,
+        api::step_up::events::OrgSecuritySummary,
         step_up::admin::PasskeyResetDto
     ))
 )]

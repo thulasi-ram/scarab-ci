@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::{rbac_scope, resolve_typed_subject};
-use crate::state::AppState;
+use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
 use crate::govern::org_environments::{
@@ -72,7 +72,7 @@ impl From<&EnvironmentProjectEligibility> for EnvironmentEligibilityDto {
     )
 )]
 pub(crate) async fn get_environment_eligibility(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
 ) -> Result<Json<EnvironmentEligibilityDto>, ApiError> {
@@ -108,7 +108,7 @@ pub(crate) async fn get_environment_eligibility(
     )
 )]
 pub(crate) async fn put_environment_eligibility(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
@@ -139,7 +139,7 @@ pub(crate) async fn put_environment_eligibility(
         eligibility: &eligibility,
         expected: Some(&current.eligibility),
     };
-    step_up_unless_tightening(&st, &guard, change.loosenings()).await?;
+    step_up_unless_tightening(&guard, change.loosenings()).await?;
     let stored = changed_environment(&st, store, change, &principal.subject).await?;
     Ok(Json((&stored.eligibility).into()))
 }
@@ -150,7 +150,9 @@ pub(crate) async fn put_environment_eligibility(
 
 /// The governance store, or 404: a server without one has no org-level
 /// governance to read or write.
-pub(super) fn governance_store(st: &AppState) -> Result<&dyn EnvironmentGovernanceStore, ApiError> {
+pub(super) fn governance_store(
+    st: &GovernState,
+) -> Result<&dyn EnvironmentGovernanceStore, ApiError> {
     st.environment_governance
         .as_deref()
         .ok_or(ApiError::NotFound)
@@ -178,7 +180,6 @@ pub(super) async fn stored_environment(
 /// loosens nothing is exempt; one that loosens needs a step-up, and the
 /// human confirms exactly what loosens (the summary's changes).
 async fn step_up_unless_tightening(
-    st: &AppState,
     guard: &GuardCtx,
     loosenings: Vec<Loosening>,
 ) -> Result<(), ApiError> {
@@ -194,7 +195,7 @@ async fn step_up_unless_tightening(
 /// Make a baseline or eligibility `change` now, as `updated_by`, and answer
 /// the Environment as stored.
 async fn changed_environment(
-    st: &AppState,
+    st: &GovernState,
     store: &dyn EnvironmentGovernanceStore,
     change: EnvironmentGovernanceChange<'_>,
     updated_by: &str,
@@ -340,7 +341,7 @@ impl From<&EnvironmentProjectRecord> for EnvironmentProjectDto {
 /// it names (ADR-0069 §3) — exactly what the retired per-repo PUT checked,
 /// because approvers are matched by exact string at the gate.
 async fn checked_rules(
-    st: &AppState,
+    st: &GovernState,
     approvers: Vec<String>,
     allowed_refs: Vec<String>,
     wait_timer_s: u32,
@@ -359,7 +360,7 @@ async fn checked_rules(
 
 /// [`checked_rules`] with the approval gate settings a baseline carries.
 async fn checked_rules_with_gate(
-    st: &AppState,
+    st: &GovernState,
     approvers: Vec<String>,
     allowed_refs: Vec<String>,
     wait_timer_s: u32,
@@ -429,7 +430,7 @@ fn refuse_wait_timer_without_approvers(
     )
 )]
 pub(crate) async fn get_environment_protection(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
 ) -> Result<Json<EnvironmentProtectionRulesDto>, ApiError> {
@@ -467,7 +468,7 @@ pub(crate) async fn get_environment_protection(
     )
 )]
 pub(crate) async fn put_environment_protection(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
@@ -498,16 +499,16 @@ pub(crate) async fn put_environment_protection(
     let current = stored_environment(store, &org, &env).await?;
     // Judged over handles, so the person confirming reads "removes approver
     // `github:amy`" and not an id (ADR-0080 §3).
-    let people = st
-        .people(
-            current
-                .protection
-                .approvers
-                .iter()
-                .chain(&rules.approvers)
-                .map(String::as_str),
-        )
-        .await;
+    let people = crate::base::people::People::lookup(
+        st.identities.as_deref(),
+        current
+            .protection
+            .approvers
+            .iter()
+            .chain(&rules.approvers)
+            .map(String::as_str),
+    )
+    .await;
     let change = EnvironmentGovernanceChange::Baseline {
         org: &org,
         environment: &env,
@@ -515,7 +516,6 @@ pub(crate) async fn put_environment_protection(
         expected: Some(&current.protection),
     };
     step_up_unless_tightening(
-        &st,
         &guard,
         change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
     )
@@ -544,7 +544,7 @@ pub(crate) async fn put_environment_protection(
     )
 )]
 pub(crate) async fn list_environment_projects(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
 ) -> Result<Json<Vec<EnvironmentProjectDto>>, ApiError> {
@@ -578,7 +578,7 @@ pub(crate) async fn list_environment_projects(
     )
 )]
 pub(crate) async fn get_environment_project_overlay(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<Json<EnvironmentProjectOverlayDto>, ApiError> {
@@ -626,7 +626,7 @@ pub(crate) async fn get_environment_project_overlay(
     )
 )]
 pub(crate) async fn put_environment_project_overlay(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
@@ -671,22 +671,21 @@ pub(crate) async fn put_environment_project_overlay(
     };
     // ADR-0073 §3 rule E1: loosening an overlay
     // (toward the baseline) is a crown jewel; creating one never loosens.
-    let people = st
-        .people(
-            governance
-                .overlay
-                .iter()
-                .flat_map(|o| &o.rules.approvers)
-                .chain(&overlay.rules.approvers)
-                .map(String::as_str),
-        )
-        .await;
+    let people = crate::base::people::People::lookup(
+        st.identities.as_deref(),
+        governance
+            .overlay
+            .iter()
+            .flat_map(|o| &o.rules.approvers)
+            .chain(&overlay.rules.approvers)
+            .map(String::as_str),
+    )
+    .await;
     let change = EnvironmentGovernanceChange::ProjectOverlay {
         overlay: &overlay,
         expected: Some(governance.overlay.as_ref()),
     };
     step_up_unless_tightening(
-        &st,
         &guard,
         change.loosenings_naming_approvers(|approvers| people.handles(approvers)),
     )
@@ -720,7 +719,7 @@ pub(crate) async fn put_environment_project_overlay(
     )
 )]
 pub(crate) async fn delete_environment_project_overlay(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
@@ -755,7 +754,7 @@ pub(crate) async fn delete_environment_project_overlay(
     )
 )]
 pub(crate) async fn get_environment_project_privilege_grant(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<Json<EnvironmentProjectPrivilegeGrantDto>, ApiError> {
@@ -795,7 +794,7 @@ pub(crate) async fn get_environment_project_privilege_grant(
     )
 )]
 pub(crate) async fn put_environment_project_privilege_grant(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
@@ -849,7 +848,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
         grant: &grant,
         expected: Some(old.as_ref()),
     };
-    step_up_unless_tightening(&st, &guard, change.loosenings()).await?;
+    step_up_unless_tightening(&guard, change.loosenings()).await?;
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, &principal.subject, now)
@@ -876,7 +875,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     )
 )]
 pub(crate) async fn delete_environment_project_privilege_grant(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {

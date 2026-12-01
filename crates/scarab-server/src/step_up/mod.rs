@@ -1,10 +1,9 @@
 //! Step-up confirmation (ADR-0073): the route classification ([`ops`]), the
-//! guard that enforces it ([`guard`]), the one decision both the guard and
-//! the conditional handlers use ([`GuardCtx::require`]), and the passkey
-//! ceremony endpoints ([`ceremony`]); the StepUpConfirmationRequest a
-//! machine raises and its replay ([`requests`]); the OrgSecurityEventLog API
-//! ([`events`]); and the passkey resets — an Owner's, and the operator's
-//! break-glass that no route reaches ([`admin`]).
+//! route table the guard reads ([`guard`]), the one decision both the guard
+//! and the conditional handlers use ([`GuardCtx::require`]); the
+//! StepUpConfirmationRequest a machine raises and its replay ([`requests`]);
+//! and the operator's passkey break-glass and grant that no route reaches
+//! ([`admin`]). The endpoints and the guard middleware are `api::step_up`.
 //!
 //! A StepUpConfirmation is a WebAuthn assertion a human makes in a browser
 //! session. A **window** confirmation covers that cookie session's
@@ -14,12 +13,12 @@
 //! presented as `Bearer` never satisfies either.
 
 pub mod admin;
-pub mod ceremony;
-pub mod events;
 pub mod guard;
 pub mod ops;
 pub mod requests;
 mod service;
+/// What the step-up handlers read of the server's state.
+pub(crate) mod state;
 
 use std::sync::{Arc, Mutex};
 

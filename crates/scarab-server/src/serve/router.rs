@@ -54,7 +54,7 @@ fn router_inner(state: AppState) -> Router {
             |State(st): State<AppState>,
              req: axum::extract::Request,
              next: axum::middleware::Next| {
-                step_up::guard::guard(route_table(), st, req, next)
+                crate::api::step_up::guard::guard(route_table(), st, req, next)
             },
         ))
         // The embedded web UI (ADR-0054): a GET or HEAD no API route claimed

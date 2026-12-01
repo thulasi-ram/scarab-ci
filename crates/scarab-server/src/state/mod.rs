@@ -18,7 +18,9 @@ use crate::base::health::DriverHealth;
 use crate::base::{connections_config, library_fetch, oauth, oidc, people};
 use crate::govern::state::GovernState;
 use crate::launch::governance::{ActorLinks, AdmissionPorts};
+use crate::launch::ports::LaunchPorts;
 use crate::logs::LogService;
+use crate::step_up::state::StepUpState;
 use crate::{auth, plugin, step_up};
 
 mod extract;
@@ -558,6 +560,27 @@ impl AppState {
         }
     }
 
+    /// What a launch driver that runs on its own reads ([`LaunchPorts`]):
+    /// the cron scheduler and the upstream follow-up drain.
+    pub fn launch_ports(&self) -> LaunchPorts {
+        LaunchPorts {
+            db: self.db.clone(),
+            clock: self.clock.clone(),
+            forge: self.forge.clone(),
+            schedules: self.schedules.clone(),
+            connections: self.connections.clone(),
+            governance: self.environment_governance.clone(),
+            policies: self.policies.clone(),
+            libraries: self.libraries.clone(),
+            plugins: self.plugins.clone(),
+            identities: self.identities.clone(),
+            providers: self.oauth_providers.clone(),
+            author_overlay: self.author_overlay.clone(),
+            placement: self.placement.clone(),
+            fork_run_approval: self.fork_run_approval.clone(),
+        }
+    }
+
     /// The stores that link a webhook actor to a Principal ([`ActorLinks`]).
     pub(crate) fn actor_links(&self) -> ActorLinks<'_> {
         ActorLinks {
@@ -915,6 +938,18 @@ impl FromRef<AppState> for GovernState {
             org_environments: st.org_environments.clone(),
             secrets: st.secrets.clone(),
             policies: st.policies.clone(),
+        }
+    }
+}
+
+impl FromRef<AppState> for StepUpState {
+    fn from_ref(st: &AppState) -> Self {
+        StepUpState {
+            auth: st.auth_stores(),
+            clock: st.clock.clone(),
+            step_up: st.step_up.clone(),
+            identities: st.identities.clone(),
+            rbac: st.rbac.clone(),
         }
     }
 }

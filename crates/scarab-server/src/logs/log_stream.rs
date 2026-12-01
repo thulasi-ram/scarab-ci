@@ -820,13 +820,14 @@ pub fn incomplete_utf8_tail(buf: &[u8]) -> usize {
 /// response starts, so a log whose first promised chunk will not read is a 500
 /// (ADR-0063 part 5); a later failure is an `event: error` and the end.
 pub async fn sse(
-    st: &crate::state::AppState,
+    db: &Arc<dyn Db>,
+    logs: &Arc<LogService>,
     run: RunId,
     scope: Scope,
     start: Start,
     live: bool,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, ApiError> {
-    let mut s = LogStream::open(st.logs.clone(), st.db.clone(), run, scope, start, live).await?;
+    let mut s = LogStream::open(logs.clone(), db.clone(), run, scope, start, live).await?;
     let mut head = Vec::new();
     while let Some(item) = s.next(false).await? {
         let data = matches!(item, Item::Data { .. });

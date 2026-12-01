@@ -55,7 +55,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::state::AppState;
+use crate::govern::state::GovernState;
 
 use crate::govern::org_environments::duplicate::refuse_leftover_secrets;
 
@@ -361,7 +361,7 @@ pub(crate) fn org_environment_api_error(e: OrgEnvironmentError) -> ApiError {
     )
 )]
 pub(crate) async fn list_org_environments(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<OrgEnvironmentDto>>, ApiError> {
@@ -396,7 +396,7 @@ pub(crate) async fn list_org_environments(
     )
 )]
 pub(crate) async fn get_org_environment(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
 ) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
@@ -495,7 +495,7 @@ fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, ApiError
     )
 )]
 pub(crate) async fn put_org_environment(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<PutOrgEnvironmentRequest>,

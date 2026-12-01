@@ -10,6 +10,11 @@ pub mod fork_run_approval;
 pub mod policies;
 /// Runs: create, read, logs, rerun, gates, results and the Run page views.
 pub mod runs;
+/// A Project's cron schedules and their fires.
+pub mod schedules;
 pub mod secret_match;
 pub mod secrets;
+/// Step-up (ADR-0073): the passkey ceremonies, confirmation requests, the
+/// security event log, passkey resets and the guard middleware.
+pub mod step_up;
 pub mod system;

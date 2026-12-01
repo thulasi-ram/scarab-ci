@@ -346,8 +346,10 @@ async fn pending_merge(
     headers: &HeaderMap,
     id: &str,
 ) -> Result<(scarab_identity::WebauthnChallenge, PendingMerge), ApiError> {
-    let svc = step_up::ceremony::service(st)?;
-    let (caller, facts) = step_up::ceremony::browser_session(st, headers, Action::Read).await?;
+    let svc = crate::api::step_up::ceremony::service(&st.step_up)?;
+    let (caller, facts) =
+        crate::api::step_up::ceremony::browser_session(st, &st.step_up, headers, Action::Read)
+            .await?;
     let now = st.clock.now().await.0;
     let row = svc
         .peek_challenge(id, &facts.id_hash, now)
@@ -384,7 +386,7 @@ pub(crate) async fn identity_merge(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<IdentityMergeDto>, ApiError> {
-    let svc = step_up::ceremony::service(&st)?;
+    let svc = crate::api::step_up::ceremony::service(&st.step_up)?;
     let (row, pending) = pending_merge(&st, &headers, &id).await?;
     let passkeys = svc.usable_passkeys(&pending.from).await?;
     let sent = step_up::sent_challenge(&row).ok_or(ApiError::NotFound)?;
@@ -442,9 +444,11 @@ pub(crate) async fn confirm_identity_merge(
     Path(id): Path<String>,
     Json(req): Json<ConfirmIdentityMergeRequest>,
 ) -> Result<Json<IdentityMergedDto>, ApiError> {
-    let svc = step_up::ceremony::service(&st)?;
+    let svc = crate::api::step_up::ceremony::service(&st.step_up)?;
     let store = st.identities.as_ref().ok_or(ApiError::NotFound)?;
-    let (caller, facts) = step_up::ceremony::browser_session(&st, &headers, Action::Write).await?;
+    let (caller, facts) =
+        crate::api::step_up::ceremony::browser_session(&st, &st.step_up, &headers, Action::Write)
+            .await?;
     let now = st.clock.now().await.0;
     let actor = step_up::Actor::of(&caller);
     let (row, sent) = svc

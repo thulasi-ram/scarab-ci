@@ -145,7 +145,14 @@ pub(crate) async fn debug_pod_step(
     let (sr, image, resources, snapshot) = debug_pod_plan(st.db.as_ref(), &run, &step).await?;
     // ADR-0076 §6: a debug Pod runs the Step's image, so a Step inlined from
     // a yanked library version gets none, as a launch would not.
-    refuse_yanked_step(&st, &run, &step, "no debug Pod starts").await?;
+    refuse_yanked_step(
+        st.db.as_ref(),
+        st.libraries.as_deref(),
+        &run,
+        &step,
+        "no debug Pod starts",
+    )
+    .await?;
     Ok(ws
         .protocols([WS_PROTOCOL])
         .on_upgrade(move |mut socket| async move {

@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::state::AppState;
+use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
 use crate::govern::org_environments::duplicate::environment_secret_keys;
@@ -112,7 +112,7 @@ impl EnvironmentHoldings {
 /// Read what hangs off `env`. Fails closed: a secret store that cannot say
 /// which secrets the Environment holds stops the delete (409).
 async fn environment_holdings(
-    st: &AppState,
+    st: &GovernState,
     governance: Option<&dyn EnvironmentGovernanceStore>,
     org: &str,
     env: &str,
@@ -185,7 +185,7 @@ async fn environment_holdings(
     )
 )]
 pub(crate) async fn delete_org_environment(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     guard: Option<Extension<GuardCtx>>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
@@ -202,7 +202,7 @@ pub(crate) async fn delete_org_environment(
 /// [`delete_org_environment`], keeping the claim it takes in `claim` for
 /// the caller to release.
 async fn delete_org_environment_holding(
-    st: AppState,
+    st: GovernState,
     guard: Option<GuardCtx>,
     headers: HeaderMap,
     org: String,
@@ -341,7 +341,7 @@ pub struct OrphanedSecretsDto {
     )
 )]
 pub(crate) async fn list_orphaned_secrets(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<OrphanedSecretsDto>>, ApiError> {

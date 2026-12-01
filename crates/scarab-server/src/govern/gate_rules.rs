@@ -11,7 +11,6 @@ use utoipa::ToSchema;
 
 use crate::base::error::ApiError;
 use crate::govern::{libraries, org_environments};
-use crate::state::AppState;
 
 pub(crate) fn event_field_message(messages: &[String]) -> String {
     format!(
@@ -103,11 +102,11 @@ pub(crate) fn gate_reject_reason(reason: &str) -> Result<&str, ApiError> {
 /// first, and `SecretInjectingExecutor` answers it with the same Environment
 /// check, so the gate fails with the reason.
 pub(crate) async fn gate_release_governance(
-    st: &AppState,
+    governance: Option<&dyn scarab_project::EnvironmentGovernanceStore>,
     ctx: Option<&scarab_engine::DeployContext>,
     held: &str,
 ) -> Result<Option<scarab_project::EffectiveProtection>, ApiError> {
-    let (Some(c), Some(store)) = (ctx, st.environment_governance.as_ref()) else {
+    let (Some(c), Some(store)) = (ctx, governance) else {
         return Ok(None);
     };
     let governance = store
@@ -131,14 +130,13 @@ pub(crate) async fn gate_release_governance(
 /// the run's org (ADR-0076 §6), naming the version and the reason after
 /// `refused` (what does not happen: "the gate cannot release").
 pub(crate) async fn refuse_yanked_step(
-    st: &AppState,
+    db: &dyn scarab_engine::Db,
+    libraries: Option<&dyn scarab_policy::library::LibraryStore>,
     run: &RunId,
     step: &StepId,
     refused: &str,
 ) -> Result<(), ApiError> {
-    match libraries::stored_step_yank_refusal(st.db.as_ref(), st.libraries.as_deref(), run, &step.0)
-        .await
-    {
+    match libraries::stored_step_yank_refusal(db, libraries, run, &step.0).await {
         Ok(None) => Ok(()),
         Ok(Some(refusal)) => Err(ApiError::Conflict(format!("{refused}: {refusal}"))),
         Err(e) => Err(ApiError::Db(DbError::Other(e))),

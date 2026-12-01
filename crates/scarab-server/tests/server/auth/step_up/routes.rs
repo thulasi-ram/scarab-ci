@@ -1480,7 +1480,7 @@ async fn exempt_and_ungoverned_routes_never_ask_for_a_step_up() {
 }
 
 async fn empty_table_guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    scarab_server::step_up::guard::guard_with(&[], st, req, next).await
+    scarab_server::api::step_up::guard::guard_with(&[], st, req, next).await
 }
 
 /// (g) A mutating route the table does not know is refused 500 at runtime —

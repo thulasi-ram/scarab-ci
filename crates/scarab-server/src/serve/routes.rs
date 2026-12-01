@@ -199,10 +199,10 @@ fn route_list(routes: Routes) -> Routes {
         org_secret_matrix, put_environment, put_secret, secret_matrix, silence_secret_cell,
         unsilence_secret_cell,
     };
+    use crate::api::step_up::ceremony;
     use crate::api::system::{about, healthz, jwks, livez, metrics, openid_configuration, readyz};
+    use crate::plugin;
     use crate::serve::openapi_document;
-    use crate::step_up::ceremony;
-    use crate::{plugin, step_up};
 
     routes
         .get("/healthz", &ops::SERVER_READ, healthz)
@@ -322,7 +322,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/me/security/events",
             &ops::ACCOUNT_READ,
-            step_up::events::my_security_events,
+            crate::api::step_up::events::my_security_events,
         )
         // The caller's own API tokens (git-bug a4cb94f).
         .get("/v1/me/tokens", &ops::ACCOUNT_READ, list_own_api_tokens)
@@ -335,17 +335,17 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/security/events",
             &ops::SECURITY_READ,
-            step_up::events::security_events,
+            crate::api::step_up::events::security_events,
         )
         .get(
             "/v1/orgs/{org}/security/events",
             &ops::SECURITY_READ,
-            step_up::events::org_security_events,
+            crate::api::step_up::events::org_security_events,
         )
         .get(
             "/v1/orgs/{org}/security/summary",
             &ops::SECURITY_READ,
-            step_up::events::org_security_summary,
+            crate::api::step_up::events::org_security_summary,
         )
         // An org's leak check limits: Admins read them, Owners change them.
         .get(
@@ -373,22 +373,22 @@ fn route_list(routes: Routes) -> Routes {
         .post(
             "/v1/orgs/{org}/members/{id}/passkeys/reset",
             &ops::PASSKEY_RESET,
-            step_up::admin::reset_member_passkeys,
+            crate::api::step_up::admin::reset_member_passkeys,
         )
         .get(
             "/v1/step-up/requests/{id}",
             &ops::ACCOUNT_READ,
-            step_up::requests::get_request,
+            crate::api::step_up::requests::get_request,
         )
         .post(
             "/v1/step-up/requests/{id}/options",
             &ops::STEP_UP_REQUEST_OPTIONS,
-            step_up::requests::request_options,
+            crate::api::step_up::requests::request_options,
         )
         .post(
             "/v1/step-up/requests/{id}/confirm",
             &ops::STEP_UP_REQUEST_CONFIRM,
-            step_up::requests::confirm_request,
+            crate::api::step_up::requests::confirm_request,
         )
         .get("/v1/orgs/{org}/bindings", &ops::ACCESS_READ, list_bindings)
         .put("/v1/orgs/{org}/bindings", &ops::BINDING_PUT, put_binding)
@@ -429,7 +429,7 @@ fn route_list(routes: Routes) -> Routes {
         .get(
             "/v1/repos/{org}/{repo}/schedules",
             &ops::REPO_READ,
-            crate::launch::schedules::list_schedules,
+            crate::api::schedules::list_schedules,
         )
         .post("/v1/runs", &ops::RUN_CREATE, create_run)
         .get("/v1/runs", &ops::RUN_READ, list_runs)
