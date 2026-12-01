@@ -20,9 +20,7 @@ use crate::auth::authorize_scoped_caller;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
-use crate::govern::gate_release::{
-    gate_reject_reason, is_environment_approval_gate, ApprovalRule, GateRelease,
-};
+use crate::govern::gate_release::{gate_reject_reason, ApprovalRule, GateRelease};
 use crate::state::AppState;
 
 /// The answer to a gate approval.
@@ -742,6 +740,18 @@ async fn approval_handles(st: &AppState, approvers: &[String]) -> Vec<String> {
     st.people(approvers.iter().map(String::as_str))
         .await
         .handles(approvers)
+}
+
+/// Whether a `manual` gate is an **Environment approval gate** (ADR-0078
+/// §1): its Run is one an Environment governs (`governed`: it has a deploy
+/// context) and Run creation marked its stored Step `spec` one. A Step that
+/// cannot be read counts as one: fail-closed, the approvers are asked. A
+/// Fork Run approval gate never is.
+pub(crate) fn is_environment_approval_gate(
+    governed: bool,
+    spec: Option<&scarab_pipeline::StepSpec>,
+) -> bool {
+    governed && spec.is_none_or(scarab_pipeline::StepSpec::counts_as_environment_approval_gate)
 }
 
 /// Whether `step` of `run`, a Run an Environment governs, is an Environment

@@ -9,7 +9,6 @@
 //! the approve route would count.
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
-use scarab_pipeline::StepSpec;
 use scarab_policy::library::LibraryStore;
 use scarab_project::{EffectiveProtection, EnvironmentGovernanceStore};
 
@@ -71,20 +70,11 @@ impl GateRelease {
     }
 }
 
-/// Whether a `manual` gate is an **Environment approval gate** (ADR-0078
-/// §1): its Run is one an Environment governs (`governed`: it has a deploy
-/// context) and Run creation marked its stored Step `spec` one. A Step that
-/// cannot be read counts as one: fail-closed, the approvers are asked. A
-/// Fork Run approval gate never is.
-pub(crate) fn is_environment_approval_gate(governed: bool, spec: Option<&StepSpec>) -> bool {
-    governed && spec.is_none_or(StepSpec::counts_as_environment_approval_gate)
-}
-
 /// Whose approval counts on a `manual` gate's wait, from its kind
-/// ([`is_environment_approval_gate`]) and the Environment's rules resolved
+/// ([`is_environment_approval_gate`](crate::api::runs::gates::is_environment_approval_gate)) and the Environment's rules resolved
 /// now ([`GateRelease::environment`]). The approve route decides the
 /// step-up and the release from it; the dashboard's waiting list decides
-/// whom a wait waits on ([`ApprovalRule::awaits`]).
+/// whom a wait waits on ([`ApprovalRule::waiting_on`]).
 pub(crate) enum ApprovalRule<'a> {
     /// A plain gate, a Fork Run approval gate, or an Environment approval
     /// gate of an Environment with no approvers: the first approval of a
@@ -114,8 +104,9 @@ impl<'a> ApprovalRule<'a> {
         }
     }
 
-    /// Whether the wait still waits on `person`'s approval, `given` who
-    /// approved it so far, for a person with write on the Run's repository.
+    /// The approvals that count on a wait that still waits on `person`'s
+    /// approval, `given` who approved it so far, for a person with write on
+    /// the Run's repository; `None` when the wait does not wait on them.
     /// The rules' approvers and `given` must be ids
     /// ([`people::canonical_protection`](crate::base::people::canonical_protection),
     /// [`people::canonical_ids`](crate::base::people::canonical_ids)).
@@ -127,38 +118,39 @@ impl<'a> ApprovalRule<'a> {
     /// Environment cannot be resolved is held too, though its rule is
     /// [`Plain`](Self::Plain): its caller checks
     /// [`GateRelease::environment`].) What is decided only when an
-    /// approval arrives — a `gate.resolve` Policy's `require_approval` or `require_step_up`, the
-    /// step-up itself, a token's kind — is not judged here: a person who
-    /// passes these checks counts as one the wait waits on.
-    pub(crate) fn awaits(&self, given: &[String], person: &str) -> bool {
-        match self {
-            ApprovalRule::Held => false,
-            ApprovalRule::Plain => !given.iter().any(|g| g == person),
-            ApprovalRule::Approvers(p) => p.awaits_approval_of(given, person),
-        }
-    }
-
-    /// How many of `given` count toward [`needed`](Self::needed): every
-    /// one on a plain gate; on an Environment approval gate with approvers,
-    /// the ones its rules count
+    /// approval arrives — a `gate.resolve` Policy's `require_approval` or
+    /// `require_step_up`, the step-up itself, a token's kind — is not
+    /// judged here: a person who passes these checks counts as one the wait
+    /// waits on.
+    ///
+    /// On an Environment approval gate with approvers only the approvals
+    /// its rules count are counted
     /// ([`approvals_counted`](EffectiveProtection::approvals_counted)), so
     /// an approval from anyone else is recorded and counts for nothing.
-    pub(crate) fn counted(&self, given: &[String]) -> usize {
+    pub(crate) fn waiting_on(&self, given: &[String], person: &str) -> Option<ApprovalProgress> {
         match self {
-            ApprovalRule::Approvers(p) => p.approvals_counted(given),
-            ApprovalRule::Plain | ApprovalRule::Held => given.len(),
-        }
-    }
-
-    /// How many approvals release the gate: the Environment's rules for
-    /// one with approvers, else 1. `None` while the gate is held.
-    pub(crate) fn needed(&self) -> Option<usize> {
-        match self {
-            ApprovalRule::Plain => Some(1),
-            ApprovalRule::Approvers(p) => Some(p.approvals_needed()),
             ApprovalRule::Held => None,
+            ApprovalRule::Plain => (!given.iter().any(|g| g == person)).then(|| ApprovalProgress {
+                counted: given.len(),
+                needed: 1,
+            }),
+            ApprovalRule::Approvers(p) => {
+                p.awaits_approval_of(given, person)
+                    .then(|| ApprovalProgress {
+                        counted: p.approvals_counted(given),
+                        needed: p.approvals_needed(),
+                    })
+            }
         }
     }
+}
+
+/// How far a wait's approvals have come ([`ApprovalRule::waiting_on`]):
+/// how many count, and how many release the gate (the Environment's rules
+/// for one with approvers, else 1).
+pub(crate) struct ApprovalProgress {
+    pub(crate) counted: usize,
+    pub(crate) needed: usize,
 }
 
 /// [`GateRelease::environment`]: the Run's Environment's effective rules

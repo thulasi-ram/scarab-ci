@@ -6,7 +6,7 @@
 //!   ([`WAITING_KINDS`]: Environment and Fork Run approval gates among
 //!   them) that wait on the caller's approval: the caller may approve the
 //!   wait, by the rules the approve route applies
-//!   ([`ApprovalRule::awaits`]). A gate the caller may only reject, and a
+//!   ([`ApprovalRule::waiting_on`]). A gate the caller may only reject, and a
 //!   timer, external or plugin gate (which waits on a clock, an outside
 //!   system or a plugin), stays on its Run's page.
 //! - `GET /v1/gates/failed?since=`: the gate waits that failed in a window
@@ -47,12 +47,13 @@ use scarab_engine::{GateFailure, GateRunLabel, GateWait, RunId, StepId, Timestam
 use scarab_identity::{Action, Scope};
 use scarab_pipeline::{PipelineIr, StepSpec};
 
+use crate::api::runs::gates::is_environment_approval_gate;
 use crate::api::runs::run_gate_view::{self, DelegationTrailDto, GateNoteDto, TrailNames};
 use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;
 use crate::base::people;
-use crate::govern::gate_release::{is_environment_approval_gate, ApprovalRule, GateRelease};
+use crate::govern::gate_release::{ApprovalRule, GateRelease};
 use crate::state::AppState;
 
 /// The page size when none is asked for, and the most a page holds.
@@ -612,7 +613,7 @@ pub(crate) async fn list_waiting_gates(
 /// approval, no gate of a Run whose Environment cannot be resolved releases
 /// (the gate is held: a reject on its Run's page is the way out), and the
 /// gate's [`ApprovalRule`] under the Environment's rules resolved now
-/// decides whom it waits on ([`ApprovalRule::awaits`]).
+/// decides whom it waits on ([`ApprovalRule::waiting_on`]).
 async fn awaited_approvals(
     st: &AppState,
     caller: &Caller,
@@ -651,14 +652,13 @@ async fn awaited_approvals(
         other => other,
     };
     let rule = ApprovalRule::of(approval_gate, &environment);
-    let needed = match rule.needed() {
-        Some(n) if rule.awaits(&given, &caller.principal.subject) => n,
-        _ => return Ok(None),
+    let Some(progress) = rule.waiting_on(&given, &caller.principal.subject) else {
+        return Ok(None);
     };
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     Ok(Some(GateApprovalsDto {
-        given: count(rule.counted(&given)),
-        needed: count(needed),
+        given: count(progress.counted),
+        needed: count(progress.needed),
     }))
 }
 
