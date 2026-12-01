@@ -20,8 +20,8 @@
 //!   connection has one, else by login. No Forgejo connection records the
 //!   account id today, so Forgejo matches by login: after a Forgejo org is
 //!   renamed and someone creates a new org under the old name, that org's
-//!   members are listed on the Scarab org until the connection's login is
-//!   updated. Being listed grants nothing.
+//!   members are listed on the Scarab org while the connection names the
+//!   old login. Being listed grants nothing.
 //!
 //! Each connection is asked by its own kind, so one forge URL served by
 //! both kinds asks both.

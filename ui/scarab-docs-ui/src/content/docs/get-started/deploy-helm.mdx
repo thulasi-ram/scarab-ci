@@ -323,8 +323,12 @@ checks the person's login (`GET /orgs/{org}/members/{login}`), which needs the A
 Organization permission **Members: read**; the login provider needs no extra scope. Until an
 installation approves that permission, GitHub answers `403`, sign-in still works, and whatever an
 earlier sign-in recorded for that org stays. On Forgejo, Scarab lists the person's orgs with their
-own token (`GET /api/v1/user/orgs`). Someone who leaves the forge org drops off the list at their
-next sign-in. Being listed grants nothing. **Grant role**, at the right of the list's header,
+own token (`GET /api/v1/user/orgs`) and matches them to the connection by login: if the Forgejo
+org is renamed and someone creates a new org under the old name, that org's members are listed
+while the connection names the old login. A connection to a user account lists its owner only when it has
+recorded the account's id. The row of someone with no role says when the forge last confirmed the
+membership ("last checked 3d ago"); a sign-in the forge did not answer for leaves that time as it
+was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing. **Grant role**, at the right of the list's header,
 grants an org role to anyone in a dialog. **Manage** on a row opens the person's page
 (`/orgs/<org>/settings/members/<subject>/manage`), where you change or revoke their org role
 (revoking asks you to type the subject) and see their repository roles, each linking to that

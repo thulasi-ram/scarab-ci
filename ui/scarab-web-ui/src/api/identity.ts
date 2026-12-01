@@ -214,6 +214,9 @@ export type OrgMember = {
   /** Why they are listed: a role here (`binding`), the forge's org list
    * at their last sign-in (`forge_membership`), or both. */
   via: ("binding" | "forge_membership")[];
+  /** When the forge last said they are a member, in epoch ms; kept as it
+   * was when a sign-in got no answer. Absent = listed for a role only. */
+  seen_at?: number | null;
 };
 
 /** An org's members (`GET /v1/orgs/{org}/members`); `null` when the

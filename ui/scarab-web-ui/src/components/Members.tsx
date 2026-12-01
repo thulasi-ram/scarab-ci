@@ -7,13 +7,15 @@
 // in. Someone with
 // repository roles only is listed too: they are a member of the org in
 // practice. So is someone with no role whom the forge listed as a member of
-// the org's account when they last signed in; their row has Grant role. Grant
+// the org's account when they last signed in; their row says when the forge
+// last confirmed that, and has Grant role. Grant
 // role, top right, grants an org role to anyone in a dialog. Changing
 // or revoking one is on the person's page (`…/settings/members/<id>/
 // manage`, routes/MemberManage.tsx), which also lists their repository roles.
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A } from "@solidjs/router";
 import { grantRole, listMembers } from "../api/client";
+import { absTime, relTime } from "../fmt";
 import { memberHref, orgMemberRows, ORG_ROLES, repoCountLabel, type MemberRow } from "../identities";
 import Icon from "./Icon";
 import Chips from "./Chips";
@@ -96,6 +98,16 @@ export default function Members(props: { org: string }) {
                           <td>
                             <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
                               {(role) => <Pill tone="copper">{role()}</Pill>}
+                            </Show>
+                            <Show when={roleless(r) && r.seenAt}>
+                              {(at) => (
+                                <span
+                                  class="person-id subtle"
+                                  title={`The forge last said they are a member of ${props.org}'s account on ${absTime(at())}`}
+                                >
+                                  last checked {relTime(at())}
+                                </span>
+                              )}
                             </Show>
                           </td>
                           <td>

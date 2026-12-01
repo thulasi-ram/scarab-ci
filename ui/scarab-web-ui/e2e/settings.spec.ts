@@ -1593,7 +1593,8 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   // No role at all: listed because the forge lists her in acme's account.
   const dana = table.getByRole("row").filter({ hasText: "Dana Okoye" });
   await expect(dana).toHaveCount(1);
-  await expect(dana.getByRole("cell").nth(1)).toHaveText("no org role");
+  // With when the forge last said she is a member.
+  await expect(dana.getByRole("cell").nth(1)).toHaveText(/^no org role\s*last checked 3d ago$/);
   // No inline revoke or grant form: those are on the person's page and in
   // the Grant role dialog. Re-sync lives on the repository.
   const view = page.locator("section.page");
@@ -1647,7 +1648,7 @@ test("Members lists a signed-in person with no role, granted a role from their r
   const dana = table.getByRole("row").filter({ hasText: "Dana Okoye" });
   await expect(dana.getByRole("cell")).toHaveText([
     /^Dana Okoye\s*d\.okoye$/,
-    "no org role",
+    /^no org role\s*last checked 3d ago$/,
     "none",
     /^Grant role\s*Manage$/,
   ]);

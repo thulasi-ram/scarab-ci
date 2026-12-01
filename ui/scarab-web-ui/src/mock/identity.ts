@@ -153,8 +153,10 @@ export const principals = [
 ];
 
 // Dana holds no role: she is on acme's Members list because the forge listed
-// her as a member of acme's account when she signed in.
-const forgeMembers: Record<string, string[]> = { acme: [pid("d.okoye")] };
+// her as a member of acme's account when she signed in, three days ago.
+const forgeMembers: Record<string, { id: string; seenAt: number }[]> = {
+  acme: [{ id: pid("d.okoye"), seenAt: ago(3 * 24 * 60 * min) }],
+};
 
 
 /** `GET /v1/orgs/{org}/members`: one row per person who holds a role, plus
@@ -184,7 +186,7 @@ export function orgMembers(org: string): OrgMember[] {
     if (!b.project) r.org_role = b.role;
     else if (!r.repositories.includes(b.project)) r.repositories.push(b.project);
   }
-  for (const id of forgeMembers[org] ?? []) row(id, "forge_membership");
+  for (const m of forgeMembers[org] ?? []) row(m.id, "forge_membership").seen_at = m.seenAt;
   return [...rows.values()].sort((a, b) => a.handle.localeCompare(b.handle));
 }
 

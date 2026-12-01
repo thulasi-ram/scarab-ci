@@ -207,6 +207,9 @@ export type MemberRow = {
   /** The repositories they also hold a role in, by name. Their roles there
    * are managed on each repository's Settings › Access. */
   repos: string[];
+  /** When the forge last said they are a member of the org's account, in
+   * epoch ms; absent for someone listed for a role only. */
+  seenAt?: number | null;
 };
 
 /** A person as the binding rows name them: who, under what name, and whether
@@ -254,6 +257,7 @@ export function orgMemberRows(members: OrgMemberLike[]): MemberRow[] {
       pending: m.claimed === false,
       orgRole: m.org_role ?? null,
       repos: [...m.repositories].sort((a, b) => a.localeCompare(b)),
+      seenAt: m.seen_at ?? null,
     }))
     .sort(byName);
 }
@@ -266,6 +270,7 @@ export type OrgMemberLike = {
   claimed?: boolean | null;
   org_role?: string | null;
   repositories: string[];
+  seen_at?: number | null;
 };
 
 /** The roles an org role can be, lowest first. */
