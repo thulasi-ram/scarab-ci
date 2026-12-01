@@ -1,10 +1,10 @@
 //! The authenticated caller of a request, and the session it rode on.
 
-use axum::http::StatusCode;
 use scarab_identity::{Action, Principal};
 
-use crate::auth::tokens::live_role_in;
-use crate::auth::{preset, AuthState};
+use crate::auth::roles::live_role_in;
+use crate::auth::session::AuthVia;
+use crate::auth::AuthState;
 use crate::base::error::ApiError;
 
 /// A session id — a bearer credential — held only to seal it into a Bearer
@@ -57,15 +57,6 @@ pub(crate) struct SessionFacts {
     pub(crate) id_hash: String,
     /// Until when it counts as a fresh browser login (first-passkey rule).
     pub(crate) fresh_login_until: Option<i64>,
-}
-
-/// How a request presented its session — Bearer carries the credential
-/// explicitly (API/CLI); Cookie rides ambiently on browser requests and
-/// therefore needs CSRF proof on mutations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AuthVia {
-    Bearer,
-    Cookie,
 }
 
 impl Caller {
@@ -142,36 +133,6 @@ impl Caller {
                 oauth_client: token.oauth_client.clone(),
                 plugin_installation: self.plugin_installation.clone(),
             })
-    }
-
-    /// Refuse a token that carries an ApiOperation list (ADR-0086 §5, §6)
-    /// on a request whose route's operation is not in it, or whose route
-    /// names no operation at all: fail-closed, so a route the guard did not
-    /// see can never widen a limited token. Any other caller passes.
-    pub(super) fn admit_route_operation(&self) -> Result<(), ApiError> {
-        let Some(token) = &self.grant else {
-            return Ok(());
-        };
-        let operation = preset::route_operation();
-        if token.admits_operation(operation.map(|op| op.id)) {
-            return Ok(());
-        }
-        let message = match operation {
-            Some(op) => format!(
-                "this API token may not use the operation `{}` ({}); it may use: {}",
-                op.id,
-                op.label,
-                token.operations.as_deref().unwrap_or_default().join(", ")
-            ),
-            None => "this API token is limited to a list of operations, and this request \
-                     matched no route that names one"
-                .to_string(),
-        };
-        Err(ApiError::Ceremony {
-            status: StatusCode::FORBIDDEN,
-            code: "operation_not_granted",
-            message,
-        })
     }
 
     /// May this caller perform `action` in `scope`?

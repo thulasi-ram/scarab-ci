@@ -25,8 +25,9 @@
 //!
 //! **Replay.** The stored method, path, query and body run through the real
 //! router — so the real handler's validation and authorization decide —
-//! inside the [`REPLAY`] task-local, which nothing on the network can set.
-//! Under it, `authenticate` ignores headers and rebuilds the requester as it
+//! inside the [`REPLAY`] task-local and auth's replayed credential
+//! ([`replaying`]), which nothing on the network can set. Under them,
+//! `authenticate` ignores headers and rebuilds the requester as it
 //! is NOW (the token by id, still live; the Bearer session, still valid),
 //! narrowed to the human's live authority, and `require` is satisfied only by
 //! the confirmed operation with the confirmed digest — a request runs once,

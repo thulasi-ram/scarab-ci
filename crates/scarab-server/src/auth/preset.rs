@@ -58,6 +58,38 @@ pub(crate) async fn with_route_operation<F: Future>(
     ROUTE_OPERATION.scope(operation, request).await
 }
 
+impl Caller {
+    /// Refuse a token that carries an ApiOperation list (ADR-0086 §5, §6)
+    /// on a request whose route's operation is not in it, or whose route
+    /// names no operation at all: fail-closed, so a route the guard did not
+    /// see can never widen a limited token. Any other caller passes.
+    pub(super) fn admit_route_operation(&self) -> Result<(), ApiError> {
+        let Some(token) = &self.grant else {
+            return Ok(());
+        };
+        let operation = route_operation();
+        if token.admits_operation(operation.map(|op| op.id)) {
+            return Ok(());
+        }
+        let message = match operation {
+            Some(op) => format!(
+                "this API token may not use the operation `{}` ({}); it may use: {}",
+                op.id,
+                op.label,
+                token.operations.as_deref().unwrap_or_default().join(", ")
+            ),
+            None => "this API token is limited to a list of operations, and this request \
+                     matched no route that names one"
+                .to_string(),
+        };
+        Err(ApiError::Ceremony {
+            status: StatusCode::FORBIDDEN,
+            code: "operation_not_granted",
+            message,
+        })
+    }
+}
+
 /// Who raised the request being replayed, as the replay re-checks it.
 #[derive(Debug, Clone)]
 pub(crate) enum ReplayRequester {

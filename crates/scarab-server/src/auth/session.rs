@@ -4,8 +4,6 @@
 
 use axum::http::HeaderMap;
 
-use crate::auth::AuthVia;
-
 /// Extract a session id from `Authorization: Bearer <id>` or a
 /// `scarab_session=<id>` cookie.
 pub(crate) fn session_id(headers: &HeaderMap) -> Option<(String, AuthVia)> {
@@ -61,4 +59,13 @@ pub(crate) fn presented_csrf(headers: &HeaderMap) -> Option<&str> {
 /// (ADR-0069 §6) instead of the session id itself.
 pub(crate) fn session_hash(sid: &str) -> String {
     scarab_identity::api_token_hash(sid)
+}
+
+/// How a request presented its session — Bearer carries the credential
+/// explicitly (API/CLI); Cookie rides ambiently on browser requests and
+/// therefore needs CSRF proof on mutations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthVia {
+    Bearer,
+    Cookie,
 }

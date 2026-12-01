@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::auth::roles::live_role_in;
 use crate::auth::roles::{parse_role, role_name};
-use crate::auth::tokens::{live_role_in, token_owner_roles};
+use crate::auth::tokens::token_owner_roles;
 use crate::auth::{authenticate, authorize_scoped, Caller};
 use crate::base::error::ApiError;
 use crate::base::orgs::note_org;

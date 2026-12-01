@@ -17,7 +17,7 @@
 //!   expected or trusted; the access token is presented at userinfo, unchanged.
 //!
 //! The browser redirect/callback dance (state cookie, CSRF, session cookie)
-//! lives in the HTTP layer (`lib.rs`); this adapter owns the per-login secrets
+//! lives in the HTTP layer (`api/auth/login.rs`); this adapter owns the per-login secrets
 //! ([`LoginFlow`]: state + PKCE verifier + nonce, opaque in one cookie) and the
 //! code→Principal exchange, so the API/CLI `POST /v1/auth/login` path reuses it
 //! as-is — [`Authenticator::authenticate`] is [`OAuthAuthenticator::exchange`]

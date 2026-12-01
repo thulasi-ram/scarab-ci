@@ -25,7 +25,8 @@ pub(crate) mod roles;
 pub(crate) mod session;
 pub(crate) mod tokens;
 
-pub(crate) use caller::{AuthVia, Caller, SessionFacts, SessionSecret};
+pub(crate) use caller::{Caller, SessionFacts, SessionSecret};
+pub(crate) use session::AuthVia;
 use session::{presented_csrf, session_hash, session_id};
 use tokens::{authenticate_api_token, ApiTokenUses};
 

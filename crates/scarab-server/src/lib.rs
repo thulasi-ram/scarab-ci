@@ -15,23 +15,23 @@
 //!
 //! Each directory uses only the ones listed before it:
 //!
-//! 1. [`base`]: config, metrics, org and scope rules, forge connections.
+//! 1. [`base`]: config, metrics, org and scope rules, forge connections,
+//!    the API error.
 //! 2. [`logs`]: the log service and its streams.
-//! 3. [`step_up`]: the step-up guard, its service and its API.
-//! 4. [`govern`]: libraries, org Environments, gate rules.
-//! 5. [`plugin`]: Plugin installations, the broker proxy, endpoints.
-//! 6. [`exec`]: what runs around a Step on the executor, and retention.
-//! 7. [`launch`]: admission and everything that starts a Run.
-//! 8. [`api`]: the handlers of the public API.
-//! 9. [`serve`]: the route list, the router, the OpenAPI document, the
-//!    broker listener and the converged drivers.
+//! 3. [`auth`]: who a request is from, and whether they may act.
+//! 4. [`step_up`]: the step-up guard, its service and its API.
+//! 5. [`govern`]: libraries, org Environments, gate rules.
+//! 6. [`plugin`]: Plugin installations, the broker proxy, endpoints.
+//! 7. [`exec`]: what runs around a Step on the executor, and retention.
+//! 8. [`launch`]: admission and everything that starts a Run.
+//! 9. [`api`]: the handlers of the public API.
+//! 10. [`serve`]: the route list, the router, the OpenAPI document, the
+//!     broker listener and the converged drivers.
 //!
 //! [`depot`] is the Data Depot role; it uses `base` only.
 //!
 //! This file holds what every layer shares and what therefore cannot sit in
-//! one of them: [`AppState`] (its fields name types of several layers),
-//! [`ApiError`], and `authenticate` with the caller it returns (it asks
-//! `step_up` and `plugin` who a replayed or delegated request is from). It
+//! one of them: [`AppState`] (its fields name types of several layers). It
 //! also re-exports, under their old names, the items and modules that
 //! callers outside the crate use.
 
