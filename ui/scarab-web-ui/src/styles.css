@@ -2424,7 +2424,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .gi-gates { display: flex; flex-direction: column; gap: 3px; margin-top: 3px; min-width: 0; }
 .gi-gate { display: block; min-width: 0; font: var(--t-mono); color: var(--muted-sage); overflow-wrap: anywhere; }
 .gi-gate .pill { margin-right: 7px; }
-.gi-gate .step { color: var(--sage); margin-right: 7px; overflow-wrap: anywhere; min-width: 0; }
+.gi-gate .gi-step { color: var(--sage); margin-right: 7px; overflow-wrap: anywhere; min-width: 0; }
 .gi-gate .what { overflow-wrap: anywhere; min-width: 0; }
 .gi-gate .val { color: var(--sage); }
 .inbox-msg .pipe { font: var(--t-mono); color: var(--sage); }
@@ -2478,7 +2478,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .gi-rj:hover { background: color-mix(in srgb, var(--emerald) 5%, transparent); }
 .gi-rj-l1 { min-width: 0; overflow-wrap: anywhere; }
 .gi-rj-l1 .pill { margin-right: 7px; }
-.gi-rj-l1 .step { font: var(--t-mono); color: var(--soft-white); overflow-wrap: anywhere; min-width: 0; }
+.gi-rj-l1 .gi-step { font: var(--t-mono); color: var(--soft-white); overflow-wrap: anywhere; min-width: 0; }
 .gi-rj-age { font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
 .gi-rj-run { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; color: var(--sage); }
 .gi-rj-run .num { font: var(--t-mono); color: var(--muted-sage); margin: 0 6px; }
