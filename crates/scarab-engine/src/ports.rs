@@ -114,7 +114,15 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 #[async_trait]
 pub trait Db:
-    Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreationStore + CacheStore + GateStore
+    Send
+    + Sync
+    + LeaseStore
+    + LogStore
+    + RetentionStore
+    + RunCreationStore
+    + CacheStore
+    + GateStore
+    + JournalStore
 {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
@@ -711,26 +719,6 @@ pub trait Db:
         environment: &str,
     ) -> Result<Vec<String>, DbError>;
 
-    /// The run's append-only event log, in append order (the SSE tail source).
-    async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError>;
-
-    /// The first [`EventPayload::Raw`](crate::EventPayload::Raw) event of the
-    /// run whose value holds a `trigger.event` object: the trigger context
-    /// Run creation records, `{ "trigger": { "event": … }, "actor": … }`.
-    /// `None` when the run recorded none. A launch reads it for every Step,
-    /// so a store should read only up to that event, not the whole log; this
-    /// default reads the whole log.
-    async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
-        Ok(self
-            .events(run)
-            .await?
-            .into_iter()
-            .find_map(|e| match e.kind {
-                crate::EventPayload::Raw(v) if v["trigger"]["event"].is_object() => Some(v),
-                _ => None,
-            }))
-    }
-
     /// All step projections of a run (with their attempts) — the DAG snapshot
     /// the scheduler folds to decide admission and completion.
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
@@ -775,7 +763,7 @@ pub trait Db:
     /// generation it does not belong to: red team R2-E3's ABA at run grain),
     /// then — only if it won —
     /// every one of `events` and every one of `outbox` (each idempotent on its
-    /// key, as [`enqueue_outbox`](Db::enqueue_outbox)), in order. All of it
+    /// key, as [`enqueue_outbox`](JournalStore::enqueue_outbox)), in order. All of it
     /// lands or none of it does: a lost CAS is [`DbError::Conflict`] with
     /// nothing written; any later failure rolls the CAS back, leaving the run
     /// in `from` for the caller's re-drive. Separately, a crash after the CAS
@@ -812,7 +800,7 @@ pub trait Db:
     /// plus the `frontier` requirement on the step's latest Attempt), then —
     /// only if it won — `stamp` on its Attempt, every one of `events`, in
     /// order, and every one of `outbox` (each idempotent on its key, as
-    /// [`enqueue_outbox`](Db::enqueue_outbox)). The outbox carries the
+    /// [`enqueue_outbox`](JournalStore::enqueue_outbox)). The outbox carries the
     /// attempt-scoped teardown intent a cancel or a supersession owes the
     /// unit this transition abandons (red team A3/A6, R2-E1): written in a
     /// separate, earlier commit, an intent could outlive a transition that
@@ -928,9 +916,6 @@ pub trait Db:
         outcome: crate::AttemptOutcome,
     ) -> Result<(), DbError>;
 
-    /// Append one entry to the run's append-only event log.
-    async fn append_event(&self, event: &EventKind) -> Result<(), DbError>;
-
     /// Close `attempt` with `outcome` only while it is still `Running`, and
     /// then (same transaction) append `event` when given. Returns whether it
     /// was closed: `false` means someone else already ended it (a concurrent
@@ -944,66 +929,8 @@ pub trait Db:
         event: Option<&EventKind>,
     ) -> Result<bool, DbError>;
 
-    /// Enqueue a message on the transactional outbox. Enqueuing the same
-    /// `idempotency_key` twice is a no-op (the effect is enqueued exactly once).
-    async fn enqueue_outbox(&self, msg: &OutboxMessage) -> Result<(), DbError>;
-
-    /// Claim up to `limit` undispatched outbox messages for `owner`, hiding them
-    /// from other drainers for `visibility_ms` (a claim lease). When `kind` is
-    /// `Some`, only messages of that kind are claimed — so independent drainers
-    /// (launch intents vs. forge-status posts) never steal each other's work.
-    /// Uses `FOR UPDATE SKIP LOCKED` so concurrent drainers get disjoint sets —
-    /// no message is handed to two drainers at once. If the owner crashes before
-    /// [`mark_dispatched`](Db::mark_dispatched), the claim expires and the
-    /// message is redelivered (at-least-once); the consumer's fence makes the
-    /// duplicate a no-op (ADR-0021).
-    async fn claim_outbox(
-        &self,
-        owner: &str,
-        kind: Option<&str>,
-        limit: u32,
-        visibility_ms: i64,
-    ) -> Result<Vec<OutboxMessage>, DbError>;
-
-    /// Extend `owner`'s claim on outbox message `id` by `visibility_ms` from
-    /// now, and say whether `owner` still holds it. `false` means another
-    /// drainer claimed the message since (`owner`'s claim lapsed, git-bug
-    /// 068cc0b), or it was dispatched or dead-lettered: `owner` must stop
-    /// driving it. A drainer renews while it works on a message, so a claim
-    /// lapses only when its holder stops renewing (it died, or was paused
-    /// past the window) and the message is then redelivered as before.
-    async fn renew_outbox_claim(
-        &self,
-        id: OutboxId,
-        owner: &str,
-        visibility_ms: i64,
-    ) -> Result<bool, DbError>;
-
-    /// Mark a claimed outbox message dispatched, so it is never redelivered.
-    async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError>;
-
-    /// Whether the outbox message with `idempotency_key` exists and is
-    /// still pending — neither dispatched nor dead-lettered. A teardown asks
-    /// it of an Attempt's `launch:` intent before calling an Attempt with no
-    /// recorded handle gone: while that intent is pending a launch may be
-    /// creating its unit right now.
-    async fn outbox_key_pending(&self, idempotency_key: &str) -> Result<bool, DbError>;
-
-    /// Record one failed delivery of an outbox message (ADR-0047 poison
-    /// handling) and return the total failures so far. Benign redeliveries of
-    /// in-flight work never call this — only a processing *error* counts.
-    async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError>;
-
-    /// Permanently stop redelivering a poison message (ADR-0047): it is never
-    /// claimed again but retained for diagnosis.
-    async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError>;
-
     /// Current run counts by status token (ADR-0053 metrics gauge).
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
-
-    /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
-    /// backlog a stalled driver shows up as).
-    async fn outbox_depth(&self) -> Result<u64, DbError>;
 
     /// Persist a step's published artifacts (ADR-0052, keyed per attempt by
     /// ADR-0056): immutable per `(name, step, attempt)` — a re-drive of the
@@ -1153,6 +1080,92 @@ pub trait GateStore: Send + Sync {
         step: &StepId,
         res: &crate::GateResolution,
     ) -> Result<Option<AttemptId>, DbError>;
+}
+
+/// The journal: each Run's append-only event log, and the transactional
+/// outbox whose messages are dispatched exactly once.
+#[async_trait]
+pub trait JournalStore: Send + Sync {
+    /// The run's append-only event log, in append order (the SSE tail source).
+    async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError>;
+
+    /// The first [`EventPayload::Raw`](crate::EventPayload::Raw) event of the
+    /// run whose value holds a `trigger.event` object: the trigger context
+    /// Run creation records, `{ "trigger": { "event": … }, "actor": … }`.
+    /// `None` when the run recorded none. A launch reads it for every Step,
+    /// so a store should read only up to that event, not the whole log; this
+    /// default reads the whole log.
+    async fn run_trigger_record(&self, run: &RunId) -> Result<Option<serde_json::Value>, DbError> {
+        Ok(self
+            .events(run)
+            .await?
+            .into_iter()
+            .find_map(|e| match e.kind {
+                crate::EventPayload::Raw(v) if v["trigger"]["event"].is_object() => Some(v),
+                _ => None,
+            }))
+    }
+
+    /// Append one entry to the run's append-only event log.
+    async fn append_event(&self, event: &EventKind) -> Result<(), DbError>;
+
+    /// Enqueue a message on the transactional outbox. Enqueuing the same
+    /// `idempotency_key` twice is a no-op (the effect is enqueued exactly once).
+    async fn enqueue_outbox(&self, msg: &OutboxMessage) -> Result<(), DbError>;
+
+    /// Claim up to `limit` undispatched outbox messages for `owner`, hiding them
+    /// from other drainers for `visibility_ms` (a claim lease). When `kind` is
+    /// `Some`, only messages of that kind are claimed — so independent drainers
+    /// (launch intents vs. forge-status posts) never steal each other's work.
+    /// Uses `FOR UPDATE SKIP LOCKED` so concurrent drainers get disjoint sets —
+    /// no message is handed to two drainers at once. If the owner crashes before
+    /// [`mark_dispatched`](JournalStore::mark_dispatched), the claim expires and the
+    /// message is redelivered (at-least-once); the consumer's fence makes the
+    /// duplicate a no-op (ADR-0021).
+    async fn claim_outbox(
+        &self,
+        owner: &str,
+        kind: Option<&str>,
+        limit: u32,
+        visibility_ms: i64,
+    ) -> Result<Vec<OutboxMessage>, DbError>;
+
+    /// Extend `owner`'s claim on outbox message `id` by `visibility_ms` from
+    /// now, and say whether `owner` still holds it. `false` means another
+    /// drainer claimed the message since (`owner`'s claim lapsed, git-bug
+    /// 068cc0b), or it was dispatched or dead-lettered: `owner` must stop
+    /// driving it. A drainer renews while it works on a message, so a claim
+    /// lapses only when its holder stops renewing (it died, or was paused
+    /// past the window) and the message is then redelivered as before.
+    async fn renew_outbox_claim(
+        &self,
+        id: OutboxId,
+        owner: &str,
+        visibility_ms: i64,
+    ) -> Result<bool, DbError>;
+
+    /// Mark a claimed outbox message dispatched, so it is never redelivered.
+    async fn mark_dispatched(&self, id: OutboxId) -> Result<(), DbError>;
+
+    /// Whether the outbox message with `idempotency_key` exists and is
+    /// still pending — neither dispatched nor dead-lettered. A teardown asks
+    /// it of an Attempt's `launch:` intent before calling an Attempt with no
+    /// recorded handle gone: while that intent is pending a launch may be
+    /// creating its unit right now.
+    async fn outbox_key_pending(&self, idempotency_key: &str) -> Result<bool, DbError>;
+
+    /// Record one failed delivery of an outbox message (ADR-0047 poison
+    /// handling) and return the total failures so far. Benign redeliveries of
+    /// in-flight work never call this — only a processing *error* counts.
+    async fn record_outbox_failure(&self, id: OutboxId) -> Result<u32, DbError>;
+
+    /// Permanently stop redelivering a poison message (ADR-0047): it is never
+    /// claimed again but retained for diagnosis.
+    async fn dead_letter_outbox(&self, id: OutboxId) -> Result<(), DbError>;
+
+    /// Undispatched, non-dead-lettered outbox messages (ADR-0053 gauge — the
+    /// backlog a stalled driver shows up as).
+    async fn outbox_depth(&self) -> Result<u64, DbError>;
 }
 
 /// Retention (ADR-0050): the sweeps' work lists and deletes for log

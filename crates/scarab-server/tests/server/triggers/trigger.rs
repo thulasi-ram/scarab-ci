@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use scarab_engine::stores::*;
 use scarab_engine::{ConcurrencyPolicy, Db, StepStatus};
 use scarab_forge::{Event, RepoRef};
 use scarab_server::trigger_run_from_event;

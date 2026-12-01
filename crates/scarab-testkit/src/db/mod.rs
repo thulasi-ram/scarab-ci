@@ -19,6 +19,7 @@ use crate::clock::FakeClock;
 mod cache;
 mod connections;
 mod gates;
+mod journal;
 mod leases;
 mod logs;
 mod retention;
@@ -403,7 +404,7 @@ struct InMemoryState {
     poisoned_runs: std::collections::HashSet<RunId>,
     /// Test-only one-shot crash injector (git-bug 586187a): the next event
     /// write whose payload matches fails with a backend error. A standalone
-    /// [`append_event`](Db::append_event) fails alone; inside an atomic unit
+    /// [`append_event`](scarab_engine::stores::JournalStore::append_event) fails alone; inside an atomic unit
     /// ([`commit_step_transition`](Db::commit_step_transition)) the whole unit
     /// fails with nothing landed — the Postgres rollback. See
     /// [`InMemoryDb::fail_next_event_append`].
@@ -708,7 +709,7 @@ fn take_event_append_failure(st: &mut InMemoryState, events: &[EventKind]) -> Re
     Ok(())
 }
 
-/// [`Db::enqueue_outbox`] under the caller's lock. Idempotent on the key: a
+/// [`JournalStore::enqueue_outbox`](scarab_engine::stores::JournalStore::enqueue_outbox) under the caller's lock. Idempotent on the key: a
 /// duplicate enqueue is a no-op.
 /// The run-status CAS's reopen bump (mirrors the Postgres `cas_run_status`):
 /// moving `run` out of a terminal `from` opens its next generation and

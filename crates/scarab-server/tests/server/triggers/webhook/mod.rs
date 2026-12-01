@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+use scarab_engine::stores::*;
 use scarab_engine::{Db, RunId};
 use scarab_forge::ForgePort;
 use scarab_server::{router, AppState, LogService};

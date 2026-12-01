@@ -7,6 +7,7 @@
 //! happy path, a crash-between-transitions case, and the forward-progress
 //! invariant — not an exhaustive matrix.
 
+use scarab_engine::stores::*;
 use scarab_engine::{
     Clock, Db, DbError, EventPayload, FailureKind, Run, RunId, RunStatus, StepId, StepRun,
     StepStatus,
