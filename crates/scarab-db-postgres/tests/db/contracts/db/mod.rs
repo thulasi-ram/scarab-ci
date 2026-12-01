@@ -63,6 +63,7 @@ macro_rules! contract_test {
     };
 }
 
+mod gate_lists;
 mod logs;
 
 fn attempt(id: &str, started_at: i64) -> Attempt {
