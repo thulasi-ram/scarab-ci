@@ -15,8 +15,8 @@ use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
     EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    EnvironmentProtectionRules, ImageGrant, NewOrgEnvironmentName, OrgEnvironment,
-    OrgEnvironmentDisplayName, OrgEnvironmentError,
+    EnvironmentProtectionRules, ImageGrant, NewEnvironmentProjectEligibility,
+    NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
 type EnvironmentKey = (String, String);
@@ -241,14 +241,12 @@ impl InMemoryEnvironmentGovernance {
         &self,
         org: &str,
         environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
+        eligibility: &NewEnvironmentProjectEligibility,
         expected: Option<&EnvironmentProjectEligibility>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        // Stored trimmed, as Postgres stores it.
-        let eligibility = &eligibility.normalized();
-        eligibility.validate()?;
+        // Already trimmed and checked by the write rules, as Postgres takes it.
         let mut state = self.state.lock().unwrap();
         let env = state
             .environments
@@ -464,10 +462,14 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
         if !self.claims.lock().unwrap().insert(key.clone()) {
             return Ok(None);
         }
-        Ok(Some(EnvironmentNameClaim::new(HeldClaim {
+        // Dropping the held entry frees the claim before the drop returns.
+        let held = HeldClaim {
             claims: self.claims.clone(),
             key,
-        })))
+        };
+        Ok(Some(EnvironmentNameClaim::released_by(
+            move || async move { drop(held) },
+        )))
     }
 
     async fn delete_environment_cascade(

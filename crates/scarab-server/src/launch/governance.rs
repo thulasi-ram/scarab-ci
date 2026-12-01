@@ -8,10 +8,7 @@ use std::sync::Arc;
 
 use crate::base::{oauth, policy_checkpoints};
 use crate::exec::forge_token;
-use crate::govern::gate_rules::{
-    event_field_message, forge_token_message, library_yanked_message, not_eligible_message,
-    policy_denied_message, sandbox_message, unknown_environment_message,
-};
+use crate::govern::refusal::Refusal;
 use crate::launch::origin::TriggerError;
 
 /// The stores Run admission reads, beside the run store itself. Each `None`
@@ -470,23 +467,35 @@ pub(crate) fn admission_refusal_message(
     project: &str,
 ) -> String {
     match refusal {
-        AdmissionRefusal::UnknownEnvironment { environment } => {
-            unknown_environment_message(org, project, environment)
+        AdmissionRefusal::UnknownEnvironment { environment } => Refusal::UnknownEnvironment {
+            org,
+            project,
+            environment,
         }
-        AdmissionRefusal::NotEligible { environment } => {
-            not_eligible_message(org, project, environment)
+        .to_string(),
+        AdmissionRefusal::NotEligible { environment } => Refusal::NotEligible {
+            org,
+            project,
+            environment,
         }
+        .to_string(),
         AdmissionRefusal::RefNotAllowed => {
             "the ref is not allowed to deploy to this environment".to_string()
         }
         AdmissionRefusal::PolicyDenied {
             decision_id,
             messages,
-        } => policy_denied_message(decision_id, messages),
-        AdmissionRefusal::LibraryYanked { messages } => library_yanked_message(messages),
-        AdmissionRefusal::EventField { messages } => event_field_message(messages),
-        AdmissionRefusal::ForgeToken { messages } => forge_token_message(messages),
-        AdmissionRefusal::Sandbox { messages } => sandbox_message(messages),
+        } => Refusal::PolicyDenied {
+            decision_id,
+            messages,
+        }
+        .to_string(),
+        AdmissionRefusal::LibraryYanked { messages } => {
+            Refusal::LibraryYanked(messages).to_string()
+        }
+        AdmissionRefusal::EventField { messages } => Refusal::EventField(messages).to_string(),
+        AdmissionRefusal::ForgeToken { messages } => Refusal::ForgeToken(messages).to_string(),
+        AdmissionRefusal::Sandbox { messages } => Refusal::Sandbox(messages).to_string(),
         AdmissionRefusal::MissingApprovalGate { messages } => messages.join("; "),
     }
 }

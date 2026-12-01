@@ -26,7 +26,7 @@ use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant,
+    ImageGrant, NewEnvironmentProjectEligibility,
 };
 use sqlx::{PgPool, Row};
 
@@ -613,7 +613,10 @@ async fn a_fresh_database_migrates_and_governance_writes_need_an_environment() {
             EnvironmentGovernanceChange::Eligibility {
                 org: "acme",
                 environment: "prod",
-                eligibility: &EnvironmentProjectEligibility::AllProjects,
+                eligibility: &NewEnvironmentProjectEligibility::parse(
+                    EnvironmentProjectEligibility::AllProjects,
+                )
+                .unwrap(),
                 expected: None,
             },
             "amy",

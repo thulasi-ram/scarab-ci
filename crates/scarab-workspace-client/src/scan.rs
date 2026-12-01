@@ -1,11 +1,13 @@
-//! Scanning a local directory into canonical trees and blobs, the label plans
-//! over a scan, and excluding paths from a snapshot.
+//! Scanning a local directory into canonical trees and blobs, and the label
+//! plan over a scan.
 
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 
 use async_trait::async_trait;
-use scarab_storage::{BlobHash, Cas, Snapshot, StorageError, TreeEntry, TreeHash, TreeTarget};
+use scarab_storage::{
+    BlobHash, Cas, PruneError, Snapshot, StorageError, TreeEntry, TreeHash, TreeTarget,
+};
 
 use crate::canonical::{canonical_tree, hash_hex};
 use crate::labels::LabelPlan;
@@ -28,12 +30,14 @@ pub(crate) struct Scan {
     pub(crate) files: u64,
 }
 
-/// Decide a trimmed drain's durable set (ADR-0067 part 6): prune the scan's
-/// root to `outputs` **locally** — the scan holds every canonical tree, so
-/// the walk costs zero HTTP — then collect the pruned closure's tree and blob
-/// hashes. Deterministic over the same trees as the caller's later real prune
-/// (one `prune_tree`, one input), so the labels and the published closure
-/// cannot disagree.
+/// Decide a drain's durable set (ADR-0067 part 6): the closure of the root
+/// the drain will publish, decided by [`scarab_storage::published_root`]
+/// **locally**: pruned to `outputs`, or with the `cache_dirs` excluded
+/// (ADR-0065 s1), which are cache-only scratch riding the cache mapping
+/// instead of the workspace. The scan holds every canonical tree, so the
+/// walk costs zero HTTP. Deterministic over the same trees as the caller's
+/// later real `published_root` (one function, one input), so the labels and
+/// the published closure cannot disagree.
 ///
 /// A prune that finds the declaration unsatisfiable (`MissingPath` /
 /// `UnsafePath`) labels **everything cache-only**: nothing will publish — the
@@ -43,34 +47,23 @@ pub(crate) struct Scan {
 pub(crate) async fn durable_label_plan(
     scan: &Scan,
     outputs: &[String],
-) -> Result<LabelPlan, StorageError> {
-    let memo = ScanTreeCas::new(scan);
-    let root = TreeHash(scan.root.clone());
-    let pruned = match scarab_storage::prune_tree(&memo, &root, outputs).await {
-        Ok(pruned) => pruned,
-        Err(scarab_storage::PruneError::Storage(e)) => return Err(e),
-        Err(_) => return Ok(LabelPlan::Pruned(std::collections::HashSet::new())),
-    };
-    // The pruned closure, over the memo — which now also holds the
-    // prune-minted parents its `put_tree` recorded.
-    Ok(LabelPlan::Pruned(closure_of(&memo, pruned.0)?))
-}
-
-/// The drain's durable set when `outputs:` is empty but the step declared
-/// cache dirs (ADR-0065 s1): the closure of the root with the cache dirs
-/// **excluded** — everything publishes except the caches, which are
-/// cache-only scratch riding the cache mapping instead of the workspace.
-/// Deterministic over the same trees as the caller's later real exclusion
-/// (one [`exclude_paths`], one input), so the labels and the published
-/// closure cannot disagree.
-pub(crate) async fn cache_excluded_label_plan(
-    scan: &Scan,
     cache_dirs: &[String],
 ) -> Result<LabelPlan, StorageError> {
     let memo = ScanTreeCas::new(scan);
-    let root = TreeHash(scan.root.clone());
-    let excluded = exclude_paths(&memo, &root, cache_dirs).await?;
-    Ok(LabelPlan::Pruned(closure_of(&memo, excluded.0)?))
+    let snapshot = Snapshot::new(TreeHash(scan.root.clone()));
+    let root = match scarab_storage::published_root(&memo, &snapshot, outputs, cache_dirs).await {
+        Ok(Some(published)) => published.root,
+        Ok(None) => snapshot.root,
+        Err(PruneError::Storage(e) | PruneError::CacheExclusion(e) | PruneError::Identity(e)) => {
+            return Err(e)
+        }
+        Err(PruneError::MissingPath(_) | PruneError::UnsafePath(_)) => {
+            return Ok(LabelPlan::Pruned(std::collections::HashSet::new()))
+        }
+    };
+    // The published closure, over the memo — which now also holds the
+    // parents the prune or exclusion minted through its `put_tree`.
+    Ok(LabelPlan::Pruned(closure_of(&memo, root.0)?))
 }
 
 /// Every tree and blob hash reachable from `root`, over the scan memo (which
@@ -121,78 +114,6 @@ pub(crate) fn subtree_root_of(
         }
     }
     Ok(Some(tree))
-}
-
-/// Rebuild `root` with the entries at `paths` **removed**, minting the
-/// narrower parent chain through `cas.put_tree` (ADR-0065 s1: a cache dir is
-/// pruned from the published root even when `outputs:` is empty). A path that
-/// is absent — or whose intermediate components are not directories — excludes
-/// nothing. Returns the (possibly unchanged) root.
-///
-/// Like the prune, run this over [`MemoCas`] when the minted parents must
-/// really exist: its `put_tree` writes through to the Depot, so the excluded
-/// root and its new interior trees land in warm AND in the fence's write
-/// ledger — which is what lets the posted `pruned_root` validate.
-pub async fn exclude_paths(
-    cas: &dyn Cas,
-    root: &TreeHash,
-    paths: &[String],
-) -> Result<TreeHash, StorageError> {
-    let mut current = root.clone();
-    for path in paths {
-        current = exclude_one(cas, &current, path).await?;
-    }
-    Ok(current)
-}
-
-async fn exclude_one(cas: &dyn Cas, root: &TreeHash, path: &str) -> Result<TreeHash, StorageError> {
-    let comps: Vec<&str> = path
-        .trim_end_matches('/')
-        .split('/')
-        .filter(|c| !c.is_empty())
-        .collect();
-    if comps.is_empty() {
-        return Ok(root.clone());
-    }
-    // Descend, remembering each parent's entries and which entry we followed,
-    // then rebuild bottom-up with the leaf entry dropped.
-    let mut chain: Vec<(Vec<TreeEntry>, usize)> = Vec::new();
-    let mut tree = root.clone();
-    for (depth, comp) in comps.iter().enumerate() {
-        let entries = cas.tree_entries(&tree).await?;
-        let Some(idx) = entries.iter().position(|e| e.name == *comp) else {
-            return Ok(root.clone());
-        };
-        if depth == comps.len() - 1 {
-            let mut trimmed = entries;
-            trimmed.remove(idx);
-            let mut child = cas.put_tree(trimmed).await?;
-            for (mut parent, pidx) in chain.into_iter().rev() {
-                match &mut parent[pidx].target {
-                    TreeTarget::Tree(t) => *t = child,
-                    // Unreachable: we only pushed tree-targeted entries.
-                    TreeTarget::Blob(_) => {
-                        return Err(StorageError::Backend(
-                            "exclusion chain crossed a blob entry".to_string(),
-                        ))
-                    }
-                }
-                child = cas.put_tree(parent).await?;
-            }
-            return Ok(child);
-        }
-        match &entries[idx].target {
-            TreeTarget::Tree(sub) => {
-                let next = sub.clone();
-                chain.push((entries, idx));
-                tree = next;
-            }
-            // An intermediate component is a file: the declared dir cannot
-            // exist beneath it — nothing to exclude.
-            TreeTarget::Blob(_) => return Ok(root.clone()),
-        }
-    }
-    Ok(root.clone())
 }
 
 /// A [`Cas`] over the scan's own canonical tree bytes, entirely in memory —
@@ -301,9 +222,8 @@ fn scan_one(
     items.sort_by_key(|e| e.file_name());
 
     let mut entries = Vec::with_capacity(items.len());
-    // The same entries with sub-trees named by identity; `content_identity_of`
-    // drops the mtimes.
-    let mut id_entries = Vec::with_capacity(items.len());
+    // Each sub-directory's identity, by its tree hash, for the seal.
+    let mut sub_identities = std::collections::HashMap::new();
     for item in items {
         let name = item.file_name().to_string_lossy().into_owned();
         // `DirEntry::metadata` is an `lstat`: it does not follow links, which is
@@ -316,19 +236,15 @@ fn scan_one(
             let bytes = dest.as_os_str().as_bytes().to_vec();
             let hash = hash_hex(&bytes);
             blobs.entry(hash.clone()).or_insert(BlobSource::Link(bytes));
-            let entry = TreeEntry::symlink(name, BlobHash(hash));
-            id_entries.push(entry.clone());
-            entries.push(entry);
+            entries.push(TreeEntry::symlink(name, BlobHash(hash)));
             *files += 1;
             continue;
         }
 
-        let (target, id_target) = if file_type.is_dir() {
+        let target = if file_type.is_dir() {
             let (sub, sub_identity) = scan_one(&item.path(), blobs, trees, files)?;
-            (
-                TreeTarget::Tree(TreeHash(sub)),
-                TreeTarget::Tree(TreeHash(sub_identity)),
-            )
+            sub_identities.insert(TreeHash(sub.clone()), TreeHash(sub_identity));
+            TreeTarget::Tree(TreeHash(sub))
         } else if !file_type.is_file() {
             // A FIFO/device/socket left in the workspace (ticket 16a7768 item
             // 2): `read` on a FIFO with no writer blocks FOREVER, nothing in
@@ -394,30 +310,19 @@ fn scan_one(
                 len: opened.len(),
             });
             *files += 1;
-            (
-                TreeTarget::Blob(BlobHash(hash.clone())),
-                TreeTarget::Blob(BlobHash(hash)),
-            )
+            TreeTarget::Blob(BlobHash(hash))
         };
-        let mode = Some(meta.permissions().mode() & 0o7777);
-        id_entries.push(TreeEntry {
-            name: name.clone(),
-            target: id_target,
-            mode,
-            mtime_ms: None,
-        });
         entries.push(TreeEntry {
             name,
             target,
-            mode,
+            mode: Some(meta.permissions().mode() & 0o7777),
             mtime_ms: mtime_ms(&meta),
         });
     }
 
-    let identity = scarab_storage::content_identity_of(&id_entries)?;
-    let (hash, bytes) = canonical_tree(entries)?;
-    trees.push((hash.0.clone(), bytes));
-    Ok((hash.0, identity.0))
+    let sealed = scarab_storage::seal_tree_level(entries, &sub_identities)?;
+    trees.push((sealed.hash.0.clone(), sealed.bytes));
+    Ok((sealed.hash.0, sealed.identity.0))
 }
 
 /// Name a non-regular file type for the scan's refusal message. `lstat` already

@@ -67,7 +67,7 @@ pub(super) async fn readyz(State(state): State<WorkspaceState>) -> Response {
 /// `class="durable"` evictions are free (re-fetchable from packs),
 /// `class="cache_only"` evictions are real cache misses to come.
 pub(super) async fn metrics(State(state): State<WorkspaceState>) -> Response {
-    use scarab_storage::tiered;
+    let tier = scarab_storage::tiered::counters();
     let (would_deny_log, would_deny_enforce, blob_walks) = state.blob_allow.counters();
     let body = format!(
         "# HELP scarab_workspace_warm_used_bytes Bytes held by the warm content-addressed tier.
@@ -126,10 +126,10 @@ scarab_depot_blob_authz_would_deny_total{{mode=\"enforce\"}} {}
 scarab_depot_blob_authz_walks_total {}
 ",
         state.warm_used_bytes.load(Ordering::Relaxed),
-        tiered::cold_fallback_total(),
-        tiered::warm_write_failed_total(),
-        tiered::warm_full_total(),
-        tiered::warm_backfill_failed_total(),
+        tier.cold_fallback,
+        tier.warm_write_failed,
+        tier.warm_full,
+        tier.warm_backfill_failed,
         WARM_READ_FAILED.load(Ordering::Relaxed),
         PACK_RECLAIM_ROWS.load(Ordering::Relaxed),
         PACK_RECLAIM_PACKS.load(Ordering::Relaxed),

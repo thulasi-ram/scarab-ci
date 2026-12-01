@@ -38,8 +38,7 @@ use crate::base::error::ApiError;
 use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::govern::libraries::{
-    check_compiles, line_diff, read_source, resolve_ref, store_api_error, yank_impact,
-    YankImpactDto,
+    check_compiles, read_source, resolve_ref, yank_impact, YankImpactDto,
 };
 use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
@@ -357,6 +356,77 @@ fn check_hash(h: &str) -> Result<(), ApiError> {
     }
 }
 
+/// A line diff of `old` to `new`: common lines start with a space, removed
+/// ones with `-`, added ones with `+`. Exact for files up to a few thousand
+/// changed lines; past that the changed middle is shown as removed, then
+/// added.
+fn line_diff(old: &str, new: &str) -> String {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (am, bm) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+    let mut out = String::new();
+    let mut line = |sign: char, text: &str| {
+        out.push(sign);
+        out.push_str(text);
+        out.push('\n');
+    };
+    for l in &a[..prefix] {
+        line(' ', l);
+    }
+    if am.len().saturating_mul(bm.len()) <= 4_000_000 {
+        // Longest common subsequence over the changed middle.
+        let (n, m) = (am.len(), bm.len());
+        let mut t = vec![0u32; (n + 1) * (m + 1)];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                t[i * (m + 1) + j] = if am[i] == bm[j] {
+                    t[(i + 1) * (m + 1) + j + 1] + 1
+                } else {
+                    t[(i + 1) * (m + 1) + j].max(t[i * (m + 1) + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n && j < m {
+            if am[i] == bm[j] {
+                line(' ', am[i]);
+                i += 1;
+                j += 1;
+            } else if t[(i + 1) * (m + 1) + j] >= t[i * (m + 1) + j + 1] {
+                line('-', am[i]);
+                i += 1;
+            } else {
+                line('+', bm[j]);
+                j += 1;
+            }
+        }
+        for l in &am[i..] {
+            line('-', l);
+        }
+        for l in &bm[j..] {
+            line('+', l);
+        }
+    } else {
+        for l in am {
+            line('-', l);
+        }
+        for l in bm {
+            line('+', l);
+        }
+    }
+    for l in &a[a.len() - suffix..] {
+        line(' ', l);
+    }
+    out
+}
+
 fn check_name(name: &str) -> Result<(), ApiError> {
     match library_name_error(name) {
         None => Ok(()),
@@ -406,8 +476,7 @@ async fn described_yank(
 ) -> Result<LibraryYankDto, ApiError> {
     let v = store
         .version(&y.org, &y.content_hash)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .ok_or_else(|| {
             ApiError::Db(DbError::Other(format!(
                 "yank of {} in org {} has no stored version",
@@ -437,9 +506,9 @@ pub(crate) async fn list_libraries(
 ) -> Result<Json<OrgLibrariesDto>, ApiError> {
     org_caller(&st, &headers, &org, Action::Read).await?;
     let store = store(&st)?;
-    let installations = store.installations(&org).await.map_err(store_api_error)?;
-    let yanks = store.yanks(&org).await.map_err(store_api_error)?;
-    let trusted = store.trusted_sources(&org).await.map_err(store_api_error)?;
+    let installations = store.installations(&org).await?;
+    let yanks = store.yanks(&org).await?;
+    let trusted = store.trusted_sources(&org).await?;
     let mut described = Vec::with_capacity(yanks.len());
     for y in &yanks {
         described.push(described_yank(store, y).await?);
@@ -482,10 +551,9 @@ pub(crate) async fn get_library_installation(
     let store = store(&st)?;
     let installation = store
         .installation_by_id(&org, &id)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
-    let yanks = store.yanks(&org).await.map_err(store_api_error)?;
+    let yanks = store.yanks(&org).await?;
     Ok(Json(installation_dto(&installation, &yanks)))
 }
 
@@ -510,8 +578,7 @@ async fn carried_grants(
     let key = scarab_policy::library::trust_key(source);
     Ok(store
         .trusted_sources(org)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .into_iter()
         .filter(|t| t.source == key)
         .map(|t| t.grant)
@@ -619,8 +686,7 @@ pub(crate) async fn trust_library_source(
             trusted_at: now,
             step_up_ref: guard.and_then(|Extension(g)| g.confirmation_id()),
         })
-        .await
-        .map_err(store_api_error)?;
+        .await?;
     tracing::warn!(
         org = %t.org,
         source = %t.source,
@@ -675,11 +741,7 @@ pub(crate) async fn untrust_library_source(
     };
     let mut removed = false;
     for grant in grants {
-        removed |= store
-            .untrust_source(&org, &source, grant)
-            .await
-            .map_err(store_api_error)?
-            .is_some();
+        removed |= store.untrust_source(&org, &source, grant).await?.is_some();
     }
     if !removed {
         return Err(ApiError::NotFound);
@@ -774,8 +836,7 @@ pub(crate) async fn fetch_library(
             requested_ref: requested_ref.map(str::to_string),
             resolved_commit: src.commit.clone(),
         })
-        .await
-        .map_err(store_api_error)?;
+        .await?;
     // Bound what fetches store: an org keeps its most recent fetched
     // versions that were never installed, and the older ones go. A failed
     // prune does not fail the fetch; the next fetch prunes again.
@@ -785,16 +846,12 @@ pub(crate) async fn fetch_library(
     {
         tracing::warn!(org = %org, error = %e, "pruning fetched library versions failed");
     }
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(store_api_error)?;
+    let current = store.installation(&org, &name).await?;
     let diff = match &current {
         Some(c) => {
             let old = store
                 .version(&org, &c.content_hash)
-                .await
-                .map_err(store_api_error)?
+                .await?
                 .map(|v| v.content)
                 .unwrap_or_default();
             line_diff(&old, &content)
@@ -864,10 +921,9 @@ pub(crate) async fn install_library(
     let store = store(&st)?;
     let version = store
         .version(&org, &body.content_hash)
-        .await
-        .map_err(store_api_error)?
+        .await?
         .ok_or_else(|| {
-            store_api_error(LibraryStoreError::UnknownVersion(body.content_hash.clone()))
+            ApiError::from(LibraryStoreError::UnknownVersion(body.content_hash.clone()))
         })?;
     // Checked again: the org's other libraries may have changed since the
     // fetch, and a version fetched under another name is installed here.
@@ -911,10 +967,7 @@ pub(crate) async fn install_library(
         None => {}
     }
     let fetched = fetched_as(version.requested_ref.as_deref(), &version_commit);
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(store_api_error)?;
+    let current = store.installation(&org, &name).await?;
     // The same content at another ref or commit moves the installation
     // there; the same content at the same ref and commit changes nothing.
     if let Some(c) = &current {
@@ -968,10 +1021,10 @@ pub(crate) async fn install_library(
             LibraryStoreError::CarriedGrants(held) => {
                 match carry_refusal(&version.source, &held, &acked) {
                     Some(why) => ApiError::BadRequest(why),
-                    None => store_api_error(LibraryStoreError::CarriedGrants(held)),
+                    None => ApiError::from(LibraryStoreError::CarriedGrants(held)),
                 }
             }
-            e => store_api_error(e),
+            e => ApiError::from(e),
         })?;
     // The install committed with exactly the acknowledged grants.
     let carried = acked;
@@ -1013,7 +1066,7 @@ pub(crate) async fn install_library(
             "library version installed with the grants its source holds"
         );
     }
-    let yanks = store.yanks(&org).await.map_err(store_api_error)?;
+    let yanks = store.yanks(&org).await?;
     Ok(Json(
         crate::base::people::shown(
             st.identities.as_deref(),
@@ -1047,11 +1100,7 @@ pub(crate) async fn remove_library(
 ) -> Result<StatusCode, ApiError> {
     org_caller(&st, &headers, &org, Action::Administer).await?;
     let store = store(&st)?;
-    store
-        .remove(&org, &id)
-        .await
-        .map_err(store_api_error)?
-        .ok_or(ApiError::NotFound)?;
+    store.remove(&org, &id).await?.ok_or(ApiError::NotFound)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1105,8 +1154,7 @@ pub(crate) async fn yank_library(
             yanked_by: by.clone(),
             yanked_at: now,
         })
-        .await
-        .map_err(store_api_error)?;
+        .await?;
     tracing::warn!(org = %y.org, version = %y.content_hash, by = %by, "library version yanked");
     let mut dto = described_yank(store, &y).await?;
     // After the yank is stored, so no Step from the version launches while
@@ -1189,13 +1237,26 @@ pub(crate) async fn unyank_library(
 ) -> Result<Json<LibraryYankDto>, ApiError> {
     org_caller(&st, &headers, &org, Action::Administer).await?;
     let store = store(&st)?;
-    let y = store
-        .unyank(&org, &hash)
-        .await
-        .map_err(store_api_error)?
-        .ok_or(ApiError::NotFound)?;
+    let y = store.unyank(&org, &hash).await?.ok_or(ApiError::NotFound)?;
     let dto = described_yank(store, &y).await?;
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_diff_marks_changed_lines_only() {
+        let old = "kind: library\nsteps:\n  - id: a\n    image: x@sha256:1\n";
+        let new = "kind: library\nsteps:\n  - id: a\n    image: x@sha256:2\n";
+        assert_eq!(
+            line_diff(old, new),
+            " kind: library\n steps:\n   - id: a\n-    image: x@sha256:1\n+    image: x@sha256:2\n"
+        );
+        assert_eq!(line_diff("", "a\n"), "+a\n");
+        assert_eq!(line_diff("a\nb\nc\n", "a\nc\n"), " a\n-b\n c\n");
+    }
 }

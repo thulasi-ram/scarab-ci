@@ -19,8 +19,8 @@ use crate::base::orgs::rbac_scope;
 use crate::govern::state::GovernState;
 
 use crate::api::org_environments::governance::{governance_store, stored_environment};
+use crate::api::org_environments::release_claim;
 use crate::api::org_environments::OrgEnvironmentDto;
-use crate::govern::org_environments::{org_environment_api_error, release_claim};
 
 // ---------------------------------------------------------------------------
 // Duplicate (git-bug d002a0c).
@@ -303,11 +303,10 @@ async fn duplicate_org_environment_holding(
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = governance_store(&st)?;
-    let new_name = NewOrgEnvironmentName::parse(&body.name).map_err(org_environment_api_error)?;
+    let new_name = NewOrgEnvironmentName::parse(&body.name)?;
     let source = stored_environment(store, &org, &env).await?;
     let display_name =
-        OrgEnvironmentDisplayName::for_duplicate(body.display_name.as_deref(), &source)
-            .map_err(org_environment_api_error)?;
+        OrgEnvironmentDisplayName::for_duplicate(body.display_name.as_deref(), &source)?;
     // Held to the end of this function: from the checks below through the
     // secret writes, the Environment's transaction and any cleanup. The
     // caller releases it before answering. A second
@@ -315,33 +314,21 @@ async fn duplicate_org_environment_holding(
     // and a create of the name by the PUT is refused while this is held, so
     // the cleanup never deletes secrets another Environment of the name
     // holds.
-    let Some(held) = store
-        .claim_environment_name(&org, &new_name)
-        .await
-        .map_err(org_environment_api_error)?
-    else {
+    let Some(held) = store.claim_environment_name(&org, &new_name).await? else {
         return Err(ApiError::Conflict(format!(
             "another duplicate to environment `{new_name}`, or a create of it, is in progress"
         )));
     };
     *claim = Some(held);
-    if store
-        .org_environment(&org, &new_name)
-        .await
-        .map_err(org_environment_api_error)?
-        .is_some()
-    {
-        return Err(org_environment_api_error(
-            OrgEnvironmentError::already_exists(&org, &new_name),
-        ));
+    if store.org_environment(&org, &new_name).await?.is_some() {
+        return Err(ApiError::from(OrgEnvironmentError::already_exists(
+            &org, &new_name,
+        )));
     }
 
     // Every read happens before the first write, so a failed read changes
     // nothing.
-    let projects = store
-        .environment_projects(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?;
+    let projects = store.environment_projects(&org, &env).await?;
     let to_copy = match st.secrets.as_deref() {
         Some(secrets) => {
             refuse_leftover_secrets(secrets, &org, &new_name).await?;
@@ -407,7 +394,7 @@ async fn duplicate_org_environment_holding(
             if let Some(secrets) = st.secrets.as_deref() {
                 remove_copied_secrets(secrets, &written_scopes, &written_keys).await;
             }
-            return Err(org_environment_api_error(e));
+            return Err(ApiError::from(e));
         }
     };
     tracing::info!(

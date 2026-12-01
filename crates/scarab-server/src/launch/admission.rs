@@ -898,10 +898,7 @@ pub(crate) async fn admission_before_policies(
         // config is read at (`git_ref` above is a SHA for push/dispatch). An event
         // with no symbolic ref (cron/comment/upstream) is admitted only where no
         // layer restricts refs — fail-closed.
-        if !p.admits_protection_ref(event.protection_ref().as_deref()) {
-            return Ok(Err(AdmissionRefusal::RefNotAllowed));
-        }
-
+        //
         // ADR-0057 §3: a `require_reason` environment blocks a reasonless human
         // dispatch (manual/api) at the admission gate — a third guardrail beside
         // allowed_refs/approvers. `trigger_title()` is `None` exactly when a
@@ -914,9 +911,18 @@ pub(crate) async fn admission_before_policies(
             event.trigger_kind(),
             scarab_forge::TriggerKind::Manual | scarab_forge::TriggerKind::Api
         );
-        if let Err(violations) = p.admits_reason(is_human_dispatch, event.trigger_title().is_some())
-        {
-            return Err(TriggerError::ReasonRequired(violations.join("; ")));
+        match p.admit_run(
+            event.protection_ref().as_deref(),
+            is_human_dispatch,
+            event.trigger_title().is_some(),
+        ) {
+            Ok(()) => {}
+            Err(scarab_project::RunRefusal::RefNotAllowed) => {
+                return Ok(Err(AdmissionRefusal::RefNotAllowed))
+            }
+            Err(scarab_project::RunRefusal::ReasonRequired(violations)) => {
+                return Err(TriggerError::ReasonRequired(violations.join("; ")))
+            }
         }
     }
     Ok(Ok(gov))

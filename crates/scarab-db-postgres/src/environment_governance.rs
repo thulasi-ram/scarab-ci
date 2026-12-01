@@ -14,8 +14,8 @@ use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
     EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    EnvironmentProtectionRules, ImageGrant, NewOrgEnvironmentName, OrgEnvironment,
-    OrgEnvironmentDisplayName, OrgEnvironmentError,
+    EnvironmentProtectionRules, ImageGrant, NewEnvironmentProjectEligibility,
+    NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
 };
 
 use crate::org_environments::{
@@ -414,15 +414,13 @@ impl PostgresDb {
         &self,
         org: &str,
         environment: &str,
-        eligibility: &EnvironmentProjectEligibility,
+        eligibility: &NewEnvironmentProjectEligibility,
         expected: Option<&EnvironmentProjectEligibility>,
         updated_by: &str,
         updated_at: i64,
     ) -> Result<OrgEnvironment, OrgEnvironmentError> {
-        // Stored trimmed: the write rules judge the trimmed patterns.
-        let eligibility = &eligibility.normalized();
-        eligibility.validate()?;
-        let (all, patterns): (bool, &[String]) = match eligibility {
+        // Already trimmed and checked by the write rules: the type says so.
+        let (all, patterns): (bool, &[String]) = match &**eligibility {
             EnvironmentProjectEligibility::AllProjects => (true, &[]),
             EnvironmentProjectEligibility::Projects(p) => (false, p),
         };

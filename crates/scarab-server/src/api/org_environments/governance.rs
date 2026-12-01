@@ -9,7 +9,7 @@ use scarab_identity::Action;
 use scarab_project::{
     EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    ImageGrant, Loosening, OrgEnvironment,
+    ImageGrant, Loosening, NewEnvironmentProjectEligibility, OrgEnvironment,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -24,10 +24,7 @@ use crate::api::org_environments::{
     EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto, ImageGrantDto,
     MissingGateModeDto, OrgEnvironmentDto,
 };
-use crate::govern::org_environments::{
-    checked_rules, checked_rules_with_gate, org_environment_api_error,
-    refuse_wait_timer_without_approvers,
-};
+use crate::govern::org_environments::checked_rules;
 
 /// Which Projects may run Deploy Runs into an Environment:
 /// every Project in the org, or exactly those matching one of `projects`
@@ -85,8 +82,7 @@ pub(crate) async fn get_environment_eligibility(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environment = store
         .get_org_environment(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     Ok(Json((&environment.eligibility).into()))
 }
@@ -131,10 +127,9 @@ pub(crate) async fn put_environment_eligibility(
             ))
         }
         (false, _) => EnvironmentProjectEligibility::Projects(body.projects),
-    }
+    };
     // Patterns are stored trimmed; the rules and the loosening judge that.
-    .normalized();
-    eligibility.validate().map_err(org_environment_api_error)?;
+    let eligibility = NewEnvironmentProjectEligibility::parse(eligibility)?;
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     let change = EnvironmentGovernanceChange::Eligibility {
@@ -175,8 +170,7 @@ pub(super) async fn stored_environment(
 ) -> Result<OrgEnvironment, ApiError> {
     store
         .org_environment(org, env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)
 }
 
@@ -207,8 +201,7 @@ async fn changed_environment(
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, updated_by, now)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or_else(|| {
             ApiError::Db(DbError::Other(
                 "the governance store answered an Environment change without the Environment"
@@ -364,8 +357,7 @@ pub(crate) async fn get_environment_protection(
     let store = st.org_environments.as_ref().ok_or(ApiError::NotFound)?;
     let environment = store
         .get_org_environment(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProtectionRulesDto = (&environment.protection).into();
     Ok(Json(
@@ -402,24 +394,26 @@ pub(crate) async fn put_environment_protection(
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     let store = governance_store(&st)?;
-    let rules = checked_rules_with_gate(
+    let rules = checked_rules(
         st.identities.as_deref(),
-        body.approvers,
-        body.allowed_refs,
-        body.wait_timer_s,
-        body.require_reason,
-        scarab_project::ApprovalGateRules {
-            missing_gate: body.approval_gate.missing_gate_mode.into(),
-            added_gate_expiry_s: body.approval_gate.added_gate_expiry_s,
-            required_approvals: body.approval_gate.required_approvals,
-            max_approval_age_s: body
-                .approval_gate
-                .max_approval_age_s
-                .unwrap_or(scarab_project::DEFAULT_MAX_APPROVAL_AGE_S),
+        scarab_project::EnvironmentProtectionRules {
+            approvers: body.approvers,
+            allowed_refs: body.allowed_refs,
+            wait_timer_s: body.wait_timer_s,
+            require_reason: body.require_reason,
+            approval_gate: scarab_project::ApprovalGateRules {
+                missing_gate: body.approval_gate.missing_gate_mode.into(),
+                added_gate_expiry_s: body.approval_gate.added_gate_expiry_s,
+                required_approvals: body.approval_gate.required_approvals,
+                max_approval_age_s: body
+                    .approval_gate
+                    .max_approval_age_s
+                    .unwrap_or(scarab_project::DEFAULT_MAX_APPROVAL_AGE_S),
+            },
         },
+        &[],
     )
     .await?;
-    refuse_wait_timer_without_approvers(rules.wait_timer_s, &rules.approvers)?;
     // ADR-0073 §3 rule E1: loosening the baseline is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
     // Judged over handles, so the person confirming reads "removes approver
@@ -477,8 +471,7 @@ pub(crate) async fn list_environment_projects(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let records = governance_store(&st)?
         .environment_projects(&org, &env)
-        .await
-        .map_err(org_environment_api_error)?;
+        .await?;
     let dtos: Vec<EnvironmentProjectDto> = records.iter().map(Into::into).collect();
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dtos).await,
@@ -511,8 +504,7 @@ pub(crate) async fn get_environment_project_overlay(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let overlay = governance.overlay.as_ref().ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProjectOverlayDto = overlay.into();
@@ -562,8 +554,7 @@ pub(crate) async fn put_environment_project_overlay(
     let store = governance_store(&st)?;
     let governance = store
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     if !governance.eligible && governance.overlay.is_none() {
         return Err(ApiError::Conflict(format!(
@@ -571,23 +562,20 @@ pub(crate) async fn put_environment_project_overlay(
              tighten; an org admin must make `{project}` eligible for `{env}` first"
         )));
     }
+    // An overlay carries the default approval gate: the baseline's is the
+    // one that applies.
     let rules = checked_rules(
         st.identities.as_deref(),
-        body.approvers,
-        body.allowed_refs,
-        body.wait_timer_s,
-        body.require_reason,
+        scarab_project::EnvironmentProtectionRules {
+            approvers: body.approvers,
+            allowed_refs: body.allowed_refs,
+            wait_timer_s: body.wait_timer_s,
+            require_reason: body.require_reason,
+            approval_gate: Default::default(),
+        },
+        &governance.environment.protection.approvers,
     )
     .await?;
-    let effective_approvers: Vec<String> = governance
-        .environment
-        .protection
-        .approvers
-        .iter()
-        .chain(&rules.approvers)
-        .cloned()
-        .collect();
-    refuse_wait_timer_without_approvers(rules.wait_timer_s, &effective_approvers)?;
     let overlay = EnvironmentProjectOverlay {
         org,
         environment: env,
@@ -618,8 +606,7 @@ pub(crate) async fn put_environment_project_overlay(
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, &principal.subject, now)
-        .await
-        .map_err(org_environment_api_error)?;
+        .await?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dto).await,
@@ -652,8 +639,7 @@ pub(crate) async fn delete_environment_project_overlay(
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     if governance_store(&st)?
         .delete_environment_project_overlay(&org, &env, &project)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -687,8 +673,7 @@ pub(crate) async fn get_environment_project_privilege_grant(
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?;
     let grant = governance
         .privilege_grant
@@ -758,8 +743,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     // crown jewel; a first grant reads as "nothing granted before".
     let old = store
         .deploy_governance(&org, &project, &env)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
         .ok_or(ApiError::NotFound)?
         .privilege_grant;
     let grant = EnvironmentProjectPrivilegeGrant {
@@ -777,8 +761,7 @@ pub(crate) async fn put_environment_project_privilege_grant(
     let now = st.clock.now().await.0;
     store
         .change_environment_governance(change, &principal.subject, now)
-        .await
-        .map_err(org_environment_api_error)?;
+        .await?;
     Ok(Json((&grant).into()))
 }
 
@@ -808,8 +791,7 @@ pub(crate) async fn delete_environment_project_privilege_grant(
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     if governance_store(&st)?
         .delete_environment_project_privilege_grant(&org, &env, &project)
-        .await
-        .map_err(org_environment_api_error)?
+        .await?
     {
         Ok(StatusCode::NO_CONTENT)
     } else {

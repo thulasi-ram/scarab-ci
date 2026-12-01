@@ -971,8 +971,7 @@ async fn search(
         Some(store) => Some(
             store
                 .list_org_environments(org)
-                .await
-                .map_err(crate::govern::org_environments::org_environment_api_error)?
+                .await?
                 .into_iter()
                 .map(|e| e.name)
                 .collect(),

@@ -28,8 +28,8 @@ use scarab_identity::{ApiToken, ApiTokenStore, Role, Scope};
 use scarab_project::{
     DeployGovernance, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    EnvironmentProtectionRules, ImageGrant, OrgEnvironment, OrgEnvironmentError,
-    OrgEnvironmentStore,
+    EnvironmentProtectionRules, ImageGrant, NewEnvironmentProjectEligibility, OrgEnvironment,
+    OrgEnvironmentError, OrgEnvironmentStore,
 };
 use scarab_server::{dispatch_run, DispatchKind};
 use scarab_testkit::{FakeExecutor, FakeForge, InMemoryEnvironmentGovernance};
@@ -119,7 +119,10 @@ async fn governed_with(
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::AllProjects,
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::AllProjects,
+            )
+            .unwrap(),
             expected: None,
         },
         "seed",
@@ -939,7 +942,10 @@ async fn governance_writes_read_the_environment_without_a_project_lens() {
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(strings(&["web"])),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(strings(&["web"])),
+            )
+            .unwrap(),
             expected: None,
         },
         "seed",

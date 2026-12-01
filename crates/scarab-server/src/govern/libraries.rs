@@ -1,7 +1,7 @@
 //! Org-installed libraries (ADR-0076 §4, §6, §9): reading a library's
 //! source (anonymously, or through a forge connection of the installing
-//! org), the line diff an install shows, which Runs a yank reaches, and the
-//! yank refusals admission, launch and gate release apply. The API is
+//! org), whether it compiles as a library, which Runs a yank reaches, and
+//! the yank refusals admission, launch and gate release apply. The API is
 //! `api::libraries`.
 
 use std::collections::BTreeSet;
@@ -50,90 +50,22 @@ pub struct YankImpactDto {
 // Helpers
 // ---------------------------------------------------------------------------
 
-pub(crate) fn store_api_error(e: LibraryStoreError) -> ApiError {
-    match e {
-        LibraryStoreError::UnknownVersion(h) => ApiError::BadRequest(format!(
-            "version {h} has not been fetched into this org; fetch it first"
-        )),
-        LibraryStoreError::Conflict => ApiError::Conflict(
-            "the installation changed since you read it; fetch again to see the current diff"
-                .into(),
-        ),
-        LibraryStoreError::Invalid(m) => ApiError::BadRequest(m),
-        e @ LibraryStoreError::CarriedGrants(_) => ApiError::BadRequest(e.to_string()),
-        LibraryStoreError::Store(m) => ApiError::Db(DbError::Other(m)),
-    }
-}
-
-/// A line diff of `old` to `new`: common lines start with a space, removed
-/// ones with `-`, added ones with `+`. Exact for files up to a few thousand
-/// changed lines; past that the changed middle is shown as removed, then
-/// added.
-pub fn line_diff(old: &str, new: &str) -> String {
-    let a: Vec<&str> = old.lines().collect();
-    let b: Vec<&str> = new.lines().collect();
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let suffix = a[prefix..]
-        .iter()
-        .rev()
-        .zip(b[prefix..].iter().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let (am, bm) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    let mut out = String::new();
-    let mut line = |sign: char, text: &str| {
-        out.push(sign);
-        out.push_str(text);
-        out.push('\n');
-    };
-    for l in &a[..prefix] {
-        line(' ', l);
-    }
-    if am.len().saturating_mul(bm.len()) <= 4_000_000 {
-        // Longest common subsequence over the changed middle.
-        let (n, m) = (am.len(), bm.len());
-        let mut t = vec![0u32; (n + 1) * (m + 1)];
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                t[i * (m + 1) + j] = if am[i] == bm[j] {
-                    t[(i + 1) * (m + 1) + j + 1] + 1
-                } else {
-                    t[(i + 1) * (m + 1) + j].max(t[i * (m + 1) + j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < n && j < m {
-            if am[i] == bm[j] {
-                line(' ', am[i]);
-                i += 1;
-                j += 1;
-            } else if t[(i + 1) * (m + 1) + j] >= t[i * (m + 1) + j + 1] {
-                line('-', am[i]);
-                i += 1;
-            } else {
-                line('+', bm[j]);
-                j += 1;
-            }
-        }
-        for l in &am[i..] {
-            line('-', l);
-        }
-        for l in &bm[j..] {
-            line('+', l);
-        }
-    } else {
-        for l in am {
-            line('-', l);
-        }
-        for l in bm {
-            line('+', l);
+/// A [`LibraryStoreError`] as the API answers it.
+impl From<LibraryStoreError> for ApiError {
+    fn from(e: LibraryStoreError) -> Self {
+        match e {
+            LibraryStoreError::UnknownVersion(h) => ApiError::BadRequest(format!(
+                "version {h} has not been fetched into this org; fetch it first"
+            )),
+            LibraryStoreError::Conflict => ApiError::Conflict(
+                "the installation changed since you read it; fetch again to see the current diff"
+                    .into(),
+            ),
+            LibraryStoreError::Invalid(m) => ApiError::BadRequest(m),
+            e @ LibraryStoreError::CarriedGrants(_) => ApiError::BadRequest(e.to_string()),
+            LibraryStoreError::Store(m) => ApiError::Db(DbError::Other(m)),
         }
     }
-    for l in &a[a.len() - suffix..] {
-        line(' ', l);
-    }
-    out
 }
 
 /// Where a library's source is read from: through a forge connection of
@@ -441,10 +373,7 @@ pub(crate) async fn check_compiles(
     name: &str,
     content: &str,
 ) -> Result<(), ApiError> {
-    let mut installed = store
-        .installed_for_compile(org)
-        .await
-        .map_err(store_api_error)?;
+    let mut installed = store.installed_for_compile(org).await?;
     installed.remove(name);
     let content = content.to_string();
     let owned_name = name.to_string();
@@ -646,21 +575,4 @@ pub async fn stored_step_yank_refusal(
         .await
         .map_err(|e| format!("library store: {e}"))?;
     Ok((!refusals.is_empty()).then(|| refusals.join("; ")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_diff_marks_changed_lines_only() {
-        let old = "kind: library\nsteps:\n  - id: a\n    image: x@sha256:1\n";
-        let new = "kind: library\nsteps:\n  - id: a\n    image: x@sha256:2\n";
-        assert_eq!(
-            line_diff(old, new),
-            " kind: library\n steps:\n   - id: a\n-    image: x@sha256:1\n+    image: x@sha256:2\n"
-        );
-        assert_eq!(line_diff("", "a\n"), "+a\n");
-        assert_eq!(line_diff("a\nb\nc\n", "a\nc\n"), " a\n-b\n c\n");
-    }
 }

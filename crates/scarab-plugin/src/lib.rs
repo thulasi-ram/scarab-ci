@@ -698,7 +698,7 @@ pub(crate) fn is_image_repository(r: &str) -> bool {
 /// The repository of an image reference: what is before `@sha256:`, or
 /// before the tag (the last `:` of the last path part, so a registry port is
 /// not read as a tag). A reference with neither is returned whole.
-pub fn image_repository(image: &str) -> &str {
+pub(crate) fn image_repository(image: &str) -> &str {
     if let Some((repository, _)) = image.split_once('@') {
         return repository;
     }

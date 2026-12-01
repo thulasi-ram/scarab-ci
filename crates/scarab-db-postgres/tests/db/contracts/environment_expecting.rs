@@ -14,8 +14,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_project::EnvironmentGovernanceChange;
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
-    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant, OrgEnvironment,
-    OrgEnvironmentError, OrgEnvironmentStore,
+    EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules, ImageGrant,
+    NewEnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore,
 };
 use scarab_testkit::InMemoryEnvironmentGovernance;
 
@@ -321,7 +321,10 @@ async fn overlay_insert_requires_eligibility(s: &dyn EnvironmentGovernanceStore)
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["web".into()]),
+            )
+            .unwrap(),
             expected: None,
         },
         "amy",
@@ -389,7 +392,10 @@ macro_rules! contract_test {
                     EnvironmentGovernanceChange::Eligibility {
                         org: "acme",
                         environment: "prod",
-                        eligibility: &EnvironmentProjectEligibility::AllProjects,
+                        eligibility: &NewEnvironmentProjectEligibility::parse(
+                            EnvironmentProjectEligibility::AllProjects,
+                        )
+                        .unwrap(),
                         expected: None,
                     },
                     "seed",

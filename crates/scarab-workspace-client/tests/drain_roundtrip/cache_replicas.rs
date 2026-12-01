@@ -35,13 +35,12 @@ async fn drain_cached_workspace(
     let route = report.cache_route.clone();
     let cache_root = report.cache_roots["node_modules"].clone();
     let memo = MemoCas::new(content, report.trees);
-    let excluded =
-        scarab_workspace_client::exclude_paths(&memo, &report.snapshot.root, &cache_dirs)
-            .await
-            .expect("exclusion");
-    let identity = scarab_storage::content_identity(&memo, &excluded)
+    let published = scarab_storage::published_root(&memo, &report.snapshot, &[], &cache_dirs)
         .await
-        .expect("excluded identity");
+        .expect("exclusion")
+        .expect("a present cache dir narrows the published root");
+    let excluded = published.root;
+    let identity = published.identity.expect("excluded identity");
     content
         .post_drain_record(&DrainRecord {
             root: report.snapshot.root.0.clone(),

@@ -49,11 +49,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use scarab_identity::Action;
 use scarab_plugin::{
-    image_repository, validate_installation_name, AdmittedManifest, BrokerJournalFilter,
-    ConnectionSlot, ImageToRun, InstallationState, ManifestDiff, PluginConnection,
-    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, PluginStorage,
-    PluginStoreError, PluginUpgrade, RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS,
-    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
+    validate_installation_name, AdmittedManifest, BrokerJournalFilter, ConnectionSlot, ImageToRun,
+    InstallationState, ManifestDiff, PluginConnection, PluginConnectionAuthScheme,
+    PluginInstallation, PluginManifest, PluginStorage, PluginStoreError, PluginUpgrade,
+    RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
+    MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
 use crate::auth::authorize_scoped;
@@ -621,34 +621,6 @@ async fn delete_delegated_caller_handles(st: &PluginState, id: &str, why: &str) 
     }
 }
 
-/// The installed manifest against `new`, and why the upgrade needs a
-/// step-up: each thing the new manifest asks for that the installed one did
-/// not, and a new image. A new digest is new code (ADR-0072 §10), so any
-/// image other than the installed one is confirmed like an install, whatever
-/// the manifest; a move to another repository says so. `image: None` judges
-/// an upgrade that keeps the installed image. Decided here, from what the
-/// server holds and reads, never from the client.
-fn upgrade_step_up_reasons(
-    current: &PluginInstallation,
-    new: &PluginManifest,
-    image: Option<&str>,
-) -> (ManifestDiff, Vec<String>) {
-    let diff = ManifestDiff::between(&current.manifest, new);
-    let mut reasons = diff.widenings();
-    if let Some(image) = image.filter(|i| *i != current.image) {
-        let (was, now) = (image_repository(&current.image), image_repository(image));
-        if was != now {
-            reasons.push(format!("moves the image from `{was}` to `{now}`"));
-        } else {
-            reasons.push(format!(
-                "runs new code: image `{image}` instead of `{}`",
-                current.image
-            ));
-        }
-    }
-    (diff, reasons)
-}
-
 /// The manifest an upgrade-fetch reads: `source` as given, or the recorded
 /// source's file at `commit`, with the connection to read it through.
 fn upgrade_source(
@@ -742,7 +714,7 @@ pub(crate) async fn fetch_plugin_upgrade(
         None,
     )?;
     let (diff, reasons) =
-        upgrade_step_up_reasons(&current, &manifest, image.map(|image| image.as_str()));
+        ManifestDiff::upgrade(&current, &manifest, image.map(|image| image.as_str()));
     Ok(Json(FetchedPluginUpgradeDto {
         source: src.to_string(),
         connection,
@@ -852,7 +824,7 @@ pub(crate) async fn upgrade_plugin(
         None,
     )?;
     let manifest = manifest.into_manifest();
-    let (_, reasons) = upgrade_step_up_reasons(&current, &manifest, Some(&body.image));
+    let (_, reasons) = ManifestDiff::upgrade(&current, &manifest, Some(&body.image));
     if reasons.is_empty() {
         guard.exempt("a same-or-narrower manifest on the installed image");
     } else {

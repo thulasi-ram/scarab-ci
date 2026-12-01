@@ -11,6 +11,16 @@ shallow-module scarab_identity
 shallow-module scarab_identity::step_up
 shallow-module scarab_forge
 
+# The storage ports (ObjectStore, Cas) and the content-address vocabulary
+# shared by the three checkout writers: scarab-storage-s3, the workspace
+# client and the Data Depot. The hash, the canonical tree form, the seal of a
+# level, the tree-body check and the mtime encoding are domain facts each
+# writer must compute identically, so they live here once rather than in each
+# adapter (see the "Here, not in each adapter" notes in
+# crates/scarab-storage/src/lib.rs and the sha2 note in its Cargo.toml). Each
+# of them is called from outside by construction.
+shallow-module scarab_storage
+
 # A handler module: every function in it is an axum handler the route table in
 # serve/routes.rs registers, so each one is called from outside the module by
 # construction. Its helpers are already private.
@@ -23,13 +33,6 @@ shallow-module scarab_server::api::auth
 # hides (preset callers, token liveness, the CSRF and session checks) stays
 # private.
 shallow-module scarab_server::auth
-
-# Governance rules: each function is one rule a caller applies at its own
-# point (Run admission and launch, a gate release, an Environment or library
-# write in api/), so most are used from outside by construction now that the
-# handlers live in api/. Deepening it (one entry point per decision rather
-# than per rule) is a separate change.
-shallow-module scarab_server::govern
 
 # The state layer: AppState's constructor, the accessors the handlers read
 # and the slices it hands each domain, the step route extractor (RunStep)

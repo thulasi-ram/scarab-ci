@@ -207,6 +207,8 @@ pub struct InMemoryIdentities {
     inner: Mutex<IdentitiesState>,
 }
 
+/// The Principals and the identities pinned to them. Every change goes
+/// through a method here, so a Principal and its identities always agree.
 #[derive(Default)]
 struct IdentitiesState {
     /// id → record
@@ -232,19 +234,9 @@ impl IdentitiesState {
             .values()
             .any(|p| p.handle.to_lowercase() == lower)
     }
-}
 
-impl InMemoryIdentities {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// A claimed Principal whose **id is its handle**, pinned to
-    /// `identity`: for tests about grants and sessions that name people by
-    /// readable strings. Minted ids are `p_` + 32 hex (ADR-0080).
-    pub fn seed(&self, handle: &str, identity: &scarab_identity::ProviderIdentity) -> String {
-        let mut st = self.inner.lock().unwrap();
-        st.principals.insert(
+    fn seed(&mut self, handle: &str, identity: &scarab_identity::ProviderIdentity) -> String {
+        self.principals.insert(
             handle.to_string(),
             scarab_identity::PrincipalRecord {
                 id: handle.to_string(),
@@ -255,19 +247,16 @@ impl InMemoryIdentities {
                 merged_into: None,
             },
         );
-        st.identities.insert(
+        self.identities.insert(
             (identity.provider.clone(), identity.external_id.clone()),
             (handle.to_string(), identity.clone()),
         );
         handle.to_string()
     }
 
-    /// A Principal with `handle` and no identity — what migration 0093
-    /// leaves for a pre-0052 binding subject that named nobody (ADR-0080 §6).
-    pub fn seed_placeholder(&self, handle: &str) -> String {
-        let mut st = self.inner.lock().unwrap();
-        let id = st.next_id();
-        st.principals.insert(
+    fn seed_placeholder(&mut self, handle: &str) -> String {
+        let id = self.next_id();
+        self.principals.insert(
             id.clone(),
             scarab_identity::PrincipalRecord {
                 id: id.clone(),
@@ -278,21 +267,20 @@ impl InMemoryIdentities {
                 merged_into: None,
             },
         );
-        st.placeholders.insert(id.clone());
+        self.placeholders.insert(id.clone());
         id
     }
 
     fn pin_or_mint(
-        &self,
+        &mut self,
         identity: &scarab_identity::ProviderIdentity,
         base_handle: &str,
         placeholder: scarab_identity::Placeholder,
         now_ms: i64,
         claim: bool,
     ) -> scarab_identity::PrincipalRecord {
-        let mut st = self.inner.lock().unwrap();
         let key = (identity.provider.clone(), identity.external_id.clone());
-        if let Some((id, held)) = st.identities.get(&key).cloned() {
+        if let Some((id, held)) = self.identities.get(&key).cloned() {
             let refreshed = if claim {
                 identity.clone()
             } else {
@@ -301,24 +289,24 @@ impl InMemoryIdentities {
                     ..held
                 }
             };
-            st.identities.insert(key, (id.clone(), refreshed));
+            self.identities.insert(key, (id.clone(), refreshed));
             if claim {
-                if let Some(p) = st.principals.get_mut(&id) {
+                if let Some(p) = self.principals.get_mut(&id) {
                     if identity.display_name.is_some() {
                         p.display_name = identity.display_name.clone();
                     }
                     p.claimed_at.get_or_insert(now_ms);
                 }
             }
-            return st.principals[&id].clone();
+            return self.principals[&id].clone();
         }
         let adopt = (placeholder == scarab_identity::Placeholder::AdoptExact)
             .then(|| {
-                st.principals
+                self.principals
                     .values()
                     .find(|p| {
                         p.handle == base_handle
-                            && st.placeholders.contains(&p.id)
+                            && self.placeholders.contains(&p.id)
                             && p.claimed_at.is_none()
                             && p.merged_into.is_none()
                     })
@@ -327,8 +315,8 @@ impl InMemoryIdentities {
             .flatten();
         let id = match adopt {
             Some(id) => {
-                st.placeholders.remove(&id);
-                let p = st.principals.get_mut(&id).expect("just found");
+                self.placeholders.remove(&id);
+                let p = self.principals.get_mut(&id).expect("just found");
                 if identity.display_name.is_some() {
                     p.display_name = identity.display_name.clone();
                 }
@@ -338,10 +326,10 @@ impl InMemoryIdentities {
             None => {
                 let handle = (1..)
                     .map(|n| scarab_identity::handle_candidate(base_handle, n))
-                    .find(|c| !st.handle_taken(c))
+                    .find(|c| !self.handle_taken(c))
                     .expect("an unbounded candidate sequence always has a free handle");
-                let id = st.next_id();
-                st.principals.insert(
+                let id = self.next_id();
+                self.principals.insert(
                     id.clone(),
                     scarab_identity::PrincipalRecord {
                         id: id.clone(),
@@ -355,63 +343,27 @@ impl InMemoryIdentities {
                 id
             }
         };
-        st.identities.insert(key, (id.clone(), identity.clone()));
-        st.principals[&id].clone()
+        self.identities.insert(key, (id.clone(), identity.clone()));
+        self.principals[&id].clone()
     }
-}
 
-#[async_trait]
-impl scarab_identity::IdentityStore for InMemoryIdentities {
-    async fn pinned(
-        &self,
-        provider: &str,
-        external_id: &str,
-    ) -> Result<Option<String>, IdentityError> {
-        let st = self.inner.lock().unwrap();
-        Ok(st
-            .identities
+    fn pinned(&self, provider: &str, external_id: &str) -> Option<String> {
+        self.identities
             .get(&(provider.to_string(), external_id.to_string()))
-            .map(|(id, _)| id.clone()))
+            .map(|(id, _)| id.clone())
     }
 
-    async fn sign_in(
-        &self,
-        identity: &scarab_identity::ProviderIdentity,
-        base_handle: &str,
-        placeholder: scarab_identity::Placeholder,
-        now_ms: i64,
-    ) -> Result<scarab_identity::PrincipalRecord, IdentityError> {
-        Ok(self.pin_or_mint(identity, base_handle, placeholder, now_ms, true))
-    }
-
-    async fn pin(
-        &self,
-        identity: &scarab_identity::ProviderIdentity,
-        base_handle: &str,
-        placeholder: scarab_identity::Placeholder,
-        now_ms: i64,
-    ) -> Result<scarab_identity::PrincipalRecord, IdentityError> {
-        Ok(self.pin_or_mint(identity, base_handle, placeholder, now_ms, false))
-    }
-
-    /// Attach / already-linked / conflict, exactly as Postgres. A **merge**
-    /// is refused here: it rewrites bindings, approver lists, tokens and
-    /// sessions in one transaction across tables this fake cannot see, and a
-    /// fake that half-merged would let a test pass that production fails.
-    async fn link(
-        &self,
+    fn link(
+        &mut self,
         principal: &str,
         identity: &scarab_identity::ProviderIdentity,
-        now_ms: i64,
-        _folded: &scarab_identity::FoldedPasskey,
     ) -> Result<scarab_identity::LinkOutcome, IdentityError> {
-        let mut st = self.inner.lock().unwrap();
         let key = (identity.provider.clone(), identity.external_id.clone());
-        let holder = st.identities.get(&key).map(|(p, _)| p.clone());
+        let holder = self.identities.get(&key).map(|(p, _)| p.clone());
         if holder.as_deref() == Some(principal) {
             return Ok(scarab_identity::LinkOutcome::AlreadyLinked);
         }
-        if let Some((_, (_, held))) = st
+        if let Some((_, (_, held))) = self
             .identities
             .iter()
             .find(|((prov, _), (p, _))| prov == &identity.provider && p == principal)
@@ -423,15 +375,14 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         }
         match holder {
             None => {
-                st.identities
+                self.identities
                     .insert(key, (principal.to_string(), identity.clone()));
-                let _ = now_ms;
                 Ok(scarab_identity::LinkOutcome::Attached)
             }
             Some(from) => {
-                let held = st.identities.values().filter(|(p, _)| *p == from).count();
+                let held = self.identities.values().filter(|(p, _)| *p == from).count();
                 if held > 1 {
-                    let from = st
+                    let from = self
                         .principals
                         .get(&from)
                         .map_or(from.clone(), |p| p.handle.clone());
@@ -449,9 +400,8 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         }
     }
 
-    async fn unlink(&self, principal: &str, provider: &str) -> Result<(), IdentityError> {
-        let mut st = self.inner.lock().unwrap();
-        let mine: Vec<_> = st
+    fn unlink(&mut self, principal: &str, provider: &str) -> Result<(), IdentityError> {
+        let mine: Vec<_> = self
             .identities
             .iter()
             .filter(|(_, (p, _))| p == principal)
@@ -467,19 +417,15 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
                 "{provider} is your only way to sign in — link another account first"
             )));
         }
-        st.identities.remove(&key);
+        self.identities.remove(&key);
         Ok(())
     }
 
-    async fn aliases_of(
-        &self,
-        id: &str,
-    ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
-        let st = self.inner.lock().unwrap();
+    fn aliases_of(&self, id: &str) -> Vec<scarab_identity::PrincipalRecord> {
         let mut out: Vec<scarab_identity::PrincipalRecord> = Vec::new();
         let mut frontier = vec![id.to_string()];
         while let Some(target) = frontier.pop() {
-            for p in st.principals.values() {
+            for p in self.principals.values() {
                 if p.merged_into.as_deref() == Some(target.as_str())
                     && !out.iter().any(|o| o.id == p.id)
                 {
@@ -489,48 +435,176 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
             }
         }
         out.sort_by(|a, b| a.handle.cmp(&b.handle));
-        Ok(out)
+        out
     }
 
-    async fn principal(
-        &self,
-        id: &str,
-    ) -> Result<Option<scarab_identity::PrincipalRecord>, IdentityError> {
-        Ok(self.inner.lock().unwrap().principals.get(id).cloned())
+    fn principal(&self, id: &str) -> Option<scarab_identity::PrincipalRecord> {
+        self.principals.get(id).cloned()
     }
 
-    async fn by_handle(
-        &self,
-        handle: &str,
-    ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
-        let st = self.inner.lock().unwrap();
-        if let Some(p) = st.principals.values().find(|p| p.handle == handle) {
-            return Ok(vec![p.clone()]);
+    fn by_handle(&self, handle: &str) -> Vec<scarab_identity::PrincipalRecord> {
+        if let Some(p) = self.principals.values().find(|p| p.handle == handle) {
+            return vec![p.clone()];
         }
         let lower = handle.to_lowercase();
-        let mut out: Vec<_> = st
+        let mut out: Vec<_> = self
             .principals
             .values()
             .filter(|p| p.handle.to_lowercase() == lower)
             .cloned()
             .collect();
         out.sort_by(|a, b| a.handle.cmp(&b.handle));
-        Ok(out)
+        out
     }
 
-    async fn identities_of(
-        &self,
-        id: &str,
-    ) -> Result<Vec<scarab_identity::ProviderIdentity>, IdentityError> {
-        let st = self.inner.lock().unwrap();
-        let mut out: Vec<_> = st
+    fn identities_of(&self, id: &str) -> Vec<scarab_identity::ProviderIdentity> {
+        let mut out: Vec<_> = self
             .identities
             .values()
             .filter(|(p, _)| p == id)
             .map(|(_, i)| i.clone())
             .collect();
         out.sort_by(|a, b| a.provider.cmp(&b.provider));
-        Ok(out)
+        out
+    }
+
+    fn search(&self, query: &str, limit: usize) -> Vec<scarab_identity::PrincipalMatch> {
+        let q = query.to_lowercase();
+        let mut found: Vec<(String, String)> = self
+            .principals
+            .values()
+            .filter(|p| p.merged_into.is_none())
+            .filter(|p| {
+                p.handle.to_lowercase().starts_with(&q)
+                    || p.display_name
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().contains(&q))
+                    || self
+                        .identities
+                        .values()
+                        .any(|(pid, i)| pid == &p.id && i.handle.to_lowercase().starts_with(&q))
+            })
+            .map(|p| (p.handle.clone(), p.id.clone()))
+            .collect();
+        found.sort();
+        found.truncate(limit);
+        found
+            .into_iter()
+            .map(|(_, id)| {
+                let p = &self.principals[&id];
+                scarab_identity::PrincipalMatch {
+                    id: id.clone(),
+                    handle: p.handle.clone(),
+                    display_name: p.display_name.clone(),
+                    claimed: p.claimed_at.is_some(),
+                    identities: self.identities_of(&id),
+                }
+            })
+            .collect()
+    }
+}
+
+impl InMemoryIdentities {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, IdentitiesState> {
+        self.inner.lock().unwrap()
+    }
+
+    /// A claimed Principal whose **id is its handle**, pinned to
+    /// `identity`: for tests about grants and sessions that name people by
+    /// readable strings. Minted ids are `p_` + 32 hex (ADR-0080).
+    pub fn seed(&self, handle: &str, identity: &scarab_identity::ProviderIdentity) -> String {
+        self.state().seed(handle, identity)
+    }
+
+    /// A Principal with `handle` and no identity — what migration 0093
+    /// leaves for a pre-0052 binding subject that named nobody (ADR-0080 §6).
+    pub fn seed_placeholder(&self, handle: &str) -> String {
+        self.state().seed_placeholder(handle)
+    }
+}
+
+#[async_trait]
+impl scarab_identity::IdentityStore for InMemoryIdentities {
+    async fn pinned(
+        &self,
+        provider: &str,
+        external_id: &str,
+    ) -> Result<Option<String>, IdentityError> {
+        Ok(self.state().pinned(provider, external_id))
+    }
+
+    async fn sign_in(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+    ) -> Result<scarab_identity::PrincipalRecord, IdentityError> {
+        Ok(self
+            .state()
+            .pin_or_mint(identity, base_handle, placeholder, now_ms, true))
+    }
+
+    async fn pin(
+        &self,
+        identity: &scarab_identity::ProviderIdentity,
+        base_handle: &str,
+        placeholder: scarab_identity::Placeholder,
+        now_ms: i64,
+    ) -> Result<scarab_identity::PrincipalRecord, IdentityError> {
+        Ok(self
+            .state()
+            .pin_or_mint(identity, base_handle, placeholder, now_ms, false))
+    }
+
+    /// Attach / already-linked / conflict, exactly as Postgres. A **merge**
+    /// is refused here: it rewrites bindings, approver lists, tokens and
+    /// sessions in one transaction across tables this fake cannot see, and a
+    /// fake that half-merged would let a test pass that production fails.
+    async fn link(
+        &self,
+        principal: &str,
+        identity: &scarab_identity::ProviderIdentity,
+        _now_ms: i64,
+        _folded: &scarab_identity::FoldedPasskey,
+    ) -> Result<scarab_identity::LinkOutcome, IdentityError> {
+        self.state().link(principal, identity)
+    }
+
+    async fn unlink(&self, principal: &str, provider: &str) -> Result<(), IdentityError> {
+        self.state().unlink(principal, provider)
+    }
+
+    async fn aliases_of(
+        &self,
+        id: &str,
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
+        Ok(self.state().aliases_of(id))
+    }
+
+    async fn principal(
+        &self,
+        id: &str,
+    ) -> Result<Option<scarab_identity::PrincipalRecord>, IdentityError> {
+        Ok(self.state().principal(id))
+    }
+
+    async fn by_handle(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
+        Ok(self.state().by_handle(handle))
+    }
+
+    async fn identities_of(
+        &self,
+        id: &str,
+    ) -> Result<Vec<scarab_identity::ProviderIdentity>, IdentityError> {
+        Ok(self.state().identities_of(id))
     }
 
     async fn search(
@@ -538,41 +612,7 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         query: &str,
         limit: usize,
     ) -> Result<Vec<scarab_identity::PrincipalMatch>, IdentityError> {
-        let q = query.to_lowercase();
-        let mut found: Vec<(String, String)> = {
-            let st = self.inner.lock().unwrap();
-            st.principals
-                .values()
-                .filter(|p| p.merged_into.is_none())
-                .filter(|p| {
-                    p.handle.to_lowercase().starts_with(&q)
-                        || p.display_name
-                            .as_deref()
-                            .is_some_and(|d| d.to_lowercase().contains(&q))
-                        || st
-                            .identities
-                            .values()
-                            .any(|(pid, i)| pid == &p.id && i.handle.to_lowercase().starts_with(&q))
-                })
-                .map(|p| (p.handle.clone(), p.id.clone()))
-                .collect()
-        };
-        found.sort();
-        found.truncate(limit);
-        let mut out = Vec::new();
-        for (_, id) in found {
-            let identities = scarab_identity::IdentityStore::identities_of(self, &id).await?;
-            let st = self.inner.lock().unwrap();
-            let p = &st.principals[&id];
-            out.push(scarab_identity::PrincipalMatch {
-                id: id.clone(),
-                handle: p.handle.clone(),
-                display_name: p.display_name.clone(),
-                claimed: p.claimed_at.is_some(),
-                identities,
-            });
-        }
-        Ok(out)
+        Ok(self.state().search(query, limit))
     }
 }
 

@@ -512,7 +512,10 @@ async fn seed_log_repo() -> LogRepo {
         scarab_project::EnvironmentGovernanceChange::Eligibility {
             org: &org,
             environment: LOG_ENVIRONMENT,
-            eligibility: &EnvironmentProjectEligibility::AllProjects,
+            eligibility: &scarab_project::NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::AllProjects,
+            )
+            .unwrap(),
             expected: None,
         },
         "e2e",

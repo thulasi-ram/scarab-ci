@@ -31,7 +31,33 @@ struct State {
     trusted: BTreeMap<(String, String, TrustGrant), TrustedSource>,
 }
 
+/// Every read and write of the store, on the state its lock guards: the
+/// versions, installations, yanks and trust stay consistent because only
+/// these methods touch them.
 impl State {
+    fn put_version(&mut self, v: &LibraryVersion) -> LibraryVersion {
+        let stored = self
+            .versions
+            .entry((v.org.clone(), v.content_hash.clone()))
+            .or_insert_with(|| LibraryVersion {
+                resolved_commit: v.commit(),
+                ..v.clone()
+            });
+        // The first fetch's record stays; a fetch from the same file
+        // records its own ref and commit.
+        if trust_key(&stored.source) == trust_key(&v.source) {
+            stored.requested_ref = v.requested_ref.clone();
+            stored.resolved_commit = v.commit();
+        }
+        stored.clone()
+    }
+
+    fn version(&self, org: &str, content_hash: &str) -> Option<LibraryVersion> {
+        self.versions
+            .get(&(org.to_string(), content_hash.to_string()))
+            .cloned()
+    }
+
     /// An install with `replaces` checked; the store's lock held.
     fn install(
         &mut self,
@@ -71,6 +97,33 @@ impl State {
         Ok(self.full(&row))
     }
 
+    /// The trust read and the install under one lock, as Postgres holds
+    /// one transaction.
+    fn install_carrying(
+        &mut self,
+        new: &NewInstallation,
+        replaces: &Replaces,
+        carry_grants: &BTreeSet<TrustGrant>,
+    ) -> Result<LibraryInstallation, LibraryStoreError> {
+        let Some(v) = self
+            .versions
+            .get(&(new.org.clone(), new.content_hash.clone()))
+        else {
+            return Err(LibraryStoreError::UnknownVersion(new.content_hash.clone()));
+        };
+        let key = trust_key(&v.source);
+        let held: BTreeSet<TrustGrant> = self
+            .trusted
+            .keys()
+            .filter(|(o, s, _)| *o == new.org && s == key)
+            .map(|(_, _, g)| *g)
+            .collect();
+        if &held != carry_grants {
+            return Err(LibraryStoreError::CarriedGrants(held));
+        }
+        self.install(new, replaces)
+    }
+
     fn full(&self, (id, i): &(String, NewInstallation)) -> LibraryInstallation {
         let v = &self.versions[&(i.org.clone(), i.content_hash.clone())];
         LibraryInstallation {
@@ -87,6 +140,134 @@ impl State {
             resolved_commit: i.resolved_commit.clone(),
         }
     }
+
+    fn installation(&self, org: &str, name: &str) -> Option<LibraryInstallation> {
+        self.installations
+            .get(&(org.to_string(), name.to_string()))
+            .map(|i| self.full(i))
+    }
+
+    fn installations(&self, org: &str) -> Vec<LibraryInstallation> {
+        self.installations
+            .iter()
+            .filter(|((o, _), _)| o == org)
+            .map(|(_, i)| self.full(i))
+            .collect()
+    }
+
+    fn installed_for_compile(&self, org: &str) -> BTreeMap<String, InstalledLibrary> {
+        self.installations
+            .iter()
+            .filter(|((o, _), _)| o == org)
+            .map(|((_, n), (_, i))| {
+                let v = &self.versions[&(i.org.clone(), i.content_hash.clone())];
+                (
+                    n.clone(),
+                    InstalledLibrary {
+                        content: v.content.clone(),
+                        source: pinned_at(&v.source, &i.resolved_commit),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn remove(&mut self, org: &str, id: &str) -> Option<LibraryInstallation> {
+        let key = self
+            .installations
+            .iter()
+            .find(|((o, _), (i, _))| o == org && i == id)
+            .map(|(k, _)| k.clone());
+        let removed = key.and_then(|k| self.installations.remove(&k));
+        removed.map(|i| self.full(&i))
+    }
+
+    fn prune_never_installed(&mut self, org: &str, keep: usize, except: &str) -> u64 {
+        let mut candidates: Vec<(i64, String)> = self
+            .versions
+            .iter()
+            .filter(|((o, h), _)| {
+                let key = (o.clone(), h.clone());
+                o == org
+                    && h != except
+                    && !self.installed_once.contains(&key)
+                    && !self.yanks.contains_key(&key)
+            })
+            .map(|((_, h), v)| (v.fetched_at, h.clone()))
+            .collect();
+        // Newest first; the same order as the Postgres adapter.
+        candidates.sort_by(|a, b| b.cmp(a));
+        let doomed: Vec<String> = candidates.into_iter().skip(keep).map(|(_, h)| h).collect();
+        for h in &doomed {
+            self.versions.remove(&(org.to_string(), h.clone()));
+        }
+        doomed.len() as u64
+    }
+
+    fn yank(&mut self, yank: &LibraryYank) -> Result<LibraryYank, LibraryStoreError> {
+        let key = (yank.org.clone(), yank.content_hash.clone());
+        if !self.versions.contains_key(&key) {
+            return Err(LibraryStoreError::UnknownVersion(yank.content_hash.clone()));
+        }
+        Ok(self
+            .yanks
+            .entry(key)
+            .or_insert_with(|| yank.clone())
+            .clone())
+    }
+
+    fn unyank(&mut self, org: &str, content_hash: &str) -> Option<LibraryYank> {
+        self.yanks
+            .remove(&(org.to_string(), content_hash.to_string()))
+    }
+
+    fn yanks(&self, org: &str) -> Vec<LibraryYank> {
+        let mut out: Vec<LibraryYank> = self
+            .yanks
+            .values()
+            .filter(|y| y.org == org)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.yanked_at
+                .cmp(&a.yanked_at)
+                .then_with(|| a.content_hash.cmp(&b.content_hash))
+        });
+        out
+    }
+
+    fn yanked(&self, org: &str, content_hashes: &[String]) -> Vec<LibraryYank> {
+        self.yanks
+            .values()
+            .filter(|y| y.org == org && content_hashes.contains(&y.content_hash))
+            .cloned()
+            .collect()
+    }
+
+    fn trusted_sources(&self, org: &str) -> Vec<TrustedSource> {
+        self.trusted
+            .iter()
+            .filter(|((o, _, _), _)| o == org)
+            .map(|(_, t)| t.clone())
+            .collect()
+    }
+
+    fn trust_source(&mut self, t: &TrustedSource) -> TrustedSource {
+        self.trusted
+            .entry((t.org.clone(), t.source.clone(), t.grant))
+            .or_insert_with(|| t.clone())
+            .clone()
+    }
+
+    fn untrust_source(
+        &mut self,
+        org: &str,
+        source: &str,
+        grant: TrustGrant,
+    ) -> Option<TrustedSource> {
+        self.trusted
+            .remove(&(org.to_string(), source.to_string(), grant))
+    }
 }
 
 #[derive(Default)]
@@ -98,26 +279,16 @@ impl InMemoryLibraries {
     pub fn new() -> Self {
         Self::default()
     }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
 }
 
 #[async_trait]
 impl LibraryStore for InMemoryLibraries {
     async fn put_version(&self, v: &LibraryVersion) -> Result<LibraryVersion, LibraryStoreError> {
-        let mut st = self.state.lock().unwrap();
-        let stored = st
-            .versions
-            .entry((v.org.clone(), v.content_hash.clone()))
-            .or_insert_with(|| LibraryVersion {
-                resolved_commit: v.commit(),
-                ..v.clone()
-            });
-        // The first fetch's record stays; a fetch from the same file
-        // records its own ref and commit.
-        if trust_key(&stored.source) == trust_key(&v.source) {
-            stored.requested_ref = v.requested_ref.clone();
-            stored.resolved_commit = v.commit();
-        }
-        Ok(stored.clone())
+        Ok(self.state().put_version(v))
     }
 
     async fn version(
@@ -125,11 +296,7 @@ impl LibraryStore for InMemoryLibraries {
         org: &str,
         content_hash: &str,
     ) -> Result<Option<LibraryVersion>, LibraryStoreError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
-            .versions
-            .get(&(org.to_string(), content_hash.to_string()))
-            .cloned())
+        Ok(self.state().version(org, content_hash))
     }
 
     async fn install(
@@ -137,7 +304,7 @@ impl LibraryStore for InMemoryLibraries {
         new: &NewInstallation,
         replaces: &Replaces,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
-        self.state.lock().unwrap().install(new, replaces)
+        self.state().install(new, replaces)
     }
 
     async fn install_carrying(
@@ -146,26 +313,7 @@ impl LibraryStore for InMemoryLibraries {
         replaces: &Replaces,
         carry_grants: &BTreeSet<TrustGrant>,
     ) -> Result<LibraryInstallation, LibraryStoreError> {
-        // One lock over the trust read and the install, as Postgres holds
-        // one transaction.
-        let mut st = self.state.lock().unwrap();
-        let Some(v) = st
-            .versions
-            .get(&(new.org.clone(), new.content_hash.clone()))
-        else {
-            return Err(LibraryStoreError::UnknownVersion(new.content_hash.clone()));
-        };
-        let key = trust_key(&v.source);
-        let held: BTreeSet<TrustGrant> = st
-            .trusted
-            .keys()
-            .filter(|(o, s, _)| *o == new.org && s == key)
-            .map(|(_, _, g)| *g)
-            .collect();
-        if &held != carry_grants {
-            return Err(LibraryStoreError::CarriedGrants(held));
-        }
-        st.install(new, replaces)
+        self.state().install_carrying(new, replaces, carry_grants)
     }
 
     async fn installation(
@@ -173,46 +321,21 @@ impl LibraryStore for InMemoryLibraries {
         org: &str,
         name: &str,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
-            .installations
-            .get(&(org.to_string(), name.to_string()))
-            .map(|i| st.full(i)))
+        Ok(self.state().installation(org, name))
     }
 
     async fn installations(
         &self,
         org: &str,
     ) -> Result<Vec<LibraryInstallation>, LibraryStoreError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
-            .installations
-            .iter()
-            .filter(|((o, _), _)| o == org)
-            .map(|(_, i)| st.full(i))
-            .collect())
+        Ok(self.state().installations(org))
     }
 
     async fn installed_for_compile(
         &self,
         org: &str,
     ) -> Result<BTreeMap<String, InstalledLibrary>, LibraryStoreError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
-            .installations
-            .iter()
-            .filter(|((o, _), _)| o == org)
-            .map(|((_, n), (_, i))| {
-                let v = &st.versions[&(i.org.clone(), i.content_hash.clone())];
-                (
-                    n.clone(),
-                    InstalledLibrary {
-                        content: v.content.clone(),
-                        source: pinned_at(&v.source, &i.resolved_commit),
-                    },
-                )
-            })
-            .collect())
+        Ok(self.state().installed_for_compile(org))
     }
 
     async fn remove(
@@ -220,14 +343,7 @@ impl LibraryStore for InMemoryLibraries {
         org: &str,
         id: &str,
     ) -> Result<Option<LibraryInstallation>, LibraryStoreError> {
-        let mut st = self.state.lock().unwrap();
-        let key = st
-            .installations
-            .iter()
-            .find(|((o, _), (i, _))| o == org && i == id)
-            .map(|(k, _)| k.clone());
-        let removed = key.and_then(|k| st.installations.remove(&k));
-        Ok(removed.map(|i| st.full(&i)))
+        Ok(self.state().remove(org, id))
     }
 
     async fn prune_never_installed(
@@ -236,35 +352,11 @@ impl LibraryStore for InMemoryLibraries {
         keep: usize,
         except: &str,
     ) -> Result<u64, LibraryStoreError> {
-        let mut st = self.state.lock().unwrap();
-        let mut candidates: Vec<(i64, String)> = st
-            .versions
-            .iter()
-            .filter(|((o, h), _)| {
-                let key = (o.clone(), h.clone());
-                o == org
-                    && h != except
-                    && !st.installed_once.contains(&key)
-                    && !st.yanks.contains_key(&key)
-            })
-            .map(|((_, h), v)| (v.fetched_at, h.clone()))
-            .collect();
-        // Newest first; the same order as the Postgres adapter.
-        candidates.sort_by(|a, b| b.cmp(a));
-        let doomed: Vec<String> = candidates.into_iter().skip(keep).map(|(_, h)| h).collect();
-        for h in &doomed {
-            st.versions.remove(&(org.to_string(), h.clone()));
-        }
-        Ok(doomed.len() as u64)
+        Ok(self.state().prune_never_installed(org, keep, except))
     }
 
     async fn yank(&self, yank: &LibraryYank) -> Result<LibraryYank, LibraryStoreError> {
-        let mut st = self.state.lock().unwrap();
-        let key = (yank.org.clone(), yank.content_hash.clone());
-        if !st.versions.contains_key(&key) {
-            return Err(LibraryStoreError::UnknownVersion(yank.content_hash.clone()));
-        }
-        Ok(st.yanks.entry(key).or_insert_with(|| yank.clone()).clone())
+        self.state().yank(yank)
     }
 
     async fn unyank(
@@ -272,26 +364,11 @@ impl LibraryStore for InMemoryLibraries {
         org: &str,
         content_hash: &str,
     ) -> Result<Option<LibraryYank>, LibraryStoreError> {
-        let mut st = self.state.lock().unwrap();
-        Ok(st
-            .yanks
-            .remove(&(org.to_string(), content_hash.to_string())))
+        Ok(self.state().unyank(org, content_hash))
     }
 
     async fn yanks(&self, org: &str) -> Result<Vec<LibraryYank>, LibraryStoreError> {
-        let st = self.state.lock().unwrap();
-        let mut out: Vec<LibraryYank> = st
-            .yanks
-            .values()
-            .filter(|y| y.org == org)
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| {
-            b.yanked_at
-                .cmp(&a.yanked_at)
-                .then_with(|| a.content_hash.cmp(&b.content_hash))
-        });
-        Ok(out)
+        Ok(self.state().yanks(org))
     }
 
     async fn yanked(
@@ -299,36 +376,15 @@ impl LibraryStore for InMemoryLibraries {
         org: &str,
         content_hashes: &[String],
     ) -> Result<Vec<LibraryYank>, LibraryStoreError> {
-        let st = self.state.lock().unwrap();
-        Ok(st
-            .yanks
-            .values()
-            .filter(|y| y.org == org && content_hashes.contains(&y.content_hash))
-            .cloned()
-            .collect())
+        Ok(self.state().yanked(org, content_hashes))
     }
 
     async fn trusted_sources(&self, org: &str) -> Result<Vec<TrustedSource>, LibraryStoreError> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .trusted
-            .iter()
-            .filter(|((o, _, _), _)| o == org)
-            .map(|(_, t)| t.clone())
-            .collect())
+        Ok(self.state().trusted_sources(org))
     }
 
     async fn trust_source(&self, t: &TrustedSource) -> Result<TrustedSource, LibraryStoreError> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .trusted
-            .entry((t.org.clone(), t.source.clone(), t.grant))
-            .or_insert_with(|| t.clone())
-            .clone())
+        Ok(self.state().trust_source(t))
     }
 
     async fn untrust_source(
@@ -337,11 +393,6 @@ impl LibraryStore for InMemoryLibraries {
         source: &str,
         grant: TrustGrant,
     ) -> Result<Option<TrustedSource>, LibraryStoreError> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .trusted
-            .remove(&(org.to_string(), source.to_string(), grant)))
+        Ok(self.state().untrust_source(org, source, grant))
     }
 }

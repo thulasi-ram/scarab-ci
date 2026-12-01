@@ -543,7 +543,7 @@ impl EnvironmentProjectEligibility {
     /// The eligibility as a write stores it: each pattern trimmed of
     /// surrounding whitespace. Case is kept, as the admin typed it;
     /// [`admits`](Self::admits) ignores it.
-    pub fn normalized(&self) -> Self {
+    pub(crate) fn normalized(&self) -> Self {
         match self {
             Self::AllProjects => Self::AllProjects,
             Self::Projects(patterns) => {
@@ -561,7 +561,7 @@ impl EnvironmentProjectEligibility {
     ///
     /// Applies on write only. A row stored before a rule existed still
     /// reads, and still matches as stored.
-    pub fn validate(&self) -> Result<(), OrgEnvironmentError> {
+    pub(crate) fn validate(&self) -> Result<(), OrgEnvironmentError> {
         let Self::Projects(patterns) = self else {
             return Ok(());
         };
@@ -592,6 +592,34 @@ impl EnvironmentProjectEligibility {
             }
         }
         Ok(())
+    }
+}
+
+/// An eligibility as a write stores it: each pattern trimmed, and the list
+/// checked by the write rules. [`parse`](Self::parse) is the only way to make
+/// one, so a store that takes one stores it as it is.
+///
+/// Separate from [`EnvironmentProjectEligibility`], which is also what a
+/// store reads back: a row stored before a rule existed still reads, and
+/// still matches as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEnvironmentProjectEligibility(EnvironmentProjectEligibility);
+
+impl NewEnvironmentProjectEligibility {
+    /// `raw` as a write stores it, or [`OrgEnvironmentError::Invalid`]: its
+    /// patterns trimmed, then checked (not empty, no control characters, not
+    /// only `*`, none listed twice ignoring ASCII case).
+    pub fn parse(raw: EnvironmentProjectEligibility) -> Result<Self, OrgEnvironmentError> {
+        let eligibility = raw.normalized();
+        eligibility.validate()?;
+        Ok(Self(eligibility))
+    }
+}
+
+impl std::ops::Deref for NewEnvironmentProjectEligibility {
+    type Target = EnvironmentProjectEligibility;
+    fn deref(&self) -> &EnvironmentProjectEligibility {
+        &self.0
     }
 }
 

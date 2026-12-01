@@ -20,9 +20,7 @@ use crate::auth::authorize_scoped_caller;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
-use crate::govern::gate_rules::{
-    gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
-};
+use crate::govern::gate_release::{gate_reject_reason, GateRelease};
 use crate::state::AppState;
 
 /// The answer to a gate approval.
@@ -38,6 +36,14 @@ pub struct GateApprovalDto {
     /// Environment's wait timer is still running. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub releases_at: Option<i64>,
+}
+
+/// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RejectGateRequest {
+    /// The human reason, journalled on the gate's verdict and its Attempt.
+    /// Required: 1 to 1024 bytes once trimmed.
+    pub reason: String,
 }
 
 /// Approve a `manual` gate. The authenticated principal's
@@ -127,12 +133,17 @@ pub(crate) async fn approve_gate(
     let approval_gate = ctx.is_some() && is_environment_approval_gate(&st, &run, &step).await?;
     // The approval stays recorded when the gate is held; it counts if the
     // Environment is restored.
-    let governance = gate_release_governance(
+    let release = GateRelease::check(
+        st.db.as_ref(),
         st.environment_governance.as_deref(),
+        st.libraries.as_deref(),
         ctx.as_ref(),
+        &run,
+        &step,
         "approval recorded, but the gate cannot release",
     )
     .await;
+    let governance = release.environment;
     match (&ctx, &governance) {
         (Some(c), Ok(Some(p))) if approval_gate && !p.approvers.is_empty() => {
             guard
@@ -165,14 +176,7 @@ pub(crate) async fn approve_gate(
 
     // ADR-0076 §6: a gate inlined from a yanked library version neither
     // takes an approval nor releases.
-    refuse_yanked_step(
-        st.db.as_ref(),
-        st.libraries.as_deref(),
-        &run,
-        &step,
-        "the gate cannot release",
-    )
-    .await?;
+    release.step?;
 
     // 1. `gate.resolve` (ADR-0075 §2, ADR-0078 §6): one decision for this
     //    approval, made by the engine before the approval is recorded. The
@@ -675,21 +679,19 @@ pub(crate) async fn release_gate_external(
     // token IS this gate's approval (ADR-0034) — only whether the deploy may
     // still proceed at all.
     let ctx = st.db.run_deploy_context(&run).await?;
-    gate_release_governance(
-        st.environment_governance.as_deref(),
-        ctx.as_ref(),
-        "the gate cannot release",
-    )
-    .await?;
-    // ADR-0076 §6: nor does one inlined from a yanked library version.
-    refuse_yanked_step(
+    let release = GateRelease::check(
         st.db.as_ref(),
+        st.environment_governance.as_deref(),
         st.libraries.as_deref(),
+        ctx.as_ref(),
         &run,
         &step,
         "the gate cannot release",
     )
-    .await?;
+    .await;
+    release.environment?;
+    // ADR-0076 §6: nor does one inlined from a yanked library version.
+    release.step?;
 
     match scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), &run, &step).await {
         Ok(()) => Ok(StatusCode::ACCEPTED),

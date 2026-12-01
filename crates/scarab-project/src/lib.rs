@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 mod org_environment;
 pub use org_environment::{
     normalize_display_name, ApprovalGateRules, EnvironmentProjectEligibility,
-    EnvironmentProtectionRules, MissingGateMode, NewOrgEnvironmentName, OrgEnvironment,
-    OrgEnvironmentDisplayName, OrgEnvironmentError, OrgEnvironmentStore, WritePrecondition,
-    DEFAULT_MAX_APPROVAL_AGE_S, DUPLICATE_DISPLAY_NAME_SUFFIX, MAX_INSTALLATION_NAME_CHARS,
+    EnvironmentProtectionRules, MissingGateMode, NewEnvironmentProjectEligibility,
+    NewOrgEnvironmentName, OrgEnvironment, OrgEnvironmentDisplayName, OrgEnvironmentError,
+    OrgEnvironmentStore, WritePrecondition, DEFAULT_MAX_APPROVAL_AGE_S,
+    DUPLICATE_DISPLAY_NAME_SUFFIX, MAX_INSTALLATION_NAME_CHARS,
     MAX_ORG_ENVIRONMENT_DESCRIPTION_CHARS, MAX_ORG_ENVIRONMENT_DISPLAY_NAME_CHARS,
     RESERVED_ORG_ENVIRONMENT_NAME,
 };
@@ -32,7 +33,7 @@ pub use environment_governance::{
     effective_protection, AllowedRefConstraint, DeployGovernance, EffectiveProtection,
     EnvironmentCascadeDeletion, EnvironmentGovernanceChange, EnvironmentGovernanceStore,
     EnvironmentNameClaim, EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant,
-    EnvironmentProjectRecord,
+    EnvironmentProjectRecord, Release, RunRefusal,
 };
 
 /// Which Environment governance edits loosen it (ADR-0073 §3): the pure,

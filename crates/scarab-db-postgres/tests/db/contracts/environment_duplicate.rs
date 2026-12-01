@@ -10,7 +10,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_project::{
     ApprovalGateRules, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProtectionRules,
-    ImageGrant, MissingGateMode, OrgEnvironment, OrgEnvironmentError, OrgEnvironmentStore,
+    ImageGrant, MissingGateMode, NewEnvironmentProjectEligibility, OrgEnvironment,
+    OrgEnvironmentError, OrgEnvironmentStore,
 };
 use scarab_project::{
     EnvironmentGovernanceChange, NewOrgEnvironmentName, OrgEnvironmentDisplayName,
@@ -61,10 +62,10 @@ async fn seed(s: &dyn EnvironmentGovernanceStore) {
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "prod",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec![
-                "api".into(),
-                "web*".into(),
-            ]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["api".into(), "web*".into()]),
+            )
+            .unwrap(),
             expected: None,
         },
         "seed",
@@ -215,7 +216,10 @@ async fn a_taken_name_or_a_missing_source_changes_nothing(s: &dyn EnvironmentGov
         EnvironmentGovernanceChange::Eligibility {
             org: "acme",
             environment: "staging",
-            eligibility: &EnvironmentProjectEligibility::AllProjects,
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::AllProjects,
+            )
+            .unwrap(),
             expected: None,
         },
         "amy",

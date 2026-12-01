@@ -214,7 +214,7 @@ pub(crate) fn tier_var(name: &str) -> String {
 ///
 /// - [`cas`](WorkspaceFixture::cas) is the tiered READ handle — warm = the
 ///   Depot over HTTP ([`WorkspaceClient`] behind `Cas`), cold = the object
-///   store, `fall_through_on_warm_error` — what `main.rs` hands to
+///   store, `WarmReadErrors::FallThrough` — what `main.rs` hands to
 ///   `with_workspace_cas`;
 /// - [`depot`](WorkspaceFixture::depot) is the SAME client held concretely —
 ///   what `main.rs` hands to `with_workspace_depot`. Since ADR-0061 s3-drain
@@ -369,10 +369,12 @@ pub(crate) fn workspace_fixture() -> WorkspaceFixture {
     // handle, because the drain needs `flush`.
     let depot = std::sync::Arc::new(scarab_workspace_client::WorkspaceClient::new(&url, token));
     let cold = depot_cold_store();
-    let cas: std::sync::Arc<dyn scarab_storage::Cas> = std::sync::Arc::new(
-        scarab_storage::tiered::TieredCas::new(depot.clone(), cold.clone() as _)
-            .fall_through_on_warm_error(),
-    );
+    let cas: std::sync::Arc<dyn scarab_storage::Cas> =
+        std::sync::Arc::new(scarab_storage::tiered::TieredCas::new(
+            depot.clone(),
+            cold.clone() as _,
+            scarab_storage::tiered::WarmReadErrors::FallThrough,
+        ));
     WorkspaceFixture {
         cas,
         depot,

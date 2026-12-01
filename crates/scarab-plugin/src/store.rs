@@ -275,3 +275,13 @@ pub trait PluginStore: Send + Sync {
     /// went.
     async fn prune_broker_journal(&self, started_before: i64) -> Result<u64, PluginStoreError>;
 }
+
+impl<'a> dyn PluginStore + 'a {
+    /// The retention sweep (ADR-0072 §5): drop the broker journal entries
+    /// older than [`BROKER_JOURNAL_RETENTION_MS`](crate::BROKER_JOURNAL_RETENTION_MS)
+    /// at `now_ms`. Returns how many went.
+    pub async fn expire_broker_journal(&self, now_ms: i64) -> Result<u64, PluginStoreError> {
+        self.prune_broker_journal(now_ms - crate::BROKER_JOURNAL_RETENTION_MS)
+            .await
+    }
+}

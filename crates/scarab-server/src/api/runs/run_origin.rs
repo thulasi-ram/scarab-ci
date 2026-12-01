@@ -363,10 +363,7 @@ async fn yanks_of(
         return Ok(BTreeMap::new());
     };
     let hashes: Vec<String> = hashes.into_iter().collect();
-    let yanks = store
-        .yanked(&org, &hashes)
-        .await
-        .map_err(crate::govern::libraries::store_api_error)?;
+    let yanks = store.yanked(&org, &hashes).await?;
     Ok(yanks
         .into_iter()
         .map(|y| (y.content_hash.clone(), y))

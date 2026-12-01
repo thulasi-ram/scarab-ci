@@ -132,9 +132,8 @@ pub async fn sweep_plugin_broker_journal(
     if lease.owner != owner {
         return Ok(0);
     }
-    let cutoff = clock.now().await.0 - scarab_plugin::BROKER_JOURNAL_RETENTION_MS;
     plugins
-        .prune_broker_journal(cutoff)
+        .expire_broker_journal(clock.now().await.0)
         .await
         .map_err(|e| e.to_string())
 }
@@ -156,18 +155,10 @@ pub async fn sweep_delegated_calls(
     if lease.owner != owner {
         return Ok(0);
     }
-    let now = clock.now().await.0;
-    let handles =
-        scarab_plugin::DelegatedCallStore::delete_expired_delegated_caller_handles(store, now)
-            .await
-            .map_err(|e| e.to_string())?;
-    let journal = scarab_plugin::DelegatedCallStore::prune_delegated_call_journal(
-        store,
-        now - scarab_plugin::DELEGATED_CALL_JOURNAL_RETENTION_MS,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(handles + journal)
+    store
+        .expire(clock.now().await.0)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Delete expired OAuth authorization codes (ADR-0086 §7): a code lives two

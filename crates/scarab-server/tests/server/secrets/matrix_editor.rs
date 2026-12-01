@@ -26,7 +26,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::Db;
 use scarab_project::{
     EnvironmentGovernanceStore, EnvironmentProjectEligibility, EnvironmentProjectOverlay,
-    OrgEnvironment, OrgEnvironmentStore, SecretCoverageStore,
+    NewEnvironmentProjectEligibility, OrgEnvironment, OrgEnvironmentStore, SecretCoverageStore,
 };
 use scarab_secrets::{SecretProvider, SecretScope};
 use scarab_server::{router, AppState, LogService};
@@ -539,7 +539,10 @@ async fn the_org_values_of_an_environment_the_repo_cannot_deploy_into_stay_hidde
         EnvironmentGovernanceChange::Eligibility {
             org: ORG,
             environment: "qa",
-            eligibility: &EnvironmentProjectEligibility::Projects(vec!["api".into()]),
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(vec!["api".into()]),
+            )
+            .unwrap(),
             expected: None,
         },
         "test",
