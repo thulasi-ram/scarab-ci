@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
 ### Breaking changes
 
 - **The clone and build libraries move to their own repositories.** Scarab's repository no
@@ -88,6 +90,14 @@ release.yml uses that version's section as the GitHub Release text. See
   [Building an image](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#building-an-image),
   [Building a multi-architecture image](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#building-a-multi-architecture-image)
   and the chart README, "Upgrading from 0.9.0".
+
+### Misc
+
+- **The code is laid out in layers, with no module cycles.** The server crate's modules depend
+  in one direction (base, logs, auth, step-up, governance, plugins, execution, launch, state,
+  API, serve), and its HTTP handlers live under `api/`. The engine's `Db` storage port is split
+  into twelve sub-traits, one file per sub-trait in both the Postgres store and the in-memory
+  fake. `just check slop` (deslop-please) reports no findings. No behaviour changes.
 
 ## [0.9.0] - 2026-11-28
 
@@ -3118,7 +3128,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/thulasi-ram/scarab-ci/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.8.2...v0.8.3
