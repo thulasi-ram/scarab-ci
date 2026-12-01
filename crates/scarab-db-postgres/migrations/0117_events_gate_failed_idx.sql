@@ -1,6 +1,6 @@
 -- no-transaction
 --
--- The rejected-gates list (`GET /v1/gates/rejected`, git-bug ffedf7e) reads
+-- The rejected-gates list (`GET /v1/gates/failed`, git-bug ffedf7e) reads
 -- the gate verdicts that failed in a window of at most 30 days, by their
 -- `at`. `events` has only its `(run_id, seq)` index, so without this the
 -- list was a scan of the whole journal. The index holds only the failed
