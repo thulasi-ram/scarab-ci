@@ -455,7 +455,7 @@ impl scarab_project::SecretCoverageStore for PostgresDb {
 // ---------------------------------------------------------------------------
 
 /// The first row of a Run whose creation has begun (`creating = TRUE`):
-/// [`Db::begin_run_creation`], and the `run.create` decision's transaction
+/// [`RunCreationStore::begin_run_creation`](scarab_engine::stores::RunCreationStore::begin_run_creation), and the `run.create` decision's transaction
 /// (git-bug bbc433e).
 pub(crate) async fn insert_creating_run<'e, E>(
     executor: E,

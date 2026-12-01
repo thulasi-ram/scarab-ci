@@ -13,6 +13,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{Attempt, AttemptId, AttemptOutcome, Db, RunId, StepId, StepStatus, Timestamp};
 use scarab_forge::{Event, RepoRef};
 use scarab_server::{

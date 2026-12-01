@@ -9,6 +9,7 @@ pub use crate::executor::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::delivery::RunCreationStore;
 use crate::lease::{LeaderTerm, LeaseStore};
 use crate::logstore::LogStore;
 use crate::{
@@ -112,7 +113,7 @@ pub trait WorkspaceSnapshots: Send + Sync {
 /// Durable state store: append-only event log, run/step state, an outbox for
 /// exactly-once side effects, and a SKIP-LOCKED-style claim of ready work.
 #[async_trait]
-pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore {
+pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore + RunCreationStore {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
     /// and launch each: `mint` builds its [`StepLaunch`], whose Attempt,
@@ -131,112 +132,6 @@ pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore {
         limit: u32,
         mint: MintLaunch<'_>,
     ) -> Result<Vec<StepRun>, DbError>;
-
-    /// Create a new run in `Pending`, self-describing its `{ir_version,
-    /// event_schema_version}` (ADR-0022).
-    async fn create_run(
-        &self,
-        run: &RunId,
-        ir_version: u32,
-        event_schema_version: u32,
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Create a new run in `Pending`, as [`create_run`](Db::create_run) does,
-    /// but left out of [`active_runs`](Db::active_runs) until
-    /// [`finish_run_creation`](Db::finish_run_creation). For a caller that
-    /// writes the run's params, policy and steps in separate calls: a
-    /// scheduler tick between two of them would otherwise admit the run half
-    /// written — launch a step without its params, launch a step `when:`
-    /// excludes before it is Skipped, or start the run before its
-    /// concurrency group exists. A run whose creation never finishes is
-    /// never scheduled.
-    async fn begin_run_creation(
-        &self,
-        run: &RunId,
-        ir_version: u32,
-        event_schema_version: u32,
-        at: Timestamp,
-    ) -> Result<(), DbError>;
-
-    /// Make a run from [`begin_run_creation`](Db::begin_run_creation) visible
-    /// to [`active_runs`](Db::active_runs): a compare-and-set on a run still
-    /// creating, still `Pending` and not replaced (ADR-0083 §4). `false` when
-    /// the run was ended (the creation sweep, a failed write) or replaced by
-    /// a redelivery while it was being written: nothing changes, and the
-    /// caller must not treat the run as created.
-    async fn finish_run_creation(&self, run: &RunId) -> Result<bool, DbError>;
-
-    /// [`begin_run_creation`](Db::begin_run_creation) for a webhook delivery
-    /// (ADR-0083 §2): in one transaction, the run's first row and the
-    /// delivery outcome `run` naming it — or, with `claim.replaces`, the
-    /// outcome moved from that run to this one and that run marked replaced
-    /// by it. When the key is already recorded (or no longer names
-    /// `claim.replaces`), nothing is written and the answer is
-    /// [`OutcomeWrite::Claimed`].
-    async fn begin_delivery_run_creation(
-        &self,
-        run: &RunId,
-        ir_version: u32,
-        event_schema_version: u32,
-        claim: &crate::DeliveryRunClaim,
-    ) -> Result<crate::OutcomeWrite, DbError>;
-
-    /// A run's status, whether its creation finished, when it was created and
-    /// the run that replaced it, or `None` for an unknown run.
-    async fn run_creation_state(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<crate::RunCreationState>, DbError>;
-
-    /// A `refused` or `not_run` delivery outcome (ADR-0083 §2), in one
-    /// transaction with its `refused_runs` row and its `failure` status
-    /// outbox row, when it has them. With `refusal.replaces`, the outcome
-    /// is overwritten only while it still names that run. A key already
-    /// recorded is [`OutcomeWrite::Claimed`] and nothing is written.
-    async fn record_delivery_refusal(
-        &self,
-        key: &crate::DeliveryPipeline,
-        refusal: &crate::DeliveryRefusal,
-    ) -> Result<crate::OutcomeWrite, DbError>;
-
-    /// A `no_match`, `all_excluded` or `ref_not_allowed` delivery outcome:
-    /// one insert. A key already recorded is [`OutcomeWrite::Claimed`].
-    async fn record_delivery_outcome(
-        &self,
-        key: &crate::DeliveryPipeline,
-        outcome: crate::DeliveryOutcomeKind,
-        at: Timestamp,
-    ) -> Result<crate::OutcomeWrite, DbError>;
-
-    /// Every outcome recorded for one delivery, by Pipeline file.
-    async fn delivery_outcomes(
-        &self,
-        connection_id: &str,
-        delivery_id: &str,
-    ) -> Result<Vec<crate::DeliveryOutcome>, DbError>;
-
-    /// The head rule of a later try (ADR-0083 §5): whether the head of
-    /// `q.scope` moved after `q.after`: a webhook delivery of the same scope
-    /// (`webhook_deliveries.head_scope`) arrived later, at another commit.
-    /// No Run is read.
-    async fn head_moved(&self, q: &crate::HeadQuery) -> Result<bool, DbError>;
-
-    /// Whether `run` came from [`begin_run_creation`](Db::begin_run_creation)
-    /// and its creation never finished — still being written, or failed
-    /// partway. `false` for a run created any other way, and for an unknown
-    /// run.
-    async fn run_creation_unfinished(&self, run: &RunId) -> Result<bool, DbError>;
-
-    /// Runs still `Pending` whose creation never finished
-    /// ([`run_creation_unfinished`](Db::run_creation_unfinished)) and that were
-    /// created before `created_before`. The leader's sweep ends them `Failed`:
-    /// the server stopped between [`begin_run_creation`](Db::begin_run_creation)
-    /// and its finish or fail, and nothing else would.
-    async fn unfinished_creations_before(
-        &self,
-        created_before: Timestamp,
-    ) -> Result<Vec<RunId>, DbError>;
 
     /// Create a step projection in `Pending`, storing its durable launch `spec`
     /// and its `needs` (dependency in-edges) for dependency-aware admission.
@@ -909,7 +804,7 @@ pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore {
 
     /// Ids of all non-terminal runs — the work list a converged scheduler
     /// drives. A run still being created
-    /// ([`begin_run_creation`](Db::begin_run_creation)) is not in it.
+    /// ([`begin_run_creation`](crate::stores::RunCreationStore::begin_run_creation)) is not in it.
     async fn active_runs(&self) -> Result<Vec<RunId>, DbError>;
 
     /// The most recent runs (any status), newest first, capped at `limit` — the
@@ -943,17 +838,6 @@ pub trait Db: Send + Sync + LeaseStore + LogStore + RetentionStore {
         org: &str,
         environment: &str,
     ) -> Result<Vec<String>, DbError>;
-
-    /// Record a refused Run creation (ADR-0076).
-    async fn record_refused_run(&self, refused: &crate::RefusedRun) -> Result<(), DbError>;
-
-    /// A Project's refused Run creations, newest first, at most `limit`.
-    async fn refused_runs_for_tenant(
-        &self,
-        org: &str,
-        project: &str,
-        limit: u32,
-    ) -> Result<Vec<crate::RefusedRun>, DbError>;
 
     /// The run's append-only event log, in append order (the SSE tail source).
     async fn events(&self, run: &RunId) -> Result<Vec<EventKind>, DbError>;

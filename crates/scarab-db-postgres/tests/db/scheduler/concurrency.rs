@@ -7,6 +7,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
     ConcurrencyPolicy, Db, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
 };

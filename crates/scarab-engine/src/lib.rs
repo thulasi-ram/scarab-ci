@@ -33,6 +33,7 @@ mod state_machine;
 /// `use scarab_engine::stores::*;` brings every store method into scope on
 /// a concrete store type.
 pub mod stores {
+    pub use crate::delivery::RunCreationStore;
     pub use crate::lease::LeaseStore;
     pub use crate::logstore::LogStore;
     pub use crate::ports::Db;

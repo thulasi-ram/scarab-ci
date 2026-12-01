@@ -7,6 +7,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{
     Db, EventPayload, OutboxId, OutboxMessage, RunId, RunStatus, Scheduler, StepId, StepStatus,
     Timestamp,

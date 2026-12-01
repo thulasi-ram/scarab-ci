@@ -6,6 +6,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{AttemptId, CacheScope, Db, RunId, StepId, Timestamp};
 
 /// Tenancy isolation at the SQL grain (dbe05e5 mandatory test): project B

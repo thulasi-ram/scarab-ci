@@ -248,7 +248,7 @@ pub(crate) fn concurrency_group_key(
     })
 }
 
-/// End a run creation begun with [`Db::begin_run_creation`]. When every write
+/// End a run creation begun with [`RunCreationStore::begin_run_creation`](scarab_engine::stores::RunCreationStore::begin_run_creation). When every write
 /// landed (`written` is `Ok`), make the run schedulable. Otherwise — or when
 /// that last write fails — end the run `Failed` with the error as its reason
 /// ([`scarab_engine::fail_run_creation`]), so a half-written run is never

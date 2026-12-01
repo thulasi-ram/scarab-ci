@@ -6,6 +6,7 @@
 //! consumer, never renders empty).
 
 use scarab_engine::ports::{ExecHandle, ExecState};
+use scarab_engine::stores::*;
 use scarab_engine::{Db, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 

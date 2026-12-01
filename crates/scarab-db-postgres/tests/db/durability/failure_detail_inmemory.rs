@@ -12,6 +12,7 @@
 //! end-to-end assertion notices.
 
 use scarab_engine::ports::{ExecState, FailureClass};
+use scarab_engine::stores::*;
 use scarab_engine::{Db, EventPayload, FailureKind, RunId, Scheduler, StepId, StepSpec, Timestamp};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 

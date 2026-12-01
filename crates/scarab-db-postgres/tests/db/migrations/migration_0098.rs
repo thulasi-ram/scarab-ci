@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
+use scarab_engine::stores::*;
 use scarab_engine::{is_step_key_shape, Db, RunId, StepId, Timestamp};
 use sqlx::PgPool;
 

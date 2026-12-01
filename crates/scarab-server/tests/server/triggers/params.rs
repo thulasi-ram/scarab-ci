@@ -21,6 +21,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use scarab_engine::ports::{ExecHandle, ExecState, Executor};
+use scarab_engine::stores::*;
 use scarab_engine::{Clock, Db, RunId, Scheduler, StepId, StepRun, StepSpec, Timestamp};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{FakeClock, InMemoryDb, InMemoryObjectStore};

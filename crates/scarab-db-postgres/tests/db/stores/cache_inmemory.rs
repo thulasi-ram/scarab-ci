@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
     cache_key, rerun_step, CacheConfig, CacheResolution, CacheScope, Db, RunId, RunStatus,
     Scheduler, StepId, StepSpec, StepStatus, Timestamp, WorkspaceSnapshots,

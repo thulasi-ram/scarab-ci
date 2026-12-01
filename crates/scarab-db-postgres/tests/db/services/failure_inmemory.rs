@@ -10,6 +10,7 @@
 //!       NO new Take / triggers NO rerun;
 //!   (c) a step that does NOT `uses:` the dead service still succeeds.
 
+use scarab_engine::stores::*;
 use scarab_engine::{
     Clock, Db, Executor, RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepSpec, StepStatus,
     Timestamp,

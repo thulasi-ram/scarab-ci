@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Db, DeployContext, EventKind, EventPayload, ExecError,
     Executor, RegistryAuthConfig, RunId, SandboxConfig, StepId, StepRun, StepSpec, StepStatus,

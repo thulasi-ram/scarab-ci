@@ -6,6 +6,7 @@
 //! `test`, and `docs`, which needs `approve` and was skipped by its `when:`.
 
 use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
 use scarab_engine::{
     release_gate, rerun_step_widened, retry_step_widened, Clock, Db, EventPayload, Executor,
     PlanReason, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,

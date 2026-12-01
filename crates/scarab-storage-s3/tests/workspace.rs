@@ -10,6 +10,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use scarab_engine::stores::*;
 use scarab_engine::{workspace_inputs, AttemptId, Db, RunId, StepId, Timestamp};
 use scarab_storage::{prune_tree, Cas, PruneError, TreeHash};
 use scarab_storage_s3::S3Storage;

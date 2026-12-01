@@ -233,7 +233,7 @@ pub enum RerunError {
     #[error("step {0:?} is not a gate that can be rejected")]
     NotARejectableGate(StepId),
     /// Rerun, retry or a gate action refused: the run's creation never
-    /// finished ([`Db::run_creation_unfinished`]) — it failed partway, or is
+    /// finished ([`RunCreationStore::run_creation_unfinished`](crate::stores::RunCreationStore::run_creation_unfinished)) — it failed partway, or is
     /// still being written. Its step set may be partial, and the scheduler
     /// never picks it up, so a reopened run would sit `Running` for good.
     /// Mapped to 409.
@@ -677,7 +677,7 @@ impl<'a> Scheduler<'a> {
 
     /// End `Failed` every run left mid-creation longer than the bound
     /// (git-bug ccbf7fe). A server that stops between
-    /// [`Db::begin_run_creation`] and its finish or fail leaves the run
+    /// [`RunCreationStore::begin_run_creation`](crate::stores::RunCreationStore::begin_run_creation) and its finish or fail leaves the run
     /// `Pending` and out of [`Db::active_runs`]: nothing schedules it, and its
     /// rerun and gate actions refuse it. Leader-only, so replicas do not race
     /// on the same run; idempotent, because a failed run is no longer

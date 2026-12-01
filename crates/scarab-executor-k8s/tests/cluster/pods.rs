@@ -6,6 +6,7 @@ use crate::support::{
     step, step_run_of, tier_var, unique_run,
 };
 use scarab_engine::ports::{ExecHandle, ExecState, LogFrom};
+use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Executor, RunId, StepId, StepRun, StepSpec, StepStatus,
     Timestamp,

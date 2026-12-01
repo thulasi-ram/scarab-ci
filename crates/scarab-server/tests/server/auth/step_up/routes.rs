@@ -11,6 +11,7 @@ use axum::response::Response;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use scarab_engine::stores::*;
 use scarab_identity::{Role, Scope};
 use scarab_server::step_up::Class;
 use scarab_server::{route_table, AppState, LogService};

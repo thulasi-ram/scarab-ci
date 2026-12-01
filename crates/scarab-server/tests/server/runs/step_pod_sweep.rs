@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{Clock, Db, RunId, RunStatus, Timestamp};
 use scarab_executor_k8s::{ManagedKind, ManagedObject, ManagedPage};
 use scarab_server::retention::{RETENTION_LEASE, RETENTION_LEASE_TTL_MS};

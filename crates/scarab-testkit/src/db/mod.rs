@@ -20,6 +20,7 @@ mod connections;
 mod leases;
 mod logs;
 mod retention;
+mod run_creation;
 mod store;
 
 /// A log stream's (or unit's) key in the in-memory state.
@@ -245,24 +246,6 @@ struct DeliveryRow {
     try_token: Option<String>,
 }
 
-/// Whether a redelivery may replace `run` (ADR-0083 §4; the Postgres
-/// store's `FOR UPDATE` guard): its creation never finished, it has ended
-/// (no try may still finish it), and nothing replaced it yet.
-fn replaceable(st: &InMemoryState, run: &RunId) -> bool {
-    st.creating.contains(run)
-        && st.runs.get(run).is_some_and(|s| *s != RunStatus::Pending)
-        && !st.run_replaced_by.contains_key(run)
-}
-
-/// A delivery outcome's key in the in-memory state.
-fn outcome_key(k: &scarab_engine::DeliveryPipeline) -> (String, String, String) {
-    (
-        k.connection_id.clone(),
-        k.delivery_id.clone(),
-        k.pipeline.clone(),
-    )
-}
-
 #[derive(Default)]
 struct InMemoryState {
     /// The append-only event log.
@@ -390,7 +373,7 @@ struct InMemoryState {
     /// How many delivery try tokens were handed out.
     delivery_tokens: u64,
     /// Test-only one-shot failure of the next
-    /// [`record_delivery_refusal`](Db::record_delivery_refusal).
+    /// [`record_delivery_refusal`](scarab_engine::stores::RunCreationStore::record_delivery_refusal).
     delivery_refusal_failure: bool,
     /// Lease table: resource → (owner, expiry instant, term).
     leases: HashMap<String, (String, std::time::Instant, i64)>,
@@ -516,7 +499,7 @@ impl InMemoryDb {
             .map(|r| (r.unfinished, r.try_until.is_some(), r.pins.clone()))
     }
 
-    /// Fail the next [`record_delivery_refusal`](Db::record_delivery_refusal)
+    /// Fail the next [`record_delivery_refusal`](scarab_engine::stores::RunCreationStore::record_delivery_refusal)
     /// with a store error, nothing written (test seam).
     pub fn fail_next_delivery_refusal(&self) {
         self.state.lock().unwrap().delivery_refusal_failure = true;
@@ -976,6 +959,7 @@ pub async fn seed_log_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scarab_engine::stores::*;
     use scarab_engine::{Db, RunId, StepId, Timestamp};
 
     /// The InMemoryDb round-trips a step's typed named results (ADR-0041): absent

@@ -4,6 +4,7 @@
 
 use crate::common::fresh_db;
 use scarab_db_postgres::{PostgresDb, MIGRATOR};
+use scarab_engine::stores::*;
 use scarab_engine::{
     Db, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRunClaim, RunId, Timestamp,
 };

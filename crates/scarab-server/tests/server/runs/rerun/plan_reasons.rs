@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use scarab_engine::stores::*;
 use scarab_engine::{
     plan_rerun, AttemptId, Db, PlanReason, RunId, StepId, Timestamp, WorkspaceSnapshots,
 };

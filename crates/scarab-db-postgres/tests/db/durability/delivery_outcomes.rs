@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::common::{fresh_db, wait_until_blocked};
 use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
 use scarab_engine::{
     Db, DeliveryOutcomeKind, DeliveryPipeline, DeliveryRefusal, DeliveryRunClaim, HeadQuery,
     HeadScope, OutboxId, OutboxMessage, OutcomeWrite, RefusedRun, RunId, RunStatus, Timestamp,

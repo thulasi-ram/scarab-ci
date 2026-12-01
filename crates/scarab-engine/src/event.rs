@@ -121,7 +121,7 @@ pub enum EventPayload {
         reason: String,
     },
     /// The run's creation failed after its row existed
-    /// ([`Db::begin_run_creation`](crate::Db::begin_run_creation)): a step the trigger cannot run, a rejected
+    /// ([`RunCreationStore::begin_run_creation`](crate::stores::RunCreationStore::begin_run_creation)): a step the trigger cannot run, a rejected
     /// privilege request, a store error. `reason` is that error. The run goes
     /// `Pending → Failed` in the same commit and is never scheduled.
     ///

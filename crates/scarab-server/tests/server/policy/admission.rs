@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
+use scarab_engine::stores::*;
 use scarab_engine::{Db, RunId};
 use scarab_forge::{Event, RepoRef};
 use scarab_policy::decision::{DecisionOutcome, PolicyOutcome};

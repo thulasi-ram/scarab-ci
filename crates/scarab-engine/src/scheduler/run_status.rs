@@ -60,7 +60,7 @@ pub(super) async fn commit_run_transition(
     commit_run_transition_after(db, leader, run, from, to, now, notify, intents, Vec::new()).await
 }
 
-/// End a run whose creation failed after [`Db::begin_run_creation`]:
+/// End a run whose creation failed after [`RunCreationStore::begin_run_creation`](crate::stores::RunCreationStore::begin_run_creation):
 /// `Pending → Failed`, journalled with [`EventPayload::RunCreationFailed`]
 /// carrying `reason`, and the status post any failed run owes its forge — one
 /// commit. Its creation never finished, so the run never enters

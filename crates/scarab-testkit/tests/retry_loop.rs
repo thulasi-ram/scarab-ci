@@ -8,6 +8,7 @@
 //!   after a control-plane crash reuses the fence and consumes NO budget.
 
 use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
+use scarab_engine::stores::*;
 use scarab_engine::{
     Clock, Db, Executor, FailureKind, RunId, RunStatus, Scheduler, StepId, StepSpec, Timestamp,
 };
