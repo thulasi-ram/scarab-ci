@@ -38,7 +38,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
 use crate::base::config::OAuthConfig;
-use crate::base::forge_orgs::ForgeOrgMemberships;
+
+/// The orgs a person belongs to as their forge reports it at sign-in.
+mod forge_orgs;
+use forge_orgs::ForgeOrgMemberships;
 
 /// Percent-encode a query value (RFC 3986: everything but unreserved).
 pub(crate) fn percent_encode(v: &str) -> String {

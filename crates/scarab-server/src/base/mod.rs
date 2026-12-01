@@ -7,8 +7,6 @@ pub mod config;
 pub mod connections_config;
 /// The error every handler answers with.
 pub mod error;
-/// The orgs a person belongs to as their forge reports it at sign-in.
-pub(crate) mod forge_orgs;
 pub mod forge_router;
 pub mod library_fetch;
 pub mod metrics;
