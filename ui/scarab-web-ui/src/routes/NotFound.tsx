@@ -1,23 +1,26 @@
 // The page for an address no route matches, and the redirect for a guessed
 // repository tab address. A repository's tabs live in the query
-// (`/acme/web?tab=settings`), so `/acme/web/settings` moves there; any other
-// unmatched address says so instead of rendering nothing.
+// (`/acme/web?tab=settings`), so `/acme/web/settings` moves there with the
+// rest of its query; any other unmatched address says so instead of
+// rendering nothing.
 import { Show } from "solid-js";
 import { A, Navigate, useLocation, useParams } from "@solidjs/router";
 import { HomeCrumb } from "../components/PageCrumbs";
+import { repoTabHref } from "../repo-tab-address";
 import { decodeParam } from "../settings-nav";
 import { isRepoTab } from "./RepoView";
 
 /** `/:org/:repo/:tab`: a repository tab as a path segment. A tab the
  *  repository page has moves to its `?tab=` address (`runs` to the page
- *  itself); anything else is not found. */
+ *  itself), keeping the query; anything else is not found. */
 export function RepoTabRedirect() {
   const params = useParams<{ org: string; repo: string; tab: string }>();
+  const location = useLocation();
   const tab = () => decodeParam(params.tab);
-  const base = () => `/${encodeURIComponent(decodeParam(params.org))}/${encodeURIComponent(decodeParam(params.repo))}`;
+  const href = () => repoTabHref(decodeParam(params.org), decodeParam(params.repo), tab(), location.search);
   return (
     <Show when={isRepoTab(tab())} fallback={<NotFound />}>
-      <Navigate href={tab() === "runs" ? base() : `${base()}?tab=${tab()}`} />
+      <Navigate href={href()} />
     </Show>
   );
 }
