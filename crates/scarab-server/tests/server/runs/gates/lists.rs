@@ -758,3 +758,144 @@ async fn an_environment_approval_gate_waits_on_its_approvers_only() {
     let page = waiting(&bob).await;
     assert!(!run_ids(&page).contains(&run.0), "{page}");
 }
+
+/// More open waits than one request reads (1000).
+const OVER_THE_SCAN: usize = 1001;
+
+/// `n` tenanted Runs of `org/project`, still going, each with one gate of
+/// `kind` whose wait opened at `from`, `from + 1`, …: newer than any gate
+/// `at_gate` drove to before `from`.
+async fn open_waits(h: &Harness, org: &str, project: &str, kind: &str, n: usize, from: i64) {
+    let db = h.db.as_ref();
+    let gate = StepId("approve".into());
+    for i in 0..n {
+        let run = RunId(format!("r-{org}-{project}-{kind}-{i}"));
+        db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+        db.set_run_tenant(&run, org, project).await.unwrap();
+        db.create_step_run(&run, &gate, None, &[], Timestamp(0))
+            .await
+            .unwrap();
+        db.set_step_gate(&run, &gate, kind, None).await.unwrap();
+        db.record_attempt(
+            &run,
+            &gate,
+            &Attempt {
+                id: AttemptId("a1".into()),
+                started_at: Timestamp(from + i as i64),
+                failure: None,
+                failure_detail: None,
+                outcome: AttemptOutcome::Running,
+            },
+        )
+        .await
+        .unwrap();
+        db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+            .await
+            .unwrap();
+    }
+}
+
+/// Another org's open waits, however many, take no part in what the caller
+/// is shown: bob's gate is listed, and his list is not cut.
+#[tokio::test]
+async fn another_org_s_open_waits_do_not_hide_the_caller_s_gate() {
+    let w = world().await;
+    let web = at_gate(&w, "acme", "web", "plain", "fix the login page").await;
+    let now = w.h.now().await;
+    open_waits(&w.h, "globex", "app", "manual", OVER_THE_SCAN, now + 1).await;
+    // A repository of bob's own org he cannot read counts no more.
+    open_waits(&w.h, "acme", "secret", "manual", OVER_THE_SCAN, now + 1).await;
+    let bob = w.h.browser_session(scoped("bob")).await;
+
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(run_ids(&page), vec![web.0.clone()], "{}", page["total"]);
+    assert_eq!(page["total"], 1);
+    assert!(page.get("truncated").is_none(), "{}", page["total"]);
+}
+
+/// Timer and plugin gates never list, so their waits do not use up what one
+/// request reads, even in a repository the caller may approve in.
+#[tokio::test]
+async fn timer_and_plugin_waits_do_not_use_up_the_scan() {
+    let w = world().await;
+    let web = at_gate(&w, "acme", "web", "plain", "fix the login page").await;
+    let now = w.h.now().await;
+    open_waits(&w.h, "acme", "web", "timer", 600, now + 1).await;
+    open_waits(&w.h, "acme", "web", "plugin", 401, now + 1).await;
+    let bob = w.h.browser_session(scoped("bob")).await;
+
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(run_ids(&page), vec![web.0.clone()], "{}", page["total"]);
+    assert!(page.get("truncated").is_none(), "{}", page["total"]);
+}
+
+/// More gates waiting on the caller than one request reads: the list holds
+/// the newest of them and says it was cut.
+#[tokio::test]
+async fn a_waiting_list_longer_than_the_scan_says_it_was_cut() {
+    let w = world().await;
+    let now = w.h.now().await;
+    open_waits(&w.h, "acme", "web", "manual", OVER_THE_SCAN, now).await;
+    let bob = w.h.browser_session(scoped("bob")).await;
+
+    let (st, page) =
+        w.h.cookie("GET", "/v1/gates/waiting?limit=1", None, &bob)
+            .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(page["truncated"], true, "{}", page["total"]);
+    assert_eq!(page["total"], 1000);
+    let newest = format!("r-acme-web-manual-{}", OVER_THE_SCAN - 1);
+    assert_eq!(run_ids(&page), vec![newest]);
+}
+
+/// `truncated` on the failed list counts only what the caller may read: an
+/// org they hold nothing in, or a repository they cannot read, with more
+/// failed gates than one request reads, does not cut their list, asked for
+/// across orgs or for that org.
+#[tokio::test]
+async fn the_failed_list_is_not_cut_by_gates_the_caller_cannot_read() {
+    let w = world().await;
+    let now = w.h.now().await;
+    let gate = StepId("approve".into());
+    for (org, project) in [("globex", "app"), ("acme", "secret")] {
+        for i in 0..OVER_THE_SCAN {
+            let run = RunId(format!("r-{org}-{project}-{i}"));
+            w.h.db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+            w.h.db.set_run_tenant(&run, org, project).await.unwrap();
+            w.h.db
+                .append_event(&scarab_engine::EventKind {
+                    version: scarab_engine::EVENT_VERSION,
+                    run: run.clone(),
+                    kind: scarab_engine::EventPayload::GateResolved {
+                        step: gate.clone(),
+                        attempt: AttemptId("a1".into()),
+                        passed: false,
+                        reason: Some("no".into()),
+                        deployment: None,
+                        by: Some("zed".into()),
+                        via: None,
+                    },
+                    at: Timestamp(now),
+                })
+                .await
+                .unwrap();
+        }
+    }
+    let bob = w.h.browser_session(scoped("bob")).await;
+    for uri in [
+        "/v1/gates/failed",
+        "/v1/gates/failed?org=globex",
+        "/v1/gates/failed?org=acme",
+    ] {
+        let (st, page) = w.h.cookie("GET", uri, None, &bob).await;
+        assert_eq!(st, StatusCode::OK, "{uri}");
+        assert_eq!(page["total"], 0, "{uri}");
+        assert!(
+            page.get("truncated").is_none(),
+            "{uri}: {}",
+            page["truncated"]
+        );
+    }
+}

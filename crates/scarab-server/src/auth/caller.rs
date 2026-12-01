@@ -2,7 +2,7 @@
 
 use scarab_identity::{Action, Principal};
 
-use crate::auth::roles::live_role_in;
+use crate::auth::roles::{live_role_in, live_tenants_where};
 use crate::auth::session::AuthVia;
 use crate::auth::AuthState;
 use crate::base::error::ApiError;
@@ -148,6 +148,41 @@ impl Caller {
         Ok(live_role_in(st, &self.principal, scope)
             .await?
             .is_some_and(|role| role.allows(action)))
+    }
+
+    /// The tenants in which this caller may perform `action`, its token's
+    /// scope and role cap applied: what [`Caller::may`] answers, for every
+    /// tenant at once. A cross-org list hands it to its store.
+    pub(crate) async fn tenants_where<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        action: Action,
+    ) -> Result<scarab_engine::TenantScope, ApiError> {
+        let live = live_tenants_where(st, &self.principal, action).await?;
+        Ok(match &self.grant {
+            None => live,
+            Some(token) if token.role.allows(action) => {
+                let covered = match &token.scope {
+                    scarab_identity::Scope::Org(org) => scarab_engine::TenantScope::org(org),
+                    scarab_identity::Scope::Project { org, name } => {
+                        scarab_engine::TenantScope::project(org, name)
+                    }
+                };
+                live.intersect(&covered)
+            }
+            Some(_) => scarab_engine::TenantScope::none(),
+        })
+    }
+
+    /// The tenants in which the person behind this caller may perform
+    /// `action` by their own live role, whatever their token is capped to:
+    /// what [`Caller::person_may`] answers, for every tenant at once.
+    pub(crate) async fn person_tenants_where<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+        action: Action,
+    ) -> Result<scarab_engine::TenantScope, ApiError> {
+        live_tenants_where(st, &self.principal, action).await
     }
 
     /// May this caller perform `action` in `scope`?

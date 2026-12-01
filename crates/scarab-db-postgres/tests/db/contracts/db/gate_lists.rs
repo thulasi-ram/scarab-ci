@@ -5,7 +5,7 @@
 //! whether it expired), each with the Run's label, tenanted Runs only.
 
 use super::*;
-use scarab_engine::{DelegationTrail, EventKind, EventPayload, EVENT_VERSION};
+use scarab_engine::{DelegationTrail, EventKind, EventPayload, TenantScope, EVENT_VERSION};
 
 /// A tenanted Run of `org/project` with every label fact stamped.
 async fn labelled_run(db: &dyn Db, run: &RunId, org: &str, project: &str) {
@@ -117,7 +117,8 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
         .await
         .unwrap();
 
-    let waits = db.open_gate_waits(None, 10).await.unwrap();
+    let every = TenantScope::every();
+    let waits = db.open_gate_waits(&every, None, 10).await.unwrap();
     let got: Vec<(&str, &str, &str, i64)> = waits
         .iter()
         .map(|w| {
@@ -129,15 +130,15 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
             )
         })
         .collect();
+    // The timer gate's wait, the newest, is not read: only `manual` gates'.
     assert_eq!(
         got,
         vec![
-            ("r-web", "soak", "timer", 30),
             ("r-web", "approve", "manual", 20),
             ("r-globex", "approve", "manual", 10),
         ]
     );
-    let approve = &waits[1];
+    let approve = &waits[0];
     assert_eq!(approve.attempt, AttemptId("a1".into()));
     let key = db
         .step_key(&web, &StepId("approve".into()))
@@ -152,12 +153,48 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
     assert_eq!(approve.label.title.as_deref(), Some("ship 1.2"));
     assert_eq!(approve.label.actor.as_deref(), Some("carol"));
     assert_eq!(approve.label.environment.as_deref(), Some("prod"));
-    assert_eq!(waits[2].label.environment, None);
+    assert_eq!(waits[1].label.environment, None);
 
-    let acme = db.open_gate_waits(Some("acme"), 10).await.unwrap();
-    assert!(acme.iter().all(|w| w.run == web), "{acme:?}");
-    assert_eq!(acme.len(), 2);
-    assert_eq!(db.open_gate_waits(None, 1).await.unwrap().len(), 1);
+    // Only the tenants asked for are read, so another's newer wait never
+    // takes the place of theirs under a limit.
+    let runs = |waits: Vec<scarab_engine::GateWait>| -> Vec<String> {
+        waits.into_iter().map(|w| w.run.0).collect()
+    };
+    let globex = TenantScope::project("globex", "app");
+    assert_eq!(
+        runs(db.open_gate_waits(&globex, None, 1).await.unwrap()),
+        vec!["r-globex"]
+    );
+    let acme = TenantScope::org("acme");
+    assert_eq!(
+        runs(db.open_gate_waits(&acme, None, 10).await.unwrap()),
+        vec!["r-web"]
+    );
+    let mut both = TenantScope::org("acme");
+    both.add_project("globex", "app");
+    assert_eq!(
+        runs(db.open_gate_waits(&both, None, 10).await.unwrap()),
+        vec!["r-web", "r-globex"]
+    );
+    let elsewhere = TenantScope::project("acme", "api");
+    assert!(db
+        .open_gate_waits(&elsewhere, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .open_gate_waits(&TenantScope::none(), None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // Paged by the cursor: the next wait after the newest.
+    let first = db.open_gate_waits(&every, None, 1).await.unwrap();
+    assert_eq!(runs(first.clone()), vec!["r-web"]);
+    let cursor = first[0].cursor();
+    assert_eq!(
+        runs(db.open_gate_waits(&every, Some(&cursor), 10).await.unwrap()),
+        vec!["r-globex"]
+    );
 
     // Verdicts: a rejection through a token at 100, an expiry at 50, a
     // release at 200, a rejection before the window at 5, and one in an
@@ -194,7 +231,7 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
     verdict(db, &loose, "approve", false, Some("bob"), None, 60).await;
 
     let failures = db
-        .gate_failures_since(None, Timestamp(40), 10)
+        .gate_failures_since(&every, Timestamp(40), 10)
         .await
         .unwrap();
     let got: Vec<(&str, &str, i64, Option<&str>, bool)> = failures
@@ -224,14 +261,27 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
     assert_eq!(rejected.gate_kind.as_deref(), Some("manual"));
     assert_eq!(rejected.label.title.as_deref(), Some("ship 1.2"));
 
-    let acme = db
-        .gate_failures_since(Some("acme"), Timestamp(0), 10)
+    let in_acme = db
+        .gate_failures_since(&acme, Timestamp(0), 10)
         .await
         .unwrap();
-    let got: Vec<i64> = acme.iter().map(|f| f.at.0).collect();
+    let got: Vec<i64> = in_acme.iter().map(|f| f.at.0).collect();
     assert_eq!(got, vec![100, 5]);
+    // Under a limit of one, acme's newer verdicts do not take globex's
+    // place when only globex is asked for.
+    let in_globex = db
+        .gate_failures_since(&globex, Timestamp(0), 1)
+        .await
+        .unwrap();
+    let got: Vec<&str> = in_globex.iter().map(|f| f.run.0.as_str()).collect();
+    assert_eq!(got, vec!["r-globex"]);
+    assert!(db
+        .gate_failures_since(&elsewhere, Timestamp(0), 10)
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(
-        db.gate_failures_since(None, Timestamp(0), 1)
+        db.gate_failures_since(&every, Timestamp(0), 1)
             .await
             .unwrap()
             .len(),
@@ -239,7 +289,85 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
     );
 }
 
+/// `gate_wait_approvers` answers as `gate_approvers` over the whole
+/// journal: the approvals of the gate's current wait only, each person once,
+/// in order; an approval of another step, or one given before a re-arm (a
+/// superseded Attempt, a Rerun naming the gate, the gate back to
+/// `Pending`), does not count.
+async fn gate_wait_approvers_reads_the_current_wait_s_approvals(db: &dyn Db) {
+    let run = RunId("r-approvals".into());
+    labelled_run(db, &run, "acme", "web").await;
+    let step = StepId("approve".into());
+    let approved = |by: &str, step: &StepId| EventPayload::GateApproved {
+        step: step.clone(),
+        by: by.into(),
+        via: None,
+    };
+    let other = StepId("other".into());
+    let events = [
+        approved("amy", &step),
+        EventPayload::AttemptSuperseded {
+            step: step.clone(),
+            attempt: AttemptId("a1".into()),
+            by: None,
+            via: None,
+        },
+        approved("bob", &step),
+        EventPayload::RunRerunRequested {
+            target: StepId("build".into()),
+            invalidated: vec![StepId("build".into()), step.clone()],
+            by: Some("carol".into()),
+            widened: vec![],
+            via: None,
+        },
+        approved("dan", &step),
+        approved("zed", &other),
+        approved("dan", &step),
+        approved("eve", &step),
+    ];
+    for (i, kind) in events.into_iter().enumerate() {
+        db.append_event(&EventKind {
+            version: EVENT_VERSION,
+            run: run.clone(),
+            kind,
+            at: Timestamp(i as i64),
+        })
+        .await
+        .unwrap();
+    }
+    let whole = scarab_engine::gate_approvers(&db.events(&run).await.unwrap(), &step);
+    assert_eq!(whole, vec!["dan", "eve"]);
+    assert_eq!(db.gate_wait_approvers(&run, &step).await.unwrap(), whole);
+    assert_eq!(
+        db.gate_wait_approvers(&run, &other).await.unwrap(),
+        vec!["zed"]
+    );
+
+    // The gate back to `Pending` re-arms it too.
+    db.append_event(&EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::StepTransitioned {
+            step: step.clone(),
+            from: StepStatus::Failed,
+            to: StepStatus::Pending,
+        },
+        at: Timestamp(20),
+    })
+    .await
+    .unwrap();
+    assert!(db
+        .gate_wait_approvers(&run, &step)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 contract_test!(
     gate_lists,
     gate_lists_read_waits_and_failures_of_tenanted_runs
+);
+contract_test!(
+    gate_wait_approvers,
+    gate_wait_approvers_reads_the_current_wait_s_approvals
 );

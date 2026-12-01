@@ -82,7 +82,7 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
     (
         "step_runs_pending_gate_idx",
         "CREATE INDEX CONCURRENTLY step_runs_pending_gate_idx ON step_runs (run_id, step_id) \
-         WHERE status = 'pending' AND gate_kind IS NOT NULL",
+         WHERE status = 'pending' AND gate_kind = 'manual'",
     ),
     (
         "events_gate_failed_idx",

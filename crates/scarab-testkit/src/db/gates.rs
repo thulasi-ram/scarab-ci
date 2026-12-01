@@ -180,7 +180,8 @@ impl InMemoryState {
 
     fn open_gate_waits(
         &self,
-        org: Option<&str>,
+        tenants: &scarab_engine::TenantScope,
+        after: Option<&scarab_engine::GateWaitCursor>,
         limit: u32,
     ) -> Result<Vec<scarab_engine::GateWait>, DbError> {
         let mut out: Vec<scarab_engine::GateWait> = Vec::new();
@@ -188,6 +189,9 @@ impl InMemoryState {
             let (Some(kind), Some(StepStatus::Pending)) = (&rec.gate_kind, rec.status) else {
                 continue;
             };
+            if kind != "manual" {
+                continue;
+            }
             if !matches!(
                 self.runs.get(run),
                 Some(RunStatus::Running | RunStatus::Suspended)
@@ -197,7 +201,7 @@ impl InMemoryState {
             let Some(label) = self.gate_run_label(run) else {
                 continue;
             };
-            if org.is_some_and(|o| o != label.org) {
+            if !tenants.holds(&label.org, &label.project) {
                 continue;
             }
             // The open wait is the step's last Attempt while it runs.
@@ -220,20 +224,27 @@ impl InMemoryState {
                 label,
             });
         }
-        out.sort_by(|a, b| {
-            b.started_at
-                .0
-                .cmp(&a.started_at.0)
-                .then_with(|| a.run.0.cmp(&b.run.0))
-                .then_with(|| a.step.0.cmp(&b.step.0))
-        });
-        out.truncate(limit as usize);
-        Ok(out)
+        out.sort_by(|a, b| a.cursor().order().cmp(&b.cursor().order()));
+        Ok(out
+            .into_iter()
+            .filter(|w| after.is_none_or(|c| w.cursor().order() > c.order()))
+            .take(limit as usize)
+            .collect())
+    }
+
+    fn gate_wait_approvers(&self, run: &RunId, step: &StepId) -> Vec<String> {
+        let events: Vec<EventKind> = self
+            .events
+            .iter()
+            .filter(|e| &e.run == run)
+            .cloned()
+            .collect();
+        scarab_engine::gate_approvers(&events, step)
     }
 
     fn gate_failures_since(
         &self,
-        org: Option<&str>,
+        tenants: &scarab_engine::TenantScope,
         since: Timestamp,
         limit: u32,
     ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
@@ -257,7 +268,7 @@ impl InMemoryState {
             let Some(label) = self.gate_run_label(&e.run) else {
                 continue;
             };
-            if org.is_some_and(|o| o != label.org) {
+            if !tenants.holds(&label.org, &label.project) {
                 continue;
             }
             let rec = self.steps.get(&(e.run.clone(), step.clone()));
@@ -421,19 +432,28 @@ impl GateStore for InMemoryDb {
 
     async fn open_gate_waits(
         &self,
-        org: Option<&str>,
+        tenants: &scarab_engine::TenantScope,
+        after: Option<&scarab_engine::GateWaitCursor>,
         limit: u32,
     ) -> Result<Vec<scarab_engine::GateWait>, DbError> {
-        self.state().open_gate_waits(org, limit)
+        self.state().open_gate_waits(tenants, after, limit)
+    }
+
+    async fn gate_wait_approvers(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(self.state().gate_wait_approvers(run, step))
     }
 
     async fn gate_failures_since(
         &self,
-        org: Option<&str>,
+        tenants: &scarab_engine::TenantScope,
         since: Timestamp,
         limit: u32,
     ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
-        self.state().gate_failures_since(org, since, limit)
+        self.state().gate_failures_since(tenants, since, limit)
     }
 
     async fn open_gate_wait(

@@ -1127,26 +1127,42 @@ pub trait GateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<crate::PendingGateWait>, DbError>;
 
-    /// The open waits of gates in tenanted Runs that are `Running` or
-    /// `Suspended`, in org `org` when given: the gate `Pending`, its last
-    /// Attempt `Running`. Newest wait first (by
-    /// `started_at`, then run id, then step id), at most `limit`.
+    /// The open waits of `manual` gates in tenanted Runs that are `Running`
+    /// or `Suspended`, in the tenants `tenants` holds: the gate `Pending`,
+    /// its last Attempt `Running`. Newest wait first ([`GateWaitCursor`]
+    /// order), those after `after`, at most `limit`. Waits of other kinds
+    /// and of other tenants are not read, so they never count toward
+    /// `limit`.
+    ///
+    /// [`GateWaitCursor`]: crate::GateWaitCursor
     async fn open_gate_waits(
         &self,
-        org: Option<&str>,
+        tenants: &crate::TenantScope,
+        after: Option<&crate::GateWaitCursor>,
         limit: u32,
     ) -> Result<Vec<crate::GateWait>, DbError>;
 
-    /// The gate waits of tenanted Runs, in org `org` when given, that ended
-    /// failed at or after `since` ([`GateFailure`]): rejections, plugin and
-    /// external fails, expiries (marked `expired`), and the gates the
-    /// scheduler failed for another reason. Newest first (by the verdict's `at`, then
-    /// run id, step id, attempt id), at most `limit`.
+    /// The distinct principals who approved gate `step` of `run` in its
+    /// current wait, in approval order: [`gate_approvers`] over the Run's
+    /// journal, reading only the events it looks at (the approvals and the
+    /// re-arms) rather than the whole journal.
+    ///
+    /// [`gate_approvers`]: crate::gate_approvers
+    async fn gate_wait_approvers(&self, run: &RunId, step: &StepId)
+        -> Result<Vec<String>, DbError>;
+
+    /// The gate waits of tenanted Runs, in the tenants `tenants` holds, that
+    /// ended failed at or after `since` ([`GateFailure`]): rejections,
+    /// plugin and external fails, expiries (marked `expired`), and the gates
+    /// the scheduler failed for another reason. Newest first (by the
+    /// verdict's `at`, then run id, step id, attempt id), at most `limit`.
+    /// Verdicts of other tenants are not read, so they never count toward
+    /// `limit`.
     ///
     /// [`GateFailure`]: crate::GateFailure
     async fn gate_failures_since(
         &self,
-        org: Option<&str>,
+        tenants: &crate::TenantScope,
         since: Timestamp,
         limit: u32,
     ) -> Result<Vec<crate::GateFailure>, DbError>;

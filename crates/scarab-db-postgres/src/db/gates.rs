@@ -220,12 +220,24 @@ impl GateStore for PostgresDb {
 
     async fn open_gate_waits(
         &self,
-        org: Option<&str>,
+        tenants: &scarab_engine::TenantScope,
+        after: Option<&scarab_engine::GateWaitCursor>,
         limit: u32,
     ) -> Result<Vec<scarab_engine::GateWait>, DbError> {
-        // `step_runs_pending_gate_idx` holds exactly the pending gate steps
-        // (its predicate is the first two conditions), so the scan is of
-        // those, never of every step row.
+        // `step_runs_pending_gate_idx` holds exactly the pending `manual`
+        // gate steps (its predicate is the first two conditions, written as
+        // it is so the planner uses it), so the scan is of those, never of
+        // every step row.
+        let (every, orgs, p_orgs, p_names) = tenants.as_arrays();
+        let (a_at, a_run, a_step, a_attempt) = match after {
+            Some(c) => (
+                Some(c.started_at.0),
+                c.run.as_str(),
+                c.step.as_str(),
+                c.attempt.as_str(),
+            ),
+            None => (None, "", "", ""),
+        };
         let rows = sqlx::query(&format!(
             "SELECT s.run_id, s.step_id, s.step_key, s.gate_kind, s.gate_releaser,
                     a.attempt_id, a.started_at, {label}
@@ -233,19 +245,29 @@ impl GateStore for PostgresDb {
              JOIN runs r ON r.id = s.run_id
              JOIN attempts a ON a.run_id = s.run_id AND a.step_id = s.step_id
              WHERE s.status = 'pending'
-               AND s.gate_kind IS NOT NULL
+               AND s.gate_kind = 'manual'
                AND r.status IN ('running', 'suspended')
                AND r.tenant_org IS NOT NULL AND r.tenant_project IS NOT NULL
-               AND ($1::text IS NULL OR r.tenant_org = $1)
+               AND {tenants}
                AND {running}
-             ORDER BY a.started_at DESC, s.run_id, s.step_id
-             LIMIT $2",
+               AND ($5::bigint IS NULL OR a.started_at < $5
+                    OR (a.started_at = $5 AND (s.run_id, s.step_id, a.attempt_id) > ($6, $7, $8)))
+             ORDER BY a.started_at DESC, s.run_id, s.step_id, a.attempt_id
+             LIMIT $9",
             label = GATE_RUN_LABEL_COLUMNS,
+            tenants = TENANT_SCOPE_CONDITION,
             running = ATTEMPT_IS_RUNNING
                 .replace("outcome", "a.outcome")
                 .replace("failure", "a.failure"),
         ))
-        .bind(org)
+        .bind(every)
+        .bind(orgs)
+        .bind(p_orgs)
+        .bind(p_names)
+        .bind(a_at)
+        .bind(a_run)
+        .bind(a_step)
+        .bind(a_attempt)
         .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await
@@ -265,12 +287,51 @@ impl GateStore for PostgresDb {
             .collect())
     }
 
+    async fn gate_wait_approvers(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Vec<String>, DbError> {
+        // The events `gate_approvers` reads: the step's approvals and the
+        // events that may re-arm it. The (run_id, seq) index walks the
+        // Run's journal; only these rows leave the database.
+        let rows = sqlx::query(
+            "SELECT version, at, payload FROM events
+             WHERE run_id = $1
+               AND (payload->'GateApproved'->>'step' = $2
+                    OR payload->'StepTransitioned'->>'step' = $2
+                    OR payload->'AttemptSuperseded'->>'step' = $2
+                    OR payload->'RunRerunRequested'->'invalidated' ? $2)
+             ORDER BY seq",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let events = rows
+            .into_iter()
+            .map(|r| {
+                let kind: EventPayload = serde_json::from_value(r.get::<Value, _>("payload"))
+                    .map_err(|e| DbError::Other(e.to_string()))?;
+                Ok(EventKind {
+                    version: r.get::<i32, _>("version") as u32,
+                    run: run.clone(),
+                    kind,
+                    at: Timestamp(r.get::<i64, _>("at")),
+                })
+            })
+            .collect::<Result<Vec<_>, DbError>>()?;
+        Ok(scarab_engine::gate_approvers(&events, step))
+    }
+
     async fn gate_failures_since(
         &self,
-        org: Option<&str>,
+        tenants: &scarab_engine::TenantScope,
         since: Timestamp,
         limit: u32,
     ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
+        let (every, orgs, p_orgs, p_names) = tenants.as_arrays();
         // The first two conditions are the predicate of
         // `events_gate_failed_idx`, written as it is so the planner uses it.
         // An expiry's verdict is journalled with a `GateExpired` for its step
@@ -289,17 +350,21 @@ impl GateStore for PostgresDb {
                ON s.run_id = e.run_id AND s.step_id = e.payload->'GateResolved'->>'step'
              WHERE e.payload ? 'GateResolved'
                AND e.payload->'GateResolved'->>'passed' = 'false'
-               AND e.at >= $1
                AND r.tenant_org IS NOT NULL AND r.tenant_project IS NOT NULL
-               AND ($2::text IS NULL OR r.tenant_org = $2)
+               AND {tenants}
+               AND e.at >= $5
              ORDER BY e.at DESC, e.run_id,
                       e.payload->'GateResolved'->>'step',
                       e.payload->'GateResolved'->>'attempt'
-             LIMIT $3",
+             LIMIT $6",
             label = GATE_RUN_LABEL_COLUMNS,
+            tenants = TENANT_SCOPE_CONDITION,
         ))
+        .bind(every)
+        .bind(orgs)
+        .bind(p_orgs)
+        .bind(p_names)
         .bind(since.0)
-        .bind(org)
         .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await
@@ -504,6 +569,16 @@ impl GateStore for PostgresDb {
 }
 
 /// The `runs r` columns a [`scarab_engine::GateRunLabel`] is read from.
+/// Whether the Run `r` is in a [`TenantScope`](scarab_engine::TenantScope)
+/// bound as `$1`..`$4` ([`TenantScope::as_arrays`]): every tenant, one of
+/// its whole orgs, or one of its repositories.
+///
+/// [`TenantScope::as_arrays`]: scarab_engine::TenantScope::as_arrays
+const TENANT_SCOPE_CONDITION: &str = "($1::boolean
+      OR r.tenant_org = ANY($2::text[])
+      OR (r.tenant_org, r.tenant_project) IN
+         (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
+
 const GATE_RUN_LABEL_COLUMNS: &str = "r.tenant_org, r.tenant_project, r.run_number, r.pipeline, \
      r.trigger_title, r.origin_actor, r.deploy_environment";
 

@@ -3,8 +3,8 @@
 //! across every org the caller may read.
 //!
 //! - `GET /v1/gates/waiting`: the open waits of `manual` gates
-//!   ([`WAITING_KINDS`]: Environment and Fork Run approval gates among
-//!   them) that wait on the caller's approval: the caller may approve the
+//!   (Environment and Fork Run approval gates among them) that wait on the
+//!   caller's approval: the caller may approve the
 //!   wait, by the rules the approve route applies
 //!   ([`ApprovalRule::waiting_on`]). A gate the caller may only reject, and a
 //!   timer, external or plugin gate (which waits on a clock, an outside
@@ -24,9 +24,13 @@
 //! repository the caller cannot read never shows, and an org the caller
 //! cannot read is an empty list. Untenanted Runs are in neither list.
 //!
-//! Both read the whole of what they list (at most [`SCAN_MAX`] rows), filter
-//! it, and page it by a cursor: the totals are for the whole list, and a
-//! page is never short because rows the caller may not read were skipped.
+//! Both ask the store only for the rows of the repositories the caller may
+//! read (the waiting list: in which their person may also approve, and of
+//! `manual` gates only), so another org's gates, or a timer's, never take
+//! the place of the caller's. Each reads the whole of what it lists, at
+//! most [`SCAN_MAX`] rows (`truncated` when there were more), filters it,
+//! and pages it by a cursor: the totals are for the whole list, and a page
+//! is never short because rows the caller may not read were skipped.
 //! The operation is `run.read`, so an API token and a plugin acting for its
 //! caller (PluginApi) may read them. A token's waiting list is its person's,
 //! narrowed by the token's scope: it lists what waits on the person, who
@@ -43,7 +47,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use scarab_engine::{GateFailure, GateRunLabel, GateWait, RunId, StepId, Timestamp};
+use scarab_engine::{GateFailure, GateRunLabel, GateWait, RunId, StepId, TenantScope, Timestamp};
 use scarab_identity::{Action, Scope};
 use scarab_pipeline::{PipelineIr, StepSpec};
 
@@ -53,7 +57,7 @@ use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;
 use crate::base::people;
-use crate::govern::gate_release::{ApprovalRule, GateRelease};
+use crate::govern::gate_release::{ApprovalRule, GateReleaseChecks};
 use crate::state::AppState;
 
 /// The page size when none is asked for, and the most a page holds.
@@ -61,8 +65,13 @@ pub const GATE_LIST_DEFAULT_LIMIT: u32 = 50;
 pub const GATE_LIST_MAX_LIMIT: u32 = 200;
 
 /// The most open waits, or failed verdicts, one request reads from the
-/// store. A list longer than this is cut at it (`truncated`).
+/// store, of the repositories the caller may read. A list longer than this
+/// is cut at it (`truncated`).
 const SCAN_MAX: u32 = 1000;
+
+/// How many open waits one store read returns while the waiting list
+/// reads up to [`SCAN_MAX`].
+const SCAN_BATCH: u32 = 250;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The failed list's window when `since` is not given: 7 days.
@@ -71,9 +80,6 @@ pub const FAILED_DEFAULT_WINDOW_MS: i64 = 7 * DAY_MS;
 /// whole window for its totals, and the dashboard polls it; older failed
 /// gates stay on each Run's page.
 pub const FAILED_MAX_WINDOW_MS: i64 = 30 * DAY_MS;
-
-/// The gate kinds the waiting list holds: the ones a person approves.
-const WAITING_KINDS: &[&str] = &["manual"];
 
 /// How a listed failed gate ended: `rejected` by a person, or `expired`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -223,6 +229,10 @@ pub struct GateWaitsPage {
     pub gates: Vec<GateWaitDto>,
     /// How many gates the whole list holds, every page together.
     pub total: u32,
+    /// More gates wait than one request reads (1000 open waits): the list
+    /// and its total cover the newest of them only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// Pass as `after` for the next page; absent on the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
@@ -354,6 +364,14 @@ fn limit_of(limit: Option<u32>) -> u32 {
         .clamp(1, GATE_LIST_MAX_LIMIT)
 }
 
+/// `tenants`, narrowed to `org` when the query names one.
+fn org_scope(tenants: TenantScope, org: Option<&str>) -> TenantScope {
+    match org {
+        Some(org) => tenants.intersect(&TenantScope::org(org)),
+        None => tenants,
+    }
+}
+
 fn org_of(org: Option<&str>) -> Result<Option<&str>, ApiError> {
     match org {
         Some("") => Err(ApiError::BadRequest(
@@ -464,6 +482,37 @@ fn shown_kind(stored: &str, spec: Option<&StepSpec>, deploy_run: bool) -> String
     }
 }
 
+/// The open waits of `manual` gates in `tenants`, newest first, at most
+/// [`SCAN_MAX`] of them, read from the store in batches; and whether there
+/// were more (the list was cut).
+async fn scan_open_waits(
+    st: &AppState,
+    tenants: &TenantScope,
+) -> Result<(Vec<GateWait>, bool), ApiError> {
+    let mut waits: Vec<GateWait> = Vec::new();
+    if tenants.is_empty() {
+        return Ok((waits, false));
+    }
+    loop {
+        // One more than the cap, to learn whether the cap cut the list.
+        let want = (SCAN_MAX as usize + 1 - waits.len()).min(SCAN_BATCH as usize);
+        let after = waits.last().map(GateWait::cursor);
+        let batch = st
+            .db
+            .open_gate_waits(tenants, after.as_ref(), want as u32)
+            .await?;
+        let exhausted = batch.len() < want;
+        waits.extend(batch);
+        if waits.len() > SCAN_MAX as usize {
+            waits.truncate(SCAN_MAX as usize);
+            return Ok((waits, true));
+        }
+        if exhausted {
+            return Ok((waits, false));
+        }
+    }
+}
+
 /// The waits of `waits` the caller may read whose gate is reached (every
 /// need succeeded): the engine's waiting gates.
 async fn readable_reached(
@@ -473,7 +522,7 @@ async fn readable_reached(
 ) -> Result<Vec<GateWait>, ApiError> {
     let mut readable = Vec::with_capacity(waits.len());
     for w in waits {
-        if WAITING_KINDS.contains(&w.gate_kind.as_str()) && access.reads(&w.label).await? {
+        if access.reads(&w.label).await? {
             readable.push(w);
         }
     }
@@ -541,14 +590,25 @@ pub(crate) async fn list_waiting_gates(
     let org = org_of(q.org.as_deref())?;
     let limit = limit_of(q.limit);
     let after = q.after.as_deref().map(ListKey::decode).transpose()?;
+    // The repositories the caller may read in which their person may
+    // approve: the store reads no other tenant's waits.
+    let readable = caller.tenants_where(&st, Action::Read).await?;
+    let approvable = caller.person_tenants_where(&st, Action::Write).await?;
+    let tenants = org_scope(readable.intersect(&approvable), org);
+    let (waits, truncated) = scan_open_waits(&st, &tenants).await?;
     let mut access = Access::new(&st, &caller);
-    let waits = st.db.open_gate_waits(org, SCAN_MAX).await?;
     let waits = readable_reached(&st, &mut access, waits).await?;
 
     // Cheapest first: the person's role in the repository (asked once per
-    // repository), then the Run's stored Steps, then the wait's approvals
-    // and the Environment's rules.
+    // repository), then the Run's stored Steps (read once per Run), then
+    // the wait's approvals and the Environment's rules (read once per
+    // Environment).
     let mut specs = RunSteps::default();
+    let mut releases = GateReleaseChecks::new(
+        st.db.as_ref(),
+        st.environment_governance.as_deref(),
+        st.libraries.as_deref(),
+    );
     let mut listed = Vec::new();
     for w in waits {
         if !access.writes(&w.label).await? {
@@ -560,7 +620,9 @@ pub(crate) async fn list_waiting_gates(
             .and_then(|s| s.gate_expires_after)
             .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
         let approval_gate = kind == "environment_approval";
-        if let Some(approvals) = awaited_approvals(&st, &caller, &w, approval_gate).await? {
+        if let Some(approvals) =
+            awaited_approvals(&st, &mut releases, &caller, &w, approval_gate).await?
+        {
             listed.push((w, kind, expires_at, approvals));
         }
     }
@@ -603,7 +665,12 @@ pub(crate) async fn list_waiting_gates(
             gate_note,
         });
     }
-    Ok(Json(GateWaitsPage { gates, total, next }))
+    Ok(Json(GateWaitsPage {
+        gates,
+        total,
+        truncated,
+        next,
+    }))
 }
 
 /// The approvals of `w`'s current wait and how many release it, when the
@@ -616,41 +683,32 @@ pub(crate) async fn list_waiting_gates(
 /// decides whom it waits on ([`ApprovalRule::waiting_on`]).
 async fn awaited_approvals(
     st: &AppState,
+    releases: &mut GateReleaseChecks<'_>,
     caller: &Caller,
     w: &GateWait,
     approval_gate: bool,
 ) -> Result<Option<GateApprovalsDto>, ApiError> {
-    let events = st.db.events(&w.run).await?;
-    let given = people::canonical_ids(
-        st.identities.as_deref(),
-        &scarab_engine::gate_approvers(&events, &w.step),
-    )
-    .await;
     let ctx = match w.label.environment {
         Some(_) => st.db.run_deploy_context(&w.run).await?,
         None => None,
     };
-    let release = GateRelease::check(
-        st.db.as_ref(),
-        st.environment_governance.as_deref(),
-        st.libraries.as_deref(),
-        ctx.as_ref(),
-        &w.run,
-        &w.step,
-        "the gate cannot release",
+    let Some(environment) = releases
+        .releasable(&w.label.org, ctx.as_ref(), &w.run, &w.step)
+        .await
+    else {
+        return Ok(None);
+    };
+    let given = people::canonical_ids(
+        st.identities.as_deref(),
+        &st.db.gate_wait_approvers(&w.run, &w.step).await?,
     )
     .await;
-    if release.step.is_err() || release.environment.is_err() {
-        return Ok(None);
-    }
     // Approver lists and approvals compare as ids, as the approve route
     // compares them.
-    let environment = match release.environment {
-        Ok(Some(p)) => Ok(Some(
-            people::canonical_protection(st.identities.as_deref(), &p).await,
-        )),
-        other => other,
-    };
+    let environment = Ok(match environment {
+        Some(p) => Some(people::canonical_protection(st.identities.as_deref(), &p).await),
+        None => None,
+    });
     let rule = ApprovalRule::of(approval_gate, &environment);
     let Some(progress) = rule.waiting_on(&given, &caller.principal.subject) else {
         return Ok(None);
@@ -695,10 +753,16 @@ pub(crate) async fn list_failed_gates(
             "`since` may be at most 30 days ago (no earlier than {earliest})"
         )));
     }
-    let failures = st
-        .db
-        .gate_failures_since(org, Timestamp(since), SCAN_MAX + 1)
-        .await?;
+    // The store reads only the repositories the caller may read, so a
+    // window cut at the cap is cut by gates the caller may see.
+    let tenants = org_scope(caller.tenants_where(&st, Action::Read).await?, org);
+    let failures = if tenants.is_empty() {
+        Vec::new()
+    } else {
+        st.db
+            .gate_failures_since(&tenants, Timestamp(since), SCAN_MAX + 1)
+            .await?
+    };
     let truncated = failures.len() > SCAN_MAX as usize;
     let mut access = Access::new(&st, &caller);
     let mut listed = Vec::new();

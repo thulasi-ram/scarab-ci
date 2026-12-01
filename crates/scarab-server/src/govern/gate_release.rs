@@ -8,6 +8,8 @@
 //! reads the same rules, so it lists a gate for the people whose approval
 //! the approve route would count.
 
+use std::collections::HashMap;
+
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::library::LibraryStore;
 use scarab_project::{EffectiveProtection, EnvironmentGovernanceStore};
@@ -67,6 +69,100 @@ impl GateRelease {
             Err(e) => Err(ApiError::Db(DbError::Other(e))),
         };
         GateRelease { environment, step }
+    }
+}
+
+/// [`GateRelease::check`] for the many gates one list reads, with each
+/// Environment's rules read once per (org, Project, Environment) and each
+/// org's yanks read once: the same two checks, made no more often than the
+/// list needs them.
+pub(crate) struct GateReleaseChecks<'a> {
+    db: &'a dyn Db,
+    governance: Option<&'a dyn EnvironmentGovernanceStore>,
+    libraries: Option<&'a dyn LibraryStore>,
+    /// The rules of each Environment asked about; `None` when they cannot
+    /// be resolved (the gate is held).
+    environments: HashMap<(String, String, String), Option<Option<EffectiveProtection>>>,
+    /// Whether each org asked about has a yank (or its store failed).
+    yanks: HashMap<String, bool>,
+}
+
+impl<'a> GateReleaseChecks<'a> {
+    pub(crate) fn new(
+        db: &'a dyn Db,
+        governance: Option<&'a dyn EnvironmentGovernanceStore>,
+        libraries: Option<&'a dyn LibraryStore>,
+    ) -> Self {
+        Self {
+            db,
+            governance,
+            libraries,
+            environments: HashMap::new(),
+            yanks: HashMap::new(),
+        }
+    }
+
+    /// The Environment rules `step` of `run` (a Run of `org`, deploying
+    /// under `ctx` when it is a deploy Run) releases under now: `Some(None)`
+    /// for a plain gate; `None` when no request may release it now, the two
+    /// checks of [`GateRelease::check`] being that its Step was inlined from
+    /// a yanked library version, or that the Environment's rules cannot be
+    /// resolved (the gate is held), or a store failed answering either.
+    pub(crate) async fn releasable(
+        &mut self,
+        org: &str,
+        ctx: Option<&DeployContext>,
+        run: &RunId,
+        step: &StepId,
+    ) -> Option<Option<EffectiveProtection>> {
+        let environment = match ctx {
+            None => None,
+            Some(c) => self.rules_of(c).await?,
+        };
+        if self.yanked(org, run, step).await {
+            return None;
+        }
+        Some(environment)
+    }
+
+    /// The rules of `c`'s Environment for its Project, read once:
+    /// `Some(None)` with no governance store, `None` when they cannot be
+    /// resolved.
+    async fn rules_of(&mut self, c: &DeployContext) -> Option<Option<EffectiveProtection>> {
+        let k = (c.org.clone(), c.project.clone(), c.environment.clone());
+        if !self.environments.contains_key(&k) {
+            let rules = environment_rules(self.governance, Some(c), YANKED_REFUSED)
+                .await
+                .ok();
+            self.environments.insert(k.clone(), rules);
+        }
+        self.environments.get(&k).cloned().flatten()
+    }
+
+    /// Was `step` of `run` inlined from a library version yanked in `org`
+    /// (or did a store fail answering)? Asked of the Run only when the org
+    /// has a yank.
+    async fn yanked(&mut self, org: &str, run: &RunId, step: &StepId) -> bool {
+        if !self.org_has_yanks(org).await {
+            return false;
+        }
+        let refusal =
+            libraries::stored_step_yank_refusal(self.db, self.libraries, run, &step.0).await;
+        !matches!(refusal, Ok(None))
+    }
+
+    /// Does `org` have a yank? A store failure answers yes, so the full
+    /// check runs and fails closed.
+    async fn org_has_yanks(&mut self, org: &str) -> bool {
+        let Some(store) = self.libraries else {
+            return false;
+        };
+        if let Some(has) = self.yanks.get(org) {
+            return *has;
+        }
+        let has = store.yanks(org).await.map_or(true, |y| !y.is_empty());
+        self.yanks.insert(org.to_string(), has);
+        has
     }
 }
 
