@@ -16,6 +16,7 @@ use scarab_engine::{
 
 use crate::clock::FakeClock;
 
+mod admission;
 mod cache;
 mod connections;
 mod evidence;

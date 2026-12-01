@@ -502,7 +502,7 @@ fn run_status_str(s: RunStatus) -> &'static str {
 /// own columns, read in the same statement for the page's rows only.
 ///
 /// - `replaced_by_run`: for a `cancelled` run the newer Run that cancelled
-///   it ([`Db::set_run_superseded_by`]); null for any other run. Not the Run
+///   it ([`AdmissionStore::set_run_superseded_by`](scarab_engine::stores::AdmissionStore::set_run_superseded_by)); null for any other run. Not the Run
 ///   a redelivery created in its place (`replaced_by`, ADR-0083 §4).
 /// - `failed_step`, `failed_steps`: for a `failed` or `dead_lettered` run,
 ///   its `failed` steps, the first by the time its row last changed (its
@@ -752,7 +752,7 @@ const TERMINAL_STREAMS: &str = "(SELECT count(*) FROM log_streams s
 /// `from` and is now `to`. Zero rows means a concurrent/duplicate writer
 /// already moved it. Moving a run OUT of a terminal status (a reopen) bumps
 /// its `reopen_generation` ([`Db::run_reopen_generation`]) and clears its
-/// `superseded_by` ([`Db::set_run_superseded_by`]) in the same write.
+/// `superseded_by` ([`AdmissionStore::set_run_superseded_by`](scarab_engine::stores::AdmissionStore::set_run_superseded_by)) in the same write.
 async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,

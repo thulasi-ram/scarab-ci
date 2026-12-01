@@ -124,6 +124,7 @@ pub trait Db:
     + GateStore
     + JournalStore
     + EvidenceStore
+    + AdmissionStore
 {
     /// Atomically claim up to `limit` ready steps for this worker, using a
     /// `SELECT … FOR UPDATE SKIP LOCKED`-style claim so replicas don't collide,
@@ -243,74 +244,6 @@ pub trait Db:
         events: &[EventKind],
     ) -> Result<(), DbError>;
 
-    /// Assign a run to a named concurrency group with a policy (ADR-0011, 0032).
-    async fn set_run_concurrency(
-        &self,
-        run: &RunId,
-        group: &str,
-        policy: ConcurrencyPolicy,
-    ) -> Result<(), DbError>;
-
-    /// A run's concurrency group + policy, if it belongs to one.
-    async fn run_concurrency(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<(String, ConcurrencyPolicy)>, DbError>;
-
-    /// Atomically try to take `group`'s single slot for `run`. Returns `None`
-    /// when `run` now holds the slot (freshly, or it already did, or the prior
-    /// holder had settled), or `Some(holder)` when a *different, still-active*
-    /// run holds it. The atomicity is what serializes a concurrency group across
-    /// replicas (ADR-0011).
-    ///
-    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
-    /// transaction, like [`claim_ready_steps`](Db::claim_ready_steps).
-    async fn acquire_slot(
-        &self,
-        leader: &LeaderTerm,
-        group: &str,
-        run: &RunId,
-    ) -> Result<Option<RunId>, DbError>;
-
-    /// Release `group`'s slot if `run` holds it, letting a queued run acquire.
-    async fn release_slot(&self, group: &str, run: &RunId) -> Result<(), DbError>;
-
-    /// Set a run's supersede key `(repo, ref, pipeline)` — the group within which
-    /// a newer run auto-cancels older in-flight ones (ADR-0011, 0032). Absent for
-    /// deploy pipelines, which are never auto-cancelled.
-    async fn set_supersede_key(&self, run: &RunId, key: &str) -> Result<(), DbError>;
-
-    /// The non-terminal runs that `run` supersedes: those sharing its supersede
-    /// key but created earlier. Empty if `run` has no key (newest-wins is opt-in
-    /// per run).
-    async fn superseded_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError>;
-
-    /// Record that `by` took `run`'s place: the scheduler cancels `run`
-    /// because `by` started (newest-wins, or a `cancel-in-progress` group).
-    /// Written before the cancel, so a crash between the two leaves the mark
-    /// for the next pass to cancel under; the runs list shows it only once
-    /// `run` is `Cancelled`. Keeps the first mark. A reopen (a move out of a
-    /// terminal status) clears it in the same write, so a later cancel or
-    /// supersede records afresh.
-    async fn set_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
-
-    /// Remove the mark [`set_run_superseded_by`](Self::set_run_superseded_by)
-    /// wrote, if it still names `by`: the cancel it was written for did not
-    /// cancel `run` (it had ended, or a person cancelled it first).
-    async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
-
-    /// Set a run's `project` (for per-project fairness) and admission `priority`
-    /// (higher admits first) — ADR-0011, 0032.
-    async fn set_run_scheduling(
-        &self,
-        run: &RunId,
-        project: &str,
-        priority: i32,
-    ) -> Result<(), DbError>;
-
-    /// A run's project, if set.
-    async fn run_project(&self, run: &RunId) -> Result<Option<String>, DbError>;
-
     /// Stamp the run's owning tenant `(org, project)` (ADR-0049): resolved
     /// from the trigger's repo at creation; untenanted runs (inline dev
     /// submissions) never call this and stay visible to global roles only.
@@ -419,16 +352,6 @@ pub trait Db:
 
     /// The DelegationTrail the Run's start recorded, if any.
     async fn run_origin_via(&self, run: &RunId) -> Result<Option<crate::DelegationTrail>, DbError>;
-
-    /// How many runs are in-flight (started, not terminal). With `project`,
-    /// scoped to that project (fairness cap); without, the global count
-    /// (backpressure).
-    async fn count_in_flight_runs(&self, project: Option<&str>) -> Result<u32, DbError>;
-
-    /// How many of `project`'s runs are `Running` (the per-project cap). A
-    /// `Suspended` run, waiting on a gate, holds no Pods and is not counted:
-    /// runs waiting for approval must not stop the project's other runs.
-    async fn count_running_runs(&self, project: &str) -> Result<u32, DbError>;
 
     /// Create the durable [`RunService`] row for a shared service (ADR-0058),
     /// born in [`ServiceStatus::Starting`]. Idempotent on `{run, take, name}` —
@@ -739,6 +662,90 @@ pub trait Db:
 
     /// Current run counts by status token (ADR-0053 metrics gauge).
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
+}
+
+/// Admission (ADR-0011, ADR-0032): concurrency groups and their slots,
+/// supersede keys, and the project, priority and counts per-project
+/// fairness reads.
+#[async_trait]
+pub trait AdmissionStore: Send + Sync {
+    /// Assign a run to a named concurrency group with a policy (ADR-0011, 0032).
+    async fn set_run_concurrency(
+        &self,
+        run: &RunId,
+        group: &str,
+        policy: ConcurrencyPolicy,
+    ) -> Result<(), DbError>;
+
+    /// A run's concurrency group + policy, if it belongs to one.
+    async fn run_concurrency(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<(String, ConcurrencyPolicy)>, DbError>;
+
+    /// Atomically try to take `group`'s single slot for `run`. Returns `None`
+    /// when `run` now holds the slot (freshly, or it already did, or the prior
+    /// holder had settled), or `Some(holder)` when a *different, still-active*
+    /// run holds it. The atomicity is what serializes a concurrency group across
+    /// replicas (ADR-0011).
+    ///
+    /// Leader-only (git-bug aaf4e3e): fenced on `leader` in its own
+    /// transaction, like [`claim_ready_steps`](Db::claim_ready_steps).
+    async fn acquire_slot(
+        &self,
+        leader: &LeaderTerm,
+        group: &str,
+        run: &RunId,
+    ) -> Result<Option<RunId>, DbError>;
+
+    /// Release `group`'s slot if `run` holds it, letting a queued run acquire.
+    async fn release_slot(&self, group: &str, run: &RunId) -> Result<(), DbError>;
+
+    /// Set a run's supersede key `(repo, ref, pipeline)` — the group within which
+    /// a newer run auto-cancels older in-flight ones (ADR-0011, 0032). Absent for
+    /// deploy pipelines, which are never auto-cancelled.
+    async fn set_supersede_key(&self, run: &RunId, key: &str) -> Result<(), DbError>;
+
+    /// The non-terminal runs that `run` supersedes: those sharing its supersede
+    /// key but created earlier. Empty if `run` has no key (newest-wins is opt-in
+    /// per run).
+    async fn superseded_by(&self, run: &RunId) -> Result<Vec<RunId>, DbError>;
+
+    /// Record that `by` took `run`'s place: the scheduler cancels `run`
+    /// because `by` started (newest-wins, or a `cancel-in-progress` group).
+    /// Written before the cancel, so a crash between the two leaves the mark
+    /// for the next pass to cancel under; the runs list shows it only once
+    /// `run` is `Cancelled`. Keeps the first mark. A reopen (a move out of a
+    /// terminal status) clears it in the same write, so a later cancel or
+    /// supersede records afresh.
+    async fn set_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
+
+    /// Remove the mark [`set_run_superseded_by`](Self::set_run_superseded_by)
+    /// wrote, if it still names `by`: the cancel it was written for did not
+    /// cancel `run` (it had ended, or a person cancelled it first).
+    async fn clear_run_superseded_by(&self, run: &RunId, by: &RunId) -> Result<(), DbError>;
+
+    /// Set a run's `project` (for per-project fairness) and admission `priority`
+    /// (higher admits first) — ADR-0011, 0032.
+    async fn set_run_scheduling(
+        &self,
+        run: &RunId,
+        project: &str,
+        priority: i32,
+    ) -> Result<(), DbError>;
+
+    /// A run's project, if set.
+    async fn run_project(&self, run: &RunId) -> Result<Option<String>, DbError>;
+
+    /// How many runs are in-flight (started, not terminal). With `project`,
+    /// scoped to that project (fairness cap); without, the global count
+    /// (backpressure).
+    async fn count_in_flight_runs(&self, project: Option<&str>) -> Result<u32, DbError>;
+
+    /// How many of `project`'s runs are `Running` (the per-project cap). A
+    /// `Suspended` run, waiting on a gate, holds no Pods and is not counted:
+    /// runs waiting for approval must not stop the project's other runs.
+    async fn count_running_runs(&self, project: &str) -> Result<u32, DbError>;
 }
 
 /// Evidence (ADR-0056): what each step and Attempt produced and consumed —
