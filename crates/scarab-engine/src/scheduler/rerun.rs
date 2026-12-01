@@ -691,7 +691,10 @@ pub async fn rerun_step_widened(
 /// attribution/audit fact `deriveTakes` ignores) rather than the Take-boundary
 /// `RunRerunRequested`, and it does not bump the shared-service generation
 /// (the Take, and thus its services, is unchanged). Failed steps only — a
-/// non-failed step is *reran* (a fork), not retried.
+/// non-failed step is *reran* (a fork), not retried. Refused
+/// ([`RerunError::ServicesTornDown`]) when a Step it would run uses a shared
+/// service the Run tore down when it ended: the Take's services are gone,
+/// and only a Rerun brings up new ones.
 pub async fn retry_step(
     db: &dyn Db,
     clock: &dyn Clock,
@@ -739,6 +742,9 @@ pub async fn retry_step_widened(
     // A Retry stays in its Take: a released Fork Run approval gate stays
     // released (ADR-0086 §9).
     let plan = plan_rerun_over(db, snapshots, run, target, &steps, false).await?;
+    if let Some((step, services)) = uses_torn_down_service(db, run, &plan).await? {
+        return Err(RerunError::ServicesTornDown { step, services });
+    }
 
     // Attribution/audit fact — NOT a Take boundary (`deriveTakes` ignores it),
     // so the retried attempts land in the current Take's history.
@@ -759,6 +765,43 @@ pub async fn retry_step_widened(
 
     rearm_invalidation_set(db, clock, run, target, &plan, &steps, by, via).await?;
     Ok(plan)
+}
+
+/// The first Step of `plan` that uses a shared service the Run tore down
+/// when it ended, with those services; `None` when there is none. A Retry
+/// stays in its Take, so it births no services, and admission holds a Step
+/// until each service it uses is ready: one torn down never is. Read from
+/// the Steps' launch specs, as admission reads them.
+async fn uses_torn_down_service(
+    db: &dyn Db,
+    run: &RunId,
+    plan: &RerunPlan,
+) -> Result<Option<(StepId, Vec<String>)>, DbError> {
+    let rows = db.run_services(run).await?;
+    let take = super::services::current_service_take(&rows);
+    let torn_down: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.take == take && r.status == crate::ServiceStatus::TornDown)
+        .map(|r| r.name.as_str())
+        .collect();
+    if torn_down.is_empty() {
+        return Ok(None);
+    }
+    for step in &plan.invalidated {
+        let uses = db
+            .step_spec(run, step)
+            .await?
+            .map(|s| s.uses)
+            .unwrap_or_default();
+        let gone: Vec<String> = uses
+            .into_iter()
+            .filter(|n| torn_down.contains(&n.as_str()))
+            .collect();
+        if !gone.is_empty() {
+            return Ok(Some((step.clone(), gone)));
+        }
+    }
+    Ok(None)
 }
 
 /// The Steps a Rerun in a Run with a Fork Run approval gate leaves Skipped

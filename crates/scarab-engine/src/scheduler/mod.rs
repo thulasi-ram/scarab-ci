@@ -255,6 +255,16 @@ pub enum RerunError {
          start a new Run"
     )]
     WhenExcluded(StepId),
+    /// Retry refused: the Run ended and tore down its shared services, and
+    /// `step`, which the Retry would run again, uses `services`. A Retry
+    /// stays in its Take, whose services are gone, so `step` would wait for
+    /// them for good. A Rerun starts a new Take with new services. Mapped
+    /// to 409.
+    #[error(
+        "cannot retry: step {step:?} uses shared service(s) {services:?}, which were torn \
+         down when the Run ended; rerun the step instead"
+    )]
+    ServicesTornDown { step: StepId, services: Vec<String> },
 }
 
 /// Configuration knobs (sane slice-1 defaults via [`Scheduler::new`]).

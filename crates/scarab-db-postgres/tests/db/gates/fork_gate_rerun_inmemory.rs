@@ -5,7 +5,7 @@
 //! The Run: `approve` (the gate) → `build` (uses the shared service `db`) →
 //! `test`, and `docs`, which needs `approve` and was skipped by its `when:`.
 
-use scarab_engine::ports::ExecState;
+use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
     release_gate, rerun_step_widened, retry_step_widened, Clock, Db, EventPayload, Executor,
@@ -554,4 +554,180 @@ async fn without_the_gate_a_rerun_re_arms_its_whole_cascade_as_before() {
         statuses_below(&db, &run).await,
         [Succeeded, Pending, Pending, Pending, Pending]
     );
+}
+
+// --- A Retry after the Run settled ----------------------------------------
+//
+// The Run: `build` → `test`, which uses the shared service `db`. No gate:
+// a settled Run's services are torn down whatever its gates.
+
+fn spec_using(uses: &[&str]) -> StepSpec {
+    serde_json::from_value(json!({
+        "image": "busybox", "command": ["true"], "env": [], "uses": uses
+    }))
+    .unwrap()
+}
+
+/// That Run, created and ticked until `test` fails and the Run settles
+/// `Failed`, its `db` torn down.
+async fn settled_with_torn_down_db(
+    db: &InMemoryDb,
+    clock: &FakeClock,
+    exec: &FakeExecutor,
+) -> RunId {
+    let run = RunId("run-1".into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "build", "image": "busybox" },
+                { "id": "test", "image": "busybox", "needs": ["build"], "uses": ["db"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(&run, &id("build"), Some(&spec()), &[], Timestamp(0))
+        .await
+        .unwrap();
+    db.create_step_run(
+        &run,
+        &id("test"),
+        Some(&spec_using(&["db"])),
+        &[id("build")],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
+    db.seed_run(&run, RunStatus::Running);
+    exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 1, "db"));
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Failed {
+        exit_code: Some(1),
+        class: FailureClass::Step,
+        cause: None,
+    });
+    tick_to_end(db, clock, exec, &run, 20).await;
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+    let rows = db.run_services(&run).await.unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.status == scarab_engine::ServiceStatus::TornDown),
+        "{rows:?}"
+    );
+    run
+}
+
+/// A Retry of `test` after the Run settled, its `db` torn down, is refused:
+/// the Retry stays in its Take and cannot bring back the Take's service, and
+/// `test` would wait for it for good. Nothing is written and the Run stays
+/// `Failed`.
+/// Kills: a Retry that reopens the Run and leaves `test` Pending behind a
+/// torn-down service until a budget or a cancel ends the Run.
+#[tokio::test]
+async fn a_retry_after_the_run_settled_never_waits_on_a_torn_down_service() {
+    let db = InMemoryDb::new();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let run = settled_with_torn_down_db(&db, &clock, &exec).await;
+    let before = db.events(&run).await.unwrap().len();
+
+    let res = retry_step_widened(
+        &db,
+        &clock,
+        None,
+        &run,
+        &id("test"),
+        Some("alice".into()),
+        None,
+    )
+    .await;
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    let status = db.run_status(&run).await.unwrap().unwrap();
+    assert!(
+        status.is_terminal(),
+        "the Run hangs at {status:?} after {res:?}"
+    );
+    assert!(
+        matches!(&res, Err(RerunError::ServicesTornDown { step, services })
+            if step.0 == "test" && services == &["db".to_string()]),
+        "{res:?}"
+    );
+    assert_eq!(
+        db.events(&run).await.unwrap().len(),
+        before,
+        "nothing written"
+    );
+    assert_eq!(status, RunStatus::Failed);
+}
+
+/// The refusal is narrow: in a settled Run whose `build` failed, a Retry of
+/// `build` re-arms `test`. When `test` uses the torn-down `db` the Retry is
+/// refused; when no re-armed Step uses it, the same Retry runs to the end.
+/// Kills: a refusal keyed on the Run having services, or on it being
+/// settled, rather than on a re-armed Step using a torn-down service.
+#[tokio::test]
+async fn a_retry_after_the_run_settled_runs_when_no_step_uses_a_torn_down_service() {
+    for test_uses_db in [true, false] {
+        let db = InMemoryDb::new();
+        let clock = FakeClock::new(1_000);
+        let exec = FakeExecutor::new();
+        let run = RunId("run-1".into());
+        db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+        db.store_run_ir(
+            &run,
+            &json!({
+                "ir_version": 2,
+                "services": [{ "name": "db", "image": "postgres:16" }],
+                "steps": [
+                    { "id": "build", "image": "busybox" },
+                    { "id": "test", "image": "busybox", "needs": ["build"] }
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+        let uses: &[&str] = if test_uses_db { &["db"] } else { &[] };
+        db.create_step_run(&run, &id("build"), Some(&spec()), &[], Timestamp(0))
+            .await
+            .unwrap();
+        db.create_step_run(
+            &run,
+            &id("test"),
+            Some(&spec_using(uses)),
+            &[id("build")],
+            Timestamp(0),
+        )
+        .await
+        .unwrap();
+        db.seed_run(&run, RunStatus::Running);
+        exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 1, "db"));
+        exec.script_outcome(ExecState::Failed {
+            exit_code: Some(1),
+            class: FailureClass::Step,
+            cause: None,
+        });
+        tick_to_end(&db, &clock, &exec, &run, 20).await;
+        assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+
+        let res = retry_step_widened(&db, &clock, None, &run, &id("build"), None, None).await;
+        if test_uses_db {
+            assert!(
+                matches!(&res, Err(RerunError::ServicesTornDown { step, .. }) if step.0 == "test"),
+                "{res:?}"
+            );
+            continue;
+        }
+        res.expect("a Retry that needs no torn-down service runs");
+        exec.script_outcome(ExecState::Succeeded);
+        exec.script_outcome(ExecState::Succeeded);
+        tick_to_end(&db, &clock, &exec, &run, 20).await;
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Succeeded)
+        );
+    }
 }

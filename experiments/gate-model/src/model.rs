@@ -88,6 +88,10 @@ pub struct Flags {
     /// Extra (fixed in a14ca619, not in the ticket): a Fork Run approval gate
     /// with no mark counts as an Environment approval gate.
     pub bug6_fork_gate_counts_as_env_gate: bool,
+    /// G3 (ee1ac2c): a Retry is accepted while a Step it re-arms uses a
+    /// shared service the settled Run tore down (no
+    /// `RerunError::ServicesTornDown`).
+    pub g3_retry_uses_torn_down_service: bool,
 }
 
 impl Flags {
@@ -102,6 +106,7 @@ impl Flags {
             ("4b release restarts a launched service's deadline", Flags { bug4b_release_restarts_every_deadline: true, ..f() }),
             ("5  unreleased gate holds services forever", Flags { bug5_hold_all_while_any_gate_unreleased: true, ..f() }),
             ("6  fork gate counts as Environment gate (extra)", Flags { bug6_fork_gate_counts_as_env_gate: true, ..f() }),
+            ("G3 retry waits on a torn-down service", Flags { g3_retry_uses_torn_down_service: true, ..f() }),
         ]
     }
 }
@@ -117,8 +122,6 @@ pub struct Gaps {
     /// G2: a Rerun of a `when:`-excluded Step, or of one behind it, while a
     /// need of the excluded Step has not `Succeeded`.
     pub g2_rerun_while_excluded_need_unsettled: bool,
-    /// G3: a Retry while a shared service of the current Take is torn down.
-    pub g3_retry_after_teardown: bool,
     /// G4: a Rerun whose plan re-arms a Fork Run approval gate while a Step
     /// outside the plan that uses a shared service has not finished or has
     /// failed (so a Retry can re-arm it).
@@ -131,7 +134,6 @@ impl Gaps {
         vec![
             ("G1", Gaps { g1_rerun_rearming_no_gate: true, ..g() }),
             ("G2", Gaps { g2_rerun_while_excluded_need_unsettled: true, ..g() }),
-            ("G3", Gaps { g3_retry_after_teardown: true, ..g() }),
             ("G4", Gaps { g4_rerun_while_other_branch_in_flight: true, ..g() }),
         ]
     }
@@ -748,8 +750,9 @@ impl GateModel {
         true
     }
 
-    /// Whether a Retry of `t` is offered: `retry_step_widened`'s checks, and
-    /// the G3 switch.
+    /// Whether a Retry of `t` is accepted: `retry_step_widened`'s checks.
+    /// A Retry whose plan has a Step that uses a torn-down service is
+    /// refused (`RerunError::ServicesTornDown`); G3's flag accepts it.
     fn retry_allowed(&self, st: &State, t: usize) -> bool {
         if self.is_gate(t)
             || st.steps[t].status != Status::Failed
@@ -758,8 +761,10 @@ impl GateModel {
         {
             return false;
         }
-        let torn_down = st.svcs.iter().any(|s| s.phase == Phase::TornDown);
-        !torn_down || self.gaps.g3_retry_after_teardown
+        let plan = self.plan_rerun_over(st, t, false);
+        let uses_torn_down = members(plan)
+            .any(|i| self.ir[i].uses.iter().any(|&s| st.svcs[s].phase == Phase::TornDown));
+        !uses_torn_down || self.flags.g3_retry_uses_torn_down_service
     }
 
     /// `rerun_step_widened`: the Take boundary, the early re-arm of the fork
