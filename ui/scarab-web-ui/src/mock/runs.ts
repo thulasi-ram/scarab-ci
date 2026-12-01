@@ -91,7 +91,7 @@ export const projects = [
   proj("scarab-infra", null),
 ];
 
-// ── /v1/runs (dashboard inbox = 2 suspended + 1 running with a reached gate) ─
+// ── /v1/runs (waiting on a gate: 2 suspended + 1 running with a reached gate) ─
 const summary = (
   o: Partial<RunSummaryDto> & Pick<RunSummaryDto, "id" | "status">,
 ): RunSummaryDto => ({

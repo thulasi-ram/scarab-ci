@@ -300,8 +300,8 @@ export function approvalNote(res: GateApprovalLike, time: (ms: number) => string
   return `${n} approval${n === 1 ? "" : "s"} recorded · awaiting more`;
 }
 
-// --- The dashboard's action inbox (git-bug c489346) --------------------------
-// A waiting gate holds only its dependents: a Run whose gate is
+// --- Runs waiting on a gate, from the run list (git-bug c489346) -------------
+// The org page counts them. A waiting gate holds only its dependents: a Run whose gate is
 // reached while an independent sibling still runs stays `running`. So "this
 // run waits on a gate" is the server's `waiting_gates` (gate steps Pending,
 // reached, with an open Attempt), never `status === "suspended"`.
@@ -309,7 +309,7 @@ export function approvalNote(res: GateApprovalLike, time: (ms: number) => string
 /** A run's waiting gate as the run list sends it (`WaitingGateDto`). */
 export type WaitingGateLike = { step: string; kind: string; since: number };
 
-/** The run-list shape the inbox needs (`RunSummaryDto`). */
+/** The run-list shape this needs (`RunSummaryDto`). */
 export type InboxRunLike = { status: string; waiting_gates?: WaitingGateLike[] | null };
 
 /** The runs that wait on a gate, in list order. A `suspended` run counts too —
@@ -319,20 +319,254 @@ export function inboxRuns<T extends InboxRunLike>(runs: readonly T[]): T[] {
   return runs.filter((r) => (r.waiting_gates?.length ?? 0) > 0 || r.status === "suspended");
 }
 
-/** The inbox row's verb: `approve` when a manual gate waits (the one kind a
- * human approves), else `review` (a rejectable timer/external wait). */
-export function inboxVerb(r: InboxRunLike): "approve" | "review" {
-  const gates = r.waiting_gates ?? [];
-  if (gates.length === 0) return "approve"; // suspended, gates unknown: as before
-  return gates.some((g) => g.kind === "manual") ? "approve" : "review";
+// --- The dashboard's gate lists (git-bug ffedf7e) ---------------------------
+// The inbox reads two server lists: the gates waiting for a decision
+// (`GET /v1/gates/waiting`) and the gates people rejected in the last 7 days
+// (`GET /v1/gates/rejected?since=`). These turn their rows into what the
+// inbox shows: one row per Run with its waiting gates under it, and a by-line
+// for each rejection that names the agent when a token or a plugin acted for
+// the person (the DelegationTrail).
+
+/** How far back the rejected list looks. The copy below says the same. */
+export const REJECTED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const REJECTED_WINDOW_TEXT = "in the last 7 days";
+
+/** A piece of a line, with what it is so the view can style it. Names,
+ *  titles and ids are text; only gate kinds, actor kinds and verbs are chips. */
+export type Segment = { text: string; role?: "n" | "who" | "val" | "mono" | "id" };
+
+/** A line's plain text. */
+export function segmentsText(segs: readonly Segment[]): string {
+  return segs.map((s) => s.text).join("");
 }
 
-/** The inbox row's detail line: which gates wait, and whether the run is
- * still running beside them. */
-export function inboxDetail(r: InboxRunLike): string {
-  const gates = r.waiting_gates ?? [];
-  if (gates.length === 0) return "suspended on a gate · waiting for a decision";
-  const names = gates.map((g) => `${g.step} (${g.kind})`).join(", ");
-  const what = `${gates.length === 1 ? "gate" : "gates"} ${names} waiting`;
-  return r.status === "running" ? `${what} · other steps still running` : what;
+/** The Run a listed gate belongs to (`GateRunDto`). */
+export type ListedGateRunLike = {
+  run_id: string;
+  run_number?: number | null;
+  org: string;
+  project: string;
+  pipeline?: string | null;
+  run_title?: string | null;
+  environment?: string | null;
+};
+
+/** A waiting gate (`GateWaitDto`). */
+export type WaitingGateRowLike = ListedGateRunLike & {
+  step: string;
+  kind: string;
+  attempt: string;
+  reached_at: number;
+  can_act: boolean;
+  approvals?: { given: number; needed?: number | null; by_viewer: boolean } | null;
+  fork_author?: string | null;
+  plugin?: { name: string } | null;
+  gate_note?: { note: string } | null;
+};
+
+/** How a token or a plugin installation acted for a person (`DelegationTrailDto`). */
+export type DelegationTrailLike = {
+  token_kind: string;
+  token_id: string;
+  token_name?: string | null;
+  oauth_client?: string | null;
+  plugin_installation?: string | null;
+  plugin_name?: string | null;
+};
+
+/** A rejected gate (`GateRejectionDto`). */
+export type RejectedGateRowLike = ListedGateRunLike & {
+  step: string;
+  kind: string;
+  attempt: string;
+  rejected_at: number;
+  reason?: string | null;
+  by?: string | null;
+  via?: DelegationTrailLike | null;
+};
+
+/** The rejected list's window totals (`GateRejectionsPage`). */
+export type RejectedTotalsLike = {
+  total: number;
+  agent_total: number;
+  latest_agent?: RejectedGateRowLike | null;
+  truncated?: boolean;
+};
+
+const GATE_KIND_LABELS: Record<string, string> = {
+  manual: "manual",
+  environment_approval: "Environment approval",
+  fork_approval: "fork approval",
+  plugin: "plugin",
+  timer: "timer",
+  external: "external",
+};
+
+/** The chip a gate kind shows, or null for a kind this UI does not know
+ *  (shown as text). */
+export function gateKindLabel(kind: string): string | null {
+  return GATE_KIND_LABELS[kind] ?? null;
+}
+
+/** What the viewer does with a waiting gate: `approve` it, nothing more
+ *  because they `approved` it, or nothing because it is `waiting` on someone
+ *  their role does not cover. */
+export type InboxVerb = "approve" | "approved" | "waiting";
+
+export function waitingGateVerb(g: Pick<WaitingGateRowLike, "can_act" | "approvals">): InboxVerb {
+  if (g.approvals?.by_viewer) return "approved";
+  return g.can_act ? "approve" : "waiting";
+}
+
+/** A Run row's verb: `approve` while any of its gates needs the viewer. */
+export function runVerb(gates: readonly Pick<WaitingGateRowLike, "can_act" | "approvals">[]): InboxVerb {
+  const verbs = gates.map(waitingGateVerb);
+  if (verbs.includes("approve")) return "approve";
+  return verbs.includes("approved") ? "approved" : "waiting";
+}
+
+/** "1 of 2 approvals", "you approved, 1 more needed", or the gate held. */
+function approvalsText(a: NonNullable<WaitingGateRowLike["approvals"]>): string {
+  if (a.needed == null) return "held: its Environment's rules could not be read";
+  const more = Math.max(0, a.needed - a.given);
+  if (a.by_viewer) return more > 0 ? `you approved, ${more} more needed` : "you approved";
+  return `${a.given} of ${a.needed} ${a.needed === 1 ? "approval" : "approvals"}`;
+}
+
+/** What a waiting gate waits for, the text after its step. */
+export function gateWaitSegments(g: WaitingGateRowLike): Segment[] {
+  switch (g.kind) {
+    case "environment_approval": {
+      const env: Segment[] = g.environment
+        ? [{ text: g.environment, role: "val" }]
+        : [{ text: "its Environment's approvers" }];
+      return g.approvals ? [...env, { text: ` · ${approvalsText(g.approvals)}` }] : env;
+    }
+    case "fork_approval":
+      return g.fork_author
+        ? [{ text: "pull request from a fork by " }, { text: g.fork_author, role: "val" }]
+        : [{ text: "pull request from a fork" }];
+    case "plugin": {
+      const out: Segment[] = [
+        { text: "waiting for " },
+        g.plugin ? { text: g.plugin.name, role: "val" } : { text: "its plugin" },
+      ];
+      return g.gate_note?.note ? [...out, { text: ` · ${g.gate_note.note}` }] : out;
+    }
+    case "timer":
+      return [{ text: "waiting for its timer" }];
+    case "external":
+      return [{ text: "waiting for an external release" }];
+    default: {
+      const a = g.approvals;
+      if (a && (a.by_viewer || (a.needed ?? 1) > 1)) return [{ text: approvalsText(a) }];
+      return [{ text: "waiting for a decision" }];
+    }
+  }
+}
+
+/** One Run of the inbox and its waiting gates, in list order. */
+export type InboxRun<T extends WaitingGateRowLike> = {
+  run: T;
+  gates: T[];
+  /** The oldest wait's start: how long the Run has waited. */
+  since: number;
+  verb: InboxVerb;
+};
+
+/** The waiting gates grouped by Run. The server lists the newest wait first,
+ *  so a Run takes the place of its newest gate. */
+export function groupWaitingByRun<T extends WaitingGateRowLike>(gates: readonly T[]): InboxRun<T>[] {
+  const byRun = new Map<string, T[]>();
+  for (const g of gates) {
+    const list = byRun.get(g.run_id);
+    if (list) list.push(g);
+    else byRun.set(g.run_id, [g]);
+  }
+  return [...byRun.values()].map((gs) => ({
+    run: gs[0]!,
+    gates: gs,
+    since: Math.min(...gs.map((g) => g.reached_at)),
+    verb: runVerb(gs),
+  }));
+}
+
+/** A listed gate's identity, the same across polls. */
+export function listedGateKey(g: { run_id: string; step: string; attempt: string }): string {
+  return `${g.run_id}/${g.step}/${g.attempt}`;
+}
+
+/** The keys of `next` that `previous` did not hold: the rows that arrived
+ *  since the last poll. Nothing has arrived on the first load. */
+export function arrivedKeys(previous: ReadonlySet<string> | null, next: readonly string[]): Set<string> {
+  if (!previous) return new Set();
+  return new Set(next.filter((k) => !previous.has(k)));
+}
+
+/** Which agent acted for the person, from the DelegationTrail. */
+export type Delegation =
+  | { through: "plugin"; name: string }
+  | { through: "removed plugin"; installation: string }
+  | { through: "oauth"; client: string | null }
+  | { through: "token"; name: string };
+
+export function delegation(via: DelegationTrailLike | null | undefined): Delegation | null {
+  if (!via) return null;
+  if (via.plugin_installation) {
+    return via.plugin_name
+      ? { through: "plugin", name: via.plugin_name }
+      : { through: "removed plugin", installation: via.plugin_installation };
+  }
+  if (via.token_kind === "oauth") return { through: "oauth", client: via.oauth_client ?? null };
+  return { through: "token", name: via.token_name || via.token_id };
+}
+
+/** "for <person> through <plugin>" and its kin. */
+export function agentForSegments(by: string | null | undefined, via: DelegationTrailLike): Segment[] {
+  const who: Segment = { text: by || "an unknown person", role: "who" };
+  const d = delegation(via)!;
+  switch (d.through) {
+    case "plugin":
+      return [{ text: "for " }, who, { text: " through " }, { text: d.name, role: "mono" }];
+    case "removed plugin":
+      return [
+        { text: "for " },
+        who,
+        { text: " through a plugin since removed " },
+        { text: `(${d.installation})`, role: "id" },
+      ];
+    case "oauth":
+      return d.client
+        ? [{ text: "for " }, who, { text: " through the app " }, { text: d.client, role: "mono" }]
+        : [{ text: "for " }, who, { text: " through an app's token" }];
+    case "token":
+      return [{ text: "for " }, who, { text: " with the API token " }, { text: d.name, role: "mono" }];
+  }
+}
+
+/** A rejected gate's by-line: "rejected by <person>", or "rejected by an
+ *  agent for <person> through <plugin>". The view puts an `agent` chip in
+ *  front of the second. */
+export function rejectedBySegments(r: Pick<RejectedGateRowLike, "by" | "via">): Segment[] {
+  if (!r.via) return [{ text: "rejected by " }, { text: r.by || "an unknown person", role: "who" }];
+  return [{ text: "rejected by an agent " }, ...agentForSegments(r.by, r.via)];
+}
+
+/** The line at the foot of the inbox: "3 gates rejected in the last 7 days,
+ *  one of them by an agent for <person> through <plugin>". */
+export function rejectedSummarySegments(t: RejectedTotalsLike): Segment[] {
+  const n = t.total;
+  const a = t.agent_total;
+  const count = `${n}${t.truncated ? "+" : ""} ${n === 1 ? "gate" : "gates"} rejected`;
+  const out: Segment[] = [{ text: count, role: "n" }, { text: ` ${REJECTED_WINDOW_TEXT}` }];
+  const latest = t.latest_agent?.via ? t.latest_agent : null;
+  if (a === 0) return out;
+  if (!latest) {
+    return [...out, { text: a === 1 ? (n === 1 ? ", by an agent" : ", one of them by an agent") : `, ${a} of them by agents` }];
+  }
+  const agentFor = agentForSegments(latest.by, latest.via!);
+  if (a === 1) {
+    return [...out, { text: n === 1 ? ", by an agent " : ", one of them by an agent " }, ...agentFor];
+  }
+  return [...out, { text: `, ${a} of them by agents, the latest ` }, ...agentFor];
 }

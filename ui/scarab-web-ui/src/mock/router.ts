@@ -1,6 +1,7 @@
 // The mock's request router: a path and method in, a fixture Response out.
 import { libraryRoute, libraryRunSummaries } from "./libraries";
 import { policyRoute } from "./policies";
+import { rejectedGatesRoute, waitingGatesRoute } from "./gates";
 import { mockStepId, withStepKeys } from "./step-keys";
 import { type OrgEnvironmentDto, json, min, now } from "./base";
 import {
@@ -229,6 +230,9 @@ export function route(pathname: string, search: string, method: string, body = "
   const imported = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/bindings\/import$/);
   if (imported) return json(mockResync(decodeURIComponent(imported[1]!)));
   if (p === "/v1/repos") return json(projects);
+  // The dashboard's gate lists (`?gates=` picks their state; see gates.ts).
+  if (p === "/v1/gates/waiting") return waitingGatesRoute();
+  if (p === "/v1/gates/rejected") return rejectedGatesRoute(search);
   if (p === "/v1/runs") {
     const org = new URLSearchParams(search).get("org");
     return json({ runs: org ? runs.filter((r) => r.org === org) : runs });

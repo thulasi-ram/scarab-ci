@@ -1,0 +1,118 @@
+// The dashboard's "Waiting on you" inbox (git-bug ffedf7e), in mock mode: the
+// gates waiting for a decision, one row per Run with its gates under it, three
+// Runs then "N more Runs"; one line at the foot of the card for the gates
+// rejected in the last 7 days, naming the newest agent rejection; Show opens
+// the rejected rows (5, then "N more"). `?gates=` picks the other states
+// (src/mock/gates.ts). Ages are not asserted: the mock's clock is the page's.
+import { test, expect, type Page } from "@playwright/test";
+
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+  });
+  return errors;
+}
+
+const inbox = (page: Page) => page.locator(".inbox");
+
+test("the inbox lists Runs with their waiting gates, then the rejected line", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/");
+
+  // Six waiting gates in five Runs; three Runs show.
+  await expect(page.getByText("Waiting on you · 6 gates in 5 Runs")).toBeVisible();
+  const runs = inbox(page).locator(".inbox-row");
+  await expect(runs).toHaveCount(3);
+
+  // The newest Run: two gates under one row, each with its kind chip, step
+  // and what it waits for.
+  const first = runs.first();
+  await expect(first.locator(".inbox-msg")).toContainText("acme/scarab#152·deploy/Deploy 7c1e2d4 to production");
+  await expect(first.locator(".inbox-verb")).toHaveText("approve");
+  const gates = first.locator(".gi-gate");
+  await expect(gates).toHaveCount(2);
+  await expect(gates.nth(0)).toContainText("Environment approval");
+  await expect(gates.nth(0)).toContainText("environment-approval");
+  await expect(gates.nth(0)).toContainText("production · 1 of 2 approvals");
+  await expect(gates.nth(1)).toContainText("manual");
+  await expect(gates.nth(1)).toContainText("qa");
+  await expect(first.getByRole("button", { name: "Review" })).toBeVisible();
+
+  // "2 more Runs" opens the rest in place: a fork approval, a gate the viewer
+  // approved (quiet, Open) and one the viewer may not decide.
+  await inbox(page).getByRole("button", { name: "2 more Runs" }).click();
+  await expect(runs).toHaveCount(5);
+  await expect(inbox(page).getByRole("button", { name: /more Runs/ })).toHaveCount(0);
+  await expect(runs.nth(2)).toContainText("pull request from a fork by octo-contrib");
+  await expect(runs.nth(3).locator(".inbox-verb")).toHaveText("approved");
+  await expect(runs.nth(3)).toContainText("you approved, 1 more needed");
+  await expect(runs.nth(3).getByRole("button", { name: "Open" })).toBeVisible();
+  await expect(runs.nth(4).locator(".inbox-verb")).toHaveText("waiting");
+
+  // The rejected line names the newest agent rejection; the rows stay closed.
+  const line = inbox(page).locator(".gi-sum");
+  await expect(line).toContainText(
+    "7 gates rejected in the last 7 days, 4 of them by agents, the latest for j.lee through change-window",
+  );
+  await expect(inbox(page).locator(".gi-rj")).toHaveCount(0);
+
+  // Show opens five rows in the card, then "2 more rejected".
+  await line.getByRole("button", { name: "Show" }).click();
+  const rejected = inbox(page).locator(".gi-rj");
+  await expect(rejected).toHaveCount(5);
+  await expect(rejected.first()).toContainText("rejected by an agent for j.lee through change-window");
+  await expect(rejected.first().locator(".pill", { hasText: "agent" })).toBeVisible();
+  await expect(rejected.nth(1)).toContainText("rejected by an agent for m.diaz through the app release-cli");
+  await expect(rejected.nth(2)).toContainText("rejected by a.kim");
+  await expect(rejected.nth(2).locator(".pill", { hasText: "agent" })).toHaveCount(0);
+  await expect(rejected.nth(4)).toContainText("through a plugin since removed (inst_8f3a91c2)");
+  await inbox(page).getByRole("button", { name: "2 more rejected" }).click();
+  await expect(rejected).toHaveCount(7);
+
+  // A long reason is clamped, with "more" to read it whole.
+  await expect(rejected.nth(5).getByRole("button", { name: "more" })).toBeVisible();
+
+  // Hide closes the rows again.
+  await line.getByRole("button", { name: "Hide" }).click();
+  await expect(rejected).toHaveCount(0);
+
+  // A row opens its Run.
+  await runs.first().click();
+  await expect(page).toHaveURL(/\/acme\/scarab\/runs\/0190f8a2000071fb8c00e7a9b0c1d2e3$/);
+  expect(errors).toEqual([]);
+});
+
+test("with nothing waiting, All clear keeps its place and gains the rejected line", async ({ page }) => {
+  await page.goto("/?gates=rejected");
+  await expect(page.getByText("Nothing waits on you")).toBeVisible();
+  await expect(page.getByText(/^Waiting on you/)).toHaveCount(0);
+  await expect(inbox(page).locator(".gi-sum")).toContainText("7 gates rejected in the last 7 days");
+  await inbox(page).getByRole("button", { name: "Show" }).click();
+  await expect(inbox(page).locator(".gi-rj")).toHaveCount(5);
+});
+
+test("with nothing waiting and nothing rejected, the dashboard shows All clear alone", async ({ page }) => {
+  await page.goto("/?gates=empty");
+  await expect(page.getByText("Nothing waits on you")).toBeVisible();
+  await expect(page.locator(".inbox")).toHaveCount(0);
+  await expect(page.getByText(/rejected/)).toHaveCount(0);
+});
+
+test("with nothing rejected, the inbox has no rejected line", async ({ page }) => {
+  await page.goto("/?gates=waiting");
+  await expect(page.getByText("Waiting on you · 6 gates in 5 Runs")).toBeVisible();
+  await expect(inbox(page).locator(".gi-sum")).toHaveCount(0);
+});
+
+test("a list that fails to load says so in the card, with Retry", async ({ page }) => {
+  await page.goto("/?gates=error");
+  await expect(inbox(page)).toContainText("Could not load the gates waiting on you. 503 Service Unavailable");
+  await expect(inbox(page).getByRole("button", { name: "Retry" })).toBeVisible();
+
+  // The waiting list loads and the rejected one fails: the rows, then the error.
+  await page.goto("/?gates=error-rejected");
+  await expect(inbox(page).locator(".inbox-row")).toHaveCount(3);
+  await expect(inbox(page)).toContainText("Could not load the gates rejected in the last 7 days.");
+});

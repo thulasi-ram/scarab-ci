@@ -12,13 +12,14 @@
 // palette (used for deterministic capture); otherwise the stored choices apply.
 // The caller administers acme and globex, so the settings org dropdown has a
 // choice; `?admin_orgs=acme` (any comma-separated list) makes them an admin of
-// those orgs instead.
+// those orgs instead. `?gates=` picks the dashboard inbox's state (mock/gates.ts).
 //
 // The fixtures live in the files beside this one, one per domain; router.ts
 // maps a request to them. This file installs the fetch and EventSource patch.
 import { route } from "./router";
 import { mockLogEvents } from "./rich-runs";
 import { me } from "./identity";
+import { setGateScene } from "./gates";
 
 function urlOf(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
@@ -78,6 +79,8 @@ export function installMock() {
   // Which orgs the caller administers: `?admin_orgs=acme` (default acme and globex).
   const adminOrgs = new URLSearchParams(window.location.search).get("admin_orgs");
   if (adminOrgs) me.admin_orgs = adminOrgs.split(",").filter(Boolean);
+  // The dashboard inbox's state: `?gates=empty|waiting|rejected|error|error-rejected|live`.
+  setGateScene(new URLSearchParams(window.location.search).get("gates"));
 
   const realFetch = window.fetch.bind(window);
   // The last log stream the mock opened failed (see `__scarabMockLogs`

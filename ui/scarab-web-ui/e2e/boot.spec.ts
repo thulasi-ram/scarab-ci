@@ -16,7 +16,7 @@ test("app boots at / and renders the dashboard with no console errors", async ({
   // The dashboard heading — the app actually mounted.
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
-  // The action inbox rendered from the fixture's two suspended runs.
+  // The action inbox rendered from the fixture's waiting gates (src/mock/gates.ts).
   await expect(page.getByText(/Waiting on you/)).toBeVisible();
 
   // The repo list renders real fixture content (cards + rows both count —
