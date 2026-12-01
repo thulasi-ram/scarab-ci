@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use super::state::{DeliveryRow, InMemoryDb};
+use super::{DeliveryRow, InMemoryDb};
 
 #[async_trait]
 impl scarab_forge::ForgeConnectionStore for InMemoryDb {

@@ -44,7 +44,7 @@ shallow-module scarab_server::state
 # the in-memory fake. A trait impl is one block and cannot span files, so each
 # file holds the whole port. Shrinking them means splitting the Db trait, a
 # separate design question.
-long-file crates/scarab-db-postgres/src/db.rs
+long-file crates/scarab-db-postgres/src/db/mod.rs
 long-file crates/scarab-testkit/src/db/store.rs
 
 # Wide directories the owner accepts: grouping the crates or these files
