@@ -1,0 +1,945 @@
+//! The gate and rerun state machine of the Scarab scheduler, as a Stateright
+//! model. Function names follow the scheduler's (`fork_approval_hold`,
+//! `plan_rerun_over`, `fork_run_approval_rearm`, `when_excluded`,
+//! `skipped_by_when`, `admit`, `reconcile_services`); the README maps each one
+//! to its file and line.
+//!
+//! A step set is a `u16` bit mask (bit `i` is step `i`), so a scenario has at
+//! most 16 Steps.
+
+use stateright::{Model, Property};
+
+// ---------------------------------------------------------------- the pipeline
+
+/// What a Step is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// A Step that runs a Pod.
+    Work,
+    /// The Fork Run approval gate (a `manual` gate with an `origin` link of
+    /// kind `fork_run_approval_gate`).
+    ForkGate,
+    /// An Environment approval gate (a `manual` gate the Environment added).
+    EnvGate,
+}
+
+/// One Step of a scenario's pipeline.
+#[derive(Clone, Debug)]
+pub struct StepDef {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub needs: Vec<usize>,
+    /// Indices into the scenario's services.
+    pub uses: Vec<usize>,
+    /// Its `when:` is false: Run creation makes it `Skipped`.
+    pub when_excluded: bool,
+    /// The environment may finish it `Failed` (only Steps marked so, to keep
+    /// the state space small).
+    pub can_fail: bool,
+}
+
+/// Where the Fork Run approval gate comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// Run creation adds it (`add_fork_run_approval_gate`): the scenario's
+    /// Steps have no gate, and the model inserts one in front of the roots.
+    Creator,
+    /// The scenario lists the gate itself: an IR written by another release,
+    /// or by hand, as the engine's own tests do.
+    AsWritten,
+}
+
+#[derive(Clone, Debug)]
+pub struct Scenario {
+    pub name: &'static str,
+    pub steps: Vec<StepDef>,
+    pub services: Vec<&'static str>,
+    pub placement: Placement,
+}
+
+// ---------------------------------------------------------------- the flags
+
+/// One switch per seeded bug. Each puts back the pre-fix branch of the code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Flags {
+    /// Bug 1 (fixed in 5440858e): Run creation puts the gate only in front of
+    /// roots whose `when:` is true, and adds no gate when no root starts.
+    pub bug1_gate_skips_excluded_roots: bool,
+    /// Bug 2a (fixed in 4e8cd19e): no `RerunError::WhenExcluded`; a Rerun of
+    /// a `when:`-excluded Step is accepted.
+    pub bug2a_rerun_excluded_accepted: bool,
+    /// Bug 2b (fixed in 2dde89c7): the Rerun plan re-arms `when:` skips on
+    /// the path from the gate (no `skipped_by_when`).
+    pub bug2b_rerun_rearms_when_skips: bool,
+    /// Bug 3 (fixed in 4e8cd19e): only a `Succeeded` gate re-arms on a Rerun.
+    pub bug3_rearm_only_released_gate: bool,
+    /// Bug 4a (fixed in 3be66bdf): a service's readiness deadline runs from
+    /// its birth, also while the gate holds it.
+    pub bug4a_deadline_runs_while_held: bool,
+    /// Bug 4b (fixed in b15f5015): a release of the gate restarts the
+    /// readiness deadline of every `Starting` service, launched ones
+    /// included.
+    pub bug4b_release_restarts_every_deadline: bool,
+    /// Bug 5 (fixed in 3be66bdf): `reconcile_services` returns early, holding
+    /// every service, while any Fork Run approval gate is not `Succeeded`.
+    pub bug5_hold_all_while_any_gate_unreleased: bool,
+    /// Extra (fixed in a14ca619, not in the ticket): a Fork Run approval gate
+    /// with no mark counts as an Environment approval gate.
+    pub bug6_fork_gate_counts_as_env_gate: bool,
+}
+
+impl Flags {
+    pub fn all() -> Vec<(&'static str, Flags)> {
+        let f = Flags::default;
+        vec![
+            ("1  service starts before release (excluded root ungated)", Flags { bug1_gate_skips_excluded_roots: true, ..f() }),
+            ("2a rerun of an excluded root runs it", Flags { bug2a_rerun_excluded_accepted: true, ..f() }),
+            ("2b rerun below an excluded Step runs it", Flags { bug2b_rerun_rearms_when_skips: true, ..f() }),
+            ("3  partial rerun leaves the gate pending", Flags { bug3_rearm_only_released_gate: true, ..f() }),
+            ("4a deadline runs while held", Flags { bug4a_deadline_runs_while_held: true, ..f() }),
+            ("4b release restarts a launched service's deadline", Flags { bug4b_release_restarts_every_deadline: true, ..f() }),
+            ("5  unreleased gate holds services forever", Flags { bug5_hold_all_while_any_gate_unreleased: true, ..f() }),
+            ("6  fork gate counts as Environment gate (extra)", Flags { bug6_fork_gate_counts_as_env_gate: true, ..f() }),
+        ]
+    }
+}
+
+/// Switches for three gaps the fixed model found (README, "Gaps in the
+/// current code"). Each one, when `false`, withholds the human move that
+/// reaches its gap; it changes no scheduler code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Gaps {
+    /// G1: a Rerun whose plan re-arms no Fork Run approval gate, in a Run
+    /// with such a gate and shared services.
+    pub g1_rerun_rearming_no_gate: bool,
+    /// G2: a Rerun of a `when:`-excluded Step, or of one behind it, while a
+    /// need of the excluded Step has not `Succeeded`.
+    pub g2_rerun_while_excluded_need_unsettled: bool,
+    /// G3: a Retry while a shared service of the current Take is torn down.
+    pub g3_retry_after_teardown: bool,
+    /// G4: a Rerun whose plan re-arms a Fork Run approval gate while a Step
+    /// outside the plan that uses a shared service has not finished or has
+    /// failed (so a Retry can re-arm it).
+    pub g4_rerun_while_other_branch_in_flight: bool,
+}
+
+impl Gaps {
+    pub fn each() -> Vec<(&'static str, Gaps)> {
+        let g = Gaps::default;
+        vec![
+            ("G1", Gaps { g1_rerun_rearming_no_gate: true, ..g() }),
+            ("G2", Gaps { g2_rerun_while_excluded_need_unsettled: true, ..g() }),
+            ("G3", Gaps { g3_retry_after_teardown: true, ..g() }),
+            ("G4", Gaps { g4_rerun_while_other_branch_in_flight: true, ..g() }),
+        ]
+    }
+}
+
+// ---------------------------------------------------------------- the state
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Status {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+impl Status {
+    fn terminal(self) -> bool {
+        matches!(self, Status::Succeeded | Status::Failed | Status::Skipped)
+    }
+}
+
+/// How a gate was released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rule {
+    /// A plain release: the first approval of someone with write.
+    Plain,
+    /// The Environment's approval rules.
+    Environment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StepRow {
+    pub status: Status,
+    /// Ghost: the Take this Step was last armed in (creation or a Rerun; a
+    /// Retry stays in the Step's Take).
+    pub armed_take: u8,
+    /// A gate `Skipped` by `settle_unneeded_gates` ("no longer needed").
+    pub unneeded: bool,
+    /// Ghost: the Take of this gate's latest release.
+    pub released_in: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Phase {
+    /// No row for the current Take.
+    Unborn,
+    /// `Starting`, no handle: born, not launched.
+    Born,
+    /// `Starting` with a handle: launched, not ready.
+    Launched,
+    Ready,
+    Failed,
+    TornDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SvcRow {
+    pub phase: Phase,
+    /// What the scheduler's readiness deadline has counted (ticks).
+    pub clock: u8,
+    /// Ghost: ticks since the service could start (the hold let it go).
+    pub startable: u8,
+    /// Ghost: the Take this generation was born for.
+    pub armed_take: u8,
+}
+
+/// Ghost bits: a violation seen on a transition.
+pub mod ghost {
+    pub const STEP_BEFORE_RELEASE: u16 = 1 << 0;
+    pub const SVC_BEFORE_RELEASE: u16 = 1 << 1;
+    pub const EXCLUDED_RAN: u16 = 1 << 2;
+    pub const STAND_IN: u16 = 1 << 3;
+    pub const FAILED_EARLY: u16 = 1 << 4;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct State {
+    pub steps: Vec<StepRow>,
+    pub svcs: Vec<SvcRow>,
+    /// The Take, from the event log: each `RunRerunRequested` starts one.
+    pub take: u8,
+    pub reruns: u8,
+    pub retries: u8,
+    pub ghost: u16,
+    /// Ghost: the latest Rerun stopped partway; a human is expected to repeat
+    /// it.
+    pub partial: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// The scheduler's admission pass (`admit`).
+    Admit,
+    /// The scheduler's services pass (`reconcile_services`).
+    ReconcileServices,
+    /// A Running Step's Pod ends.
+    Finish(usize, bool),
+    /// A waiting gate is approved (`approve_gate` / `release_gate`).
+    Release(usize),
+    Reject(usize),
+    /// `gate_expires_after` passed.
+    Expire(usize),
+    ServiceReady(usize),
+    /// One tick of wall-clock time.
+    TimePasses,
+    /// A human Rerun (`rerun_step_widened`).
+    Rerun(usize),
+    /// A Rerun that stops after re-arming the gate (a crash, a lost
+    /// connection) and before re-arming the rest.
+    RerunPartial(usize),
+    /// A human Retry of a Failed Step (`retry_step_widened`).
+    Retry(usize),
+}
+
+impl Action {
+    fn is_human(self) -> bool {
+        matches!(self, Action::Rerun(_) | Action::RerunPartial(_) | Action::Retry(_))
+    }
+}
+
+// ---------------------------------------------------------------- the model
+
+#[derive(Clone, Debug)]
+pub struct GateModel {
+    pub scenario: &'static str,
+    /// The IR the Run was created with (the flags applied).
+    pub ir: Vec<StepDef>,
+    /// The IR the fixed creator writes: what "behind the gate" means.
+    pub intended: Vec<StepDef>,
+    pub services: Vec<&'static str>,
+    pub flags: Flags,
+    pub max_reruns: u8,
+    pub max_retries: u8,
+    /// Readiness timeout, ticks: a service fails once its clock passes it.
+    pub deadline: u8,
+    /// Human moves that reach a gap in the fixed code. All off by default, so
+    /// the fixed model passes; the README reports each one turned on.
+    pub gaps: Gaps,
+}
+
+fn bit(i: usize) -> u16 {
+    1 << i
+}
+
+fn members(mask: u16) -> impl Iterator<Item = usize> {
+    (0..16).filter(move |i| mask & bit(*i) != 0)
+}
+
+/// `add_fork_run_approval_gate`: one gate, first, in the `needs` of every
+/// root. With `skip_excluded` (bug 1) only roots whose `when:` is true, and no
+/// gate when none is.
+fn add_fork_run_approval_gate(steps: &[StepDef], skip_excluded: bool) -> Vec<StepDef> {
+    let roots: Vec<usize> = (0..steps.len())
+        .filter(|&i| steps[i].needs.is_empty() && !(skip_excluded && steps[i].when_excluded))
+        .collect();
+    if roots.is_empty() {
+        return steps.to_vec();
+    }
+    let mut out = vec![StepDef {
+        name: "fork-run-approval",
+        kind: Kind::ForkGate,
+        needs: vec![],
+        uses: vec![],
+        when_excluded: false,
+        can_fail: false,
+    }];
+    for (i, s) in steps.iter().enumerate() {
+        let mut s = s.clone();
+        s.needs = s.needs.iter().map(|n| n + 1).collect();
+        if roots.contains(&i) {
+            s.needs.push(0);
+        }
+        out.push(s);
+    }
+    out
+}
+
+impl GateModel {
+    pub fn new(scenario: &Scenario, flags: Flags) -> Self {
+        let (ir, intended) = match scenario.placement {
+            Placement::Creator => (
+                add_fork_run_approval_gate(&scenario.steps, flags.bug1_gate_skips_excluded_roots),
+                add_fork_run_approval_gate(&scenario.steps, false),
+            ),
+            Placement::AsWritten => (scenario.steps.clone(), scenario.steps.clone()),
+        };
+        GateModel {
+            scenario: scenario.name,
+            ir,
+            intended,
+            services: scenario.services.clone(),
+            flags,
+            max_reruns: 2,
+            max_retries: 1,
+            deadline: 1,
+            gaps: Gaps::default(),
+        }
+    }
+
+    fn n(&self) -> usize {
+        self.ir.len()
+    }
+
+    fn is_gate(&self, i: usize) -> bool {
+        self.ir[i].kind != Kind::Work
+    }
+
+    fn fork_gates(&self) -> u16 {
+        (0..self.n())
+            .filter(|&i| self.ir[i].kind == Kind::ForkGate)
+            .fold(0, |m, i| m | bit(i))
+    }
+
+    /// Transitive `needs` of `i` in `steps`, `i` left out.
+    fn upstream_in(steps: &[StepDef], i: usize) -> u16 {
+        let mut seen = 0u16;
+        let mut stack: Vec<usize> = steps[i].needs.clone();
+        while let Some(j) = stack.pop() {
+            if seen & bit(j) != 0 {
+                continue;
+            }
+            seen |= bit(j);
+            stack.extend(steps[j].needs.iter().copied());
+        }
+        seen
+    }
+
+    /// `invalidation_set`: `i` and every Step downstream of it.
+    fn cascade(&self, i: usize) -> u16 {
+        let mut set = bit(i);
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (j, s) in self.ir.iter().enumerate() {
+                if set & bit(j) == 0 && s.needs.iter().any(|n| set & bit(*n) != 0) {
+                    set |= bit(j);
+                    changed = true;
+                }
+            }
+        }
+        set
+    }
+
+    /// Whether the scheduler and the approve route count gate `i` as an
+    /// Environment approval gate (`gate_settings`,
+    /// `counts_as_environment_approval_gate`).
+    fn counts_as_env_gate(&self, i: usize) -> bool {
+        match self.ir[i].kind {
+            Kind::EnvGate => true,
+            Kind::ForkGate => self.flags.bug6_fork_gate_counts_as_env_gate,
+            Kind::Work => false,
+        }
+    }
+
+    /// The fork gates the fixed creator puts upstream of Step `i`: what a
+    /// release must cover before `i` starts.
+    fn intended_gates_of_step(&self, i: usize) -> u16 {
+        Self::upstream_in(&self.intended, i) & self.fork_gates()
+    }
+
+    /// The fork gates a service must wait for: those upstream of every Step
+    /// that uses it (each must be behind one), or every fork gate for a
+    /// service no Step uses. Zero when some user is outside every gate.
+    fn intended_gates_of_svc(&self, s: usize) -> u16 {
+        let users: Vec<usize> = (0..self.n())
+            .filter(|&i| self.intended[i].kind == Kind::Work && self.intended[i].uses.contains(&s))
+            .collect();
+        if users.is_empty() {
+            return self.fork_gates();
+        }
+        let mut gates = 0u16;
+        for u in users {
+            let g = self.intended_gates_of_step(u);
+            if g == 0 {
+                return 0;
+            }
+            gates |= g;
+        }
+        gates
+    }
+
+    fn released_since(st: &State, gates: u16, take: u8) -> bool {
+        members(gates).all(|g| st.steps[g].released_in.is_some_and(|t| t >= take))
+    }
+
+    // ------------------------------------------------------------ the hold
+
+    /// `fork_approval_hold` (services.rs): the services not to birth or launch
+    /// yet. A service may start once a Step that uses it may run (every fork
+    /// gate upstream of it `Succeeded`); a gate's own `uses:` starts nothing;
+    /// a service no Step uses waits for every gate. Bug 5 puts back the early
+    /// return: everything held while any gate is not `Succeeded`.
+    fn fork_approval_hold(&self, st: &State) -> u16 {
+        let gates = self.fork_gates();
+        if gates == 0 {
+            return 0;
+        }
+        let released = |g: usize| st.steps[g].status == Status::Succeeded;
+        let all_released = members(gates).all(released);
+        if self.flags.bug5_hold_all_while_any_gate_unreleased {
+            return if all_released { 0 } else { (1u16 << self.services.len()) - 1 };
+        }
+        let mut used = 0u16;
+        let mut runnable = 0u16;
+        for i in 0..self.n() {
+            if self.is_gate(i) {
+                continue;
+            }
+            let up = Self::upstream_in(&self.ir, i) & gates;
+            let may_run = members(up).all(released);
+            for &s in &self.ir[i].uses {
+                used |= bit(s);
+                if may_run {
+                    runnable |= bit(s);
+                }
+            }
+        }
+        let mut held = 0u16;
+        for s in 0..self.services.len() {
+            let startable = runnable & bit(s) != 0 || (used & bit(s) == 0 && all_released);
+            if !startable {
+                held |= bit(s);
+            }
+        }
+        held
+    }
+
+    // ------------------------------------------------------------ admission
+
+    /// `admit` (admit.rs) with `settle_unneeded_gates` and the gate pre-pass
+    /// (gates.rs). Promotion and launch are one move here (Pending to
+    /// Running).
+    fn admit(&self, st: &mut State) {
+        let n = self.n();
+        // settle_unneeded_gates
+        let run_has_failure = st.steps.iter().any(|r| r.status == Status::Failed);
+        for g in (0..n).filter(|&g| self.is_gate(g)) {
+            let deps: Vec<usize> = (0..n).filter(|&d| self.ir[d].needs.contains(&g)).collect();
+            if deps.is_empty() {
+                continue;
+            }
+            let all_finished = deps.iter().all(|&d| st.steps[d].status.terminal());
+            match st.steps[g].status {
+                Status::Pending if all_finished && run_has_failure => {
+                    st.steps[g].status = Status::Skipped;
+                    st.steps[g].unneeded = true;
+                }
+                Status::Skipped if !all_finished && st.steps[g].unneeded => {
+                    st.steps[g].status = Status::Pending;
+                    st.steps[g].unneeded = false;
+                }
+                _ => {}
+            }
+        }
+        let snapshot: Vec<Status> = st.steps.iter().map(|r| r.status).collect();
+        let deps_satisfied = |i: usize| self.ir[i].needs.iter().all(|&d| snapshot[d] == Status::Succeeded);
+        let dep_dead = |i: usize| {
+            self.ir[i]
+                .needs
+                .iter()
+                .any(|&d| snapshot[d].terminal() && snapshot[d] != Status::Succeeded)
+        };
+        // Gate pre-pass: a gate behind a dead need is Skipped.
+        for g in (0..n).filter(|&g| self.is_gate(g)) {
+            if snapshot[g] == Status::Pending && dep_dead(g) {
+                st.steps[g].status = Status::Skipped;
+                st.steps[g].unneeded = false;
+            }
+        }
+        for i in (0..n).filter(|&i| !self.is_gate(i)) {
+            if snapshot[i] != Status::Pending {
+                continue;
+            }
+            if deps_satisfied(i) {
+                let uses = &self.ir[i].uses;
+                if uses.iter().any(|&s| st.svcs[s].phase == Phase::Failed) {
+                    st.steps[i].status = Status::Failed;
+                    continue;
+                }
+                if !uses.iter().all(|&s| st.svcs[s].phase == Phase::Ready) {
+                    continue; // the readiness hold
+                }
+                // Ghost checks on a start.
+                let gates = self.intended_gates_of_step(i);
+                if !Self::released_since(st, gates, st.steps[i].armed_take) {
+                    st.ghost |= ghost::STEP_BEFORE_RELEASE;
+                }
+                if self.ir[i].when_excluded {
+                    st.ghost |= ghost::EXCLUDED_RAN;
+                }
+                st.steps[i].status = Status::Running;
+            } else if dep_dead(i) {
+                st.steps[i].status = Status::Skipped;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ services
+
+    /// `reconcile_services_as_leader` (services.rs): teardown of a terminal
+    /// Run, then birth, launch and the readiness deadline of the current
+    /// Take's services.
+    fn reconcile_services(&self, st: &mut State) {
+        if st.steps.iter().all(|r| r.status.terminal()) {
+            for s in st.svcs.iter_mut() {
+                if !matches!(s.phase, Phase::Failed | Phase::TornDown | Phase::Unborn) {
+                    s.phase = Phase::TornDown;
+                }
+            }
+            return;
+        }
+        let held = self.fork_approval_hold(st);
+        for s in 0..self.services.len() {
+            let is_held = held & bit(s) != 0;
+            let row = st.svcs[s];
+            match row.phase {
+                Phase::Unborn | Phase::Born if !is_held => {
+                    let gates = self.intended_gates_of_svc(s);
+                    if !Self::released_since(st, gates, row.armed_take) {
+                        st.ghost |= ghost::SVC_BEFORE_RELEASE;
+                    }
+                    if row.phase == Phase::Unborn {
+                        st.svcs[s].clock = 0;
+                        st.svcs[s].startable = 0;
+                    }
+                    st.svcs[s].phase = Phase::Launched;
+                }
+                _ => {}
+            }
+            // The readiness deadline, polled in the same pass as the launch.
+            if st.svcs[s].phase == Phase::Launched && st.svcs[s].clock > self.deadline {
+                if st.svcs[s].startable <= self.deadline {
+                    st.ghost |= ghost::FAILED_EARLY;
+                }
+                st.svcs[s].phase = Phase::Failed;
+            }
+        }
+    }
+
+    /// One tick of time for every `Starting` service. The fixed scheduler's
+    /// deadline runs from the birth or, for a service the gate held, from
+    /// the release that let it start (`service_clock_start`): a held service's
+    /// clock does not move. Bug 4a moves it from birth.
+    fn time_passes(&self, st: &mut State) {
+        let held = self.fork_approval_hold(st);
+        let cap = self.deadline + 2;
+        for s in 0..self.services.len() {
+            let is_held = held & bit(s) != 0;
+            let row = &mut st.svcs[s];
+            let (clock, startable) = match row.phase {
+                Phase::Launched => (true, true),
+                Phase::Born => (!is_held || self.flags.bug4a_deadline_runs_while_held, !is_held),
+                _ => (false, false),
+            };
+            if clock {
+                row.clock = (row.clock + 1).min(cap);
+            }
+            if startable {
+                row.startable = (row.startable + 1).min(cap);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ gates
+
+    fn gate_waiting(&self, st: &State, g: usize) -> bool {
+        self.is_gate(g)
+            && st.steps[g].status == Status::Pending
+            && self.ir[g].needs.iter().all(|&d| st.steps[d].status == Status::Succeeded)
+    }
+
+    fn release(&self, st: &mut State, g: usize) {
+        let rule = if self.counts_as_env_gate(g) { Rule::Environment } else { Rule::Plain };
+        let expected = match self.ir[g].kind {
+            Kind::EnvGate => Rule::Environment,
+            _ => Rule::Plain,
+        };
+        if rule != expected {
+            st.ghost |= ghost::STAND_IN;
+        }
+        st.steps[g].status = Status::Succeeded;
+        st.steps[g].released_in = Some(st.take);
+        if self.ir[g].kind == Kind::ForkGate && self.flags.bug4b_release_restarts_every_deadline {
+            for s in st.svcs.iter_mut() {
+                if matches!(s.phase, Phase::Born | Phase::Launched) {
+                    s.clock = 0;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ rerun
+
+    /// `when_excluded` (rerun.rs): a non-gate Step, `Skipped`, every need
+    /// `Succeeded`. Read from statuses, as the code does.
+    fn when_excluded(&self, st: &State, i: usize) -> bool {
+        !self.is_gate(i)
+            && st.steps[i].status == Status::Skipped
+            && self.ir[i].needs.iter().all(|&d| st.steps[d].status == Status::Succeeded)
+    }
+
+    /// `skipped_by_when` (rerun.rs).
+    fn skipped_by_when(&self, st: &State) -> u16 {
+        let mut out = 0u16;
+        for e in (0..self.n()).filter(|&e| self.when_excluded(st, e)) {
+            for d in members(self.cascade(e)) {
+                if st.steps[d].status == Status::Skipped {
+                    out |= bit(d);
+                }
+            }
+        }
+        out
+    }
+
+    /// `fork_run_approval_rearm` (rerun.rs): each gate upstream of `base`, and
+    /// every Step both below such a gate and upstream of `base`.
+    fn fork_run_approval_rearm(&self, gates: u16, base: u16) -> u16 {
+        let mut upstream = 0u16;
+        for b in members(base) {
+            upstream |= Self::upstream_in(&self.ir, b);
+        }
+        upstream &= !base;
+        let mut rearm = 0u16;
+        for g in members(gates & upstream) {
+            rearm |= upstream & self.cascade(g);
+        }
+        rearm
+    }
+
+    /// `plan_rerun_over` (rerun.rs), less the snapshot widening: the set a
+    /// Rerun (`rearm_fork_gates`) or a Retry re-arms.
+    fn plan_rerun_over(&self, st: &State, target: usize, rearm_fork_gates: bool) -> u16 {
+        let base = self.cascade(target);
+        let mut invalid = base;
+        let fork_gates = if rearm_fork_gates { self.fork_gates() } else { 0 };
+        // Bug 3: only a released gate re-arms.
+        let rearmable = if self.flags.bug3_rearm_only_released_gate {
+            members(fork_gates)
+                .filter(|&g| st.steps[g].status == Status::Succeeded)
+                .fold(0, |m, g| m | bit(g))
+        } else {
+            fork_gates
+        };
+        if self.flags.bug2b_rerun_rearms_when_skips {
+            invalid |= self.fork_run_approval_rearm(rearmable, invalid);
+            return invalid;
+        }
+        let stays_skipped = if fork_gates == 0 { 0 } else { self.skipped_by_when(st) };
+        invalid &= !stays_skipped | bit(target);
+        let behind_skipped = members(stays_skipped).fold(0, |m, e| m | self.cascade(e));
+        let can_run = invalid & !behind_skipped;
+        let fork_rearm = self.fork_run_approval_rearm(rearmable, can_run) & !stays_skipped;
+        invalid | fork_rearm
+    }
+
+    /// `blocking_dep` (rerun.rs): every need `Succeeded` or `Skipped`.
+    fn needs_settled(&self, st: &State, i: usize) -> bool {
+        self.ir[i]
+            .needs
+            .iter()
+            .all(|&d| matches!(st.steps[d].status, Status::Succeeded | Status::Skipped))
+    }
+
+    /// Whether a Rerun of `t` is accepted (`rerun_step_widened`'s checks).
+    /// The model only reruns a terminal Step.
+    fn rerun_allowed(&self, st: &State, t: usize) -> bool {
+        if self.is_gate(t) || !st.steps[t].status.terminal() || st.reruns >= self.max_reruns {
+            return false;
+        }
+        if !self.needs_settled(st, t) {
+            return false;
+        }
+        if self.fork_gates() != 0
+            && self.when_excluded(st, t)
+            && !self.flags.bug2a_rerun_excluded_accepted
+        {
+            return false; // RerunError::WhenExcluded
+        }
+        for e in (0..self.n()).filter(|&e| self.ir[e].when_excluded) {
+            let below = self.cascade(e);
+            if below & bit(t) == 0 {
+                continue;
+            }
+            let need_unsettled = self.ir[e]
+                .needs
+                .iter()
+                .any(|&d| st.steps[d].status != Status::Succeeded);
+            if need_unsettled && !self.gaps.g2_rerun_while_excluded_need_unsettled {
+                return false;
+            }
+        }
+        let gates = self.fork_gates();
+        let plan = self.plan_rerun_over(st, t, true);
+        if gates != 0
+            && !self.services.is_empty()
+            && plan & gates == 0
+            && !self.gaps.g1_rerun_rearming_no_gate
+        {
+            return false;
+        }
+        let in_flight_outside = (0..self.n()).any(|i| {
+            !self.is_gate(i)
+                && plan & bit(i) == 0
+                && !self.ir[i].uses.is_empty()
+                && !matches!(st.steps[i].status, Status::Succeeded | Status::Skipped)
+        });
+        if plan & gates != 0 && in_flight_outside && !self.gaps.g4_rerun_while_other_branch_in_flight {
+            return false;
+        }
+        true
+    }
+
+    /// Whether a Retry of `t` is offered: `retry_step_widened`'s checks, and
+    /// the G3 switch.
+    fn retry_allowed(&self, st: &State, t: usize) -> bool {
+        if self.is_gate(t)
+            || st.steps[t].status != Status::Failed
+            || st.retries >= self.max_retries
+            || !self.needs_settled(st, t)
+        {
+            return false;
+        }
+        let torn_down = st.svcs.iter().any(|s| s.phase == Phase::TornDown);
+        !torn_down || self.gaps.g3_retry_after_teardown
+    }
+
+    /// `rerun_step_widened`: the Take boundary, the early re-arm of the fork
+    /// gates in the plan, the next Take's services, then the rest of the set.
+    /// `partial` stops after the early re-arm.
+    fn rerun(&self, st: &mut State, t: usize, partial: bool) {
+        let invalid = self.plan_rerun_over(st, t, true);
+        st.take += 1;
+        st.reruns += 1;
+        st.partial = partial;
+        for g in members(invalid & self.fork_gates()) {
+            if st.steps[g].status.terminal() {
+                st.steps[g].status = Status::Pending;
+                st.steps[g].unneeded = false;
+                st.steps[g].armed_take = st.take;
+            }
+        }
+        if partial {
+            return;
+        }
+        // A new generation only when the current one has rows.
+        // (With none, the unborn rows still belong to the new Take.)
+        let born = st.svcs.iter().any(|s| s.phase != Phase::Unborn);
+        for s in st.svcs.iter_mut() {
+            let phase = if born { Phase::Born } else { Phase::Unborn };
+            *s = SvcRow { phase, clock: 0, startable: 0, armed_take: st.take };
+        }
+        for i in members(invalid) {
+            st.steps[i].status = Status::Pending;
+            st.steps[i].unneeded = false;
+            st.steps[i].armed_take = st.take;
+        }
+    }
+
+    /// `retry_step_widened`: re-arm the cascade within the Take.
+    fn retry(&self, st: &mut State, t: usize) {
+        let invalid = self.plan_rerun_over(st, t, false);
+        st.retries += 1;
+        for i in members(invalid) {
+            st.steps[i].status = Status::Pending;
+            st.steps[i].unneeded = false;
+        }
+    }
+
+    fn run_terminal(st: &State) -> bool {
+        st.steps.iter().all(|r| r.status.terminal())
+    }
+
+    /// Whether the Run can still move without a human Rerun or Retry.
+    pub fn can_progress(&self, st: &State) -> bool {
+        let mut acts = Vec::new();
+        self.actions(st, &mut acts);
+        acts.into_iter().any(|a| !a.is_human())
+    }
+}
+
+impl Model for GateModel {
+    type State = State;
+    type Action = Action;
+
+    fn init_states(&self) -> Vec<State> {
+        let steps = self
+            .ir
+            .iter()
+            .map(|s| StepRow {
+                status: if s.when_excluded { Status::Skipped } else { Status::Pending },
+                armed_take: 1,
+                unneeded: false,
+                released_in: None,
+            })
+            .collect();
+        let svcs = self
+            .services
+            .iter()
+            .map(|_| SvcRow { phase: Phase::Unborn, clock: 0, startable: 0, armed_take: 1 })
+            .collect();
+        vec![State { steps, svcs, take: 1, reruns: 0, retries: 0, ghost: 0, partial: false }]
+    }
+
+    fn actions(&self, st: &State, out: &mut Vec<Action>) {
+        // Scheduler passes: offered only when they change something.
+        for a in [Action::Admit, Action::ReconcileServices, Action::TimePasses] {
+            if a == Action::TimePasses
+                && st.svcs.iter().any(|s| s.phase == Phase::Launched && s.clock > self.deadline)
+            {
+                continue; // the scheduler polls before more time passes
+            }
+            if self.next_state(st, a).is_some_and(|n| &n != st) {
+                out.push(a);
+            }
+        }
+        for i in 0..self.n() {
+            if st.steps[i].status == Status::Running {
+                out.push(Action::Finish(i, true));
+                if self.ir[i].can_fail {
+                    out.push(Action::Finish(i, false));
+                }
+            }
+            if self.gate_waiting(st, i) {
+                out.push(Action::Release(i));
+                out.push(Action::Reject(i));
+                if self.ir[i].kind == Kind::ForkGate {
+                    out.push(Action::Expire(i));
+                }
+            }
+            if self.rerun_allowed(st, i) {
+                out.push(Action::Rerun(i));
+                if self.fork_gates() != 0 {
+                    out.push(Action::RerunPartial(i));
+                }
+            }
+            if self.retry_allowed(st, i) {
+                out.push(Action::Retry(i));
+            }
+        }
+        for s in 0..self.services.len() {
+            if st.svcs[s].phase == Phase::Launched {
+                out.push(Action::ServiceReady(s));
+            }
+        }
+    }
+
+    fn next_state(&self, last: &State, action: Action) -> Option<State> {
+        let mut st = last.clone();
+        match action {
+            Action::Admit => self.admit(&mut st),
+            Action::ReconcileServices => self.reconcile_services(&mut st),
+            Action::TimePasses => self.time_passes(&mut st),
+            Action::Finish(i, ok) => {
+                st.steps[i].status = if ok { Status::Succeeded } else { Status::Failed };
+            }
+            Action::Release(g) => self.release(&mut st, g),
+            Action::Reject(g) | Action::Expire(g) => st.steps[g].status = Status::Failed,
+            Action::ServiceReady(s) => st.svcs[s].phase = Phase::Ready,
+            Action::Rerun(t) => self.rerun(&mut st, t, false),
+            Action::RerunPartial(t) => self.rerun(&mut st, t, true),
+            Action::Retry(t) => self.retry(&mut st, t),
+        }
+        Some(st)
+    }
+
+    fn format_action(&self, a: &Action) -> String {
+        let name = |i: usize| self.ir[i].name;
+        match *a {
+            Action::Finish(i, ok) => format!("Finish({}, {})", name(i), if ok { "ok" } else { "fail" }),
+            Action::Release(i) => format!("Release({})", name(i)),
+            Action::Reject(i) => format!("Reject({})", name(i)),
+            Action::Expire(i) => format!("Expire({})", name(i)),
+            Action::ServiceReady(s) => format!("ServiceReady({})", self.services[s]),
+            Action::Rerun(i) => format!("Rerun({})", name(i)),
+            Action::RerunPartial(i) => format!("RerunPartial({})", name(i)),
+            Action::Retry(i) => format!("Retry({})", name(i)),
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            // The ticket's invariants.
+            Property::always("P1 no Step starts before a fork-gate release in its Take", |_: &GateModel, s: &State| {
+                s.ghost & ghost::STEP_BEFORE_RELEASE == 0
+            }),
+            Property::always("P2 no shared service launches before a fork-gate release in its Take", |_: &GateModel, s: &State| {
+                s.ghost & ghost::SVC_BEFORE_RELEASE == 0
+            }),
+            Property::always("P3 a fork gate and an Environment gate never stand in for each other", |_: &GateModel, s: &State| {
+                s.ghost & ghost::STAND_IN == 0
+            }),
+            // A Run whose latest Rerun stopped partway is exempt: repeating
+            // the Rerun is the expected recovery.
+            Property::always("P4 no Run hangs (non-terminal, nothing but a human can move it)", |m: &GateModel, s: &State| {
+                GateModel::run_terminal(s) || m.can_progress(s) || s.partial
+            }),
+            // Added for the seeded bugs.
+            Property::always("P5 a when:-excluded Step never runs", |_: &GateModel, s: &State| {
+                s.ghost & ghost::EXCLUDED_RAN == 0
+            }),
+            Property::always("P6 a readiness timeout counts only time the service could start", |_: &GateModel, s: &State| {
+                s.ghost & ghost::FAILED_EARLY == 0
+            }),
+            Property::always("P7 a launched service fails within its deadline", |m: &GateModel, s: &State| {
+                s.svcs
+                    .iter()
+                    .all(|v| v.phase != Phase::Launched || v.startable <= m.deadline + 1)
+            }),
+        ]
+    }
+}
