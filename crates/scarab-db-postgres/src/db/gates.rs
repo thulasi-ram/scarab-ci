@@ -234,6 +234,7 @@ impl GateStore for PostgresDb {
              JOIN attempts a ON a.run_id = s.run_id AND a.step_id = s.step_id
              WHERE s.status = 'pending'
                AND s.gate_kind IS NOT NULL
+               AND r.status IN ('running', 'suspended')
                AND r.tenant_org IS NOT NULL AND r.tenant_project IS NOT NULL
                AND ($1::text IS NULL OR r.tenant_org = $1)
                AND {running}

@@ -1127,8 +1127,9 @@ pub trait GateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<crate::PendingGateWait>, DbError>;
 
-    /// The open waits of gates in tenanted Runs, in org `org` when given:
-    /// the gate `Pending`, its last Attempt `Running`. Newest wait first (by
+    /// The open waits of gates in tenanted Runs that are `Running` or
+    /// `Suspended`, in org `org` when given: the gate `Pending`, its last
+    /// Attempt `Running`. Newest wait first (by
     /// `started_at`, then run id, then step id), at most `limit`.
     async fn open_gate_waits(
         &self,

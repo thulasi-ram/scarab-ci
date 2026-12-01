@@ -157,8 +157,8 @@ pub struct DelegationTrailDto {
     /// plugin made it for the person.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_installation: Option<String>,
-    /// That installation's name; `null` once the plugin was removed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// That installation's name: `null` once the plugin was removed, and
+    /// when no plugin made the write.
     pub plugin_name: Option<String>,
 }
 

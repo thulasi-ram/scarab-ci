@@ -7,7 +7,7 @@
 //! Hermetic: the in-memory stores, a `FakeForge` and a `FakeExecutor` (the
 //! external ports), the real router, engine and authorization. bob is a
 //! Member of `acme/web` and a Viewer of `acme/docs`, and holds nothing in
-//! `acme/secret` or in the org `globex`.
+//! `acme/secret` or in the org `globex`. amy owns `acme`.
 
 use std::sync::Arc;
 
@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 
 use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
-use scarab_engine::{Clock, DelegationTrail, RunId, RunStatus, Scheduler, StepId};
+use scarab_engine::{
+    Attempt, AttemptId, AttemptOutcome, Clock, DelegationTrail, DeployContext, RunId, RunStatus,
+    Scheduler, StepId, Timestamp,
+};
 use scarab_forge::RepoRef;
 use scarab_identity::{ApiTokenStore, PrincipalToken, PrincipalTokenKind, Role, Scope};
 use scarab_project::EnvironmentProjectEligibility;
@@ -80,6 +83,7 @@ async fn world() -> World {
         Role::Viewer,
     )
     .await;
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     World { h, governance }
 }
 
@@ -363,6 +367,7 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     assert_eq!(g["via"]["token_id"], "tok-ci", "{g}");
     assert_eq!(g["via"]["token_name"], "ci-bot", "{g}");
     assert!(g["via"].get("plugin_installation").is_none(), "{g}");
+    assert!(g["via"]["plugin_name"].is_null(), "{g}");
 
     // Nine days back: the plugin's rejection too, the newest agent one
     // still the token's.
@@ -389,7 +394,7 @@ async fn the_rejected_list_says_who_rejected_each_gate_and_through_what() {
     assert_eq!(g["via"]["plugin_installation"], "inst-removed", "{g}");
     assert_eq!(g["via"]["oauth_client"], "claude.ai", "{g}");
     assert!(
-        g["via"].get("plugin_name").is_none(),
+        g["via"]["plugin_name"].is_null(),
         "a removed plugin has no name: {g}"
     );
     assert!(!run_ids(&page).contains(&secret.0), "{page}");
@@ -475,4 +480,94 @@ async fn a_token_limited_to_run_read_reads_both_lists() {
             .await;
     assert_eq!(st, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 0, "{page}");
+}
+
+/// A Fork Run approval gate lists as `fork_approval` with the pull
+/// request's author, even in a Run an Environment governs: it is never an
+/// Environment approval gate.
+#[tokio::test]
+async fn a_fork_run_approval_gate_lists_with_the_fork_s_author() {
+    let w = world().await;
+    let db = w.h.db.as_ref();
+    let run = RunId("r-fork".into());
+    let gate = StepId("fork-approval".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    db.set_run_tenant(&run, "acme", "web").await.unwrap();
+    db.allocate_run_number(&run, "acme", "web").await.unwrap();
+    db.set_run_pipeline(&run, "ci").await.unwrap();
+    db.set_run_trigger_title(&run, "Add a feature")
+        .await
+        .unwrap();
+    db.set_run_origin(
+        &run,
+        "pull_request",
+        Some("mallory"),
+        Some("refs/pull/7/head"),
+        None,
+        Some(7),
+        Some("main"),
+        Some("feature"),
+    )
+    .await
+    .unwrap();
+    db.set_run_deploy_context(
+        &run,
+        &DeployContext {
+            org: "acme".into(),
+            project: "web".into(),
+            environment: "prod".into(),
+            git_ref: "refs/pull/7/head".into(),
+            locked_out: false,
+        },
+    )
+    .await
+    .unwrap();
+    db.store_run_ir(
+        &run,
+        &json!({ "ir_version": 1, "steps": [
+            { "id": "fork-approval", "gate": "manual",
+              "origin": [{ "kind": "fork_run_approval_gate", "name": "all", "content_hash": "" }] },
+        ]}),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(&run, &gate, None, &[], Timestamp(0))
+        .await
+        .unwrap();
+    db.set_step_gate(&run, &gate, "manual", None).await.unwrap();
+    let now = w.h.now().await;
+    db.record_attempt(
+        &run,
+        &gate,
+        &Attempt {
+            id: AttemptId("a1".into()),
+            started_at: Timestamp(now),
+            failure: None,
+            failure_detail: None,
+            outcome: AttemptOutcome::Running,
+        },
+    )
+    .await
+    .unwrap();
+    db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+        .await
+        .unwrap();
+    db.record_transition(&run, RunStatus::Running, RunStatus::Suspended)
+        .await
+        .unwrap();
+
+    let bob = w.h.browser_session(scoped("bob")).await;
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    let g = row(&page, &run);
+    assert_eq!(g["kind"], "fork_approval", "{g}");
+    assert_eq!(g["fork_author"], "mallory", "{g}");
+    assert_eq!(g["run_title"], "Add a feature", "{g}");
+    assert_eq!(g["pipeline"], "ci", "{g}");
+    assert_eq!(g["reached_at"], now, "{g}");
+    assert_eq!(g["can_act"], true, "{g}");
+    assert_eq!(
+        g["approvals"],
+        json!({ "given": 0, "needed": 1, "by_viewer": false })
+    );
 }

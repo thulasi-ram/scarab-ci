@@ -1,6 +1,6 @@
 //! The two reads behind the dashboard's gate lists (git-bug ffedf7e), the
 //! same in both stores: `open_gate_waits` (pending gate steps with an open
-//! wait, newest first) and `gate_failures_since` (failed gate verdicts in a
+//! wait in a Run still going, newest first) and `gate_failures_since` (failed gate verdicts in a
 //! window, newest first, with who failed each and its DelegationTrail), each
 //! with the Run's label, tenanted Runs only.
 
@@ -104,6 +104,18 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
         .unwrap();
     gate(db, &other, "approve", "manual", Some(10)).await;
     gate(db, &loose, "approve", "manual", Some(40)).await;
+    // A Run that ended with its gate's wait still open waits on nobody.
+    let ended = RunId("r-ended".into());
+    labelled_run(db, &ended, "acme", "web").await;
+    gate(db, &ended, "approve", "manual", Some(25)).await;
+    for run in [&web, &other, &loose, &ended] {
+        db.record_transition(run, RunStatus::Pending, RunStatus::Running)
+            .await
+            .unwrap();
+    }
+    db.record_transition(&ended, RunStatus::Running, RunStatus::Failed)
+        .await
+        .unwrap();
 
     let waits = db.open_gate_waits(None, 10).await.unwrap();
     let got: Vec<(&str, &str, &str, i64)> = waits

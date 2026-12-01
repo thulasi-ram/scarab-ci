@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::GateStore;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, DbError, EventKind, RunId, StepId, StepStatus, Timestamp,
+    Attempt, AttemptId, AttemptOutcome, DbError, EventKind, RunId, RunStatus, StepId, StepStatus,
+    Timestamp,
 };
 
 use super::{attempt_number, attempt_order_key, InMemoryDb, InMemoryState};
@@ -187,6 +188,12 @@ impl InMemoryState {
             let (Some(kind), Some(StepStatus::Pending)) = (&rec.gate_kind, rec.status) else {
                 continue;
             };
+            if !matches!(
+                self.runs.get(run),
+                Some(RunStatus::Running | RunStatus::Suspended)
+            ) {
+                continue;
+            }
             let Some(label) = self.gate_run_label(run) else {
                 continue;
             };
