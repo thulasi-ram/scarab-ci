@@ -1,44 +1,13 @@
-//! What a gate release must meet: the reject reason, the Environment rules
-//! at release time, and the refusal of a Step whose library was yanked.
+//! What a gate release must meet: the Environment rules at release time, and
+//! the refusal of a Step whose library was yanked.
 //!
 //! The public gate handlers and the Plugin gate routes both call these, so
 //! they sit below both.
 
-use scarab_engine::{DbError, RunId, StepId};
-use serde::Deserialize;
-use utoipa::ToSchema;
-
 use crate::base::error::ApiError;
 use crate::govern::libraries;
 use crate::govern::refusal::Refusal;
-
-/// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct RejectGateRequest {
-    /// The human reason, journalled on the gate's verdict and its Attempt.
-    /// Required: 1 to 1024 bytes once trimmed.
-    pub reason: String,
-}
-
-/// The longest gate-reject reason accepted, in bytes (after trimming).
-const GATE_REJECT_REASON_MAX_BYTES: usize = 1024;
-
-/// A reject reason, trimmed and bounded (1..=1024 bytes), or a 400. A NUL
-/// is refused too: Postgres cannot store it, so it would fail the write.
-pub(crate) fn gate_reject_reason(reason: &str) -> Result<&str, ApiError> {
-    let reason = reason.trim();
-    if reason.is_empty() || reason.len() > GATE_REJECT_REASON_MAX_BYTES {
-        return Err(ApiError::BadRequest(format!(
-            "reason is required: 1 to {GATE_REJECT_REASON_MAX_BYTES} bytes"
-        )));
-    }
-    if reason.contains('\0') {
-        return Err(ApiError::BadRequest(
-            "reason contains a NUL character".into(),
-        ));
-    }
-    Ok(reason)
-}
+use scarab_engine::{DbError, RunId, StepId};
 
 /// The governing Environment's effective rules for releasing a Deploy Run's
 /// gate, resolved NOW (ADR-0071 §2-3) — shared by every path that releases a

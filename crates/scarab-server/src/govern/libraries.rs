@@ -68,77 +68,6 @@ impl From<LibraryStoreError> for ApiError {
     }
 }
 
-/// A line diff of `old` to `new`: common lines start with a space, removed
-/// ones with `-`, added ones with `+`. Exact for files up to a few thousand
-/// changed lines; past that the changed middle is shown as removed, then
-/// added.
-pub fn line_diff(old: &str, new: &str) -> String {
-    let a: Vec<&str> = old.lines().collect();
-    let b: Vec<&str> = new.lines().collect();
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let suffix = a[prefix..]
-        .iter()
-        .rev()
-        .zip(b[prefix..].iter().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let (am, bm) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    let mut out = String::new();
-    let mut line = |sign: char, text: &str| {
-        out.push(sign);
-        out.push_str(text);
-        out.push('\n');
-    };
-    for l in &a[..prefix] {
-        line(' ', l);
-    }
-    if am.len().saturating_mul(bm.len()) <= 4_000_000 {
-        // Longest common subsequence over the changed middle.
-        let (n, m) = (am.len(), bm.len());
-        let mut t = vec![0u32; (n + 1) * (m + 1)];
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                t[i * (m + 1) + j] = if am[i] == bm[j] {
-                    t[(i + 1) * (m + 1) + j + 1] + 1
-                } else {
-                    t[(i + 1) * (m + 1) + j].max(t[i * (m + 1) + j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < n && j < m {
-            if am[i] == bm[j] {
-                line(' ', am[i]);
-                i += 1;
-                j += 1;
-            } else if t[(i + 1) * (m + 1) + j] >= t[i * (m + 1) + j + 1] {
-                line('-', am[i]);
-                i += 1;
-            } else {
-                line('+', bm[j]);
-                j += 1;
-            }
-        }
-        for l in &am[i..] {
-            line('-', l);
-        }
-        for l in &bm[j..] {
-            line('+', l);
-        }
-    } else {
-        for l in am {
-            line('-', l);
-        }
-        for l in bm {
-            line('+', l);
-        }
-    }
-    for l in &a[a.len() - suffix..] {
-        line(' ', l);
-    }
-    out
-}
-
 /// Where a library's source is read from: through a forge connection of
 /// the installing org, or anonymously from a public forge.
 #[derive(Clone, Copy)]
@@ -646,21 +575,4 @@ pub async fn stored_step_yank_refusal(
         .await
         .map_err(|e| format!("library store: {e}"))?;
     Ok((!refusals.is_empty()).then(|| refusals.join("; ")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_diff_marks_changed_lines_only() {
-        let old = "kind: library\nsteps:\n  - id: a\n    image: x@sha256:1\n";
-        let new = "kind: library\nsteps:\n  - id: a\n    image: x@sha256:2\n";
-        assert_eq!(
-            line_diff(old, new),
-            " kind: library\n steps:\n   - id: a\n-    image: x@sha256:1\n+    image: x@sha256:2\n"
-        );
-        assert_eq!(line_diff("", "a\n"), "+a\n");
-        assert_eq!(line_diff("a\nb\nc\n", "a\nc\n"), " a\n-b\n c\n");
-    }
 }

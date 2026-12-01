@@ -33,7 +33,7 @@ use crate::api::runs::catalog::{
 use crate::api::runs::create::{
     CreateRunRequest, CreateRunResponse, DispatchRequest, PipelineDto, StepDto,
 };
-use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto};
+use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto, RejectGateRequest};
 use crate::api::runs::read::{
     AttemptDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
@@ -50,7 +50,6 @@ use crate::api::secrets::{
 use crate::api::system::AboutDto;
 use crate::api::{fork_run_approval, policies};
 use crate::base::people;
-use crate::govern::gate_rules::RejectGateRequest;
 use crate::govern::libraries;
 use crate::launch::admission::{CompileErrorDto, CompileErrorResponse};
 use crate::launch::persist::DispatchKind;

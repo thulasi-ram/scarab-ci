@@ -20,9 +20,7 @@ use crate::auth::authorize_scoped_caller;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
-use crate::govern::gate_rules::{
-    gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
-};
+use crate::govern::gate_rules::{gate_release_governance, refuse_yanked_step};
 use crate::state::AppState;
 
 /// The answer to a gate approval.
@@ -38,6 +36,34 @@ pub struct GateApprovalDto {
     /// Environment's wait timer is still running. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub releases_at: Option<i64>,
+}
+
+/// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RejectGateRequest {
+    /// The human reason, journalled on the gate's verdict and its Attempt.
+    /// Required: 1 to 1024 bytes once trimmed.
+    pub reason: String,
+}
+
+/// The longest gate-reject reason accepted, in bytes (after trimming).
+const GATE_REJECT_REASON_MAX_BYTES: usize = 1024;
+
+/// A reject reason, trimmed and bounded (1..=1024 bytes), or a 400. A NUL
+/// is refused too: Postgres cannot store it, so it would fail the write.
+pub(crate) fn gate_reject_reason(reason: &str) -> Result<&str, ApiError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.len() > GATE_REJECT_REASON_MAX_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "reason is required: 1 to {GATE_REJECT_REASON_MAX_BYTES} bytes"
+        )));
+    }
+    if reason.contains('\0') {
+        return Err(ApiError::BadRequest(
+            "reason contains a NUL character".into(),
+        ));
+    }
+    Ok(reason)
 }
 
 /// Approve a `manual` gate. The authenticated principal's
