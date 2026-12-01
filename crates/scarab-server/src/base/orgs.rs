@@ -7,7 +7,6 @@ use scarab_engine::DbError;
 use scarab_forge::is_reserved_org;
 
 use crate::base::error::ApiError;
-use crate::AppState;
 
 /// The API base every GitHub App installation connection talks to.
 pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";
@@ -19,13 +18,13 @@ pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";
 /// to whoever next produced that string at sign-in — the recycled-login
 /// takeover, re-opened for every pre-assigned surface.
 pub(crate) async fn resolve_typed_subject(
-    st: &AppState,
+    identities: Option<&dyn scarab_identity::IdentityStore>,
     subject: &str,
 ) -> Result<String, ApiError> {
-    let Some(store) = st.identities.as_ref() else {
+    let Some(store) = identities else {
         return Ok(subject.to_string());
     };
-    scarab_identity::resolve_principal(store.as_ref(), subject)
+    scarab_identity::resolve_principal(store, subject)
         .await
         .map_err(|e| match e {
             scarab_identity::IdentityError::Conflict(why) => ApiError::BadRequest(why),
@@ -150,8 +149,11 @@ pub fn org_name_problem(org: &str) -> Option<String> {
 /// exists as soon as anything in it does, and an installation of a
 /// same-named account does not join it by name. No registry wired = no Org
 /// list to keep.
-pub(crate) async fn note_org(st: &AppState, org: &str) -> Result<(), ApiError> {
-    if let Some(connections) = st.connections.as_ref() {
+pub(crate) async fn note_org(
+    connections: Option<&dyn scarab_forge::ForgeConnectionStore>,
+    org: &str,
+) -> Result<(), ApiError> {
+    if let Some(connections) = connections {
         connections
             .record_org(org)
             .await

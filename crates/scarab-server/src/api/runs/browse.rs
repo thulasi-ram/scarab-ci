@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 /// One artifact **version** in a run's list (immutable per attempt).
 /// `step`/`attempt` are the publishing provenance (empty strings on rows

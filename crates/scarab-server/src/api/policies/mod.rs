@@ -81,8 +81,8 @@ use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::base::run_facts::run_scope;
+use crate::state::AppState;
 use crate::step_up::GuardCtx;
-use crate::AppState;
 
 use crate::api::policies::dry_run::checkpoint_named;
 
@@ -457,7 +457,7 @@ async fn judge(
             guard.exempt(why);
             Ok(())
         }
-        Err(loosenings) => guard.require(st, loosenings).await,
+        Err(loosenings) => guard.require(loosenings).await,
     }
 }
 
@@ -499,7 +499,7 @@ async fn create_at(
              ({MAX_POLICIES_PER_SCOPE}); delete one first"
         )));
     }
-    crate::base::orgs::note_org(st, scope.org()).await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), scope.org()).await?;
     let now = st.clock.now().await.0;
     let stored = store
         .create(&NewPolicy {

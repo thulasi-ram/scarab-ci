@@ -84,7 +84,7 @@ use scarab_plugin::{
 
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 use crate::plugin::store::{plugin_connection_secret_scope, PLUGIN_CONNECTION_CREDENTIALS_ORG};
-use crate::AppState;
+use crate::state::AppState;
 
 use crate::plugin::broker_proxy::journal::{write_journal, Draft};
 use crate::plugin::broker_proxy::limits::{IdleCache, InstallationPermits, Limit};

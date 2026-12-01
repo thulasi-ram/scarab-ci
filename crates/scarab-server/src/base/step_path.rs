@@ -11,34 +11,17 @@
 //! run is taken as an authored id, and the handler answers 404 when no step
 //! has it.
 
-use axum::extract::{FromRequestParts, Path};
-use axum::http::request::Parts;
-use axum::response::{IntoResponse, Response};
-use scarab_engine::{RunId, StepId};
+use scarab_engine::{Db, RunId, StepId};
 
 use crate::base::error::ApiError;
-use crate::AppState;
 
 /// A step route's run id and the step its `{step}` segment names, as the
-/// authored step id: the segment resolved by [`resolve_step`].
+/// authored step id: the segment resolved by [`resolve_step`]. The state
+/// layer extracts it from the request (`state/extract.rs`).
 #[derive(Debug, Clone)]
 pub struct RunStep {
     pub run: String,
     pub step: String,
-}
-
-impl FromRequestParts<AppState> for RunStep {
-    type Rejection = Response;
-
-    async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Response> {
-        let Path((run, segment)) = Path::<(String, String)>::from_request_parts(parts, st)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let step = resolve_step(st, &RunId(run.clone()), segment)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        Ok(RunStep { run, step: step.0 })
-    }
 }
 
 /// The step of `run` that a `{step}` path segment names: the step whose key
@@ -46,12 +29,12 @@ impl FromRequestParts<AppState> for RunStep {
 /// run's step is not a key of this run, so it is taken as an id and names no
 /// step.
 pub(crate) async fn resolve_step(
-    st: &AppState,
+    db: &dyn Db,
     run: &RunId,
     segment: String,
 ) -> Result<StepId, ApiError> {
     if scarab_engine::is_step_key_shape(&segment) {
-        if let Some(step) = st.db.step_by_key(run, &segment).await? {
+        if let Some(step) = db.step_by_key(run, &segment).await? {
             return Ok(step);
         }
     }

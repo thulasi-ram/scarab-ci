@@ -64,8 +64,8 @@ use crate::base::library_fetch::LibrarySource;
 use crate::base::orgs::rbac_scope;
 use crate::plugin::policy::{admit_to_run, check_trusted_service, parse_image};
 use crate::plugin::store::{plugin_connection_secret_scope, plugin_store_api_error};
+use crate::state::AppState;
 use crate::step_up::GuardCtx;
-use crate::AppState;
 
 use crate::plugin::admin::dto::{
     broker_journal_dto, connection_dto, installation_dto, installation_view,
@@ -251,7 +251,18 @@ async fn read_manifest(
     connection: Option<&str>,
 ) -> Result<(LibrarySource, String, AdmittedManifest), ApiError> {
     let src = LibrarySource::parse_manifest(source).map_err(ApiError::BadRequest)?;
-    let content = crate::govern::libraries::read_source(st, org, &src, connection).await?;
+    let content = crate::govern::libraries::read_source(
+        &crate::govern::libraries::LibrarySources::new(
+            st.connections.as_deref(),
+            st.forge.as_ref(),
+            st.forge_adapters.as_deref(),
+            st.library_fetcher.as_deref(),
+        ),
+        org,
+        &src,
+        connection,
+    )
+    .await?;
     let manifest: PluginManifest = if src.path.ends_with(".json") {
         serde_json::from_str(&content).map_err(|e| e.to_string())
     } else {
@@ -405,7 +416,7 @@ pub(crate) async fn install_plugin(
         .as_ref()
         .map(PluginStorageRequest::validated)
         .transpose()?;
-    crate::base::orgs::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let now = st.clock.now().await.0;
     let mut installation = PluginInstallation {
         id: mint_installation_id(),
@@ -896,7 +907,7 @@ pub(crate) async fn upgrade_plugin(
     if reasons.is_empty() {
         guard.exempt("a same-or-narrower manifest on the installed image");
     } else {
-        guard.require(&st, reasons).await?;
+        guard.require(reasons).await?;
     }
     let now = st.clock.now().await.0;
     let upgraded = store
@@ -985,14 +996,11 @@ pub(crate) async fn put_plugin_storage(
         Some(was) if *was == storage => guard.exempt("unchanged"),
         Some(was) => {
             guard
-                .require(
-                    &st,
-                    vec![format!(
-                        "storage moves from {} to {}",
-                        describe_storage(was),
-                        describe_storage(&storage)
-                    )],
-                )
+                .require(vec![format!(
+                    "storage moves from {} to {}",
+                    describe_storage(was),
+                    describe_storage(&storage)
+                )])
                 .await?
         }
     }

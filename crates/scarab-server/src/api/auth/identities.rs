@@ -14,7 +14,8 @@ use crate::auth::session::{session_hash, session_id};
 use crate::auth::{authenticate, AuthVia};
 use crate::base::error::ApiError;
 use crate::base::oauth;
-use crate::{step_up, AppState};
+use crate::state::AppState;
+use crate::step_up;
 
 /// The signed-in, cookie-borne session a link acts for, or a refusal. Linking
 /// is a browser act on a person's own account: an API token cannot do it (it

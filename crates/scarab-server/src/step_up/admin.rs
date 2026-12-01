@@ -36,7 +36,7 @@ use super::ceremony::service;
 use super::{event, store_err, GuardCtx};
 use crate::auth::authenticate;
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// The first migration the break-glass needs (the OrgSecurityEventLog).
 pub const BREAK_GLASS_MIN_SCHEMA: i64 = 62;

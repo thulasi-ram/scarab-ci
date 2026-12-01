@@ -33,7 +33,6 @@ use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use crate::base::config::ConnectionSpec;
 use crate::base::error::ApiError;
 use crate::base::orgs::FORGE_CREDENTIALS_ORG;
-use crate::AppState;
 
 /// Credential material supplied by the **deployment** rather than by
 /// `SecretProvider` — the env-override half of the one resolution path
@@ -342,21 +341,22 @@ pub async fn is_config_owned(
 /// The forge adapter for **one connection** (ADR-0060) — the port the onboarding
 /// endpoints act through.
 ///
-/// Not `st.forge`: that port routes each call by resolving its repo through the
+/// Not `forge`: that port routes each call by resolving its repo through the
 /// registry, and every question here is asked of a connection that may have
 /// nothing bound yet ("what can this credential reach?", "put a hook on this repo
-/// I am about to bind"). Falls back to `st.forge` when no factory is wired, which
+/// I am about to bind"). Falls back to `forge` when no factory is wired, which
 /// is exactly what a test with one fake adapter means.
 pub(crate) async fn connection_adapter(
-    st: &AppState,
+    forge: Option<&Arc<dyn scarab_forge::ForgePort>>,
+    forge_adapters: Option<&dyn scarab_forge::ForgeAdapters>,
     conn: &scarab_forge::ForgeConnection,
 ) -> Result<Arc<dyn scarab_forge::ForgePort>, ApiError> {
-    match st.forge_adapters.as_ref() {
+    match forge_adapters {
         Some(factory) => factory
             .adapter_for_connection(conn)
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string())),
-        None => st.forge.clone().ok_or(ApiError::NotFound),
+        None => forge.cloned().ok_or(ApiError::NotFound),
     }
 }
 

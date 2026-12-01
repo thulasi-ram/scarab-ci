@@ -51,7 +51,7 @@ use crate::launch::admission::{
 };
 use crate::launch::governance::Admission;
 use crate::launch::origin::{is_pipeline_file, TriggerError, CONFIG_DIR};
-use crate::AppState;
+use crate::state::AppState;
 
 /// The lease that makes one replica the cron leader.
 pub const CRON_LEASE: &str = "cron-scheduler";

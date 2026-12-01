@@ -5,7 +5,7 @@ use axum::http::HeaderMap;
 use scarab_identity::{Principal, Session};
 use uuid::Uuid;
 
-use crate::AppState;
+use crate::state::AppState;
 
 /// How long an issued session stays valid (24h).
 const SESSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;

@@ -46,7 +46,7 @@ pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, StepUpMachi
 
 use crate::auth::Caller;
 use crate::base::error::{ApiError, JsonBody};
-use crate::AppState;
+use scarab_engine::Clock;
 
 /// The label `K_digest` is derived under from the active KEK (ADR-0073 §4):
 /// the action digest is an HMAC under it, so the digest of a body holding a
@@ -673,6 +673,11 @@ pub(crate) struct Prepared {
     pub(crate) path: String,
     pub(crate) query: String,
     pub(crate) body: Bytes,
+    /// The clock every decision about the request reads.
+    pub(crate) clock: Arc<dyn Clock>,
+    /// The UI's base URL, which a raised request's confirmation link is
+    /// built on.
+    pub(crate) ui_url: String,
 }
 
 impl Prepared {
@@ -760,11 +765,7 @@ impl GuardCtx {
     /// The change is a crown jewel: demand a step-up, failing closed.
     /// `loosenings` (each a human sentence) replace the summary's changes
     /// when non-empty, so the human confirms what actually loosens.
-    pub(crate) async fn require(
-        &self,
-        st: &AppState,
-        loosenings: Vec<String>,
-    ) -> Result<(), ApiError> {
+    pub(crate) async fn require(&self, loosenings: Vec<String>) -> Result<(), ApiError> {
         let Some(p) = &self.prepared else {
             *self.ticket.lock().unwrap() = Ticket::Exempt("step-up is off");
             return Ok(());
@@ -773,7 +774,7 @@ impl GuardCtx {
         if !loosenings.is_empty() {
             summary.changes = loosenings;
         }
-        let confirmation = authorise(st, self.op, p, &summary).await?;
+        let confirmation = authorise(self.op, p, &summary).await?;
         *self.ticket.lock().unwrap() = Ticket::Authorised(confirmation);
         Ok(())
     }
@@ -783,11 +784,7 @@ impl GuardCtx {
     /// read from its state that the request does not say, such as the
     /// commit a library version was fetched at. A replay re-reads them, so
     /// a note that changed since the human confirmed refuses it.
-    pub(crate) async fn require_noting(
-        &self,
-        st: &AppState,
-        notes: Vec<String>,
-    ) -> Result<(), ApiError> {
+    pub(crate) async fn require_noting(&self, notes: Vec<String>) -> Result<(), ApiError> {
         let Some(p) = &self.prepared else {
             *self.ticket.lock().unwrap() = Ticket::Exempt("step-up is off");
             return Ok(());
@@ -797,7 +794,7 @@ impl GuardCtx {
         summary
             .changes
             .splice(at..at, notes.iter().map(|n| ops::escape_invisible(n)));
-        let confirmation = authorise(st, self.op, p, &summary).await?;
+        let confirmation = authorise(self.op, p, &summary).await?;
         *self.ticket.lock().unwrap() = Ticket::Authorised(confirmation);
         Ok(())
     }
@@ -812,13 +809,12 @@ impl GuardCtx {
 /// written BEFORE the operation runs and fail-closed: an operation whose
 /// authorisation cannot be recorded does not run (503).
 pub(crate) async fn authorise(
-    st: &AppState,
     op: &'static Op,
     p: &Prepared,
     summary: &OpSummary,
 ) -> Result<Option<String>, ApiError> {
-    let confirmation = require(st, op, p, summary).await?;
-    let now = st.clock.now().await.0;
+    let confirmation = require(op, p, summary).await?;
+    let now = p.clock.now().await.0;
     let mut ev = p.event(kind::OP_AUTHORISED, op, &summary.target, now);
     ev.confirmation_id = confirmation.clone();
     ev.detail = serde_json::json!({ "summary": summary });
@@ -836,7 +832,6 @@ pub(crate) async fn authorise(
 /// refusal is `403 step_up_required` and is recorded (`step_up.refused`,
 /// best-effort).
 pub(crate) async fn require(
-    st: &AppState,
     op: &'static Op,
     p: &Prepared,
     summary: &OpSummary,
@@ -844,7 +839,7 @@ pub(crate) async fn require(
     let svc = &p.svc;
     let caller = &p.caller;
     let mode = op.class.mode().unwrap_or(Mode::Window);
-    let now = st.clock.now().await.0;
+    let now = p.clock.now().await.0;
     let refusal = |message: &str, mode_str: &'static str| StepUpRefusal {
         code: "step_up_required",
         message: message.to_string(),
@@ -899,7 +894,6 @@ pub(crate) async fn require(
             return Ok(Some(authority.confirmation_id.clone()));
         }
         return refuse(
-            st,
             op,
             p,
             refusal(MSG_REPLAY_MISMATCH, mode.as_str()),
@@ -918,7 +912,7 @@ pub(crate) async fn require(
             .starts_with(scarab_plugin::PLUGIN_PRINCIPAL_PREFIX)
         {
             // A PluginPrincipal has no human: no request, ever.
-            return refuse(st, op, p, refusal(MSG_PLUGIN, mode.as_str()), "plugin").await;
+            return refuse(op, p, refusal(MSG_PLUGIN, mode.as_str()), "plugin").await;
         }
         // An API token or a Bearer session raises a StepUpConfirmationRequest
         // for its human, and the refusal carries the one-time link.
@@ -926,12 +920,12 @@ pub(crate) async fn require(
             // …unless it could never execute the operation: then a plain
             // refusal, and no request for its human.
             if let Err(why) = requests::requestable(op, p) {
-                return refuse_unrequestable(st, op, p, mode, why).await;
+                return refuse_unrequestable(op, p, mode, why).await;
             }
             let r = refusal(MSG_MACHINE, mode.as_str());
-            return requests::raise(st, op, p, summary, requester, r).await;
+            return requests::raise(op, p, summary, requester, r).await;
         }
-        return refuse(st, op, p, refusal(MSG_MACHINE, mode.as_str()), "machine").await;
+        return refuse(op, p, refusal(MSG_MACHINE, mode.as_str()), "machine").await;
     }
     let session = caller
         .session
@@ -945,7 +939,6 @@ pub(crate) async fn require(
         // (git-bug 7c6338f).
         PasskeyStanding::AllFlagged(_) => {
             return refuse(
-                st,
                 op,
                 p,
                 refusal(MSG_FLAGGED_RESET, "enroll"),
@@ -957,7 +950,7 @@ pub(crate) async fn require(
             let mut r = refusal(MSG_ENROLL, "enroll");
             r.enroll_url = Some(ENROLL_URL.to_string());
             r.fresh_login_until = session.fresh_login_until.filter(|t| *t > now);
-            return refuse(st, op, p, r, "no passkey").await;
+            return refuse(op, p, r, "no passkey").await;
         }
     };
 
@@ -999,31 +992,29 @@ pub(crate) async fn require(
         public_key: svc.assertion_options(&sent, &passkeys),
         expires_at: row.expires_at,
     });
-    refuse(st, op, p, r, "not confirmed").await
+    refuse(op, p, r, "not confirmed").await
 }
 
 /// Record the refusal (best-effort: the refusal stands even if the event
 /// cannot be written) and return it.
 async fn refuse<T>(
-    st: &AppState,
     op: &'static Op,
     p: &Prepared,
     refusal: StepUpRefusal,
     reason: &str,
 ) -> Result<T, ApiError> {
-    refuse_with(st, op, p, refusal, reason, None).await
+    refuse_with(op, p, refusal, reason, None).await
 }
 
 /// [`refuse`], linked to the StepUpConfirmationRequest it raised.
 pub(crate) async fn refuse_with<T>(
-    st: &AppState,
     op: &'static Op,
     p: &Prepared,
     refusal: StepUpRefusal,
     reason: &str,
     request_id: Option<String>,
 ) -> Result<T, ApiError> {
-    let now = st.clock.now().await.0;
+    let now = p.clock.now().await.0;
     let mut ev = p.refused_event(op, &refusal.summary.target, refusal.mode, reason, now);
     match request_id {
         // Linked to the request it raised: always recorded (bounded by the
@@ -1041,13 +1032,12 @@ pub(crate) async fn refuse_with<T>(
 /// request is raised; the refusal is recorded (best-effort) and answered as
 /// a plain 403 naming why.
 async fn refuse_unrequestable<T>(
-    st: &AppState,
     op: &'static Op,
     p: &Prepared,
     mode: Mode,
     why: requests::Unrequestable,
 ) -> Result<T, ApiError> {
-    let now = st.clock.now().await.0;
+    let now = p.clock.now().await.0;
     let ev = p.refused_event(op, &p.summary.target, mode.as_str(), why.code(), now);
     p.svc.record_refusal(ev).await;
     Err(ApiError::Ceremony {

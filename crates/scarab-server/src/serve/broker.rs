@@ -51,7 +51,7 @@ use crate::base::error::ApiError;
 use crate::plugin::broker_proxy;
 use crate::plugin::caller::{PluginCaller, BROKER_PREFIX};
 use crate::plugin::store::plugin_store_api_error;
-use crate::AppState;
+use crate::state::AppState;
 
 /// The broker's request body cap. The read proxy forwards reads only, so a
 /// plugin has no reason to send a large body.

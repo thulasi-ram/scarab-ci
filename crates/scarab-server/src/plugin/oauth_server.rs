@@ -66,8 +66,8 @@ use crate::base::endpoint_address::{
     canonical_endpoint_url, endpoint_registration, parse_resource,
 };
 use crate::base::error::ApiError;
+use crate::state::AppState;
 use crate::step_up::ops;
-use crate::AppState;
 
 /// The largest client metadata document read.
 pub const MAX_CLIENT_METADATA_BYTES: usize = 16 * 1024;

@@ -7,17 +7,17 @@
 //! admit ready work → reconcile launch intents on the executor → advance runs to
 //! terminal. Each tick reads durable state, so it is crash-safe and idempotent.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use scarab_engine::{
-    Clock, Db, Executor, LeaderPulse, Scheduler, SchedulerError, ServiceStatus, StepStatus,
-    Supervision, TickHealth, WorkspaceSnapshots,
+    Clock, Db, Executor, Scheduler, SchedulerError, ServiceStatus, StepStatus, Supervision,
+    TickHealth, WorkspaceSnapshots,
 };
 use scarab_forge::ForgePort;
 
-use crate::base::config::{STALLED_AFTER, STALL_CUTOFF};
+use crate::base::health::DriverHealth;
 use crate::{InfraObserver, LogTailer};
 
 /// Run one converged cycle across all active runs: tick the scheduler, ensure a
@@ -377,118 +377,6 @@ impl CycleInputs {
 /// How often the driver checks a running cycle for progress.
 const PROGRESS_CHECK: Duration = Duration::from_secs(1);
 
-/// What the converged driver is doing (git-bug afa9f07): when it last made
-/// progress, which part of the cycle runs now, whether this replica held
-/// the scheduler lease when it last asked for it, and the two limits it is
-/// held to. `/livez` reads it.
-/// Times are monotonic, so a wall-clock step neither hides a stall nor
-/// fakes one.
-#[derive(Debug)]
-pub struct DriverHealth {
-    pulse: Arc<LeaderPulse>,
-    leg: Mutex<&'static str>,
-    legs_entered: AtomicU64,
-    progress: Mutex<Progress>,
-    stall_cutoff: Duration,
-    stalled_after: Duration,
-}
-
-#[derive(Debug)]
-struct Progress {
-    /// Lease asks plus parts entered, when progress was last seen.
-    mark: u64,
-    at: tokio::time::Instant,
-}
-
-impl DriverHealth {
-    /// A driver that has not run yet counts as having made progress now,
-    /// so a process that just started is live.
-    pub fn new() -> Self {
-        Self::with_limits(STALL_CUTOFF, STALLED_AFTER)
-    }
-
-    /// [`new`](Self::new) with the limits the operator set: a cycle with
-    /// no progress for `stall_cutoff` is cut off, and `/livez` fails after
-    /// `stalled_after` without progress.
-    pub fn with_limits(stall_cutoff: Duration, stalled_after: Duration) -> Self {
-        DriverHealth {
-            stall_cutoff,
-            stalled_after,
-            pulse: Arc::new(LeaderPulse::default()),
-            leg: Mutex::new("start"),
-            legs_entered: AtomicU64::new(0),
-            progress: Mutex::new(Progress {
-                mark: 0,
-                at: tokio::time::Instant::now(),
-            }),
-        }
-    }
-
-    fn enter(&self, leg: &'static str) {
-        *self.leg.lock().unwrap_or_else(|p| p.into_inner()) = leg;
-        self.legs_entered.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn leg(&self) -> &'static str {
-        *self.leg.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// How long a cycle may go without progress before it is cut off.
-    pub fn stall_cutoff(&self) -> Duration {
-        self.stall_cutoff
-    }
-
-    /// How long the driver may go without progress before `/livez` fails.
-    pub fn stalled_after(&self) -> Duration {
-        self.stalled_after
-    }
-
-    /// What the scheduler records each time it asks for its lease.
-    pub fn pulse(&self) -> Arc<LeaderPulse> {
-        self.pulse.clone()
-    }
-
-    /// Notes any progress since the last look, and returns how long ago
-    /// progress was last seen.
-    fn observe(&self) -> Duration {
-        let mark = self.pulse.asks() + self.legs_entered.load(Ordering::Relaxed);
-        let now = tokio::time::Instant::now();
-        let mut p = self.progress.lock().unwrap_or_else(|p| p.into_inner());
-        if mark != p.mark {
-            p.mark = mark;
-            p.at = now;
-        }
-        now.saturating_duration_since(p.at)
-    }
-
-    /// Why the driver counts as stalled, or `None`: it has made no progress
-    /// for more than `stalled_after`. Every replica's driver runs a cycle
-    /// each interval, leader or not, so this holds for a replica waiting to
-    /// take the lease over too: a stuck one could not take over.
-    pub fn stalled(&self, stalled_after: Duration) -> Option<String> {
-        let idle = self.observe();
-        if idle <= stalled_after {
-            return None;
-        }
-        let role = if self.pulse.held() {
-            "holds the scheduler lease"
-        } else {
-            "does not hold the scheduler lease"
-        };
-        Some(format!(
-            "the scheduler driver {role} and has made no progress for {}s (last in: {})",
-            idle.as_secs(),
-            self.leg()
-        ))
-    }
-}
-
-impl Default for DriverHealth {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Run `cycle` every `interval` (git-bug afa9f07). A cycle that makes no
 /// progress for `stall_cutoff` is cut off with a WARN naming the part it
 /// was in, and the next cycle starts; a cycle that keeps making progress
@@ -590,6 +478,7 @@ pub async fn supervise(task: tokio::task::JoinHandle<()>, on_end: impl FnOnce(St
 #[cfg(test)]
 mod driver_tests {
     use super::*;
+    use crate::base::config::STALL_CUTOFF;
     use std::sync::atomic::AtomicUsize;
 
     /// git-bug afa9f07: a cycle that makes no progress is cut off after
@@ -638,42 +527,6 @@ mod driver_tests {
             1,
             "the slow cycle finished: it was not cut"
         );
-    }
-
-    /// `/livez` fails for any replica whose driver stopped making progress,
-    /// leader or not.
-    #[tokio::test(start_paused = true)]
-    async fn stalled_for_any_replica_without_progress() {
-        let driver = DriverHealth::new();
-        tokio::time::advance(Duration::from_secs(300)).await;
-        let why = driver
-            .stalled(STALLED_AFTER)
-            .expect("a stuck non-leader is stalled");
-        assert!(why.contains("does not hold the scheduler lease"), "{why}");
-
-        driver.pulse().record(true);
-        assert_eq!(
-            driver.stalled(STALLED_AFTER),
-            None,
-            "it just asked for the lease"
-        );
-        driver.enter("scheduler tick");
-        assert_eq!(driver.stalled(STALLED_AFTER), None, "it entered a part");
-        tokio::time::advance(STALLED_AFTER).await;
-        assert_eq!(driver.stalled(STALLED_AFTER), None, "at the bound");
-        tokio::time::advance(Duration::from_secs(1)).await;
-        let why = driver.stalled(STALLED_AFTER).expect("stalled");
-        assert!(
-            why.contains("91s") && why.contains("scheduler tick"),
-            "{why}"
-        );
-
-        driver.pulse().record(true);
-        assert_eq!(driver.stalled(STALLED_AFTER), None, "progress again");
-        tokio::time::advance(Duration::from_secs(120)).await;
-        // Asking for the lease and not getting it is progress too.
-        driver.pulse().record(false);
-        assert_eq!(driver.stalled(STALLED_AFTER), None, "asked, not granted");
     }
 
     /// A driver task that panics or returns is reported; aborting the

@@ -37,12 +37,12 @@ use crate::auth::authorize_scoped;
 use crate::base::connections_config::connection_adapter;
 use crate::base::error::ApiError;
 use crate::base::library_fetch::{
-    anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error, KnownForges,
-    LibrarySource,
+    anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error,
+    AnonymousFetcher, KnownForges, LibrarySource,
 };
 use crate::base::orgs::rbac_scope;
+use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
-use crate::AppState;
 
 /// The longest yank reason kept.
 const MAX_REASON_BYTES: usize = 2_000;
@@ -360,7 +360,7 @@ pub struct YankLibraryRequest {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn store(st: &AppState) -> Result<&dyn LibraryStore, ApiError> {
+fn store(st: &GovernState) -> Result<&dyn LibraryStore, ApiError> {
     st.libraries.as_deref().ok_or(ApiError::NotFound)
 }
 
@@ -380,7 +380,7 @@ pub(crate) fn store_api_error(e: LibraryStoreError) -> ApiError {
 }
 
 async fn org_caller(
-    st: &AppState,
+    st: &GovernState,
     headers: &HeaderMap,
     org: &str,
     action: Action,
@@ -535,11 +535,39 @@ pub fn line_diff(old: &str, new: &str) -> String {
     out
 }
 
+/// Where a library's source is read from: through a forge connection of
+/// the installing org, or anonymously from a public forge.
+#[derive(Clone, Copy)]
+pub(crate) struct LibrarySources<'a> {
+    connections: Option<&'a dyn scarab_forge::ForgeConnectionStore>,
+    forge: Option<&'a std::sync::Arc<dyn scarab_forge::ForgePort>>,
+    forge_adapters: Option<&'a dyn scarab_forge::ForgeAdapters>,
+    fetcher: Option<&'a dyn AnonymousFetcher>,
+}
+
+impl<'a> LibrarySources<'a> {
+    /// The forge connections, the forge ports (`forge` is the fallback when
+    /// no `forge_adapters` factory is wired) and the anonymous fetcher.
+    pub(crate) fn new(
+        connections: Option<&'a dyn scarab_forge::ForgeConnectionStore>,
+        forge: Option<&'a std::sync::Arc<dyn scarab_forge::ForgePort>>,
+        forge_adapters: Option<&'a dyn scarab_forge::ForgeAdapters>,
+        fetcher: Option<&'a dyn AnonymousFetcher>,
+    ) -> Self {
+        Self {
+            connections,
+            forge,
+            forge_adapters,
+            fetcher,
+        }
+    }
+}
+
 /// The forges an anonymous fetch may reach: github.com and every Forgejo
 /// connection's https base URL.
-async fn known_forges(st: &AppState) -> Result<KnownForges, ApiError> {
+async fn known_forges(sources: &LibrarySources<'_>) -> Result<KnownForges, ApiError> {
     let mut known = KnownForges::default();
-    if let Some(connections) = st.connections.as_deref() {
+    if let Some(connections) = sources.connections {
         for c in connections
             .list_connections()
             .await
@@ -603,8 +631,8 @@ impl AnonError {
 }
 
 /// The forges an anonymous fetch may reach, as an [`AnonError`] on failure.
-async fn anonymous_forges(st: &AppState) -> Result<KnownForges, AnonError> {
-    known_forges(st)
+async fn anonymous_forges(sources: &LibrarySources<'_>) -> Result<KnownForges, AnonError> {
+    known_forges(sources)
         .await
         .map_err(|_| AnonError::new(AnonKind::Store, "the forge connections could not be listed"))
 }
@@ -625,8 +653,8 @@ fn github_limit_hint(url: &str, message: String) -> String {
 }
 
 /// Reads `url` with the anonymous fetcher.
-async fn anonymous_get(st: &AppState, url: &str) -> Result<Vec<u8>, AnonError> {
-    let fetcher = st.library_fetcher.as_ref().ok_or_else(|| {
+async fn anonymous_get(sources: &LibrarySources<'_>, url: &str) -> Result<Vec<u8>, AnonError> {
+    let fetcher = sources.fetcher.ok_or_else(|| {
         AnonError::new(
             AnonKind::Unconfigured,
             "anonymous library fetches are not configured on this Scarab; pick a connection",
@@ -643,24 +671,27 @@ async fn anonymous_get(st: &AppState, url: &str) -> Result<Vec<u8>, AnonError> {
 }
 
 /// Reads `src` without credentials.
-async fn read_anonymously(st: &AppState, src: &LibrarySource) -> Result<Vec<u8>, AnonError> {
-    let known = anonymous_forges(st).await?;
+async fn read_anonymously(
+    sources: &LibrarySources<'_>,
+    src: &LibrarySource,
+) -> Result<Vec<u8>, AnonError> {
+    let known = anonymous_forges(sources).await?;
     let url =
         anonymous_url(src, &known).map_err(|message| AnonError::new(AnonKind::Denied, message))?;
-    anonymous_get(st, &url).await
+    anonymous_get(sources, &url).await
 }
 
 /// The commit `git_ref` points to in `src`'s repository, asked without
 /// credentials.
 async fn resolve_anonymously(
-    st: &AppState,
+    sources: &LibrarySources<'_>,
     src: &LibrarySource,
     git_ref: &str,
 ) -> Result<String, AnonError> {
-    let known = anonymous_forges(st).await?;
+    let known = anonymous_forges(sources).await?;
     let url = anonymous_commit_url(src, git_ref, &known)
         .map_err(|message| AnonError::new(AnonKind::Denied, message))?;
-    let body = anonymous_get(st, &url).await?;
+    let body = anonymous_get(sources, &url).await?;
     commit_from_list(&body, git_ref).map_err(|message| AnonError::new(AnonKind::Failed, message))
 }
 
@@ -671,7 +702,7 @@ async fn resolve_anonymously(
 /// another org answer the same, so the ids of other orgs' connections
 /// cannot be probed from here.
 async fn org_connection_forge(
-    st: &AppState,
+    sources: &LibrarySources<'_>,
     org: &str,
     src: &LibrarySource,
     id: &str,
@@ -684,7 +715,7 @@ async fn org_connection_forge(
             src.owner, src.repo
         ))
     };
-    let connections = st.connections.as_deref().ok_or_else(not_ours)?;
+    let connections = sources.connections.ok_or_else(not_ours)?;
     let conn = connections
         .get_connection(id)
         .await
@@ -707,7 +738,7 @@ async fn org_connection_forge(
             src.owner, src.repo
         )));
     }
-    connection_adapter(st, &conn).await
+    connection_adapter(sources.forge, sources.forge_adapters, &conn).await
 }
 
 /// What connection `id` could not do (`what`, `why`), then the same
@@ -733,7 +764,7 @@ fn or_anonymous<T>(
 /// The commit `git_ref` points to now in `src`'s repository: through
 /// `connection` under the org rule, or anonymously.
 pub(crate) async fn resolve_ref(
-    st: &AppState,
+    sources: &LibrarySources<'_>,
     org: &str,
     src: &LibrarySource,
     git_ref: &str,
@@ -746,11 +777,11 @@ pub(crate) async fn resolve_ref(
         return Ok(git_ref.to_string());
     }
     let Some(id) = connection else {
-        return resolve_anonymously(st, src, git_ref)
+        return resolve_anonymously(sources, src, git_ref)
             .await
             .map_err(AnonError::into_api);
     };
-    let forge = org_connection_forge(st, org, src, id).await?;
+    let forge = org_connection_forge(sources, org, src, id).await?;
     let why = match forge.latest_commit(&src.repo_ref(), git_ref).await {
         Ok(c) if is_full_commit(&c.sha) => return Ok(c.sha),
         Ok(c) => format!("the forge named `{}`, not a full commit id", c.sha),
@@ -760,24 +791,24 @@ pub(crate) async fn resolve_ref(
         id,
         &format!("ref `{git_ref}` of {}/{}/{}", src.host, src.owner, src.repo),
         why,
-        resolve_anonymously(st, src, git_ref).await,
+        resolve_anonymously(sources, src, git_ref).await,
     )
 }
 
 /// Reads `src`: anonymously, or through `connection` under the org rule,
 /// and anonymously when the connection cannot read it.
 pub(crate) async fn read_source(
-    st: &AppState,
+    sources: &LibrarySources<'_>,
     org: &str,
     src: &LibrarySource,
     connection: Option<&str>,
 ) -> Result<String, ApiError> {
     let bytes = match connection {
-        None => read_anonymously(st, src)
+        None => read_anonymously(sources, src)
             .await
             .map_err(AnonError::into_api)?,
         Some(id) => {
-            let forge = org_connection_forge(st, org, src, id).await?;
+            let forge = org_connection_forge(sources, org, src, id).await?;
             match forge
                 .read_file_at_ref(&src.repo_ref(), &src.commit, &src.path)
                 .await
@@ -787,7 +818,7 @@ pub(crate) async fn read_source(
                     id,
                     &src.to_string(),
                     e.to_string(),
-                    read_anonymously(st, src).await,
+                    read_anonymously(sources, src).await,
                 )?,
             }
         }
@@ -847,7 +878,7 @@ async fn check_compiles(
     )
 )]
 pub(crate) async fn list_libraries(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<OrgLibrariesDto>, ApiError> {
@@ -890,7 +921,7 @@ pub(crate) async fn list_libraries(
     )
 )]
 pub(crate) async fn get_library_installation(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<LibraryInstallationDto>, ApiError> {
@@ -1015,7 +1046,7 @@ fn trust_source_key(source: &str) -> Result<String, ApiError> {
     )
 )]
 pub(crate) async fn trust_library_source(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     guard: Option<Extension<GuardCtx>>,
     headers: HeaderMap,
     Path(org): Path<String>,
@@ -1024,7 +1055,7 @@ pub(crate) async fn trust_library_source(
     let by = org_caller(&st, &headers, &org, Action::Administer).await?;
     crate::base::orgs::refuse_reserved_org(&org, "trust a library source")?;
     let source = trust_source_key(&body.source)?;
-    crate::base::orgs::note_org(&st, &org).await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let now = st.clock.now().await.0;
     let t = store(&st)?
         .trust_source(&TrustedSource {
@@ -1069,7 +1100,7 @@ pub(crate) async fn trust_library_source(
     )
 )]
 pub(crate) async fn untrust_library_source(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     axum::extract::Query(q): axum::extract::Query<UntrustSourceQuery>,
@@ -1126,7 +1157,7 @@ pub const MAX_NEVER_INSTALLED_VERSIONS: usize = 50;
     )
 )]
 pub(crate) async fn fetch_library(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<FetchLibraryRequest>,
@@ -1140,8 +1171,14 @@ pub(crate) async fn fetch_library(
         Some(git_ref) => {
             let unpinned =
                 LibrarySource::parse_unpinned(&body.source).map_err(ApiError::BadRequest)?;
-            let commit =
-                resolve_ref(&st, &org, &unpinned, git_ref, body.connection.as_deref()).await?;
+            let commit = resolve_ref(
+                &st.library_sources(),
+                &org,
+                &unpinned,
+                git_ref,
+                body.connection.as_deref(),
+            )
+            .await?;
             unpinned.at(&commit).map_err(ApiError::BadRequest)?
         }
     };
@@ -1161,8 +1198,14 @@ pub(crate) async fn fetch_library(
             name
         }
     };
-    let content = read_source(&st, &org, &src, body.connection.as_deref()).await?;
-    crate::base::orgs::note_org(&st, &org).await?;
+    let content = read_source(
+        &st.library_sources(),
+        &org,
+        &src,
+        body.connection.as_deref(),
+    )
+    .await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let hash = content_hash(&content);
     check_compiles(store, &org, &name, &content).await?;
     let now = st.clock.now().await.0;
@@ -1254,7 +1297,7 @@ pub(crate) async fn fetch_library(
     )
 )]
 pub(crate) async fn install_library(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
@@ -1344,8 +1387,8 @@ pub(crate) async fn install_library(
     };
     // Installing and upgrading always loosen: a step-up, once the request
     // is known to be one that can run.
-    guard.require_noting(&st, vec![fetch_line]).await?;
-    crate::base::orgs::note_org(&st, &org).await?;
+    guard.require_noting(vec![fetch_line]).await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), &org).await?;
     let replaces = match body.replaces {
         Some(h) => Replaces::Version(h),
         None => Replaces::Nothing,
@@ -1445,7 +1488,7 @@ pub(crate) async fn install_library(
     )
 )]
 pub(crate) async fn remove_library(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
@@ -1477,7 +1520,7 @@ pub(crate) async fn remove_library(
     )
 )]
 pub(crate) async fn yank_library(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<YankLibraryRequest>,
@@ -1544,7 +1587,7 @@ pub(crate) async fn yank_library(
 /// The Runs in progress in `org` whose Steps use version `hash`: read from
 /// each active Run's stored `origin`.
 pub(crate) async fn yank_impact(
-    st: &AppState,
+    st: &GovernState,
     org: &str,
     hash: &str,
 ) -> Result<YankImpactDto, ApiError> {
@@ -1628,7 +1671,7 @@ pub(crate) async fn yank_impact(
     )
 )]
 pub(crate) async fn get_yank_impact(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, hash)): Path<(String, String)>,
 ) -> Result<Json<YankImpactDto>, ApiError> {
@@ -1654,7 +1697,7 @@ pub(crate) async fn get_yank_impact(
     )
 )]
 pub(crate) async fn unyank_library(
-    State(st): State<AppState>,
+    State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, hash)): Path<(String, String)>,
 ) -> Result<Json<LibraryYankDto>, ApiError> {

@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 use crate::govern::org_environments::governance::{governance_store, stored_environment};
 use crate::govern::org_environments::{

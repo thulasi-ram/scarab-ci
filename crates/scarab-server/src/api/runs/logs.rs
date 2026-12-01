@@ -18,7 +18,7 @@ use crate::api::runs::read::{service_status_dto, ServiceStatusDto};
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 /// Server-Sent-Events of step **log bodies**: replays every
 /// committed chunk of every step and attempt (decompressed from the object

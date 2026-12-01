@@ -12,6 +12,7 @@ use tower::ServiceExt;
 
 use scarab_engine::ports::ExecState;
 use scarab_engine::{Clock, Db, Executor, RunId, RunStatus};
+use scarab_server::base::health::DriverHealth;
 use scarab_server::{converged, router, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb, InMemoryObjectStore};
 
@@ -62,7 +63,7 @@ async fn background_driver_runs_a_pipeline_end_to_end() {
     let db_dyn: Arc<dyn Db> = db.clone();
     let clock_dyn: Arc<dyn Clock> = clock.clone();
     let exec_dyn: Arc<dyn Executor> = exec.clone();
-    let driver = Arc::new(converged::DriverHealth::new());
+    let driver = Arc::new(DriverHealth::new());
     let handle = converged::spawn_driver(
         db_dyn,
         clock_dyn,
@@ -126,7 +127,7 @@ async fn livez_fails_for_a_stalled_driver() {
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    let driver = Arc::new(converged::DriverHealth::new());
+    let driver = Arc::new(DriverHealth::new());
     let app = router(AppState::new(db, clock, logs).with_driver_health(driver.clone()));
     let get = |uri: &'static str| {
         let app = app.clone();
@@ -159,7 +160,7 @@ async fn livez_fails_for_a_stalled_driver() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.contains("holds the scheduler lease"), "{body}");
     // The operator's limit, not the default, decides.
-    let driver = Arc::new(converged::DriverHealth::with_limits(
+    let driver = Arc::new(DriverHealth::with_limits(
         Duration::from_secs(120),
         Duration::from_secs(300),
     ));

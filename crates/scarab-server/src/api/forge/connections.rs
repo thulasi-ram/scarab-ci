@@ -18,7 +18,7 @@ use crate::base::connections_config;
 use crate::base::connections_config::{connection_adapter, connection_credential};
 use crate::base::error::ApiError;
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
-use crate::AppState;
+use crate::state::AppState;
 
 /// The forge WEB (html) base for a repo — what the UI appends `/commit/<sha>`
 /// or `/pull/<n>` to. The connection's stored `base_url` is the API base, which
@@ -672,16 +672,17 @@ pub(crate) async fn connection_preflight(
     // THIS connection's adapter, not the repo-routed port — the app's grants are
     // a connection-scoped fact, and a connection with nothing bound yet has no
     // repo to route through.
-    let forge = match connection_adapter(&st, &conn).await {
-        Ok(forge) => forge,
-        Err(_) => {
-            return Ok(Json(preflight_unknown(
-                &conn,
-                required,
-                "no forge adapter is wired for this connection".into(),
-            )))
-        }
-    };
+    let forge =
+        match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await {
+            Ok(forge) => forge,
+            Err(_) => {
+                return Ok(Json(preflight_unknown(
+                    &conn,
+                    required,
+                    "no forge adapter is wired for this connection".into(),
+                )))
+            }
+        };
 
     let granted = match forge.describe_capabilities().await {
         Ok(caps) => caps,
@@ -845,7 +846,7 @@ pub(crate) async fn resync_connection(
     // THIS connection's adapter, not the repo-routed port: enumeration is a
     // connection-scoped question, and a connection whose registry drifted to
     // empty has no repo left to route through.
-    let forge = connection_adapter(&st, &conn).await?;
+    let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await?;
 
     let reported = match forge.list_accessible_repos().await {
         Ok(repos) => repos,

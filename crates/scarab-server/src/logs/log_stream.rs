@@ -820,7 +820,7 @@ pub fn incomplete_utf8_tail(buf: &[u8]) -> usize {
 /// response starts, so a log whose first promised chunk will not read is a 500
 /// (ADR-0063 part 5); a later failure is an `event: error` and the end.
 pub async fn sse(
-    st: &crate::AppState,
+    st: &crate::state::AppState,
     run: RunId,
     scope: Scope,
     start: Start,

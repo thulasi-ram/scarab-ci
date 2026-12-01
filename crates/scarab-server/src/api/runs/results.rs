@@ -7,7 +7,7 @@ use axum::Json;
 use scarab_engine::{AttemptId, DbError, RunId, StepId};
 
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// HTTP header carrying the fence-scoped step-results ingest token (`sha256=<hex>`).
 const RESULTS_TOKEN_HEADER: &str = "x-scarab-results-token";

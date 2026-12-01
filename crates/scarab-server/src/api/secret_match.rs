@@ -44,8 +44,8 @@ use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 use crate::auth::authenticate;
 use crate::base::error::ApiError;
 use crate::base::orgs::{refuse_reserved_org, secret_err};
+use crate::state::AppState;
 use crate::step_up::GuardCtx;
-use crate::AppState;
 
 /// The largest paste, in bytes, before any trimming.
 pub const MAX_TEXT_BYTES: usize = 4096;
@@ -510,7 +510,7 @@ pub(crate) async fn org_secret_match(
             return Ok(rate_limited(limits, retry_at, now));
         }
     }
-    guard.require(&st, Vec::new()).await?;
+    guard.require(Vec::new()).await?;
 
     // Counted in turn before the search, so a check another one just filled
     // the limit for is not searched for nothing.
@@ -766,7 +766,7 @@ pub(crate) async fn put_leak_check_limits(
             changes.push(format!("{field} = {before} → {after}"));
         }
     }
-    guard.require(&st, changes).await?;
+    guard.require(changes).await?;
 
     let subject = caller.principal.subject.clone();
     let now = st.clock.now().await.0;

@@ -17,8 +17,8 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::{rbac_scope, resolve_typed_subject};
+use crate::state::AppState;
 use crate::step_up::GuardCtx;
-use crate::AppState;
 
 use crate::govern::org_environments::{
     org_environment_api_error, EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto,
@@ -187,7 +187,7 @@ async fn step_up_unless_tightening(
         return Ok(());
     }
     guard
-        .require(st, loosenings.into_iter().map(|l| l.what).collect())
+        .require(loosenings.into_iter().map(|l| l.what).collect())
         .await
 }
 
@@ -376,7 +376,7 @@ async fn checked_rules_with_gate(
         if approver.trim().is_empty() {
             return Err(ApiError::BadRequest("an approver must not be empty".into()));
         }
-        let principal = resolve_typed_subject(st, approver).await?;
+        let principal = resolve_typed_subject(st.identities.as_deref(), approver).await?;
         // Two entries that resolve to one Principal are one approval.
         if !resolved.contains(&principal) {
             resolved.push(principal);

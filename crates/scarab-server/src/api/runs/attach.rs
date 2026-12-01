@@ -15,7 +15,7 @@ use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::govern::gate_rules::refuse_yanked_step;
-use crate::AppState;
+use crate::state::AppState;
 
 /// WebSocket: an interactive debug shell into a **running** step's Pod (the
 /// debug surface). Gated behind `Administer` — exec is the most privileged

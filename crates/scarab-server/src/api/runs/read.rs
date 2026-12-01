@@ -19,7 +19,7 @@ use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
-use crate::AppState;
+use crate::state::AppState;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunStatusResponse {

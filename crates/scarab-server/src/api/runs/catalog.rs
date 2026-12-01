@@ -15,7 +15,7 @@ use crate::launch::admission::{
 };
 use crate::launch::dispatch::{read_named_pipeline, DispatchError};
 use crate::launch::origin::{bare_pipeline_name, is_pipeline_file, CONFIG_DIR};
-use crate::AppState;
+use crate::state::AppState;
 
 /// Query for the manual-dispatch catalog + interface describe endpoints
 /// (ADR-0043 §4): the ref to read the config at. Resolved to a concrete commit

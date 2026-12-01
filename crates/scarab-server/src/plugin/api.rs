@@ -78,8 +78,8 @@ use scarab_plugin::{
 
 use crate::auth::preset::{delegating, operation_not_granted, DelegatedCall};
 use crate::base::error::ApiError;
+use crate::state::AppState;
 use crate::step_up::ops::{self, Class};
-use crate::AppState;
 
 /// The header a Plugin presents its DelegatedCallerHandle in.
 pub const DELEGATED_CALLER_HANDLE_HEADER: &str =

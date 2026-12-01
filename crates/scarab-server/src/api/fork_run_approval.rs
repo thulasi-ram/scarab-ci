@@ -32,8 +32,8 @@ use scarab_identity::{security_event_kind as kind, Action, ForkRunApproval};
 use crate::auth::authenticate;
 use crate::base::error::ApiError;
 use crate::base::orgs::refuse_reserved_org;
+use crate::state::AppState;
 use crate::step_up::GuardCtx;
-use crate::AppState;
 
 /// Which Runs of fork code wait at the Fork Run approval gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -219,13 +219,10 @@ pub(crate) async fn put_fork_run_approval(
     }
     if old.loosened_by(new) {
         guard
-            .require(
-                &st,
-                vec![
-                    format!("setting = {} → {}", old.as_str(), new.as_str()),
-                    "fewer Runs of fork code wait for approval".to_string(),
-                ],
-            )
+            .require(vec![
+                format!("setting = {} → {}", old.as_str(), new.as_str()),
+                "fewer Runs of fork code wait for approval".to_string(),
+            ])
             .await?;
     } else {
         guard.exempt("the new setting gates more Runs of fork code");

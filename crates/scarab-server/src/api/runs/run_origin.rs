@@ -30,7 +30,7 @@ use scarab_identity::Action;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
 // The stored IR, as far as these views read it

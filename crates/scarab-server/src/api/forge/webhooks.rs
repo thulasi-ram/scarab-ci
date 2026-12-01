@@ -13,7 +13,7 @@ use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL
 use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
 use crate::launch::schedules;
 use crate::launch::trigger::{trigger_runs_from_files, DeliveryHead, DeliveryRun, TriggerOutcome};
-use crate::AppState;
+use crate::state::AppState;
 
 /// A verified delivery must carry its id when a registry is wired: without
 /// one it could not be deduplicated. GitHub sends `X-GitHub-Delivery` and
@@ -25,20 +25,6 @@ fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError>
         return Err(ApiError::BadRequest("missing delivery id".into()));
     }
     Ok(())
-}
-
-/// A turn for one delivery ([`DeliverySlots`]), taken before its id is
-/// recorded. Waits at most [`WEBHOOK_DELIVERY_SLOT_WAIT`], then answers 503
-/// with nothing recorded, so the forge's redelivery is processed. A sender
-/// that goes away while this waits has recorded nothing either.
-async fn delivery_slot(st: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-    let slots = &st.delivery_slots;
-    match tokio::time::timeout(slots.wait, slots.permits.clone().acquire_owned()).await {
-        Ok(Ok(permit)) => Ok(permit),
-        Ok(Err(_)) | Err(_) => Err(ApiError::Unavailable(
-            "too many webhook deliveries are running; redeliver later".into(),
-        )),
-    }
 }
 
 /// The answer to a delivery whose id was already recorded.
@@ -688,7 +674,7 @@ pub(crate) async fn github_webhook(
     };
 
     require_delivery_id(&st, &delivery.id)?;
-    let slot = delivery_slot(&st).await?;
+    let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
         let kind = scarab_forge::ForgeKind::GitHub;
         // Replay guard and try lease — only verified deliveries are
@@ -764,7 +750,7 @@ async fn github_delivery(
 /// [`WEBHOOK_DELIVERY_SLOTS`] permits, until it ends: at most that many
 /// deliveries run at once, and a delivery that cannot get a permit in
 /// [`WEBHOOK_DELIVERY_SLOT_WAIT`] is answered 503 with nothing recorded
-/// ([`delivery_slot`]). On shutdown, [`drain_webhook_deliveries`] waits a
+/// ([`AppState::webhook_delivery_slot`]). On shutdown, [`drain_webhook_deliveries`] waits a
 /// bounded time for every permit, so the running deliveries finish.
 async fn finish_delivery(
     slot: tokio::sync::OwnedSemaphorePermit,
@@ -832,7 +818,7 @@ pub(crate) async fn forgejo_webhook(
     };
 
     require_delivery_id(&st, &delivery.id)?;
-    let slot = delivery_slot(&st).await?;
+    let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
         let kind = scarab_forge::ForgeKind::Forgejo;
         let try_ = match start_delivery_try(&st, kind, &delivery.id).await? {

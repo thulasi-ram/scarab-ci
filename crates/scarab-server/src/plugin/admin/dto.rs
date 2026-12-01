@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// One entry of the closed PluginCapability vocabulary.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]

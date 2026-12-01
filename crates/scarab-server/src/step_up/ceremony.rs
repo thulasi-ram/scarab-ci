@@ -31,7 +31,7 @@ use super::{
 };
 use crate::auth::{authenticate, Caller, SessionFacts};
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// The longest passkey label.
 pub const MAX_LABEL_LEN: usize = 64;
@@ -317,8 +317,7 @@ pub(crate) async fn passkey_registration_options(
         ctx.exempt("first passkey: gated by a fresh browser login instead");
     } else {
         // A later passkey is the always-ask crown jewel `passkey.add`.
-        ctx.require(&st, vec![format!("add passkey `{label}`")])
-            .await?;
+        ctx.require(vec![format!("add passkey `{label}`")]).await?;
     }
     let dto = svc
         .registration_options(&Actor::of(&caller), &facts, label, all, now)

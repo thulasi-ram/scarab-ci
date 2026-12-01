@@ -42,7 +42,7 @@ use crate::auth::preset::{with_route_operation, RouteOperation};
 use crate::auth::tokens::count_token_use_once;
 use crate::auth::{authenticate, Caller};
 use crate::base::run_facts::run_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 /// One registered (method, path) and how it is governed: the guard's lookup
 /// record. `crate::serve::routes` fills the table, one entry per route it registers.
@@ -303,6 +303,8 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         path,
         query: raw_query,
         body: bytes.clone(),
+        clock: st.clock.clone(),
+        ui_url: st.ui_url().to_string(),
     });
     let ctx = GuardCtx {
         op,
@@ -324,7 +326,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
 
     // A crown jewel: confirmed before the handler runs. The handler may
     // read the GuardCtx to link its own event to the confirmation.
-    let confirmation = match super::authorise(&st, op, &prepared, &summary).await {
+    let confirmation = match super::authorise(op, &prepared, &summary).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -451,7 +453,9 @@ async fn resolve_step_param(st: &AppState, params: &mut [(String, String)]) {
     for (name, value) in params.iter_mut() {
         if name == "step" {
             let run = scarab_engine::RunId(run.clone());
-            if let Ok(step) = crate::base::step_path::resolve_step(st, &run, value.clone()).await {
+            if let Ok(step) =
+                crate::base::step_path::resolve_step(st.db.as_ref(), &run, value.clone()).await
+            {
                 *value = step.0;
             }
         }

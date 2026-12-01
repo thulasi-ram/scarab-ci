@@ -22,7 +22,8 @@ use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_rules::{
     gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
 };
-use crate::{plugin, AppState};
+use crate::plugin;
+use crate::state::AppState;
 
 /// The answer to a gate approval.
 #[derive(Debug, Serialize, ToSchema)]
@@ -135,36 +136,27 @@ pub(crate) async fn approve_gate(
     match (&ctx, &governance) {
         (Some(c), Ok(Some(p))) if approval_gate && !p.approvers.is_empty() => {
             guard
-                .require(
-                    &st,
-                    vec![format!(
-                        "approves a deploy of `{}` into `{}`, which requires approvers",
-                        c.project, c.environment
-                    )],
-                )
+                .require(vec![format!(
+                    "approves a deploy of `{}` into `{}`, which requires approvers",
+                    c.project, c.environment
+                )])
                 .await?
         }
         (Some(c), Err(_)) if approval_gate => {
             guard
-                .require(
-                    &st,
-                    vec![format!(
-                        "approves a deploy of `{}` into `{}`, whose rules cannot be resolved",
-                        c.project, c.environment
-                    )],
-                )
+                .require(vec![format!(
+                    "approves a deploy of `{}` into `{}`, whose rules cannot be resolved",
+                    c.project, c.environment
+                )])
                 .await?
         }
         _ if token_approval => {
             guard
-                .require(
-                    &st,
-                    vec![format!(
-                        "approves the gate `{}` with an API token; its owner confirms every \
+                .require(vec![format!(
+                    "approves the gate `{}` with an API token; its owner confirms every \
                          approval a token makes",
-                        step.0
-                    )],
-                )
+                    step.0
+                )])
                 .await?
         }
         _ if !approval_gate => guard.exempt("not an Environment approval gate"),

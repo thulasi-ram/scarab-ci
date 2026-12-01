@@ -12,7 +12,7 @@ use crate::api::auth::rbac::PrincipalIdentityDto;
 use crate::auth::tokens::token_owner_roles;
 use crate::auth::{authenticate, Caller};
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// The authenticated principal — powers the UI's identity menu.
 #[derive(Debug, Serialize, ToSchema)]

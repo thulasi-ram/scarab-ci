@@ -10,6 +10,8 @@ pub mod endpoint_address;
 /// The error every handler answers with.
 pub mod error;
 pub mod forge_router;
+/// The converged driver's health, which `/livez` reads.
+pub mod health;
 pub mod library_fetch;
 pub mod metrics;
 pub mod oauth;

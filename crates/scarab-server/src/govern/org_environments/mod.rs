@@ -55,7 +55,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 use crate::govern::org_environments::duplicate::refuse_leftover_secrets;
 
@@ -563,7 +563,7 @@ pub(crate) async fn put_org_environment(
         if let (true, Some(secrets)) = (creating, st.secrets.as_deref()) {
             refuse_leftover_secrets(secrets, &environment.org, &environment.name).await?;
         }
-        crate::base::orgs::note_org(&st, &environment.org).await?;
+        crate::base::orgs::note_org(st.connections.as_deref(), &environment.org).await?;
         store
             .put_org_environment_if(&environment, &precondition)
             .await

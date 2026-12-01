@@ -16,7 +16,7 @@ use scarab_identity::Action;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::launch::admission::CompileErrorDto;
-use crate::AppState;
+use crate::state::AppState;
 
 /// A trigger that did not become a Run.
 #[derive(Debug, Serialize, ToSchema)]

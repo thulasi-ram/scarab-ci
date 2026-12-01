@@ -69,6 +69,58 @@ impl<T: AuthState + ?Sized> AuthState for &T {
     }
 }
 
+/// The stores authentication reads, owned: what a domain's state slice
+/// carries so its handlers can authenticate ([`AuthState`]). Built from the
+/// server's state, sharing its token-use count.
+#[derive(Clone)]
+pub(crate) struct AuthStores {
+    clock: Arc<dyn Clock>,
+    sessions: Option<Arc<dyn SessionStore>>,
+    api_tokens: Option<Arc<dyn ApiTokenStore>>,
+    api_token_uses: Arc<ApiTokenUses>,
+    rbac: Option<Arc<dyn RbacStore>>,
+    identities: Option<Arc<dyn IdentityStore>>,
+    oauth_providers: Vec<Arc<OAuthAuthenticator>>,
+}
+
+impl AuthStores {
+    /// `api_token_uses` must be the count the server flushes, shared: a
+    /// fresh one would count apart and never be written.
+    pub(crate) fn new(
+        clock: Arc<dyn Clock>,
+        sessions: Option<Arc<dyn SessionStore>>,
+        api_tokens: Option<Arc<dyn ApiTokenStore>>,
+        api_token_uses: Arc<ApiTokenUses>,
+        rbac: Option<Arc<dyn RbacStore>>,
+        identities: Option<Arc<dyn IdentityStore>>,
+        oauth_providers: Vec<Arc<OAuthAuthenticator>>,
+    ) -> Self {
+        Self {
+            clock,
+            sessions,
+            api_tokens,
+            api_token_uses,
+            rbac,
+            identities,
+            oauth_providers,
+        }
+    }
+}
+
+impl AuthState for AuthStores {
+    fn auth_ports(&self) -> AuthPorts<'_> {
+        AuthPorts {
+            clock: self.clock.as_ref(),
+            sessions: self.sessions.as_deref(),
+            api_tokens: self.api_tokens.as_deref(),
+            api_token_uses: &self.api_token_uses,
+            rbac: self.rbac.as_deref(),
+            identities: self.identities.as_deref(),
+            oauth_providers: &self.oauth_providers,
+        }
+    }
+}
+
 /// Authenticate the request: resolve the credential (Bearer or cookie), enforce
 /// expiry + the CSRF double-submit on cookie mutations, and return the
 /// [`Caller`] — **no role decision** (that's [`authorize_scoped`]; `None` scope

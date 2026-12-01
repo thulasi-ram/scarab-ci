@@ -14,7 +14,7 @@ use crate::base::error::ApiError;
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::base::people;
 use crate::govern::org_environments;
-use crate::AppState;
+use crate::state::AppState;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
 /// `value` is **write-only** — no endpoint ever returns it.
@@ -201,7 +201,7 @@ pub(crate) async fn put_secret(
     if req.name.is_empty() {
         return Err(ApiError::BadRequest("name is required".into()));
     }
-    note_org(&st, &req.org).await?;
+    note_org(st.connections.as_deref(), &req.org).await?;
     let scope = secret_scope(req.org, req.repo, req.environment)?;
     // An Environment secret lives only while its Environment does (git-bug
     // 52964b4): no secret under a name with no Environment, which also

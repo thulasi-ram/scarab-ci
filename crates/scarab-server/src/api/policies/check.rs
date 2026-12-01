@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::AppState;
+use crate::state::AppState;
 
 use crate::api::policies::blocking;
 

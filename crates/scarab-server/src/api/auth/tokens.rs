@@ -23,7 +23,9 @@ use crate::auth::{authenticate, authorize_scoped, Caller};
 use crate::base::error::ApiError;
 use crate::base::orgs::note_org;
 use crate::base::people;
-use crate::{flush_api_token_uses, step_up, AppState};
+use crate::state::flush_api_token_uses;
+use crate::state::AppState;
+use crate::step_up;
 
 /// `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
 /// credential with no verb and no expiry is the shape this repo already learned
@@ -351,7 +353,7 @@ async fn mint_personal_token(
         audience: None,
         oauth_client: None,
     };
-    note_org(st, token.scope.org()).await?;
+    note_org(st.connections.as_deref(), token.scope.org()).await?;
     store
         .put(&token, &token.stored_hash(&plaintext))
         .await

@@ -15,7 +15,7 @@ use crate::api::auth::session::{
 use crate::auth::session::{cookie_value, session_id};
 use crate::base::error::ApiError;
 use crate::base::oauth;
-use crate::AppState;
+use crate::state::AppState;
 
 /// `POST /v1/auth/login` body: an OAuth/OIDC credential (e.g. a GitHub code).
 #[derive(Debug, Deserialize, ToSchema)]

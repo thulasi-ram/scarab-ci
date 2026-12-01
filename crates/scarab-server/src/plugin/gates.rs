@@ -41,7 +41,7 @@ use scarab_plugin::{
 };
 
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// The page size of the pending-gates query when none is asked for, and the
 /// most it returns.

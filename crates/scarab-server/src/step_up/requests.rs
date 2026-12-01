@@ -59,7 +59,7 @@ use super::{
 use crate::auth::preset::{replaying, ReplayCredential, ReplayRequester};
 use crate::auth::{authenticate, AuthVia, Caller, SessionSecret};
 use crate::base::error::ApiError;
-use crate::AppState;
+use crate::state::AppState;
 
 /// The most of a replayed response handed back to the human.
 const MAX_RESULT_BODY: usize = 1024 * 1024;
@@ -237,7 +237,6 @@ fn requester_label(caller: &Caller) -> String {
 /// Raise a StepUpConfirmationRequest for `p`'s caller and answer the 403
 /// that carries its link (or 429 when the requester has too many waiting).
 pub(crate) async fn raise<T>(
-    st: &AppState,
     op: &'static Op,
     p: &Prepared,
     summary: &OpSummary,
@@ -247,7 +246,7 @@ pub(crate) async fn raise<T>(
     let svc = &p.svc;
     let caller = &p.caller;
     let human = caller.principal.subject.clone();
-    let now = st.clock.now().await.0;
+    let now = p.clock.now().await.0;
 
     // The sealed body is parked until the request settles or is reaped:
     // bounded per operation, well under the guard's limit.
@@ -356,10 +355,10 @@ pub(crate) async fn raise<T>(
     svc.record(ev).await;
 
     refusal.message = MSG_REQUEST.to_string();
-    refusal.confirmation_url = Some(format!("{}/security/confirm/{id}", st.ui_url()));
+    refusal.confirmation_url = Some(format!("{}/security/confirm/{id}", p.ui_url));
     refusal.request_id = Some(id.clone());
     refusal.expires_at = Some(expires_at);
-    super::refuse_with(st, op, p, refusal, "confirmation request raised", Some(id)).await
+    super::refuse_with(op, p, refusal, "confirmation request raised", Some(id)).await
 }
 
 // ---------------------------------------------------------------------------
@@ -753,7 +752,7 @@ pub(crate) async fn confirm_request(
             // The replay is stopped before the sweep would take the request
             // as interrupted, so this handler settles its own request.
             let limit = std::time::Duration::from_millis(REQUEST_REPLAY_TIMEOUT_MS as u64);
-            let run = replay(&st, replay_router, authority, credential, &r, body);
+            let run = replay(replay_router, authority, credential, &r, body);
             match tokio::time::timeout(limit, run).await {
                 Ok((status, bytes)) => {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -837,13 +836,19 @@ fn cut(s: &str, max: usize) -> String {
 /// Builds the router a confirmed request is replayed through. The main
 /// router carries it as an extension ([`crate::serve::router::router`]), so a confirmation
 /// replays through the router that served it.
-#[derive(Clone, Copy)]
-pub struct ReplayRouter(pub fn(AppState) -> axum::Router);
+#[derive(Clone)]
+pub struct ReplayRouter(Arc<dyn Fn() -> axum::Router + Send + Sync>);
+
+impl ReplayRouter {
+    /// A router `build` makes, with the state it serves already bound.
+    pub fn new(build: impl Fn() -> axum::Router + Send + Sync + 'static) -> Self {
+        Self(Arc::new(build))
+    }
+}
 
 /// Run the stored request through the real router, under [`REPLAY`] and
 /// the replayed credential ([`replaying`]).
 async fn replay(
-    st: &AppState,
     ReplayRouter(router): ReplayRouter,
     authority: ReplayAuthority,
     credential: ReplayCredential,
@@ -869,7 +874,7 @@ async fn replay(
             )
         }
     };
-    let router = router(st.clone());
+    let router = router();
     let routed = REPLAY.scope(Arc::new(authority), router.oneshot(req));
     let resp = match replaying(credential, routed).await {
         Ok(resp) => resp,

@@ -16,7 +16,7 @@ use crate::auth::authenticate;
 use crate::base::connections_config::connection_adapter;
 use crate::base::error::ApiError;
 use crate::base::orgs::refuse_reserved_org;
-use crate::AppState;
+use crate::state::AppState;
 
 /// One registered project (governed repo) in the repos list.
 #[derive(Debug, Serialize, ToSchema)]
@@ -195,7 +195,7 @@ pub(crate) async fn available_repos(
 ) -> Result<Json<Vec<AvailableRepoDto>>, ApiError> {
     let conn = authorize_connection(&st, &headers, &id).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
-    let forge = connection_adapter(&st, &conn).await?;
+    let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), &conn).await?;
 
     let reported = match forge.list_accessible_repos().await {
         Ok(repos) => repos,
@@ -402,12 +402,13 @@ pub(crate) async fn org_repos(
         .iter()
         .filter(|c| c.org.as_deref() == Some(org.as_str()) && only.is_none_or(|id| c.id == id))
     {
-        let reported = match connection_adapter(&st, conn).await {
-            Ok(forge) => forge.list_accessible_repos().await,
-            Err(_) => Err(scarab_forge::ForgeError::Api(
-                "no forge adapter is wired for this connection".into(),
-            )),
-        };
+        let reported =
+            match connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn).await {
+                Ok(forge) => forge.list_accessible_repos().await,
+                Err(_) => Err(scarab_forge::ForgeError::Api(
+                    "no forge adapter is wired for this connection".into(),
+                )),
+            };
         let reported = match reported {
             Ok(repos) => repos,
             Err(scarab_forge::ForgeError::Unsupported(_)) => {
@@ -599,7 +600,7 @@ async fn try_register_webhook(
     conn: &scarab_forge::ForgeConnection,
     repo: &scarab_forge::RepoRef,
 ) -> Result<(), String> {
-    let forge = connection_adapter(st, conn)
+    let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn)
         .await
         .map_err(|_| "no forge adapter is wired for this connection".to_string())?;
     let callback = forge_webhook_url(&st.public_url, conn.kind);

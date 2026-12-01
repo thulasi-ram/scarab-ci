@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 
 use scarab_engine::{AttemptOutcome, EventKind, EventPayload, StepRun, StepStatus};
 
-use crate::AppState;
+use crate::state::AppState;
 
 /// The gate facts of one step. Every field is `None` for a step with nothing
 /// to say.
