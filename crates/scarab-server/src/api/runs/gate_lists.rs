@@ -592,16 +592,14 @@ pub(crate) async fn list_waiting_gates(
     let after = q.after.as_deref().map(ListKey::decode).transpose()?;
     // The repositories the caller may read in which their person may
     // approve: the store reads no other tenant's waits.
-    let readable = caller.tenants_where(&st, Action::Read).await?;
-    let approvable = caller.person_tenants_where(&st, Action::Write).await?;
-    let tenants = org_scope(readable.intersect(&approvable), org);
+    let tenants = org_scope(caller.readable_person_writable_tenants(&st).await?, org);
     let (waits, truncated) = scan_open_waits(&st, &tenants).await?;
     let mut access = Access::new(&st, &caller);
     let waits = readable_reached(&st, &mut access, waits).await?;
 
     // Cheapest first: the person's role in the repository (asked once per
-    // repository), then the Run's stored Steps (read once per Run), then
-    // the wait's approvals and the Environment's rules (read once per
+    // repository), then a deploy Run's stored Steps (read once per Run),
+    // then the wait's approvals and the Environment's rules (read once per
     // Environment).
     let mut specs = RunSteps::default();
     let mut releases = GateReleaseChecks::new(
@@ -614,25 +612,29 @@ pub(crate) async fn list_waiting_gates(
         if !access.writes(&w.label).await? {
             continue;
         }
-        let spec = specs.spec(&st, &w.run, &w.step).await?;
-        let kind = shown_kind(&w.gate_kind, spec, w.label.environment.is_some());
-        let expires_at = spec
-            .and_then(|s| s.gate_expires_after)
-            .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
-        let approval_gate = kind == "environment_approval";
+        // Only a deploy Run's gate can be an Environment approval gate,
+        // which its stored Step tells; the rest are read for the page only.
+        let deploy_run = w.label.environment.is_some();
+        let approval_gate = deploy_run
+            && is_environment_approval_gate(true, specs.spec(&st, &w.run, &w.step).await?);
         if let Some(approvals) =
             awaited_approvals(&st, &mut releases, &caller, &w, approval_gate).await?
         {
-            listed.push((w, kind, expires_at, approvals));
+            listed.push((w, approvals));
         }
     }
-    let key = |(w, ..): &(GateWait, String, Option<i64>, GateApprovalsDto)| wait_key(w);
+    let key = |(w, _): &(GateWait, GateApprovalsDto)| wait_key(w);
     listed.sort_by_key(key);
     let total = u32::try_from(listed.len()).unwrap_or(u32::MAX);
     let (rows, next) = page(listed, key, after.as_ref(), limit);
 
     let mut gates = Vec::with_capacity(rows.len());
-    for (w, kind, expires_at, approvals) in rows {
+    for (w, approvals) in rows {
+        let spec = specs.spec(&st, &w.run, &w.step).await?;
+        let kind = shown_kind(&w.gate_kind, spec, w.label.environment.is_some());
+        let expires_at = spec
+            .and_then(|s| s.gate_expires_after)
+            .map(|secs| w.started_at.0.saturating_add(i64::from(secs) * 1000));
         let plugin = (w.gate_kind == "plugin")
             .then_some(w.releaser.as_deref())
             .flatten()

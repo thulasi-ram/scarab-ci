@@ -2,7 +2,7 @@
 
 use scarab_identity::{Action, Principal};
 
-use crate::auth::roles::{live_role_in, live_tenants_where};
+use crate::auth::roles::{live_role_in, live_roles};
 use crate::auth::session::AuthVia;
 use crate::auth::AuthState;
 use crate::base::error::ApiError;
@@ -158,8 +158,32 @@ impl Caller {
         st: &S,
         action: Action,
     ) -> Result<scarab_engine::TenantScope, ApiError> {
-        let live = live_tenants_where(st, &self.principal, action).await?;
-        Ok(match &self.grant {
+        let roles = live_roles(st, &self.principal).await?;
+        Ok(self.token_capped(roles.tenants_where(action), action))
+    }
+
+    /// The tenants this caller may read (its token's cap applied) in which
+    /// the person behind it may write by their own live role, whatever the
+    /// token is capped to: where [`Caller::may`] allows Read and
+    /// [`Caller::person_may`] allows Write, for every tenant at once. What
+    /// the list of the gates waiting on a person reads.
+    pub(crate) async fn readable_person_writable_tenants<S: AuthState + ?Sized>(
+        &self,
+        st: &S,
+    ) -> Result<scarab_engine::TenantScope, ApiError> {
+        let roles = live_roles(st, &self.principal).await?;
+        let readable = self.token_capped(roles.tenants_where(Action::Read), Action::Read);
+        Ok(readable.intersect(&roles.tenants_where(Action::Write)))
+    }
+
+    /// `live`, narrowed to what this caller's token covers when `action` is
+    /// within its role cap; nothing when it is not.
+    fn token_capped(
+        &self,
+        live: scarab_engine::TenantScope,
+        action: Action,
+    ) -> scarab_engine::TenantScope {
+        match &self.grant {
             None => live,
             Some(token) if token.role.allows(action) => {
                 let covered = match &token.scope {
@@ -171,18 +195,7 @@ impl Caller {
                 live.intersect(&covered)
             }
             Some(_) => scarab_engine::TenantScope::none(),
-        })
-    }
-
-    /// The tenants in which the person behind this caller may perform
-    /// `action` by their own live role, whatever their token is capped to:
-    /// what [`Caller::person_may`] answers, for every tenant at once.
-    pub(crate) async fn person_tenants_where<S: AuthState + ?Sized>(
-        &self,
-        st: &S,
-        action: Action,
-    ) -> Result<scarab_engine::TenantScope, ApiError> {
-        live_tenants_where(st, &self.principal, action).await
+        }
     }
 
     /// May this caller perform `action` in `scope`?

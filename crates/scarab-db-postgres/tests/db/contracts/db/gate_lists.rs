@@ -289,6 +289,35 @@ async fn gate_lists_read_waits_and_failures_of_tenanted_runs(db: &dyn Db) {
     );
 }
 
+/// Waits opened in the same millisecond page one by one by the cursor, in
+/// run id then step id order, none read twice and none skipped.
+async fn open_gate_waits_page_through_waits_opened_together(db: &dyn Db) {
+    let a = RunId("r-a".into());
+    let b = RunId("r-b".into());
+    for run in [&a, &b] {
+        labelled_run(db, run, "acme", "web").await;
+    }
+    gate(db, &a, "g1", "manual", Some(7)).await;
+    gate(db, &a, "g2", "manual", Some(7)).await;
+    gate(db, &b, "approve", "manual", Some(7)).await;
+    for run in [&a, &b] {
+        db.record_transition(run, RunStatus::Pending, RunStatus::Running)
+            .await
+            .unwrap();
+    }
+    let every = TenantScope::every();
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let batch = db.open_gate_waits(&every, after.as_ref(), 1).await.unwrap();
+        let Some(w) = batch.first() else { break };
+        seen.push(format!("{}/{}", w.run.0, w.step.0));
+        after = Some(w.cursor());
+        assert!(seen.len() <= 3, "{seen:?}");
+    }
+    assert_eq!(seen, vec!["r-a/g1", "r-a/g2", "r-b/approve"]);
+}
+
 /// `gate_wait_approvers` answers as `gate_approvers` over the whole
 /// journal: the approvals of the gate's current wait only, each person once,
 /// in order; an approval of another step, or one given before a re-arm (a
@@ -366,6 +395,10 @@ async fn gate_wait_approvers_reads_the_current_wait_s_approvals(db: &dyn Db) {
 contract_test!(
     gate_lists,
     gate_lists_read_waits_and_failures_of_tenanted_runs
+);
+contract_test!(
+    gate_wait_cursor_ties,
+    open_gate_waits_page_through_waits_opened_together
 );
 contract_test!(
     gate_wait_approvers,
