@@ -140,6 +140,10 @@ async fn the_0111_revert_revokes_limited_tokens_and_runs_twice() {
 
     // The migrator ran the newer migrations too: revert them first, newest
     // first.
+    sqlx::raw_sql(include_str!("../../../rollback/0116_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../rollback/0115_revert.sql"))
         .execute(&pool)
         .await

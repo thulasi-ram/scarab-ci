@@ -1127,6 +1127,28 @@ pub trait GateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<crate::PendingGateWait>, DbError>;
 
+    /// The open waits of gates in tenanted Runs, in org `org` when given:
+    /// the gate `Pending`, its last Attempt `Running`. Newest wait first (by
+    /// `started_at`, then run id, then step id), at most `limit`.
+    async fn open_gate_waits(
+        &self,
+        org: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::GateWait>, DbError>;
+
+    /// The gate waits of tenanted Runs, in org `org` when given, that ended
+    /// failed at or after `since` ([`GateFailure`]): rejections, plugin and
+    /// external fails, expiries. Newest first (by the verdict's `at`, then
+    /// run id, step id, attempt id), at most `limit`.
+    ///
+    /// [`GateFailure`]: crate::GateFailure
+    async fn gate_failures_since(
+        &self,
+        org: Option<&str>,
+        since: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<crate::GateFailure>, DbError>;
+
     /// Open gate `step`'s wait (slice b, criterion 3), atomically: with the
     /// step row locked, `None` when the gate is no longer `Pending`; the open
     /// Attempt as-is when its last Attempt is still `Running` (no write);

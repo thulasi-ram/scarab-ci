@@ -218,6 +218,114 @@ impl GateStore for PostgresDb {
             .collect())
     }
 
+    async fn open_gate_waits(
+        &self,
+        org: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::GateWait>, DbError> {
+        // `step_runs_pending_gate_idx` holds exactly the pending gate steps
+        // (its predicate is the first two conditions), so the scan is of
+        // those, never of every step row.
+        let rows = sqlx::query(&format!(
+            "SELECT s.run_id, s.step_id, s.step_key, s.gate_kind, s.gate_releaser,
+                    a.attempt_id, a.started_at, {label}
+             FROM step_runs s
+             JOIN runs r ON r.id = s.run_id
+             JOIN attempts a ON a.run_id = s.run_id AND a.step_id = s.step_id
+             WHERE s.status = 'pending'
+               AND s.gate_kind IS NOT NULL
+               AND r.tenant_org IS NOT NULL AND r.tenant_project IS NOT NULL
+               AND ($1::text IS NULL OR r.tenant_org = $1)
+               AND {running}
+             ORDER BY a.started_at DESC, s.run_id, s.step_id
+             LIMIT $2",
+            label = GATE_RUN_LABEL_COLUMNS,
+            running = ATTEMPT_IS_RUNNING
+                .replace("outcome", "a.outcome")
+                .replace("failure", "a.failure"),
+        ))
+        .bind(org)
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| scarab_engine::GateWait {
+                run: RunId(r.get("run_id")),
+                step: StepId(r.get("step_id")),
+                key: r.get("step_key"),
+                gate_kind: r.get("gate_kind"),
+                releaser: r.get("gate_releaser"),
+                attempt: AttemptId(r.get("attempt_id")),
+                started_at: Timestamp(r.get::<i64, _>("started_at")),
+                label: gate_run_label(&r),
+            })
+            .collect())
+    }
+
+    async fn gate_failures_since(
+        &self,
+        org: Option<&str>,
+        since: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
+        // The first two conditions are the predicate of
+        // `events_gate_failed_idx`, written as it is so the planner uses it.
+        let rows = sqlx::query(&format!(
+            "SELECT e.run_id, e.at, e.payload, s.step_key, s.gate_kind, {label}
+             FROM events e
+             JOIN runs r ON r.id = e.run_id
+             LEFT JOIN step_runs s
+               ON s.run_id = e.run_id AND s.step_id = e.payload->'GateResolved'->>'step'
+             WHERE e.payload ? 'GateResolved'
+               AND e.payload->'GateResolved'->>'passed' = 'false'
+               AND e.at >= $1
+               AND r.tenant_org IS NOT NULL AND r.tenant_project IS NOT NULL
+               AND ($2::text IS NULL OR r.tenant_org = $2)
+             ORDER BY e.at DESC, e.run_id,
+                      e.payload->'GateResolved'->>'step',
+                      e.payload->'GateResolved'->>'attempt'
+             LIMIT $3",
+            label = GATE_RUN_LABEL_COLUMNS,
+        ))
+        .bind(since.0)
+        .bind(org)
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let payload: EventPayload = serde_json::from_value(r.get::<Value, _>("payload"))
+                .map_err(|e| DbError::Other(e.to_string()))?;
+            let EventPayload::GateResolved {
+                step,
+                attempt,
+                reason,
+                by,
+                via,
+                ..
+            } = payload
+            else {
+                continue;
+            };
+            out.push(scarab_engine::GateFailure {
+                run: RunId(r.get("run_id")),
+                step,
+                key: r.get("step_key"),
+                gate_kind: r.get("gate_kind"),
+                attempt,
+                at: Timestamp(r.get::<i64, _>("at")),
+                reason,
+                by,
+                via,
+                label: gate_run_label(&r),
+            });
+        }
+        Ok(out)
+    }
+
     async fn open_gate_wait(
         &self,
         leader: &LeaderTerm,
@@ -382,5 +490,22 @@ impl GateStore for PostgresDb {
         }
         tx.commit().await.map_err(db_err)?;
         Ok(Some(attempt))
+    }
+}
+
+/// The `runs r` columns a [`scarab_engine::GateRunLabel`] is read from.
+const GATE_RUN_LABEL_COLUMNS: &str = "r.tenant_org, r.tenant_project, r.run_number, r.pipeline, \
+     r.trigger_title, r.origin_actor, r.deploy_environment";
+
+/// The [`GATE_RUN_LABEL_COLUMNS`] of a row of a tenanted Run.
+fn gate_run_label(r: &sqlx::postgres::PgRow) -> scarab_engine::GateRunLabel {
+    scarab_engine::GateRunLabel {
+        org: r.get("tenant_org"),
+        project: r.get("tenant_project"),
+        run_number: r.get("run_number"),
+        pipeline: r.get("pipeline"),
+        title: r.get("trigger_title"),
+        actor: r.get("origin_actor"),
+        environment: r.get("deploy_environment"),
     }
 }

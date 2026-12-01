@@ -619,6 +619,69 @@ pub struct PendingGateKey {
     pub attempt: String,
 }
 
+/// The Run a gate belongs to, as the gate lists name it: its tenant and what
+/// a person reads to tell the Run apart. Only tenanted Runs are listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateRunLabel {
+    pub org: String,
+    pub project: String,
+    pub run_number: Option<i64>,
+    pub pipeline: Option<String>,
+    /// The Run's Headline (`trigger_title`).
+    pub title: Option<String>,
+    /// Who caused the Run's trigger (`origin_actor`): a fork pull request's
+    /// author for a Run of fork code.
+    pub actor: Option<String>,
+    /// The Environment a deploy Run deploys into.
+    pub environment: Option<String>,
+}
+
+/// An open wait of a gate: the gate `Pending` and its last Attempt
+/// `Running`. Whether every need has succeeded is the caller's check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateWait {
+    pub run: RunId,
+    pub step: StepId,
+    /// The step's key ([`StepRun::key`]).
+    pub key: String,
+    /// `manual`, `timer`, `external` or `plugin`.
+    pub gate_kind: String,
+    /// The Principal that releases a `plugin` gate (`plugin:<installation>`).
+    pub releaser: Option<String>,
+    pub attempt: AttemptId,
+    pub started_at: Timestamp,
+    pub label: GateRunLabel,
+}
+
+/// A gate's wait that ended failed: a `GateResolved` with `passed: false`.
+/// `by` names who failed it: a person (the reject route, from a session or
+/// from a token or plugin installation acting for that person, `via`), a
+/// plugin answering its own gate (`plugin:<installation>`) or an external
+/// gate's token (`external:<step>`); `None` for an expiry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateFailure {
+    pub run: RunId,
+    pub step: StepId,
+    /// The step's key, `None` when the step row is gone.
+    pub key: Option<String>,
+    /// The gate's kind as the step row stores it.
+    pub gate_kind: Option<String>,
+    pub attempt: AttemptId,
+    /// When the verdict was journalled.
+    pub at: Timestamp,
+    pub reason: Option<String>,
+    pub by: Option<String>,
+    pub via: Option<DelegationTrail>,
+    pub label: GateRunLabel,
+}
+
+/// Whether a failed gate verdict's `by` names a person rather than a
+/// system: not a plugin's own answer (`plugin:<installation>`) and not an
+/// external gate's token (`external:<step>`).
+pub fn rejected_by_a_person(by: &str) -> bool {
+    !by.starts_with("plugin:") && !by.starts_with("external:")
+}
+
 impl GateResolution {
     /// The `failure_detail` (and `AttemptFinished.cause`) a failed verdict
     /// stamps on its Attempt: the reason, prefixed with who rejected it when a

@@ -79,6 +79,16 @@ const CONCURRENT_INDEXES: &[(&str, &str)] = &[
         "webhook_deliveries_at_idx",
         "CREATE INDEX CONCURRENTLY webhook_deliveries_at_idx ON webhook_deliveries (at)",
     ),
+    (
+        "step_runs_pending_gate_idx",
+        "CREATE INDEX CONCURRENTLY step_runs_pending_gate_idx ON step_runs (run_id, step_id) \
+         WHERE status = 'pending' AND gate_kind IS NOT NULL",
+    ),
+    (
+        "events_gate_failed_idx",
+        "CREATE INDEX CONCURRENTLY events_gate_failed_idx ON events (at) \
+         WHERE payload ? 'GateResolved' AND payload->'GateResolved'->>'passed' = 'false'",
+    ),
 ];
 
 /// The session advisory lock (`hashtextextended(key, 0)`) [`PostgresDb::migrate`]

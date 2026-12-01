@@ -163,6 +163,121 @@ impl InMemoryState {
             .collect())
     }
 
+    /// The label of `run` as the gate lists name it, when it is tenanted.
+    fn gate_run_label(&self, run: &RunId) -> Option<scarab_engine::GateRunLabel> {
+        let (org, project) = self.run_tenant.get(run)?.clone();
+        Some(scarab_engine::GateRunLabel {
+            org,
+            project,
+            run_number: self.run_number.get(run).copied(),
+            pipeline: self.run_pipeline.get(run).cloned(),
+            title: self.run_trigger_title.get(run).cloned(),
+            actor: self.run_origin.get(run).and_then(|o| o.1.clone()),
+            environment: self.run_deploy.get(run).map(|d| d.environment.clone()),
+        })
+    }
+
+    fn open_gate_waits(
+        &self,
+        org: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::GateWait>, DbError> {
+        let mut out: Vec<scarab_engine::GateWait> = Vec::new();
+        for ((run, step), rec) in &self.steps {
+            let (Some(kind), Some(StepStatus::Pending)) = (&rec.gate_kind, rec.status) else {
+                continue;
+            };
+            let Some(label) = self.gate_run_label(run) else {
+                continue;
+            };
+            if org.is_some_and(|o| o != label.org) {
+                continue;
+            }
+            // The open wait is the step's last Attempt while it runs.
+            let Some(open) = rec
+                .attempts
+                .iter()
+                .max_by_key(|a| attempt_order_key(a))
+                .filter(|a| a.outcome == AttemptOutcome::Running)
+            else {
+                continue;
+            };
+            out.push(scarab_engine::GateWait {
+                run: run.clone(),
+                step: step.clone(),
+                key: rec.key.clone(),
+                gate_kind: kind.clone(),
+                releaser: rec.gate_releaser.clone(),
+                attempt: open.id.clone(),
+                started_at: open.started_at,
+                label,
+            });
+        }
+        out.sort_by(|a, b| {
+            b.started_at
+                .0
+                .cmp(&a.started_at.0)
+                .then_with(|| a.run.0.cmp(&b.run.0))
+                .then_with(|| a.step.0.cmp(&b.step.0))
+        });
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
+    fn gate_failures_since(
+        &self,
+        org: Option<&str>,
+        since: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
+        let mut out: Vec<scarab_engine::GateFailure> = Vec::new();
+        for e in &self.events {
+            let scarab_engine::EventPayload::GateResolved {
+                step,
+                attempt,
+                passed: false,
+                reason,
+                by,
+                via,
+                ..
+            } = &e.kind
+            else {
+                continue;
+            };
+            if e.at.0 < since.0 {
+                continue;
+            }
+            let Some(label) = self.gate_run_label(&e.run) else {
+                continue;
+            };
+            if org.is_some_and(|o| o != label.org) {
+                continue;
+            }
+            let rec = self.steps.get(&(e.run.clone(), step.clone()));
+            out.push(scarab_engine::GateFailure {
+                run: e.run.clone(),
+                step: step.clone(),
+                key: rec.map(|r| r.key.clone()),
+                gate_kind: rec.and_then(|r| r.gate_kind.clone()),
+                attempt: attempt.clone(),
+                at: e.at,
+                reason: reason.clone(),
+                by: by.clone(),
+                via: via.clone(),
+                label,
+            });
+        }
+        out.sort_by(|a, b| {
+            b.at.0
+                .cmp(&a.at.0)
+                .then_with(|| a.run.0.cmp(&b.run.0))
+                .then_with(|| a.step.0.cmp(&b.step.0))
+                .then_with(|| a.attempt.0.cmp(&b.attempt.0))
+        });
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
     fn open_gate_wait(
         &mut self,
         leader: &LeaderTerm,
@@ -289,6 +404,23 @@ impl GateStore for InMemoryDb {
     ) -> Result<Vec<scarab_engine::PendingGateWait>, DbError> {
         self.state()
             .pending_plugin_gates(org, releaser, after, limit)
+    }
+
+    async fn open_gate_waits(
+        &self,
+        org: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::GateWait>, DbError> {
+        self.state().open_gate_waits(org, limit)
+    }
+
+    async fn gate_failures_since(
+        &self,
+        org: Option<&str>,
+        since: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<scarab_engine::GateFailure>, DbError> {
+        self.state().gate_failures_since(org, since, limit)
     }
 
     async fn open_gate_wait(
