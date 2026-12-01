@@ -8,13 +8,12 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use futures::stream::StreamExt;
 use futures::SinkExt;
-use scarab_engine::{Db, RunId, StepId, StepStatus};
+use scarab_engine::{Db, DbError, RunId, StepId, StepStatus};
 use scarab_identity::Action;
 
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use crate::govern::gate_rules::refuse_yanked_step;
 use crate::state::AppState;
 
 /// WebSocket: an interactive debug shell into a **running** step's Pod (the
@@ -145,14 +144,22 @@ pub(crate) async fn debug_pod_step(
     let (sr, image, resources, snapshot) = debug_pod_plan(st.db.as_ref(), &run, &step).await?;
     // ADR-0076 §6: a debug Pod runs the Step's image, so a Step inlined from
     // a yanked library version gets none, as a launch would not.
-    refuse_yanked_step(
+    match crate::govern::libraries::stored_step_yank_refusal(
         st.db.as_ref(),
         st.libraries.as_deref(),
         &run,
-        &step,
-        "no debug Pod starts",
+        &step.0,
     )
-    .await?;
+    .await
+    {
+        Ok(None) => {}
+        Ok(Some(refusal)) => {
+            return Err(ApiError::Conflict(format!(
+                "no debug Pod starts: {refusal}"
+            )))
+        }
+        Err(e) => return Err(ApiError::Db(DbError::Other(e))),
+    }
     Ok(ws
         .protocols([WS_PROTOCOL])
         .on_upgrade(move |mut socket| async move {

@@ -1,9 +1,9 @@
 //! Governance features the launch path, Plugins and the handlers all read:
-//! installed libraries, org Environments, and the rules a gate release must
-//! meet.
+//! installed libraries, org Environments, whether a gate may release, and
+//! the sentences a refusal is told in.
 
-/// What a gate release must meet.
-pub(crate) mod gate_rules;
+/// Whether a gate may release by request now.
+pub(crate) mod gate_release;
 pub mod libraries;
 /// ADR-0071: an org-level Environment's protection rules, checked.
 pub mod org_environments;

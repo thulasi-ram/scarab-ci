@@ -39,6 +39,7 @@ use scarab_engine::{AttemptId, PendingGateKey, PluginGateError, PluginGateVerdic
 use scarab_plugin::{PluginCapability, PluginInstallation};
 
 use crate::base::error::ApiError;
+use crate::govern::gate_release::GateRelease;
 use crate::plugin::gates::api_token_installation;
 use crate::plugin::state::PluginState;
 
@@ -297,21 +298,19 @@ pub(crate) async fn release(
         // same checks an external gate's token release makes. A fail only
         // stops the Run, so it skips them.
         let ctx = st.db.run_deploy_context(&run).await?;
-        crate::govern::gate_rules::gate_release_governance(
-            st.environment_governance.as_deref(),
-            ctx.as_ref(),
-            "the gate cannot release",
-        )
-        .await?;
-        // ADR-0076 §6: never one inlined from a yanked library version.
-        crate::govern::gate_rules::refuse_yanked_step(
+        let release = GateRelease::check(
             st.db.as_ref(),
+            st.environment_governance.as_deref(),
             st.libraries.as_deref(),
+            ctx.as_ref(),
             &run,
             &step,
             "the gate cannot release",
         )
-        .await?;
+        .await;
+        release.environment?;
+        // ADR-0076 §6: never one inlined from a yanked library version.
+        release.step?;
     }
     let resolved = scarab_engine::resolve_plugin_gate(
         st.db.as_ref(),
