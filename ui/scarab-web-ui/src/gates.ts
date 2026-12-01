@@ -320,8 +320,9 @@ export function inboxRuns<T extends InboxRunLike>(runs: readonly T[]): T[] {
 }
 
 // --- The dashboard's gate lists (git-bug ffedf7e) ---------------------------
-// The inbox reads two server lists: the gates waiting for a decision
-// (`GET /v1/gates/waiting`) and the gates that failed in the last 7 days,
+// The inbox reads two server lists: the gates waiting on the viewer's
+// approval (`GET /v1/gates/waiting`: only the gates the viewer may approve,
+// so every row is one to act on) and the gates that failed in the last 7 days,
 // rejected by a person or expired (`GET /v1/gates/failed?since=`). These turn
 // their rows into what the inbox shows: one row per Run with its waiting gates
 // under it, and for each failed gate its outcome, with a by-line for a
@@ -358,8 +359,7 @@ export type WaitingGateRowLike = ListedGateRunLike & {
   kind: string;
   attempt: string;
   reached_at: number;
-  can_act: boolean;
-  approvals?: { given: number; needed?: number | null; by_viewer: boolean } | null;
+  approvals: { given: number; needed: number };
   fork_author?: string | null;
   plugin?: { name: string } | null;
   gate_note?: { note: string } | null;
@@ -413,28 +413,8 @@ export function gateKindLabel(kind: string): string | null {
   return GATE_KIND_LABELS[kind] ?? null;
 }
 
-/** What the viewer does with a waiting gate: `approve` it, nothing more
- *  because they `approved` it, or nothing because it is `waiting` on someone
- *  their role does not cover. */
-export type InboxVerb = "approve" | "approved" | "waiting";
-
-export function waitingGateVerb(g: Pick<WaitingGateRowLike, "can_act" | "approvals">): InboxVerb {
-  if (g.approvals?.by_viewer) return "approved";
-  return g.can_act ? "approve" : "waiting";
-}
-
-/** A Run row's verb: `approve` while any of its gates needs the viewer. */
-export function runVerb(gates: readonly Pick<WaitingGateRowLike, "can_act" | "approvals">[]): InboxVerb {
-  const verbs = gates.map(waitingGateVerb);
-  if (verbs.includes("approve")) return "approve";
-  return verbs.includes("approved") ? "approved" : "waiting";
-}
-
-/** "1 of 2 approvals", "you approved, 1 more needed", or the gate held. */
-function approvalsText(a: NonNullable<WaitingGateRowLike["approvals"]>): string {
-  if (a.needed == null) return "held: its Environment's rules could not be read";
-  const more = Math.max(0, a.needed - a.given);
-  if (a.by_viewer) return more > 0 ? `you approved, ${more} more needed` : "you approved";
+/** "1 of 2 approvals". */
+function approvalsText(a: WaitingGateRowLike["approvals"]): string {
   return `${a.given} of ${a.needed} ${a.needed === 1 ? "approval" : "approvals"}`;
 }
 
@@ -445,7 +425,7 @@ export function gateWaitSegments(g: WaitingGateRowLike): Segment[] {
       const env: Segment[] = g.environment
         ? [{ text: g.environment, role: "val" }]
         : [{ text: "its Environment's approvers" }];
-      return g.approvals ? [...env, { text: ` · ${approvalsText(g.approvals)}` }] : env;
+      return [...env, { text: ` · ${approvalsText(g.approvals)}` }];
     }
     case "fork_approval":
       return g.fork_author
@@ -463,8 +443,6 @@ export function gateWaitSegments(g: WaitingGateRowLike): Segment[] {
     case "external":
       return [{ text: "waiting for an external release" }];
     default: {
-      const a = g.approvals;
-      if (a && (a.by_viewer || (a.needed ?? 1) > 1)) return [{ text: approvalsText(a) }];
       return [{ text: "waiting for a decision" }];
     }
   }
@@ -476,7 +454,6 @@ export type InboxRun<T extends WaitingGateRowLike> = {
   gates: T[];
   /** The oldest wait's start: how long the Run has waited. */
   since: number;
-  verb: InboxVerb;
 };
 
 /** The waiting gates grouped by Run. The server lists the newest wait first,
@@ -492,7 +469,6 @@ export function groupWaitingByRun<T extends WaitingGateRowLike>(gates: readonly 
     run: gs[0]!,
     gates: gs,
     since: Math.min(...gs.map((g) => g.reached_at)),
-    verb: runVerb(gs),
   }));
 }
 

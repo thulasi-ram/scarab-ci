@@ -22,9 +22,7 @@ import {
   listedGateKey,
   failedOutcomeSegments,
   failedSummarySegments,
-  runVerb,
   segmentsText,
-  waitingGateVerb,
   addedByEnvironment,
   approvalNote,
   approvalReleaseIn,
@@ -366,7 +364,7 @@ const wait = (o: Partial<Parameters<typeof gateWaitSegments>[0]> = {}) => ({
   kind: "manual",
   attempt: "a1",
   reached_at: 100,
-  can_act: true,
+  approvals: { given: 0, needed: 1 },
   ...o,
 });
 const waitText = (o: Parameters<typeof wait>[0]) => segmentsText(gateWaitSegments(wait(o)));
@@ -384,35 +382,20 @@ describe("waiting gates", () => {
     ]);
   });
 
-  it("asks the viewer to approve until they have, and leaves others' gates quiet", () => {
-    expect(waitingGateVerb({ can_act: true })).toBe("approve");
-    expect(waitingGateVerb({ can_act: true, approvals: { given: 1, needed: 2, by_viewer: true } })).toBe("approved");
-    expect(waitingGateVerb({ can_act: false })).toBe("waiting");
-    // A Run asks for approval while any of its gates does.
-    expect(runVerb([{ can_act: false }, { can_act: true }])).toBe("approve");
-    expect(runVerb([{ can_act: false }, { can_act: true, approvals: { given: 1, by_viewer: true } }])).toBe("approved");
-  });
-
   it("says what each kind waits for", () => {
-    const approvals = { given: 1, needed: 2, by_viewer: false };
+    const approvals = { given: 1, needed: 2 };
     expect(waitText({ kind: "environment_approval", environment: "production", approvals })).toBe(
       "production · 1 of 2 approvals",
     );
-    expect(
-      waitText({ kind: "environment_approval", environment: "production", approvals: { ...approvals, by_viewer: true } }),
-    ).toBe("production · you approved, 1 more needed");
-    // The Environment's rules could not be read: the gate is held, never NaN.
-    expect(waitText({ kind: "environment_approval", approvals: { given: 0, by_viewer: false } })).toBe(
-      "its Environment's approvers · held: its Environment's rules could not be read",
+    expect(waitText({ kind: "environment_approval", approvals })).toBe(
+      "its Environment's approvers · 1 of 2 approvals",
     );
     expect(waitText({ kind: "fork_approval", fork_author: "octo" })).toBe("pull request from a fork by octo");
     expect(waitText({ kind: "plugin", plugin: { name: "license-check" }, gate_note: { note: "3 of 9 checked" } })).toBe(
       "waiting for license-check · 3 of 9 checked",
     );
     expect(waitText({ kind: "timer" })).toBe("waiting for its timer");
-    expect(waitText({ kind: "manual", approvals: { given: 0, needed: 1, by_viewer: false } })).toBe(
-      "waiting for a decision",
-    );
+    expect(waitText({ kind: "manual" })).toBe("waiting for a decision");
   });
 
   it("gives a chip only to the kinds it knows", () => {

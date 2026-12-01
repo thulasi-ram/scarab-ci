@@ -47,47 +47,22 @@ export async function listRuns(limit = 50, org?: string): Promise<RunSummary[]> 
   return data.runs;
 }
 
-/** The gates waiting for a decision (`GET /v1/gates/waiting`). */
+/** The gates waiting on the caller's approval (`GET /v1/gates/waiting`). */
 export type GateWaitsPage = components["schemas"]["GateWaitsPage"];
 export type GateWait = components["schemas"]["GateWaitDto"];
-// The gates that failed since a time (`GET /v1/gates/failed`): rejected by a
-// person or expired. Typed by hand until schema.ts is regenerated with the
-// route; then these become aliases of its `components["schemas"]` types.
-type GateRunDto = components["schemas"]["GateRunDto"];
-export type GateFailure = GateRunDto & {
-  /** The gate's step id, and its key while the step is on record. */
-  step: string;
-  key?: string | null;
-  kind: string;
-  /** The wait's Attempt that failed. */
-  attempt: string;
-  /** `rejected` (a person, or an agent for one) or `expired`. */
-  outcome: "rejected" | "expired";
-  /** When it failed (Unix ms). */
-  failed_at: number;
-  reason?: string | null;
-  /** Who rejected it; absent for an expiry. */
-  by?: string | null;
-  via?: components["schemas"]["DelegationTrailDto"] | null;
-};
-export type GateFailuresPage = {
-  gates: GateFailure[];
-  since: number;
-  total: number;
-  expired_total: number;
-  agent_total: number;
-  latest_agent?: GateFailure | null;
-  truncated?: boolean;
-  next?: string | null;
-};
+/** The gates that failed since a time (`GET /v1/gates/failed`): rejected by
+ *  a person or expired. */
+export type GateFailuresPage = components["schemas"]["GateFailuresPage"];
+export type GateFailure = components["schemas"]["GateFailureDto"];
 
 /** Why a list request failed: its status line. */
 function statusLine(response: Response): string {
   return `${response.status} ${response.statusText}`.trim();
 }
 
-/** The gates waiting for a decision in the Runs the caller may read, newest
- *  wait first: one page of at most `limit`, and the whole list's `total`. */
+/** The gates waiting on the caller's approval in the Runs the caller may
+ *  read, newest wait first: one page of at most `limit`, and the whole
+ *  list's `total`. */
 export async function listWaitingGates(limit = 200): Promise<GateWaitsPage> {
   const { data, error, response } = await api.GET("/v1/gates/waiting", { params: { query: { limit } } });
   if (error !== undefined || !data) throw new Error(statusLine(response));
@@ -96,13 +71,12 @@ export async function listWaitingGates(limit = 200): Promise<GateWaitsPage> {
 }
 
 /** The gates that failed (rejected or expired) at or after `since` (Unix
- *  ms), newest first, with the window's totals. A plain `fetch` until the
- *  generated client knows the route. */
+ *  ms), newest first, with the window's totals. */
 export async function listFailedGates(since: number, limit = 200): Promise<GateFailuresPage> {
-  const q = new URLSearchParams({ since: String(Math.floor(since)), limit: String(limit) });
-  const response = await fetch(`/v1/gates/failed?${q}`, { headers: { accept: "application/json" } });
-  if (!response.ok) throw new Error(statusLine(response));
-  const data = (await response.json()) as GateFailuresPage;
+  const { data, error, response } = await api.GET("/v1/gates/failed", {
+    params: { query: { since: Math.floor(since), limit } },
+  });
+  if (error !== undefined || !data) throw new Error(statusLine(response));
   for (const g of data.gates) rememberStepKeys(g.run_id, [{ id: g.step, key: g.key }]);
   return data;
 }

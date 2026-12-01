@@ -1,6 +1,6 @@
 // The dashboard's gate lists: `GET /v1/gates/waiting` and
-// `GET /v1/gates/failed`. Five Runs wait (one on two gates, one the viewer
-// approved, one in a repository the viewer only reads), and nine gates failed
+// `GET /v1/gates/failed`. Five Runs wait on the viewer's approval (one on two
+// gates; the server lists only the gates the viewer may approve), and nine gates failed
 // in the window: two expired, and seven rejected, by people and by agents
 // through a plugin, a plugin since removed, an app and an API token.
 //
@@ -89,8 +89,7 @@ const wait = (run: GateRunDto, step: string, o: Partial<GateWaitDto> & Pick<Gate
   step,
   key: mockStepKey(step),
   attempt: "a1",
-  can_act: true,
-  approvals: { given: 0, needed: 1, by_viewer: false },
+  approvals: { given: 0, needed: 1 },
   ...o,
 });
 
@@ -98,7 +97,7 @@ const WAITING: GateWaitDto[] = [
   wait(envRun, "environment-approval", {
     kind: "environment_approval",
     reached_at: ago(3 * min),
-    approvals: { given: 1, needed: 2, by_viewer: false },
+    approvals: { given: 1, needed: 2 },
   }),
   wait(envRun, "qa", { kind: "manual", reached_at: ago(3 * min) }),
   wait(richRun, "approve", { kind: "manual", reached_at: ago(9 * min) }),
@@ -113,14 +112,12 @@ const WAITING: GateWaitDto[] = [
     kind: "environment_approval",
     attempt: "a2",
     reached_at: ago(4 * hour),
-    approvals: { given: 1, needed: 2, by_viewer: true },
+    approvals: { given: 1, needed: 3 },
   }),
-  // A repository the viewer reads but may not decide in.
   wait(inventoryRun, "approve-migration", {
     kind: "environment_approval",
     reached_at: ago(20 * hour),
-    can_act: false,
-    approvals: { given: 0, needed: 2, by_viewer: false },
+    approvals: { given: 0, needed: 2 },
   }),
 ];
 
@@ -135,7 +132,7 @@ const LIVE_WAIT = wait(
     environment: "production",
   },
   "approve-prod",
-  { kind: "environment_approval", reached_at: now + 12_000, approvals: { given: 0, needed: 2, by_viewer: false } },
+  { kind: "environment_approval", reached_at: now + 12_000, approvals: { given: 0, needed: 2 } },
 );
 
 const reject = (

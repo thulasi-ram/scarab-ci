@@ -2430,7 +2430,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .inbox-msg .pipe { font: var(--t-mono); color: var(--sage); }
 .inbox-msg .sep { color: var(--muted-sage); margin: 0 5px; }
 .inbox-msg .num { font: var(--t-mono); color: var(--muted-sage); margin-left: 6px; }
-.gi-row-quiet .inbox-msg { color: var(--sage); }
 /* Long names: the Run's line wraps to two lines, then ellipsizes, so the repo
    and number are not lost behind a long pipeline name. */
 .inbox-msg.gi-msg { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

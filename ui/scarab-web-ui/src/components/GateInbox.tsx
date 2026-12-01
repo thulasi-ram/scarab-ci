@@ -1,5 +1,5 @@
 // The dashboard's "Waiting on you" inbox (git-bug ffedf7e): the gates waiting
-// for a decision, one row per Run with its gates under it, and one line at the
+// on the viewer's approval, one row per Run with its gates under it, and one line at the
 // foot of the card for the gates rejected or expired in the last 7 days. Show
 // opens those rows in the card, each with its outcome. With nothing waiting the All clear card keeps its
 // place and gains the same line; with nothing failed either, it is the All
@@ -105,7 +105,7 @@ function AllClear(props: { class?: string }) {
       <Icon icon="shield-check" size={22} class="ac-ico" />
       <div>
         <div class="ac-title">Nothing waits on you</div>
-        <div class="ac-sub">No Run waits on a gate you can act on. Gates that need you appear here.</div>
+        <div class="ac-sub">No Run waits on a gate you can approve. Gates that need you appear here.</div>
       </div>
     </div>
   );
@@ -117,15 +117,10 @@ function RunRow(props: { group: InboxRun<GateWait>; arrived: boolean }) {
   const r = () => props.group.run;
   const shown = () => props.group.gates.slice(0, GATES_PER_RUN);
   const rest = () => props.group.gates.length - shown().length;
-  const quiet = () => props.group.verb !== "approve";
   return (
-    <div
-      class="inbox-row"
-      classList={{ "gi-row-quiet": quiet(), "gi-arrived": props.arrived }}
-      onClick={() => nav(runHref(r()))}
-    >
-      <Pill tone={quiet() ? "muted" : "ok"} class="inbox-verb">
-        {props.group.verb}
+    <div class="inbox-row" classList={{ "gi-arrived": props.arrived }} onClick={() => nav(runHref(r()))}>
+      <Pill tone="ok" class="inbox-verb">
+        approve
       </Pill>
       <span class="inbox-what">
         <span class="inbox-msg gi-msg">
@@ -165,13 +160,13 @@ function RunRow(props: { group: InboxRun<GateWait>; arrived: boolean }) {
         {relTime(props.group.since)}
       </span>
       <button
-        class={`btn btn-sm ${quiet() ? "btn-ghost" : "btn-primary"}`}
+        class="btn btn-sm btn-primary"
         onClick={(e) => {
           e.stopPropagation();
           nav(runHref(r()));
         }}
       >
-        {quiet() ? "Open" : "Review"}
+        Review
       </button>
     </div>
   );

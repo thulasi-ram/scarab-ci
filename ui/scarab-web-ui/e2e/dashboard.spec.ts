@@ -1,5 +1,5 @@
 // The dashboard's "Waiting on you" inbox (git-bug ffedf7e), in mock mode: the
-// gates waiting for a decision, one row per Run with its gates under it, three
+// gates waiting on the viewer's approval, one row per Run with its gates under it, three
 // Runs then "N more Runs"; one line at the foot of the card for the gates
 // rejected or expired in the last 7 days, naming the newest agent rejection;
 // Show opens those rows (5, then "N more"), each with its outcome. `?gates=` picks the other states
@@ -40,16 +40,19 @@ test("the inbox lists Runs with their waiting gates, then the rejected-or-expire
   await expect(gates.nth(1)).toContainText("qa");
   await expect(first.getByRole("button", { name: "Review" })).toBeVisible();
 
-  // "2 more Runs" opens the rest in place: a fork approval, a gate the viewer
-  // approved (quiet, Open) and one the viewer may not decide.
+  // "2 more Runs" opens the rest in place: a fork approval and two
+  // Environment approval gates. The list holds only gates the viewer may
+  // approve, so every row asks for a review.
   await inbox(page).getByRole("button", { name: "2 more Runs" }).click();
   await expect(runs).toHaveCount(5);
   await expect(inbox(page).getByRole("button", { name: /more Runs/ })).toHaveCount(0);
   await expect(runs.nth(2)).toContainText("pull request from a fork by octo-contrib");
-  await expect(runs.nth(3).locator(".inbox-verb")).toHaveText("approved");
-  await expect(runs.nth(3)).toContainText("you approved, 1 more needed");
-  await expect(runs.nth(3).getByRole("button", { name: "Open" })).toBeVisible();
-  await expect(runs.nth(4).locator(".inbox-verb")).toHaveText("waiting");
+  await expect(runs.nth(3)).toContainText("production · 1 of 3 approvals");
+  await expect(runs.nth(4)).toContainText("production · 0 of 2 approvals");
+  for (let i = 0; i < 5; i++) {
+    await expect(runs.nth(i).locator(".inbox-verb")).toHaveText("approve");
+    await expect(runs.nth(i).getByRole("button", { name: "Review" })).toBeVisible();
+  }
 
   // The line names the newest agent rejection; the rows stay closed.
   const line = inbox(page).locator(".gi-sum");
@@ -83,9 +86,9 @@ test("the inbox lists Runs with their waiting gates, then the rejected-or-expire
   await expect(failed).toHaveCount(0);
   expect(errors).toEqual([]);
 
-  // A row opens its Run.
+  // A row opens its Run (the Run page then names the step it selects).
   await runs.first().click();
-  await expect(page).toHaveURL(/\/acme\/scarab\/runs\/0190f8a2000071fb8c00e7a9b0c1d2e3$/);
+  await expect(page).toHaveURL(/\/acme\/scarab\/runs\/0190f8a2000071fb8c00e7a9b0c1d2e3(\?step=[^&]+)?$/);
 });
 
 test("with nothing waiting, All clear keeps its place and gains the rejected-or-expired line", async ({ page }) => {
