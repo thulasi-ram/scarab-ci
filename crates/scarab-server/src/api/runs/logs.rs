@@ -15,7 +15,8 @@ use serde::Deserialize;
 use std::convert::Infallible;
 
 use crate::api::runs::read::{service_status_dto, ServiceStatusDto};
-use crate::{authorize_scoped, run_scope, ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::{authorize_scoped, run_scope, AppState};
 
 /// Server-Sent-Events of step **log bodies**: replays every
 /// committed chunk of every step and attempt (decompressed from the object

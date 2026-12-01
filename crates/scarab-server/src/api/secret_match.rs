@@ -41,9 +41,10 @@ use scarab_identity::{
 };
 use scarab_secrets::{SecretError, SecretProvider, SecretScope};
 
+use crate::base::error::ApiError;
 use crate::base::orgs::{refuse_reserved_org, secret_err};
 use crate::step_up::GuardCtx;
-use crate::{authenticate, ApiError, AppState};
+use crate::{authenticate, AppState};
 
 /// The largest paste, in bytes, before any trimming.
 pub const MAX_TEXT_BYTES: usize = 4096;

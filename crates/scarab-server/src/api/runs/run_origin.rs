@@ -27,7 +27,8 @@ use utoipa::ToSchema;
 use scarab_engine::{RunId, StepId, StepRun};
 use scarab_identity::Action;
 
-use crate::{authorize_scoped, run_scope, ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::{authorize_scoped, run_scope, AppState};
 
 // ---------------------------------------------------------------------------
 // The stored IR, as far as these views read it

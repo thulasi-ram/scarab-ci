@@ -3,6 +3,7 @@
 
 use scarab_engine::{Clock, Db, DbError, RunId};
 
+use crate::base::error::ApiError;
 use crate::govern::gate_rules::{
     event_field_message, forge_token_message, library_yanked_message, not_eligible_message,
     policy_denied_message, sandbox_message, unknown_environment_message,
@@ -108,6 +109,28 @@ pub enum DispatchError {
     MissingApprovalGate(Vec<String>),
     #[error(transparent)]
     Db(DbError),
+}
+
+impl From<DispatchError> for ApiError {
+    fn from(e: DispatchError) -> Self {
+        match e {
+            // A DB failure is a 500; everything else is a caller-facing 4xx
+            // (fail-closed, no run created).
+            DispatchError::Db(d) => ApiError::Db(d),
+            DispatchError::PipelineNotFound(_) => ApiError::NotFound,
+            // ADR-0071 §2, §10: the caller may dispatch, but the Environment
+            // does not let this Project deploy — a policy refusal (403) with
+            // the actionable text, not a malformed request.
+            refused @ (DispatchError::UnknownEnvironment { .. }
+            | DispatchError::NotEligible { .. }
+            | DispatchError::PolicyDenied { .. }
+            | DispatchError::LibraryYanked(_)
+            | DispatchError::ForgeToken(_)
+            | DispatchError::Sandbox(_)
+            | DispatchError::MissingApprovalGate(_)) => ApiError::Denied(refused.to_string()),
+            other => ApiError::BadRequest(other.to_string()),
+        }
+    }
 }
 
 impl From<TriggerError> for DispatchError {

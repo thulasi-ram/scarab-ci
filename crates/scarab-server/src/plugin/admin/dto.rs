@@ -12,7 +12,8 @@ use scarab_plugin::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::AppState;
 
 /// One entry of the closed PluginCapability vocabulary.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]

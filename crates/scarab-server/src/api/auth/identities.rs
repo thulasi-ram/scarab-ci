@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::auth::session::oauth_callback_url;
+use crate::base::error::ApiError;
 use crate::base::oauth;
 use crate::step_up;
-use crate::{authenticate, session_hash, session_id, ApiError, AppState, AuthVia};
+use crate::{authenticate, session_hash, session_id, AppState, AuthVia};
 
 /// The signed-in, cookie-borne session a link acts for, or a refusal. Linking
 /// is a browser act on a person's own account: an API token cannot do it (it

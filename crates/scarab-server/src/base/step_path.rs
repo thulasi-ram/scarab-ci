@@ -16,7 +16,8 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use scarab_engine::{RunId, StepId};
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::AppState;
 
 /// A step route's run id and the step its `{step}` segment names, as the
 /// authored step id: the segment resolved by [`resolve_step`].

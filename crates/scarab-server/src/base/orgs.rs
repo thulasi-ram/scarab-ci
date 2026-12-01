@@ -6,7 +6,8 @@ use scarab_engine::DbError;
 
 use scarab_forge::is_reserved_org;
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::AppState;
 
 /// The API base every GitHub App installation connection talks to.
 pub(crate) const GITHUB_API_BASE: &str = "https://api.github.com";

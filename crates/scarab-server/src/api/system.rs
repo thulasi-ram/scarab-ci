@@ -9,7 +9,8 @@ use scarab_identity::Action;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::{authenticate, ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::{authenticate, AppState};
 
 /// The git commit the server binary was built from, when the build recorded
 /// one: image.yml passes `SCARAB_GIT_SHA` to the image build. A local build

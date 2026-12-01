@@ -29,7 +29,8 @@ use scarab_identity::{
 };
 
 use super::store_err;
-use crate::{authenticate, ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::{authenticate, AppState};
 
 /// The default page size.
 pub const DEFAULT_EVENT_LIMIT: u32 = 50;

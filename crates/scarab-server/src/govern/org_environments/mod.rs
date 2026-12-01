@@ -52,8 +52,9 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
-use crate::{authorize_scoped, ApiError, AppState};
+use crate::{authorize_scoped, AppState};
 
 use crate::govern::org_environments::duplicate::refuse_leftover_secrets;
 

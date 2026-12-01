@@ -8,7 +8,7 @@ use scarab_plugin::{
     AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, PluginManifest, TrustRefusal,
 };
 
-use crate::ApiError;
+use crate::base::error::ApiError;
 
 /// The plugin runtime's policy as the API enforces it (from
 /// [`crate::base::config::PluginsConfig`]).

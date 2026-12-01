@@ -9,8 +9,9 @@ use scarab_engine::{DbError, RunId, StepId};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
+use crate::base::error::ApiError;
 use crate::govern::{libraries, org_environments};
-use crate::{ApiError, AppState};
+use crate::AppState;
 
 pub(crate) fn event_field_message(messages: &[String]) -> String {
     format!(

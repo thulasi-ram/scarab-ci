@@ -40,7 +40,8 @@ use scarab_plugin::{
     installation_id_of_service_account, InstallationState, PluginCapability, PluginInstallation,
 };
 
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::AppState;
 
 /// The page size of the pending-gates query when none is asked for, and the
 /// most it returns.

@@ -8,9 +8,10 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::base::error::ApiError;
 use crate::base::orgs::{note_org, resolve_typed_subject};
 use crate::base::people;
-use crate::{authorize_scoped, parse_role, role_name, ApiError, AppState};
+use crate::{authorize_scoped, parse_role, role_name, AppState};
 
 /// `PUT /v1/orgs/{org}/bindings` body — a native grant. `project` absent =
 /// org-scoped (inherits down to every project of the org).

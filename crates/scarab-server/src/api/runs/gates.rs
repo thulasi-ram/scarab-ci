@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 
 use crate::api::forge::repos::default_true;
 use crate::api::runs::rerun::rerun_outcome;
+use crate::base::error::ApiError;
 use crate::base::{people, policy_checkpoints};
 use crate::govern::gate_rules::{
     gate_reject_reason, gate_release_governance, refuse_yanked_step, RejectGateRequest,
@@ -22,7 +23,7 @@ use crate::govern::gate_rules::{
 use crate::plugin;
 use crate::{
     approval_handles, authorize_scoped_caller, current_gate_approvers,
-    is_environment_approval_gate, run_scope, ApiError, AppState,
+    is_environment_approval_gate, run_scope, AppState,
 };
 
 /// The answer to a gate approval.

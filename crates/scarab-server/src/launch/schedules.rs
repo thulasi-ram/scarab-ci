@@ -43,13 +43,14 @@ use scarab_forge::{Event, ForgeError, ForgePort, RepoRef};
 use scarab_identity::Action;
 use scarab_pipeline::cron::Schedule;
 
+use crate::base::error::ApiError;
 use crate::launch::admission::{
     admit_and_create_run, installed_libraries, prefetch_libs_and_compile, record_compile_failure,
     record_refusal, CompileErrorDto,
 };
 use crate::launch::governance::Admission;
 use crate::launch::origin::{is_pipeline_file, TriggerError, CONFIG_DIR};
-use crate::{authorize_scoped, ApiError, AppState};
+use crate::{authorize_scoped, AppState};
 
 /// The lease that makes one replica the cron leader.
 pub const CRON_LEASE: &str = "cron-scheduler";

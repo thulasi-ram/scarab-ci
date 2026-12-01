@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
-use crate::{authorize_scoped, run_scope, ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::{authorize_scoped, run_scope, AppState};
 
 /// One artifact **version** in a run's list (immutable per attempt).
 /// `step`/`attempt` are the publishing provenance (empty strings on rows

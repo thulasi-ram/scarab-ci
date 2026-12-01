@@ -62,7 +62,8 @@ use scarab_identity::{PrincipalToken, PrincipalTokenKind};
 use scarab_plugin::{InstallationState, PluginEndpointJsonCheck, PluginExtensionRegistration};
 
 use crate::base::endpoint_address::{canonical_endpoint_url, endpoint_registration};
-use crate::{ApiError, AppState};
+use crate::base::error::ApiError;
+use crate::AppState;
 
 /// The largest request body the endpoint takes.
 pub const MAX_ENDPOINT_REQUEST_BYTES: usize = 1024 * 1024;

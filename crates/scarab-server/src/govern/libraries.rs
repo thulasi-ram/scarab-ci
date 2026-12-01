@@ -34,13 +34,14 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::base::connections_config::connection_adapter;
+use crate::base::error::ApiError;
 use crate::base::library_fetch::{
     anonymous_commit_url, anonymous_url, commit_from_list, is_full_commit, ref_error, KnownForges,
     LibrarySource,
 };
 use crate::base::orgs::rbac_scope;
 use crate::step_up::GuardCtx;
-use crate::{authorize_scoped, ApiError, AppState};
+use crate::{authorize_scoped, AppState};
 
 /// The longest yank reason kept.
 const MAX_REASON_BYTES: usize = 2_000;

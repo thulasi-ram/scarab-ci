@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::runs::read::{snapshot_retention_dto, SnapshotRetentionDto};
+use crate::base::error::ApiError;
 use crate::base::people;
 use crate::exec::retention;
-use crate::{authorize_scoped, authorize_scoped_caller, run_scope, ApiError, AppState};
+use crate::{authorize_scoped, authorize_scoped_caller, run_scope, AppState};
 
 /// Map a rerun/retry outcome to the API's error space (the success half rides
 /// through untouched — the POST handlers return the **executed plan** as their

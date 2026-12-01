@@ -5,7 +5,7 @@
 use scarab_engine::DbError;
 use scarab_plugin::PluginStoreError;
 
-use crate::ApiError;
+use crate::base::error::ApiError;
 
 /// The reserved secret-scope org PluginConnection credentials live under
 /// (ADR-0072 §5), beside forge credentials' `_forge`: a connection row holds

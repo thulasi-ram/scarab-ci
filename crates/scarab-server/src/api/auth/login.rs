@@ -12,8 +12,9 @@ use crate::api::auth::identities::link_callback;
 use crate::api::auth::session::{
     loopback_login_detour, mint_session, oauth_callback_url, set_session_cookies,
 };
+use crate::base::error::ApiError;
 use crate::base::oauth;
-use crate::{cookie_value, session_id, ApiError, AppState};
+use crate::{cookie_value, session_id, AppState};
 
 /// `POST /v1/auth/login` body: an OAuth/OIDC credential (e.g. a GitHub code).
 #[derive(Debug, Deserialize, ToSchema)]

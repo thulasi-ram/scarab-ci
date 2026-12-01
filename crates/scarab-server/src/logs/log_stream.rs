@@ -66,8 +66,8 @@ use futures::stream::{self, BoxStream, StreamExt};
 use scarab_engine::{AttemptId, AttemptOutcome, Db, LogChunkMeta, RunId, StepId};
 use tokio::time::Instant;
 
+use crate::base::error::ApiError;
 use crate::logs::{legacy_tail_lease_resource, LogError, LogService};
-use crate::ApiError;
 
 /// The most bytes one `data` event carries (a single bigger chunk goes alone).
 pub const BATCH_BYTES: u64 = 256 * 1024;

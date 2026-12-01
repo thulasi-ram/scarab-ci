@@ -31,8 +31,9 @@ use std::sync::Arc;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 
 use crate::base::config::ConnectionSpec;
+use crate::base::error::ApiError;
 use crate::base::orgs::FORGE_CREDENTIALS_ORG;
-use crate::{ApiError, AppState};
+use crate::AppState;
 
 /// Credential material supplied by the **deployment** rather than by
 /// `SecretProvider` — the env-override half of the one resolution path

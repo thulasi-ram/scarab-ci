@@ -55,7 +55,8 @@ use super::{
     RequestBegin, RequestEvidence, StepUpMachineUse, StepUpRefusal, StepUpService,
     WebauthnChallengeDto, REQUEST_REPLAY_TIMEOUT_MS,
 };
-use crate::{authenticate, ApiError, AppState, AuthVia, Caller, SessionFacts};
+use crate::base::error::ApiError;
+use crate::{authenticate, AppState, AuthVia, Caller, SessionFacts};
 
 /// The most of a replayed response handed back to the human.
 const MAX_RESULT_BODY: usize = 1024 * 1024;

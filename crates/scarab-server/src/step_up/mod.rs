@@ -44,7 +44,9 @@ pub use service::{
 
 pub use ops::{Class, Mode, Op, OpInput, OpSummary, OrgOf, ProjectOf, StepUpMachineUse};
 
-use crate::{ApiError, AppState, Caller};
+use crate::base::error::ApiError;
+use crate::base::error::JsonBody;
+use crate::{AppState, Caller};
 
 /// The label `K_digest` is derived under from the active KEK (ADR-0073 §4):
 /// the action digest is an HMAC under it, so the digest of a body holding a
@@ -601,6 +603,16 @@ pub struct StepUpRefusal {
     pub expires_at: Option<i64>,
 }
 
+impl StepUpRefusal {
+    /// This refusal as the `403 step_up_required` it is answered with.
+    pub(crate) fn into_api_error(self) -> ApiError {
+        match JsonBody::of(&self) {
+            Ok(body) => ApiError::StepUpRequired(body),
+            Err(e) => e,
+        }
+    }
+}
+
 const MSG_CONFIRM: &str = "This needs a step-up confirmation: confirm with your passkey.";
 const MSG_ENROLL: &str = "This needs a step-up confirmation, and you have no passkey yet: \
      enroll one first (from a browser login made in the last 5 minutes).";
@@ -1010,7 +1022,7 @@ pub(crate) async fn refuse_with<T>(
         }
         None => p.svc.record_refusal(ev).await,
     }
-    Err(ApiError::StepUpRequired(Box::new(refusal)))
+    Err(refusal.into_api_error())
 }
 
 /// A machine caller's operation it could never execute (ADR-0073 §6): no

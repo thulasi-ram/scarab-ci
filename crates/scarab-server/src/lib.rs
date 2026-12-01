@@ -40,7 +40,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::Json;
 use utoipa::OpenApi;
 
@@ -49,7 +48,6 @@ pub use crate::base::connections_config::connection_credential;
 pub use crate::base::orgs::{FORGE_CREDENTIALS_ORG, GITHUB_APP_CREDENTIAL_REF};
 pub use crate::base::run_facts::trigger_is_fork_code;
 pub use crate::exec::secret_executor::resolve_step_secrets;
-use crate::launch::admission::CompileErrorResponse;
 pub use crate::launch::dispatch::{dispatch_run, dispatch_run_via, DispatchError};
 pub use crate::launch::forge_status::drain_forge_statuses;
 pub use crate::launch::governance::{fork_policy, ActorLinks, AdmissionPorts};
@@ -61,6 +59,7 @@ pub use crate::serve::openapi::ApiDoc;
 pub use crate::serve::router::{request_id_middleware, router};
 pub use api::runs::run_origin;
 pub use api::{fork_run_approval, policies, secret_match};
+pub use base::error::ApiError;
 pub use base::{
     config, connections_config, forge_router, library_fetch, metrics, oauth, oidc, people,
     step_path,
@@ -81,7 +80,7 @@ pub use logs::log_stream;
 pub use scarab_forge::is_reserved_org;
 pub use serve::{broker, converged};
 
-use scarab_engine::{Clock, Db, DbError, EventKind, RunId, StepId, Timestamp};
+use scarab_engine::{Clock, Db, EventKind, RunId, StepId, Timestamp};
 use scarab_identity::{Action, Principal};
 
 pub mod api;
@@ -1029,163 +1028,10 @@ impl AppState {
     }
 }
 
-pub enum ApiError {
-    NotFound,
-    /// A 404 whose text tells the caller what to change (e.g. the valid
-    /// attempt ids).
-    NotFoundWith(String),
-    Unauthorized,
-    Forbidden,
-    BadRequest(String),
-    /// The request conflicts with the resource's current state (e.g. rerunning a
-    /// step whose dependency has not succeeded, or retrying a non-failed step).
-    Conflict(String),
-    /// The request is well-formed but the capability does not exist here — e.g. a
-    /// forge adapter that cannot enumerate its repos (ADR-0060). Distinct from
-    /// `NotFound` (wrong resource) and `BadRequest` (wrong request).
-    NotImplemented(String),
-    /// Refused for a reason the caller should read — not a missing role
-    /// (that is [`ApiError::Forbidden`]) but a policy: a third-party plugin,
-    /// a killed installation (ADR-0072).
-    Denied(String),
-    /// The resource used to exist here and was retired on purpose; the text
-    /// says where it went (410). The per-repo environment writes, replaced by
-    /// the org-level Environment (ADR-0071).
-    Gone(String),
-    /// A conditional request's `If-Match` / `If-None-Match` did not hold
-    /// (412); the text says why.
-    PreconditionFailed(String),
-    Db(DbError),
-    /// `403 step_up_required` (ADR-0073 §5): a crown-jewel operation without
-    /// a valid StepUpConfirmation. JSON body: [`step_up::StepUpRefusal`].
-    StepUpRequired(Box<step_up::StepUpRefusal>),
-    /// `403 fresh_login_required` (ADR-0073 §2): a FIRST passkey can be
-    /// enrolled only from a browser login made in the last 5 minutes.
-    /// `login_url` is that login, naming the caller's provider
-    /// ([`AppState::fresh_login_url`]).
-    FreshLoginRequired {
-        login_url: String,
-    },
-    /// A passkey / step-up ceremony was refused; `code` names the check.
-    /// JSON body `{code, message}`.
-    Ceremony {
-        status: StatusCode,
-        code: &'static str,
-        message: String,
-    },
-    /// Too many of something pending (429) — a requester's live
-    /// StepUpConfirmationRequests (ADR-0073 §6). The text says what.
-    TooManyRequests(String),
-    /// A dependency that must work for the request to be safe is down (503):
-    /// a crown jewel whose authorisation cannot be recorded does not run.
-    Unavailable(String),
-    /// A Pipeline that does not compile (400), with each error's fields.
-    /// JSON body: [`CompileErrorResponse`].
-    Compile(Box<CompileErrorResponse>),
-    /// A log body read failed while the index says chunks exist — the bytes are
-    /// gone or unreachable, and the reader must be told rather than handed a
-    /// plausible blank pane (ADR-0063 part 5: absence is authoritative only when
-    /// the index records no chunks).
-    LogRead(crate::logs::LogError),
-    /// The server failed in a way that is neither the database nor the log
-    /// store (500), e.g. a webhook delivery's task stopped. The text says what.
-    Internal(String),
-    /// A forge this request depends on could not be read (502): a webhook
-    /// delivery whose Pipeline files could not be read and that created
-    /// nothing. The text says what to do.
-    BadGateway(String),
-}
-
-impl From<DbError> for ApiError {
-    fn from(e: DbError) -> Self {
-        ApiError::Db(e)
-    }
-}
-
-impl From<crate::logs::LogError> for ApiError {
-    fn from(e: crate::logs::LogError) -> Self {
-        ApiError::LogRead(e)
-    }
-}
-
-impl From<DispatchError> for ApiError {
-    fn from(e: DispatchError) -> Self {
-        match e {
-            // A DB failure is a 500; everything else is a caller-facing 4xx
-            // (fail-closed, no run created).
-            DispatchError::Db(d) => ApiError::Db(d),
-            DispatchError::PipelineNotFound(_) => ApiError::NotFound,
-            // ADR-0071 §2, §10: the caller may dispatch, but the Environment
-            // does not let this Project deploy — a policy refusal (403) with
-            // the actionable text, not a malformed request.
-            refused @ (DispatchError::UnknownEnvironment { .. }
-            | DispatchError::NotEligible { .. }
-            | DispatchError::PolicyDenied { .. }
-            | DispatchError::LibraryYanked(_)
-            | DispatchError::ForgeToken(_)
-            | DispatchError::Sandbox(_)
-            | DispatchError::MissingApprovalGate(_)) => ApiError::Denied(refused.to_string()),
-            other => ApiError::BadRequest(other.to_string()),
-        }
-    }
-}
-
 /// Where a `fresh_login_required` refusal sends the browser: a fresh login
 /// that lands on passkey enrollment (ADR-0073 §2, §10). The refusal adds the
 /// caller's `provider` ([`AppState::fresh_login_url`]).
 pub const FRESH_LOGIN_URL: &str = "/v1/auth/login?next=/settings/security%3Fenroll%3D1";
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        match self {
-            ApiError::NotFound => (StatusCode::NOT_FOUND, "not found").into_response(),
-            ApiError::NotFoundWith(m) => (StatusCode::NOT_FOUND, m).into_response(),
-            ApiError::Unauthorized => {
-                (StatusCode::UNAUTHORIZED, "authentication required").into_response()
-            }
-            ApiError::Forbidden => (StatusCode::FORBIDDEN, "insufficient role").into_response(),
-            ApiError::Denied(m) => (StatusCode::FORBIDDEN, m).into_response(),
-            ApiError::Gone(m) => (StatusCode::GONE, m).into_response(),
-            ApiError::PreconditionFailed(m) => (StatusCode::PRECONDITION_FAILED, m).into_response(),
-            ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
-            ApiError::Conflict(m) => (StatusCode::CONFLICT, m).into_response(),
-            ApiError::NotImplemented(m) => (StatusCode::NOT_IMPLEMENTED, m).into_response(),
-            ApiError::Db(e) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")).into_response()
-            }
-            ApiError::LogRead(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("log storage read failed: {e}"),
-            )
-                .into_response(),
-            ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m).into_response(),
-            ApiError::BadGateway(m) => (StatusCode::BAD_GATEWAY, m).into_response(),
-            ApiError::StepUpRequired(refusal) => refusal.into_response(),
-            ApiError::FreshLoginRequired { login_url } => (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "code": "fresh_login_required",
-                    "message": "Log in again to enroll your first passkey (within 5 minutes of \
-                                signing in).",
-                    "login_url": login_url,
-                })),
-            )
-                .into_response(),
-            ApiError::Ceremony {
-                status,
-                code,
-                message,
-            } => (
-                status,
-                Json(serde_json::json!({ "code": code, "message": message })),
-            )
-                .into_response(),
-            ApiError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m).into_response(),
-            ApiError::Compile(body) => (StatusCode::BAD_REQUEST, Json(*body)).into_response(),
-            ApiError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m).into_response(),
-        }
-    }
-}
 
 fn header_str(headers: &HeaderMap, name: &str) -> String {
     headers

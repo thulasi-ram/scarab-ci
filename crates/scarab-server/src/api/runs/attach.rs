@@ -11,8 +11,9 @@ use futures::SinkExt;
 use scarab_engine::{Db, RunId, StepId, StepStatus};
 use scarab_identity::Action;
 
+use crate::base::error::ApiError;
 use crate::govern::gate_rules::refuse_yanked_step;
-use crate::{authorize_scoped, run_scope, ApiError, AppState, WS_PROTOCOL};
+use crate::{authorize_scoped, run_scope, AppState, WS_PROTOCOL};
 
 /// WebSocket: an interactive debug shell into a **running** step's Pod (the
 /// debug surface). Gated behind `Administer` — exec is the most privileged

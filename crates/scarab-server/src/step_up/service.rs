@@ -31,7 +31,8 @@ use super::{
     store_err, webauthn_refused, Mode, StepUpChallengeContext, StepUpRefusalLimiter,
     WebauthnChallengeDto, DIGEST_KEY_LABEL, LINK_KEY_LABEL,
 };
-use crate::{ApiError, SessionFacts};
+use crate::base::error::ApiError;
+use crate::SessionFacts;
 
 /// Everything enforcement needs: the step-up stores, the KEK sealer (and the
 /// digest key derived from it) and the relying party.

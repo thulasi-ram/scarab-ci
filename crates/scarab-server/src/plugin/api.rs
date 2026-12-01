@@ -76,8 +76,9 @@ use scarab_plugin::{
     DELEGATED_CALLER_HANDLE_MAX_LIFETIME_MS,
 };
 
+use crate::base::error::ApiError;
 use crate::step_up::ops::{self, Class};
-use crate::{ApiError, AppState, AuthVia, Caller};
+use crate::{AppState, AuthVia, Caller};
 
 /// The header a Plugin presents its DelegatedCallerHandle in.
 pub const DELEGATED_CALLER_HANDLE_HEADER: &str =

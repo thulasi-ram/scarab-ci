@@ -13,8 +13,9 @@ use crate::api::forge::connections::{
     may_administer_connection, web_repo_url,
 };
 use crate::base::connections_config::connection_adapter;
+use crate::base::error::ApiError;
 use crate::base::orgs::refuse_reserved_org;
-use crate::{authenticate, ApiError, AppState};
+use crate::{authenticate, AppState};
 
 /// One registered project (governed repo) in the repos list.
 #[derive(Debug, Serialize, ToSchema)]

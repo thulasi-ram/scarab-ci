@@ -19,7 +19,6 @@
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -30,7 +29,8 @@ use super::{
     ceremony_error, event, GuardCtx, PasskeyStanding, StepUpService, WebauthnChallengeDto,
     MSG_FLAGGED_RESET,
 };
-use crate::{authenticate, ApiError, AppState, Caller, SessionFacts};
+use crate::base::error::ApiError;
+use crate::{authenticate, AppState, Caller, SessionFacts};
 
 /// The longest passkey label.
 pub const MAX_LABEL_LEN: usize = 64;
@@ -485,10 +485,4 @@ pub(crate) async fn step_up_confirm(
         confirmed_at: now,
         expires_at: confirmation.expires_at,
     }))
-}
-
-impl IntoResponse for super::StepUpRefusal {
-    fn into_response(self) -> Response {
-        (StatusCode::FORBIDDEN, Json(self)).into_response()
-    }
 }

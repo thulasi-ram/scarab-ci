@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::base::error::{ApiError, JsonBody};
 use crate::base::policy_checkpoints;
 use crate::base::run_facts::trigger_is_fork_code;
 use crate::exec::forge_token;
@@ -155,6 +156,14 @@ impl CompileErrorResponse {
             errors: compile_errors(&message),
             message,
             sha,
+        }
+    }
+
+    /// This response as the `400` it is answered with.
+    pub(crate) fn into_api_error(self) -> ApiError {
+        match JsonBody::of(&self) {
+            Ok(body) => ApiError::Compile(body),
+            Err(e) => e,
         }
     }
 }

@@ -5,6 +5,8 @@ pub mod config;
 pub mod connections_config;
 /// A Plugin endpoint's address: its canonical URL and that URL read back.
 pub mod endpoint_address;
+/// The error every handler answers with.
+pub mod error;
 pub mod forge_router;
 pub mod library_fetch;
 pub mod metrics;
