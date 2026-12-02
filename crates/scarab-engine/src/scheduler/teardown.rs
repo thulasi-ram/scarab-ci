@@ -16,6 +16,12 @@ enum TeardownPass {
     /// key) is still pending — a unit may be being created right now:
     /// retried, not a failure.
     Launching(String),
+    /// A shared service with no handle recorded was torn down by the
+    /// handle the backend derives: its launch may still be creating the
+    /// unit, or have created it and failed to record it, so the message
+    /// stays pending, without counting a failed delivery, until
+    /// [`UNRECORDED_HANDLE_WAIT_MS`] after the Run ended (git-bug 7f46a1a).
+    Unrecorded,
     /// The shared service behind this handle is stopped, but its address
     /// is kept because a Step of the Run that uses it may still run
     /// (git-bug 4f40f09): retried without counting a failed delivery, up to
@@ -51,11 +57,19 @@ impl TeardownPass {
         match done {
             Ok(true) => {}
             Ok(false) => {
-                if matches!(self, Self::Gone) {
+                if matches!(self, Self::Gone | Self::Unrecorded) {
                     *self = Self::ServiceHeld(handle.0.clone());
                 }
             }
             Err(e) => *self = Self::Failed(e),
+        }
+    }
+
+    /// Fold in a shared service torn down by its derived handle, none being
+    /// recorded.
+    fn unrecorded(&mut self) {
+        if matches!(self, Self::Gone) {
+            *self = Self::Unrecorded;
         }
     }
 }
@@ -218,7 +232,12 @@ impl<'a> Scheduler<'a> {
                             // Kept for a Step that may still reach it: the
                             // message stays pending, and a later pass
                             // removes what is left once that Step is gone.
-                            Ok(done) => outcome.service(Ok(done), &h),
+                            Ok(done) => {
+                                outcome.service(Ok(done), &h);
+                                if svc.handle.is_none() {
+                                    outcome.unrecorded();
+                                }
+                            }
                             Err(e) => {
                                 // Leave the row as it is so the retried message
                                 // re-attempts it.
@@ -419,6 +438,16 @@ impl<'a> Scheduler<'a> {
             // so it counts no failed delivery. The message is redelivered
             // once its claim lapses, until the longest step grace has
             // passed since the Run ended.
+            // No handle was recorded: wait a short while for a launch that
+            // may still create the unit, tearing it down on each pass, then
+            // retire the message. Not a failed delivery.
+            TeardownPass::Unrecorded => {
+                let now = self.clock.now().await;
+                if now.0 - msg.at.0 > UNRECORDED_HANDLE_WAIT_MS {
+                    self.db.mark_dispatched(msg.id).await?;
+                }
+                return Ok(());
+            }
             TeardownPass::ServiceHeld(handle) => {
                 let now = self.clock.now().await;
                 if now.0 - msg.at.0 <= SERVICE_HOLD_LIMIT_MS {

@@ -76,7 +76,7 @@ pub use scheduler::{
     RerunPlan, Scheduler, SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT,
     CANCEL_RUN, CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
     PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS,
-    SUPERSEDE_TEARDOWN,
+    SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 

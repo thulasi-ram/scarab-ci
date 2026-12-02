@@ -109,7 +109,8 @@ release.yml uses that version's section as the GitHub Release text. See
   time the handle is written, the same database write now queues that Pod's own teardown, which
   is retried until the Pod is gone, and the scheduler makes a first try at once. If the server
   stops between the launch and that write, the Run's teardown finds the Pod by the name it
-  derives from the Run, service and Take.
+  derives from the Run, service and Take, and keeps trying for 90 seconds after the Run ended,
+  for a launch that was still creating the Pod.
 - **A shared service's Service is removed when its Pod is already gone.** When a service Pod had
   been evicted, lost with its node or deleted by hand, its teardown could not read the Run and
   service off it and left the k8s Service in place. The teardown now reads them off the

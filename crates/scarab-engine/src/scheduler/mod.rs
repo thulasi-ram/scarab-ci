@@ -79,6 +79,14 @@ pub const MAX_DELIVERY_ATTEMPTS: u32 = 10;
 /// (git-bug 4f40f09).
 pub const SERVICE_HOLD_LIMIT_MS: i64 = (600 + 5 * 60) * 1000;
 
+/// How long a services teardown keeps retrying a shared service with no
+/// handle recorded, by the handle the backend derives, counted from when
+/// the Run ended: a launch that read the Run live may still be creating the
+/// unit, or have created it and failed to record its handle (a database
+/// error, a lost leader term), and the Run gets no later pass of its own
+/// (git-bug 7f46a1a).
+pub const UNRECORDED_HANDLE_WAIT_MS: i64 = 90 * 1000;
+
 /// Slack the engine-side timeout backstop waits past a step's deadline before
 /// enforcing it (ADR-0047). The backend's own enforcement (kubelet
 /// `activeDeadlineSeconds`, the local kill-timer) is primary — it survives

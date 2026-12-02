@@ -11,7 +11,7 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     cancel_run_request, rerun_step, Clock, Db, EventKind, EventPayload, Executor, RunId, RunStatus,
     Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp, CANCEL_SERVICES, EVENT_VERSION,
-    MAX_DELIVERY_ATTEMPTS, SERVICE_HOLD_LIMIT_MS,
+    MAX_DELIVERY_ATTEMPTS, SERVICE_HOLD_LIMIT_MS, UNRECORDED_HANDLE_WAIT_MS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -408,4 +408,45 @@ async fn a_held_teardown_outlasts_the_delivery_ceiling_until_the_grace_ends() {
     assert_eq!(reasons.len(), 1, "{reasons:?}");
     assert!(reasons[0].contains("step Pod sweep"), "{}", reasons[0]);
     assert_eq!(w.pending_teardowns().await, 0);
+}
+
+/// A Run ends while `db`'s row has no handle recorded: its launch read the
+/// Run live and is still creating the unit (or created it and failed to
+/// record it). The teardown keeps retrying by the derived handle for a
+/// short while, so it reaches the unit created after its first pass, and
+/// then retires.
+/// Kills: a teardown that tore down the derived handle once, found no
+/// unit, and retired, leaving the unit the launch then created to run on
+/// (git-bug 7f46a1a).
+#[tokio::test]
+async fn a_teardown_waits_for_a_unit_whose_handle_is_not_recorded_yet() {
+    let w = World::new();
+    w.create().await;
+    w.db.create_run_service(None, &run_id(), 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
+        .await
+        .unwrap());
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.exec.torn_down_services().len(), 1, "a first try");
+    assert_eq!(w.pending_teardowns().await, 1, "kept for the launch");
+
+    // The launch lands now, and its handle write fails.
+    w.exec
+        .launch_service(&run_id(), 1, "db", &Default::default())
+        .await
+        .unwrap();
+    w.clock.advance(UNRECORDED_HANDLE_WAIT_MS / 2);
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(
+        w.exec.torn_down_services().len(),
+        2,
+        "the unit created after the first pass is torn down"
+    );
+    assert_eq!(w.pending_teardowns().await, 1);
+
+    w.clock.advance(UNRECORDED_HANDLE_WAIT_MS);
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.pending_teardowns().await, 0, "retired after the wait");
 }
