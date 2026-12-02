@@ -61,10 +61,10 @@ pub use diagnostic::PipelineError;
 pub use ir::{
     cron_schedules, is_clone_library, library_name_error, library_name_last_part, retired_build,
     scarab_sets_env, upstream_follows, url_path_segment, Concurrency, PipelineIr, PipelineKind,
-    RetiredBuild, TriggerFilter, Triggers, BUILD_LIBRARY_DOCS, FORK_PR_ENV, IR_VERSION,
-    IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED, LIBRARY_NAME_MAX, LIBRARY_NAME_RULE,
-    MAX_UPSTREAM_CHAIN, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SCARAB_SET_ENV,
-    SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
+    RetiredBuild, TriggerFilter, Triggers, BUILDKIT_PROCESS_SANDBOX_ENV, BUILD_LIBRARY_DOCS,
+    FORK_PR_ENV, IR_VERSION, IR_VERSION_INSTANCES, IR_VERSION_MAX, IR_VERSION_SCOPED,
+    LIBRARY_NAME_MAX, LIBRARY_NAME_RULE, MAX_UPSTREAM_CHAIN, RETIRED_CLONE, RETIRED_DEPLOYMENTS,
+    SCARAB_SET_ENV, SCARAB_SET_ENV_PREFIXES, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
 pub use params::{Interface, OutputSpec, ParamSpec, ParamType};
 pub use scope::ValueSource;

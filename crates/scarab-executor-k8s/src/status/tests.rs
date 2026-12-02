@@ -963,3 +963,490 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
     assert!(crate::status::pod_may_still_run(&late, 50_000 + 600));
     assert!(!crate::status::pod_may_still_run(&late, 50_000 + 601));
 }
+
+/// git-bug dfa1b5f: a Pod Scarab made for BuildKit's process sandbox (its
+/// reserved annotation, `hostUsers: false`) that the node cannot run fails
+/// at once, not after the engine's 30-minute provisioning deadline, and is
+/// not retried: the same nodes refuse it again. The cause keeps the
+/// kubelet's words and names the chart value that turns BuildKit's process
+/// sandbox off. Any other Pod, `hostUsers: false` or not, is not read.
+mod user_namespace_sandbox {
+    use super::super::{
+        may_have_user_namespace_sandbox_failure, pod_state, PROCESS_SANDBOX_HINT,
+        SANDBOX_EVENT_MAX_AGE_SECS,
+    };
+    use crate::names::ANNOTATION_BUILDKIT_SUBID;
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateWaiting, ContainerStatus, Event, EventSeries, EventSource,
+        ObjectReference, Pod, PodCondition, PodSpec, PodStatus,
+    };
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
+    use scarab_engine::ports::{ExecState, FailureClass};
+
+    /// kind's node (2026-12-01): runc cannot mount sysfs in the Pod's user
+    /// namespace, so the sandbox is never created.
+    const SYSFS: &str = "Failed to create pod sandbox: rpc error: code = Unknown desc = \
+        failed to create containerd task: failed to create shim task: OCI runtime create \
+        failed: runc create failed: unable to start container process: error during \
+        container init: error mounting \"sysfs\" to rootfs at \"/sys\": mount sysfs:/sys \
+        (via /proc/self/fd/7), flags: 0xf: operation not permitted";
+
+    /// A network plugin's sandbox failure: not about user namespaces.
+    const CNI: &str = "Failed to create pod sandbox: plugin type=\"aws-cni\" failed (add): \
+        add cmd: failed to assign an IP address to container";
+
+    /// A scheduled Pod still in `ContainerCreating`, `hostUsers` as given,
+    /// made for the sandbox (the reserved annotation) when `made` is set.
+    fn creating_pod(host_users: Option<bool>, made: bool) -> Pod {
+        Pod {
+            metadata: ObjectMeta {
+                name: Some("scarab-image-a1".into()),
+                uid: Some("uid-1".into()),
+                annotations: made.then(|| {
+                    [(
+                        ANNOTATION_BUILDKIT_SUBID.to_string(),
+                        "user:1001:64535".to_string(),
+                    )]
+                    .into()
+                }),
+                ..Default::default()
+            },
+            spec: Some(PodSpec {
+                host_users,
+                ..Default::default()
+            }),
+            status: Some(PodStatus {
+                phase: Some("Pending".into()),
+                conditions: Some(vec![PodCondition {
+                    type_: "PodScheduled".into(),
+                    status: "True".into(),
+                    ..Default::default()
+                }]),
+                container_statuses: Some(vec![ContainerStatus {
+                    name: "step".into(),
+                    state: Some(ContainerState {
+                        waiting: Some(ContainerStateWaiting {
+                            reason: Some("ContainerCreating".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// A Pod made for the sandbox, still in `ContainerCreating`.
+    fn creating() -> Pod {
+        creating_pod(Some(false), true)
+    }
+
+    /// The unix second the test Events' times count from.
+    const EPOCH: i64 = 1_800_000_000;
+
+    fn at(secs: i64) -> Time {
+        Time(k8s_openapi::jiff::Timestamp::from_second(EPOCH + secs).unwrap())
+    }
+
+    /// The poll time of most cases: two minutes after the first Event.
+    const NOW: i64 = EPOCH + 120;
+
+    /// The verdict for `pod` and `events` polled at [`NOW`].
+    fn user_namespace_sandbox_failure(pod: &Pod, events: &[Event]) -> Option<ExecState> {
+        super::super::user_namespace_sandbox_failure(pod, events, NOW)
+    }
+
+    /// A kubelet `Warning` Event about the Pod of uid `uid`, seen once at
+    /// `secs`.
+    fn event_at(reason: &str, message: &str, uid: &str, secs: i64) -> Event {
+        Event {
+            type_: Some("Warning".into()),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            source: Some(EventSource {
+                component: Some("kubelet".into()),
+                ..Default::default()
+            }),
+            count: Some(1),
+            last_timestamp: Some(at(secs)),
+            involved_object: ObjectReference {
+                kind: Some("Pod".into()),
+                name: Some("scarab-image-a1".into()),
+                uid: Some(uid.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn event(reason: &str, message: &str, uid: &str) -> Event {
+        event_at(reason, message, uid, 0)
+    }
+
+    fn sysfs() -> Event {
+        event("FailedCreatePodSandBox", SYSFS, "uid-1")
+    }
+
+    #[test]
+    fn a_sandbox_the_node_cannot_create_fails_the_step_at_once() {
+        let pod = creating();
+        assert_eq!(pod_state(&pod), ExecState::Pending);
+        assert!(may_have_user_namespace_sandbox_failure(&pod));
+        let state = user_namespace_sandbox_failure(&pod, &[sysfs()]);
+        let Some(ExecState::Failed {
+            exit_code: None,
+            class: FailureClass::Config,
+            cause: Some(cause),
+        }) = state
+        else {
+            panic!("a Config failure: {state:?}");
+        };
+        assert!(cause.starts_with("FailedCreatePodSandBox: "), "{cause}");
+        assert!(cause.contains("mounting \"sysfs\""), "{cause}");
+        assert!(cause.ends_with(PROCESS_SANDBOX_HINT), "{cause}");
+        assert!(PROCESS_SANDBOX_HINT.contains("scarab.build.processSandbox: false"));
+
+        // The other messages a node without user namespaces for Pods gives.
+        for message in [
+            "Failed to create pod sandbox: user namespaces are not supported by the runtime",
+            "failed to create containerd container: idmap mounts not supported",
+            "write /proc/1234/uid_map: operation not permitted",
+        ] {
+            assert!(
+                user_namespace_sandbox_failure(
+                    &pod,
+                    &[event("FailedCreatePodSandBox", message, "uid-1")]
+                )
+                .is_some(),
+                "{message}"
+            );
+        }
+
+        // An Event written through events.k8s.io/v1 names its writer in
+        // `reportingComponent`, and is read the same.
+        let mut reported = sysfs();
+        reported.source = None;
+        reported.reporting_component = Some("kubelet".into());
+        assert!(user_namespace_sandbox_failure(&pod, &[reported]).is_some());
+    }
+
+    #[test]
+    fn only_this_pods_user_namespace_failure_counts() {
+        let own = creating();
+        // An Event about an earlier Pod of the same name.
+        assert_eq!(
+            user_namespace_sandbox_failure(&own, &[event("FailedCreatePodSandBox", SYSFS, "old")]),
+            None
+        );
+        // A sandbox failure for another cause (the network plugin) waits.
+        assert_eq!(
+            user_namespace_sandbox_failure(&own, &[event("FailedCreatePodSandBox", CNI, "uid-1")]),
+            None
+        );
+        // Another Event reason, or a Normal Event, is not read.
+        assert_eq!(
+            user_namespace_sandbox_failure(&own, &[event("FailedMount", SYSFS, "uid-1")]),
+            None
+        );
+        let mut normal = sysfs();
+        normal.type_ = Some("Normal".into());
+        assert_eq!(user_namespace_sandbox_failure(&own, &[normal]), None);
+
+        // Nor a Pod not yet on a node, or one whose state is decided.
+        let mut unscheduled = creating();
+        unscheduled.status.as_mut().unwrap().conditions = None;
+        assert!(!may_have_user_namespace_sandbox_failure(&unscheduled));
+        let mut running = creating();
+        running.status.as_mut().unwrap().phase = Some("Running".into());
+        assert!(!may_have_user_namespace_sandbox_failure(&running));
+    }
+
+    /// An operator's placement baseline can set `hostUsers: false` on any
+    /// step. Such a Pod is not one Scarab made for the sandbox: no Event
+    /// read, no verdict from one, and the chart value is not its hint.
+    #[test]
+    fn a_pod_not_made_for_the_sandbox_is_never_read_for_it() {
+        for (host_users, made) in [(Some(false), false), (None, false), (Some(true), false)] {
+            let pod = creating_pod(host_users, made);
+            assert!(
+                !may_have_user_namespace_sandbox_failure(&pod),
+                "{host_users:?}"
+            );
+            assert_eq!(
+                user_namespace_sandbox_failure(&pod, &[sysfs()]),
+                None,
+                "{host_users:?}"
+            );
+        }
+        // The annotation with the Pod in the node's user namespace is not
+        // read either: the launch refuses such a Pod.
+        let dropped = creating_pod(None, true);
+        assert!(!may_have_user_namespace_sandbox_failure(&dropped));
+        assert_eq!(user_namespace_sandbox_failure(&dropped, &[sysfs()]), None);
+    }
+
+    /// A Pod bound by `nodeName` alone (no `PodScheduled` condition yet, as
+    /// the API server shows a Pod right after the scheduler binds it) is
+    /// read.
+    #[test]
+    fn a_pod_bound_by_node_name_is_read() {
+        let mut pod = creating();
+        pod.status.as_mut().unwrap().conditions = None;
+        assert!(!may_have_user_namespace_sandbox_failure(&pod));
+        pod.spec.as_mut().unwrap().node_name = Some("node-1".into());
+        assert!(may_have_user_namespace_sandbox_failure(&pod));
+    }
+
+    /// A stale Event does not fail a Pod that is past it: the Pod must still
+    /// be `Pending` with no container created, and the Event the newest
+    /// sandbox failure about it or seen at least twice. An Event that names
+    /// another writer than the kubelet is not read either.
+    #[test]
+    fn a_stale_sandbox_event_does_not_fail_a_pod_that_is_starting() {
+        // Not Pending (a Failed phase `pod_state` defers on is not either).
+        for phase in ["Running", "Failed", "Unknown"] {
+            let mut pod = creating();
+            pod.status.as_mut().unwrap().phase = Some(phase.into());
+            assert_eq!(
+                user_namespace_sandbox_failure(&pod, &[sysfs()]),
+                None,
+                "{phase}"
+            );
+            assert!(!may_have_user_namespace_sandbox_failure(&pod), "{phase}");
+        }
+
+        // A container created (a `containerID`), or one that started, in
+        // the main or the init containers: the sandbox exists.
+        let with_status = |init: bool, edit: &dyn Fn(&mut ContainerStatus)| {
+            let mut pod = creating();
+            let status = pod.status.as_mut().unwrap();
+            let mut c = ContainerStatus {
+                name: if init { "workspace-fetch" } else { "step" }.into(),
+                ..Default::default()
+            };
+            edit(&mut c);
+            if init {
+                status.init_container_statuses = Some(vec![c]);
+            } else {
+                status.container_statuses = Some(vec![c]);
+            }
+            pod
+        };
+        for init in [false, true] {
+            let created = with_status(init, &|c| {
+                c.container_id = Some("containerd://abc".into());
+                c.state = Some(ContainerState {
+                    waiting: Some(ContainerStateWaiting {
+                        reason: Some("PodInitializing".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            });
+            let restarted = with_status(init, &|c| c.restart_count = 1);
+            for pod in [created, restarted] {
+                assert_eq!(
+                    user_namespace_sandbox_failure(&pod, &[sysfs()]),
+                    None,
+                    "{init}"
+                );
+                assert!(!may_have_user_namespace_sandbox_failure(&pod), "{init}");
+            }
+        }
+
+        // A newer sandbox failure about the Pod for another cause: the user
+        // namespace one, seen once, is not the Pod's state now.
+        let pod = creating();
+        let old = event_at("FailedCreatePodSandBox", SYSFS, "uid-1", 0);
+        let newer = event_at("FailedCreatePodSandBox", CNI, "uid-1", 60);
+        assert_eq!(
+            user_namespace_sandbox_failure(&pod, &[old.clone(), newer.clone()]),
+            None
+        );
+        // Seen twice, it is: the kubelet failed the same way again.
+        let mut twice = old.clone();
+        twice.count = Some(2);
+        assert!(user_namespace_sandbox_failure(&pod, &[twice, newer.clone()]).is_some());
+        let mut series = old.clone();
+        series.count = None;
+        series.series = Some(EventSeries {
+            count: Some(3),
+            ..Default::default()
+        });
+        assert!(user_namespace_sandbox_failure(&pod, &[series, newer.clone()]).is_some());
+        // The newest of them, seen once, is.
+        let newest = event_at("FailedCreatePodSandBox", SYSFS, "uid-1", 120);
+        assert!(user_namespace_sandbox_failure(&pod, &[old, newer, newest]).is_some());
+
+        // An Event with the kubelet's reason and words that names another
+        // writer.
+        let mut other_writer = sysfs();
+        other_writer.source = Some(EventSource {
+            component: Some("someone".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            user_namespace_sandbox_failure(&pod, &[other_writer.clone()]),
+            None
+        );
+        other_writer.source = None;
+        other_writer.reporting_component = Some("my-controller".into());
+        assert_eq!(user_namespace_sandbox_failure(&pod, &[other_writer]), None);
+    }
+
+    /// After the kubelet creates the sandbox, the Pod stays `Pending` with
+    /// no `containerID` while its first image is pulled. Its
+    /// `PodReadyToStartContainers` condition says the sandbox exists, so an
+    /// earlier sandbox failure, recent or not, decides nothing.
+    #[test]
+    fn a_pod_whose_sandbox_is_ready_gets_no_verdict_from_an_earlier_failure() {
+        let mut pod = creating();
+        pod.status
+            .as_mut()
+            .unwrap()
+            .conditions
+            .as_mut()
+            .unwrap()
+            .push(PodCondition {
+                type_: "PodReadyToStartContainers".into(),
+                status: "True".into(),
+                ..Default::default()
+            });
+        assert!(!may_have_user_namespace_sandbox_failure(&pod));
+        let mut twice = sysfs();
+        twice.count = Some(5);
+        let recent = event_at("FailedCreatePodSandBox", SYSFS, "uid-1", 120);
+        for events in [vec![sysfs()], vec![twice], vec![recent]] {
+            assert_eq!(user_namespace_sandbox_failure(&pod, &events), None);
+        }
+        // `False` is a sandbox not made yet: the Event decides.
+        let status = pod.status.as_mut().unwrap();
+        status
+            .conditions
+            .as_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .status = "False".into();
+        assert!(may_have_user_namespace_sandbox_failure(&pod));
+        assert!(user_namespace_sandbox_failure(&pod, &[sysfs()]).is_some());
+    }
+
+    /// An Event the kubelet last saw more than five minutes before the poll
+    /// is about an attempt it has since got past (on a cluster that does not
+    /// report `PodReadyToStartContainers`): no verdict, however often it was
+    /// seen. One with no time at all decides nothing either, nor does any
+    /// Event on a clock before the epoch.
+    #[test]
+    fn a_sandbox_event_older_than_five_minutes_decides_nothing() {
+        let pod = creating();
+        let verdict = |event: &Event, now: i64| {
+            super::super::user_namespace_sandbox_failure(&pod, std::slice::from_ref(event), now)
+        };
+        let mut old = sysfs();
+        old.count = Some(9);
+        assert!(verdict(&old, EPOCH + SANDBOX_EVENT_MAX_AGE_SECS).is_some());
+        assert_eq!(verdict(&old, EPOCH + SANDBOX_EVENT_MAX_AGE_SECS + 1), None);
+        assert_eq!(verdict(&old, EPOCH + 3600), None);
+        // A clock behind the kubelet's: the Event is recent.
+        assert!(verdict(&old, EPOCH - 30).is_some());
+
+        // With no `lastTimestamp`, `series.lastObservedTime` is read (an
+        // Event written through events.k8s.io/v1).
+        let mut series = sysfs();
+        series.last_timestamp = None;
+        series.series = Some(EventSeries {
+            count: Some(9),
+            last_observed_time: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime(
+                at(3600).0,
+            )),
+            ..Default::default()
+        });
+        assert!(verdict(&series, EPOCH + 3600).is_some());
+        assert_eq!(
+            verdict(&series, EPOCH + 3600 + SANDBOX_EVENT_MAX_AGE_SECS + 1),
+            None
+        );
+
+        let mut untimed = sysfs();
+        untimed.last_timestamp = None;
+        assert_eq!(verdict(&untimed, EPOCH), None);
+
+        // A clock before the epoch (`unix_now_secs` gives `i64::MIN`)
+        // cannot tell an Event's age.
+        assert_eq!(verdict(&old, i64::MIN), None);
+    }
+
+    /// The kubelet that writes a Pod's sandbox Event is the one on the
+    /// Pod's node: an Event whose `source.host` names another node decides
+    /// nothing. This keeps out noise; it is not a defence, as anyone who may
+    /// create Events in the namespace can set the host too.
+    #[test]
+    fn a_sandbox_event_from_another_nodes_kubelet_decides_nothing() {
+        let mut pod = creating();
+        pod.spec.as_mut().unwrap().node_name = Some("node-1".into());
+        let from = |host: Option<&str>| {
+            let mut e = sysfs();
+            e.source.as_mut().unwrap().host = host.map(str::to_string);
+            e
+        };
+        assert!(user_namespace_sandbox_failure(&pod, &[from(Some("node-1"))]).is_some());
+        assert_eq!(
+            user_namespace_sandbox_failure(&pod, &[from(Some("node-2"))]),
+            None
+        );
+        // Either side unset: not compared.
+        assert!(user_namespace_sandbox_failure(&pod, &[from(None)]).is_some());
+        pod.spec.as_mut().unwrap().node_name = None;
+        assert!(user_namespace_sandbox_failure(&pod, &[from(Some("node-2"))]).is_some());
+    }
+
+    /// A container the runtime cannot create or start in the Pod's user
+    /// namespace (a volume without ID-mapped mounts) was already a `Config`
+    /// failure; its cause now says what to change. The same message from a
+    /// Pod Scarab did not make for the sandbox gets no such hint, whether
+    /// or not it has `hostUsers: false`.
+    #[test]
+    fn a_container_the_runtime_cannot_create_in_a_user_namespace_names_the_fallback() {
+        let message = "failed to create containerd task: failed to create shim task: \
+                       mount source \"/var/lib/kubelet/pods/x/volumes/kubernetes.io~nfs/data\": \
+                       idmapped mounts are not supported by the filesystem";
+        for reason in ["CreateContainerError", "RunContainerError"] {
+            for (host_users, made, hinted) in [
+                (Some(false), true, true),
+                (Some(false), false, false),
+                (None, false, false),
+            ] {
+                let mut pod = creating_pod(host_users, made);
+                let waiting = pod
+                    .status
+                    .as_mut()
+                    .unwrap()
+                    .container_statuses
+                    .as_mut()
+                    .unwrap()[0]
+                    .state
+                    .as_mut()
+                    .unwrap()
+                    .waiting
+                    .as_mut()
+                    .unwrap();
+                waiting.reason = Some(reason.into());
+                waiting.message = Some(message.into());
+                let ExecState::Failed { class, cause, .. } = pod_state(&pod) else {
+                    panic!("{reason} is terminal");
+                };
+                assert_eq!(class, FailureClass::Config);
+                let cause = cause.unwrap();
+                assert!(cause.starts_with(&format!("{reason}: ")), "{cause}");
+                assert_eq!(
+                    cause.ends_with(PROCESS_SANDBOX_HINT),
+                    hinted,
+                    "{host_users:?} {made}: {cause}"
+                );
+            }
+        }
+    }
+}

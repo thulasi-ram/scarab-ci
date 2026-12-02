@@ -83,7 +83,7 @@ pub const AUTHOR_OVERLAY_FIELDS: &[(&str, &str)] = &[
     ),
     (
         "spec.containers[step].env[].name",
-        "names a variable the overlay adds",
+        "names a variable the overlay adds; not `SCARAB_BUILDKIT_PROCESS_SANDBOX`",
     ),
     (
         "spec.containers[step].env[].value",
@@ -514,11 +514,21 @@ fn check_volumes_and_mounts(overlay: &Value, out: &mut Vec<String>) {
             .into_iter()
             .flatten()
         {
-            if var.get("name").and_then(Value::as_str).is_none() {
-                out.push(format!(
+            match var.get("name").and_then(Value::as_str) {
+                None => out.push(format!(
                     "`k8s_overlay` sets a variable without a `name` on the `{STEP_CONTAINER}` \
                      container"
-                ));
+                )),
+                // The build library reads it to know its Pod was made for
+                // BuildKit's process sandbox (git-bug dfa1b5f). Scarab sets it
+                // on a build step's Pod; on any step an overlay could set it.
+                Some(name) if name == scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV => {
+                    out.push(format!(
+                        "`k8s_overlay` may not set env `{name}` on the `{STEP_CONTAINER}` \
+                         container: Scarab sets it on a build step's Pod"
+                    ))
+                }
+                Some(_) => {}
             }
         }
         for mount in step

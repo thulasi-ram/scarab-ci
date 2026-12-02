@@ -43,11 +43,7 @@ pub(crate) enum DryRun {
 /// A dry-run create (`?dryRun=All`) of `pod`: the API server runs
 /// validation and admission (webhooks, policies, quota) and stores nothing.
 pub(crate) async fn dry_run_create(pods: &Api<Pod>, pod: &Pod) -> DryRun {
-    let dry_run = PostParams {
-        dry_run: true,
-        ..Default::default()
-    };
-    match pods.create(&dry_run, pod).await {
+    match dry_run_stored(pods, pod).await {
         Ok(_) => DryRun::Passes,
         Err(kube::Error::Api(ae)) => DryRun::Denied {
             code: ae.code,
@@ -58,6 +54,18 @@ pub(crate) async fn dry_run_create(pods: &Api<Pod>, pod: &Pod) -> DryRun {
             DryRun::Failed
         }
     }
+}
+
+/// The Pod the API server would store for `pod`, from a dry-run create
+/// (`?dryRun=All`): validation, admission and the API server's own changes
+/// (a field of a feature gate that is off dropped) run, and nothing is
+/// stored.
+pub(crate) async fn dry_run_stored(pods: &Api<Pod>, pod: &Pod) -> Result<Pod, kube::Error> {
+    let dry_run = PostParams {
+        dry_run: true,
+        ..Default::default()
+    };
+    pods.create(&dry_run, pod).await
 }
 
 /// The most bytes of an API server message a step failure carries. The

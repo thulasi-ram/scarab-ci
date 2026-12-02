@@ -47,8 +47,14 @@ rules:
     # status left the message blank.
     #
     # Withholding this grant DEGRADES the diagnosis (the observer reports the
-    # bare reason) but never fails a run — the executor treats every error here
-    # as "no message".
+    # bare reason); the executor treats every error here as "no message".
+    #
+    # One read decides a verdict: with scarab.build.processSandbox on, a build
+    # step's Pod the kubelet cannot create a sandbox for in a user namespace
+    # (a `FailedCreatePodSandBox` Event naming the kubelet, git-bug dfa1b5f)
+    # fails the step at once. Without this grant that step waits out the
+    # engine's 30-minute provisioning deadline instead; no step fails for want
+    # of the grant.
     resources: ["events"]
     verbs: ["get", "list"]
   - apiGroups: [""]

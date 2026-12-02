@@ -1,0 +1,710 @@
+//! A build step's Pod for BuildKit's process sandbox (git-bug dfa1b5f),
+//! through `K8sExecutor::launch` and `poll` against a fake API server. With
+//! the sandbox on (opt-in), the Pod it POSTs has `hostUsers: false`, the
+//! build container's `procMount: Unmasked` and the subid volume. When the
+//! API server would store it without those fields (a feature gate off drops
+//! them), the dry run that comes first shows it and the step is refused
+//! with no Pod stored; when it stores it so anyway, the launch deletes the
+//! Pod (grace 0, its uid as a precondition) and refuses the step, naming the
+//! chart value that turns the sandbox off: on the create, on the create race
+//! (409) and on a re-drive that finds the Pod. A Pod the node cannot start
+//! in a user namespace fails from its kubelet Events on `poll`. Hermetic: no
+//! cluster.
+
+use std::sync::{Arc, Mutex};
+
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+
+use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
+use scarab_engine::{
+    ExecError, Executor, RunId, SandboxConfig, StepId, StepRun, StepSpec, StepStatus,
+};
+use scarab_executor_k8s::K8sExecutor;
+
+const NS: &str = "scarab-test";
+
+/// What the fake API server does with a Pod create.
+#[derive(Clone, Default)]
+struct Cluster {
+    /// A dry-run create answers the Pod without `hostUsers` and
+    /// `procMount`, as an API server with `UserNamespacesSupport` and
+    /// `ProcMountType` off does.
+    dry_run_drops_fields: bool,
+    /// A dry-run create fails (a webhook that does not accept dry runs).
+    dry_run_fails: bool,
+    /// The create stores the Pod without those fields.
+    stores_without_fields: bool,
+    /// It answers 409, as when a concurrent launcher created the Pod first;
+    /// the Pod is stored all the same.
+    conflict: bool,
+    /// Before a DELETE is read, another launcher has deleted the Pod and
+    /// created this one under its name (its own uid).
+    replaced_by: Option<Value>,
+    /// What a LIST of Events answers: `Ok` the items, `Err` the status code.
+    events: Option<Result<Vec<Value>, StatusCode>>,
+}
+
+#[derive(Default)]
+struct Fake {
+    cluster: Cluster,
+    /// The Pod a GET returns; `None` answers 404.
+    stored: Mutex<Option<Value>>,
+    /// Pods POSTed to be stored, as sent.
+    posted: Mutex<Vec<Value>>,
+    /// Pods POSTed as dry runs, as sent.
+    dry_runs: Mutex<Vec<Value>>,
+    /// DELETEs: the name and the `DeleteOptions` body.
+    deleted: Mutex<Vec<(String, Value)>>,
+    /// The query strings of the Event LISTs.
+    event_lists: Mutex<Vec<String>>,
+}
+
+fn status(code: StatusCode, reason: &str, message: String) -> (StatusCode, Json<Value>) {
+    (
+        code,
+        Json(json!({
+            "kind": "Status", "apiVersion": "v1", "metadata": {},
+            "status": "Failure", "reason": reason, "code": code.as_u16(),
+            "message": message,
+        })),
+    )
+}
+
+/// The Pod as an API server without user namespaces for Pods stores it.
+fn without_fields(mut pod: Value) -> Value {
+    if let Some(spec) = pod["spec"].as_object_mut() {
+        spec.remove("hostUsers");
+    }
+    for c in pod["spec"]["containers"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(sc) = c["securityContext"].as_object_mut() {
+            sc.remove("procMount");
+        }
+    }
+    pod
+}
+
+async fn get_pod(
+    State(fake): State<Arc<Fake>>,
+    Path((_ns, name)): Path<(String, String)>,
+) -> (StatusCode, Json<Value>) {
+    match fake.stored.lock().unwrap().clone() {
+        Some(pod) => (StatusCode::OK, Json(pod)),
+        None => status(
+            StatusCode::NOT_FOUND,
+            "NotFound",
+            format!("pods \"{name}\" not found"),
+        ),
+    }
+}
+
+/// A DELETE honours the uid precondition as the API server does: 409 when
+/// the Pod under the name has another uid.
+async fn delete_pod(
+    State(fake): State<Arc<Fake>>,
+    Path((_ns, name)): Path<(String, String)>,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    let options: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    fake.deleted
+        .lock()
+        .unwrap()
+        .push((name.clone(), options.clone()));
+    if let Some(other) = fake.cluster.replaced_by.clone() {
+        let mut stored = fake.stored.lock().unwrap();
+        if stored.as_ref().map(|p| &p["metadata"]["uid"]) != Some(&other["metadata"]["uid"]) {
+            *stored = Some(other);
+        }
+    }
+    let mut stored = fake.stored.lock().unwrap();
+    let Some(pod) = stored.clone() else {
+        return status(
+            StatusCode::NOT_FOUND,
+            "NotFound",
+            format!("pods \"{name}\" not found"),
+        );
+    };
+    if let Some(uid) = options["preconditions"]["uid"].as_str() {
+        if pod["metadata"]["uid"] != json!(uid) {
+            return status(
+                StatusCode::CONFLICT,
+                "Conflict",
+                format!("Precondition failed: UID in precondition: {uid}"),
+            );
+        }
+    }
+    *stored = None;
+    (StatusCode::OK, Json(pod))
+}
+
+async fn create_pod(
+    State(fake): State<Arc<Fake>>,
+    RawQuery(query): RawQuery,
+    Json(pod): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut answer = pod.clone();
+    answer["metadata"]["uid"] = json!("pod-uid-1");
+    if query.is_some_and(|q| q.contains("dryRun=All")) {
+        fake.dry_runs.lock().unwrap().push(pod);
+        if fake.cluster.dry_run_fails {
+            return status(
+                StatusCode::BAD_REQUEST,
+                "BadRequest",
+                "admission webhook \"x\" does not support dry run".into(),
+            );
+        }
+        if fake.cluster.dry_run_drops_fields {
+            answer = without_fields(answer);
+        }
+        return (StatusCode::CREATED, Json(answer));
+    }
+    fake.posted.lock().unwrap().push(pod);
+    if fake.cluster.stores_without_fields {
+        answer = without_fields(answer);
+    }
+    *fake.stored.lock().unwrap() = Some(answer.clone());
+    if fake.cluster.conflict {
+        return status(
+            StatusCode::CONFLICT,
+            "AlreadyExists",
+            "pods already exists".into(),
+        );
+    }
+    (StatusCode::CREATED, Json(answer))
+}
+
+async fn list_events(
+    State(fake): State<Arc<Fake>>,
+    RawQuery(query): RawQuery,
+) -> (StatusCode, Json<Value>) {
+    fake.event_lists
+        .lock()
+        .unwrap()
+        .push(query.unwrap_or_default());
+    match fake.cluster.events.clone() {
+        Some(Ok(items)) => (
+            StatusCode::OK,
+            Json(json!({
+                "kind": "EventList", "apiVersion": "v1", "metadata": {}, "items": items,
+            })),
+        ),
+        Some(Err(code)) => status(code, "Forbidden", "events is forbidden".into()),
+        None => status(StatusCode::NOT_FOUND, "NotFound", "no route".into()),
+    }
+}
+
+async fn fake_api(fake: Fake) -> (String, Arc<Fake>) {
+    let fake = Arc::new(fake);
+    let app = Router::new()
+        .route(
+            "/api/v1/namespaces/{ns}/pods/{name}",
+            get(get_pod).delete(delete_pod),
+        )
+        .route("/api/v1/namespaces/{ns}/pods", post(create_pod))
+        .route("/api/v1/namespaces/{ns}/events", get(list_events))
+        .with_state(fake.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), fake)
+}
+
+/// An executor as the server makes it with no setting: the sandbox off.
+fn default_executor(url: &str) -> K8sExecutor {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let config = kube::Config::new(url.parse().unwrap());
+    let client = kube::Client::try_from(config).expect("kube client");
+    K8sExecutor::with_client(NS, client)
+}
+
+/// An executor the operator opted in to the sandbox
+/// (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true`).
+fn executor(url: &str) -> K8sExecutor {
+    default_executor(url).with_buildkit_process_sandbox(true)
+}
+
+fn step() -> StepRun {
+    StepRun {
+        key: None,
+        run: RunId("r1".into()),
+        step: StepId("image/build[arch=native]".into()),
+        status: StepStatus::Running,
+        attempts: vec![],
+        needs: vec![],
+        gate_kind: None,
+    }
+}
+
+/// The build library's build Step, as Run creation stores it.
+fn build_spec() -> StepSpec {
+    StepSpec {
+        image: "moby/buildkit:rootless@sha256:abc".into(),
+        command: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+        env: vec![],
+        secrets: vec![],
+        run_as_root: false,
+        run_as_user: None,
+        add_capabilities: vec![],
+        privileged: false,
+        timeout_seconds: Some(600),
+        workspace_inputs: vec![],
+        workspace_outputs: vec![],
+        cache: None,
+        forge_token: None,
+        sandbox: Some(SandboxConfig {
+            sandbox: scarab_pipeline::Sandbox::RootlessBuildkit,
+            org: "acme".into(),
+            library: "ab".repeat(32),
+        }),
+        registry_auth: None,
+        build: None,
+        artifacts: vec![],
+        placement_profiles: vec![],
+        resources: Default::default(),
+        k8s_overlay: None,
+        oidc_token: None,
+        service_take: None,
+        resolved_secrets: Default::default(),
+        services: Vec::new(),
+        uses: Vec::new(),
+        matrix_values: Default::default(),
+        scope: None,
+    }
+}
+
+/// The step container of a Pod's JSON.
+fn step_container(pod: &Value) -> &Value {
+    pod["spec"]["containers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "step")
+        .expect("a step container")
+}
+
+/// The step container's value of the env the build library reads.
+fn sandbox_env(pod: &Value) -> Option<String> {
+    step_container(pod)["env"]
+        .as_array()?
+        .iter()
+        .find(|e| e["name"] == scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV)
+        .and_then(|e| e["value"].as_str().map(str::to_string))
+}
+
+/// Each DELETE asked for grace 0 with the refused Pod's uid as its
+/// precondition.
+fn assert_deletes_at_once(fake: &Fake) {
+    for (name, options) in fake.deleted.lock().unwrap().iter() {
+        assert_eq!(options["gracePeriodSeconds"], json!(0), "{name}: {options}");
+        assert_eq!(
+            options["preconditions"]["uid"],
+            json!("pod-uid-1"),
+            "{name}: {options}"
+        );
+    }
+}
+
+/// The Pod the launch sends has every field the process sandbox needs, a
+/// dry run of it comes first, and a Pod stored with them is launched.
+/// Removing the sandbox from the launch path fails this test.
+#[tokio::test]
+async fn the_launch_sends_the_process_sandbox_pod() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let posted = fake.posted.lock().unwrap();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(fake.dry_runs.lock().unwrap().len(), 1);
+    let pod = &posted[0];
+    assert_eq!(pod["spec"]["hostUsers"], json!(false), "{pod:#}");
+    assert_eq!(
+        step_container(pod)["securityContext"]["procMount"],
+        json!("Unmasked")
+    );
+    assert!(pod["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["name"] == "scarab-buildkit-subid" && v["downwardAPI"].is_object()));
+    assert_eq!(sandbox_env(pod).as_deref(), Some("true"));
+    assert!(fake.deleted.lock().unwrap().is_empty());
+}
+
+/// By default the launch sends the Pod of 0.11.1 and tells the build library
+/// so; nothing is dry-run, checked or deleted.
+#[tokio::test]
+async fn the_fallback_sends_the_earlier_pod() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            dry_run_drops_fields: true,
+            stores_without_fields: true,
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    default_executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let posted = fake.posted.lock().unwrap();
+    assert_eq!(posted[0]["spec"].get("hostUsers"), None);
+    assert_eq!(sandbox_env(&posted[0]).as_deref(), Some("false"));
+    assert!(fake.dry_runs.lock().unwrap().is_empty());
+    assert!(fake.deleted.lock().unwrap().is_empty());
+}
+
+/// The dry run shows the API server would drop the fields: the step is
+/// refused and no Pod is stored, so none runs between a create and a
+/// delete.
+#[tokio::test]
+async fn a_pod_the_api_server_would_store_without_the_fields_is_never_created() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            dry_run_drops_fields: true,
+            stores_without_fields: true,
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let err = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("refused");
+    let ExecError::Refused(why) = &err else {
+        panic!("{err:?}");
+    };
+    assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
+    assert!(why.contains("`hostUsers: false`"), "{why}");
+    assert!(why.contains("No Pod was created"), "{why}");
+    assert_eq!(fake.dry_runs.lock().unwrap().len(), 1);
+    assert!(fake.posted.lock().unwrap().is_empty());
+    assert!(fake.deleted.lock().unwrap().is_empty());
+}
+
+/// A placement that puts the Pod on the host network is refused before
+/// anything is sent: Kubernetes would refuse `hostUsers: false` with it,
+/// and the launch error would be retried until the Run dead-letters.
+#[tokio::test]
+async fn a_placement_kubernetes_would_refuse_with_the_sandbox_is_refused_before_any_request() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    let placement = scarab_executor_k8s::PlacementConfig {
+        baseline: Some(json!({ "spec": { "hostNetwork": true } })),
+        ..Default::default()
+    };
+    let err = executor(&url)
+        .with_placement(placement)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("refused");
+    let ExecError::Refused(why) = &err else {
+        panic!("{err:?}");
+    };
+    assert!(why.contains("`hostNetwork: true`"), "{why}");
+    assert!(why.contains("No Pod was created"), "{why}");
+    assert!(fake.dry_runs.lock().unwrap().is_empty());
+    assert!(fake.posted.lock().unwrap().is_empty());
+}
+
+/// The API server answers the dry run with the fields (or a webhook does
+/// not accept dry runs) and stores the Pod without them: the check after
+/// the create deletes it at once and refuses the step (not a launch error
+/// the scheduler retries), on the create and on the create race alike.
+#[tokio::test]
+async fn a_pod_stored_without_the_fields_is_deleted_and_refused() {
+    for (conflict, dry_run_fails) in [(false, false), (true, false), (false, true)] {
+        let (url, fake) = fake_api(Fake {
+            cluster: Cluster {
+                stores_without_fields: true,
+                conflict,
+                dry_run_fails,
+                ..Cluster::default()
+            },
+            ..Fake::default()
+        })
+        .await;
+        let err = executor(&url)
+            .launch(&step(), &build_spec())
+            .await
+            .expect_err("refused");
+        let case = format!("conflict {conflict}, dry run fails {dry_run_fails}");
+        let ExecError::Refused(why) = &err else {
+            panic!("{case}: {err:?}");
+        };
+        assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
+        assert!(why.contains("`hostUsers: false`"), "{why}");
+        assert!(why.contains("The Pod was deleted"), "{why}");
+        assert_eq!(fake.deleted.lock().unwrap().len(), 1, "{case}");
+        assert_deletes_at_once(&fake);
+        assert!(fake.stored.lock().unwrap().is_none(), "{case}");
+    }
+}
+
+/// While the refused Pod was deleted, another launcher deleted it and
+/// created its own under the name: the uid precondition answers 409, and
+/// the launch adopts the Pod now there instead of refusing the step for a
+/// Pod that is gone.
+#[tokio::test]
+async fn a_pod_replaced_while_it_is_deleted_is_adopted() {
+    // The other launcher's Pod, stored with the fields.
+    let (url, probe) = fake_api(Fake::default()).await;
+    executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let mut theirs = probe.stored.lock().unwrap().clone().unwrap();
+    theirs["metadata"]["uid"] = json!("pod-uid-2");
+
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            stores_without_fields: true,
+            replaced_by: Some(theirs),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let handle = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("adopted");
+    assert_eq!(handle.0, scarab_executor_k8s::pod_name(&step()));
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert_deletes_at_once(&fake);
+    assert_eq!(
+        fake.stored.lock().unwrap().as_ref().unwrap()["metadata"]["uid"],
+        json!("pod-uid-2")
+    );
+}
+
+/// The Pod that took the name is refused too (another launcher on the same
+/// cluster stored it without the fields): the launch does not loop on it
+/// and does not refuse the step for it either. It fails to be retried, and
+/// the retry finds whatever then holds the name.
+#[tokio::test]
+async fn a_replacement_also_stored_without_the_fields_is_left_to_the_retry() {
+    let (url, probe) = fake_api(Fake::default()).await;
+    executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let mut theirs = without_fields(probe.stored.lock().unwrap().clone().unwrap());
+    theirs["metadata"]["uid"] = json!("pod-uid-2");
+
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            stores_without_fields: true,
+            replaced_by: Some(theirs),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let err = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("a launch error");
+    assert!(matches!(&err, ExecError::Launch(_)), "{err:?}");
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert_deletes_at_once(&fake);
+}
+
+/// A re-drive finds such a Pod already there (a launcher stopped between
+/// the create and its check): deleted and refused, and no Pod is created.
+#[tokio::test]
+async fn an_existing_pod_without_the_fields_is_deleted_and_refused() {
+    let (url, fake) = fake_api(Fake::default()).await;
+    // The Pod a first launch made, as a cluster without the fields stores it.
+    executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let stored = without_fields(fake.stored.lock().unwrap().clone().unwrap());
+    *fake.stored.lock().unwrap() = Some(stored);
+    fake.posted.lock().unwrap().clear();
+
+    let err = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&err, ExecError::Refused(why) if why.contains("scarab.build.processSandbox")),
+        "{err:?}"
+    );
+    assert!(fake.posted.lock().unwrap().is_empty());
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert_deletes_at_once(&fake);
+}
+
+/// kind's node (2026-12-01): runc cannot mount sysfs in the Pod's user
+/// namespace, so the sandbox is never created.
+const SYSFS: &str = "Failed to create pod sandbox: rpc error: code = Unknown desc = failed to \
+    create containerd task: failed to create shim task: OCI runtime create failed: runc create \
+    failed: unable to start container process: error during container init: error mounting \
+    \"sysfs\" to rootfs at \"/sys\": operation not permitted";
+
+/// The Event the kubelet of `node-1` wrote a moment ago, that it could not
+/// create the sandbox of the Pod of uid `pod-uid-1`. A verdict reads only
+/// an Event the kubelet saw in the last five minutes.
+fn sysfs_event() -> Value {
+    let now = k8s_openapi::jiff::Timestamp::now().as_second();
+    let now = k8s_openapi::jiff::Timestamp::from_second(now).unwrap();
+    json!({
+        "metadata": { "name": "scarab-image.1", "namespace": NS },
+        "involvedObject": { "kind": "Pod", "name": "x", "uid": "pod-uid-1" },
+        "reason": "FailedCreatePodSandBox",
+        "message": SYSFS,
+        "type": "Warning",
+        "source": { "component": "kubelet", "host": "node-1" },
+        "count": 1,
+        "lastTimestamp": now.to_string(),
+    })
+}
+
+/// A launched Pod, then bound to a node and still in `ContainerCreating`:
+/// the state the kubelet leaves a Pod whose sandbox it cannot create.
+/// `made` keeps the annotation Scarab sets on a Pod made for the sandbox;
+/// without it the Pod has only `hostUsers: false`, as an operator's
+/// baseline can give any step.
+async fn creating_pod(fake: &Fake, url: &str, made: bool) -> ExecHandle {
+    let handle = executor(url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let mut stored = fake.stored.lock().unwrap();
+    let pod = stored.as_mut().unwrap();
+    if !made {
+        pod["metadata"]["annotations"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scarab.io/buildkit-subid");
+    }
+    assert_eq!(pod["spec"]["hostUsers"], json!(false));
+    pod["spec"]["nodeName"] = json!("node-1");
+    pod["status"] = json!({
+        "phase": "Pending",
+        "conditions": [ { "type": "PodScheduled", "status": "True" } ],
+        "containerStatuses": [ {
+            "name": "step", "image": "moby/buildkit:rootless", "imageID": "",
+            "ready": false, "restartCount": 0,
+            "state": { "waiting": { "reason": "ContainerCreating" } },
+        } ],
+    });
+    handle
+}
+
+/// `poll` of a Pod made for the sandbox that the node cannot start reads
+/// the Pod's sandbox Events, by name, uid and reason, and fails the step
+/// with the kubelet's words and the chart value, not retried.
+#[tokio::test]
+async fn poll_fails_a_pod_the_node_cannot_start_in_a_user_namespace() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            events: Some(Ok(vec![sysfs_event()])),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let handle = creating_pod(&fake, &url, true).await;
+    let state = executor(&url).poll(&handle).await.expect("polled");
+    let ExecState::Failed {
+        class: FailureClass::Config,
+        cause: Some(cause),
+        ..
+    } = &state
+    else {
+        panic!("a Config failure: {state:?}");
+    };
+    assert!(cause.contains("mounting \"sysfs\""), "{cause}");
+    assert!(
+        cause.contains("scarab.build.processSandbox: false"),
+        "{cause}"
+    );
+    let lists = fake.event_lists.lock().unwrap();
+    assert_eq!(lists.len(), 1);
+    let query = urlencoding_decode(&lists[0]);
+    for want in [
+        format!("involvedObject.name={}", handle.0),
+        "involvedObject.uid=pod-uid-1".to_string(),
+        "reason=FailedCreatePodSandBox".to_string(),
+    ] {
+        assert!(query.contains(&want), "{query}");
+    }
+}
+
+/// Without the events grant (a 403), the Pod keeps its own state: the
+/// Event read only ever adds a verdict.
+#[tokio::test]
+async fn poll_without_the_events_grant_keeps_the_pods_own_state() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            events: Some(Err(StatusCode::FORBIDDEN)),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let handle = creating_pod(&fake, &url, true).await;
+    let state = executor(&url).poll(&handle).await.expect("polled");
+    assert_eq!(state, ExecState::Pending);
+    assert_eq!(fake.event_lists.lock().unwrap().len(), 1);
+}
+
+/// A Pod with `hostUsers: false` that Scarab did not make for the sandbox
+/// (no reserved annotation) costs no Event read and gets no verdict from
+/// one.
+#[tokio::test]
+async fn poll_of_a_pod_not_made_for_the_sandbox_reads_no_events() {
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            events: Some(Ok(vec![sysfs_event()])),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let handle = creating_pod(&fake, &url, false).await;
+    let state = executor(&url).poll(&handle).await.expect("polled");
+    assert_eq!(state, ExecState::Pending);
+    assert!(fake.event_lists.lock().unwrap().is_empty());
+}
+
+/// A query string with its percent escapes decoded.
+fn urlencoding_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap()
+}

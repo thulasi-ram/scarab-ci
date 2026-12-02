@@ -266,6 +266,11 @@ pub struct Config {
     /// 1166c30), so a node pool scaled to zero has time to launch a node.
     /// Default 300; `0` fails such a Pod at once.
     pub unschedulable_grace_secs: u32,
+    /// `SCARAB_BUILDKIT_PROCESS_SANDBOX`: whether a `rootless-buildkit` Step's
+    /// Pod lets BuildKit use its process sandbox (`hostUsers: false`,
+    /// `procMount: Unmasked`; git-bug dfa1b5f). Default `false`; `true` on a
+    /// cluster with user namespaces for Pods.
+    pub buildkit_process_sandbox: bool,
     /// `SCARAB_DRIVER_STALL_CUTOFF_SECS`: how long a scheduler driver cycle
     /// may go without progress before it is cut off and the next starts
     /// (git-bug afa9f07). Default 60, from 30 to 3600.
@@ -673,6 +678,16 @@ impl Config {
                 None => scarab_executor_k8s::DEFAULT_UNSCHEDULABLE_GRACE_SECS,
             };
 
+        let buildkit_process_sandbox =
+            match env("SCARAB_BUILDKIT_PROCESS_SANDBOX").filter(|v| !v.trim().is_empty()) {
+                None => false,
+                Some(v) => match v.trim() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(ConfigError::InvalidBuildkitProcessSandbox(v)),
+                },
+            };
+
         let driver_stall_cutoff_secs =
             match env("SCARAB_DRIVER_STALL_CUTOFF_SECS").filter(|v| !v.trim().is_empty()) {
                 Some(v) => v
@@ -855,6 +870,7 @@ impl Config {
             dev_insecure,
             step_timeout_secs,
             unschedulable_grace_secs,
+            buildkit_process_sandbox,
             driver_stall_cutoff_secs,
             driver_stalled_after_secs,
             log_automata_budget_mib,

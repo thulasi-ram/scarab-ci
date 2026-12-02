@@ -287,6 +287,9 @@ async fn the_build_library_builds_and_pushes_to_a_local_registry() {
 
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client)
+        // No Pod with `hostUsers: false` starts on the kind node
+        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
         .with_workspace_service(ws.fetch.clone())
@@ -484,6 +487,9 @@ async fn the_build_library_builds_one_listed_platform_and_pushes_one_image() {
         .expect("a node's architecture");
     let platform = format!("linux/{arch}");
     let exec = K8sExecutor::with_client(ns.clone(), client)
+        // No Pod with `hostUsers: false` starts on the kind node
+        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
         .with_workspace_service(ws.fetch.clone())
@@ -610,6 +616,9 @@ async fn the_build_library_refuses_a_committed_symlink_context_out_of_the_worksp
     let ws = workspace_fixture();
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns, client)
+        // No Pod with `hostUsers: false` starts on the kind node
+        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
         .with_workspace_service(ws.fetch.clone());
@@ -789,6 +798,9 @@ async fn the_build_library_push_step_joins_two_architectures_in_a_local_registry
     let (port, received) = results_listener().await;
     let client = kube_client().await;
     let exec = K8sExecutor::with_client(ns.clone(), client)
+        // No Pod with `hostUsers: false` starts on the kind node
+        // (git-bug dfa1b5f): the stack runs builds without the process sandbox.
+        .with_buildkit_process_sandbox(false)
         .with_workspace_cas(ws.cas.clone())
         .with_workspace_depot(ws.depot.clone())
         .with_workspace_service(ws.fetch.clone())
