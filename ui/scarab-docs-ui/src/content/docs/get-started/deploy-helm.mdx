@@ -539,23 +539,25 @@ This needs user namespaces for Pods on the nodes that run build steps:
 - Linux 6.3 or later, for ID-mapped mounts on every volume type the Pod uses, the tmpfs of its
   Secret volumes included.
 
-On a cluster without them a build step fails in one of two ways, and neither is retried:
+On a cluster without them a build step fails in one of two ways:
 
 - **The API server drops the fields.** With `UserNamespacesSupport` or `ProcMountType` off, it
-  stores the Pod without `hostUsers` or `procMount`. Such a Pod would run in the node's user
-  namespace. Scarab reads the Pod the API server stored, deletes it and fails the step at once, naming
-  `scarab.build.processSandbox: false`.
+  stores the Pod without `hostUsers: false` or without `procMount: Unmasked`. Such a Pod would
+  run in the node's user namespace. Scarab reads the Pod the API server stored, deletes it and
+  fails the step at once, without a retry, naming `scarab.build.processSandbox: false`.
 - **The node cannot run the Pod.** containerd 1.x, a kernel before 6.3 or a kind node (it
   cannot mount `sysfs` in a Pod's user namespace) leaves the Pod in `ContainerCreating`, or the
   runtime cannot create the build container. When the kubelet's error names user namespaces, ID-mapped mounts, the
-  uid map or the `sysfs` mount, the step fails at once with that error and the same hint. An
-  error Scarab does not recognize leaves the Pod waiting: the step fails as never started after
-  30 minutes and is retried as any step whose Pod never starts.
+  uid map or the `sysfs` mount, the step fails at once, without a retry, with that error and the
+  same hint. An error Scarab does not recognize leaves the Pod waiting: the step fails as never
+  started after 30 minutes and is retried as any step whose Pod never starts.
 
 Placement can cause either one on a cluster that supports user namespaces:
 
 - A placement baseline or profile that sets `hostNetwork: true`: the API server refuses a Pod
-  with both `hostNetwork: true` and `hostUsers: false`, and the launch fails with its reason.
+  with both `hostNetwork: true` and `hostUsers: false`. The launch fails with its reason and is
+  retried like any launch error until the Run is dead-lettered. Remove the field, or turn the
+  sandbox off.
 - A placement profile that adds an NFS, EFS or other CSI volume whose driver does not support
   ID-mapped mounts: the build container does not start.
 

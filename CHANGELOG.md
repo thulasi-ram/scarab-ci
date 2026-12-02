@@ -65,11 +65,12 @@ release.yml uses that version's section as the GitHub Release text. See
   Before you upgrade: this needs user namespaces for Pods on the nodes that run build steps:
   Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType`
   feature gates on), containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On a
-  cluster without them a build step fails without a retry. Where the API server drops the two
-  fields, Scarab deletes the stored Pod and refuses the step at once. Where the node cannot run
+  cluster without them a build step fails. Where the API server drops the two fields, Scarab
+  deletes the stored Pod and refuses the step at once, without a retry. Where the node cannot run
   the Pod (containerd 1.x, an older kernel, kind, a volume without ID-mapped mounts), the step
-  fails as soon as the kubelet reports an error about user namespaces or ID-mapped mounts. Either
-  failure names the chart value `scarab.build.processSandbox: false`
+  fails without a retry as soon as the kubelet reports an error about user namespaces or
+  ID-mapped mounts; an error Scarab does not recognize still waits 30 minutes and is retried as
+  any Pod that never starts. Either failure names the chart value `scarab.build.processSandbox: false`
   (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server), which keeps the build Pod of 0.11.1.
   A placement baseline or profile that sets `hostNetwork: true` also keeps build steps from
   launching. The step namespace's Pod Security level does not change: build steps already needed
