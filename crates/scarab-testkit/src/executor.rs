@@ -66,6 +66,12 @@ struct FakeExecState {
     ready_services: std::collections::HashSet<String>,
     /// Service handles torn down via `teardown_service`, in call order.
     services_torn_down: Vec<String>,
+    /// The cluster-DNS name of each shared service (`<name>:<port>`), keyed
+    /// `{run, name}`: one per service whatever the Take, as the k8s Service
+    /// is. The value is the Take that owns it: a launch takes it over from an
+    /// older Take, and a teardown removes it only when no newer Take owns it
+    /// ([`Executor::teardown_service`]).
+    service_dns: HashMap<(String, String), i64>,
     /// Remaining number of `launch_service` calls to fail before succeeding
     /// (ADR-0058 launch-error bound, git-bug 6825830). `u32::MAX` models a
     /// poison launch that never recovers; a small N models a transient blip.
@@ -442,6 +448,27 @@ impl FakeExecutor {
     pub fn torn_down_services(&self) -> Vec<String> {
         self.inner.lock().unwrap().services_torn_down.clone()
     }
+
+    /// The Take that owns the cluster-DNS name of service `name` of `run`,
+    /// or `None` when no Step could resolve it.
+    pub fn service_dns_owner(&self, run: &str, name: &str) -> Option<i64> {
+        self.inner
+            .lock()
+            .unwrap()
+            .service_dns
+            .get(&(run.to_string(), name.to_string()))
+            .copied()
+    }
+
+    /// `{run, take, name}` of a [`service_handle`](Self::service_handle).
+    fn service_key(handle: &ExecHandle) -> Option<(String, i64, String)> {
+        let rest = handle.0.strip_prefix("svc://")?;
+        let mut parts = rest.rsplitn(3, '/');
+        let name = parts.next()?.to_string();
+        let take = parts.next()?.parse().ok()?;
+        let run = parts.next()?.to_string();
+        Some((run, take, name))
+    }
 }
 
 impl Default for FakeExecutor {
@@ -701,6 +728,12 @@ impl Executor for FakeExecutor {
         if !st.services_launched.contains(&handle.0) {
             st.services_launched.push(handle.0.clone());
         }
+        // The DNS name is created, or taken over from an older Take.
+        let owner = st
+            .service_dns
+            .entry((run.0.clone(), name.to_string()))
+            .or_insert(take);
+        *owner = (*owner).max(take);
         Ok(handle)
     }
 
@@ -727,6 +760,12 @@ impl Executor for FakeExecutor {
                 "scripted teardown_service failure for {}",
                 handle.0
             )));
+        }
+        if let Some((run, take, name)) = Self::service_key(handle) {
+            let key = (run, name);
+            if st.service_dns.get(&key).is_some_and(|owner| *owner <= take) {
+                st.service_dns.remove(&key);
+            }
         }
         Ok(())
     }

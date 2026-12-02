@@ -444,6 +444,45 @@ async fn a_rerun_inside_a_cancel_is_cancelled_with_it() {
     assert!(w.live_services().is_empty(), "{:?}", w.live_services());
 }
 
+/// (vii) A Rerun lands after a Run's ending and before the drain of the
+/// ending's service teardown, which then finds Take 1's unit still
+/// terminating: after a settle (which tore Take 1 down inline), and after
+/// an operator cancel (which tears down nothing inline). The next tick
+/// launches Take 2, adopting the service's DNS name, and then drains the
+/// teardown of Take 1. Take 2 keeps the name its Steps resolve.
+/// Kills: a Take's teardown that deletes the per-service DNS name (the k8s
+/// Service) a later Take adopted; no launch recreates it, so every Step of
+/// the later Take that uses the service fails to resolve it.
+#[tokio::test]
+async fn a_late_teardown_of_an_ended_take_leaves_the_next_take_its_dns() {
+    for cancelled in [false, true] {
+        let w = World::new();
+        if cancelled {
+            w.about_to_settle().await;
+            assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
+                .await
+                .unwrap());
+        } else {
+            w.settled().await;
+        }
+        w.rerun("test").await.unwrap();
+        w.sched().tick_all().await.unwrap();
+        let take_2 = FakeExecutor::service_handle("run-1", 2, "db").0;
+        assert!(w.exec.launched_services().contains(&take_2), "cancelled={cancelled}");
+        assert!(
+            w.exec
+                .torn_down_services()
+                .contains(&FakeExecutor::service_handle("run-1", 1, "db").0),
+            "the ending's teardown of Take 1 was drained (cancelled={cancelled})"
+        );
+        assert_eq!(
+            w.exec.service_dns_owner("run-1", "db"),
+            Some(2),
+            "Take 2's Steps can resolve `db` (cancelled={cancelled})"
+        );
+    }
+}
+
 /// (viii) A Rerun commits inside a budget failure. The budget counts the
 /// new Take from the Rerun, so it is not spent, and the Run goes on.
 /// Kills: a budget failure that cancels the Steps and fails the Run over a

@@ -177,6 +177,48 @@ pub(crate) fn service_uses_label(name: &str) -> String {
     format!("scarab.io/uses.{}", sanitize_label(name))
 }
 
+/// The label naming the Take of a shared service's Pod, and the Take that
+/// owns its k8s Service. Only on the objects' metadata, never in a selector:
+/// the Service selects every Take's Pod of its `{run, name}`.
+pub(crate) const SERVICE_TAKE_LABEL: &str = "scarab.io/take";
+
+/// The Take `labels` name ([`SERVICE_TAKE_LABEL`]); `None` for an object an
+/// older binary created without it.
+pub(crate) fn labelled_take(
+    labels: Option<&std::collections::BTreeMap<String, String>>,
+) -> Option<i64> {
+    labels?.get(SERVICE_TAKE_LABEL)?.parse().ok()
+}
+
+/// The Take a shared service's Pod name ([`service_resource_name`]) ends
+/// in, for a Pod an older binary created without [`SERVICE_TAKE_LABEL`].
+pub(crate) fn take_of_resource_name(name: &str) -> Option<i64> {
+    name.rsplit_once("-t")?.1.parse().ok()
+}
+
+/// Whether the launch of Take `take` takes over the k8s Service a Take
+/// `owner` holds. Every Take of a `{run, name}` shares that one Service
+/// (the stable DNS name), so a launch that finds it already there takes
+/// it over from an older Take or an unlabelled one, and leaves it to a
+/// newer one.
+pub(crate) fn launch_claims_service(owner: Option<i64>, take: i64) -> bool {
+    owner.is_none_or(|o| o < take)
+}
+
+/// Whether the teardown of Take `take` deletes the k8s Service a Take
+/// `owner` holds: only when no newer Take owns it. A teardown runs late (a
+/// teardown intent retried until the unit is gone), after a Rerun's next
+/// Take has taken the Service over, and the next Take's Steps resolve it.
+/// An unlabelled Service, made by an older binary, goes as it always did;
+/// a labelled one is kept when the Take torn down is unknown.
+pub(crate) fn teardown_deletes_service(owner: Option<i64>, take: Option<i64>) -> bool {
+    match (owner, take) {
+        (None, _) => true,
+        (Some(o), Some(t)) => o <= t,
+        (Some(_), None) => false,
+    }
+}
+
 /// Labels stamped on a shared service's Pod/Service/NetworkPolicy — the anchor
 /// the Service selector, the NetworkPolicy podSelector, and teardown-by-label all
 /// key on. `scarab.io/service` names the instance within the run.
@@ -231,6 +273,7 @@ pub fn build_service_pod(
             labels: Some({
                 let mut labels = service_labels(run, name);
                 labels.insert(VALUE_LEDGER_LABEL.to_string(), "1".to_string());
+                labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
                 labels
             }),
             ..Default::default()
@@ -270,15 +313,21 @@ pub fn build_service_pod(
 /// is the declared DNS name and MUST stay stable across Reruns or `<name>:<port>`
 /// would stop resolving for consuming steps. Its `{run, name}` selector matches
 /// every Take's service Pod, so as a stale Take's Pod drains the Service simply
-/// converges on the live Take's Pod. Recreation across Takes is idempotent
-/// (`adopt_conflict`).
-pub fn build_service(run: &str, name: &str, namespace: &str, ports: &[u16]) -> Service {
+/// converges on the live Take's Pod. It carries the Take that owns it
+/// ([`SERVICE_TAKE_LABEL`]), `take` here: a later Take's launch takes it over
+/// ([`launch_claims_service`]) and an earlier Take's teardown leaves it alone
+/// ([`teardown_deletes_service`]).
+pub fn build_service(run: &str, name: &str, take: i64, namespace: &str, ports: &[u16]) -> Service {
     Service {
         metadata: ObjectMeta {
             // The Service object name IS the declared name → DNS `<name>:<port>`.
             name: Some(sanitize_dns(name)),
             namespace: Some(namespace.to_string()),
-            labels: Some(service_labels(run, name)),
+            labels: Some({
+                let mut labels = service_labels(run, name);
+                labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+                labels
+            }),
             ..Default::default()
         },
         spec: Some(ServiceSpec {
@@ -357,7 +406,11 @@ pub fn build_network_policy(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_network_policy, build_service, build_service_pod, service_resource_name};
+    use super::{
+        build_network_policy, build_service, build_service_pod, labelled_take,
+        launch_claims_service, service_resource_name, take_of_resource_name,
+        teardown_deletes_service, SERVICE_TAKE_LABEL,
+    };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
     use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -625,19 +678,69 @@ mod tests {
     // `<name>:<port>`) and selects the service Pod by its labels.
     #[test]
     fn shared_service_object_gives_dns_name_and_selects_the_pod() {
-        let svc = build_service("run-1", "db", "ns", &[5432]);
+        let svc = build_service("run-1", "db", 3, "ns", &[5432]);
         assert_eq!(
             svc.metadata.name.as_deref(),
             Some("db"),
             "DNS name = service name"
         );
+        assert_eq!(labelled_take(svc.metadata.labels.as_ref()), Some(3));
         let sp = svc.spec.unwrap();
         let sel = sp.selector.unwrap();
         assert_eq!(sel.get("scarab.io/service").map(String::as_str), Some("db"));
         assert_eq!(sel.get("scarab.io/run").map(String::as_str), Some("run-1"));
+        assert!(
+            !sel.contains_key(SERVICE_TAKE_LABEL),
+            "the Service selects every Take's Pod: {sel:?}"
+        );
         let port = &sp.ports.unwrap()[0];
         assert_eq!(port.port, 5432);
         assert_eq!(port.target_port, Some(IntOrString::Int(5432)));
+    }
+
+    /// Every Take of a `{run, name}` shares one k8s Service. A Take's
+    /// teardown, which may run after a Rerun's next Take took the Service
+    /// over, never deletes it from under that Take; a launch takes it over
+    /// from an older Take and never from a newer one. The Take of the Pod
+    /// being torn down comes from its label, or from its name when an older
+    /// binary made it.
+    /// Kills: a late teardown of Take 1 that deleted the Service Take 2's
+    /// Steps resolve, which no launch recreated.
+    #[test]
+    fn a_take_never_deletes_or_takes_the_service_a_newer_take_owns() {
+        // (owner, take torn down, deleted)
+        for (owner, take, deleted) in [
+            (Some(2), Some(1), false),
+            (Some(1), Some(1), true),
+            (Some(1), Some(2), true),
+            (None, Some(1), true),
+            (None, None, true),
+            (Some(1), None, false),
+        ] {
+            assert_eq!(
+                teardown_deletes_service(owner, take),
+                deleted,
+                "owner {owner:?}, take {take:?}"
+            );
+        }
+        // (owner, take launched, claimed)
+        for (owner, take, claimed) in [
+            (Some(1), 2, true),
+            (Some(2), 2, false),
+            (Some(3), 2, false),
+            (None, 1, true),
+        ] {
+            assert_eq!(
+                launch_claims_service(owner, take),
+                claimed,
+                "owner {owner:?}, take {take}"
+            );
+        }
+        let pod = build_service_pod("run-1", "db", 4, "ns", &Default::default());
+        assert_eq!(labelled_take(pod.metadata.labels.as_ref()), Some(4));
+        let name = pod.metadata.name.unwrap();
+        assert_eq!(take_of_resource_name(&name), Some(4), "{name}");
+        assert_eq!(take_of_resource_name("db"), None);
     }
 
     // ADR-0058: the NetworkPolicy targets the service Pod and admits ingress ONLY

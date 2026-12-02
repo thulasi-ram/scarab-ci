@@ -13,7 +13,10 @@ use crate::names::{
 };
 use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
-use crate::pod::services::{build_network_policy, build_service, build_service_pod};
+use crate::pod::services::{
+    build_network_policy, build_service, build_service_pod, labelled_take, launch_claims_service,
+    take_of_resource_name, teardown_deletes_service, SERVICE_TAKE_LABEL,
+};
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
 };
@@ -27,7 +30,7 @@ use crate::status::{
 use async_trait::async_trait;
 use k8s_openapi::api::core::v1::{Pod, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
-use kube::api::{Api, DeleteParams, PostParams};
+use kube::api::{Api, DeleteParams, PostParams, Preconditions};
 use scarab_engine::ports::{
     ExecHandle, ExecState, FailureClass, LogChunks, LogFrom, LogSourceRef, LogSourceState,
 };
@@ -739,7 +742,9 @@ impl Executor for K8sExecutor {
         // (see `service_resource_name`). The k8s Service keeps the stable declared
         // DNS name (`<name>:<port>`) — it is deliberately NOT Take-scoped, and its
         // `{run, name}` selector converges on whichever Take's Pod is currently
-        // live as the stale one drains.
+        // live as the stale one drains. It carries the Take that owns it, and
+        // this launch takes it over from an older Take (`claim_service`), so a
+        // late teardown of that older Take leaves it alone.
         let pod = build_service_pod(&run.0, name, take, &self.namespace, spec);
         let handle = pod.metadata.name.clone().unwrap_or_default();
         // Ignore 409 (adopt existing) on every object — launch is idempotent.
@@ -750,14 +755,12 @@ impl Executor for K8sExecutor {
             return Err(refused);
         }
         adopt_conflict(created)?;
-        adopt_conflict(
-            services
-                .create(
-                    &PostParams::default(),
-                    &build_service(&run.0, name, &self.namespace, &spec.ports),
-                )
-                .await,
-        )?;
+        claim_service(
+            &services,
+            &build_service(&run.0, name, take, &self.namespace, &spec.ports),
+            take,
+        )
+        .await?;
         adopt_conflict(
             netpols
                 .create(
@@ -792,25 +795,33 @@ impl Executor for K8sExecutor {
     /// Idempotent: a 404 (already gone) is success. The Service and NetworkPolicy
     /// share the Pod's resource name except the Service, which is named for the
     /// declared service — recovered from the Pod's `scarab.io/service` label.
+    ///
+    /// The Service is shared by every Take of the `{run, name}`, so it goes
+    /// only when no newer Take owns it (`delete_service_of_take`): this
+    /// teardown may be a retried intent that runs after a Rerun's next Take
+    /// took the Service over. The Pod goes last, because the Service's name
+    /// and the Take are read off it: a teardown that stopped after deleting
+    /// the Pod could not find the Service again.
     async fn teardown_service(&self, handle: &ExecHandle) -> Result<(), ExecError> {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
         let netpols: Api<NetworkPolicy> = Api::namespaced(client.clone(), &self.namespace);
         let services: Api<Service> = Api::namespaced(client, &self.namespace);
         let dp = DeleteParams::default();
-        // Recover the declared service name (the Service object's name) from the
-        // Pod label before deleting the Pod.
-        let svc_name = pods
+        let labels = pods
             .get_opt(&handle.0)
             .await
             .map_err(|e| ExecError::Other(e.to_string()))?
-            .and_then(|p| p.metadata.labels)
+            .and_then(|p| p.metadata.labels);
+        let svc_name = labels
+            .as_ref()
             .and_then(|l| l.get("scarab.io/service").cloned());
-        ignore_missing(pods.delete(&handle.0, &dp).await)?;
-        ignore_missing(netpols.delete(&handle.0, &dp).await)?;
+        let take = labelled_take(labels.as_ref()).or_else(|| take_of_resource_name(&handle.0));
         if let Some(sn) = svc_name {
-            ignore_missing(services.delete(&sn, &dp).await)?;
+            delete_service_of_take(&services, &sn, take).await?;
         }
+        ignore_missing(netpols.delete(&handle.0, &dp).await)?;
+        ignore_missing(pods.delete(&handle.0, &dp).await)?;
         Ok(())
     }
 
@@ -827,4 +838,80 @@ impl Executor for K8sExecutor {
         let LogFrom::Start = from;
         self.open_ledger_log(&handle.0, SERVICE_POD_CONTAINER).await
     }
+}
+
+/// How many times a launch or a teardown reads the shared k8s Service again
+/// after another writer changed it between the read and the write.
+const SERVICE_OWNER_TRIES: usize = 5;
+
+/// Create `fresh`, the k8s Service of Take `take`, or take over the one
+/// already there from an older Take ([`launch_claims_service`]) by stamping
+/// `take` on it. Each write is conditional on the object read (a create, or
+/// a replace at the read `resourceVersion`), so a teardown that deletes it
+/// in between makes this read again rather than adopt a Service that is
+/// gone. A Service a newer Take owns is left as it is.
+async fn claim_service(services: &Api<Service>, fresh: &Service, take: i64) -> Result<(), ExecError> {
+    let name = fresh.metadata.name.clone().unwrap_or_default();
+    let pp = PostParams::default();
+    let launch_err = |e: kube::Error| ExecError::Launch(e.to_string());
+    for _ in 0..SERVICE_OWNER_TRIES {
+        let Some(mut svc) = services.get_opt(&name).await.map_err(launch_err)? else {
+            match services.create(&pp, fresh).await {
+                Ok(_) => return Ok(()),
+                Err(kube::Error::Api(ae)) if ae.code == 409 => continue,
+                Err(e) => return Err(launch_err(e)),
+            }
+        };
+        if !launch_claims_service(labelled_take(svc.metadata.labels.as_ref()), take) {
+            return Ok(());
+        }
+        svc.metadata
+            .labels
+            .get_or_insert_with(Default::default)
+            .insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+        match services.replace(&name, &pp, &svc).await {
+            Ok(_) => return Ok(()),
+            Err(kube::Error::Api(ae)) if ae.code == 409 || ae.code == 404 => continue,
+            Err(e) => return Err(launch_err(e)),
+        }
+    }
+    Err(ExecError::Launch(format!(
+        "the Service `{name}` kept changing while Take {take} took it over"
+    )))
+}
+
+/// Delete the k8s Service `name` for the teardown of Take `take`, unless a
+/// newer Take owns it ([`teardown_deletes_service`]). The delete is
+/// conditional on the object read (its uid and `resourceVersion`), so a
+/// launch that takes the Service over in between makes this read again.
+async fn delete_service_of_take(
+    services: &Api<Service>,
+    name: &str,
+    take: Option<i64>,
+) -> Result<(), ExecError> {
+    let other = |e: kube::Error| ExecError::Other(e.to_string());
+    for _ in 0..SERVICE_OWNER_TRIES {
+        let Some(svc) = services.get_opt(name).await.map_err(other)? else {
+            return Ok(());
+        };
+        if !teardown_deletes_service(labelled_take(svc.metadata.labels.as_ref()), take) {
+            return Ok(());
+        }
+        let dp = DeleteParams {
+            preconditions: Some(Preconditions {
+                resource_version: svc.metadata.resource_version.clone(),
+                uid: svc.metadata.uid.clone(),
+            }),
+            ..DeleteParams::default()
+        };
+        match services.delete(name, &dp).await {
+            Ok(_) => return Ok(()),
+            Err(kube::Error::Api(ae)) if ae.code == 404 => return Ok(()),
+            Err(kube::Error::Api(ae)) if ae.code == 409 => continue,
+            Err(e) => return Err(other(e)),
+        }
+    }
+    Err(ExecError::Other(format!(
+        "the Service `{name}` kept changing while it was torn down"
+    )))
 }
