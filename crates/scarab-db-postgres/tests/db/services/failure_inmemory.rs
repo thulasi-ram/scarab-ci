@@ -447,6 +447,55 @@ async fn poison_launch_bounded_reaches_terminal_not_infinite_loop() {
     );
 }
 
+/// A launch the backend refuses (a policy denies the service's Pod) fails
+/// the service on the tick it is refused, inside the readiness budget, as
+/// a refused Step launch fails the Step: no retry changes a refusal. The
+/// opt-in Step fails and the Run fails.
+/// Kills: a refused launch retried until the readiness deadline, which
+/// held the Run for the whole budget with the reason dropped (git-bug
+/// 0f1ebb2).
+#[tokio::test]
+async fn a_refused_launch_fails_the_service_at_once() {
+    let db = InMemoryDb::new();
+    let run = RunId("run-refused".into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &ir_with_db_service(json!([{ "id": "migrate", "image": "busybox", "uses": ["db"] }])),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(
+        &run,
+        &StepId("migrate".into()),
+        Some(&spec(&["db"])),
+        &[],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
+    db.seed_run(&run, RunStatus::Running);
+
+    // The clock stays at 0, well inside the 1_000 ms budget.
+    let clock = FakeClock::new(0);
+    let exec = FakeExecutor::new();
+    exec.refuse_service_launches("Scarab step Pod policy: no");
+
+    tick(&db, &clock, &exec, &run).await;
+    assert_eq!(
+        service(&db.run_services(&run).await.unwrap(), 1, "db").status,
+        ServiceStatus::Failed,
+        "a refusal fails the service without waiting for the deadline"
+    );
+    tick(&db, &clock, &exec, &run).await;
+    assert_eq!(
+        status_of(&db.steps_of_run(&run).await.unwrap(), "migrate"),
+        StepStatus::Failed
+    );
+    assert!(has_unready_diag(&db.events(&run).await.unwrap(), "migrate"));
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+}
+
 /// (Fix A) Transient launch: `launch_service` errors on the first attempts then
 /// succeeds within the readiness window. The bounded errors are swallowed (the
 /// row stays `Starting`), the service becomes `Ready`, and the opt-in step runs

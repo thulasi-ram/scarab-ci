@@ -323,31 +323,99 @@ impl<'a> Scheduler<'a> {
                 }
                 Ok(Some(handle))
             }
-            Err(_) if now.0 - created_at.0 > self.cfg.service_ready_timeout_ms => {
-                // Launch kept erroring past the readiness budget → fail-closed,
-                // unified with the readiness-timeout path (git-bug 6825830).
-                self.db
-                    .set_run_service(
-                        self.leader.as_ref(),
-                        run,
-                        take,
-                        &svc.name,
-                        crate::ServiceStatus::Failed,
-                        None,
-                    )
-                    .await?;
+            // A refusal (a policy denied the service's Pod) is permanent
+            // until someone acts, as for a Step: the service fails now,
+            // with the reason, rather than at the readiness deadline.
+            Err(ExecError::Refused(why)) => {
+                self.fail_service(
+                    run,
+                    take,
+                    &svc.name,
+                    &format!("its launch was refused: {why}"),
+                )
+                .await?;
                 Ok(None)
             }
-            Err(_) => {
+            Err(e) if now.0 - created_at.0 > self.cfg.service_ready_timeout_ms => {
+                // Launch kept erroring past the readiness budget → fail-closed,
+                // unified with the readiness-timeout path (git-bug 6825830).
+                self.fail_service(
+                    run,
+                    take,
+                    &svc.name,
+                    &format!(
+                        "its launch kept failing for {} s: {e}",
+                        self.cfg.service_ready_timeout_ms / 1000
+                    ),
+                )
+                .await?;
+                Ok(None)
+            }
+            Err(e) => {
                 // Within the startup window: swallow and retry next tick. The
                 // durable `Starting` row (its `created_at` already ticking) is
                 // left untouched so the next tick's `Starting` arm relaunches it.
-                // No engine log: this pure domain crate surfaces the transient
-                // launch retry only through the service STATUS (`Starting`), the
-                // same way slice-3 surfaces readiness-timeout / mid-run-death —
-                // status only, never an engine-side log line.
+                // Each try logs at debug; the WARN comes once, when the
+                // deadline fails the service (git-bug 0f1ebb2).
+                tracing::debug!(
+                    run = %run.0,
+                    take,
+                    service = %svc.name,
+                    error = %e,
+                    "shared service launch failed; retried until its readiness deadline"
+                );
                 Ok(None)
             }
+        }
+    }
+
+    /// Mark the shared service `{run, take, name}` `Failed` and log why at
+    /// WARN (git-bug 0f1ebb2). The service row has no reason of its own,
+    /// and the Steps that use it fail with "never became ready", so this
+    /// line is where an operator reads the cause.
+    async fn fail_service(
+        &self,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        why: &str,
+    ) -> Result<(), SchedulerError> {
+        self.db
+            .set_run_service(
+                self.leader.as_ref(),
+                run,
+                take,
+                name,
+                crate::ServiceStatus::Failed,
+                None,
+            )
+            .await?;
+        tracing::warn!(
+            run = %run.0,
+            take,
+            service = %name,
+            reason = %why,
+            "shared service failed; the Steps that use it fail"
+        );
+        Ok(())
+    }
+
+    /// What the backend reports about the unit behind `handle` that keeps
+    /// it from running (a Pod the scheduler cannot place, an image it
+    /// cannot pull), for a failed service's log line. A service handle
+    /// names its unit as a step handle does, so
+    /// [`Executor::infra_condition`] reads it. Best effort: an error or no
+    /// condition says so.
+    async fn service_condition(&self, handle: &ExecHandle) -> String {
+        match self.executor.infra_condition(handle).await {
+            Ok(Some(c)) => match c.message {
+                Some(m) => format!("{}: {m}", c.reason),
+                None => c.reason,
+            },
+            Ok(None) => "the backend reports nothing keeping it from running (its readiness probe \
+                 did not pass, or its unit is gone)"
+                .to_string(),
+            Err(e) => format!("its condition could not be read: {e}"),
         }
     }
 
@@ -385,7 +453,8 @@ impl<'a> Scheduler<'a> {
         // the ones it had then, never one a Rerun births after (9e01721).
         if guard.status.is_terminal() {
             if let Some(through) = self.db.retire_run_services(run, &guard).await? {
-                self.teardown_service_units(run, through).await?;
+                self.teardown_service_units(run, through, guard.status)
+                    .await?;
             }
             return Ok(());
         }
@@ -403,6 +472,13 @@ impl<'a> Scheduler<'a> {
             if r.take < take && !r.status.is_terminal() {
                 if let Some(h) = self.service_unit(run, r) {
                     if !self.executor.teardown_service(&h).await? {
+                        tracing::info!(
+                            run = %run.0,
+                            take = r.take,
+                            service = %r.name,
+                            "shared service teardown held: its Service is kept while a Step \
+                             that uses it may still run, and retried"
+                        );
                         self.db
                             .enqueue_outbox(&service_unit_teardown_intent(
                                 run, r.take, &r.name, now,
@@ -420,6 +496,12 @@ impl<'a> Scheduler<'a> {
                         None,
                     )
                     .await?;
+                tracing::info!(
+                    run = %run.0,
+                    take = r.take,
+                    service = %r.name,
+                    "shared service torn down: a Rerun started Take {take}"
+                );
             }
         }
 
@@ -497,16 +579,14 @@ impl<'a> Scheduler<'a> {
                         // bound on that retry, no separate counter. Exhausted → the
                         // service Failed; its opt-in steps then fail with an
                         // unbound-dependency diagnostic in `admit`, failing the Run.
-                        self.db
-                            .set_run_service(
-                                self.leader.as_ref(),
-                                run,
-                                take,
-                                &svc.name,
-                                crate::ServiceStatus::Failed,
-                                None,
-                            )
-                            .await?;
+                        // A Pod that never scheduled fails here too: its
+                        // condition says so.
+                        let why = format!(
+                            "not ready within {} s: {}",
+                            self.cfg.service_ready_timeout_ms / 1000,
+                            self.service_condition(&handle).await
+                        );
+                        self.fail_service(run, take, &svc.name, &why).await?;
                     }
                 }
                 Some(r)
@@ -526,17 +606,13 @@ impl<'a> Scheduler<'a> {
                     // a fresh instance, which *is* a human Rerun (ADR-0056), never
                     // an engine auto-rerun.
                     if let Some(h) = &r.handle {
-                        if !self.executor.service_ready(&ExecHandle(h.clone())).await? {
-                            self.db
-                                .set_run_service(
-                                    self.leader.as_ref(),
-                                    run,
-                                    take,
-                                    &svc.name,
-                                    crate::ServiceStatus::Failed,
-                                    None,
-                                )
-                                .await?;
+                        let h = ExecHandle(h.clone());
+                        if !self.executor.service_ready(&h).await? {
+                            let why = format!(
+                                "it stopped being ready after it was ready: {}",
+                                self.service_condition(&h).await
+                            );
+                            self.fail_service(run, take, &svc.name, &why).await?;
                         }
                     }
                 }
@@ -569,11 +645,24 @@ impl<'a> Scheduler<'a> {
         &self,
         run: &RunId,
         through: i64,
+        ended: RunStatus,
     ) -> Result<(), SchedulerError> {
-        for r in self.db.run_services(run).await? {
-            if r.take > through {
-                continue;
-            }
+        let rows: Vec<crate::RunService> = self
+            .db
+            .run_services(run)
+            .await?
+            .into_iter()
+            .filter(|r| r.take <= through)
+            .collect();
+        if !rows.is_empty() {
+            let takes: std::collections::BTreeSet<i64> = rows.iter().map(|r| r.take).collect();
+            tracing::info!(
+                run = %run.0,
+                takes = ?takes,
+                "shared services torn down: the Run ended {ended:?}"
+            );
+        }
+        for r in rows {
             if let Some(h) = self.service_unit(run, &r) {
                 self.executor.teardown_service(&h).await?;
             }
@@ -590,10 +679,11 @@ impl<'a> Scheduler<'a> {
     pub(super) async fn after_run_ended(
         &self,
         run: &RunId,
+        ended: RunStatus,
         services_through: Option<i64>,
     ) -> Result<(), SchedulerError> {
         if let Some(through) = services_through {
-            let _ = self.teardown_service_units(run, through).await;
+            let _ = self.teardown_service_units(run, through, ended).await;
         }
         if let Some((group, _)) = self.db.run_concurrency(run).await? {
             self.db.release_slot(&group, run).await?;

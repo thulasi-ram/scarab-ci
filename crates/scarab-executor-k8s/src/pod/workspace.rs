@@ -225,13 +225,14 @@ pub(crate) fn workspace_fetch_container(
     step_timeout_secs: u32,
 ) -> Container {
     EAGER_FETCH_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // The other half of guard #1: loud on the control plane too, so an operator
-    // reading server logs sees the stepping stone without reading Pod logs.
-    tracing::warn!(
+    // Every Pod with inputs is fetched this way, so it is normal operation:
+    // debug, not a warning on each such Pod (git-bug 0f1ebb2). The counter
+    // above still counts them.
+    tracing::debug!(
         pod = %pod_name,
         inputs = roots.len(),
         image = %fetch.fetcher_image,
-        "mode=eager (ADR-0061 s3-feed stepping stone — the node driver replaces this)"
+        "workspace fetch: the fetcher copies the Step's inputs before the step starts"
     );
     let mut env = vec![
         env_var(workspace_token::WORKSPACE_URL_ENV, &fetch.url),

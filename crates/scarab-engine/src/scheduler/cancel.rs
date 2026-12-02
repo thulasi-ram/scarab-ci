@@ -259,7 +259,7 @@ impl<'a> Scheduler<'a> {
                 }
             }
         }
-        self.after_run_ended(run, through).await?;
+        self.after_run_ended(run, to, through).await?;
         Ok(true)
     }
 

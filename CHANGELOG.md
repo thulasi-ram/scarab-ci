@@ -29,6 +29,25 @@ release.yml uses that version's section as the GitHub Release text. See
   ServiceAccount, so it does not get a cloud role through it. A baseline that changes the service
   Pod's labels or sets `hostNetwork` fails the service's launch with the reason. See
   [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
+- **A shared service that fails, and the teardown of a Run's services, are logged.** A service
+  whose Pod stayed Pending failed at its readiness deadline and its Pod, Service and NetworkPolicy
+  were deleted with no line in the server log (0f1ebb2). The server now logs at WARN, with the
+  Run, the Take and the service, when a service fails and why: not ready within the deadline
+  (with what the cluster reports, such as `Unschedulable` and the scheduler's message), a launch
+  that kept failing or was refused, or a service that stopped being ready. It logs at INFO when a
+  Run's services are torn down (the Run ended, with its status, or a Rerun started a new Take) and
+  when a teardown is held for a Step that may still use the service, and at WARN when a teardown
+  fails or is abandoned. A launch the cluster refuses (an admission policy) now fails the service
+  at once instead of at the readiness deadline.
+- **Two log lines say what happened instead of warning.** The line each step Pod with inputs
+  logged at WARN about the workspace fetcher is now at DEBUG: it is normal operation. A log read
+  on a node whose kubelet has no serving certificate yet (a node created seconds before, where
+  the API server answers 500 with `remote error: tls: internal error`) now logs "the node's
+  kubelet is not serving yet; retrying" with the kubelet's address, in place of "read failed".
+  The kube client's own ERROR line for that 500 is still logged.
+- **Plugin installation audit lines are logged at INFO.** An upgrade, the kill switch and binding
+  or unbinding a plugin connection were logged at WARN, though each is an org admin's action and
+  not a fault.
 
 ## [0.11.0] - 2026-12-02
 

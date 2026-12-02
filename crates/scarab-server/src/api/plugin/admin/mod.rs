@@ -529,7 +529,7 @@ async fn set_state(
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
     if state == InstallationState::Killed {
-        tracing::warn!(
+        tracing::info!(
             org,
             installation = name,
             by,
@@ -857,7 +857,7 @@ pub(crate) async fn upgrade_plugin(
     // is new code, and a new manifest can drop or narrow the operations a
     // handle was minted for.
     delete_delegated_caller_handles(&st, &current.id, "upgraded").await;
-    tracing::warn!(
+    tracing::info!(
         org,
         installation = name,
         by,
@@ -1172,7 +1172,7 @@ pub(crate) async fn put_plugin_connection(
     }
     // The destination is part of the authority: who aimed it where is the
     // audit line worth keeping.
-    tracing::warn!(
+    tracing::info!(
         org,
         installation = %installation.name,
         slot = %slot.name,
@@ -1219,7 +1219,7 @@ pub(crate) async fn delete_plugin_connection(
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
     delete_connection_credential(&st, &removed.credential_ref).await;
-    tracing::warn!(
+    tracing::info!(
         org,
         installation = %installation.name,
         slot = %slot.name,

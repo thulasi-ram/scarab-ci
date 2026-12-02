@@ -233,6 +233,15 @@ impl<'a> Scheduler<'a> {
                             // message stays pending, and a later pass
                             // removes what is left once that Step is gone.
                             Ok(done) => {
+                                if !done {
+                                    tracing::info!(
+                                        run = %msg.run.0,
+                                        take = svc.take,
+                                        service = %svc.name,
+                                        "shared service teardown held: its Service is kept \
+                                         while a Step that uses it may still run, and retried"
+                                    );
+                                }
                                 outcome.service(Ok(done), &h);
                                 if svc.handle.is_none() {
                                     outcome.unrecorded();
@@ -241,6 +250,13 @@ impl<'a> Scheduler<'a> {
                             Err(e) => {
                                 // Leave the row as it is so the retried message
                                 // re-attempts it.
+                                tracing::warn!(
+                                    run = %msg.run.0,
+                                    take = svc.take,
+                                    service = %svc.name,
+                                    error = %e,
+                                    "shared service teardown failed; retried"
+                                );
                                 outcome.service(Err(e), &h);
                                 continue;
                             }
@@ -371,21 +387,13 @@ impl<'a> Scheduler<'a> {
     ) -> Result<(), SchedulerError> {
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
-            self.db.dead_letter_outbox(msg.id).await?;
-            let now = self.clock.now().await;
-            self.append(
-                &msg.run,
-                EventPayload::Raw(serde_json::json!({
-                    "event": "TeardownAbandoned",
-                    "outbox_kind": msg.kind,
-                    "outbox_id": msg.id.0,
-                    "reason": format!(
-                        "teardown message could not be processed {MAX_DELIVERY_ATTEMPTS} times \
-                         and was abandoned; the backend unit may be orphaned (fencing keeps run \
-                         state correct): {e}"
-                    ),
-                })),
-                now,
+            self.abandon_teardown(
+                msg,
+                format!(
+                    "teardown message could not be processed {MAX_DELIVERY_ATTEMPTS} times \
+                     and was abandoned; the backend unit may be orphaned (fencing keeps run \
+                     state correct): {e}"
+                ),
             )
             .await?;
         }
@@ -496,6 +504,12 @@ impl<'a> Scheduler<'a> {
         why: String,
     ) -> Result<(), SchedulerError> {
         self.db.dead_letter_outbox(msg.id).await?;
+        tracing::warn!(
+            run = %msg.run.0,
+            outbox_kind = %msg.kind,
+            reason = %why,
+            "teardown abandoned; the unit may still run"
+        );
         let now = self.clock.now().await;
         self.append(
             &msg.run,
