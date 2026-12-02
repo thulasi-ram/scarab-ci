@@ -72,6 +72,11 @@ release.yml uses that version's section as the GitHub Release text. See
   removes the Service once the Run is past its grace and no such Pod is left. The sweep also
   deletes a Service only at the version it listed, so it no longer deletes a Service a Rerun
   took over after the sweep read it.
+- **A Step that `uses:` a shared service no longer starts on the host network.** An operator's
+  placement baseline or profile can set `hostNetwork: true`, and the kubelet ignores the hosts
+  entries of such a Pod, so the Step resolved the service's name through the node's DNS, where
+  no Service has it (4f065ab). Such a Step now fails with a configuration error that names the
+  services and `hostNetwork`. Remove `hostNetwork` from the placement, or `uses:` from the Step.
 
 ### Bug Fixes
 

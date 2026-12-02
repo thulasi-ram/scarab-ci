@@ -15,9 +15,9 @@ use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
     alias_shadowing, build_network_policy, build_service, build_service_pod,
-    consumers_of_service_selector, may_reach_service, service_deleted_by_teardown,
-    service_host_alias, service_object_names, service_taken_over, service_unit_adoptable,
-    services_of_pod_selector, teardown_labels, ServiceClaim,
+    consumers_of_service_selector, host_network_refusal, may_reach_service,
+    service_deleted_by_teardown, service_host_alias, service_object_names, service_taken_over,
+    service_unit_adoptable, services_of_pod_selector, teardown_labels, ServiceClaim,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -200,6 +200,13 @@ impl Executor for K8sExecutor {
         let unplaced = spec.k8s_overlay.is_some().then(|| pod.clone());
         let pod = apply_placement(pod, &step.step.0, spec, &self.placement)
             .map_err(PlacementError::into_exec_error)?;
+        // On the host network the kubelet ignores the hosts entries set
+        // above (git-bug 4f065ab): the Step would resolve its services
+        // through the node's DNS. The operator's placement is the cause, and
+        // no retry changes it.
+        if let Some(why) = host_network_refusal(&pod, &spec.uses) {
+            return Err(ExecError::Refused(why));
+        }
         let pod = with_unschedulable_grace(pod, self.unschedulable_grace_secs);
         match pods.create(&PostParams::default(), &pod).await {
             Ok(created) => {
