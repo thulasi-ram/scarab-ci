@@ -58,7 +58,7 @@ pub async fn cancel_run_request(
             RunStatus::Cancelled,
             now,
             Vec::new(),
-            Some(through),
+            Some(cancel_services_intent(run, through, now)),
         ));
         let intervention = RunIntervention {
             run: run.clone(),
@@ -134,20 +134,16 @@ fn cancel_step_writes(run: &RunId, step: &StepRun, now: Timestamp) -> Vec<Interv
 
 /// The Run's own write in an intervention that ends it: `guard.status →
 /// to`, with `journal` ahead of its `RunTransitioned`, the status post, and
-/// (`services_through`) the [`CANCEL_SERVICES`] of its shared services
-/// through that Take.
+/// `services`, the [`CANCEL_SERVICES`] of its shared services.
 fn end_run_write(
     run: &RunId,
     guard: &RunGuard,
     to: RunStatus,
     now: Timestamp,
     journal: Vec<EventKind>,
-    services_through: Option<i64>,
+    services: Option<OutboxMessage>,
 ) -> InterventionWrite {
-    let intents: Vec<OutboxMessage> = services_through
-        .map(|t| cancel_services_intent(run, t, now))
-        .into_iter()
-        .collect();
+    let intents: Vec<OutboxMessage> = services.into_iter().collect();
     let (events, outbox) = run_transition_writes(run, guard, to, now, true, &intents, journal);
     InterventionWrite::Run { to, events, outbox }
 }
@@ -220,6 +216,32 @@ pub(super) fn cancel_services_intent(
     through_take: i64,
     now: Timestamp,
 ) -> OutboxMessage {
+    services_intent(
+        run,
+        serde_json::json!({ "services": true, "through_take": through_take }),
+        now,
+    )
+}
+
+/// The [`CANCEL_SERVICES`] intent of an ending that could not read the
+/// Run's shared services (a dead-letter, which must land whatever fails):
+/// it cannot name the newest Take, so it names the Run's intervention
+/// count after the ending's commit (`ended_rearm_seq`), and the drain
+/// works out the Takes from it once it can read them
+/// ([`unread_ending_through`](super::teardown::unread_ending_through)).
+pub(super) fn unread_services_intent(
+    run: &RunId,
+    ended_rearm_seq: u64,
+    now: Timestamp,
+) -> OutboxMessage {
+    services_intent(
+        run,
+        serde_json::json!({ "services": true, "ended_rearm_seq": ended_rearm_seq }),
+        now,
+    )
+}
+
+fn services_intent(run: &RunId, payload: serde_json::Value, now: Timestamp) -> OutboxMessage {
     use std::hash::{BuildHasher, Hasher};
     // `RandomState` is seeded randomly per process and advanced per
     // instance: a dependency-free nonce.
@@ -229,7 +251,7 @@ pub(super) fn cancel_services_intent(
         id: crate::OutboxId(0),
         run: run.clone(),
         kind: CANCEL_SERVICES.to_string(),
-        payload: serde_json::json!({ "services": true, "through_take": through_take }),
+        payload,
         idempotency_key: format!("cancel:{}:services:{:016x}", run.0, nonce.finish()),
         at: now,
     }
@@ -248,32 +270,37 @@ impl<'a> Scheduler<'a> {
     /// intents in the commit retry both until each unit is gone. Shared by
     /// every path that ends a Run with its Steps: the concurrency cancel,
     /// budget exhaustion and dead-lettering (git-bug e25c3b5).
+    ///
+    /// `services` is the Run's shared services read after `guard`, or
+    /// `None` when a dead-letter could not read them: its intent then names
+    /// the ending by the Run's intervention count
+    /// ([`unread_services_intent`]), nothing is torn down inline, and the
+    /// drain retries until it can read them.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn end_run_with_steps(
         &self,
         run: &RunId,
         guard: &RunGuard,
         steps: &[StepRun],
+        services: Option<&[crate::RunService]>,
         to: RunStatus,
         journal: Vec<EventKind>,
         now: Timestamp,
     ) -> Result<bool, SchedulerError> {
-        // A dead-letter is best-effort about everything but its verdict
-        // (ADR-0059): with the services unread it writes no intent, and its
-        // commit still marks them torn down.
-        let services = match self.db.run_services(run).await {
-            Ok(rows) => rows,
-            Err(_) if to == RunStatus::DeadLettered => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
         // A cancel always writes its services intent, as it always has; an
         // ending of a Run with no services writes none.
-        let through = (to == RunStatus::Cancelled || !services.is_empty())
-            .then(|| current_service_take(&services));
+        let through = services
+            .filter(|rows| to == RunStatus::Cancelled || !rows.is_empty())
+            .map(current_service_take);
+        let intent = match services {
+            Some(_) => through.map(|t| cancel_services_intent(run, t, now)),
+            None => Some(unread_services_intent(run, guard.rearm_seq + 1, now)),
+        };
         let mut writes: Vec<InterventionWrite> = steps
             .iter()
             .flat_map(|s| cancel_step_writes(run, s, now))
             .collect();
-        writes.push(end_run_write(run, guard, to, now, journal, through));
+        writes.push(end_run_write(run, guard, to, now, journal, intent));
         let intervention = RunIntervention {
             run: run.clone(),
             guard: *guard,
@@ -332,8 +359,17 @@ impl<'a> Scheduler<'a> {
             }
             let now = self.clock.now().await;
             let steps = self.db.steps_of_run(run).await?;
+            let services = self.db.run_services(run).await?;
             if self
-                .end_run_with_steps(run, &guard, &steps, RunStatus::Cancelled, Vec::new(), now)
+                .end_run_with_steps(
+                    run,
+                    &guard,
+                    &steps,
+                    Some(&services),
+                    RunStatus::Cancelled,
+                    Vec::new(),
+                    now,
+                )
                 .await?
             {
                 return Ok(true);

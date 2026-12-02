@@ -42,6 +42,29 @@ impl TeardownPass {
     }
 }
 
+/// The newest Take an ending that could not read its Run's services
+/// stopped, from `rows` read BEFORE `guard` and the intervention count its
+/// commit left (`ended_rearm_seq`).
+///
+/// With the count unchanged no intervention has landed since the ending,
+/// so no Take in `rows` is newer than it: every Take is the ending's. A
+/// Take born after the guard read is newer than all of `rows` and stays
+/// out. With the count changed a Rerun may have born the newest Take, so it
+/// is left alone; when the intervention was a Retry instead, that newest
+/// Take is the ending's own, and the Run's next ending, which reads its
+/// services, tears it down.
+pub(super) fn unread_ending_through(
+    rows: &[crate::RunService],
+    guard: Option<RunGuard>,
+    ended_rearm_seq: u64,
+) -> i64 {
+    let newest = super::services::current_service_take(rows);
+    match guard {
+        Some(g) if g.rearm_seq != ended_rearm_seq => newest - 1,
+        _ => newest,
+    }
+}
+
 impl<'a> Scheduler<'a> {
     /// Drain cancel-teardown intents (ADR-0054): every [`CANCEL_ATTEMPT`]
     /// tears down exactly the attempts it names
@@ -138,10 +161,24 @@ impl<'a> Scheduler<'a> {
                 // their rows say. The ending's commit marked them `TornDown`
                 // before their units were gone, so the row status says nothing
                 // about the unit. A later Take is a Rerun's own and is never
-                // touched. A payload without `through_take` (written by an
-                // older binary) keeps the old drain: every row not terminal.
-                let through_take = msg.payload.get("through_take").and_then(|t| t.as_i64());
-                for svc in self.db.run_services(&msg.run).await? {
+                // touched. A dead-letter that could not read the services
+                // names its ending by `ended_rearm_seq` instead, resolved here
+                // against rows read before the guard. A payload with neither
+                // (written by an older binary) keeps the old drain: every row
+                // not terminal.
+                let rows = self.db.run_services(&msg.run).await?;
+                let through_take = match (
+                    msg.payload.get("through_take").and_then(|t| t.as_i64()),
+                    msg.payload.get("ended_rearm_seq").and_then(|t| t.as_u64()),
+                ) {
+                    (Some(t), _) => Some(t),
+                    (None, Some(ended)) => {
+                        let now = self.db.run_guard(&msg.run).await?;
+                        Some(unread_ending_through(&rows, now, ended))
+                    }
+                    (None, None) => None,
+                };
+                for svc in rows {
                     let mine = match through_take {
                         Some(t) => svc.take <= t,
                         None => !svc.status.is_terminal(),
@@ -358,6 +395,11 @@ impl<'a> Scheduler<'a> {
         };
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
+            // Giving up. A service row the Run's ending marked `TornDown`
+            // keeps saying so, and a step's Attempt keeps its outcome, so
+            // this event is the only record that the unit may still run: an
+            // operator sees it on the Run's event log (`GET
+            // /v1/runs/{id}/events`) and deletes the unit by hand.
             self.db.dead_letter_outbox(msg.id).await?;
             let now = self.clock.now().await;
             self.append(

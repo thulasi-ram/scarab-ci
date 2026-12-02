@@ -336,6 +336,11 @@ struct InMemoryState {
     /// reads fail with a backend error, modelling a "poison run" — one whose
     /// tick work cannot complete. See [`InMemoryDb::poison_run`].
     poisoned_runs: std::collections::HashSet<RunId>,
+    /// Test-only fault injector: runs whose [`run_services`] reads fail with
+    /// a backend error. See [`InMemoryDb::fail_run_services_reads`].
+    ///
+    /// [`run_services`]: scarab_engine::stores::RunStore::run_services
+    unreadable_services: std::collections::HashSet<RunId>,
     /// Test-only one-shot crash injector (git-bug 586187a): the next event
     /// write whose payload matches fails with a backend error. A standalone
     /// [`append_event`] fails alone; inside an atomic unit
@@ -537,6 +542,15 @@ impl InMemoryDb {
         self.state().poison_run(run);
     }
 
+    /// Make every [`run_services`] read of `run` fail with a backend error
+    /// until [`heal_run`](Self::heal_run) clears it: a Run whose shared
+    /// services cannot be read, while its other reads work.
+    ///
+    /// [`run_services`]: scarab_engine::stores::RunStore::run_services
+    pub fn fail_run_services_reads(&self, run: &RunId) {
+        self.state().unreadable_services.insert(run.clone());
+    }
+
     /// Arm a one-shot crash between a step's CAS and its journal (test seam
     /// for git-bug 586187a): the next event write whose payload satisfies
     /// `matches` fails. A store that writes the CAS and its events as one
@@ -552,7 +566,8 @@ impl InMemoryDb {
         self.state().event_append_failure_armed()
     }
 
-    /// Clear a [`poison_run`](Self::poison_run) injection — the transient case,
+    /// Clear a [`poison_run`](Self::poison_run) or
+    /// [`fail_run_services_reads`](Self::fail_run_services_reads) injection — the transient case,
     /// where a later tick simply succeeds.
     pub fn heal_run(&self, run: &RunId) {
         self.state().heal_run(run);
@@ -711,6 +726,7 @@ impl InMemoryState {
 
     fn heal_run(&mut self, run: &RunId) {
         self.poisoned_runs.remove(run);
+        self.unreadable_services.remove(run);
     }
 
     fn arm_gate_resolve_race(&mut self, step: &StepId, at: Timestamp) {

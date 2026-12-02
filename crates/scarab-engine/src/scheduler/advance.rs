@@ -198,6 +198,7 @@ impl<'a> Scheduler<'a> {
             // late `RunBudgetExhausted` journalled a second exhaustion next to
             // its successor's.
             let steps = self.db.steps_of_run(run).await?;
+            let services = self.db.run_services(run).await?;
             let reason = vec![event(
                 run,
                 EventPayload::RunBudgetExhausted {
@@ -207,7 +208,15 @@ impl<'a> Scheduler<'a> {
                 now,
             )];
             if self
-                .end_run_with_steps(run, &guard, &steps, RunStatus::Failed, reason, now)
+                .end_run_with_steps(
+                    run,
+                    &guard,
+                    &steps,
+                    Some(&services),
+                    RunStatus::Failed,
+                    reason,
+                    now,
+                )
                 .await?
             {
                 return Ok(true);
@@ -265,20 +274,41 @@ impl<'a> Scheduler<'a> {
             // executor reports as `Infra { never_started }`, which dead-letters THAT
             // run — leaking its services in turn. The leak is self-feeding, which is
             // how a demo box wedged with three orphaned Postgres services and every
-            // run red.
-            let (steps, reason) = match self.db.steps_of_run(run).await {
-                Ok(steps) => (steps, reason.clone()),
-                Err(e) => (
-                    Vec::new(),
-                    format!(
-                        "{reason} (cleanup also failed, step rows may be left non-terminal \
-                         and shared-service Pods may be orphaned: {e})"
-                    ),
-                ),
+            // run red. So an unread services list still writes a teardown intent
+            // ([`unread_services_intent`]), which the drain retries until it can
+            // read them, and the reason says so.
+            let mut reason = reason.clone();
+            let steps = match self.db.steps_of_run(run).await {
+                Ok(steps) => steps,
+                Err(e) => {
+                    reason.push_str(&format!(
+                        " (the Steps could not be read, so their rows may stay non-terminal \
+                         and their Pods may keep running: {e})"
+                    ));
+                    Vec::new()
+                }
+            };
+            let services = match self.db.run_services(run).await {
+                Ok(rows) => Some(rows),
+                Err(e) => {
+                    reason.push_str(&format!(
+                        " (the shared services could not be read; their teardown is retried \
+                         until they can be: {e})"
+                    ));
+                    None
+                }
             };
             let journal = vec![event(run, EventPayload::RunDeadLettered { reason }, now)];
             if self
-                .end_run_with_steps(run, &guard, &steps, RunStatus::DeadLettered, journal, now)
+                .end_run_with_steps(
+                    run,
+                    &guard,
+                    &steps,
+                    services.as_deref(),
+                    RunStatus::DeadLettered,
+                    journal,
+                    now,
+                )
                 .await?
             {
                 return Ok(());
