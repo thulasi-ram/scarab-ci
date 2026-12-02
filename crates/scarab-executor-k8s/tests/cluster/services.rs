@@ -114,6 +114,18 @@ async fn two_runs_that_declare_db_each_reach_their_own() {
         .expect("tear down Run B's db");
 }
 
+/// The step container's log of the Pod `h` names so far; empty when it
+/// cannot be read yet.
+async fn step_log(ns: &str, h: &ExecHandle) -> String {
+    use k8s_openapi::api::core::v1::Pod;
+    let pods: kube::Api<Pod> = kube::Api::namespaced(kube_client().await, ns);
+    let params = kube::api::LogParams {
+        container: Some("step".into()),
+        ..Default::default()
+    };
+    pods.logs(&h.0, &params).await.unwrap_or_default()
+}
+
 /// Two Takes of one Run, each with its own `db`. A Step of Take 1 still
 /// running when a Rerun started Take 2 (cancelled, in its termination
 /// grace) keeps Take 1's Service, and never reaches Take 2's instance;
@@ -136,14 +148,13 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
         .expect("launch Take 1's db");
     wait_ready(&exec, &h1).await;
 
-    // A Step of Take 1 that asks `db` every second for 90 s: it fails on
-    // any answer but Take 1's, and when it never got Take 1's.
-    let cmd = "end=$(( $(date +%s) + 90 )); seen=0; \
-               while [ $(date +%s) -lt $end ]; do \
+    // A Step of Take 1 that asks `db` every second, logging each answer,
+    // until the test stops it.
+    let cmd = "while true; do \
                  if out=$(wget -q -T 2 -O - http://db:8080/ 2>/dev/null); then \
-                   [ \"$out\" = take-1 ] || { echo \"reached $out\"; exit 3; }; seen=1; \
+                   echo \"answer: $out\"; \
                  fi; sleep 1; \
-               done; [ $seen = 1 ] || { echo 'db never answered'; exit 4; }; echo 'only take-1'";
+               done";
     let mut spec = busybox_spec(cmd, true);
     spec.uses = vec!["db".to_string()];
     spec.service_take = Some(1);
@@ -151,8 +162,17 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
         .launch(&step_run_of(&run, "take-1-step"), &spec)
         .await
         .expect("launch the Take 1 Step");
-    // Let it reach Take 1's db before Take 2 starts.
-    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    // It reaches Take 1's db before Take 2 starts (kindnet programs a new
+    // Pod's NetworkPolicy a moment after it starts).
+    let mut reached = false;
+    for _ in 0..180 {
+        if step_log(&ns, &held).await.contains("answer: take-1") {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert!(reached, "the Take 1 Step never reached Take 1's db");
 
     let h2 = exec
         .launch_service(&rid, 2, "db", &marked_server("take-2"))
@@ -165,18 +185,27 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
     );
     step_reaches(&exec, &ns, &run, 2, "take-2-step", "take-2").await;
 
-    let (state, log) = terminal_with_log(&exec, &ns, &held, 180).await;
-    assert_eq!(
-        state,
-        Some(ExecState::Succeeded),
-        "the Take 1 Step reached only Take 1's db; log:\n{log}"
-    );
-    exec.cancel(&held).await.expect("clean up the Take 1 Step");
+    let log = step_log(&ns, &held).await;
+    let answers: Vec<&str> = log.lines().filter(|l| l.starts_with("answer: ")).collect();
     assert!(
-        exec.teardown_service(&h1)
-            .await
-            .expect("tear down Take 1 again"),
-        "Take 1's Service goes once its Step is done"
+        answers.iter().all(|a| *a == "answer: take-1"),
+        "the Take 1 Step reached another Take's db; log:\n{log}"
     );
+
+    // The Step stops; once its Pod is gone Take 1's Service goes.
+    exec.cancel(&held).await.expect("stop the Take 1 Step");
+    let mut gone = false;
+    for _ in 0..120 {
+        if exec
+            .teardown_service(&h1)
+            .await
+            .expect("tear down Take 1 again")
+        {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert!(gone, "Take 1's Service was kept after its Step stopped");
     exec.teardown_service(&h2).await.expect("tear down Take 2");
 }
