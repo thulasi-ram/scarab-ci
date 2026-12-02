@@ -1504,9 +1504,10 @@ that waited for a CD tool to report the change live. Both were removed (ADR-0074
 still uses them fails the pipeline check; replace the gate with a wait step as shown on
 <a href="/scarab-ci/usage/deploying-with-argo-cd/">Deploying with Argo CD</a>.</p></div></aside>
 <div class="sl-heading-wrapper level-h2"><h2 id="placement--resources">Placement &amp; resources</h2><a class="sl-anchor-link" href="#placement--resources"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Placement &amp; resources”</span></a></div>
-<p>By default steps land on the operator’s <code dir="auto">default</code> placement profile. An author targets scheduling by
-<strong>naming profiles</strong> (never raw Kubernetes) via <code dir="auto">placement_profiles</code>, and requests exact compute
-with <code dir="auto">resources</code>:</p>
+<p>Every step Pod gets the operator’s placement baseline. A step that names no profile also gets the
+profile the operator marks <code dir="auto">default: true</code>, if there is one; a step that names profiles gets those
+instead. An author targets scheduling by <strong>naming profiles</strong> (never raw Kubernetes) via
+<code dir="auto">placement_profiles</code>, and requests exact compute with <code dir="auto">resources</code>:</p>
 <div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="yaml"><code><div class="ec-line"><div class="code"><span style="--0:#D6DEEB;--1:#403F53">- </span><span style="--0:#7FDBCA;--1:#111111">id</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#ECC48D;--1:#3B61B0">heavy</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7FDBCA;--1:#111111">image</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#ECC48D;--1:#3B61B0">builder</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7FDBCA;--1:#111111">placement_profiles</span><span style="--0:#D6DEEB;--1:#403F53">: [</span><span style="--0:#ECC48D;--1:#3B61B0">arm64</span><span style="--0:#D6DEEB;--1:#403F53">, </span><span style="--0:#ECC48D;--1:#3B61B0">critical</span><span style="--0:#D6DEEB;--1:#403F53">]</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#7FDBCA;--1:#111111">resources</span><span style="--0:#D6DEEB;--1:#403F53">: { </span><span style="--0:#7FDBCA;--1:#111111">cpu_millis</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#F78C6C;--1:#AA0982">8000</span><span style="--0:#D6DEEB;--1:#403F53">, </span><span style="--0:#7FDBCA;--1:#111111">memory_mib</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#F78C6C;--1:#AA0982">16384</span><span style="--0:#D6DEEB;--1:#403F53"> }</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="- id: heavy  image: builder  placement_profiles: [arm64, critical]  resources: { cpu_millis: 8000, memory_mib: 16384 }"><div></div></button></div></figure></div>
 <p>With the k8s executor, Scarab checks each name against the operator’s profile registry when the
 Run is created. A name the registry does not hold refuses the Run, and the error names the step
@@ -1634,8 +1635,9 @@ change it.</p>
 <p>To use a field the list does not allow, ask the operator to put it in a placement profile and name
 that profile in <code dir="auto">placement_profiles</code>. The baseline and profiles are written by the operator and are
 not limited by this list.</p>
-<p>The operator’s baseline, each named profile in the order you list them, and then the
-<code dir="auto">k8s_overlay</code> are merged onto the Pod one after another, with a Kubernetes strategic merge:</p>
+<p>The operator’s baseline, each named profile in the order you list them (or the <code dir="auto">default: true</code>
+profile when you list none), and then the <code dir="auto">k8s_overlay</code> are merged onto the Pod one after another,
+with a Kubernetes strategic merge:</p>
 <ul>
 <li>Objects merge key by key, and a <code dir="auto">null</code> deletes a key.</li>
 <li>Lists Kubernetes merges by a key are merged item by item: <code dir="auto">containers</code>, <code dir="auto">initContainers</code> and
@@ -1672,6 +1674,32 @@ supported: a layer that uses one is refused.</p>
 (<code dir="auto">automountServiceAccountToken: false</code>), so code in a step cannot call the Kubernetes API with the
 namespace’s default ServiceAccount. A step that needs the API names a placement profile that sets
 both <code dir="auto">serviceAccountName</code> and <code dir="auto">automountServiceAccountToken: true</code>.</p>
+<p>A shared service’s Pod (pipeline-level <code dir="auto">services:</code>) gets the placement baseline and the
+<code dir="auto">default: true</code> profile, as a step Pod that names no profile does, so it schedules on the same
+nodes. It names no profile of its own and takes no <code dir="auto">k8s_overlay</code>. The rest of the Pod-level
+baseline applies to it too, for example <code dir="auto">spec.securityContext.runAsUser</code>, and annotations such as
+<code dir="auto">karpenter.sh/do-not-disrupt</code>. Some parts of the baseline and the default profile are left out:</p>
+<ul>
+<li>the ServiceAccount fields (<code dir="auto">serviceAccountName</code>, <code dir="auto">serviceAccount</code>,
+<code dir="auto">automountServiceAccountToken</code>). The service image runs under the namespace’s <code dir="auto">default</code>
+ServiceAccount and not with a cloud role the layer’s ServiceAccount may carry (EKS IRSA or Pod
+Identity). An identity given through annotations, as kube2iam and kiam read them, still reaches
+the service Pod with the baseline’s annotations. A pull secret the service image needs goes in
+the baseline’s <code dir="auto">imagePullSecrets</code>.</li>
+<li><code dir="auto">restartPolicy</code>: the service Pod keeps <code dir="auto">Always</code>, since it runs until its Run ends.</li>
+<li><code dir="auto">activeDeadlineSeconds</code> and <code dir="auto">readinessGates</code>: a deadline would stop the service while steps use
+it, and a gate nothing sets would keep it from being ready.</li>
+<li>a <code dir="auto">scarab.io/</code> label the service Pod was not built with. Scarab selects and finds the Pod by
+those labels.</li>
+<li>the entries for the <code dir="auto">step</code> container.</li>
+</ul>
+<p>The operator’s <code dir="auto">default_resources</code> become the <code dir="auto">service</code> container’s requests, with no limits: the
+scheduler counts the service, and a database that needs more memory than a step’s default is not
+OOM-killed. A service sets no <code dir="auto">resources:</code> of its own, so a cluster policy that requires limits
+refuses service Pods.</p>
+<p>A baseline or default profile that changes the service Pod’s name or the labels it was built with,
+or sets <code dir="auto">hostNetwork: true</code>, refuses the service’s launch. The service fails at once, and each step
+that uses it fails with the reason.</p>
 <p>An operator marks a profile <code dir="auto">registry_auth_only: true</code> when it grants push access to a registry
 (a ServiceAccount with a push role, an init container that logs in). Scarab applies such a profile
 only to a step with <code dir="auto">registry_auth</code> that the launch found eligible for a registry credential: a
