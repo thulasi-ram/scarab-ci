@@ -595,10 +595,10 @@ and needs no more RBAC.
 
 That range limits the ids a build can use. Inside BuildKit, uids and gids run from 0 to 64535.
 A base image with files owned by a higher id, such as 65532 (`nonroot` in distroless and
-Chainguard images) or 65534 (`nobody`), is expected to fail to unpack, and so is a
-`COPY --chown` or a `RUN chown` to such an id. We have not measured this yet: an EKS probe of
+Chainguard images) or 65534 (`nobody`), is expected to fail to unpack, and a `COPY --chown` or
+a `RUN chown` to such an id is expected to fail. We have not measured this yet: an EKS probe of
 these cases is pending, and the default stays `false` until it has run. With the sandbox off,
-BuildKit maps 65536 ids and these images build as before.
+BuildKit uses the image's own `/etc/subuid`, as in 0.11.1.
 
 Pod Security: the step namespace needs the `privileged` level for build steps, as before.
 `restricted` refuses `procMount: Unmasked`, and `baseline` admits it only with the default

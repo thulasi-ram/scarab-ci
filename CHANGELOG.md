@@ -68,9 +68,9 @@ release.yml uses that version's section as the GitHub Release text. See
 
   With the sandbox on, ids inside BuildKit run 0 to 64535. A base image with files owned by a
   higher id, such as 65532 (`nonroot` in distroless and Chainguard images) or 65534 (`nobody`),
-  is expected to fail to unpack, and so is a `COPY --chown` or `RUN chown` to such an id. We have
-  not measured this yet; an EKS probe is pending, and a later release turns the sandbox on by
-  default once it has run.
+  is expected to fail to unpack, and a `COPY --chown` or `RUN chown` to such an id is expected to
+  fail. We have not measured this yet; an EKS probe is pending, and a later release turns the
+  sandbox on by default once it has run.
 
   The sandbox needs user namespaces for Pods on the nodes that run build steps: Kubernetes 1.33
   or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on),
