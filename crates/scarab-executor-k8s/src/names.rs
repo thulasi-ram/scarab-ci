@@ -2,6 +2,7 @@
 //! volume and mount names, annotation and label keys, and the Pod and Secret
 //! names derived from a step's fence.
 
+use k8s_openapi::api::core::v1::Pod;
 use scarab_engine::StepRun;
 
 /// The step container's name in every step Pod (see [`build_pod`]). The log tail
@@ -168,6 +169,17 @@ pub(crate) const ANNOTATION_UNSCHEDULABLE_GRACE: &str = "scarab.io/unschedulable
 /// runs BuildKit with its process sandbox (git-bug dfa1b5f). Under
 /// `scarab.io/`, so an author's `k8s_overlay` cannot set it.
 pub(crate) const ANNOTATION_BUILDKIT_SUBID: &str = "scarab.io/buildkit-subid";
+
+/// Whether Scarab made `pod` for BuildKit's process sandbox: it carries
+/// [`ANNOTATION_BUILDKIT_SUBID`]. Only Scarab sets that key, so neither an
+/// author's `k8s_overlay` nor an operator's `hostUsers: false` on an
+/// ordinary step makes a Pod one (git-bug dfa1b5f).
+pub(crate) fn made_for_process_sandbox(pod: &Pod) -> bool {
+    pod.metadata
+        .annotations
+        .as_ref()
+        .is_some_and(|a| a.contains_key(ANNOTATION_BUILDKIT_SUBID))
+}
 
 /// Lowercase, DNS-1123-label-safe slug: `[a-z0-9-]`, collapsed dashes, trimmed.
 pub(crate) fn sanitize_dns(s: &str) -> String {

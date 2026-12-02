@@ -1,5 +1,5 @@
 use super::{
-    build_pod, process_sandbox_dropped, with_buildkit_process_sandbox, ResultsEgress,
+    build_pod, process_sandbox_refusal, with_buildkit_process_sandbox, ResultsEgress, SandboxCheck,
     WorkspaceFetch, BUILDKIT_SUBID,
 };
 use crate::executor::debug::build_debug_pod;
@@ -1081,16 +1081,23 @@ fn the_process_sandbox_leaves_other_pods_alone() {
 
 /// git-bug dfa1b5f: a Pod made for BuildKit's process sandbox that
 /// Kubernetes stored without `hostUsers: false` or without the build
-/// container's `procMount: Unmasked` (a feature gate off drops the field)
-/// may not run: it would run BuildKit in the node's user namespace with
-/// node ids in `/etc/subuid`. The reason names the chart value that turns
-/// the sandbox off. The Pod as made, the fallback's Pod and any other Pod
-/// pass.
+/// container's `procMount: Unmasked` (a feature gate off drops the field),
+/// or with a host namespace, may not run: it would run BuildKit in the
+/// node's user namespace with node ids in `/etc/subuid`. The reason names
+/// the chart value that turns the sandbox off, and says what happened to
+/// the Pod where the launch found it. The Pod as made, the fallback's Pod
+/// and any other Pod pass.
 #[test]
 fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
     let spec = sandboxed_build_spec();
     let made = with_buildkit_process_sandbox(sandboxed_build_pod(&spec), &spec, true);
-    assert_eq!(process_sandbox_dropped(&made), None);
+    for at in [
+        SandboxCheck::Placed,
+        SandboxCheck::DryRun,
+        SandboxCheck::Stored,
+    ] {
+        assert_eq!(process_sandbox_refusal(&made, at), None);
+    }
 
     let mut no_host_users = made.clone();
     no_host_users.spec.as_mut().unwrap().host_users = None;
@@ -1113,6 +1120,15 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
             }
         }
     }
+    // Only the subid volume says what the Pod is (its annotation removed):
+    // the mount is the hazard.
+    let mut volume_only = no_host_users.clone();
+    volume_only
+        .metadata
+        .annotations
+        .as_mut()
+        .unwrap()
+        .remove(ANNOTATION_BUILDKIT_SUBID);
     for (pod, names) in [
         (&no_host_users, vec!["`hostUsers: false`"]),
         (&no_proc_mount, vec!["`procMount: Unmasked`"]),
@@ -1122,23 +1138,80 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
         ),
         (&host_users_true, vec!["`hostUsers: false`"]),
         (&proc_mount_default, vec!["`procMount: Unmasked`"]),
+        (&volume_only, vec!["`hostUsers: false`"]),
     ] {
-        let why = process_sandbox_dropped(pod).expect("refused");
-        assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
-        for name in names {
-            assert!(why.contains(name), "{why}");
+        for (at, happened) in [
+            (SandboxCheck::Placed, "No Pod was created"),
+            (SandboxCheck::DryRun, "No Pod was created"),
+            (SandboxCheck::Stored, "The Pod was deleted"),
+        ] {
+            let why = process_sandbox_refusal(pod, at).expect("refused");
+            assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
+            assert!(why.contains(happened), "{why}");
+            for name in &names {
+                assert!(why.contains(name), "{why}");
+            }
         }
     }
 
-    // The fallback's Pod tells the build library `false`; a Pod of 0.11.1
-    // has no such env; a Pod of another Step has neither.
+    // A host namespace, which Kubernetes does not run with `hostUsers: false`.
+    for field in ["hostNetwork", "hostPID", "hostIPC"] {
+        let mut pod = made.clone();
+        let ps = pod.spec.as_mut().unwrap();
+        match field {
+            "hostNetwork" => ps.host_network = Some(true),
+            "hostPID" => ps.host_pid = Some(true),
+            _ => ps.host_ipc = Some(true),
+        }
+        let why = process_sandbox_refusal(&pod, SandboxCheck::Placed).expect("refused");
+        assert!(why.contains(&format!("`{field}: true`")), "{why}");
+        assert!(!why.contains("`hostUsers: false` on the Pod"), "{why}");
+    }
+
+    // The fallback's Pod, a Pod of 0.11.1 and a Pod of another Step are not
+    // made for the sandbox.
     let off = with_buildkit_process_sandbox(sandboxed_build_pod(&spec), &spec, false);
-    assert_eq!(process_sandbox_dropped(&off), None);
-    assert_eq!(process_sandbox_dropped(&sandboxed_build_pod(&spec)), None);
+    assert_eq!(process_sandbox_refusal(&off, SandboxCheck::Stored), None);
+    assert_eq!(
+        process_sandbox_refusal(&sandboxed_build_pod(&spec), SandboxCheck::Stored),
+        None
+    );
     let mut plain = spec.clone();
     plain.sandbox = None;
     let other = with_buildkit_process_sandbox(sandboxed_build_pod(&plain), &plain, true);
-    assert_eq!(process_sandbox_dropped(&other), None);
+    assert_eq!(process_sandbox_refusal(&other, SandboxCheck::Stored), None);
+
+    // The env the build library reads does not make a Pod one: an ordinary
+    // step's Pod that carries `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` (from a
+    // stored spec, or an overlay from before the env was reserved), or an
+    // emptyDir of the subid volume's name, is not refused.
+    let mut claims = sandboxed_build_pod(&plain);
+    let ps = claims.spec.as_mut().unwrap();
+    ps.containers
+        .iter_mut()
+        .find(|c| c.name == STEP_CONTAINER)
+        .unwrap()
+        .env
+        .get_or_insert_with(Vec::new)
+        .push(EnvVar {
+            name: scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV.into(),
+            value: Some("true".into()),
+            ..Default::default()
+        });
+    ps.volumes
+        .get_or_insert_with(Vec::new)
+        .push(k8s_openapi::api::core::v1::Volume {
+            name: "scarab-buildkit-subid".into(),
+            empty_dir: Some(Default::default()),
+            ..Default::default()
+        });
+    for at in [
+        SandboxCheck::Placed,
+        SandboxCheck::DryRun,
+        SandboxCheck::Stored,
+    ] {
+        assert_eq!(process_sandbox_refusal(&claims, at), None);
+    }
 }
 
 /// git-bug dfa1b5f: the launch path as `K8sExecutor::launch` runs it:
@@ -1147,8 +1220,9 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
 /// baseline adds to the Pod and the build container, and the process
 /// sandbox's fields, volume and mounts survive it. An author overlay may
 /// not mount over `/etc/subuid` (even with an emptyDir of its own) nor set
-/// `SCARAB_BUILDKIT_PROCESS_SANDBOX`. A baseline that sets `hostUsers:
-/// true` leaves a Pod the launch refuses once it is stored.
+/// `SCARAB_BUILDKIT_PROCESS_SANDBOX`, on this step or any other. A baseline
+/// that sets `hostUsers: true` or a host namespace, or removes `procMount:
+/// Unmasked`, leaves a Pod the launch refuses before it creates one.
 #[test]
 fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
     use crate::overlay::apply_placement;
@@ -1183,7 +1257,7 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
         ] }
     }));
     let pod = launch(&spec, &placement).expect("placed");
-    assert_eq!(process_sandbox_dropped(&pod), None);
+    assert_eq!(process_sandbox_refusal(&pod, SandboxCheck::Placed), None);
     let ps = pod.spec.as_ref().unwrap();
     assert_eq!(ps.host_users, Some(false));
     assert_eq!(
@@ -1270,12 +1344,57 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
         );
     }
 
-    // An operator baseline that sets `hostUsers: true` is the operator's
-    // to make; the launch refuses the Pod it leaves, and deletes it.
-    let mut host = placement.clone();
-    host.baseline = Some(serde_json::json!({ "spec": { "hostUsers": true } }));
-    let pod = launch(&sandboxed_build_spec(), &host).expect("placed");
-    assert!(process_sandbox_dropped(&pod).is_some());
+    // The same overlay on an ordinary step is refused too: the build
+    // library would read it on any step.
+    let mut plain = busybox();
+    plain.k8s_overlay = Some(serde_json::json!({
+        "spec": { "containers": [
+            { "name": "step", "env": [
+                { "name": scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV, "value": "true" }
+            ] }
+        ] }
+    }));
+    let pod = build_pod(
+        "scarab-plain-a1",
+        "ns",
+        &step_with_attempt("run-1", "plain", "a1"),
+        &plain,
+        None,
+        DEFAULT_STEP_TIMEOUT_SECS,
+        false,
+        None,
+    );
+    let err = apply_placement(pod, "plain", &plain, &placement)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(&format!(
+            "env `{}`",
+            scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV
+        )),
+        "{err}"
+    );
+
+    // An operator baseline that sets `hostUsers: true` or a host namespace,
+    // or a `procMount` of its own, is the operator's to make. The launch
+    // refuses the Pod it leaves before it creates one (`K8sExecutor::launch`
+    // runs this check right after the placement).
+    for baseline in [
+        serde_json::json!({ "spec": { "hostUsers": true } }),
+        serde_json::json!({ "spec": { "hostNetwork": true } }),
+        serde_json::json!({ "spec": { "hostPID": true } }),
+        serde_json::json!({ "spec": { "hostIPC": true } }),
+        serde_json::json!({ "spec": { "containers": [
+            { "name": "step", "securityContext": { "procMount": "Default" } }
+        ] } }),
+    ] {
+        let mut host = placement.clone();
+        host.baseline = Some(baseline.clone());
+        let pod = launch(&sandboxed_build_spec(), &host).expect("placed");
+        let why = process_sandbox_refusal(&pod, SandboxCheck::Placed)
+            .unwrap_or_else(|| panic!("{baseline}: refused"));
+        assert!(why.contains("No Pod was created"), "{why}");
+    }
 }
 
 /// ADR-0018 (amendment of 2026-11-12): a `registry_auth` Step's

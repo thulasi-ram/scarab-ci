@@ -7,8 +7,8 @@ mod tests;
 pub(crate) mod workspace;
 
 use crate::names::{
-    forge_token_secret_name, oidc_secret_name, registry_secret_name, sanitize_label,
-    ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_BUILDKIT_SUBID, ANNOTATION_CACHE_DIRS,
+    forge_token_secret_name, made_for_process_sandbox, oidc_secret_name, registry_secret_name,
+    sanitize_label, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_BUILDKIT_SUBID, ANNOTATION_CACHE_DIRS,
     ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
     STEP_CONTAINER, VALUE_LEDGER_LABEL, WORKSPACE_EGRESS_CONTAINER,
 };
@@ -1006,52 +1006,110 @@ pub(crate) fn with_buildkit_process_sandbox(mut pod: Pod, spec: &StepSpec, on: b
     pod
 }
 
-/// Why `pod` may not run, when it tells its build container it has
-/// BuildKit's process sandbox ([`scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV`]
-/// `=true`) but lacks what that needs: `hostUsers: false` on the Pod and
-/// `procMount: Unmasked` on the step container (git-bug dfa1b5f). `None` for
-/// any other Pod, a 0.11.1 build Pod (no such env) included.
+/// Where the launch checks a Pod made for BuildKit's process sandbox
+/// ([`process_sandbox_refusal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SandboxCheck {
+    /// The Pod after the operator's placement, before anything is sent.
+    Placed,
+    /// The Pod a server-side dry-run create answered: what the API server
+    /// would store. Nothing is stored yet.
+    DryRun,
+    /// The Pod the API server stored, by this launch or an earlier one.
+    Stored,
+}
+
+/// Why `pod` may not run, when Scarab made it for BuildKit's process sandbox
+/// (git-bug dfa1b5f) but it lacks what that needs or carries what Kubernetes
+/// does not run with it. `None` for any other Pod.
 ///
-/// Read off the Pod the API server stored, not the one Scarab sent. With
-/// `UserNamespacesSupport` or `ProcMountType` off, the API server drops
-/// those fields and stores the Pod anyway. It would then start in the
-/// node's user namespace with [`BUILDKIT_SUBID`] over `/etc/subuid`, and
-/// the setuid newuidmap would map node uids 1001 to 65535 into BuildKit.
-/// An operator's placement baseline that sets `hostUsers: true` is caught
-/// the same way.
-pub(crate) fn process_sandbox_dropped(pod: &Pod) -> Option<String> {
-    let spec = pod.spec.as_ref()?;
-    let step = spec.containers.iter().find(|c| c.name == STEP_CONTAINER)?;
-    let claimed = step.env.iter().flatten().any(|e| {
-        e.name == scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV
-            && e.value.as_deref() == Some("true")
-    });
-    if !claimed {
+/// A Pod is made for the sandbox when it carries the reserved
+/// [`ANNOTATION_BUILDKIT_SUBID`] or the downward API volume that puts
+/// [`BUILDKIT_SUBID`] over `/etc/subuid`. Neither an author's `k8s_overlay`
+/// (it may add only emptyDir volumes, and no `scarab.io/` annotation) nor an
+/// env value can make an ordinary step's Pod one. The hazard is that subid
+/// mount in a Pod that is not in a user namespace of its own: the setuid
+/// newuidmap would map node uids 1001 to 65535 into BuildKit.
+///
+/// Refused:
+/// - no `hostUsers: false` on the Pod, or no `procMount: Unmasked` on the
+///   build container. With `UserNamespacesSupport` or `ProcMountType` off
+///   the API server drops those fields and stores the Pod anyway; an
+///   operator's placement can set `hostUsers: true` or another `procMount`;
+/// - `hostNetwork`, `hostPID` or `hostIPC`, which Kubernetes does not accept
+///   with `hostUsers: false`: from the placement, the create would fail with
+///   a launch error the scheduler retries until the Run dead-letters.
+///
+/// `at` words the reason for where the launch found it: before the create
+/// ([`SandboxCheck::Placed`], [`SandboxCheck::DryRun`]) no Pod was created;
+/// after it ([`SandboxCheck::Stored`]) the caller deletes the Pod.
+pub(crate) fn process_sandbox_refusal(pod: &Pod, at: SandboxCheck) -> Option<String> {
+    if !made_for_process_sandbox(pod) && !has_subid_volume(pod) {
         return None;
     }
-    let mut missing = Vec::new();
+    let spec = pod.spec.as_ref()?;
+    let mut faults = Vec::new();
     if spec.host_users != Some(false) {
-        missing.push("`hostUsers: false` on the Pod");
+        faults.push("without `hostUsers: false` on the Pod");
     }
-    let proc_mount = step
-        .security_context
-        .as_ref()
+    let proc_mount = spec
+        .containers
+        .iter()
+        .find(|c| c.name == STEP_CONTAINER)
+        .and_then(|c| c.security_context.as_ref())
         .and_then(|sc| sc.proc_mount.as_deref());
     if proc_mount != Some("Unmasked") {
-        missing.push("`procMount: Unmasked` on the build container");
+        faults.push("without `procMount: Unmasked` on the build container");
     }
-    if missing.is_empty() {
+    for (set, field) in [
+        (spec.host_network, "with `hostNetwork: true`"),
+        (spec.host_pid, "with `hostPID: true`"),
+        (spec.host_ipc, "with `hostIPC: true`"),
+    ] {
+        if set == Some(true) {
+            faults.push(field);
+        }
+    }
+    if faults.is_empty() {
         return None;
     }
-    Some(format!(
-        "the build step's Pod was made for BuildKit's process sandbox, but the Pod Kubernetes \
-         stored has no {}: the cluster does not support user namespaces for Pods (the \
-         `UserNamespacesSupport` or `ProcMountType` feature gate is off), or a placement \
-         layer changed the field. The Pod was deleted, as it would run BuildKit in the node's \
-         user namespace. Set the chart value `scarab.build.processSandbox: false` \
-         (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) on such a cluster",
-        missing.join(" and no ")
-    ))
+    let faults = faults.join(" and ");
+    const OFF: &str = "set the chart value `scarab.build.processSandbox: false` \
+                       (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server)";
+    const UNSUPPORTED: &str = "the cluster does not support user namespaces for Pods (the \
+                               `UserNamespacesSupport` or `ProcMountType` feature gate is \
+                               off), or an admission webhook changed the field";
+    Some(match at {
+        SandboxCheck::Placed => format!(
+            "the build step's Pod is made for BuildKit's process sandbox, but the operator's \
+             placement (the baseline or a placement profile) leaves it {faults}. BuildKit's \
+             process sandbox needs the Pod in a user namespace of its own, which Kubernetes \
+             does not run with a host network, PID or IPC namespace. No Pod was created. \
+             Change the placement, or {OFF}"
+        ),
+        SandboxCheck::DryRun => format!(
+            "the build step's Pod is made for BuildKit's process sandbox, but Kubernetes \
+             would store it {faults}: {UNSUPPORTED}. No Pod was created. On such a cluster, \
+             {OFF}"
+        ),
+        SandboxCheck::Stored => format!(
+            "the build step's Pod was made for BuildKit's process sandbox, but Kubernetes \
+             stored it {faults}: {UNSUPPORTED}. The Pod was deleted, as it would run BuildKit \
+             in the node's user namespace. On such a cluster, {OFF}"
+        ),
+    })
+}
+
+/// Whether `pod` has the downward API volume [`with_buildkit_process_sandbox`]
+/// adds. An author's overlay may add only emptyDir volumes, so one of the
+/// same name it adds does not count.
+fn has_subid_volume(pod: &Pod) -> bool {
+    pod.spec
+        .as_ref()
+        .and_then(|s| s.volumes.as_ref())
+        .into_iter()
+        .flatten()
+        .any(|v| v.name == BUILDKIT_SUBID_VOLUME && v.downward_api.is_some())
 }
 
 /// The Pod's `activeDeadlineSeconds` for a step timeout of `timeout_secs`:

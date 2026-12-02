@@ -226,10 +226,10 @@ impl K8sExecutor {
     /// 0.11.1 and earlier. `true` needs user namespaces for Pods; on a
     /// cluster without them (Kubernetes before 1.30 or the feature off, a
     /// runtime or kernel without ID-mapped mounts) a build Step with `true`
-    /// fails without a retry: its
-    /// Pod is stored without `hostUsers: false` and the launch refuses it
-    /// (`crate::pod::process_sandbox_dropped`), or the node cannot create
-    /// it (`crate::status::user_namespace_sandbox_failure`).
+    /// fails without a retry: the API server would store its Pod without
+    /// `hostUsers: false` and the launch refuses it before or after the
+    /// create (`crate::pod::process_sandbox_refusal`), or the node cannot
+    /// create it (`crate::status::user_namespace_sandbox_failure`).
     pub fn with_buildkit_process_sandbox(mut self, on: bool) -> Self {
         self.buildkit_process_sandbox = on;
         self

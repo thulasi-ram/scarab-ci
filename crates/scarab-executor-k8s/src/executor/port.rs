@@ -2,15 +2,15 @@
 
 use super::{ignore_missing, K8sExecutor, CANCEL_GRACE_SECS};
 use crate::admission::{
-    admission_policy_refusal, dry_run_create, overlay_may_be_refused, overlay_refusal, DryRun,
+    admission_policy_refusal, dry_run_create, dry_run_stored, overlay_may_be_refused,
+    overlay_refusal, DryRun,
 };
 use crate::drain::DriveErr;
-use crate::executor::launch::delete_dropped_sandbox_pod;
 use crate::executor::logs::container_log_state;
 use crate::names::{
-    pod_name, unit_secret_names, ANNOTATION_ARTIFACTS, ANNOTATION_CACHE_KEY,
-    ANNOTATION_CACHE_ROOTS, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_ROOT, SERVICE_POD_CONTAINER,
-    STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+    made_for_process_sandbox, pod_name, unit_secret_names, ANNOTATION_ARTIFACTS,
+    ANNOTATION_CACHE_KEY, ANNOTATION_CACHE_ROOTS, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_ROOT,
+    SERVICE_POD_CONTAINER, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::overlay::{
     apply_placement, apply_service_placement, host_network_refusal, PlacementError,
@@ -24,14 +24,14 @@ use crate::pod::services::{
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
 };
-use crate::pod::{build_pod, process_sandbox_dropped, with_buildkit_process_sandbox};
+use crate::pod::{build_pod, process_sandbox_refusal, with_buildkit_process_sandbox, SandboxCheck};
 use crate::status::settle::{
     pod_results_delivery_failure, results_settled_state, settled_state, workspace_leg, WorkspaceLeg,
 };
 use crate::status::{
     latest_warning_message, may_have_user_namespace_sandbox_failure, pod_infra_condition,
     pod_scheduled_at, unix_now_secs, user_namespace_sandbox_failure, with_unschedulable_grace,
-    workspace_fetch_terminated,
+    workspace_fetch_terminated, FAILED_CREATE_POD_SANDBOX,
 };
 use async_trait::async_trait;
 use k8s_openapi::api::core::v1::{HostAlias, Pod, Service};
@@ -78,17 +78,24 @@ impl K8sExecutor {
     /// A build step's Pod the node cannot start in a user namespace of its
     /// own, from the Pod's Events ([`user_namespace_sandbox_failure`],
     /// git-bug dfa1b5f), as the failed state `poll` reports. Asked only while
-    /// [`may_have_user_namespace_sandbox_failure`] holds, so a Pod that shares
-    /// the node's user namespace costs no Event read. Best-effort: an Event
-    /// read that fails (no RBAC grant, an API error) leaves the Pod's own
-    /// state, and the engine's provisioning deadline still bounds it.
+    /// [`may_have_user_namespace_sandbox_failure`] holds, so a Pod Scarab did
+    /// not make for BuildKit's process sandbox costs no Event read. Only the
+    /// `FailedCreatePodSandBox` Events about this Pod, by its uid, are
+    /// listed, so other Events cannot push the newest one out of the page.
+    /// Best-effort: an Event read that fails (no RBAC grant, an API error)
+    /// leaves the Pod's own state, and the engine's provisioning deadline
+    /// still bounds it.
     async fn read_user_namespace_sandbox_failure(&self, pod: &Pod) -> Option<ExecState> {
         use k8s_openapi::api::core::v1::Event;
         let name = pod.metadata.name.as_deref()?;
+        let uid = pod.metadata.uid.as_deref()?;
         let client = self.client.clone()?;
         let events: Api<Event> = Api::namespaced(client, &self.namespace);
         let params = ListParams::default()
-            .fields(&format!("involvedObject.name={name}"))
+            .fields(&format!(
+                "involvedObject.name={name},involvedObject.uid={uid},\
+                 reason={FAILED_CREATE_POD_SANDBOX}"
+            ))
             .limit(64);
         match events.list(&params).await {
             Ok(list) => user_namespace_sandbox_failure(pod, &list.items),
@@ -302,17 +309,39 @@ impl Executor for K8sExecutor {
         if let Some(why) = host_network_refusal(&pod, &spec.uses) {
             return Err(ExecError::Refused(why));
         }
+        // A Pod made for BuildKit's process sandbox (git-bug dfa1b5f) that
+        // the placement left without `hostUsers: false` or `procMount:
+        // Unmasked`, or put in a host namespace, is refused before anything
+        // is sent: Kubernetes would refuse a host namespace with a launch
+        // error retried until the Run dead-letters.
+        if let Some(why) = process_sandbox_refusal(&pod, SandboxCheck::Placed) {
+            return Err(ExecError::Refused(why));
+        }
         let pod = with_unschedulable_grace(pod, self.unschedulable_grace_secs);
+        // The API server stores a Pod whose fields it does not support
+        // without them: a Pod made for the sandbox may be stored without
+        // `hostUsers: false` or `procMount: Unmasked`, and would run from
+        // the create until the check after it deletes it. A dry run first
+        // shows what it would store, and such a Pod is refused with none
+        // stored. A dry run that fails or is denied leaves the answer to
+        // the create below, whose errors are read as for any Pod.
+        if made_for_process_sandbox(&pod) {
+            if let Ok(would) = dry_run_stored(&pods, &pod).await {
+                if let Some(why) = process_sandbox_refusal(&would, SandboxCheck::DryRun) {
+                    return Err(ExecError::Refused(why));
+                }
+            }
+        }
         match pods.create(&PostParams::default(), &pod).await {
             Ok(created) => {
-                // The API server stores a Pod whose fields it does not
-                // support without them: a Pod made for BuildKit's process
-                // sandbox may come back without `hostUsers: false` or
-                // `procMount: Unmasked` (git-bug dfa1b5f). Checked first, so
-                // no Secret is written for it.
-                if let Some(why) = process_sandbox_dropped(&created) {
-                    delete_dropped_sandbox_pod(&pods, &name, &created).await?;
-                    return Err(ExecError::Refused(why));
+                // The backstop for the dry run: an API server (or a webhook)
+                // that answered it with the fields and stored the Pod
+                // without them. Checked first, so no Secret is written for
+                // it.
+                if let Some(why) = process_sandbox_refusal(&created, SandboxCheck::Stored) {
+                    return self
+                        .refuse_stored_sandbox_pod(&pods, created, why, step, spec)
+                        .await;
                 }
                 // The Services were read before the Pod existed: a teardown
                 // that checked for this Run's Steps in between found none and

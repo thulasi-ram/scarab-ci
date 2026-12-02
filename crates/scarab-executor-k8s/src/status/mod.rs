@@ -5,7 +5,10 @@ pub(crate) mod settle;
 #[cfg(test)]
 mod tests;
 
-use crate::names::{ANNOTATION_UNSCHEDULABLE_GRACE, STEP_CONTAINER, WORKSPACE_INIT_CONTAINER};
+use crate::names::{
+    made_for_process_sandbox, ANNOTATION_UNSCHEDULABLE_GRACE, STEP_CONTAINER,
+    WORKSPACE_INIT_CONTAINER,
+};
 use k8s_openapi::api::core::v1::Pod;
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::InfraCondition;
@@ -201,8 +204,12 @@ pub fn pod_state(pod: &Pod) -> ExecState {
 /// nothing noteworthy to say (ADR-0068).
 ///
 /// Pure over a `Pod` on purpose: the same fixture-driven testability as
-/// [`pod_state`], and — more importantly — the observer must never be able to
-/// change a verdict. This reads status only.
+/// [`pod_state`], and — more importantly — this observer must never be able to
+/// change a verdict. It reads status only, and the Event message `poll` adds
+/// to it is for display. One Event read does decide a verdict, outside this
+/// function: a Pod made for BuildKit's process sandbox that the kubelet
+/// cannot create a sandbox for ([`user_namespace_sandbox_failure`], git-bug
+/// dfa1b5f).
 ///
 /// Ordering is by how *actionable* the condition is, not by severity: a
 /// scheduler rejection explains everything downstream of it, so it wins over a
@@ -732,15 +739,17 @@ fn terminal_waiting_class(pod: &Pod) -> Option<(FailureClass, String)> {
 /// kubelet refuses an image whose `USER` is a name, since it cannot check that
 /// the name is not root (git-bug c87bc8e).
 ///
-/// A Pod with its own user namespace (a build step's, for BuildKit's process
-/// sandbox, git-bug dfa1b5f) whose container the runtime cannot create for
-/// that reason ([`names_user_namespace_support`]) is the operator's to fix,
-/// with [`PROCESS_SANDBOX_HINT`].
+/// A Pod Scarab made for BuildKit's process sandbox (git-bug dfa1b5f) whose
+/// container the runtime cannot create for want of user namespace support
+/// ([`names_user_namespace_support`]) is the operator's to fix, with
+/// [`PROCESS_SANDBOX_HINT`]. Another Pod with `hostUsers: false` (an
+/// operator's baseline can set it on any step) gets no such hint: the chart
+/// value would not change it.
 fn with_config_hint(pod: &Pod, cause: String, message: Option<&str>) -> String {
     if message.is_some_and(|m| m.contains("non-numeric user")) {
         return format!("{cause} — {NUMERIC_USER_HINT}");
     }
-    if has_own_user_namespace(pod) && message.is_some_and(names_user_namespace_support) {
+    if is_process_sandbox_pod(pod) && message.is_some_and(names_user_namespace_support) {
         return format!("{cause} — {PROCESS_SANDBOX_HINT}");
     }
     cause
@@ -754,9 +763,11 @@ pub const PROCESS_SANDBOX_HINT: &str = "the node cannot run this build step's Po
      support ID-mapped mounts. Set the Scarab chart value `scarab.build.processSandbox: false` \
      (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) to run build steps without it";
 
-/// Whether `pod` runs in a user namespace of its own (`hostUsers: false`).
-fn has_own_user_namespace(pod: &Pod) -> bool {
-    pod.spec.as_ref().and_then(|s| s.host_users) == Some(false)
+/// Whether `pod` is a Pod Scarab made for BuildKit's process sandbox
+/// ([`made_for_process_sandbox`]: the reserved annotation, which an author
+/// cannot set) that runs in a user namespace of its own (`hostUsers: false`).
+fn is_process_sandbox_pod(pod: &Pod) -> bool {
+    made_for_process_sandbox(pod) && pod.spec.as_ref().and_then(|s| s.host_users) == Some(false)
 }
 
 /// Whether a kubelet or runtime message is about running a Pod in its own
@@ -781,31 +792,53 @@ fn names_user_namespace_support(message: &str) -> bool {
     .any(|k| m.contains(k))
 }
 
-/// Why a build step's Pod with its own user namespace (git-bug dfa1b5f) can
-/// never start, read from the Pod's `FailedCreatePodSandBox` Events: the
+/// The Event reason the kubelet gives when it cannot create a Pod's sandbox.
+pub(crate) const FAILED_CREATE_POD_SANDBOX: &str = "FailedCreatePodSandBox";
+
+/// Why a Pod Scarab made for BuildKit's process sandbox (git-bug dfa1b5f)
+/// can never start, read from the Pod's `FailedCreatePodSandBox` Events: the
 /// kubelet could not create the Pod's sandbox for a reason
 /// [`names_user_namespace_support`] matches. The Pod then sits in
 /// `ContainerCreating` with no container status to say why, and without this
 /// it waits out the engine's provisioning deadline (30 minutes), then is
-/// retried as never started, on the same nodes. `None` for a Pod that shares
-/// the node's user namespace, or with no such Event about this Pod (by its
-/// uid, so an Event about an earlier Pod of the same name is not read).
+/// retried as never started, on the same nodes.
 ///
-/// The failure is [`FailureClass::Config`]: not retried, and its cause names
-/// [`PROCESS_SANDBOX_HINT`].
+/// An Event decides a verdict here, so it must be about this Pod's sandbox
+/// now, not a failure the kubelet has since got past:
+/// - the Pod is still in phase `Pending` and no container of it, init
+///   containers included, has been created ([`no_container_created`]);
+/// - the Event is about this Pod by its uid (not an earlier Pod of the same
+///   name) and is a `Warning` the kubelet wrote ([`from_kubelet`]);
+/// - it is the newest `FailedCreatePodSandBox` Event about the Pod, or the
+///   kubelet has seen it at least twice (`count`, or `series.count`, 2 or
+///   more), so a later attempt with another cause does not hide behind it.
+///
+/// `None` for any other Pod, an ordinary step's with `hostUsers: false`
+/// included. The failure is [`FailureClass::Config`]: not retried, and its
+/// cause names [`PROCESS_SANDBOX_HINT`].
 pub(crate) fn user_namespace_sandbox_failure(
     pod: &Pod,
     events: &[k8s_openapi::api::core::v1::Event],
 ) -> Option<ExecState> {
-    if !has_own_user_namespace(pod) {
+    if !is_process_sandbox_pod(pod) || !pending_with_no_container(pod) {
         return None;
     }
-    let uid = pod.metadata.uid.as_deref();
-    let message = events
+    let uid = pod.metadata.uid.as_deref()?;
+    let sandbox_events: Vec<&k8s_openapi::api::core::v1::Event> = events
+        .iter()
+        .filter(|e| e.reason.as_deref() == Some(FAILED_CREATE_POD_SANDBOX))
+        .filter(|e| e.involved_object.uid.as_deref() == Some(uid))
+        .collect();
+    let newest = sandbox_events
+        .iter()
+        .map(|e| event_last_seen(e))
+        .max()
+        .flatten();
+    let message = sandbox_events
         .iter()
         .filter(|e| e.type_.as_deref() == Some("Warning"))
-        .filter(|e| e.reason.as_deref() == Some("FailedCreatePodSandBox"))
-        .filter(|e| uid.is_none() || e.involved_object.uid.as_deref() == uid)
+        .filter(|e| from_kubelet(e))
+        .filter(|e| event_count(e) >= 2 || event_last_seen(e) >= newest)
         .filter_map(|e| e.message.as_deref())
         .find(|m| names_user_namespace_support(m))?;
     Some(ExecState::Failed {
@@ -813,16 +846,58 @@ pub(crate) fn user_namespace_sandbox_failure(
         class: FailureClass::Config,
         cause: Some(format!(
             "{} — {PROCESS_SANDBOX_HINT}",
-            render_cause("FailedCreatePodSandBox", Some(message))
+            render_cause(FAILED_CREATE_POD_SANDBOX, Some(message))
         )),
     })
 }
 
+/// How many times the kubelet saw an Event: its `count`, or its
+/// `series.count` (an Event written through `events.k8s.io/v1`). An Event
+/// with neither was seen once.
+fn event_count(e: &k8s_openapi::api::core::v1::Event) -> i32 {
+    e.count
+        .into_iter()
+        .chain(e.series.as_ref().and_then(|s| s.count))
+        .max()
+        .unwrap_or(1)
+}
+
+/// Whether the kubelet wrote `e`: its `source.component` or its
+/// `reportingComponent` is `kubelet`. Any client that may create Events in
+/// the namespace could write one with the same reason and message.
+fn from_kubelet(e: &k8s_openapi::api::core::v1::Event) -> bool {
+    e.source.as_ref().and_then(|s| s.component.as_deref()) == Some("kubelet")
+        || e.reporting_component.as_deref() == Some("kubelet")
+}
+
+/// Whether `pod` is in phase `Pending` and no container of it has been
+/// created: none started ([`any_container_started`]) and none has a
+/// `containerID`. A Pod whose sandbox the kubelet once failed to create and
+/// then created is past the failure.
+fn pending_with_no_container(pod: &Pod) -> bool {
+    let Some(status) = pod.status.as_ref() else {
+        return false;
+    };
+    status.phase.as_deref() == Some("Pending")
+        && !any_container_started(pod)
+        && status
+            .container_statuses
+            .iter()
+            .flatten()
+            .chain(status.init_container_statuses.iter().flatten())
+            .all(|c| c.container_id.as_deref().is_none_or(str::is_empty))
+}
+
 /// Whether [`user_namespace_sandbox_failure`] is worth an Event read for
-/// `pod`: it has its own user namespace, it is bound to a node (the kubelet
-/// creates the sandbox only then), and nothing else decided its state yet.
+/// `pod`: Scarab made it for BuildKit's process sandbox, it is bound to a
+/// node (the kubelet creates the sandbox only then), it is `Pending` with no
+/// container created, and nothing else decided its state yet. Any other Pod,
+/// an ordinary step's with `hostUsers: false` included, costs no Event read.
 pub(crate) fn may_have_user_namespace_sandbox_failure(pod: &Pod) -> bool {
-    has_own_user_namespace(pod) && is_bound(pod) && pod_state(pod) == ExecState::Pending
+    is_process_sandbox_pod(pod)
+        && is_bound(pod)
+        && pending_with_no_container(pod)
+        && pod_state(pod) == ExecState::Pending
 }
 
 /// Whether `pod` is bound to a node: its `nodeName` is set, or its
@@ -836,6 +911,28 @@ fn is_bound(pod: &Pod) -> bool {
             .into_iter()
             .flatten()
             .any(|c| c.type_ == "PodScheduled" && c.status == "True")
+}
+
+/// Whether any container of `pod`, init and sidecar containers included,
+/// has ever started.
+pub(crate) fn any_container_started(pod: &Pod) -> bool {
+    let Some(status) = &pod.status else {
+        return false;
+    };
+    status
+        .container_statuses
+        .iter()
+        .flatten()
+        .chain(status.init_container_statuses.iter().flatten())
+        .any(|c| {
+            c.restart_count > 0
+                || c.state
+                    .as_ref()
+                    .is_some_and(|s| s.running.is_some() || s.terminated.is_some())
+                || c.last_state
+                    .as_ref()
+                    .is_some_and(|s| s.terminated.is_some())
+        })
 }
 
 /// The hint for an image whose `USER` is a name.

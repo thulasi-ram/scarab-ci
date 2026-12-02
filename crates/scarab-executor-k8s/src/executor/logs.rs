@@ -88,28 +88,6 @@ pub fn has_value_ledger_label(pod: &Pod) -> bool {
         .is_some_and(|v| v == "1")
 }
 
-/// Whether any container of `pod`, init and sidecar containers included,
-/// has ever started.
-pub(crate) fn any_container_started(pod: &Pod) -> bool {
-    let Some(status) = &pod.status else {
-        return false;
-    };
-    status
-        .container_statuses
-        .iter()
-        .flatten()
-        .chain(status.init_container_statuses.iter().flatten())
-        .any(|c| {
-            c.restart_count > 0
-                || c.state
-                    .as_ref()
-                    .is_some_and(|s| s.running.is_some() || s.terminated.is_some())
-                || c.last_state
-                    .as_ref()
-                    .is_some_and(|s| s.terminated.is_some())
-        })
-}
-
 /// The state of `container`'s log source in `pod` (see
 /// [`Executor::log_source_state`]). A `restartable` container (a native
 /// sidecar, a shared service: `restartPolicy: Always`) has ended for good

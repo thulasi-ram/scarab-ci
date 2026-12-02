@@ -3,7 +3,7 @@
 
 use super::K8sExecutor;
 use crate::admission::{dry_run_create, DryRun};
-use crate::executor::logs::{any_container_started, has_value_ledger_label};
+use crate::executor::logs::has_value_ledger_label;
 use crate::names::{
     forge_token_secret_name, oidc_secret_name, pod_name, registry_secret_name,
     step_secrets_secret_name, workspace_secret_name,
@@ -11,8 +11,8 @@ use crate::names::{
 use crate::overlay::apply_placement;
 use crate::pod::secrets::{forge_token_secret, oidc_secret, registry_secret, step_secrets_secret};
 use crate::pod::workspace::step_token_claims;
-use crate::pod::{pod_deadline_secs, process_sandbox_dropped, WorkspaceFetch};
-use crate::status::with_unschedulable_grace;
+use crate::pod::{pod_deadline_secs, process_sandbox_refusal, SandboxCheck, WorkspaceFetch};
+use crate::status::{any_container_started, with_unschedulable_grace};
 use crate::workspace_token;
 use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -205,10 +205,10 @@ impl K8sExecutor {
     /// is left as it is; its log gets a `not_stored` marker.
     ///
     /// First of all, a Pod made for BuildKit's process sandbox that Kubernetes
-    /// stored without its fields ([`process_sandbox_dropped`]) is deleted and
+    /// stored without its fields ([`process_sandbox_refusal`]) is deleted and
     /// the step is refused (git-bug dfa1b5f): a launcher that stopped between
     /// the create and its own check left it, or a concurrent launcher won the
-    /// create.
+    /// create ([`Self::refuse_stored_sandbox_pod`]).
     pub(crate) async fn adopt(
         &self,
         pods: &Api<Pod>,
@@ -217,9 +217,10 @@ impl K8sExecutor {
         spec: &StepSpec,
     ) -> Result<ExecHandle, ExecError> {
         let name = pod.metadata.name.clone().unwrap_or_else(|| pod_name(step));
-        if let Some(why) = process_sandbox_dropped(&pod) {
-            delete_dropped_sandbox_pod(pods, &name, &pod).await?;
-            return Err(ExecError::Refused(why));
+        if let Some(why) = process_sandbox_refusal(&pod, SandboxCheck::Stored) {
+            return self
+                .refuse_stored_sandbox_pod(pods, pod, why, step, spec)
+                .await;
         }
         if has_value_ledger_label(&pod) {
             self.ensure_step_secrets(&name, &pod, step, spec).await?;
@@ -410,16 +411,24 @@ impl K8sExecutor {
     }
 }
 
-/// Delete a step Pod that [`process_sandbox_dropped`] refused (git-bug
+/// What deleting a Pod [`process_sandbox_refusal`] refused found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SandboxPodDeleted {
+    /// The Pod is deleted, or was gone already.
+    Gone,
+    /// Another Pod holds the name: the uid precondition failed (409).
+    Replaced,
+}
+
+/// Delete a step Pod that [`process_sandbox_refusal`] refused (git-bug
 /// dfa1b5f), at once (grace 0: its build container may already run in the
 /// node's user namespace) and only this Pod (its uid as a precondition, so
-/// a Pod created since under the same name is kept). A Pod already gone, or
-/// replaced, is not an error.
-pub(crate) async fn delete_dropped_sandbox_pod(
+/// a Pod created since under the same name is kept).
+async fn delete_refused_sandbox_pod(
     pods: &Api<Pod>,
     name: &str,
     pod: &Pod,
-) -> Result<(), ExecError> {
+) -> Result<SandboxPodDeleted, ExecError> {
     let dp = DeleteParams {
         grace_period_seconds: Some(0),
         preconditions: pod
@@ -433,11 +442,52 @@ pub(crate) async fn delete_dropped_sandbox_pod(
         ..DeleteParams::default()
     };
     match pods.delete(name, &dp).await {
-        Ok(_) => Ok(()),
-        Err(kube::Error::Api(ae)) if ae.code == 404 || ae.code == 409 => Ok(()),
+        Ok(_) => Ok(SandboxPodDeleted::Gone),
+        Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(SandboxPodDeleted::Gone),
+        Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(SandboxPodDeleted::Replaced),
         Err(e) => Err(ExecError::Launch(format!(
             "deleting pod {name}, made for BuildKit's process sandbox and stored without its \
              fields: {e}"
         ))),
+    }
+}
+
+impl K8sExecutor {
+    /// Delete `pod`, a stored Pod [`process_sandbox_refusal`] refused with
+    /// `why`, and refuse the step (git-bug dfa1b5f). When another Pod took
+    /// its name since (a concurrent launcher deleted this one and created
+    /// its own), that Pod is read again and adopted ([`Self::adopt`]) like
+    /// any Pod found under the name, instead of refusing the step for a Pod
+    /// that is gone. Should that Pod be refused too, the launch fails to be
+    /// retried, and the retry finds whatever then holds the name.
+    pub(crate) async fn refuse_stored_sandbox_pod(
+        &self,
+        pods: &Api<Pod>,
+        pod: Pod,
+        why: String,
+        step: &StepRun,
+        spec: &StepSpec,
+    ) -> Result<ExecHandle, ExecError> {
+        let name = pod.metadata.name.clone().unwrap_or_else(|| pod_name(step));
+        if delete_refused_sandbox_pod(pods, &name, &pod).await? == SandboxPodDeleted::Gone {
+            return Err(ExecError::Refused(why));
+        }
+        match pods
+            .get_opt(&name)
+            .await
+            .map_err(|e| ExecError::Launch(e.to_string()))?
+        {
+            None => Err(ExecError::Refused(why)),
+            Some(now)
+                if now.metadata.uid == pod.metadata.uid
+                    || process_sandbox_refusal(&now, SandboxCheck::Stored).is_some() =>
+            {
+                Err(ExecError::Launch(format!(
+                    "pod {name} was made for BuildKit's process sandbox and stored without its \
+                     fields, and another such Pod took its name while it was deleted"
+                )))
+            }
+            Some(now) => Box::pin(self.adopt(pods, now, step, spec)).await,
+        }
     }
 }
