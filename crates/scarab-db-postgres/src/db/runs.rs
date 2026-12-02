@@ -2,7 +2,9 @@
 //! shared services.
 
 use scarab_engine::stores::RunStore;
-use scarab_engine::{AttemptStamp, InterventionWrite, RunGuard, RunIntervention, StepChange};
+use scarab_engine::{
+    ending_outbox_message, AttemptStamp, InterventionWrite, RunGuard, RunIntervention, StepChange,
+};
 
 use crate::*;
 
@@ -453,14 +455,29 @@ async fn apply_intervention(
                 if !cas_run_status(&mut *tx, run, iv.guard.status, *to, Some(&iv.guard)).await? {
                     return Ok(false);
                 }
-                if to.is_terminal() {
+                // The newest Take in this commit names the Takes the ending
+                // stopped (`ending_outbox_message`): a Take born after it
+                // comes with an intervention, which waits on this one's
+                // lock on the run row.
+                let newest: Option<i64> = if to.is_terminal() {
                     retire_run_services(&mut *tx, run).await?;
-                }
+                    sqlx::query_scalar("SELECT max(take) FROM run_services WHERE run_id = $1")
+                        .bind(&run.0)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(db_err)?
+                } else {
+                    None
+                };
                 for e in events {
                     insert_event(&mut *tx, e).await?;
                 }
                 for m in outbox {
-                    insert_outbox(&mut *tx, m).await?;
+                    if to.is_terminal() {
+                        insert_outbox(&mut *tx, &ending_outbox_message(m, newest)).await?;
+                    } else {
+                        insert_outbox(&mut *tx, m).await?;
+                    }
                 }
             }
         }

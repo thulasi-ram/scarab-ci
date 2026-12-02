@@ -225,9 +225,11 @@ pub(super) fn cancel_services_intent(
 
 /// The [`CANCEL_SERVICES`] intent of an ending that could not read the
 /// Run's shared services (a dead-letter, which must land whatever fails):
-/// it cannot name the newest Take, so it names the Run's intervention
-/// count after the ending's commit (`ended_rearm_seq`), and the drain
-/// works out the Takes from it once it can read them
+/// it cannot name the newest Take, so the store's commit names it
+/// ([`ending_outbox_message`](crate::ending_outbox_message), git-bug
+/// 9e01721). It also names the Run's intervention count after the ending's
+/// commit (`ended_rearm_seq`), which only a binary that wrote no
+/// `through_take` relied on
 /// ([`unread_ending_through`](super::teardown::unread_ending_through)).
 pub(super) fn unread_services_intent(
     run: &RunId,

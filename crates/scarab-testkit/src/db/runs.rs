@@ -367,8 +367,18 @@ impl InMemoryState {
                 InterventionWrite::Run { to, events, outbox } => {
                     self.move_run(run, iv.guard.status, *to);
                     self.events.extend(events.iter().cloned());
+                    let newest = self
+                        .run_services
+                        .keys()
+                        .filter(|(r, _, _)| r == run)
+                        .map(|(_, take, _)| *take)
+                        .max();
                     for m in outbox {
-                        self.enqueue_outbox(m);
+                        if to.is_terminal() {
+                            self.enqueue_outbox(&scarab_engine::ending_outbox_message(m, newest));
+                        } else {
+                            self.enqueue_outbox(m);
+                        }
                     }
                 }
             }

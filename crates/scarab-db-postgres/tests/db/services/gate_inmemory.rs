@@ -4,9 +4,9 @@
 
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, EventKind, EventPayload,
-    RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepSpec, StepStatus, Timestamp,
-    EVENT_VERSION, MAX_DELIVERY_ATTEMPTS,
+    cancel_run_request, rerun_step, retry_step, Attempt, AttemptId, AttemptOutcome, EventKind,
+    EventPayload, RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepSpec, StepStatus,
+    Timestamp, EVENT_VERSION, MAX_DELIVERY_ATTEMPTS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -718,6 +718,80 @@ async fn a_dead_letter_that_cannot_read_its_services_still_tears_them_down() {
         assert_eq!(torn, vec![take1], "rerun_first={rerun_first}");
         assert!(!torn.contains(&take2));
     }
+}
+
+/// A Run dead-lettered while its shared services cannot be read, then
+/// reopened by a Retry of a Step that uses no service before the services
+/// teardown is drained: the drain still tears down the Take the Run had
+/// when it ended. A Retry births no Take, so that Take is still the newest.
+/// Kills: a drain that decided by the Run's intervention count (git-bug
+/// 9e01721), which the Retry changed: it took the newest Take for a
+/// Rerun's and left the ended Take's service Pod running while its row
+/// said torn down.
+#[tokio::test]
+async fn a_retry_after_an_unread_dead_letter_still_tears_the_ended_take_down() {
+    let db = InMemoryDb::new();
+    let run = RunId("run-dl-retry".into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &ir_with_db_service(json!([
+            { "id": "lint", "image": "busybox" },
+            { "id": "test", "image": "busybox", "uses": ["db"] }
+        ])),
+    )
+    .await
+    .unwrap();
+    for (step, uses) in [("lint", &[][..]), ("test", &["db"][..])] {
+        db.create_step_run(
+            &run,
+            &StepId(step.into()),
+            Some(&spec(uses)),
+            &[],
+            Timestamp(0),
+        )
+        .await
+        .unwrap();
+    }
+    db.record_step_transition(
+        &run,
+        &StepId("lint".into()),
+        StepStatus::Pending,
+        StepStatus::Failed,
+    )
+    .await
+    .unwrap();
+    db.seed_run(&run, RunStatus::Running);
+    db.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    let take1 = FakeExecutor::service_handle(&run.0, 1, "db").0;
+    db.set_run_service(None, &run, 1, "db", ServiceStatus::Ready, Some(&take1))
+        .await
+        .unwrap();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let sched = Scheduler::new(&db, &clock, &exec, "drv")
+        .with_tick_failure_deadline_ms(0)
+        .with_outbox_visibility_ms(0);
+
+    db.fail_run_services_reads(&run);
+    sched.tick_all().await.expect("tick");
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::DeadLettered)
+    );
+    assert!(exec.torn_down_services().is_empty(), "nothing read yet");
+
+    db.heal_run(&run);
+    retry_step(&db, &clock, &run, &StepId("lint".into()), None)
+        .await
+        .expect("a Retry of a Step that uses no service");
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Running));
+    sched.reconcile_cancellations().await.unwrap();
+    let mut torn = exec.torn_down_services();
+    torn.dedup();
+    assert_eq!(torn, vec![take1]);
 }
 
 /// A gate Step of `kind` (an `origin` link of that kind) with `needs`.

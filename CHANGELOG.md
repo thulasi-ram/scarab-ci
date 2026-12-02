@@ -75,6 +75,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A dead-lettered Run's services are torn down after a Retry.** A Run dead-lettered while its
+  shared services could not be read wrote a teardown that worked out later which Takes to tear
+  down, from how many Reruns, Retries and cancels the Run had had since. A Retry, or a Rerun that
+  starts no new Take, changed that count too, and the teardown then left the ended Take's
+  service Pods running while their records said torn down (9e01721). The database commit that
+  ends the Run now records the newest Take it stopped, and the teardown tears down that Take and
+  the earlier ones.
 - **A shared service launched just as its Run ended no longer keeps running.** The scheduler
   launched a service's Pod and then recorded its handle. When the Run ended between the two, the
   ending's teardown found no handle and moved on, the handle was then written to the torn-down
