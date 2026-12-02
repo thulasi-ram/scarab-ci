@@ -52,7 +52,7 @@ pub struct K8sExecutor {
     /// sandbox (git-bug dfa1b5f): `hostUsers: false`, `procMount: Unmasked`
     /// on the step container, and `/etc/subuid` inside the Pod's ids. Default
     /// off; the operator turns it on for a cluster with user namespaces for
-    /// Pods. See [`crate::pod::with_buildkit_process_sandbox`].
+    /// Pods. See [`crate::pod::process_sandbox::with_buildkit_process_sandbox`].
     buildkit_process_sandbox: bool,
     /// The workspace CAS (ADR-0029/0045). When wired, every step Pod gets the
     /// `/workspace` machinery: an init container that **fetches** the merged
@@ -228,7 +228,7 @@ impl K8sExecutor {
     /// runtime or kernel without ID-mapped mounts) a build Step with `true`
     /// fails without a retry: the API server would store its Pod without
     /// `hostUsers: false` and the launch refuses it before or after the
-    /// create (`crate::pod::process_sandbox_refusal`), or the node cannot
+    /// create (`crate::pod::process_sandbox::process_sandbox_refusal`), or the node cannot
     /// create it (`crate::status::user_namespace_sandbox_failure`).
     pub fn with_buildkit_process_sandbox(mut self, on: bool) -> Self {
         self.buildkit_process_sandbox = on;

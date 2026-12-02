@@ -9,9 +9,10 @@ use crate::names::{
     step_secrets_secret_name, workspace_secret_name,
 };
 use crate::overlay::apply_placement;
+use crate::pod::process_sandbox::{process_sandbox_refusal, SandboxCheck};
 use crate::pod::secrets::{forge_token_secret, oidc_secret, registry_secret, step_secrets_secret};
 use crate::pod::workspace::step_token_claims;
-use crate::pod::{pod_deadline_secs, process_sandbox_refusal, SandboxCheck, WorkspaceFetch};
+use crate::pod::{pod_deadline_secs, WorkspaceFetch};
 use crate::status::{any_container_started, with_unschedulable_grace};
 use crate::workspace_token;
 use k8s_openapi::api::core::v1::Pod;

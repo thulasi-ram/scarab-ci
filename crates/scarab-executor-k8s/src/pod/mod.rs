@@ -1,5 +1,6 @@
 //! Building the bare Pod for a step (see [`build_pod`]).
 
+pub(crate) mod process_sandbox;
 pub(crate) mod secrets;
 pub(crate) mod services;
 #[cfg(test)]
@@ -7,10 +8,10 @@ mod tests;
 pub(crate) mod workspace;
 
 use crate::names::{
-    forge_token_secret_name, made_for_process_sandbox, oidc_secret_name, registry_secret_name,
-    sanitize_label, ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_BUILDKIT_SUBID, ANNOTATION_CACHE_DIRS,
-    ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
-    STEP_CONTAINER, VALUE_LEDGER_LABEL, WORKSPACE_EGRESS_CONTAINER,
+    forge_token_secret_name, oidc_secret_name, registry_secret_name, sanitize_label,
+    ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS,
+    ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL,
+    WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::secrets::{
     step_registry_dockerconfig, step_secret_env, step_secrets_volume, FORGE_SECRETS_MOUNT_PATH,
@@ -31,9 +32,8 @@ use crate::resources::{
 };
 use crate::{cache_home, workspace_token};
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, DownwardAPIVolumeFile, DownwardAPIVolumeSource, EmptyDirVolumeSource,
-    EnvVar, ObjectFieldSelector, Pod, PodSpec, SeccompProfile, SecurityContext, Volume,
-    VolumeMount,
+    Capabilities, Container, EmptyDirVolumeSource, EnvVar, Pod, PodSpec, SeccompProfile,
+    SecurityContext, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use scarab_engine::{StepRun, StepSpec};
@@ -879,237 +879,6 @@ fn sandbox_security_context() -> SecurityContext {
         }),
         ..Default::default()
     }
-}
-
-/// The volume holding a `rootless-buildkit` Step's subordinate id file
-/// ([`with_buildkit_process_sandbox`]).
-const BUILDKIT_SUBID_VOLUME: &str = "scarab-buildkit-subid";
-
-/// The file in [`BUILDKIT_SUBID_VOLUME`].
-const BUILDKIT_SUBID_FILE: &str = "subid";
-
-/// The subordinate ids of the build user (`user`, uid 1000, in
-/// `moby/buildkit:rootless`) in a Pod with `hostUsers: false`, for both
-/// `/etc/subuid` and `/etc/subgid`. The kubelet maps 65536 ids into such a
-/// Pod, 0 to 65535. rootlesskit maps uid 1000 to root in BuildKit's user
-/// namespace and these 64535 ids, 1001 to 65535, to the rest. The image's own
-/// `user:100000:65536` lies outside the Pod's ids, and newuidmap refuses it
-/// ("write to uid_map failed: Operation not permitted", measured on EKS 1.35,
-/// git-bug dfa1b5f).
-///
-/// Not final: an EKS probe decides the value, and the sandbox is off by
-/// default until it has run. Two changes are open. Ids
-/// 64536 to 65535 inside BuildKit are unmapped with this one line, which an
-/// image owning files as 65532 or 65534 may need (candidate: two lines,
-/// `user:1:999` and `user:1001:64535`). And the line names the user `user`,
-/// which an image whose uid 1000 has another name does not match (candidate:
-/// the numeric `1000:1001:64535`). The file is this one string: change it
-/// here, and the tests that read it follow.
-pub(crate) const BUILDKIT_SUBID: &str = "user:1001:64535";
-
-/// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`
-/// (the operator opted in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true`), or as
-/// before it when off, the default (git-bug dfa1b5f). Any other Pod is returned as it
-/// is. Applied to the Pod [`build_pod`] made, before the operator's placement
-/// is merged.
-///
-/// With the process sandbox each Dockerfile `RUN` gets its own PID namespace
-/// and `/proc`, so it cannot see buildctl, rootlesskit or buildkitd. BuildKit
-/// mounts that `/proc` itself, which needs:
-/// - `hostUsers: false` on the Pod: every container of the Pod runs in a user
-///   namespace of its own, so its uid 0 is not the node's;
-/// - `procMount: Unmasked` on the step container only. The helper containers
-///   (the workspace fetcher and drain, the results sidecar, services) keep
-///   their own security contexts;
-/// - `/etc/subuid` and `/etc/subgid` inside the Pod's ids
-///   ([`BUILDKIT_SUBID`]). The file comes from a Pod annotation through a
-///   downward API volume, mounted read-only over both paths: no ConfigMap, so
-///   no object to create, own or delete, and no RBAC beyond creating the Pod.
-///   The build image runs as uid 1000 and cannot write `/etc`.
-///
-/// seccomp and AppArmor stay unconfined and `allowPrivilegeEscalation` stays
-/// on, as [`sandbox_security_context`] sets them: rootlesskit cannot start
-/// under the runtime's default seccomp profile, and newuidmap is setuid.
-///
-/// Either way the step container gets
-/// [`scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV`], `true` or `false`, so
-/// the build library knows which Pod it is in; a stored entry of that name is
-/// replaced.
-///
-/// An author's `k8s_overlay` may still add an emptyDir mounted at `/etc`,
-/// as it could before this change. The subid mounts are at deeper paths,
-/// and the runtime mounts a deeper path after its parent, so they stay on
-/// top. The emptyDir hides the image's own `/etc` (its `/etc/passwd`
-/// included), which breaks the author's build and gains them nothing.
-/// Left as it was.
-pub(crate) fn with_buildkit_process_sandbox(mut pod: Pod, spec: &StepSpec, on: bool) -> Pod {
-    // Each sandbox decides for itself: a second one must say whether its
-    // Pod gets this.
-    match spec.sandbox.as_ref().map(|s| s.sandbox) {
-        Some(scarab_pipeline::Sandbox::RootlessBuildkit) => {}
-        None => return pod,
-    }
-    if on {
-        pod.metadata
-            .annotations
-            .get_or_insert_with(Default::default)
-            .insert(
-                ANNOTATION_BUILDKIT_SUBID.to_string(),
-                BUILDKIT_SUBID.to_string(),
-            );
-    }
-    if let Some(ps) = pod.spec.as_mut() {
-        if on {
-            ps.host_users = Some(false);
-            ps.volumes.get_or_insert_with(Vec::new).push(Volume {
-                name: BUILDKIT_SUBID_VOLUME.to_string(),
-                downward_api: Some(DownwardAPIVolumeSource {
-                    items: Some(vec![DownwardAPIVolumeFile {
-                        path: BUILDKIT_SUBID_FILE.to_string(),
-                        field_ref: Some(ObjectFieldSelector {
-                            field_path: format!(
-                                "metadata.annotations['{ANNOTATION_BUILDKIT_SUBID}']"
-                            ),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    }]),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            });
-        }
-        if let Some(step) = ps.containers.iter_mut().find(|c| c.name == STEP_CONTAINER) {
-            let env = step.env.get_or_insert_with(Vec::new);
-            env.retain(|e| e.name != scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV);
-            env.push(env_var(
-                scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV,
-                if on { "true" } else { "false" },
-            ));
-            if on {
-                step.security_context
-                    .get_or_insert_with(sandbox_security_context)
-                    .proc_mount = Some("Unmasked".to_string());
-                let mounts = step.volume_mounts.get_or_insert_with(Vec::new);
-                for path in ["/etc/subuid", "/etc/subgid"] {
-                    mounts.push(VolumeMount {
-                        name: BUILDKIT_SUBID_VOLUME.to_string(),
-                        mount_path: path.to_string(),
-                        sub_path: Some(BUILDKIT_SUBID_FILE.to_string()),
-                        read_only: Some(true),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-    }
-    pod
-}
-
-/// Where the launch checks a Pod made for BuildKit's process sandbox
-/// ([`process_sandbox_refusal`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SandboxCheck {
-    /// The Pod after the operator's placement, before anything is sent.
-    Placed,
-    /// The Pod a server-side dry-run create answered: what the API server
-    /// would store. Nothing is stored yet.
-    DryRun,
-    /// The Pod the API server stored, by this launch or an earlier one.
-    Stored,
-}
-
-/// Why `pod` may not run, when Scarab made it for BuildKit's process sandbox
-/// (git-bug dfa1b5f) but it lacks what that needs or carries what Kubernetes
-/// does not run with it. `None` for any other Pod.
-///
-/// A Pod is made for the sandbox when it carries the reserved
-/// [`ANNOTATION_BUILDKIT_SUBID`] or the downward API volume that puts
-/// [`BUILDKIT_SUBID`] over `/etc/subuid`. Neither an author's `k8s_overlay`
-/// (it may add only emptyDir volumes, and no `scarab.io/` annotation) nor an
-/// env value can make an ordinary step's Pod one. The hazard is that subid
-/// mount in a Pod that is not in a user namespace of its own: the setuid
-/// newuidmap would map node uids 1001 to 65535 into BuildKit.
-///
-/// Refused:
-/// - no `hostUsers: false` on the Pod, or no `procMount: Unmasked` on the
-///   build container. With `UserNamespacesSupport` or `ProcMountType` off
-///   the API server drops those fields and stores the Pod anyway; an
-///   operator's placement can set `hostUsers: true` or another `procMount`;
-/// - `hostNetwork`, `hostPID` or `hostIPC`, which Kubernetes does not accept
-///   with `hostUsers: false`: from the placement, the create would fail with
-///   a launch error the scheduler retries until the Run dead-letters.
-///
-/// `at` words the reason for where the launch found it: before the create
-/// ([`SandboxCheck::Placed`], [`SandboxCheck::DryRun`]) no Pod was created;
-/// after it ([`SandboxCheck::Stored`]) the caller deletes the Pod.
-pub(crate) fn process_sandbox_refusal(pod: &Pod, at: SandboxCheck) -> Option<String> {
-    if !made_for_process_sandbox(pod) && !has_subid_volume(pod) {
-        return None;
-    }
-    let spec = pod.spec.as_ref()?;
-    let mut faults = Vec::new();
-    if spec.host_users != Some(false) {
-        faults.push("without `hostUsers: false` on the Pod");
-    }
-    let proc_mount = spec
-        .containers
-        .iter()
-        .find(|c| c.name == STEP_CONTAINER)
-        .and_then(|c| c.security_context.as_ref())
-        .and_then(|sc| sc.proc_mount.as_deref());
-    if proc_mount != Some("Unmasked") {
-        faults.push("without `procMount: Unmasked` on the build container");
-    }
-    for (set, field) in [
-        (spec.host_network, "with `hostNetwork: true`"),
-        (spec.host_pid, "with `hostPID: true`"),
-        (spec.host_ipc, "with `hostIPC: true`"),
-    ] {
-        if set == Some(true) {
-            faults.push(field);
-        }
-    }
-    if faults.is_empty() {
-        return None;
-    }
-    let faults = faults.join(" and ");
-    const OFF: &str = "set the chart value `scarab.build.processSandbox: false` \
-                       (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server)";
-    const UNSUPPORTED: &str = "the cluster does not support user namespaces for Pods (the \
-                               `UserNamespacesSupport` or `ProcMountType` feature gate is \
-                               off), or an admission webhook changed the field";
-    Some(match at {
-        SandboxCheck::Placed => format!(
-            "the build step's Pod is made for BuildKit's process sandbox, but the operator's \
-             placement (the baseline or a placement profile) leaves it {faults}. BuildKit's \
-             process sandbox needs the Pod in a user namespace of its own, which Kubernetes \
-             does not run with a host network, PID or IPC namespace. No Pod was created. \
-             Change the placement, or {OFF}"
-        ),
-        SandboxCheck::DryRun => format!(
-            "the build step's Pod is made for BuildKit's process sandbox, but Kubernetes \
-             would store it {faults}: {UNSUPPORTED}. No Pod was created. On such a cluster, \
-             {OFF}"
-        ),
-        SandboxCheck::Stored => format!(
-            "the build step's Pod was made for BuildKit's process sandbox, but Kubernetes \
-             stored it {faults}: {UNSUPPORTED}. The Pod was deleted, as it would run BuildKit \
-             in the node's user namespace. On such a cluster, {OFF}"
-        ),
-    })
-}
-
-/// Whether `pod` has the downward API volume [`with_buildkit_process_sandbox`]
-/// adds. An author's overlay may add only emptyDir volumes, so one of the
-/// same name it adds does not count.
-fn has_subid_volume(pod: &Pod) -> bool {
-    pod.spec
-        .as_ref()
-        .and_then(|s| s.volumes.as_ref())
-        .into_iter()
-        .flatten()
-        .any(|v| v.name == BUILDKIT_SUBID_VOLUME && v.downward_api.is_some())
 }
 
 /// The Pod's `activeDeadlineSeconds` for a step timeout of `timeout_secs`:
