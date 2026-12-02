@@ -758,6 +758,7 @@ impl Executor for K8sExecutor {
         claim_service(
             &services,
             &build_service(&run.0, name, take, &self.namespace, &spec.ports),
+            &run.0,
             take,
         )
         .await?;
@@ -852,6 +853,7 @@ const SERVICE_OWNER_TRIES: usize = 5;
 async fn claim_service(
     services: &Api<Service>,
     fresh: &Service,
+    run: &str,
     take: i64,
 ) -> Result<(), ExecError> {
     let name = fresh.metadata.name.clone().unwrap_or_default();
@@ -865,7 +867,7 @@ async fn claim_service(
                 Err(e) => return Err(launch_err(e)),
             }
         };
-        let Some(svc) = service_taken_over(&svc, take) else {
+        let Some(svc) = service_taken_over(&svc, run, take) else {
             return Ok(());
         };
         match services.replace(&name, &pp, &svc).await {

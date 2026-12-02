@@ -184,6 +184,11 @@ const SERVICE_TAKE_LABEL: &str = "scarab.io/take";
 
 /// The Take `labels` name ([`SERVICE_TAKE_LABEL`]); `None` for an object an
 /// older binary created without it.
+/// The Run a shared service's object was made for (`scarab.io/run`).
+fn labelled_run(labels: Option<&std::collections::BTreeMap<String, String>>) -> Option<&str> {
+    labels?.get("scarab.io/run").map(String::as_str)
+}
+
 fn labelled_take(labels: Option<&std::collections::BTreeMap<String, String>>) -> Option<i64> {
     labels?.get(SERVICE_TAKE_LABEL)?.parse().ok()
 }
@@ -199,7 +204,18 @@ fn take_of_resource_name(name: &str) -> Option<i64> {
 /// (the stable DNS name), so the launch takes it over from an older Take or
 /// an unlabelled one (the Service stamped with `take`, to be written at the
 /// `resourceVersion` read), and leaves it to a newer one (`None`).
-pub(crate) fn service_taken_over(existing: &Service, take: i64) -> Option<Service> {
+///
+/// A Service another Run made (its `scarab.io/run` label names a different
+/// Run: one step namespace, two Runs declaring the same service name) is
+/// never taken over: its selector would then send that Run's Steps to this
+/// Run's Pod. It is left as it is, which is what launch did before Takes
+/// owned the Service (the cross-Run name clash is git-bug 4f065ab).
+pub(crate) fn service_taken_over(existing: &Service, run: &str, take: i64) -> Option<Service> {
+    if labelled_run(existing.metadata.labels.as_ref())
+        .is_some_and(|owner| owner != sanitize_label(run))
+    {
+        return None;
+    }
     if labelled_take(existing.metadata.labels.as_ref()).is_some_and(|owner| owner >= take) {
         return None;
     }
@@ -219,11 +235,20 @@ pub(crate) fn service_taken_over(existing: &Service, take: i64) -> Option<Servic
 /// torn down is the Pod's label, or the end of its name for a Pod an older
 /// binary made. An unlabelled Service, made by an older binary, goes as it
 /// always did; a labelled one is kept when the Take torn down is unknown.
+/// A Service another Run made is never deleted by this Run's teardown.
 pub(crate) fn service_deleted_by_teardown(
     existing: &Service,
     pod_labels: Option<&std::collections::BTreeMap<String, String>>,
     pod_name: &str,
 ) -> bool {
+    if let (Some(owner), Some(pod_run)) = (
+        labelled_run(existing.metadata.labels.as_ref()),
+        labelled_run(pod_labels),
+    ) {
+        if owner != pod_run {
+            return false;
+        }
+    }
     let take = labelled_take(pod_labels).or_else(|| take_of_resource_name(pod_name));
     match (labelled_take(existing.metadata.labels.as_ref()), take) {
         (None, _) => true,
@@ -687,6 +712,34 @@ mod tests {
         );
     }
 
+    /// Two Runs in one step namespace that both declare `db` share the
+    /// Service name. A Run never takes over, or tears down, the Service
+    /// another Run made.
+    /// Kills: Run B's launch rewriting Run A's `db` Service (by a higher
+    /// Take number) so Run A's Steps reached Run B's database, or Run B's
+    /// teardown deleting it.
+    #[test]
+    fn a_run_never_takes_or_deletes_another_runs_service() {
+        let theirs = build_service("run-a", "db", 1, "ns", &[5432]);
+        assert!(service_taken_over(&theirs, "run-b", 5).is_none());
+        let mine = build_service_pod("run-b", "db", 5, "ns", &Default::default());
+        let name = mine.metadata.name.clone().unwrap();
+        assert!(!service_deleted_by_teardown(
+            &theirs,
+            mine.metadata.labels.as_ref(),
+            &name
+        ));
+        // The same Run still takes over and tears down as before.
+        assert!(service_taken_over(&theirs, "run-a", 2).is_some());
+        let own = build_service_pod("run-a", "db", 1, "ns", &Default::default());
+        let own_name = own.metadata.name.clone().unwrap();
+        assert!(service_deleted_by_teardown(
+            &theirs,
+            own.metadata.labels.as_ref(),
+            &own_name
+        ));
+    }
+
     // ADR-0058: the k8s Service is named for the declared service (cluster DNS
     // `<name>:<port>`) and selects the service Pod by its labels.
     #[test]
@@ -761,7 +814,7 @@ mod tests {
             (Some(3), 2, false),
             (None, 1, true),
         ] {
-            let over = service_taken_over(&owned_by(owner), take);
+            let over = service_taken_over(&owned_by(owner), "run-1", take);
             assert_eq!(over.is_some(), claimed, "owner {owner:?}, take {take}");
             if let Some(svc) = over {
                 assert_eq!(labelled_take(svc.metadata.labels.as_ref()), Some(take));
