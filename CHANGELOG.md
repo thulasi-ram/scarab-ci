@@ -25,6 +25,22 @@ release.yml uses that version's section as the GitHub Release text. See
   another change: each asks for a confirmation of that install, used once. See
   [Install a library](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#install-a-library).
 
+### Bug Fixes
+
+- **A Rerun is no longer lost to a scheduler pass, and a crashed one no longer leaves the old
+  services running.** A Rerun of a settled Run reopened the Run in one write and re-armed its
+  Steps in another, so a pass between them settled the Run again and the Rerun was lost
+  (05a9dc5). In a Run with a Fork Run approval gate, a crash between the gate going back to
+  waiting and the next Take's services being created left the previous Take's services, started
+  under the earlier approval, running until the Run ended (9e01721). A Rerun, a Retry and a
+  cancel are now each one database transaction, and every write that ends a Run (the settle, a
+  budget failure, a dead-letter, a cancel) commits only if no Rerun, Retry or cancel landed since
+  it read the Run. When the Run keeps changing under a Rerun, Retry or cancel, the request is
+  refused with a 409 ("the Run changed while rerunning; try again"). A Run's shared services are
+  torn down only for the Takes it had when it ended, never a Take a later Rerun started.
+  Migration 0118 adds `runs.rearm_seq`; `rollback/0118_revert.sql` removes it. While old and new
+  replicas run side by side, old replicas settle without the check; upgrade every replica.
+
 ## [0.10.0] - 2026-12-01
 
 ### Breaking changes
