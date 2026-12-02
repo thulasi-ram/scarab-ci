@@ -937,4 +937,29 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
     bare.status.as_mut().unwrap().start_time = Some(at(3_000));
     assert!(crate::status::pod_may_still_run(&bare, 3_000 + 600));
     assert!(!crate::status::pod_may_still_run(&bare, 3_000 + 601));
+
+    // Started long ago and lost a moment ago, with no Ready condition: the
+    // bound runs from its newest condition change, not from its start.
+    let mut late = Pod::default();
+    late.status = Some(PodStatus {
+        phase: Some("Unknown".into()),
+        start_time: Some(at(1_000)),
+        conditions: Some(vec![
+            PodCondition {
+                type_: "PodScheduled".into(),
+                status: "True".into(),
+                last_transition_time: Some(at(1_000)),
+                ..Default::default()
+            },
+            PodCondition {
+                type_: "ContainersReady".into(),
+                status: "Unknown".into(),
+                last_transition_time: Some(at(50_000)),
+                ..Default::default()
+            },
+        ]),
+        ..Default::default()
+    });
+    assert!(crate::status::pod_may_still_run(&late, 50_000 + 600));
+    assert!(!crate::status::pod_may_still_run(&late, 50_000 + 601));
 }

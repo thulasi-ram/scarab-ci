@@ -42,12 +42,17 @@ pub(crate) fn pod_may_still_run(pod: &Pod, now_secs: i64) -> bool {
         }
     }
     if phase == Some("Unknown") {
-        // Since its Ready condition last changed; for a Pod with no Ready
-        // condition, since it started, or was created.
+        // Since its newest condition changed (the node controller moves
+        // `Ready` when the node is lost); with no condition, since it
+        // started, or was created. Not since its start alone: a Pod that
+        // started long ago and was lost a moment ago is still counted.
         let since = status
             .and_then(|s| s.conditions.as_ref())
-            .and_then(|cs| cs.iter().find(|c| c.type_ == "Ready"))
-            .and_then(|c| c.last_transition_time.as_ref())
+            .and_then(|cs| {
+                cs.iter()
+                    .filter_map(|c| c.last_transition_time.as_ref())
+                    .max_by_key(|t| t.0)
+            })
             .or_else(|| status.and_then(|s| s.start_time.as_ref()))
             .or(pod.metadata.creation_timestamp.as_ref())
             .map(|t| t.0.as_second());
