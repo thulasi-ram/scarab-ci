@@ -1,1 +1,1 @@
-{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":3,"timestamp":1796187723,"nonce":"SOsUUTfYnB1WM6ma8E48t+BHgAI=","message":"Fixed by PR #262 (batch/2026-12-01), merged to main as d9179cab on 2026-12-02.","files":null}]}
+{"author":{"id":"2eecc7d99b502c158aacb0868dca9358610edc02724d21fe49b0196402d3364e"},"ops":[{"type":4,"timestamp":1796187723,"nonce":"d4jaV/yg4vUAmTLm8ZxzQHHNlak=","status":2}]}
