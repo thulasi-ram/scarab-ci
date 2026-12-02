@@ -39,6 +39,11 @@ release.yml uses that version's section as the GitHub Release text. See
   when a teardown is held for a Step that may still use the service, and at WARN when a teardown
   fails or is abandoned. A launch the cluster refuses (an admission policy) now fails the service
   at once instead of at the readiness deadline.
+- **The server log names why a pushed pipeline file does not compile.** The line read only
+  `no pipeline run: a pipeline file does not compile` (2233e9c). It now carries the file's
+  compile errors, one line per file. The author sees the same errors, as before, in the refused
+  Run on the repository's Runs page and in the `failure` check on the commit, which links to that
+  page.
 - **Two log lines say what happened instead of warning.** The line each step Pod with inputs
   logged at WARN about the workspace fetcher is now at DEBUG: it is normal operation. A log read
   on a node whose kubelet has no serving certificate yet (a node created seconds before, where

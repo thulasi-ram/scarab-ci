@@ -670,12 +670,26 @@ pub(crate) async fn trigger_runs_from_files(
             &mut outcome,
         )
         .await;
-        tracing::warn!(
-            org = %repo.owner,
-            project = %repo.name,
-            pipeline = %first_broken,
-            "no pipeline run: a pipeline file does not compile"
-        );
+        // Each file this try found broken, with its errors (git-bug
+        // 2233e9c); a file an earlier try found broken was logged then.
+        for (path, _, text, _) in &broken {
+            tracing::warn!(
+                org = %repo.owner,
+                project = %repo.name,
+                pipeline = %path,
+                errors = %compile_error_summary(text),
+                "no pipeline run: a pipeline file does not compile"
+            );
+        }
+        if broken.is_empty() {
+            tracing::warn!(
+                org = %repo.owner,
+                project = %repo.name,
+                pipeline = %first_broken,
+                "no pipeline run: an earlier try of this delivery found a pipeline file that \
+                 does not compile"
+            );
+        }
         if delivery.is_none() {
             return Err(TriggerError::Pipeline(first_text));
         }
@@ -1090,6 +1104,20 @@ fn may_trigger_on(yaml: &str, kind: &str) -> bool {
         Ok(on) => on.0.contains_key(kind),
         Err(_) => true,
     }
+}
+
+/// Every diagnostic of a compile error's text, on one line, for the log.
+fn compile_error_summary(text: &str) -> String {
+    let messages: Vec<String> = compile_errors(text)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    let joined = if messages.is_empty() {
+        text.to_string()
+    } else {
+        messages.join("; ")
+    };
+    joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The first diagnostic of a compile error's text, on one line.
