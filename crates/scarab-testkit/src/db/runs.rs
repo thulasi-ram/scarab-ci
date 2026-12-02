@@ -418,12 +418,7 @@ impl RunStore for InMemoryDb {
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
         self.interleave_point("run_services").await;
         let st = self.state();
-        if st.unreadable_services.contains(run) {
-            return Err(DbError::Other(format!(
-                "injected: run {}'s services cannot be read",
-                run.0
-            )));
-        }
+        st.services_readable(run)?;
         st.run_services(run)
     }
 

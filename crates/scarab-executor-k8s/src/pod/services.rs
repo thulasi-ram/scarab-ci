@@ -180,41 +180,54 @@ pub(crate) fn service_uses_label(name: &str) -> String {
 /// The label naming the Take of a shared service's Pod, and the Take that
 /// owns its k8s Service. Only on the objects' metadata, never in a selector:
 /// the Service selects every Take's Pod of its `{run, name}`.
-pub(crate) const SERVICE_TAKE_LABEL: &str = "scarab.io/take";
+const SERVICE_TAKE_LABEL: &str = "scarab.io/take";
 
 /// The Take `labels` name ([`SERVICE_TAKE_LABEL`]); `None` for an object an
 /// older binary created without it.
-pub(crate) fn labelled_take(
-    labels: Option<&std::collections::BTreeMap<String, String>>,
-) -> Option<i64> {
+fn labelled_take(labels: Option<&std::collections::BTreeMap<String, String>>) -> Option<i64> {
     labels?.get(SERVICE_TAKE_LABEL)?.parse().ok()
 }
 
 /// The Take a shared service's Pod name ([`service_resource_name`]) ends
 /// in, for a Pod an older binary created without [`SERVICE_TAKE_LABEL`].
-pub(crate) fn take_of_resource_name(name: &str) -> Option<i64> {
+fn take_of_resource_name(name: &str) -> Option<i64> {
     name.rsplit_once("-t")?.1.parse().ok()
 }
 
-/// Whether the launch of Take `take` takes over the k8s Service a Take
-/// `owner` holds. Every Take of a `{run, name}` shares that one Service
-/// (the stable DNS name), so a launch that finds it already there takes
-/// it over from an older Take or an unlabelled one, and leaves it to a
-/// newer one.
-pub(crate) fn launch_claims_service(owner: Option<i64>, take: i64) -> bool {
-    owner.is_none_or(|o| o < take)
+/// What the launch of Take `take` writes over `existing`, the k8s Service
+/// already there: every Take of a `{run, name}` shares that one Service
+/// (the stable DNS name), so the launch takes it over from an older Take or
+/// an unlabelled one (the Service stamped with `take`, to be written at the
+/// `resourceVersion` read), and leaves it to a newer one (`None`).
+pub(crate) fn service_taken_over(existing: &Service, take: i64) -> Option<Service> {
+    if labelled_take(existing.metadata.labels.as_ref()).is_some_and(|owner| owner >= take) {
+        return None;
+    }
+    let mut svc = existing.clone();
+    svc.metadata
+        .labels
+        .get_or_insert_with(Default::default)
+        .insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+    Some(svc)
 }
 
-/// Whether the teardown of Take `take` deletes the k8s Service a Take
-/// `owner` holds: only when no newer Take owns it. A teardown runs late (a
-/// teardown intent retried until the unit is gone), after a Rerun's next
-/// Take has taken the Service over, and the next Take's Steps resolve it.
-/// An unlabelled Service, made by an older binary, goes as it always did;
-/// a labelled one is kept when the Take torn down is unknown.
-pub(crate) fn teardown_deletes_service(owner: Option<i64>, take: Option<i64>) -> bool {
-    match (owner, take) {
+/// Whether the teardown of the service Pod `pod_name` (its labels
+/// `pod_labels`, `None` once it is gone) deletes `existing`, the k8s
+/// Service: only when no newer Take owns it. A teardown runs late (an
+/// intent retried until the unit is gone), after a Rerun's next Take has
+/// taken the Service over, and the next Take's Steps resolve it. The Take
+/// torn down is the Pod's label, or the end of its name for a Pod an older
+/// binary made. An unlabelled Service, made by an older binary, goes as it
+/// always did; a labelled one is kept when the Take torn down is unknown.
+pub(crate) fn service_deleted_by_teardown(
+    existing: &Service,
+    pod_labels: Option<&std::collections::BTreeMap<String, String>>,
+    pod_name: &str,
+) -> bool {
+    let take = labelled_take(pod_labels).or_else(|| take_of_resource_name(pod_name));
+    match (labelled_take(existing.metadata.labels.as_ref()), take) {
         (None, _) => true,
-        (Some(o), Some(t)) => o <= t,
+        (Some(owner), Some(t)) => owner <= t,
         (Some(_), None) => false,
     }
 }
@@ -315,8 +328,8 @@ pub fn build_service_pod(
 /// every Take's service Pod, so as a stale Take's Pod drains the Service simply
 /// converges on the live Take's Pod. It carries the Take that owns it
 /// ([`SERVICE_TAKE_LABEL`]), `take` here: a later Take's launch takes it over
-/// ([`launch_claims_service`]) and an earlier Take's teardown leaves it alone
-/// ([`teardown_deletes_service`]).
+/// ([`service_taken_over`]) and an earlier Take's teardown leaves it alone
+/// ([`service_deleted_by_teardown`]).
 pub fn build_service(run: &str, name: &str, take: i64, namespace: &str, ports: &[u16]) -> Service {
     Service {
         metadata: ObjectMeta {
@@ -408,8 +421,8 @@ pub fn build_network_policy(
 mod tests {
     use super::{
         build_network_policy, build_service, build_service_pod, labelled_take,
-        launch_claims_service, service_resource_name, take_of_resource_name,
-        teardown_deletes_service, SERVICE_TAKE_LABEL,
+        service_deleted_by_teardown, service_resource_name, service_taken_over,
+        take_of_resource_name, SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
@@ -708,35 +721,53 @@ mod tests {
     /// Steps resolve, which no launch recreated.
     #[test]
     fn a_take_never_deletes_or_takes_the_service_a_newer_take_owns() {
-        // (owner, take torn down, deleted)
+        let owned_by = |take: Option<i64>| {
+            let mut svc = build_service("run-1", "db", 1, "ns", &[5432]);
+            let labels = svc.metadata.labels.as_mut().unwrap();
+            match take {
+                Some(t) => labels.insert(SERVICE_TAKE_LABEL.to_string(), t.to_string()),
+                None => labels.remove(SERVICE_TAKE_LABEL),
+            };
+            svc
+        };
+        let pod_of = |take: i64| build_service_pod("run-1", "db", take, "ns", &Default::default());
+        // (owner, take of the Pod torn down, deleted)
         for (owner, take, deleted) in [
-            (Some(2), Some(1), false),
-            (Some(1), Some(1), true),
-            (Some(1), Some(2), true),
-            (None, Some(1), true),
-            (None, None, true),
-            (Some(1), None, false),
+            (Some(2), 1, false),
+            (Some(1), 1, true),
+            (Some(1), 2, true),
+            (None, 1, true),
         ] {
+            let pod = pod_of(take);
+            let name = pod.metadata.name.clone().unwrap();
             assert_eq!(
-                teardown_deletes_service(owner, take),
+                service_deleted_by_teardown(&owned_by(owner), pod.metadata.labels.as_ref(), &name),
                 deleted,
-                "owner {owner:?}, take {take:?}"
+                "owner {owner:?}, take {take}"
+            );
+            // A Pod an older binary made, without the label: its name says.
+            assert_eq!(
+                service_deleted_by_teardown(&owned_by(owner), None, &name),
+                deleted,
+                "unlabelled Pod of take {take}, owner {owner:?}"
             );
         }
-        // (owner, take launched, claimed)
+        assert!(service_deleted_by_teardown(&owned_by(None), None, "x"));
+        assert!(!service_deleted_by_teardown(&owned_by(Some(1)), None, "x"));
+        // (owner, take launched, taken over)
         for (owner, take, claimed) in [
             (Some(1), 2, true),
             (Some(2), 2, false),
             (Some(3), 2, false),
             (None, 1, true),
         ] {
-            assert_eq!(
-                launch_claims_service(owner, take),
-                claimed,
-                "owner {owner:?}, take {take}"
-            );
+            let over = service_taken_over(&owned_by(owner), take);
+            assert_eq!(over.is_some(), claimed, "owner {owner:?}, take {take}");
+            if let Some(svc) = over {
+                assert_eq!(labelled_take(svc.metadata.labels.as_ref()), Some(take));
+            }
         }
-        let pod = build_service_pod("run-1", "db", 4, "ns", &Default::default());
+        let pod = pod_of(4);
         assert_eq!(labelled_take(pod.metadata.labels.as_ref()), Some(4));
         let name = pod.metadata.name.unwrap();
         assert_eq!(take_of_resource_name(&name), Some(4), "{name}");

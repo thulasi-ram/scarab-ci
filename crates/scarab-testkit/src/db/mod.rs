@@ -548,7 +548,7 @@ impl InMemoryDb {
     ///
     /// [`run_services`]: scarab_engine::stores::RunStore::run_services
     pub fn fail_run_services_reads(&self, run: &RunId) {
-        self.state().unreadable_services.insert(run.clone());
+        self.state().fail_run_services_reads(run);
     }
 
     /// Arm a one-shot crash between a step's CAS and its journal (test seam
@@ -727,6 +727,24 @@ impl InMemoryState {
     fn heal_run(&mut self, run: &RunId) {
         self.poisoned_runs.remove(run);
         self.unreadable_services.remove(run);
+    }
+
+    fn fail_run_services_reads(&mut self, run: &RunId) {
+        self.unreadable_services.insert(run.clone());
+    }
+
+    /// `Err` while [`InMemoryDb::fail_run_services_reads`] holds for `run`:
+    /// what [`RunStore::run_services`] answers then.
+    ///
+    /// [`RunStore::run_services`]: scarab_engine::stores::RunStore::run_services
+    pub(super) fn services_readable(&self, run: &RunId) -> Result<(), scarab_engine::DbError> {
+        if self.unreadable_services.contains(run) {
+            return Err(scarab_engine::DbError::Other(format!(
+                "injected: run {}'s services cannot be read",
+                run.0
+            )));
+        }
+        Ok(())
     }
 
     fn arm_gate_resolve_race(&mut self, step: &StepId, at: Timestamp) {

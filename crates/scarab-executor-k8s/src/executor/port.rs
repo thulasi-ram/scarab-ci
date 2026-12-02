@@ -14,8 +14,8 @@ use crate::names::{
 use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
-    build_network_policy, build_service, build_service_pod, labelled_take, launch_claims_service,
-    take_of_resource_name, teardown_deletes_service, SERVICE_TAKE_LABEL,
+    build_network_policy, build_service, build_service_pod, service_deleted_by_teardown,
+    service_taken_over,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -816,9 +816,8 @@ impl Executor for K8sExecutor {
         let svc_name = labels
             .as_ref()
             .and_then(|l| l.get("scarab.io/service").cloned());
-        let take = labelled_take(labels.as_ref()).or_else(|| take_of_resource_name(&handle.0));
         if let Some(sn) = svc_name {
-            delete_service_of_take(&services, &sn, take).await?;
+            delete_service_of_take(&services, &sn, labels.as_ref(), &handle.0).await?;
         }
         ignore_missing(netpols.delete(&handle.0, &dp).await)?;
         ignore_missing(pods.delete(&handle.0, &dp).await)?;
@@ -845,7 +844,7 @@ impl Executor for K8sExecutor {
 const SERVICE_OWNER_TRIES: usize = 5;
 
 /// Create `fresh`, the k8s Service of Take `take`, or take over the one
-/// already there from an older Take ([`launch_claims_service`]) by stamping
+/// already there from an older Take ([`service_taken_over`]) by stamping
 /// `take` on it. Each write is conditional on the object read (a create, or
 /// a replace at the read `resourceVersion`), so a teardown that deletes it
 /// in between makes this read again rather than adopt a Service that is
@@ -859,20 +858,16 @@ async fn claim_service(
     let pp = PostParams::default();
     let launch_err = |e: kube::Error| ExecError::Launch(e.to_string());
     for _ in 0..SERVICE_OWNER_TRIES {
-        let Some(mut svc) = services.get_opt(&name).await.map_err(launch_err)? else {
+        let Some(svc) = services.get_opt(&name).await.map_err(launch_err)? else {
             match services.create(&pp, fresh).await {
                 Ok(_) => return Ok(()),
                 Err(kube::Error::Api(ae)) if ae.code == 409 => continue,
                 Err(e) => return Err(launch_err(e)),
             }
         };
-        if !launch_claims_service(labelled_take(svc.metadata.labels.as_ref()), take) {
+        let Some(svc) = service_taken_over(&svc, take) else {
             return Ok(());
-        }
-        svc.metadata
-            .labels
-            .get_or_insert_with(Default::default)
-            .insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+        };
         match services.replace(&name, &pp, &svc).await {
             Ok(_) => return Ok(()),
             Err(kube::Error::Api(ae)) if ae.code == 409 || ae.code == 404 => continue,
@@ -884,21 +879,23 @@ async fn claim_service(
     )))
 }
 
-/// Delete the k8s Service `name` for the teardown of Take `take`, unless a
-/// newer Take owns it ([`teardown_deletes_service`]). The delete is
-/// conditional on the object read (its uid and `resourceVersion`), so a
-/// launch that takes the Service over in between makes this read again.
+/// Delete the k8s Service `name` for the teardown of the service Pod
+/// `pod_name` (labels `pod_labels`), unless a newer Take owns it
+/// ([`service_deleted_by_teardown`]). The delete is conditional on the
+/// object read (its uid and `resourceVersion`), so a launch that takes the
+/// Service over in between makes this read again.
 async fn delete_service_of_take(
     services: &Api<Service>,
     name: &str,
-    take: Option<i64>,
+    pod_labels: Option<&std::collections::BTreeMap<String, String>>,
+    pod_name: &str,
 ) -> Result<(), ExecError> {
     let other = |e: kube::Error| ExecError::Other(e.to_string());
     for _ in 0..SERVICE_OWNER_TRIES {
         let Some(svc) = services.get_opt(name).await.map_err(other)? else {
             return Ok(());
         };
-        if !teardown_deletes_service(labelled_take(svc.metadata.labels.as_ref()), take) {
+        if !service_deleted_by_teardown(&svc, pod_labels, pod_name) {
             return Ok(());
         }
         let dp = DeleteParams {
