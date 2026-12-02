@@ -10,7 +10,7 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     release_gate, rerun_step_widened, retry_step_widened, AttemptFrontier, Clock, Db, EventKind,
     EventPayload, Executor, PlanReason, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec,
-    StepStatus, Timestamp, EVENT_VERSION,
+    StepStatus, Timestamp, EVENT_VERSION, GATE_NO_LONGER_NEEDED,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -1181,14 +1181,15 @@ async fn a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it() {
 }
 
 /// The reported case, two Reruns of the failed `test` in a settled Run, as
-/// it can interleave now that each Rerun is one commit (05a9dc5): the
-/// second commits between the first's reads and its commit, and a pass runs
-/// between the second's reads and its commit. The first plans again on the
-/// Run the second left and is refused, `build` re-armed in front of `test`.
-/// `build` and `test` wait for the gate and run after its release.
-/// Kills: a gate Skipped as no longer needed read as refused because a later
-/// Rerun named it without re-arming it, which Skipped `test` and ended the
-/// Run green without it (9f602b4).
+/// it can interleave now that each Rerun is one commit (05a9dc5): between
+/// the first's reads and its commit the second commits, reopening the Run
+/// with the gate waiting again, and a pass runs on the reopened Run. The
+/// first plans again on the Run the second and the pass left and is
+/// refused, `build` re-armed in front of `test`. `build` and `test` wait
+/// for the gate and run after its release.
+/// Kills: a first Rerun that commits the plan it made on the settled Run
+/// over the Run the second Rerun and the pass changed, so `test` runs
+/// twice or is left behind a gate nobody is asked about.
 #[tokio::test]
 async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
     let db = Arc::new(InMemoryDb::new());
@@ -1198,23 +1199,19 @@ async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
     seed_branches_in(&db, &run, [Succeeded, Succeeded, Failed, Succeeded]).await;
     db.seed_run(&run, RunStatus::Failed);
 
-    // Each Rerun is one commit (05a9dc5). The second Rerun runs between the
-    // first one's reads and its commit, and the pass runs between the
-    // second one's reads and its commit: the first plans again on the Run
-    // the second left.
+    // Each Rerun is one commit (05a9dc5). Between the first one's reads
+    // and its commit the second Rerun commits and a pass runs on the Run it
+    // reopened: the first plans again on the Run they left.
     let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
     db.interleave_before_next(
         "commit_intervention",
         Box::new(move || {
             Box::pin(async move {
-                let (pd, pc, pe, pr) = (d.clone(), c.clone(), e.clone(), r.clone());
-                d.interleave_before_next(
-                    "commit_intervention",
-                    Box::new(move || Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })),
-                );
                 rerun_step_widened(&*d, &*c, None, &r, &id("test"), None, None)
                     .await
                     .unwrap();
+                assert_eq!(d.run_status(&r).await.unwrap(), Some(RunStatus::Running));
+                tick(&d, &c, &e, &r).await;
             })
         }),
     );
@@ -1227,6 +1224,16 @@ async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
         "{first:?}"
     );
     assert!(!db.interleave_armed(), "the second Rerun and the pass ran");
+    assert_eq!(
+        db.events(&run)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.kind, EventPayload::RunRerunRequested { .. }))
+            .count(),
+        1,
+        "only the second Rerun landed"
+    );
     let after = statuses_branches(&db, &run).await;
     assert_eq!(after, [Pending, Pending, Pending, Succeeded], "{after:?}");
 
@@ -1257,13 +1264,13 @@ async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
     );
 }
 
-/// Two Reruns of the failed `test` (a double click, or two people) in a Run
-/// kept `Running` by `other`, which is not behind the gate and waits for
-/// `db`. Each Rerun is one commit (05a9dc5): the second commits between the
-/// first's reads and its commit, and a pass runs between the second's reads
-/// and its commit. The first plans again on the Run the second left and is
-/// refused, `build` re-armed in front of `test`. `build` and `test` wait for
-/// the gate and run after its release.
+/// A Rerun of the failed `test` in a Run kept `Running` by `other`, which is
+/// not behind the gate and waits for `db`, while the gate waits in front of
+/// Steps that have all finished (as a Rerun that an older binary stopped
+/// partway left it, 9f602b4). Between the Rerun's reads and its commit a
+/// pass Skips the gate as no longer needed. The Rerun plans again, names
+/// the Skipped gate and re-arms it: `build` and `test` wait for the gate and
+/// run after its release.
 /// Kills: a gate Skipped as no longer needed read as refused because a later
 /// Rerun named it in its `invalidated` without re-arming it, which Skipped
 /// `test` and ended the Run green without it (9f602b4).
@@ -1291,7 +1298,7 @@ async fn a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target() 
     .await
     .unwrap();
     let steps: [(&str, &[&str], StepStatus, &[&str]); 4] = [
-        ("approve", &[], Succeeded, &[]),
+        ("approve", &[], Pending, &[]),
         ("build", &["approve"], Succeeded, &[]),
         ("test", &["build"], Failed, &[]),
         ("other", &[], Pending, &["db"]),
@@ -1323,35 +1330,25 @@ async fn a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target() 
             .map(|s| rows.iter().find(|r| r.step.0 == s).unwrap().status)
     };
 
-    // Each Rerun is one commit (05a9dc5). The second Rerun runs between the
-    // first one's reads and its commit, and the pass runs between the
-    // second one's reads and its commit: the first plans again on the Run
-    // the second left.
+    // A pass between the Rerun's reads and its commit Skips the gate: the
+    // Run has a failure and every Step the gate holds has finished.
     let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
     db.interleave_before_next(
         "commit_intervention",
-        Box::new(move || {
-            Box::pin(async move {
-                let (pd, pc, pe, pr) = (d.clone(), c.clone(), e.clone(), r.clone());
-                d.interleave_before_next(
-                    "commit_intervention",
-                    Box::new(move || Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })),
-                );
-                rerun_step_widened(&*d, &*c, None, &r, &id("test"), None, None)
-                    .await
-                    .unwrap();
-            })
-        }),
+        Box::new(move || Box::pin(async move { tick(&d, &c, &e, &r).await })),
     );
-    // The first plans again on the Run the second left, `build` re-armed in
-    // front of `test`, and is refused: `test` reruns once, as the second
-    // Rerun asked.
-    let first = rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None).await;
+    rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)
+        .await
+        .unwrap();
+    assert!(!db.interleave_armed(), "the pass ran inside the Rerun");
     assert!(
-        matches!(first, Err(RerunError::DependencyNotSatisfied { .. })),
-        "{first:?}"
+        db.events(&run).await.unwrap().iter().any(|e| matches!(
+            &e.kind,
+            EventPayload::StepSkipped { step, reason }
+                if step.0 == "approve" && reason == GATE_NO_LONGER_NEEDED
+        )),
+        "the pass Skipped the gate as no longer needed before the Rerun's commit"
     );
-    assert!(!db.interleave_armed(), "the second Rerun and the pass ran");
     let after = status_of(db.steps_of_run(&run).await.unwrap());
     assert_eq!(after, [Pending, Pending, Pending, Pending], "{after:?}");
 

@@ -850,7 +850,11 @@ const SERVICE_OWNER_TRIES: usize = 5;
 /// a replace at the read `resourceVersion`), so a teardown that deletes it
 /// in between makes this read again rather than adopt a Service that is
 /// gone. A Service a newer Take owns is left as it is.
-async fn claim_service(services: &Api<Service>, fresh: &Service, take: i64) -> Result<(), ExecError> {
+async fn claim_service(
+    services: &Api<Service>,
+    fresh: &Service,
+    take: i64,
+) -> Result<(), ExecError> {
     let name = fresh.metadata.name.clone().unwrap_or_default();
     let pp = PostParams::default();
     let launch_err = |e: kube::Error| ExecError::Launch(e.to_string());

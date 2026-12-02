@@ -235,13 +235,15 @@ impl World {
 }
 
 /// (i) A pass lands inside a Rerun of a settled Run, between the Rerun's
-/// reads and its commit. The Rerun plans again on the Run as the pass left
-/// it, its target runs, and the Run reaches a verdict.
-/// Kills: a Rerun that reopens the Run in one commit and re-arms its Steps
-/// in another, so a pass between them settles the Run again with `test`
-/// left Pending and nothing to pick it up (05a9dc5).
+/// reads and its commit. The Run is still settled then, so the pass only
+/// tears down the services of the Takes it had; it changes nothing the
+/// Rerun read, the Rerun's one commit reopens the Run with `test` re-armed
+/// and a new Take, and the Run reaches a verdict. (Where a writer inside
+/// the window does change what the Rerun read, it plans again: (v), (vii).)
+/// Kills: a pass on a settled Run that settles, tears down or re-arms
+/// anything the Rerun is about to write, which loses the Rerun (05a9dc5).
 #[tokio::test]
-async fn a_pass_inside_a_rerun_of_a_settled_run_never_loses_it() {
+async fn a_pass_inside_a_rerun_of_a_settled_run_leaves_the_rerun_whole() {
     let w = World::new();
     w.settled().await;
     w.inside("commit_intervention", |d, c, e| async move {
@@ -468,7 +470,10 @@ async fn a_late_teardown_of_an_ended_take_leaves_the_next_take_its_dns() {
         w.rerun("test").await.unwrap();
         w.sched().tick_all().await.unwrap();
         let take_2 = FakeExecutor::service_handle("run-1", 2, "db").0;
-        assert!(w.exec.launched_services().contains(&take_2), "cancelled={cancelled}");
+        assert!(
+            w.exec.launched_services().contains(&take_2),
+            "cancelled={cancelled}"
+        );
         assert!(
             w.exec
                 .torn_down_services()
@@ -707,29 +712,6 @@ async fn a_failed_rerun_writes_nothing_and_a_re_armed_fork_gate_leaves_no_old_ta
     w.sched().reconcile_cancellations().await.unwrap();
     assert_eq!(w.status().await, RunStatus::Failed);
     assert!(w.live_services().is_empty(), "{:?}", w.live_services());
-}
-
-/// (iii) The crash the ticket names, at the point the old Rerun had it:
-/// after its reads, before its writes land. A gate that waits again has no
-/// service of the earlier Take live behind it.
-#[tokio::test]
-async fn a_rerun_that_stops_partway_never_leaves_an_old_take_behind_a_waiting_gate() {
-    let w = World::new();
-    fork_run_released(&w).await;
-    w.inside("commit_intervention", |_, _, _| async move {
-        panic!("the server stops here");
-    });
-    let (d, c) = (w.db.clone(), w.clock.clone());
-    let stopped = tokio::spawn(async move {
-        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None).await
-    })
-    .await;
-    assert!(stopped.is_err(), "the Rerun stopped partway");
-    w.sched().reconcile_services(&run_id()).await.unwrap();
-    if w.step("approve").await.status == Pending {
-        assert!(w.live_services().is_empty(), "{:?}", w.live_services());
-    }
-    assert_eq!(w.step("approve").await.status, Succeeded, "nothing landed");
 }
 
 /// Every commit of a Rerun finds the Run changed since its reads (a

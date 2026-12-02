@@ -147,7 +147,10 @@ async fn status_of(db: &dyn Db, run: &RunId, step: &str) -> StepStatus {
 /// A miss on the LAST write (the Step `c` is not where the plan read it)
 /// rolls back every earlier write: the request, the reopen, the re-arms,
 /// the cleared input and the service birth. The same intervention against
-/// the Step's real status then lands whole and counts once.
+/// the Step's real status then lands whole and counts once. This is also
+/// the crash of 9e01721, a Rerun that stops after some of its writes: none
+/// of them lands, so no gate waits again with an earlier Take's services
+/// running behind it.
 async fn an_intervention_lands_whole_or_not_at_all(db: &dyn Db) {
     let run = RunId("iv-run".into());
     seed_settled(db, &run).await;

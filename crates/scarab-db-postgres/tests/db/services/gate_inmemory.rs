@@ -692,7 +692,10 @@ async fn a_dead_letter_that_cannot_read_its_services_still_tears_them_down() {
             "{}",
             reasons[0]
         );
-        assert!(exec.torn_down_services().is_empty(), "nothing read, nothing torn down");
+        assert!(
+            exec.torn_down_services().is_empty(),
+            "nothing read, nothing torn down"
+        );
 
         db.heal_run(&run);
         let take2 = FakeExecutor::service_handle(&name, 2, "db").0;
