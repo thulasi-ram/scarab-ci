@@ -367,13 +367,15 @@ steps:
         esac
         # Scarab sets SCARAB_FORK_PR on every launch of this Step; a value
         # other than `false` (none included) is a fork pull request's build,
-        # or a Run locked out of its Environment's secrets, which never writes
-        # the shared cache and is never pushed.
+        # or a Run that may not use the registry credential (one locked out
+        # of its Environment's secrets), which never writes the shared cache
+        # and is never pushed. With push false there is nothing to explain,
+        # so the message is printed only when push is true.
         fork=true
         [ "${SCARAB_FORK_PR-}" = false ] && fork=false
         if [ "$fork" = true ]; then
           [ "$push" = false ] ||
-            echo "scarab: not pushed: this Run is a fork pull request's, or is locked out of its Environment's secrets" >&2
+            echo "scarab: not pushed: this is a fork pull request's Run, or a Run that may not use the registry credential" >&2
           push=false
         fi
         # SCARAB_BUILD_PLATFORM is the platform this Step builds
@@ -593,23 +595,28 @@ steps:
         fail() { echo "scarab: push refused: $*" >&2; exit 2; }
         nl='
         '
-        # Scarab sets SCARAB_FORK_PR on every launch of this Step; a value
-        # other than `false` (none included) is a fork pull request's Run,
-        # or a Run locked out of its Environment's secrets. Its builds wrote
-        # no layout, and that is not a failure. Nothing else is read first.
-        if [ "${SCARAB_FORK_PR-}" != false ]; then
-          echo "scarab: not pushed: this Run is a fork pull request's, or is locked out of its Environment's secrets"
+        # With push false the builds kept their images in BuildKit and wrote
+        # no layout: there is nothing to push and no result to write. It is
+        # read before SCARAB_FORK_PR: Scarab sets that to true for a Run that
+        # may not use the registry credential, which a Run with push false
+        # and no credential configured is, so the fork message would name
+        # the wrong cause.
+        push=${SCARAB_PUSH-false}
+        if [ "$push" = false ]; then
+          echo "scarab: push is false; nothing is pushed"
           exit 0
         fi
-        # With push false the builds kept their images in BuildKit and wrote
-        # no layout: there is nothing to push and no result to write.
-        push=${SCARAB_PUSH-false}
+        # Scarab sets SCARAB_FORK_PR on every launch of this Step; a value
+        # other than `false` (none included) is a fork pull request's Run,
+        # or a Run that may not use the registry credential (one locked out
+        # of its Environment's secrets). Its builds wrote no layout, and that
+        # is not a failure. No input but `push` is read first.
+        if [ "${SCARAB_FORK_PR-}" != false ]; then
+          echo "scarab: not pushed: this is a fork pull request's Run, or a Run that may not use the registry credential"
+          exit 0
+        fi
         case "$push" in
           true) ;;
-          false)
-            echo "scarab: push is false; nothing is pushed"
-            exit 0
-            ;;
           *) fail "push must be true or false, not $push" ;;
         esac
         # Each layout's digest comes from its build's result. Without
