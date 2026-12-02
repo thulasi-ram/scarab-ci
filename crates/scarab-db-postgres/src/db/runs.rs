@@ -75,16 +75,24 @@ impl RunStore for PostgresDb {
         handle: &str,
         teardown: &OutboxMessage,
     ) -> Result<bool, DbError> {
-        // The row's lock orders this with an ending's retire: this sees
-        // `torn-down` and owes the teardown, or goes first and the ending's
-        // teardown reads the handle (see the port).
+        // The run row first, FOR SHARE, as every writer that ends a Run
+        // locks it (ADR-0087's order: run, then its rows): an ending that
+        // commits first is seen here as a terminal Run, and one that
+        // commits after waits for this write and its teardown then reads
+        // the handle (see the port).
         let mut tx = self.begin_maybe_fenced(leader).await?;
-        let row = sqlx::query(
+        let run_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM runs WHERE id = $1 FOR SHARE")
+                .bind(&run.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let status: Option<String> = sqlx::query_scalar(
             "UPDATE run_services
                 SET handle = $4,
                     updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE run_id = $1 AND take = $2 AND name = $3
-             RETURNING status, (SELECT status FROM runs WHERE id = $1) AS run_status",
+             RETURNING status",
         )
         .bind(&run.0)
         .bind(take)
@@ -93,13 +101,12 @@ impl RunStore for PostgresDb {
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
-        let Some(row) = row else {
+        let Some(status) = status else {
             tx.commit().await.map_err(db_err)?;
             return Ok(false);
         };
-        let service_live = ServiceStatus::from_str(&row.get::<String, _>("status"))
-            .is_some_and(|s| !s.is_terminal());
-        let run_live = match row.get::<Option<String>, _>("run_status") {
+        let service_live = ServiceStatus::from_str(&status).is_some_and(|s| !s.is_terminal());
+        let run_live = match run_status {
             Some(s) => !run_status_from_str(s)?.is_terminal(),
             None => false,
         };
