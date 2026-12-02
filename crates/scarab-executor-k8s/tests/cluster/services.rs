@@ -213,8 +213,8 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
 /// A shared service's Pod carries the operator's placement baseline and
 /// default resources on a real API server, and still becomes ready: the
 /// baseline's node selector (one the kind node matches), a toleration, a
-/// label and an annotation, and the default requests and limits on its
-/// container. The kind node has no taint to tolerate, and tainting the
+/// label and an annotation, and the default resources as requests only on
+/// its container. The kind node has no taint to tolerate, and tainting the
 /// stack's one node would stop every other Pod in it, so this proves what
 /// the API server admits and the Pod carries, not the scheduling on a
 /// tainted node.
@@ -275,7 +275,8 @@ async fn a_shared_service_pod_carries_the_placement_baseline() {
         "true"
     );
     let resources = spec.containers[0].resources.clone().unwrap_or_default();
-    assert_eq!(resources.limits.unwrap_or_default()["memory"].0, "64Mi");
+    assert_eq!(resources.requests.unwrap_or_default()["memory"].0, "64Mi");
+    assert_eq!(resources.limits, None, "requests only");
 
     exec.teardown_service(&h).await.expect("tear down the db");
 }

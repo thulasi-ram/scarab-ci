@@ -34,6 +34,22 @@ pub(crate) fn step_container_resources(
     (cpu.is_some() || mem.is_some()).then(|| resource_requirements(cpu, mem))
 }
 
+/// A shared service's `service` container resources (git-bug a61acc9): the
+/// operator's `default_resources` as requests only, with no limits, so the
+/// scheduler counts the service and places it, and a database that needs
+/// more memory than a step's default is not OOM-killed. A service sets no
+/// `resources` of its own. `None` when the operator sets no axis.
+pub(crate) fn service_container_resources(
+    defaults: &scarab_pipeline::Resources,
+) -> Option<ResourceRequirements> {
+    let ResourceRequirements { requests, .. } =
+        step_container_resources(&scarab_pipeline::Resources::default(), defaults)?;
+    Some(ResourceRequirements {
+        requests,
+        ..Default::default()
+    })
+}
+
 /// `ResourceRequirements` with a CPU request, an optional CPU limit, and a
 /// memory request and limit: the three fields a require-resource-limits
 /// admission policy checks (`requests.cpu`, `requests.memory`,

@@ -56,10 +56,29 @@ impl PlacementConfig {
 
     /// What the server warns about when it loads the config: an
     /// `author_overlay` entry that covers reserved keys (it has no effect),
-    /// and `default_resources` that sets one axis only.
+    /// `default_resources` that sets one axis only, and more than one
+    /// `default: true` profile (only the first is applied).
     pub fn warnings(&self) -> Vec<String> {
         let mut out = self.author_overlay.warnings();
         out.extend(self.resource_warnings());
+        let defaults: Vec<&str> = self
+            .profiles
+            .iter()
+            .filter(|p| p.default)
+            .map(|p| p.name.as_str())
+            .collect();
+        if defaults.len() > 1 {
+            out.push(format!(
+                "placement config: profiles {} are all marked `default: true`; a Step that \
+                 names no profile, and a shared service's Pod, get only the first, `{}`",
+                defaults
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                defaults[0]
+            ));
+        }
         out
     }
 
@@ -119,6 +138,13 @@ impl PlacementConfig {
             "step `{step}` names placement profile `{name}`, which is not in the operator's \
              placement config"
         )
+    }
+
+    /// The profile a Step that names none gets, and a shared service's Pod
+    /// (ADR-0055 §B): the first profile marked `default: true`. `validate`
+    /// keeps a `registry_auth_only` profile from being it.
+    pub(crate) fn default_profile(&self) -> Option<&scarab_pipeline::PlacementProfile> {
+        scarab_pipeline::default_profile(&self.profiles)
     }
 
     pub(crate) fn profile(&self, name: &str) -> Option<&scarab_pipeline::PlacementProfile> {
@@ -338,6 +364,27 @@ mod tests {
         );
         assert!(with(Some(500), Some(1024)).warnings().is_empty());
         assert!(with(None, None).warnings().is_empty());
+    }
+
+    /// Two `default: true` profiles: the first is applied, and the server
+    /// says so when it loads the config.
+    #[test]
+    fn two_default_profiles_are_warned_about() {
+        let parsed: PlacementConfig = serde_json::from_value(serde_json::json!({
+            "profiles": [
+                { "name": "a", "default": true },
+                { "name": "b", "default": true }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(parsed.default_profile().map(|p| p.name.as_str()), Some("a"));
+        let warnings = parsed.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("only the first, `a`"),
+            "{}",
+            warnings[0]
+        );
     }
 
     /// A profile that carries a registry credential cannot be the default:

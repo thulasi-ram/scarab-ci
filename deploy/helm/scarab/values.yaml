@@ -172,7 +172,7 @@ scarab:
   # `tolerations` are added to the baseline's. A `tolerations:` placed
   # directly under `baseline:` would be dropped silently; the chart refuses it.
   #
-  #   baseline:              # merged onto EVERY step Pod
+  #   baseline:              # merged onto EVERY step Pod and shared service Pod
   #     spec:
   #       tolerations:
   #         - key: dedicated
@@ -182,9 +182,15 @@ scarab:
   #       nodeSelector:
   #         pool: ci
   #   default_resources:     # applied when a step requests none; a step's own
-  #     cpu_millis: 500      # `resources` wins per field
-  #     memory_mib: 1024
+  #     cpu_millis: 500      # `resources` wins per field. A shared service Pod
+  #     memory_mib: 1024     # gets them as requests only, with no limits
   #   profiles:              # named; a step selects with `placement_profiles: [big]`
+  #     - name: base         # `default: true`: a step that names no profile,
+  #       default: true      # and a shared service Pod, get this one
+  #       k8s:
+  #         spec:
+  #           nodeSelector:
+  #             kubernetes.io/arch: amd64
   #     - name: big
   #       k8s:
   #         spec:

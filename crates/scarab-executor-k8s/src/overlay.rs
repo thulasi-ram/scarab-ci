@@ -8,14 +8,15 @@ use crate::names::{
     WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
 };
 use crate::placement::{registry_auth_only_applies, PlacementConfig};
-use crate::resources::step_container_resources;
+use crate::resources::{service_container_resources, step_container_resources};
 use crate::strategic_merge::{strategic_merge, MergeAt};
 use k8s_openapi::api::core::v1::Pod;
 use scarab_engine::{ExecError, StepSpec};
 
 /// Apply the operator placement config + the step's requested placement to a
 /// freshly built Pod (ADR-0055). Layer order (later wins): **baseline** → each
-/// named **PlacementProfile** (in listed order) → the governed **`k8s_overlay`**.
+/// named **PlacementProfile** (in listed order; the `default: true` profile
+/// when the step names none) → the governed **`k8s_overlay`**.
 /// Container resources are applied to the step container from the step's
 /// `resources`, falling back per-field to the baseline default. Each layer is
 /// strategic-merged onto the Pod in turn (see [`strategic_merge`]): objects merge,
@@ -67,7 +68,18 @@ pub(crate) fn apply_placement(
     if let Some(base) = &placement.baseline {
         layers.push(("the placement baseline".to_string(), base, false));
     }
-    for name in &spec.placement_profiles {
+    // A Step that names no profile gets the operator's `default: true`
+    // profile, if there is one (ADR-0055 §C).
+    let named: Vec<&str> = if spec.placement_profiles.is_empty() {
+        placement
+            .default_profile()
+            .map(|p| p.name.as_str())
+            .into_iter()
+            .collect()
+    } else {
+        spec.placement_profiles.iter().map(String::as_str).collect()
+    };
+    for name in named {
         // Not the author's fault once Run creation checked the name: the
         // operator removed the profile after the Run was created, or two
         // replicas hold different config during a roll, which a retry covers.
@@ -141,43 +153,47 @@ pub(crate) fn host_network_refusal(pod: &Pod, uses: &[String]) -> Option<String>
 
 /// Apply the operator layers to a shared service's Pod (ADR-0058), as
 /// [`apply_placement`] does to a step Pod (git-bug a61acc9): the operator's
-/// `default_resources` on the `service` container, then the placement
-/// baseline, merged and checked as for a step Pod. Without them a service
-/// Pod on a cluster whose nodes are all tainted never schedules.
+/// `default_resources` on the `service` container as requests only
+/// ([`service_container_resources`]), then the placement baseline and the
+/// `default: true` profile, each merged and checked as for a step Pod.
+/// Without them a service Pod on a cluster whose nodes are all tainted
+/// never schedules.
 ///
 /// A service names no placement profile, and has no `k8s_overlay` and no
-/// `resources` of its own, so the baseline and the default resources are
-/// the only layers. Two parts of the baseline are left out
-/// ([`service_baseline`]):
+/// `resources` of its own, so these are the only layers. Some parts of each
+/// layer are left out ([`service_layer`]):
 ///
 /// - `serviceAccountName`, `serviceAccount` and
 ///   `automountServiceAccountToken`. The service runs an image the Pipeline
 ///   names (`postgres:16`), and needs no Kubernetes or cloud identity. A
 ///   webhook such as EKS's IRSA or Pod Identity gives a Pod the cloud role
 ///   of its ServiceAccount whether or not the token is mounted, so a
-///   baseline ServiceAccount with a role would give that role to the
+///   layer's ServiceAccount with a role would give that role to the
 ///   service image. The Pod runs under the namespace's `default`
 ///   ServiceAccount, which places it the same way: scheduling does not
 ///   read the ServiceAccount. An image pull secret the operator needs goes
-///   in the baseline's `imagePullSecrets`, which the service Pod gets.
-/// - the baseline's `spec.containers` entries named `step`: they change the
-///   step container, which a service Pod does not have. Merged, they would
-///   add a container with no image.
+///   in the layer's `imagePullSecrets`, which the service Pod gets.
+/// - `restartPolicy`: a step Pod runs once, a service runs until its Run
+///   ends, so the service Pod keeps the `Always` it was built with.
+/// - the `spec.containers` entries named `step`: they change the step
+///   container, which a service Pod does not have. Merged, they would add a
+///   container with no image.
 ///
-/// Refused, as an error of the operator's config (never the author's): a
-/// baseline that changes what [`ScarabOwned`] holds, the Pod's name or
-/// namespace, or one of its labels (its Service and NetworkPolicy select the
-/// Pod by them, and a launch adopts a Pod by them); and one that sets
-/// `hostNetwork: true`, which puts the Pod outside its NetworkPolicy.
+/// Refused ([`service_pod_kept`]): a layer that changes what
+/// [`ScarabOwned`] holds, the Pod's name or namespace, one of its labels or
+/// a `scarab.io/` label it was not built with (its Service and
+/// NetworkPolicy select the Pod by them, and a launch and a teardown find
+/// the Pod by them); one that sets `hostNetwork: true`, which puts the Pod
+/// outside its NetworkPolicy; and one that sets `activeDeadlineSeconds` or
+/// `readinessGates`, which stop a long-lived service or keep it from being
+/// ready. Each is the operator's config, which no retry changes: the
+/// launch refuses the service with the reason, and the service fails at
+/// once.
 pub(crate) fn apply_service_placement(
     mut pod: Pod,
     placement: &PlacementConfig,
 ) -> Result<Pod, PlacementError> {
-    let defaults = step_container_resources(
-        &scarab_pipeline::Resources::default(),
-        &placement.default_resources,
-    );
-    if let Some(resources) = defaults {
+    if let Some(resources) = service_container_resources(&placement.default_resources) {
         if let Some(c) = pod.spec.as_mut().and_then(|s| {
             s.containers
                 .iter_mut()
@@ -186,31 +202,37 @@ pub(crate) fn apply_service_placement(
             c.resources = Some(resources);
         }
     }
-    let Some(baseline) = placement.baseline.as_ref().and_then(service_baseline) else {
+    let mut layers: Vec<(String, serde_json::Value)> = Vec::new();
+    if let Some(base) = placement.baseline.as_ref().and_then(service_layer) {
+        layers.push(("the placement baseline".to_string(), base));
+    }
+    if let Some(profile) = placement.default_profile() {
+        if let Some(k8s) = profile.k8s.as_ref().and_then(service_layer) {
+            layers.push((format!("placement_profile `{}`", profile.name), k8s));
+        }
+    }
+    if layers.is_empty() {
         return Ok(pod);
-    };
+    }
     let built_meta = pod.metadata.clone();
     let mut pod_value = serde_json::to_value(&pod).map_err(|e| format!("pod encode: {e}"))?;
     let built = ScarabOwned::of(&pod_value);
-    let placed = merge_layer(
-        &mut pod_value,
-        &built,
-        "the placement baseline",
-        &baseline,
-        None,
-    )?;
-    service_pod_kept(&built_meta, &placed)?;
-    Ok(placed)
+    for (source, layer) in &layers {
+        pod = merge_layer(&mut pod_value, &built, source, layer, None)?;
+        service_pod_kept(source, &built_meta, &pod)?;
+    }
+    Ok(pod)
 }
 
-/// The placement baseline as a shared service's Pod gets it
-/// ([`apply_service_placement`]): without the ServiceAccount fields and the
-/// entries for the `step` container. `None` when there is nothing to merge.
-fn service_baseline(baseline: &serde_json::Value) -> Option<serde_json::Value> {
-    if baseline.is_null() {
+/// An operator layer as a shared service's Pod gets it
+/// ([`apply_service_placement`]): without the ServiceAccount fields,
+/// `restartPolicy` and the entries for the `step` container. `None` when
+/// there is nothing to merge.
+fn service_layer(layer: &serde_json::Value) -> Option<serde_json::Value> {
+    if layer.is_null() {
         return None;
     }
-    let mut layer = baseline.clone();
+    let mut layer = layer.clone();
     if let Some(spec) = layer
         .get_mut("spec")
         .and_then(serde_json::Value::as_object_mut)
@@ -219,6 +241,7 @@ fn service_baseline(baseline: &serde_json::Value) -> Option<serde_json::Value> {
             "serviceAccountName",
             "serviceAccount",
             "automountServiceAccountToken",
+            "restartPolicy",
         ] {
             spec.remove(key);
         }
@@ -237,46 +260,68 @@ fn service_baseline(baseline: &serde_json::Value) -> Option<serde_json::Value> {
     Some(layer)
 }
 
-/// Refuse a shared service's Pod whose baseline changed what its Service,
-/// NetworkPolicy and launch rely on: its name, namespace and labels as
-/// built, and the Pod network (see [`apply_service_placement`]).
+/// The label prefix Scarab selects and finds its objects by. A layer may not
+/// add a label under it to a shared service's Pod: `scarab.io/service`, for
+/// one, would make an older binary's Service select the Pod, and a teardown
+/// read the wrong service off it.
+const SCARAB_LABEL_PREFIX: &str = "scarab.io/";
+
+/// Refuse a shared service's Pod whose layer `source` changed what its
+/// Service, NetworkPolicy, launch and teardown rely on, or what a
+/// long-lived service needs (see [`apply_service_placement`]).
 fn service_pod_kept(
+    source: &str,
     built: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta,
     placed: &Pod,
 ) -> Result<(), String> {
     if placed.metadata.name != built.name || placed.metadata.namespace != built.namespace {
-        return Err(
-            "the placement baseline sets `metadata.name` or `metadata.namespace`; \
-                    Scarab names a shared service's Pod, and a placement layer may not change \
-                    it"
-            .to_string(),
-        );
+        return Err(format!(
+            "{source} sets `metadata.name` or `metadata.namespace`; Scarab names a shared \
+             service's Pod, and a placement layer may not change it"
+        ));
     }
     let labels = placed.metadata.labels.clone().unwrap_or_default();
-    for (key, value) in built.labels.iter().flatten() {
+    let built_labels = built.labels.clone().unwrap_or_default();
+    for (key, value) in &built_labels {
         if labels.get(key) != Some(value) {
             return Err(format!(
-                "the placement baseline removes or changes label `{key}` on a shared \
-                 service's Pod; the service's Service and NetworkPolicy select the Pod by its \
-                 labels, so a placement layer may not change one"
+                "{source} removes or changes label `{key}` on a shared service's Pod; the \
+                 service's Service and NetworkPolicy select the Pod by its labels, so a \
+                 placement layer may not change one"
             ));
         }
     }
-    let spec = placed.spec.as_ref();
-    if spec.and_then(|s| s.host_network) == Some(true) {
-        return Err(
-            "the placement baseline sets `hostNetwork: true`; a shared service's Pod on the \
-             host network is outside its NetworkPolicy, so Pods of other Runs could reach it. \
-             Remove `hostNetwork` from the placement baseline"
-                .to_string(),
-        );
+    if let Some(key) = labels
+        .keys()
+        .find(|k| k.starts_with(SCARAB_LABEL_PREFIX) && !built_labels.contains_key(*k))
+    {
+        return Err(format!(
+            "{source} adds label `{key}` to a shared service's Pod; Scarab selects and finds \
+             its Pods by the `{SCARAB_LABEL_PREFIX}` labels, so a placement layer may not add \
+             one"
+        ));
     }
-    if spec.and_then(|s| s.automount_service_account_token) != Some(false) {
-        return Err(
-            "the placement baseline changes `automountServiceAccountToken` on a shared \
-             service's Pod; the service gets no API token"
-                .to_string(),
-        );
+    let Some(spec) = placed.spec.as_ref() else {
+        return Ok(());
+    };
+    if spec.host_network == Some(true) {
+        return Err(format!(
+            "{source} sets `hostNetwork: true`; a shared service's Pod on the host network is \
+             outside its NetworkPolicy, so Pods of other Runs could reach it. Remove \
+             `hostNetwork` from {source}"
+        ));
+    }
+    if spec.active_deadline_seconds.is_some() {
+        return Err(format!(
+            "{source} sets `activeDeadlineSeconds`; a shared service's Pod runs until its Run \
+             ends, and the deadline would stop it while Steps use it"
+        ));
+    }
+    if spec.readiness_gates.as_ref().is_some_and(|g| !g.is_empty()) {
+        return Err(format!(
+            "{source} sets `readinessGates`; a shared service is ready when its readiness \
+             probe passes, and a gate nothing sets would keep it from being ready"
+        ));
     }
     Ok(())
 }
@@ -1838,6 +1883,7 @@ mod tests {
                     "nodeSelector": {"workload-type": "ci"},
                     "serviceAccountName": "ci-runner",
                     "automountServiceAccountToken": true,
+                    "restartPolicy": "Never",
                     "imagePullSecrets": [{"name": "mirror"}],
                     "containers": [{"name": "step", "env": [{"name": "X", "value": "1"}]}]
                 }
@@ -1846,6 +1892,23 @@ mod tests {
                 cpu_millis: Some(500),
                 memory_mib: Some(1024),
             },
+            profiles: vec![
+                scarab_pipeline::PlacementProfile {
+                    name: "amd64".into(),
+                    default: true,
+                    k8s: Some(serde_json::json!({"spec": {
+                        "nodeSelector": {"kubernetes.io/arch": "amd64"},
+                        "serviceAccountName": "pusher"
+                    }})),
+                    registry_auth_only: false,
+                },
+                scarab_pipeline::PlacementProfile {
+                    name: "gpu".into(),
+                    default: false,
+                    k8s: Some(serde_json::json!({"spec": {"nodeSelector": {"gpu": "a100"}}})),
+                    registry_auth_only: false,
+                },
+            ],
             ..Default::default()
         }
     }
@@ -1859,15 +1922,18 @@ mod tests {
         }
     }
 
-    /// A shared service's Pod gets the operator's baseline and default
-    /// resources, as a step Pod does, and keeps what Scarab built: its
-    /// labels, its one `service` container with its security context, and
-    /// no API token. It gets no ServiceAccount from the baseline, and no
-    /// change the baseline makes to the step container.
+    /// A shared service's Pod gets the operator's baseline, the default
+    /// profile and the default resources as requests, and keeps what Scarab
+    /// built: its labels, its one `service` container with its security
+    /// context, its `Always` restart policy and no API token. It gets no
+    /// ServiceAccount from either layer, no limits, and no change a layer
+    /// makes to the step container.
     /// Kills: a service Pod created without the baseline, which never
-    /// schedules on a cluster whose nodes are all tainted, and has no
-    /// resource limits (git-bug a61acc9); and one that runs the service
-    /// image under the baseline's ServiceAccount.
+    /// schedules on a cluster whose nodes are all tainted (git-bug a61acc9);
+    /// one that runs the service image under a layer's ServiceAccount; one
+    /// whose memory limit is a step's default, which OOM-kills a database
+    /// that needs more; and one the baseline's `restartPolicy: Never` stops
+    /// for good when its container exits.
     #[test]
     fn a_service_pod_gets_the_baseline_and_default_resources_and_keeps_its_own() {
         use crate::pod::services::build_service_pod;
@@ -1884,7 +1950,17 @@ mod tests {
                     && t.value.as_deref() == Some("ci")),
             "{tolerations:?}"
         );
-        assert_eq!(ps.node_selector.unwrap()["workload-type"], "ci");
+        let selector = ps.node_selector.unwrap();
+        assert_eq!(selector["workload-type"], "ci");
+        assert_eq!(
+            selector["kubernetes.io/arch"], "amd64",
+            "the default profile"
+        );
+        assert!(
+            !selector.contains_key("gpu"),
+            "a profile that is not the default"
+        );
+        assert_eq!(ps.restart_policy.as_deref(), Some("Always"));
         assert_eq!(ps.image_pull_secrets.unwrap()[0].name.as_str(), "mirror");
         let annotations = placed.metadata.annotations.clone().unwrap();
         assert_eq!(annotations["karpenter.sh/do-not-disrupt"], "true");
@@ -1902,7 +1978,8 @@ mod tests {
         let service = &ps.containers[0];
         let resources = service.resources.clone().expect("default resources");
         assert_eq!(resources.requests.as_ref().unwrap()["cpu"].0, "500m");
-        assert_eq!(resources.limits.as_ref().unwrap()["memory"].0, "1024Mi");
+        assert_eq!(resources.requests.as_ref().unwrap()["memory"].0, "1024Mi");
+        assert_eq!(resources.limits, None, "requests only");
         let built_container = &built.spec.as_ref().unwrap().containers[0];
         assert_eq!(service.security_context, built_container.security_context);
         assert_eq!(service.env, built_container.env);
@@ -1912,13 +1989,16 @@ mod tests {
         );
     }
 
-    /// The operator's baseline may not change what a shared service's
-    /// Service and NetworkPolicy select its Pod by, nor put the Pod on the
-    /// host network, outside its NetworkPolicy, nor change the `service`
-    /// container. Each is refused as the operator's config, not the
-    /// author's: a launch error, never a `Refused` of the Step.
+    /// The operator's baseline or default profile may not change what a
+    /// shared service's Service and NetworkPolicy select its Pod by, add a
+    /// `scarab.io/` label, put the Pod on the host network, outside its
+    /// NetworkPolicy, change the `service` container, or set a deadline or a
+    /// readiness gate on it. Each is refused with the reason and the layer,
+    /// as `Refused`, which fails the service at once.
     /// Kills: a baseline label that moved the service Pod out of its
-    /// Service's selector, or into another Run's.
+    /// Service's selector, or into another Run's; and an added
+    /// `scarab.io/service`, which makes a teardown read the wrong service
+    /// off the Pod.
     #[test]
     fn a_baseline_may_not_change_a_service_pods_labels_or_network() {
         use crate::pod::services::build_service_pod;
@@ -1928,13 +2008,10 @@ mod tests {
                 ..Default::default()
             };
             let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
-            let err = super::apply_service_placement(built, &placement).unwrap_err();
-            assert!(!err.authored, "{err}");
-            let text = err.to_string();
-            assert!(
-                matches!(err.into_exec_error(), ExecError::Launch(_)),
-                "a launch error: {text}"
-            );
+            let text = super::apply_service_placement(built, &placement)
+                .unwrap_err()
+                .to_string();
+            assert!(text.starts_with("the placement baseline "), "{text}");
             text
         };
         for (baseline, names) in [
@@ -1964,9 +2041,64 @@ mod tests {
                 ]}}),
                 "container `service`",
             ),
+            (
+                serde_json::json!({"metadata": {"labels": {"scarab.io/service": "other"}}}),
+                "adds label `scarab.io/service`",
+            ),
+            (
+                serde_json::json!({"spec": {"activeDeadlineSeconds": 3600}}),
+                "activeDeadlineSeconds",
+            ),
+            (
+                serde_json::json!({"spec": {"readinessGates": [
+                    {"conditionType": "example.com/ready"}
+                ]}}),
+                "readinessGates",
+            ),
         ] {
             let err = refusal(baseline.clone());
             assert!(err.contains(names), "{baseline}: {err}");
         }
+
+        // The default profile is checked as the baseline is, and named.
+        let placement = PlacementConfig {
+            profiles: vec![scarab_pipeline::PlacementProfile {
+                name: "base".into(),
+                default: true,
+                k8s: Some(serde_json::json!({"spec": {"hostNetwork": true}})),
+                registry_auth_only: false,
+            }],
+            ..Default::default()
+        };
+        let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
+        let err = super::apply_service_placement(built, &placement)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("placement_profile `base` sets `hostNetwork: true`"),
+            "{err}"
+        );
+    }
+
+    /// A Step that names no placement profile gets the operator's
+    /// `default: true` profile after the baseline (ADR-0055 §C); a Step
+    /// that names profiles gets those and not the default.
+    /// Kills: the `default` flag read by nothing, so a Step with no
+    /// `placement_profiles` landed on the baseline only.
+    #[test]
+    fn a_step_that_names_no_profile_gets_the_default_profile() {
+        let placement = tainted_pool_placement();
+        let selector = |profiles: &[&str]| {
+            let mut spec = busybox();
+            spec.placement_profiles = profiles.iter().map(|p| p.to_string()).collect();
+            let pod = apply_placement(pod_for(&spec), "build", &spec, &placement).expect("placed");
+            pod.spec.unwrap().node_selector.unwrap_or_default()
+        };
+        let default = selector(&[]);
+        assert_eq!(default["workload-type"], "ci");
+        assert_eq!(default["kubernetes.io/arch"], "amd64");
+        let named = selector(&["gpu"]);
+        assert_eq!(named["gpu"], "a100");
+        assert!(!named.contains_key("kubernetes.io/arch"), "{named:?}");
     }
 }

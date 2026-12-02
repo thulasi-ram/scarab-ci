@@ -921,16 +921,16 @@ impl Executor for K8sExecutor {
         // single-namespace executor (see `service_resource_name`), and a Step
         // of the prior Take never reaches the fresh Take's instance (git-bug
         // 4f40f09). All three have one name, the handle.
-        // The operator's placement baseline and default resources, as a
-        // step Pod gets them (git-bug a61acc9). A refusal is the operator's
-        // config, never the author's: a launch error, which the scheduler
-        // retries until the service's readiness deadline fails it, as it
-        // retries an unknown profile on a step.
+        // The operator's placement baseline, default profile and default
+        // resources, as a step Pod gets them (git-bug a61acc9). A layer the
+        // service Pod may not take is the operator's config, which no retry
+        // changes: the service's `Refused`, which fails it at once with the
+        // reason.
         let pod = apply_service_placement(
             build_service_pod(&run.0, name, take, &self.namespace, spec),
             &self.placement,
         )
-        .map_err(PlacementError::into_exec_error)?;
+        .map_err(|e| ExecError::Refused(e.to_string()))?;
         let handle = pod.metadata.name.clone().unwrap_or_default();
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
@@ -1310,11 +1310,10 @@ mod tests {
     }
 
     /// A shared service's launch places its Pod before it reaches the
-    /// cluster, and a baseline the service Pod may not take fails the
-    /// launch as a launch error with the reason, which the scheduler
-    /// bounds by the service's readiness deadline. This executor has no
-    /// client, so a launch that skipped the placement would answer
-    /// `Unavailable`.
+    /// cluster, and a baseline the service Pod may not take refuses the
+    /// launch with the reason, which fails the service at once. This
+    /// executor has no client, so a launch that skipped the placement
+    /// would answer `Unavailable`.
     /// Kills: a service Pod created without the operator's placement
     /// (git-bug a61acc9).
     #[tokio::test]
@@ -1334,8 +1333,8 @@ mod tests {
             .launch_service(&RunId("run-1".into()), 1, "db", &service)
             .await
         {
-            Err(ExecError::Launch(m)) => assert!(m.contains("`scarab.io/run`"), "{m}"),
-            other => panic!("expected the placement's launch error: {other:?}"),
+            Err(ExecError::Refused(m)) => assert!(m.contains("`scarab.io/run`"), "{m}"),
+            other => panic!("expected the placement's refusal: {other:?}"),
         }
     }
 }
