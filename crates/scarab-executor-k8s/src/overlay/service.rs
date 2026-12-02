@@ -32,20 +32,28 @@ use k8s_openapi::api::core::v1::Pod;
 ///   in the layer's `imagePullSecrets`, which the service Pod gets.
 /// - `restartPolicy`: a step Pod runs once, a service runs until its Run
 ///   ends, so the service Pod keeps the `Always` it was built with.
+/// - `activeDeadlineSeconds`, which would stop the service while Steps use
+///   it, and `readinessGates`: the service is ready when its readiness
+///   probe passes, and a gate nothing sets would keep it from being ready.
+///   A baseline may set both for step Pods.
+/// - a `scarab.io/` label the service Pod was not built with. Its Service
+///   and NetworkPolicy select the Pod by those labels, and a launch and a
+///   teardown find it by them: `scarab.io/service`, for one, would make an
+///   older binary's Service select the Pod, and a teardown read the wrong
+///   service off it. A label the Pod was built with stays in the layer, so
+///   a change to it is refused below.
 /// - the `spec.containers` entries named `step`: they change the step
 ///   container, which a service Pod does not have. Merged, they would add a
 ///   container with no image.
 ///
-/// Refused ([`service_pod_kept`]): a layer that changes what
-/// [`ScarabOwned`] holds, the Pod's name or namespace, one of its labels or
-/// a `scarab.io/` label it was not built with (its Service and
-/// NetworkPolicy select the Pod by them, and a launch and a teardown find
-/// the Pod by them); one that sets `hostNetwork: true`, which puts the Pod
-/// outside its NetworkPolicy; and one that sets `activeDeadlineSeconds` or
-/// `readinessGates`, which stop a long-lived service or keep it from being
-/// ready. Each is the operator's config, which no retry changes: the
-/// launch refuses the service with the reason, and the service fails at
-/// once.
+/// Left out rather than refused, so a layer that is valid for step Pods
+/// does not fail every shared service. Refused ([`service_pod_kept`]): a
+/// layer that changes what [`ScarabOwned`] holds, the Pod's name or
+/// namespace, or one of the labels it was built with; and one that sets
+/// `hostNetwork: true`, which puts the Pod outside its NetworkPolicy (a
+/// step Pod that uses a service refuses it too). Each is the operator's
+/// config, which no retry changes: the launch refuses the service with the
+/// reason, and the service fails at once.
 pub(crate) fn apply_service_placement(
     mut pod: Pod,
     placement: &PlacementConfig,
@@ -59,6 +67,9 @@ pub(crate) fn apply_service_placement(
             c.resources = Some(resources);
         }
     }
+    let built_meta = pod.metadata.clone();
+    let built_labels = built_meta.labels.clone().unwrap_or_default();
+    let service_layer = |layer: &serde_json::Value| service_layer(layer, &built_labels);
     let mut layers: Vec<(String, serde_json::Value)> = Vec::new();
     if let Some(base) = placement.baseline.as_ref().and_then(service_layer) {
         layers.push(("the placement baseline".to_string(), base));
@@ -71,7 +82,6 @@ pub(crate) fn apply_service_placement(
     if layers.is_empty() {
         return Ok(pod);
     }
-    let built_meta = pod.metadata.clone();
     let mut pod_value = serde_json::to_value(&pod).map_err(|e| format!("pod encode: {e}"))?;
     let built = ScarabOwned::of(&pod_value);
     for (source, layer) in &layers {
@@ -83,13 +93,23 @@ pub(crate) fn apply_service_placement(
 
 /// An operator layer as a shared service's Pod gets it
 /// ([`apply_service_placement`]): without the ServiceAccount fields,
-/// `restartPolicy` and the entries for the `step` container. `None` when
-/// there is nothing to merge.
-fn service_layer(layer: &serde_json::Value) -> Option<serde_json::Value> {
+/// `restartPolicy`, `activeDeadlineSeconds`, `readinessGates`, the
+/// `scarab.io/` labels not in `built_labels`, and the entries for the
+/// `step` container. `None` when there is nothing to merge.
+fn service_layer(
+    layer: &serde_json::Value,
+    built_labels: &std::collections::BTreeMap<String, String>,
+) -> Option<serde_json::Value> {
     if layer.is_null() {
         return None;
     }
     let mut layer = layer.clone();
+    if let Some(labels) = layer
+        .pointer_mut("/metadata/labels")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        labels.retain(|k, _| !k.starts_with(SCARAB_LABEL_PREFIX) || built_labels.contains_key(k));
+    }
     if let Some(spec) = layer
         .get_mut("spec")
         .and_then(serde_json::Value::as_object_mut)
@@ -99,6 +119,8 @@ fn service_layer(layer: &serde_json::Value) -> Option<serde_json::Value> {
             "serviceAccount",
             "automountServiceAccountToken",
             "restartPolicy",
+            "activeDeadlineSeconds",
+            "readinessGates",
         ] {
             spec.remove(key);
         }
@@ -117,15 +139,14 @@ fn service_layer(layer: &serde_json::Value) -> Option<serde_json::Value> {
     Some(layer)
 }
 
-/// The label prefix Scarab selects and finds its objects by. A layer may not
-/// add a label under it to a shared service's Pod: `scarab.io/service`, for
-/// one, would make an older binary's Service select the Pod, and a teardown
-/// read the wrong service off it.
+/// The label prefix Scarab selects and finds its objects by. A layer's
+/// label under it that a shared service's Pod was not built with is left
+/// out ([`service_layer`]).
 const SCARAB_LABEL_PREFIX: &str = "scarab.io/";
 
 /// Refuse a shared service's Pod whose layer `source` changed what its
-/// Service, NetworkPolicy, launch and teardown rely on, or what a
-/// long-lived service needs (see [`apply_service_placement`]).
+/// Service, NetworkPolicy, launch and teardown rely on (see
+/// [`apply_service_placement`]).
 fn service_pod_kept(
     source: &str,
     built: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta,
@@ -148,16 +169,6 @@ fn service_pod_kept(
             ));
         }
     }
-    if let Some(key) = labels
-        .keys()
-        .find(|k| k.starts_with(SCARAB_LABEL_PREFIX) && !built_labels.contains_key(*k))
-    {
-        return Err(format!(
-            "{source} adds label `{key}` to a shared service's Pod; Scarab selects and finds \
-             its Pods by the `{SCARAB_LABEL_PREFIX}` labels, so a placement layer may not add \
-             one"
-        ));
-    }
     let Some(spec) = placed.spec.as_ref() else {
         return Ok(());
     };
@@ -166,18 +177,6 @@ fn service_pod_kept(
             "{source} sets `hostNetwork: true`; a shared service's Pod on the host network is \
              outside its NetworkPolicy, so Pods of other Runs could reach it. Remove \
              `hostNetwork` from {source}"
-        ));
-    }
-    if spec.active_deadline_seconds.is_some() {
-        return Err(format!(
-            "{source} sets `activeDeadlineSeconds`; a shared service's Pod runs until its Run \
-             ends, and the deadline would stop it while Steps use it"
-        ));
-    }
-    if spec.readiness_gates.as_ref().is_some_and(|g| !g.is_empty()) {
-        return Err(format!(
-            "{source} sets `readinessGates`; a shared service is ready when its readiness \
-             probe passes, and a gate nothing sets would keep it from being ready"
         ));
     }
     Ok(())
@@ -311,15 +310,12 @@ mod tests {
     }
 
     /// The operator's baseline or default profile may not change what a
-    /// shared service's Service and NetworkPolicy select its Pod by, add a
-    /// `scarab.io/` label, put the Pod on the host network, outside its
-    /// NetworkPolicy, change the `service` container, or set a deadline or a
-    /// readiness gate on it. Each is refused with the reason and the layer,
+    /// shared service's Service and NetworkPolicy select its Pod by, put
+    /// the Pod on the host network, outside its NetworkPolicy, or change the
+    /// `service` container. Each is refused with the reason and the layer,
     /// as `Refused`, which fails the service at once.
     /// Kills: a baseline label that moved the service Pod out of its
-    /// Service's selector, or into another Run's; and an added
-    /// `scarab.io/service`, which makes a teardown read the wrong service
-    /// off the Pod.
+    /// Service's selector, or into another Run's.
     #[test]
     fn a_baseline_may_not_change_a_service_pods_labels_or_network() {
         use crate::pod::services::build_service_pod;
@@ -362,20 +358,6 @@ mod tests {
                 ]}}),
                 "container `service`",
             ),
-            (
-                serde_json::json!({"metadata": {"labels": {"scarab.io/service": "other"}}}),
-                "adds label `scarab.io/service`",
-            ),
-            (
-                serde_json::json!({"spec": {"activeDeadlineSeconds": 3600}}),
-                "activeDeadlineSeconds",
-            ),
-            (
-                serde_json::json!({"spec": {"readinessGates": [
-                    {"conditionType": "example.com/ready"}
-                ]}}),
-                "readinessGates",
-            ),
         ] {
             let err = refusal(baseline.clone());
             assert!(err.contains(names), "{baseline}: {err}");
@@ -399,5 +381,51 @@ mod tests {
             err.starts_with("placement_profile `base` sets `hostNetwork: true`"),
             "{err}"
         );
+    }
+
+    /// What a baseline valid for step Pods sets and a shared service's Pod
+    /// may not take is left out, and the rest of the layer applies: a
+    /// deadline, a readiness gate, and a `scarab.io/` label the Pod was not
+    /// built with. Empty `readinessGates` are accepted too.
+    /// Kills: a baseline with `activeDeadlineSeconds`, `readinessGates` or a
+    /// `scarab.io/` label that fails every shared service on upgrade; and
+    /// an added `scarab.io/service` that reaches the Pod, which makes a
+    /// teardown read the wrong service off it.
+    #[test]
+    fn a_service_pod_leaves_out_what_a_long_lived_pod_may_not_take() {
+        use crate::pod::services::build_service_pod;
+        for gates in [
+            serde_json::json!([{"conditionType": "example.com/ready"}]),
+            serde_json::json!([]),
+        ] {
+            let placement = PlacementConfig {
+                baseline: Some(serde_json::json!({
+                    "metadata": {"labels": {
+                        "team": "ci",
+                        "scarab.io/service": "other",
+                        "scarab.io/x": "1"
+                    }},
+                    "spec": {
+                        "activeDeadlineSeconds": 3600,
+                        "readinessGates": gates,
+                        "nodeSelector": {"workload-type": "ci"}
+                    }
+                })),
+                ..Default::default()
+            };
+            let built = build_service_pod("run-1", "db", 1, "ns", &postgres());
+            let placed = super::apply_service_placement(built.clone(), &placement)
+                .unwrap_or_else(|e| panic!("{gates}: {e}"));
+            let labels = placed.metadata.labels.clone().unwrap();
+            assert_eq!(labels, {
+                let mut want = built.metadata.labels.clone().unwrap();
+                want.insert("team".into(), "ci".into());
+                want
+            });
+            let ps = placed.spec.unwrap();
+            assert_eq!(ps.active_deadline_seconds, None);
+            assert_eq!(ps.readiness_gates, None);
+            assert_eq!(ps.node_selector.unwrap()["workload-type"], "ci");
+        }
     }
 }

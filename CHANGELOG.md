@@ -30,6 +30,13 @@ release.yml uses that version's section as the GitHub Release text. See
   service, should run with it. When more than one profile is marked, only the first applies, and the
   server warns about it when it loads the config. See
   [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
+- **The placement baseline and the default profile reach shared service Pods.** They reached
+  step Pods only (see the Bug Fixes entry for a61acc9). A baseline or default profile that sets
+  `hostNetwork: true` now fails every shared service: the service's launch is refused, and each
+  step that uses it fails. A Pod-level `securityContext.runAsUser` in the baseline or default
+  profile now applies to a shared service that sets neither `run_as_user` nor `run_as_root`, in
+  place of the user its image names, so an image that must start as its own user may fail to
+  start. Check both before you upgrade.
 
 ### Bug Fixes
 
@@ -44,10 +51,10 @@ release.yml uses that version's section as the GitHub Release text. See
   image runs under the namespace's `default` ServiceAccount, so it does not get a cloud role
   through it, and an image pull secret attached to the baseline's ServiceAccount is not used
   for the service image; put it in the baseline's `imagePullSecrets`. It keeps its
-  `restartPolicy: Always`. A baseline or default profile that changes the service Pod's name or
-  labels, adds a `scarab.io/` label, or sets `hostNetwork`, `activeDeadlineSeconds` or
-  `readinessGates` refuses the launch: the service fails at once, and each step that uses it
-  fails with the reason. See
+  `restartPolicy: Always`, and does not get the layers' `activeDeadlineSeconds`,
+  `readinessGates`, or a `scarab.io/` label it was not built with. A baseline or default profile
+  that changes the service Pod's name or its own labels, or sets `hostNetwork: true`, refuses
+  the launch: the service fails at once, and each step that uses it fails with the reason. See
   [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
 - **A step whose shared service failed says why.** The step failed with "shared service(s)
   `db` never became ready" whatever the cause. It now names the cause, as the Run page's

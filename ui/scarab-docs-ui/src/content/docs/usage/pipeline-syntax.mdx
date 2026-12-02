@@ -1542,6 +1542,10 @@ baseline applies to it too, for example `spec.securityContext.runAsUser`, and an
   the service Pod with the baseline's annotations. A pull secret the service image needs goes in
   the baseline's `imagePullSecrets`.
 - `restartPolicy`: the service Pod keeps `Always`, since it runs until its Run ends.
+- `activeDeadlineSeconds` and `readinessGates`: a deadline would stop the service while steps use
+  it, and a gate nothing sets would keep it from being ready.
+- a `scarab.io/` label the service Pod was not built with. Scarab selects and finds the Pod by
+  those labels.
 - the entries for the `step` container.
 
 The operator's `default_resources` become the `service` container's requests, with no limits: the
@@ -1549,9 +1553,9 @@ scheduler counts the service, and a database that needs more memory than a step'
 OOM-killed. A service sets no `resources:` of its own, so a cluster policy that requires limits
 refuses service Pods.
 
-A baseline or default profile that changes the service Pod's name or labels, adds a `scarab.io/`
-label, sets `hostNetwork: true`, or sets `activeDeadlineSeconds` or `readinessGates` refuses the
-service's launch. The service fails at once, and each step that uses it fails with the reason.
+A baseline or default profile that changes the service Pod's name or the labels it was built with,
+or sets `hostNetwork: true`, refuses the service's launch. The service fails at once, and each step
+that uses it fails with the reason.
 
 An operator marks a profile `registry_auth_only: true` when it grants push access to a registry
 (a ServiceAccount with a push role, an init container that logs in). Scarab applies such a profile
