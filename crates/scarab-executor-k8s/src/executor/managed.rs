@@ -40,8 +40,9 @@ pub struct ManagedObject {
     pub kind: ManagedKind,
     pub name: String,
     pub labels: std::collections::BTreeMap<String, String>,
-    /// A Pod in phase `Pending` or `Running` (or with no phase yet). Always
-    /// false for a Service or NetworkPolicy.
+    /// A Pod that may still run: not `Succeeded` or `Failed`, and not stuck
+    /// in deletion or on a lost node past the executor's bounds for those.
+    /// Always false for a Service or NetworkPolicy.
     pub active: bool,
     /// The object's `resourceVersion` as listed: a delete given it removes
     /// the object only while it is unchanged
@@ -82,6 +83,7 @@ impl K8sExecutor {
             params = params.continue_token(&token);
         }
         let err = |e: kube::Error| ExecError::Other(e.to_string());
+        let now = crate::status::unix_now_secs();
         let labels_of = |meta: &ObjectMeta| meta.labels.clone().unwrap_or_default();
         Ok(match kind {
             ManagedKind::Pod => {
@@ -99,10 +101,7 @@ impl K8sExecutor {
                             name: p.metadata.name.clone().unwrap_or_default(),
                             labels: labels_of(&p.metadata),
                             resource_version: p.metadata.resource_version.clone(),
-                            active: !matches!(
-                                p.status.as_ref().and_then(|s| s.phase.as_deref()),
-                                Some("Succeeded" | "Failed")
-                            ),
+                            active: crate::pod::services::pod_may_still_run(&p, now),
                         })
                         .collect(),
                 }

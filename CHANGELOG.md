@@ -70,7 +70,9 @@ release.yml uses that version's section as the GitHub Release text. See
   Running, and retries until none is, for up to 15 minutes after the Run ended (the longest step
   grace, 600 seconds, plus 5 minutes); this wait does not count against the teardown's 10
   failed tries. Past that, the Run's event log records a `TeardownAbandoned` event and the step
-  Pod sweep removes the Service once the Run is past its grace and no such Pod is left. The sweep also
+  Pod sweep removes the Service once the Run is past its grace and no such Pod is left. A Pod
+  stuck in deletion two minutes past its grace, or on a lost node (phase `Unknown`) for ten
+  minutes, no longer counts, so it cannot keep a Service forever. The sweep also
   deletes a Service only at the version it listed. Each Take of a Run now has its own Service,
   which selects only that Take's service Pod and whose NetworkPolicy admits only that Take's
   Steps: before, every Take shared one Service and a Rerun's launch took it over in place, so a

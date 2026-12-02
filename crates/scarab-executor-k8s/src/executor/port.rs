@@ -954,8 +954,9 @@ impl Executor for K8sExecutor {
                 }
                 None => Vec::new(),
             };
+            let now = unix_now_secs();
             for svc in &deletable {
-                if service_held(svc, &handle.0, &consumers) {
+                if service_held(svc, &handle.0, &consumers, now) {
                     kept = true;
                     continue;
                 }

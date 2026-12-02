@@ -256,6 +256,13 @@ pub async fn sweep_step_pods(
     let mut consumers: BTreeSet<(String, String)> = BTreeSet::new();
     let mut pods_listed = false;
     'kinds: for kind in ManagedKind::ALL {
+        if kind == ManagedKind::Service && !pods_listed {
+            tracing::warn!(
+                "step pod sweep: the Pod list did not finish (a list error, or more than \
+                 {MAX_PAGES} pages); every Service is kept this pass, since a Step that \
+                 uses one may be among the Pods not listed"
+            );
+        }
         let mut token: Option<String> = None;
         for _ in 0..MAX_PAGES {
             if report.deleted.len() >= DELETE_CAP {

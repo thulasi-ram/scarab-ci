@@ -219,7 +219,7 @@ pub(crate) fn service_object_names(run: &str, name: &str, take: Option<i64>) -> 
 /// still running after a Rerun (cancelled, in its termination grace) never
 /// reaches the next Take's fresh one (git-bug 4f40f09). The address holds
 /// while such a Step may run: teardown keeps the Service until then
-/// ([`may_reach_service`]), so the cluster does not give the address to
+/// ([`pod_may_still_run`]), so the cluster does not give the address to
 /// another Service while a Step holds the entry.
 pub(crate) fn service_host_alias(
     run: &str,
@@ -348,32 +348,68 @@ pub(crate) fn consumers_of_service_selector(
     ))
 }
 
-/// Whether `pod`, a step Pod that `uses:` a shared service, may still run a
-/// process that connects to the service's address in its hosts entry: in
-/// any phase but `Succeeded` or `Failed`. A Pod in its termination grace
-/// (still `Running`) counts, and so does a `Pending` one, which may yet
-/// start. Its teardown keeps the k8s Service while one does (git-bug
-/// 4f40f09).
-pub(crate) fn may_reach_service(pod: &Pod) -> bool {
-    !matches!(
-        pod.status.as_ref().and_then(|s| s.phase.as_deref()),
-        Some("Succeeded" | "Failed")
-    )
+/// How long past its `deletionTimestamp` (its deletion request plus its
+/// termination grace) a Pod still counts as one that may run: the kubelet
+/// kills its containers by then, and this covers a slow kill.
+const DELETION_MARGIN_SECS: i64 = 2 * 60;
+
+/// How long a Pod in phase `Unknown` (its node unreachable) still counts as
+/// one that may run, from its `Ready` condition's last change: the node
+/// controller evicts a lost node's Pods after 5 minutes by default, and
+/// this is twice that.
+const NODE_LOST_SECS: i64 = 10 * 60;
+
+/// Whether `pod` may still run a process at `now_secs` (unix seconds): any
+/// phase but `Succeeded` or `Failed`, a Pod in its termination grace
+/// (still `Running`) and a `Pending` one, which may yet start, included.
+/// A Pod stuck in deletion past its `deletionTimestamp` and
+/// [`DELETION_MARGIN_SECS`], or in phase `Unknown` for [`NODE_LOST_SECS`],
+/// no longer counts: its node is gone or its containers are, and counting
+/// it would keep what it holds forever (git-bug 4f40f09). A step Pod that
+/// `uses:` a shared service keeps the service's k8s Service while it may
+/// run, and the step Pod sweep leaves a running debug Pod alone.
+pub(crate) fn pod_may_still_run(pod: &Pod, now_secs: i64) -> bool {
+    let status = pod.status.as_ref();
+    let phase = status.and_then(|s| s.phase.as_deref());
+    if matches!(phase, Some("Succeeded" | "Failed")) {
+        return false;
+    }
+    if let Some(gone_by) = &pod.metadata.deletion_timestamp {
+        if now_secs > gone_by.0.as_second() + DELETION_MARGIN_SECS {
+            return false;
+        }
+    }
+    if phase == Some("Unknown") {
+        let since = status
+            .and_then(|s| s.conditions.as_ref())
+            .and_then(|cs| cs.iter().find(|c| c.type_ == "Ready"))
+            .and_then(|c| c.last_transition_time.as_ref())
+            .map(|t| t.0.as_second());
+        if since.is_some_and(|since| now_secs > since + NODE_LOST_SECS) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether `svc`, a Service the teardown of the service unit `unit_name`
-/// would delete, is kept for a Step that resolved it and may still run
-/// ([`may_reach_service`]): among `consumers`, the Run's step Pods that
+/// would delete, is kept for a Step that resolved it and may still run at
+/// `now_secs` ([`pod_may_still_run`]): among `consumers`, the Run's step Pods that
 /// `uses:` the service, one of the Take's own Service's Take (the Service
 /// named like the unit), or any one for a Service an older binary made,
 /// whose Steps carried no Take.
-pub(crate) fn service_held(svc: &Service, unit_name: &str, consumers: &[Pod]) -> bool {
+pub(crate) fn service_held(
+    svc: &Service,
+    unit_name: &str,
+    consumers: &[Pod],
+    now_secs: i64,
+) -> bool {
     let own_take = (svc.metadata.name.as_deref() == Some(unit_name))
         .then(|| labelled_take(svc.metadata.labels.as_ref()))
         .flatten();
     consumers
         .iter()
-        .filter(|p| may_reach_service(p))
+        .filter(|p| pod_may_still_run(p, now_secs))
         .any(|p| match own_take {
             Some(take) => labelled_take(p.metadata.labels.as_ref()) == Some(take),
             None => true,
@@ -694,7 +730,7 @@ mod tests {
     use super::{
         alias_shadowing, build_network_policy, build_service, build_service_pod,
         consumers_of_service_selector, host_aliases_hold, host_network_refusal, labelled_take,
-        may_reach_service, service_deleted_by_teardown, service_held, service_host_alias,
+        pod_may_still_run, service_deleted_by_teardown, service_held, service_host_alias,
         service_object_names, service_resource_name, service_unit_adoptable,
         services_of_pod_selector, take_of_resource_name, teardown_labels, SERVICE_TAKE_LABEL,
     };
@@ -1077,12 +1113,12 @@ mod tests {
             spec.service_take = take;
             pod_for(&spec)
         };
-        assert!(service_held(&own, &unit_name, &[step_of(Some(1))]));
-        assert!(!service_held(&own, &unit_name, &[step_of(Some(2))]));
-        assert!(!service_held(&own, &unit_name, &[step_of(None)]));
-        assert!(!service_held(&own, &unit_name, &[]));
-        assert!(service_held(&older, &unit_name, &[step_of(None)]));
-        assert!(service_held(&older, &unit_name, &[step_of(Some(2))]));
+        assert!(service_held(&own, &unit_name, &[step_of(Some(1))], 0));
+        assert!(!service_held(&own, &unit_name, &[step_of(Some(2))], 0));
+        assert!(!service_held(&own, &unit_name, &[step_of(None)], 0));
+        assert!(!service_held(&own, &unit_name, &[], 0));
+        assert!(service_held(&older, &unit_name, &[step_of(None)], 0));
+        assert!(service_held(&older, &unit_name, &[step_of(Some(2))], 0));
     }
     // ADR-0058: the NetworkPolicy targets the service Pod and admits ingress ONLY
     // from same-run Pods carrying the service's opt-in label — the least-privilege
@@ -1462,7 +1498,7 @@ mod tests {
             (Some("Succeeded"), false),
             (Some("Failed"), false),
         ] {
-            assert_eq!(may_reach_service(&in_phase(phase)), holds, "{phase:?}");
+            assert_eq!(pod_may_still_run(&in_phase(phase), 0), holds, "{phase:?}");
         }
     }
 
@@ -1512,6 +1548,42 @@ mod tests {
         assert!(host_aliases_hold(&launched, Some(&[alias("10.0.0.1")])));
         assert!(!host_aliases_hold(&launched, Some(&[alias("10.0.0.2")])));
         assert!(!host_aliases_hold(&launched, None));
+    }
+
+    /// A Pod stuck in deletion past its deletion time and a margin, or in
+    /// phase `Unknown` (its node lost) for longer than the node-lost bound,
+    /// no longer counts as one that may run; before then it does.
+    /// Kills: a consumer Pod stuck Terminating or on a lost node that held
+    /// its Run's Service and NetworkPolicy, and kept the sweep from
+    /// removing them, forever (git-bug 4f40f09).
+    #[test]
+    fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
+        use k8s_openapi::api::core::v1::{PodCondition, PodStatus};
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+        let at = |secs: i64| Time(k8s_openapi::jiff::Timestamp::from_second(secs).unwrap());
+        let mut deleting = pod_for(&busybox());
+        deleting.status = Some(PodStatus {
+            phase: Some("Running".into()),
+            ..Default::default()
+        });
+        deleting.metadata.deletion_timestamp = Some(at(1_000));
+        assert!(pod_may_still_run(&deleting, 1_000));
+        assert!(pod_may_still_run(&deleting, 1_000 + 120));
+        assert!(!pod_may_still_run(&deleting, 1_000 + 121));
+
+        let mut lost = pod_for(&busybox());
+        lost.status = Some(PodStatus {
+            phase: Some("Unknown".into()),
+            conditions: Some(vec![PodCondition {
+                type_: "Ready".into(),
+                status: "Unknown".into(),
+                last_transition_time: Some(at(1_000)),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        assert!(pod_may_still_run(&lost, 1_000 + 600));
+        assert!(!pod_may_still_run(&lost, 1_000 + 601));
     }
 
     /// A shared service whose hosts entry would name the host Scarab's own
