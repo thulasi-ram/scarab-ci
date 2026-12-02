@@ -37,11 +37,23 @@ release.yml uses that version's section as the GitHub Release text. See
   budget failure, a dead-letter, a cancel) commits only if no Rerun, Retry or cancel landed since
   it read the Run. When the Run keeps changing under a Rerun, Retry or cancel, the request is
   refused with a 409 ("the Run changed while rerunning; try again"). A Run's shared services are
-  torn down only for the Takes it had when it ended, never a Take a later Rerun started.
-  Migration 0118 adds `runs.rearm_seq`; `rollback/0118_revert.sql` removes it. While old and new
-  replicas run side by side, old replicas settle without the check, their Reruns do not count,
-  and an old replica that drains a new replica's service teardown skips the services the new one
-  already marked torn down, which can leave their Pods running; upgrade every replica.
+  torn down only for the Takes it had when it ended, never a Take a later Rerun started, and the
+  k8s Service behind a shared service's name records the Take that owns it, so a late teardown
+  of an earlier Take leaves it to the later one. A dead-letter that cannot read the Run's
+  services still tears them down once they can be read, and its reason says they were not read.
+  Migration 0118 adds `runs.rearm_seq`; `rollback/0118_revert.sql` removes it.
+
+  Do not run old and new server replicas side by side for this upgrade. The chart's default
+  `strategy: Recreate` stops every old replica first; with `RollingUpdate`, scale to one replica
+  before you upgrade. In a mixed window an old replica settles without the check and its Reruns
+  do not count, and when it drains a new replica's service teardown it skips the services the
+  new commit already marked torn down and retires the teardown. Every operator cancel in that
+  window then leaves its service Pods running, because a cancel tears nothing down until the
+  drain. A settle, a budget failure, a scheduler cancel or a dead-letter that could read the
+  services, made by a new replica, tears them down itself, so those are not affected. An old replica's launch also does
+  not record its Take on the k8s Service. To remove what a Run that ended in a mixed window left
+  behind, once nothing reruns it:
+  `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>,scarab.io/service'`.
 
 ## [0.10.0] - 2026-12-01
 

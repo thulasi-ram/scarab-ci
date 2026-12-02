@@ -59,17 +59,37 @@ read every Step as terminal before the Rerun re-armed them.
    commit.
 6. **Bounded teardown.** A service teardown covers only the Takes its writer saw, and runs
    only if the Run is still terminal. Settle marks the Takes it tore down in its own commit.
-7. **Lock order.** The run row first (`SELECT ... FOR NO KEY UPDATE`), then Steps by id,
-   then Attempts. Every multi-row Run commit takes locks in this order.
+   A Take's teardown never removes what a newer Take of the same service owns.
+7. **Lock order.** The run row first (`SELECT ... FOR NO KEY UPDATE`), then Steps by id
+   (`FOR NO KEY UPDATE`), then Attempts. Every multi-row Run commit takes locks in this order.
 8. **The API stays synchronous.** The 202 response body is the plan the commit executed.
 
 ## Consequences
 
 - A new rule for any later Run-level write: if it changes what a Run will do, it goes
   through `commit_intervention`; if it ends a Run, it reads and checks `rearm_seq`.
-- Migration 0118 adds `rearm_seq`. During a rolling upgrade, replicas on the older version
-  settle without the check until every replica is upgraded. The default install runs one
-  replica, so most installs have no such window. The changelog says so.
+- Migration 0118 adds `rearm_seq`. Old and new replicas must not run side by side. An old
+  replica settles without the check, and its Reruns do not count. An old replica that drains a
+  new replica's `CANCEL_SERVICES` skips the rows the new commit already marked `TornDown` and
+  retires the message, so every operator cancel in that window leaves its service Pods running:
+  an operator cancel tears nothing down inline. A settle, a budget failure, a scheduler cancel
+  and a dead-letter that read the services, on a new replica, tear down inline after their
+  commit, so they are not affected. An old replica's launch does not record its Take on the k8s Service, so a new
+  replica's late teardown of an earlier Take can delete it. The chart's default
+  `strategy: Recreate` stops every old replica before a new one starts, so the default install
+  has no such window; an install on `RollingUpdate` scales to one replica first. The changelog
+  says so and gives the label selector (`app.kubernetes.io/managed-by=scarab`,
+  `scarab.io/run=<run id>`, `scarab.io/service`) that finds what such a window left behind.
+- A Take's teardown never removes what a newer Take owns. The k8s Service that gives a shared
+  service its stable name is shared by every Take of the `{run, name}`; it carries the Take
+  that owns it (`scarab.io/take`), a launch takes it over from an older Take, and a teardown
+  deletes it only while no newer Take owns it, each write conditional on the object it read.
+  A teardown intent is retried until the unit is gone, so without this a drain that ran after a
+  Rerun launched the next Take deleted the name that Take's Steps resolve.
+- A dead-letter lands whatever else fails (ADR-0059), so when it cannot read the services its
+  `CANCEL_SERVICES` names the intervention count its commit left (`ended_rearm_seq`) instead of
+  a Take. The drain reads the services and then the count: unchanged, every Take is the
+  ending's; changed, the newest Take may be a Rerun's and is left to the Run's next ending.
 - A Rerun that loses a race with another Rerun re-plans against the Take the other one
   started, so two concurrent Reruns start two Takes in order, or one gets 409.
 - `experiments/gate-model` models the Rerun as one atomic action, matching the code.
