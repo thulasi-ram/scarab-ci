@@ -923,4 +923,18 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
     });
     assert!(crate::status::pod_may_still_run(&lost, 1_000 + 600));
     assert!(!crate::status::pod_may_still_run(&lost, 1_000 + 601));
+
+    // Lost with no Ready condition: the bound runs from its start, or
+    // from its creation.
+    let mut bare = Pod::default();
+    bare.status = Some(PodStatus {
+        phase: Some("Unknown".into()),
+        ..Default::default()
+    });
+    bare.metadata.creation_timestamp = Some(at(2_000));
+    assert!(crate::status::pod_may_still_run(&bare, 2_000 + 600));
+    assert!(!crate::status::pod_may_still_run(&bare, 2_000 + 601));
+    bare.status.as_mut().unwrap().start_time = Some(at(3_000));
+    assert!(crate::status::pod_may_still_run(&bare, 3_000 + 600));
+    assert!(!crate::status::pod_may_still_run(&bare, 3_000 + 601));
 }
