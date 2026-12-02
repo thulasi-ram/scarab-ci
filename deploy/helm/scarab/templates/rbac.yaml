@@ -51,7 +51,7 @@ rules:
     #
     # One read decides a verdict: with scarab.build.processSandbox on, a build
     # step's Pod the kubelet cannot create a sandbox for in a user namespace
-    # (a `FailedCreatePodSandBox` Event the kubelet wrote, git-bug dfa1b5f)
+    # (a `FailedCreatePodSandBox` Event naming the kubelet, git-bug dfa1b5f)
     # fails the step at once. Without this grant that step waits out the
     # engine's 30-minute provisioning deadline instead; no step fails for want
     # of the grant.

@@ -815,7 +815,8 @@ pub(crate) const FAILED_CREATE_POD_SANDBOX: &str = "FailedCreatePodSandBox";
 ///   kubelet has seen it at least twice (`count`, or `series.count`, 2 or
 ///   more), so a later attempt with another cause does not hide behind it;
 /// - the kubelet last saw it at most [`SANDBOX_EVENT_MAX_AGE_SECS`] before
-///   `now` (unix seconds): an older one is likely about an attempt the
+///   `now` (unix seconds; a clock before the epoch gives no verdict): an
+///   older one is likely about an attempt the
 ///   kubelet has since got past. On a cluster that does not report
 ///   `PodReadyToStartContainers` (before Kubernetes 1.29), this is what keeps
 ///   an Event from before the sandbox was made deciding the state of a Pod
@@ -832,6 +833,9 @@ pub(crate) fn user_namespace_sandbox_failure(
     if !is_process_sandbox_pod(pod) || !waiting_for_its_sandbox(pod) {
         return None;
     }
+    // A clock before the epoch reads as `i64::MIN` ([`unix_secs`]): no age
+    // can be told, so no verdict.
+    let oldest = now.checked_sub(SANDBOX_EVENT_MAX_AGE_SECS)?;
     let uid = pod.metadata.uid.as_deref()?;
     let sandbox_events: Vec<&k8s_openapi::api::core::v1::Event> = events
         .iter()
@@ -848,10 +852,7 @@ pub(crate) fn user_namespace_sandbox_failure(
         .filter(|e| e.type_.as_deref() == Some("Warning"))
         .filter(|e| names_the_pods_kubelet(e, pod))
         .filter(|e| event_count(e) >= 2 || event_last_seen(e) >= newest)
-        .filter(|e| {
-            event_last_seen(e)
-                .is_some_and(|seen| seen.as_second() >= now - SANDBOX_EVENT_MAX_AGE_SECS)
-        })
+        .filter(|e| event_last_seen(e).is_some_and(|seen| seen.as_second() >= oldest))
         .filter_map(|e| e.message.as_deref())
         .find(|m| names_user_namespace_support(m))?;
     Some(ExecState::Failed {

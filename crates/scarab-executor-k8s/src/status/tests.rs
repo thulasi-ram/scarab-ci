@@ -1201,8 +1201,8 @@ mod user_namespace_sandbox {
 
     /// A stale Event does not fail a Pod that is past it: the Pod must still
     /// be `Pending` with no container created, and the Event the newest
-    /// sandbox failure about it or seen at least twice, and written by the
-    /// kubelet.
+    /// sandbox failure about it or seen at least twice. An Event that names
+    /// another writer than the kubelet is not read either.
     #[test]
     fn a_stale_sandbox_event_does_not_fail_a_pod_that_is_starting() {
         // Not Pending (a Failed phase `pod_state` defers on is not either).
@@ -1280,19 +1280,20 @@ mod user_namespace_sandbox {
         let newest = event_at("FailedCreatePodSandBox", SYSFS, "uid-1", 120);
         assert!(user_namespace_sandbox_failure(&pod, &[old, newer, newest]).is_some());
 
-        // An Event another client wrote with the kubelet's reason and words.
-        let mut forged = sysfs();
-        forged.source = Some(EventSource {
+        // An Event with the kubelet's reason and words that names another
+        // writer.
+        let mut other_writer = sysfs();
+        other_writer.source = Some(EventSource {
             component: Some("someone".into()),
             ..Default::default()
         });
         assert_eq!(
-            user_namespace_sandbox_failure(&pod, &[forged.clone()]),
+            user_namespace_sandbox_failure(&pod, &[other_writer.clone()]),
             None
         );
-        forged.source = None;
-        forged.reporting_component = Some("my-controller".into());
-        assert_eq!(user_namespace_sandbox_failure(&pod, &[forged]), None);
+        other_writer.source = None;
+        other_writer.reporting_component = Some("my-controller".into());
+        assert_eq!(user_namespace_sandbox_failure(&pod, &[other_writer]), None);
     }
 
     /// After the kubelet creates the sandbox, the Pod stays `Pending` with
@@ -1336,7 +1337,8 @@ mod user_namespace_sandbox {
     /// An Event the kubelet last saw more than five minutes before the poll
     /// is about an attempt it has since got past (on a cluster that does not
     /// report `PodReadyToStartContainers`): no verdict, however often it was
-    /// seen. One with no time at all decides nothing either.
+    /// seen. One with no time at all decides nothing either, nor does any
+    /// Event on a clock before the epoch.
     #[test]
     fn a_sandbox_event_older_than_five_minutes_decides_nothing() {
         let pod = creating();
@@ -1371,6 +1373,10 @@ mod user_namespace_sandbox {
         let mut untimed = sysfs();
         untimed.last_timestamp = None;
         assert_eq!(verdict(&untimed, EPOCH), None);
+
+        // A clock before the epoch (`unix_now_secs` gives `i64::MIN`)
+        // cannot tell an Event's age.
+        assert_eq!(verdict(&old, i64::MIN), None);
     }
 
     /// The kubelet that writes a Pod's sandbox Event is the one on the
