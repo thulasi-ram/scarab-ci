@@ -585,9 +585,12 @@ With the sandbox on, on a cluster without them a build step fails in one of two 
 
 For the second case Scarab reads the Pod's Events: the chart's Role grants `list` on events. It
 acts on a `FailedCreatePodSandBox` Event only while the Pod is `Pending` with no container
-created, only when the kubelet wrote it, and only when it is the newest such Event for the Pod or
-the kubelet saw it twice. Without the events grant a build step on such a node waits the 30
-minutes.
+created and its `PodReadyToStartContainers` condition is not `True`, only when the Event names
+the kubelet of the Pod's node as its writer, only when the kubelet last saw it in the past 5
+minutes, and only when it is the newest such Event for the Pod or the kubelet saw it twice. The
+writer check keeps out Events other controllers write; anyone who may create Events in the step
+namespace can still write one that passes it, and fail a build step with it. Without the events
+grant a build step on such a node waits the 30 minutes.
 
 With the sandbox on, placement can cause either one on a cluster that supports user namespaces:
 
@@ -609,9 +612,16 @@ Scarab tells each build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SA
 `false`. No Pipeline, library or `k8s_overlay` may set it. The build library drops
 `--oci-worker-no-process-sandbox` only when it reads `true`, its uid map shows a user namespace of
 its own and nothing is mounted under `/proc`, and logs a line saying so. When it reads `true` and
-its uid map is the node's (one line mapping 0 to 0 for all 4294967295 ids), the build step fails
-before BuildKit starts. In the other cases it keeps the flag and, when it read `true`, logs a
-warning that names why.
+its uid map is the initial user namespace's (one line mapping 0 to 0 for all 4294967295 ids), or
+it cannot read or parse its uid map, the build step fails before BuildKit starts. In the other
+cases it keeps the flag and, when it read `true`, logs a warning that names why.
+
+The initial user namespace is the host's. A node that is itself in a user namespace (a rootless
+kind or podman node, Docker with `userns-remap`, sysbox) has another uid map, and the library's
+check does not catch a build step's Pod that shares it. Scarab's own checks are the main defence:
+before it creates the Pod it refuses a placement that undoes the sandbox and asks the API server
+with a dry-run create what it would store, and after the create it checks the Pod the API server
+stored. The library's check is the last one.
 
 #### The user id limit
 

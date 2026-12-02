@@ -328,7 +328,8 @@ pub const FORK_PR_ENV: &str = "SCARAB_FORK_PR";
 /// the default). The build library drops
 /// `--oci-worker-no-process-sandbox` only when it is `true` and the
 /// container's uid map shows a user namespace of its own, and stops when it
-/// is `true` and the uid map is the node's. No Step may set it.
+/// is `true` and the uid map is the initial user namespace's or cannot be
+/// read. No Step may set it.
 pub const BUILDKIT_PROCESS_SANDBOX_ENV: &str = "SCARAB_BUILDKIT_PROCESS_SANDBOX";
 
 /// `id` as one URL path segment: every byte but RFC 3986's unreserved
