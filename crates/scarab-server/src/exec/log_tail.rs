@@ -1874,40 +1874,70 @@ mod tests {
         ));
     }
 
+    /// A log read's error as kube 4 prints it: `ApiError: {message}:
+    /// {reason} ({status:?})`, with the API server's `Status` derived
+    /// `Debug`.
+    fn kube_api_error(message: &str, reason: &str, code: u16) -> String {
+        format!(
+            "ApiError: {message}: {reason} (Status {{ status: Some(Failure), code: {code}, \
+             message: {message:?}, metadata: Some(ListMeta {{ continue_: None, \
+             remaining_item_count: None, resource_version: None, self_link: None }}), \
+             reason: {reason:?}, details: None }})"
+        )
+    }
+
     /// The API server's 500 for a log read on a node whose kubelet has no
     /// serving certificate yet (a node Karpenter created seconds before) is
     /// told apart, with the kubelet it could not reach; any other 500 or
     /// TLS error is a failed read as before.
-    /// Kills: that error logged as a bare "read failed" (git-bug 0f1ebb2).
+    /// Kills: that error logged as a bare "read failed" (git-bug 0f1ebb2);
+    /// and a matcher that takes any `500` and any `tls:` in the text, which
+    /// each negative case below has.
     #[test]
     fn a_kubelet_without_its_serving_certificate_is_named() {
-        const NOT_SERVING: &str = "ApiError: Get \"https://10.0.12.7:10250/containerLogs/ci-steps/\
-             scarab-x/step?follow=true\": remote error: tls: internal error: InternalError \
-             (ErrorResponse { status: \"Failure\", code: 500 })";
+        let not_serving = kube_api_error(
+            "Get \"https://10.0.12.7:10250/containerLogs/ci-steps/scarab-x/step?follow=true\": \
+             remote error: tls: internal error",
+            "InternalError",
+            500,
+        );
         assert_eq!(
-            classify_tail_error(NOT_SERVING, Duration::ZERO, None),
+            classify_tail_error(&not_serving, Duration::ZERO, None),
             TailErrorClass::KubeletNotServing
         );
-        assert_eq!(kubelet_address(NOT_SERVING), Some("10.0.12.7:10250"));
+        assert_eq!(kubelet_address(&not_serving), Some("10.0.12.7:10250"));
         assert_eq!(
             classify_tail_error(
-                "ApiError: etcdserver: leader changed: InternalError (code: 500)",
+                &kube_api_error("etcdserver: leader changed", "InternalError", 500),
                 Duration::ZERO,
                 None
             ),
             TailErrorClass::Failed
         );
         // A 500 with another TLS error, and the kubelet's TLS text with
-        // another status, are failed reads.
+        // another status (a `500` in the Pod's name), are failed reads.
         for other in [
-            "ApiError: Get \"https://10.0.12.7:10250/containerLogs/x\": remote error: tls: \
-             bad certificate: InternalError (ErrorResponse { code: 500 })",
-            "ApiError: Get \"https://10.0.12.7:10250/containerLogs/x\": remote error: tls: \
-             internal error: Forbidden (ErrorResponse { code: 403 })",
-            "ApiError: proxy error 500: tls: internal error",
+            kube_api_error(
+                "Get \"https://10.0.12.7:10250/containerLogs/x\": remote error: tls: bad \
+                 certificate",
+                "InternalError",
+                500,
+            ),
+            kube_api_error(
+                "Get \"https://10.0.12.7:10250/containerLogs/ci/scarab-x-500/step\": remote \
+                 error: tls: internal error",
+                "Forbidden",
+                403,
+            ),
+            kube_api_error(
+                "error trying to reach service: proxy error 500: tls: internal error",
+                "ServiceUnavailable",
+                503,
+            ),
         ] {
+            assert!(other.contains("500") && other.contains("tls:"), "{other}");
             assert_eq!(
-                classify_tail_error(other, Duration::ZERO, None),
+                classify_tail_error(&other, Duration::ZERO, None),
                 TailErrorClass::Failed,
                 "{other}"
             );

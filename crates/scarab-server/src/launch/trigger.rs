@@ -12,7 +12,7 @@ use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, record_path_filter_note, record_refusal,
     refused_run_row, CompileErrorDto,
 };
-use crate::launch::forge_status::{enqueue_refusal_status, refusal_status_message};
+use crate::launch::forge_status::{enqueue_refusal_status, refusal_status_message, status_sha};
 use crate::launch::governance::{
     admission_refusal_message, Admission, AdmissionPorts, AdmissionRefusal,
 };
@@ -670,35 +670,12 @@ pub(crate) async fn trigger_runs_from_files(
             &mut outcome,
         )
         .await;
-        // Each file this try found broken, with its errors (git-bug
-        // 2233e9c); a file an earlier try found broken was logged then.
-        for (path, _, text, _) in broken.iter().take(LOGGED_BROKEN_FILES_MAX) {
-            tracing::warn!(
-                org = %repo.owner,
-                project = %repo.name,
-                pipeline = %path,
-                errors = %compile_error_summary(text),
-                "no pipeline run: a pipeline file does not compile"
-            );
-        }
-        if broken.len() > LOGGED_BROKEN_FILES_MAX {
-            tracing::warn!(
-                org = %repo.owner,
-                project = %repo.name,
-                "no pipeline run: {} more pipeline files do not compile; the refused Runs \
-                 list them",
-                broken.len() - LOGGED_BROKEN_FILES_MAX
-            );
-        }
-        if broken.is_empty() {
-            tracing::warn!(
-                org = %repo.owner,
-                project = %repo.name,
-                pipeline = %first_broken,
-                "no pipeline run: an earlier try of this delivery found a pipeline file that \
-                 does not compile"
-            );
-        }
+        log_broken_files(
+            (&repo.owner, &repo.name),
+            status_sha(event).as_deref(),
+            &broken,
+            &first_broken,
+        );
         if delivery.is_none() {
             return Err(TriggerError::Pipeline(first_text));
         }
@@ -1124,6 +1101,52 @@ const LOGGED_COMPILE_ERRORS_MAX_BYTES: usize = 2048;
 /// counted in one more line. A pusher chooses how many files there are.
 const LOGGED_BROKEN_FILES_MAX: usize = 10;
 
+/// Log why a delivery runs no Pipeline: each file this try found broken,
+/// with its errors (git-bug 2233e9c), one WARN line each for at most
+/// [`LOGGED_BROKEN_FILES_MAX`] files and one more line counting the rest;
+/// or, when this try found none, that an earlier try found `first_broken`
+/// (its errors were logged then). Each line names the commit the refusal's
+/// status is posted to (`sha`, [`status_sha`]), so a line can be matched to
+/// a push or a pull request; an event with no commit leaves it out.
+fn log_broken_files(
+    (org, project): (&str, &str),
+    sha: Option<&str>,
+    broken: &[(&String, &str, String, Option<RunId>)],
+    first_broken: &str,
+) {
+    let sha = sha.map(tracing::field::display);
+    for (path, _, text, _) in broken.iter().take(LOGGED_BROKEN_FILES_MAX) {
+        tracing::warn!(
+            org = %org,
+            project = %project,
+            sha,
+            pipeline = %path,
+            errors = %compile_error_summary(text),
+            "no pipeline run: a pipeline file does not compile"
+        );
+    }
+    if broken.len() > LOGGED_BROKEN_FILES_MAX {
+        tracing::warn!(
+            org = %org,
+            project = %project,
+            sha,
+            "no pipeline run: {} more pipeline files do not compile; the refused Runs \
+             list them",
+            broken.len() - LOGGED_BROKEN_FILES_MAX
+        );
+    }
+    if broken.is_empty() {
+        tracing::warn!(
+            org = %org,
+            project = %project,
+            sha,
+            pipeline = %first_broken,
+            "no pipeline run: an earlier try of this delivery found a pipeline file that \
+             does not compile"
+        );
+    }
+}
+
 /// Every diagnostic of a compile error's text, on one line, for the log,
 /// cut on a char boundary to [`LOGGED_COMPILE_ERRORS_MAX_BYTES`] with a note
 /// of how much was cut. The refused Run keeps every error.
@@ -1413,7 +1436,84 @@ async fn refuse_undecided_when(
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_error_summary, LOGGED_COMPILE_ERRORS_MAX_BYTES};
+    use super::{
+        compile_error_summary, log_broken_files, LOGGED_BROKEN_FILES_MAX,
+        LOGGED_COMPILE_ERRORS_MAX_BYTES,
+    };
+
+    /// The lines [`log_broken_files`] writes, as the server's text log
+    /// prints them, one string each.
+    fn logged_broken_files(n: usize, sha: Option<&str>) -> Vec<String> {
+        #[derive(Clone, Default)]
+        struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let paths: Vec<String> = (0..n).map(|i| format!(".scarab/p{i}.yaml")).collect();
+        let broken: Vec<_> = paths
+            .iter()
+            .map(|p| (p, "", "pipeline: unknown field `stepz`".to_string(), None))
+            .collect();
+        let lines = Lines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer({
+                let lines = lines.clone();
+                move || lines.clone()
+            })
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            log_broken_files(("acme", "app"), sha, &broken, ".scarab/early.yaml")
+        });
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        text.lines().map(str::to_string).collect()
+    }
+
+    /// A delivery with more broken files than the cap logs one line for
+    /// each of the first [`LOGGED_BROKEN_FILES_MAX`] and one counting the
+    /// rest; at the cap, no count. Each line names the commit.
+    /// Kills: one line per file however many a pusher adds; a count line
+    /// that is off by the cap; and a line that cannot be matched to a push
+    /// (the EKS check of git-bug 2233e9c).
+    #[test]
+    fn broken_files_past_the_cap_are_counted_in_one_line() {
+        let lines = logged_broken_files(LOGGED_BROKEN_FILES_MAX + 2, Some("c0ffee"));
+        assert_eq!(lines.len(), LOGGED_BROKEN_FILES_MAX + 1, "{lines:#?}");
+        for (i, line) in lines[..LOGGED_BROKEN_FILES_MAX].iter().enumerate() {
+            assert!(
+                line.contains("a pipeline file does not compile")
+                    && line.contains(&format!("pipeline=.scarab/p{i}.yaml"))
+                    && line.contains("errors=unknown field `stepz`"),
+                "{line}"
+            );
+        }
+        assert!(
+            lines[LOGGED_BROKEN_FILES_MAX].contains("2 more pipeline files do not compile"),
+            "{}",
+            lines[LOGGED_BROKEN_FILES_MAX]
+        );
+        assert!(lines.iter().all(|l| l.contains("sha=c0ffee")), "{lines:#?}");
+
+        let at_cap = logged_broken_files(LOGGED_BROKEN_FILES_MAX, Some("c0ffee"));
+        assert_eq!(at_cap.len(), LOGGED_BROKEN_FILES_MAX, "{at_cap:#?}");
+        assert!(!at_cap.iter().any(|l| l.contains("more pipeline files")));
+
+        // An earlier try's broken file, for an event with no commit.
+        let earlier = logged_broken_files(0, None);
+        assert_eq!(earlier.len(), 1, "{earlier:#?}");
+        assert!(
+            earlier[0].contains("an earlier try") && earlier[0].contains("early.yaml"),
+            "{}",
+            earlier[0]
+        );
+        assert!(!earlier[0].contains("sha="), "{}", earlier[0]);
+    }
 
     /// The log line carries every diagnostic of a validation failure on one
     /// line, and a single error whole.

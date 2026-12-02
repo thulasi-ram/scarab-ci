@@ -59,6 +59,17 @@ pub(crate) async fn enqueue_refusal_status(
     }
 }
 
+/// The commit a refusal's status is posted to: a push's pushed head
+/// (`after`), a pull request's head, the commit of a manual, API, cron or
+/// upstream Run. `None` for an event with no commit (a tag, a release, a
+/// comment).
+pub(crate) fn status_sha(event: &scarab_forge::Event) -> Option<String> {
+    event.context()["event"]["sha"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// The outbox row of [`enqueue_refusal_status`]: `None` for an event with no
 /// commit to post on.
 pub(crate) fn refusal_status_message(
@@ -71,8 +82,7 @@ pub(crate) fn refusal_status_message(
 ) -> Option<scarab_engine::OutboxMessage> {
     use sha2::{Digest, Sha256};
     let repo = event.repo()?;
-    let ctx = event.context();
-    let sha = ctx["event"]["sha"].as_str().filter(|s| !s.is_empty())?;
+    let sha = status_sha(event)?;
     let (org, project) = (&repo.owner, &repo.name);
     let context = status_context(Some(pipeline_name));
     let description = scarab_forge::cap_status_description(description);

@@ -76,7 +76,8 @@ release.yml uses that version's section as the GitHub Release text. See
 - **The server log names why a pushed pipeline file does not compile.** The line read only
   `no pipeline run: a pipeline file does not compile` (2233e9c). It now carries the file's
   compile errors, one line per file, each cut to 2 KB, for at most 10 files and one more line
-  counting the rest. The author sees every error, as before, in the refused Run on the
+  counting the rest. Each line names the commit (`sha`: a push's pushed head, a pull request's
+  head), the one the `failure` check is posted on. The author sees every error, as before, in the refused Run on the
   repository's Runs page and in the `failure` check on the commit, which links to that page.
 - **Two log lines say what happened instead of warning.** The line each step Pod with inputs
   logged at WARN about the workspace fetcher is now at DEBUG: it is normal operation. A log read
