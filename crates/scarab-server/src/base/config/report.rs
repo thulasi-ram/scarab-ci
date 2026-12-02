@@ -150,6 +150,14 @@ impl Config {
                 "unschedulable grace: {}s (a k8s step Pod waits this long for a node)",
                 self.unschedulable_grace_secs,
             ),
+            if self.buildkit_process_sandbox {
+                "build sandbox: BuildKit runs with its process sandbox (hostUsers: false)"
+                    .to_string()
+            } else {
+                "build sandbox: BuildKit runs without its process sandbox \
+                 (SCARAB_BUILDKIT_PROCESS_SANDBOX=false)"
+                    .to_string()
+            },
             format!(
                 "driver limits: a cycle with no progress for {}s is cut off; /livez fails \
                  after {}s",

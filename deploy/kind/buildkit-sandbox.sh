@@ -33,6 +33,11 @@
 #   b-subuid-apparmor-default  b-subuid without the AppArmor annotation
 #   b-subuid-confined          b-subuid with seccomp RuntimeDefault and no
 #                              AppArmor annotation (what baseline admits)
+#   executor         the Pod the executor makes with the process sandbox on
+#                    (crates/scarab-executor-k8s/src/pod/mod.rs,
+#                    with_buildkit_process_sandbox): b-subuid, with the
+#                    subordinate ids read from a Pod annotation through a
+#                    downward API volume instead of the ConfigMap
 #   userns-only      hostUsers: false and nothing else (seccomp RuntimeDefault,
 #                    no procMount, no AppArmor annotation, the flag kept): the
 #                    cluster's own user-namespace support, without BuildKit's
@@ -131,7 +136,9 @@ kc -n "$pns" create configmap probe \
 # pod NAME HOSTUSERS PROCMOUNT SECCOMP APPARMOR FLAGS SUBUID: a probe Pod.
 # HOSTUSERS is true|false|- (unset), PROCMOUNT Unmasked|- (unset), SECCOMP
 # Unconfined|RuntimeDefault, APPARMOR unconfined|- (no annotation), SUBUID
-# yes|no (mount the ConfigMap's subuid over /etc/subuid and /etc/subgid).
+# yes|no|downward (mount the ConfigMap's subuid over /etc/subuid and
+# /etc/subgid; nothing; or the executor's way, the Pod annotation
+# scarab.io/buildkit-subid through a downward API volume).
 pod() {
   local name="$1" hu="$2" pm="$3" sc="$4" aa="$5" flags="$6" sub="$7"
   cat <<EOF
@@ -141,10 +148,11 @@ metadata:
   name: $name
   labels: { scarab.io/buildkit-probe: "$name" }
 EOF
-  [ "$aa" = - ] || cat <<EOF
-  annotations:
-    container.apparmor.security.beta.kubernetes.io/step: $aa
-EOF
+  if [ "$aa" != - ] || [ "$sub" = downward ]; then
+    echo "  annotations:"
+    [ "$aa" = - ] || echo "    container.apparmor.security.beta.kubernetes.io/step: $aa"
+    [ "$sub" != downward ] || echo '    scarab.io/buildkit-subid: "user:1001:64535"'
+  fi
   cat <<EOF
 spec:
   restartPolicy: Never
@@ -172,14 +180,29 @@ EOF
       volumeMounts:
         - { name: probe, mountPath: /probe }
 EOF
-  [ "$sub" = no ] || cat <<EOF
+  case "$sub" in
+    yes) cat <<EOF
         - { name: probe, mountPath: /etc/subuid, subPath: subuid }
         - { name: probe, mountPath: /etc/subgid, subPath: subuid }
 EOF
+      ;;
+    downward) cat <<EOF
+        - { name: subid, mountPath: /etc/subuid, subPath: subid, readOnly: true }
+        - { name: subid, mountPath: /etc/subgid, subPath: subid, readOnly: true }
+EOF
+      ;;
+  esac
   cat <<EOF
   volumes:
     - name: probe
       configMap: { name: probe }
+EOF
+  [ "$sub" != downward ] || cat <<EOF
+    - name: subid
+      downwardAPI:
+        items:
+          - path: subid
+            fieldRef: { fieldPath: "metadata.annotations['scarab.io/buildkit-subid']" }
 EOF
 }
 
@@ -214,6 +237,7 @@ variant() { # the pod() arguments of a variant
     b-subuid-apparmor-default) echo "$1 false Unmasked Unconfined - '' yes" ;;
     b-subuid-confined)         echo "$1 false Unmasked RuntimeDefault - '' yes" ;;
     userns-only)               echo "$1 false - RuntimeDefault - $flag no" ;;
+    executor)                  echo "$1 false Unmasked Unconfined unconfined '' downward" ;;
     *) die "no probe variant '$1'" ;;
   esac
 }
@@ -221,7 +245,7 @@ manifest() { # manifest NAME: the variant's Pod, or the procmount-only Pod
   if [ "$1" = procmount-only ]; then procmount_only; return; fi
   eval "pod $(variant "$1")"
 }
-variants="${*:-a b b-subuid b-subuid-seccomp-default b-subuid-apparmor-default b-subuid-confined userns-only}"
+variants="${*:-a b b-subuid b-subuid-seccomp-default b-subuid-apparmor-default b-subuid-confined userns-only executor}"
 for v in $variants; do variant "$v" >/dev/null; done
 
 # Pod Security labels apply once the admission plugin's namespace cache sees

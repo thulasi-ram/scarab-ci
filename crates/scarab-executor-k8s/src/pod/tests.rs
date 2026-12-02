@@ -1,8 +1,9 @@
-use super::{build_pod, ResultsEgress, WorkspaceFetch};
+use super::{build_pod, with_buildkit_process_sandbox, ResultsEgress, WorkspaceFetch};
 use crate::executor::debug::build_debug_pod;
 use crate::names::{
-    ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
-    SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER,
+    ANNOTATION_BUILDKIT_SUBID, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS,
+    RESULTS_EGRESS_CONTAINER, SERVICE_CONTAINER_PREFIX, STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
+    WORKSPACE_INIT_CONTAINER,
 };
 use crate::pod::secrets::{
     step_registry_dockerconfig, REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME,
@@ -829,6 +830,250 @@ fn a_sandbox_with_a_grant_is_refused_at_launch() {
         .unwrap_err()
         .contains("secrets"));
     assert_eq!(sandbox_is_launchable(&busybox()), Ok(()));
+}
+
+/// A sandboxed build Step's Pod as [`build_pod`] makes it, with the
+/// results sidecar, the workspace fetcher and drain, and a sidecar service,
+/// so a test can check what [`with_buildkit_process_sandbox`] does to each
+/// container.
+fn sandboxed_build_pod(spec: &StepSpec) -> k8s_openapi::api::core::v1::Pod {
+    let egress = ResultsEgress {
+        base_url: "http://scarab-server".into(),
+        token_secret: b"secret".to_vec(),
+        sidecar_image: "ghcr.io/acme/scarab-sidecar:1".into(),
+    };
+    build_pod(
+        "scarab-image-a1",
+        "ns",
+        &step_with_attempt("run-1", "image/build[arch=native]", "a1"),
+        spec,
+        Some(&egress),
+        DEFAULT_STEP_TIMEOUT_SECS,
+        true,
+        Some(&sample_fetch()),
+    )
+}
+
+/// A sandboxed Step with inputs and a sidecar service, as the build library's
+/// build Step is (it has no service; the service is here to show a helper
+/// container is left alone).
+fn sandboxed_build_spec() -> StepSpec {
+    let mut spec = busybox();
+    spec.image = "moby/buildkit:rootless@sha256:abc".into();
+    spec.command = vec!["/bin/sh".into(), "-c".into(), "exit 0".into()];
+    spec.sandbox = Some(sandbox_config());
+    spec.workspace_inputs = vec!["tree-a".into()];
+    spec.services = vec![scarab_pipeline::ServiceSpec {
+        image: "postgres:16".into(),
+        ..Default::default()
+    }];
+    spec
+}
+
+/// The step container's value of `name`, when it has exactly one.
+fn step_env(pod: &k8s_openapi::api::core::v1::Pod, name: &str) -> Option<String> {
+    let c = pod
+        .spec
+        .as_ref()
+        .unwrap()
+        .containers
+        .iter()
+        .find(|c| c.name == STEP_CONTAINER)
+        .unwrap();
+    let found: Vec<_> = c.env.iter().flatten().filter(|e| e.name == name).collect();
+    assert!(found.len() <= 1, "{name} set {} times", found.len());
+    found.first().and_then(|e| e.value.clone())
+}
+
+/// git-bug dfa1b5f: with BuildKit's process sandbox, a sandboxed Step's Pod
+/// runs in its own user namespace (`hostUsers: false`) and only the build
+/// container gets an unmasked `/proc` and the subordinate ids inside the
+/// Pod's 65536 (`user:1001:64535`, from an annotation through a downward
+/// API volume, read-only over `/etc/subuid` and `/etc/subgid`). The rest of
+/// the sandbox stays: uid 1000, not privileged, privilege escalation on for
+/// newuidmap, seccomp and AppArmor unconfined. The Step is told `true`.
+#[test]
+fn the_process_sandbox_unmasks_proc_for_the_build_container_only() {
+    let spec = sandboxed_build_spec();
+    let pod = with_buildkit_process_sandbox(sandboxed_build_pod(&spec), &spec, true);
+    let ps = pod.spec.as_ref().unwrap();
+    assert_eq!(ps.host_users, Some(false));
+
+    let step = ps
+        .containers
+        .iter()
+        .find(|c| c.name == STEP_CONTAINER)
+        .unwrap();
+    let sc = step.security_context.as_ref().unwrap();
+    assert_eq!(sc.proc_mount.as_deref(), Some("Unmasked"));
+    assert_eq!(sc.privileged, Some(false));
+    assert_eq!(sc.run_as_user, Some(1000));
+    assert_eq!(sc.run_as_non_root, Some(true));
+    assert_eq!(sc.allow_privilege_escalation, Some(true));
+    assert_eq!(
+        sc.seccomp_profile.as_ref().map(|p| p.type_.as_str()),
+        Some("Unconfined")
+    );
+    let annotations = pod.metadata.annotations.as_ref().unwrap();
+    assert_eq!(
+        annotations
+            .get(&format!(
+                "container.apparmor.security.beta.kubernetes.io/{STEP_CONTAINER}"
+            ))
+            .map(String::as_str),
+        Some("unconfined")
+    );
+    assert_eq!(
+        step_env(&pod, scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV).as_deref(),
+        Some("true")
+    );
+
+    // Every other container keeps its own context: no unmasked /proc, no
+    // subordinate id file.
+    let helpers: Vec<&Container> = ps
+        .containers
+        .iter()
+        .filter(|c| c.name != STEP_CONTAINER)
+        .chain(ps.init_containers.iter().flatten())
+        .collect();
+    let names: Vec<&str> = helpers.iter().map(|c| c.name.as_str()).collect();
+    for want in [
+        RESULTS_EGRESS_CONTAINER,
+        WORKSPACE_INIT_CONTAINER,
+        WORKSPACE_EGRESS_CONTAINER,
+    ] {
+        assert!(names.contains(&want), "{want} not in {names:?}");
+    }
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with(SERVICE_CONTAINER_PREFIX)),
+        "{names:?}"
+    );
+    for c in &helpers {
+        assert_eq!(
+            c.security_context
+                .as_ref()
+                .and_then(|s| s.proc_mount.clone()),
+            None,
+            "{}",
+            c.name
+        );
+        assert!(
+            c.volume_mounts
+                .iter()
+                .flatten()
+                .all(|m| m.name != "scarab-buildkit-subid"),
+            "{}",
+            c.name
+        );
+        assert!(
+            c.env
+                .iter()
+                .flatten()
+                .all(|e| e.name != scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV),
+            "{}",
+            c.name
+        );
+    }
+
+    // The subordinate ids: one file, from the Pod's own annotation, over
+    // both paths, read-only.
+    assert_eq!(
+        annotations
+            .get(ANNOTATION_BUILDKIT_SUBID)
+            .map(String::as_str),
+        Some("user:1001:64535")
+    );
+    let volume = ps
+        .volumes
+        .iter()
+        .flatten()
+        .find(|v| v.name == "scarab-buildkit-subid")
+        .unwrap();
+    let items = volume.downward_api.as_ref().unwrap().items.clone().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].path, "subid");
+    assert_eq!(
+        items[0].field_ref.as_ref().unwrap().field_path,
+        "metadata.annotations['scarab.io/buildkit-subid']"
+    );
+    let mut subid: Vec<(&str, Option<&str>, Option<bool>)> = step
+        .volume_mounts
+        .iter()
+        .flatten()
+        .filter(|m| m.name == "scarab-buildkit-subid")
+        .map(|m| (m.mount_path.as_str(), m.sub_path.as_deref(), m.read_only))
+        .collect();
+    subid.sort();
+    assert_eq!(
+        subid,
+        [
+            ("/etc/subgid", Some("subid"), Some(true)),
+            ("/etc/subuid", Some("subid"), Some(true)),
+        ]
+    );
+    // The Step's workspace mounts are still there.
+    assert!(step
+        .volume_mounts
+        .iter()
+        .flatten()
+        .any(|m| m.mount_path == WORKSPACE_MOUNT_PATH));
+    // Scarab sets the env itself, so the Pipeline check refuses it.
+    assert!(scarab_pipeline::scarab_sets_env(
+        scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV
+    ));
+}
+
+/// git-bug dfa1b5f: the operator's fallback (`SCARAB_BUILDKIT_PROCESS_SANDBOX
+/// =false`) keeps the Pod of 0.11.1, for a cluster without user namespaces
+/// for Pods: the same Pod in every field but the one env the build library
+/// reads, `false`. A value a stored spec carries under that name is
+/// replaced, in either mode.
+#[test]
+fn the_process_sandbox_fallback_keeps_the_earlier_pod() {
+    let spec = sandboxed_build_spec();
+    let before = sandboxed_build_pod(&spec);
+    let mut off = with_buildkit_process_sandbox(before.clone(), &spec, false);
+    assert_eq!(
+        step_env(&off, scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV).as_deref(),
+        Some("false")
+    );
+    for c in &mut off.spec.as_mut().unwrap().containers {
+        if let Some(env) = c.env.as_mut() {
+            env.retain(|e| e.name != scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV);
+        }
+    }
+    assert_eq!(off, before);
+
+    let mut stored = spec.clone();
+    stored.env.push((
+        scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV.into(),
+        "true".into(),
+    ));
+    for (on, want) in [(false, "false"), (true, "true")] {
+        let pod = with_buildkit_process_sandbox(sandboxed_build_pod(&stored), &stored, on);
+        assert_eq!(
+            step_env(&pod, scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV).as_deref(),
+            Some(want)
+        );
+    }
+}
+
+/// git-bug dfa1b5f: only a sandboxed Step's Pod changes. Any other Pod is
+/// returned as it is, whichever mode the operator chose.
+#[test]
+fn the_process_sandbox_leaves_other_pods_alone() {
+    let mut spec = sandboxed_build_spec();
+    spec.sandbox = None;
+    let before = sandboxed_build_pod(&spec);
+    for on in [true, false] {
+        assert_eq!(
+            with_buildkit_process_sandbox(before.clone(), &spec, on),
+            before
+        );
+    }
+    assert_eq!(before.spec.as_ref().unwrap().host_users, None);
 }
 
 /// ADR-0018 (amendment of 2026-11-12): a `registry_auth` Step's

@@ -7,8 +7,8 @@ pub(crate) mod lint;
 
 use crate::ir::{
     retired_build, scarab_sets_env, templated_env_name_ok, upstream_follows, PipelineIr,
-    RetiredBuild, CONCURRENCY_POLICIES, FORK_PR_ENV, GATE_KINDS, IR_VERSION_MAX, RETIRED_CLONE,
-    RETIRED_DEPLOYMENTS, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
+    RetiredBuild, BUILDKIT_PROCESS_SANDBOX_ENV, CONCURRENCY_POLICIES, FORK_PR_ENV, GATE_KINDS,
+    IR_VERSION_MAX, RETIRED_CLONE, RETIRED_DEPLOYMENTS, SIDECAR_LOG_SEPARATOR, UPSTREAM_STATUSES,
 };
 use crate::step::{
     validate_service_uid, PlacementProfiles, StepSpec, When, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS,
@@ -151,6 +151,20 @@ pub(crate) fn validate_with(
             diagnostics.push(format!(
                 "step `{}`: env `{FORK_PR_ENV}` is set by Scarab when a sandboxed or \
                  `registry_auth` step launches; a Pipeline or library may not set it",
+                step.id
+            ));
+        }
+        // So is whether a sandboxed Step's Pod lets BuildKit use its process
+        // sandbox (git-bug dfa1b5f): the executor says so from the Pod it
+        // built, and a Step's own value would claim it for a Pod it did not.
+        if step
+            .env
+            .iter()
+            .any(|(name, _)| name == BUILDKIT_PROCESS_SANDBOX_ENV)
+        {
+            diagnostics.push(format!(
+                "step `{}`: env `{BUILDKIT_PROCESS_SANDBOX_ENV}` is set by Scarab when a \
+                 sandboxed step launches; a Pipeline or library may not set it",
                 step.id
             ));
         }

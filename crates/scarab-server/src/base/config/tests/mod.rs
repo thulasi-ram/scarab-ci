@@ -44,6 +44,37 @@ fn webhook_delivery_retention_defaults_to_30_and_refuses_under_7() {
     }
 }
 
+/// git-bug dfa1b5f: BuildKit's process sandbox is on unless the operator
+/// sets `SCARAB_BUILDKIT_PROCESS_SANDBOX=false`; any other value refuses to
+/// start, so a typo does not pick a mode.
+#[test]
+fn buildkit_process_sandbox_defaults_on_and_takes_only_true_or_false() {
+    let url = Some("postgres://localhost/scarab");
+    let on = |value: Option<&'static str>| {
+        let base = dev_env(&[]);
+        Config::resolve_from(&cli(url), move |k: &str| {
+            if k == "SCARAB_BUILDKIT_PROCESS_SANDBOX" {
+                value.map(String::from)
+            } else {
+                base(k)
+            }
+        })
+        .map(|c| c.buildkit_process_sandbox)
+    };
+    assert!(on(None).unwrap());
+    assert!(on(Some("")).unwrap());
+    assert!(on(Some("true")).unwrap());
+    assert!(!on(Some("false")).unwrap());
+    assert!(!on(Some(" false ")).unwrap());
+    for bad in ["0", "off", "False"] {
+        let err = on(Some(bad)).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidBuildkitProcessSandbox(_)),
+            "{bad}: {err}"
+        );
+    }
+}
+
 fn cli(database_url: Option<&str>) -> Cli {
     Cli {
         role: Role::Converged,

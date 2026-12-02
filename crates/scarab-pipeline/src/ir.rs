@@ -320,6 +320,16 @@ pub const RETIRED_DEPLOYMENTS: &str = "deployments are no longer recorded by Sca
 /// is `true`. No Step may set it.
 pub const FORK_PR_ENV: &str = "SCARAB_FORK_PR";
 
+/// The env the Kubernetes executor sets on a `rootless-buildkit` sandboxed
+/// Step at each launch (git-bug dfa1b5f): `true` when the Step's Pod runs in
+/// its own user namespace (`hostUsers: false`) with an unmasked `/proc`, so
+/// BuildKit can run with its process sandbox; `false` when the operator turned
+/// that off (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server, for a
+/// cluster without user namespaces for Pods). The build library drops
+/// `--oci-worker-no-process-sandbox` only when it is `true` and the
+/// container's uid map shows a user namespace. No Step may set it.
+pub const BUILDKIT_PROCESS_SANDBOX_ENV: &str = "SCARAB_BUILDKIT_PROCESS_SANDBOX";
+
 /// `id` as one URL path segment: every byte but RFC 3986's unreserved
 /// characters (`A-Z a-z 0-9 - . _ ~`) is percent-encoded. A Step id can hold
 /// `/` (an invoked library's Steps are `{invoke id}/{id}`) and a matrix
@@ -363,8 +373,9 @@ mod url_path_segment_tests {
 /// entry under one of these names would be overwritten or would overwrite
 /// Scarab's, so a templated value may not use one on a `forge_token` Step.
 /// `scarab-executor-k8s` checks that every `SCARAB_*` name it sets is here.
-pub const SCARAB_SET_ENV: [&str; 11] = [
+pub const SCARAB_SET_ENV: [&str; 12] = [
     FORK_PR_ENV,
+    BUILDKIT_PROCESS_SANDBOX_ENV,
     "SCARAB_RUN",
     "SCARAB_STEP",
     "SCARAB_ATTEMPT",

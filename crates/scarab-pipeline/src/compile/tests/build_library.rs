@@ -831,6 +831,36 @@ fn no_step_may_set_the_fork_pull_request_env() {
     );
 }
 
+/// No Pipeline or library Step may set the env the executor uses to tell a
+/// sandboxed Step whether its Pod lets BuildKit use its process sandbox
+/// (git-bug dfa1b5f).
+#[test]
+fn no_step_may_set_the_buildkit_process_sandbox_env() {
+    let errs = errors(
+        "steps: [{ id: s, image: busybox, command: [echo], env: [[SCARAB_BUILDKIT_PROCESS_SANDBOX, \"true\"]] }]",
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.starts_with("step `s`: env `SCARAB_BUILDKIT_PROCESS_SANDBOX`")),
+        "{errs:?}"
+    );
+    let lib = SANDBOXED_LIB.replace(
+        "            security:",
+        "            env: [[SCARAB_BUILDKIT_PROCESS_SANDBOX, \"true\"]]\n            security:",
+    );
+    let libraries = Libraries {
+        installed: installed(&[("acme/b", "github.com/acme/libs//b.yaml@0", lib.as_str())]),
+        ..Default::default()
+    };
+    let errs = library_errors("steps: [{ id: b, invoke: lib:acme/b }]", &libraries);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("env `SCARAB_BUILDKIT_PROCESS_SANDBOX`")),
+        "{errs:?}"
+    );
+    assert!(crate::scarab_sets_env(crate::BUILDKIT_PROCESS_SANDBOX_ENV));
+}
+
 // Attack: a library's push Step (registry_auth, no sandbox) passes a caller's input into its command or into an env name a program runs as code (`LD_PRELOAD`), so the caller picks what runs beside the registry credential. Safe outcome: the same rule as a sandboxed or forge_token Step; the image and command are written in full and a templated value reaches only a `SCARAB_<NAME>` env.
 #[test]
 fn a_registry_auth_step_takes_outside_values_only_through_scarab_env() {

@@ -14,7 +14,6 @@ use crate::names::{
 use crate::overlay::{
     apply_placement, apply_service_placement, host_network_refusal, PlacementError,
 };
-use crate::pod::build_pod;
 use crate::pod::services::{
     build_network_policy, build_service, build_service_pod, consumers_of_service_selector,
     service_deleted_by_teardown, service_held, service_object_names, service_resource_name,
@@ -24,6 +23,7 @@ use crate::pod::services::{
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
 };
+use crate::pod::{build_pod, with_buildkit_process_sandbox};
 use crate::status::settle::{
     pod_results_delivery_failure, results_settled_state, settled_state, workspace_leg, WorkspaceLeg,
 };
@@ -230,6 +230,10 @@ impl Executor for K8sExecutor {
             self.workspace_cas.is_some(),
             self.workspace_fetch.as_ref(),
         );
+        // A `rootless-buildkit` Step: BuildKit's process sandbox, or the
+        // operator's fallback (git-bug dfa1b5f). Before the placement overlay,
+        // and before the copy kept for the overlay's dry run below.
+        pod = with_buildkit_process_sandbox(pod, spec, self.buildkit_process_sandbox);
         // The Run's shared services by their declared names (git-bug 4f065ab),
         // set before the overlay so the Pod tried without it keeps them.
         let entries = self

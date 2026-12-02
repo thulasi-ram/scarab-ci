@@ -8,9 +8,9 @@ pub(crate) mod workspace;
 
 use crate::names::{
     forge_token_secret_name, oidc_secret_name, registry_secret_name, sanitize_label,
-    ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_CACHE_DIRS, ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS,
-    ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER, STEP_CONTAINER, VALUE_LEDGER_LABEL,
-    WORKSPACE_EGRESS_CONTAINER,
+    ANNOTATION_ARTIFACT_GLOBS, ANNOTATION_BUILDKIT_SUBID, ANNOTATION_CACHE_DIRS,
+    ANNOTATION_CACHE_KEY, ANNOTATION_WS_INPUTS, ANNOTATION_WS_OUTPUTS, RESULTS_EGRESS_CONTAINER,
+    STEP_CONTAINER, VALUE_LEDGER_LABEL, WORKSPACE_EGRESS_CONTAINER,
 };
 use crate::pod::secrets::{
     step_registry_dockerconfig, step_secret_env, step_secrets_volume, FORGE_SECRETS_MOUNT_PATH,
@@ -31,8 +31,9 @@ use crate::resources::{
 };
 use crate::{cache_home, workspace_token};
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, EmptyDirVolumeSource, EnvVar, Pod, PodSpec, SeccompProfile,
-    SecurityContext, Volume, VolumeMount,
+    Capabilities, Container, DownwardAPIVolumeFile, DownwardAPIVolumeSource, EmptyDirVolumeSource,
+    EnvVar, ObjectFieldSelector, Pod, PodSpec, SeccompProfile, SecurityContext, Volume,
+    VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use scarab_engine::{StepRun, StepSpec};
@@ -878,6 +879,113 @@ fn sandbox_security_context() -> SecurityContext {
         }),
         ..Default::default()
     }
+}
+
+/// The volume holding a `rootless-buildkit` Step's subordinate id file
+/// ([`with_buildkit_process_sandbox`]).
+const BUILDKIT_SUBID_VOLUME: &str = "scarab-buildkit-subid";
+
+/// The file in [`BUILDKIT_SUBID_VOLUME`].
+const BUILDKIT_SUBID_FILE: &str = "subid";
+
+/// The subordinate ids of the build user (`user`, uid 1000, in
+/// `moby/buildkit:rootless`) in a Pod with `hostUsers: false`, for both
+/// `/etc/subuid` and `/etc/subgid`. The kubelet maps 65536 ids into such a
+/// Pod, 0 to 65535. rootlesskit maps uid 1000 to root in BuildKit's user
+/// namespace and these 64535 ids, 1001 to 65535, to the rest. The image's own
+/// `user:100000:65536` lies outside the Pod's ids, and newuidmap refuses it
+/// ("write to uid_map failed: Operation not permitted", measured on EKS 1.35,
+/// git-bug dfa1b5f).
+const BUILDKIT_SUBID: &str = "user:1001:64535";
+
+/// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`,
+/// or as before it when the operator turned it off
+/// (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false`, for a cluster without user
+/// namespaces for Pods) (git-bug dfa1b5f). Any other Pod is returned as it
+/// is. Applied to the Pod [`build_pod`] made, before the operator's placement
+/// is merged.
+///
+/// With the process sandbox each Dockerfile `RUN` gets its own PID namespace
+/// and `/proc`, so it cannot see buildctl, rootlesskit or buildkitd. BuildKit
+/// mounts that `/proc` itself, which needs:
+/// - `hostUsers: false` on the Pod: every container of the Pod runs in a user
+///   namespace of its own, so its uid 0 is not the node's;
+/// - `procMount: Unmasked` on the step container only. The helper containers
+///   (the workspace fetcher and drain, the results sidecar, services) keep
+///   their own security contexts;
+/// - `/etc/subuid` and `/etc/subgid` inside the Pod's ids
+///   ([`BUILDKIT_SUBID`]). The file comes from a Pod annotation through a
+///   downward API volume, mounted read-only over both paths: no ConfigMap, so
+///   no object to create, own or delete, and no RBAC beyond creating the Pod.
+///   The build image runs as uid 1000 and cannot write `/etc`.
+///
+/// seccomp and AppArmor stay unconfined and `allowPrivilegeEscalation` stays
+/// on, as [`sandbox_security_context`] sets them: rootlesskit cannot start
+/// under the runtime's default seccomp profile, and newuidmap is setuid.
+///
+/// Either way the step container gets
+/// [`scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV`], `true` or `false`, so
+/// the build library knows which Pod it is in; a stored entry of that name is
+/// replaced.
+pub(crate) fn with_buildkit_process_sandbox(mut pod: Pod, spec: &StepSpec, on: bool) -> Pod {
+    if spec.sandbox.is_none() {
+        return pod;
+    }
+    if on {
+        pod.metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(
+                ANNOTATION_BUILDKIT_SUBID.to_string(),
+                BUILDKIT_SUBID.to_string(),
+            );
+    }
+    if let Some(ps) = pod.spec.as_mut() {
+        if on {
+            ps.host_users = Some(false);
+            ps.volumes.get_or_insert_with(Vec::new).push(Volume {
+                name: BUILDKIT_SUBID_VOLUME.to_string(),
+                downward_api: Some(DownwardAPIVolumeSource {
+                    items: Some(vec![DownwardAPIVolumeFile {
+                        path: BUILDKIT_SUBID_FILE.to_string(),
+                        field_ref: Some(ObjectFieldSelector {
+                            field_path: format!(
+                                "metadata.annotations['{ANNOTATION_BUILDKIT_SUBID}']"
+                            ),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
+        if let Some(step) = ps.containers.iter_mut().find(|c| c.name == STEP_CONTAINER) {
+            let env = step.env.get_or_insert_with(Vec::new);
+            env.retain(|e| e.name != scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV);
+            env.push(env_var(
+                scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV,
+                if on { "true" } else { "false" },
+            ));
+            if on {
+                step.security_context
+                    .get_or_insert_with(sandbox_security_context)
+                    .proc_mount = Some("Unmasked".to_string());
+                let mounts = step.volume_mounts.get_or_insert_with(Vec::new);
+                for path in ["/etc/subuid", "/etc/subgid"] {
+                    mounts.push(VolumeMount {
+                        name: BUILDKIT_SUBID_VOLUME.to_string(),
+                        mount_path: path.to_string(),
+                        sub_path: Some(BUILDKIT_SUBID_FILE.to_string()),
+                        read_only: Some(true),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+    pod
 }
 
 /// The Pod's `activeDeadlineSeconds` for a step timeout of `timeout_secs`:

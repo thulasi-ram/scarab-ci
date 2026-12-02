@@ -34,6 +34,12 @@ scarab:
     endpoint: http://scarab-minio:9000
     region: us-east-1
   sidecarImage: scarab-results-sidecar:dev
+  # No Pod with hostUsers: false starts on the kind node (runc cannot mount
+  # sysfs in the Pod's user namespace; measured 2026-12-01, git-bug dfa1b5f),
+  # so build Steps run BuildKit without its process sandbox here.
+  # `just test buildkit-sandbox` probes it.
+  build:
+    processSandbox: false
   extraEnv:
     RUST_LOG: "info,scarab=debug"
 

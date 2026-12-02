@@ -190,6 +190,13 @@ pub enum ConfigError {
     InvalidUnschedulableGrace(String),
 
     #[error(
+        "SCARAB_BUILDKIT_PROCESS_SANDBOX is set but invalid (got {0:?}) — want true or \
+         false: whether a build Step's Pod runs in its own user namespace so BuildKit can \
+         use its process sandbox. false is for a cluster without user namespaces for Pods."
+    )]
+    InvalidBuildkitProcessSandbox(String),
+
+    #[error(
         "SCARAB_DRIVER_STALL_CUTOFF_SECS is set but invalid (got {0:?}) — want 30 to 3600: \
          the seconds a scheduler driver cycle may go without progress before it is cut off. \
          Under 30, one scheduler lease TTL, a working cycle could be cut."

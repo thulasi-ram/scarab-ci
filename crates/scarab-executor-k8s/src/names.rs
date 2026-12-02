@@ -163,6 +163,12 @@ pub(crate) fn oidc_secret_name(pod_name: &str) -> String {
 /// created before the setting existed fails as it did then.
 pub(crate) const ANNOTATION_UNSCHEDULABLE_GRACE: &str = "scarab.io/unschedulable-grace-secs";
 
+/// The Pod annotation a `rootless-buildkit` Step's `/etc/subuid` and
+/// `/etc/subgid` are read from, through a downward API volume, when the Pod
+/// runs BuildKit with its process sandbox (git-bug dfa1b5f). Under
+/// `scarab.io/`, so an author's `k8s_overlay` cannot set it.
+pub(crate) const ANNOTATION_BUILDKIT_SUBID: &str = "scarab.io/buildkit-subid";
+
 /// Lowercase, DNS-1123-label-safe slug: `[a-z0-9-]`, collapsed dashes, trimmed.
 pub(crate) fn sanitize_dns(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
