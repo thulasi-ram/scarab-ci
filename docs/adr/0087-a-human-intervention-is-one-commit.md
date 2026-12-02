@@ -76,7 +76,10 @@ read every Step as terminal before the Rerun re-armed them.
   and a dead-letter that read the services, on a new replica, tear down inline after their
   commit, so they are not affected. An old replica's launch makes the older kind of k8s Service
   (one per Run, or one per service name); a new replica's Steps of that Run fall back to it, and
-  a new replica's teardown removes it once no Step that uses it can still run. The chart's default
+  a new replica's teardown removes it once no Step that uses it can still run. An old replica
+  reads `scarab.io/service` off a service Pod, which a new replica's Pods no longer carry
+  (they name the service with `scarab.io/shared-service`), so it cannot adopt or tear down a
+  service a new replica launched. The chart's default
   `strategy: Recreate` stops every old replica before a new one starts, so the default install
   has no such window; an install on `RollingUpdate` scales to one replica first. The changelog
   says so and gives the label selector (`app.kubernetes.io/managed-by=scarab`,

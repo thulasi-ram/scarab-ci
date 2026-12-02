@@ -143,7 +143,9 @@ release.yml uses that version's section as the GitHub Release text. See
   window then leaves its service Pods running, because a cancel tears nothing down until the
   drain. A settle, a budget failure, a scheduler cancel or a dead-letter that could read the
   services, made by a new replica, tears them down itself, so those are not affected. An old replica's launch also does
-  not record its Take on the k8s Service. To remove what a Run that ended in a mixed window left
+  not record its Take on the k8s Service, and an old replica reads `scarab.io/service` off a
+  service Pod, which a new replica's Pods no longer carry, so it cannot adopt or tear down a
+  service a new replica launched. To remove what a Run that ended in a mixed window left
   behind, once nothing reruns it:
   `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>'`
   (this also deletes the Run's step Pods, which the sweep would delete later).
