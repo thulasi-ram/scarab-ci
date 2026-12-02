@@ -14,9 +14,9 @@ use crate::names::{
 use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
-    build_network_policy, build_service, build_service_pod, service_deleted_by_teardown,
-    service_host_alias, service_object_names, service_taken_over, services_of_pod_selector,
-    ServiceClaim,
+    alias_shadowing, build_network_policy, build_service, build_service_pod,
+    service_deleted_by_teardown, service_host_alias, service_object_names, service_taken_over,
+    services_of_pod_selector, ServiceClaim,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -109,9 +109,36 @@ impl K8sExecutor {
                     self.namespace
                 ))
             })?;
+            if let Some(host) = alias_shadowing(&alias, &self.own_container_urls()) {
+                return Err(ExecError::Refused(format!(
+                    "shared service `{name}` would take the name `{host}`, which Scarab's own \
+                     containers in the step Pod reach; give the service another name"
+                )));
+            }
             aliases.push(alias);
         }
         Ok(aliases)
+    }
+
+    /// The addresses Scarab's own containers in a step Pod reach: the
+    /// results sidecar's server, and the workspace fetcher's Depot with
+    /// each Cache home replica ([`alias_shadowing`]).
+    fn own_container_urls(&self) -> Vec<String> {
+        let mut urls: Vec<String> = self
+            .results_egress
+            .iter()
+            .map(|e| e.base_url.clone())
+            .collect();
+        if let Some(fetch) = &self.workspace_fetch {
+            urls.push(fetch.url.clone());
+            if let Some(home) = &fetch.cache_home {
+                urls.extend((0..home.replicas).map(|ordinal| {
+                    home.url_template
+                        .replace(crate::cache_home::ORDINAL_PLACEHOLDER, &ordinal.to_string())
+                }));
+            }
+        }
+        urls
     }
 }
 

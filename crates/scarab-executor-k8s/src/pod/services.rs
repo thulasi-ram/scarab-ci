@@ -239,6 +239,35 @@ pub(crate) fn service_host_alias(
     })
 }
 
+/// The host of `url` (`scheme://[user@]host[:port][/path]`), lowercased and
+/// without a trailing dot.
+fn url_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default();
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The first hostname in `alias` that is the host of one of `urls`, the
+/// addresses Scarab's own containers in a step Pod reach (the results
+/// sidecar's server, the workspace fetcher's Depot). A hosts entry applies
+/// to every container in the Pod, so a shared service named for one of
+/// them (`scarab` beside a server at `http://scarab.<ns>.svc`, with steps
+/// in the release namespace) would send those containers, and the tokens
+/// they hold, to the author's service Pod. Such a Step is refused.
+pub(crate) fn alias_shadowing<'a>(alias: &'a HostAlias, urls: &[String]) -> Option<&'a str> {
+    let hosts: Vec<String> = urls.iter().map(|u| url_host(u)).collect();
+    alias
+        .hostnames
+        .iter()
+        .flatten()
+        .find(|name| hosts.contains(&name.to_ascii_lowercase()))
+        .map(String::as_str)
+}
+
 /// The label selector of the k8s Services of the shared service whose Pod
 /// carries `pod_labels`: its `{run, service}` labels, which the Service
 /// carries whatever its name (Run-scoped, or the declared name an older
@@ -534,7 +563,7 @@ pub fn build_network_policy(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_network_policy, build_service, build_service_pod, labelled_take,
+        alias_shadowing, build_network_policy, build_service, build_service_pod, labelled_take,
         service_deleted_by_teardown, service_host_alias, service_object_name, service_object_names,
         service_resource_name, service_taken_over, services_of_pod_selector, take_of_resource_name,
         ServiceClaim, SERVICE_TAKE_LABEL,
@@ -1124,5 +1153,41 @@ mod tests {
             assert_eq!(labels.get(k).map(String::as_str), Some(v), "{k}");
         }
         assert_eq!(services_of_pod_selector(None), None);
+    }
+
+    /// A shared service whose hosts entry would name the host Scarab's own
+    /// containers reach is found, in every form the entry has, and a host
+    /// that only starts with the name is not.
+    /// Kills: a service named `scarab` in the release namespace that sent
+    /// the results sidecar's token to the author's service Pod.
+    #[test]
+    fn an_alias_never_takes_the_name_of_scarabs_own_hosts() {
+        let svc = |name: &str| {
+            let mut s = build_service("run-1", name, 1, "scarab", &[80]);
+            s.spec.as_mut().unwrap().cluster_ip = Some("10.0.0.9".into());
+            s
+        };
+        let alias = |name: &str| {
+            service_host_alias("run-1", "scarab", name, [Some(&svc(name)), None]).unwrap()
+        };
+        let urls = vec![
+            "http://scarab.scarab.svc".to_string(),
+            "http://user@Scarab-Workspace.scarab.svc.cluster.local.:9000/x".to_string(),
+            "scarab-workspace-0".to_string(),
+        ];
+        assert_eq!(
+            alias_shadowing(&alias("scarab"), &urls),
+            Some("scarab.scarab.svc")
+        );
+        assert_eq!(
+            alias_shadowing(&alias("scarab-workspace"), &urls),
+            Some("scarab-workspace.scarab.svc.cluster.local")
+        );
+        assert_eq!(
+            alias_shadowing(&alias("scarab-workspace-0"), &urls),
+            Some("scarab-workspace-0")
+        );
+        assert_eq!(alias_shadowing(&alias("db"), &urls), None);
+        assert_eq!(alias_shadowing(&alias("scarab-svc"), &urls), None);
     }
 }

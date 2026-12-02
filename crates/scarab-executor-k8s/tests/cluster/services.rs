@@ -44,12 +44,12 @@ async fn wait_ready(exec: &K8sExecutor, h: &ExecHandle) {
 }
 
 /// A Step of `run` that fetches `http://db:8080/` and succeeds only when the
-/// answer is `mark`. It retries for 60 s: kindnet programs a new Pod's
+/// answer is `mark`. It retries for about a minute: kindnet programs a new Pod's
 /// NetworkPolicy a moment after the Pod starts, and until then a connection
 /// can fail. A wrong answer fails at once.
 async fn step_reaches(exec: &K8sExecutor, ns: &str, run: &str, step: &str, mark: &str) {
     let cmd = format!(
-        "i=0; while [ $i -lt 60 ]; do \
+        "i=0; while [ $i -lt 30 ]; do \
            if out=$(wget -q -T 2 -O - http://db:8080/); then \
              echo \"db answered: $out\"; [ \"$out\" = {mark} ] && exit 0; exit 3; \
            fi; i=$((i+1)); sleep 1; \

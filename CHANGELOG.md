@@ -35,9 +35,15 @@ release.yml uses that version's section as the GitHub Release text. See
   `/etc/hosts` entry that maps `<name>` (and `<name>.<namespace>`, `.svc` and
   `.svc.cluster.local`) to its own Run's Service. Steps still reach the service at
   `<name>:<port>`. Tools that query DNS directly, such as `nslookup` and `dig`, no longer find
-  the name. A Run started before the upgrade keeps the Service it has; a Run whose service
-  launch had found another Run's `db` has no Service of its own, and its later Steps fail to
-  launch until the Run is cancelled, so let running Runs finish before you upgrade.
+  the name. A Step whose service name, as `<name>` or `<name>.<namespace>[.svc[.cluster.local]]`,
+  is the host of the server or the Data Depot that Scarab's own containers in the Pod reach (a
+  service named `scarab` with steps in the release namespace) is refused, so the entry cannot send
+  those containers' tokens to the service. A Run started before the upgrade keeps the Service it
+  has. A Run whose service launch had found another Run's `db` has no Service of its own: its
+  later Steps fail to launch and the Run dead-letters, so let running Runs finish before you
+  upgrade. A Step launched by an old replica gets no hosts entry and resolves `<name>` through
+  cluster DNS, where no Service has that name; as for the Rerun fix below, do not run old and new
+  replicas side by side.
 
 ### Bug Fixes
 
