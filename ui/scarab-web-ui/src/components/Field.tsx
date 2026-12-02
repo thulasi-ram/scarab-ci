@@ -235,7 +235,10 @@ export function Textarea(props: {
   );
 }
 
-/** A checkbox whose label is a sentence, with an optional help line. */
+/** A checkbox whose label is a sentence, with an optional help line. The
+ *  input names itself by the label and is described by the help line, by
+ *  id: a reader that does not follow the wrapping `<label>` would otherwise
+ *  name it by its value, "on". */
 export function Checkbox(props: {
   checked: boolean;
   onChecked: (v: boolean) => void;
@@ -245,21 +248,28 @@ export function Checkbox(props: {
   /** `warn` for a box that opts into overwriting something. */
   tone?: "warn";
 }) {
+  const id = createUniqueId();
   return (
     <label class={`f-chk${props.tone ? ` is-${props.tone}` : ""}${props.disabled ? " is-dis" : ""}`}>
       <input
         type="checkbox"
         checked={props.checked}
         disabled={props.disabled}
+        aria-labelledby={`${id}-l`}
+        aria-describedby={props.help ? `${id}-h` : undefined}
         onChange={(e) => props.onChecked(e.currentTarget.checked)}
       />
       <span class="f-box" aria-hidden="true">
         <Icon icon="check" size={11} />
       </span>
       <span class="f-chk-t">
-        <span class="f-chk-l">{props.label}</span>
+        <span class="f-chk-l" id={`${id}-l`}>
+          {props.label}
+        </span>
         <Show when={props.help}>
-          <span class="f-chk-h">{props.help}</span>
+          <span class="f-chk-h" id={`${id}-h`}>
+            {props.help}
+          </span>
         </Show>
       </span>
     </label>

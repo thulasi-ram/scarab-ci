@@ -145,7 +145,7 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
     let store_dyn: Arc<dyn ObjectStore> = store.clone();
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(40 * DAY_MS));
     let pruned = sweep_retention(
-        &db,
+        db.as_ref(),
         &store_dyn,
         &clock,
         "sweeper-1",
@@ -229,7 +229,7 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
 
     // Idempotent: a second sweep finds nothing.
     let pruned = sweep_retention(
-        &db,
+        db.as_ref(),
         &store_dyn,
         &clock,
         "sweeper-1",
@@ -245,7 +245,7 @@ async fn sweeps_only_terminal_runs_past_ttl_and_keeps_metadata() {
 
     // A NON-leader replica sweeps nothing while the lease is held.
     let pruned = sweep_retention(
-        &db,
+        db.as_ref(),
         &store_dyn,
         &clock,
         "sweeper-2",
@@ -373,7 +373,7 @@ async fn cas_gc_sweeps_only_unreachable_aged_objects() {
     // Pass 1 — a HUGE grace window: nothing is swept even though the old
     // terminal run is unreachable (in-flight-ingest protection).
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &cas,
         &store,
         &clock,
@@ -404,7 +404,7 @@ async fn cas_gc_sweeps_only_unreachable_aged_objects() {
 
     // Pass 2 — no grace: exactly the old terminal run's UNSHARED objects go.
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &cas,
         &store,
         &clock,
@@ -523,7 +523,7 @@ async fn cas_gc_skips_a_dangling_root_instead_of_aborting() {
     // The pass must SUCCEED despite the dangling root (before the fix it errored
     // "aborting pass"), and the live workspace must survive.
     sweep_cas(
-        &db,
+        db.as_ref(),
         &cas,
         &store,
         &clock,
@@ -711,7 +711,7 @@ async fn cas_gc_detects_reachable_objects_missing_from_cold_only() {
         + 60_000;
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now_ms));
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -845,7 +845,7 @@ async fn residue_under_a_fresh_root_is_suppressed_not_alarmed() {
         + 60_000;
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now_ms));
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -947,7 +947,7 @@ async fn residue_gauges_are_zeroed_on_a_non_leader_pass() {
 
     // Leader pass: real residue, and the leader gauge says these numbers live.
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -964,7 +964,7 @@ async fn residue_gauges_are_zeroed_on_a_non_leader_pass() {
     // A second sweeper id while the lease is held (the ADR-0050 trick): its
     // pass is NOT the leader, asserts nothing, and must zero the gauges.
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -1102,7 +1102,7 @@ async fn a_pinned_run_survives_a_sweep_that_would_otherwise_collect_it() {
 
     // Sweep with no grace: the UNPINNED old run goes, the PINNED one stays.
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &cas,
         &store,
         &clock,
@@ -1156,7 +1156,7 @@ async fn a_pinned_run_survives_a_sweep_that_would_otherwise_collect_it() {
         "the pin is released"
     );
     sweep_cas(
-        &db,
+        db.as_ref(),
         &cas,
         &store,
         &clock,
@@ -1287,7 +1287,7 @@ async fn an_expired_input_widens_a_rerun_back_to_clone_instead_of_failing() {
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now_ms));
     let db: Arc<dyn Db> = Arc::new(pg);
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &cas,
         &store,
         &clock,
@@ -1777,9 +1777,17 @@ async fn a_pack_durable_object_is_not_torn_cold_residue() {
 
     // Control pass, no probe (the no-Depot sweeper shape): the fixture IS
     // torn and the detector, on the loose listing alone, says so.
-    let report = sweep_cas(&db, &tiered, &cold_store, &clock, "gc-pack", cfg, None)
-        .await
-        .unwrap();
+    let report = sweep_cas(
+        db.as_ref(),
+        &tiered,
+        &cold_store,
+        &clock,
+        "gc-pack",
+        cfg,
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.residue.len(), 1, "the fixture is genuinely torn");
     assert_eq!(scarab_server::metrics::cas_gc_cold_residue(), 1);
 
@@ -1789,7 +1797,7 @@ async fn a_pack_durable_object_is_not_torn_cold_residue() {
     scarab_server::metrics::set_cas_gc_depot_probe_failed(true);
     let probe = AllDurable;
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -1829,7 +1837,7 @@ async fn a_pack_durable_object_is_not_torn_cold_residue() {
     scarab_server::metrics::set_cas_gc_depot_probe_failed(true);
     let probe = NoneDurable;
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -1874,7 +1882,7 @@ async fn a_durable_index_probe_error_does_not_suppress_the_detector() {
     };
 
     let report = sweep_cas(
-        &db,
+        db.as_ref(),
         &tiered,
         &cold_store,
         &clock,
@@ -1948,7 +1956,7 @@ async fn a_delivery_past_the_period_is_pruned_with_every_outcome() {
 
     let db: Arc<dyn Db> = Arc::new(db);
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now));
-    let pruned = sweep_webhook_deliveries(&db, &clock, "sweeper-1", 30 * DAY_MS)
+    let pruned = sweep_webhook_deliveries(db.as_ref(), &clock, "sweeper-1", 30 * DAY_MS)
         .await
         .unwrap();
     assert_eq!(pruned, 1);
@@ -1973,7 +1981,7 @@ async fn a_delivery_past_the_period_is_pruned_with_every_outcome() {
     );
     // A replica that does not hold the sweeper's lease prunes nothing.
     assert_eq!(
-        sweep_webhook_deliveries(&db, &clock, "sweeper-2", 0)
+        sweep_webhook_deliveries(db.as_ref(), &clock, "sweeper-2", 0)
             .await
             .unwrap(),
         0

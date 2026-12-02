@@ -2378,9 +2378,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .inbox-verb { justify-self: start; }
 .inbox-what { display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
 .inbox-msg { font: var(--t-body); color: var(--soft-white); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inbox-msg .sha { color: var(--copper); font: var(--t-mono); margin-right: 9px; }
 .inbox-msg .repo { color: var(--sage); }
-.inbox-detail { font: var(--t-mono); color: var(--muted-sage); }
 .inbox-age { font: var(--t-mono); color: var(--muted-sage); }
 /* A phone: what the row is about takes the first line at full width; the
    verb, the age and the action share the second. */
@@ -2420,6 +2418,107 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .empty-scene .ascii-scene { margin: 0 auto; }
 .allclear .ac-title { font: var(--t-label); color: var(--soft-white); }
 .allclear .ac-sub { font: var(--t-body); color: var(--muted-sage); margin-top: 2px; }
+
+/* ---- the inbox's gates: waiting, grouped by Run, and rejected recently ---- */
+/* A Run row's gates, one line each, under the Run's own line. */
+.gi-gates { display: flex; flex-direction: column; gap: 3px; margin-top: 3px; min-width: 0; }
+.gi-gate { display: block; min-width: 0; font: var(--t-mono); color: var(--muted-sage); overflow-wrap: anywhere; }
+.gi-gate .pill { margin-right: 7px; }
+.gi-gate .gi-step { color: var(--sage); margin-right: 7px; overflow-wrap: anywhere; min-width: 0; }
+.gi-gate .what { overflow-wrap: anywhere; min-width: 0; }
+.gi-gate .val { color: var(--sage); }
+.inbox-msg .pipe { font: var(--t-mono); color: var(--sage); }
+.inbox-msg .sep { color: var(--muted-sage); margin: 0 5px; }
+.inbox-msg .num { font: var(--t-mono); color: var(--muted-sage); margin-left: 6px; }
+/* Long names: the Run's line wraps to two lines, then ellipsizes, so the repo
+   and number are not lost behind a long pipeline name. */
+.inbox-msg.gi-msg { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* "N more Runs": opens the rest in place. */
+.gi-more {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  background: none; border: 0; border-bottom: 1px solid var(--border-soft);
+  padding: 9px 16px; color: var(--sage); cursor: pointer; text-align: left; font: var(--t-body);
+}
+.gi-more:last-child { border-bottom: 0; }
+.gi-more:hover { color: var(--soft-white); background: color-mix(in srgb, var(--emerald) 5%, transparent); }
+.gi-more svg { color: var(--muted-sage); }
+
+/* The rejected-recently line at the foot of the card. Two lines at most; the
+   rows below carry the full text. */
+.gi-sum {
+  display: flex; align-items: center; gap: 10px; padding: 10px 16px; min-width: 0;
+  border-top: 1px solid var(--border); background: color-mix(in srgb, var(--pine-deep) 55%, transparent);
+}
+.inbox > .gi-sum:first-child { border-top: 0; }
+.gi-sum > svg { color: var(--danger); flex: none; }
+.gi-sum-text {
+  flex: 1 1 auto; min-width: 0; color: var(--sage); overflow-wrap: anywhere; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.gi-sum-text .n, .gi-sum-text .who { color: var(--soft-white); overflow-wrap: anywhere; }
+.gi-sum-text .mono { overflow-wrap: anywhere; min-width: 0; }
+.gi-toggle {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  background: none; border: 0; padding: 3px 4px; color: var(--emerald); cursor: pointer; font: var(--t-body);
+}
+.gi-toggle:hover { color: var(--emerald-bright); }
+.gi-toggle svg { transition: transform .15s var(--ease-out); }
+.gi-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.allclear.gi-ac { border: 0; border-radius: 0; }
+.gi-toggle:focus-visible, .gi-more:focus-visible, .gi-reason-more:focus-visible {
+  outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: var(--radius-sm);
+}
+
+/* A rejected gate, compact: what, where, who, why. */
+.gi-rj {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 14px;
+  padding: 10px 16px 11px; border-top: 1px solid var(--border-soft); cursor: pointer;
+}
+.gi-rj:hover { background: color-mix(in srgb, var(--emerald) 5%, transparent); }
+.gi-rj-l1 { min-width: 0; overflow-wrap: anywhere; }
+.gi-rj-l1 .pill { margin-right: 7px; }
+.gi-rj-l1 .gi-step { font: var(--t-mono); color: var(--soft-white); overflow-wrap: anywhere; min-width: 0; }
+.gi-rj-age { font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
+.gi-rj-run { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; color: var(--sage); }
+.gi-rj-run .num { font: var(--t-mono); color: var(--muted-sage); margin: 0 6px; }
+.gi-rj-run .pipe { font: var(--t-mono); }
+.gi-rj-run .sep { color: var(--muted-sage); margin-right: 6px; }
+.gi-rj-by { grid-column: 1 / -1; color: var(--sage); min-width: 0; overflow-wrap: anywhere; }
+.gi-rj-by .pill { margin-right: 6px; }
+.gi-rj-by .who { color: var(--soft-white); overflow-wrap: anywhere; }
+.gi-rj-by .mono { overflow-wrap: anywhere; min-width: 0; }
+.gi-rj-reason { grid-column: 1 / -1; color: var(--muted-sage); overflow-wrap: anywhere; min-width: 0; }
+.gi-rj-reason .txt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.gi-rj-reason.open .txt { display: block; -webkit-line-clamp: none; }
+.gi-reason-more { background: none; border: 0; padding: 0; color: var(--emerald); cursor: pointer; font: var(--t-body); }
+/* An agent's rejection: a caution edge, so it reads apart from a person's. */
+.gi-rj-agent { box-shadow: inset 2px 0 0 var(--warn); }
+.gi-older { padding: 9px 16px; border-top: 1px solid var(--border-soft); color: var(--muted-sage); font: var(--t-body); }
+
+/* Errors and loading inside the card. */
+.gi-err { display: flex; align-items: center; gap: 10px; padding: 12px 16px; color: var(--danger); border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
+.inbox > .gi-err:first-child { border-top: 0; }
+.gi-err svg { flex: none; }
+.gi-err .msg { flex: 1 1 14em; min-width: 0; }
+.gi-err .msg .mono { color: var(--muted-sage); }
+.gi-skel { display: grid; grid-template-columns: 84px 1fr 60px; gap: 14px; align-items: center; padding: 18px 16px; border-bottom: 1px solid var(--border-soft); }
+.gi-skel:last-child { border-bottom: 0; }
+.gi-skel i {
+  display: block; height: 11px; border-radius: 6px;
+  background: linear-gradient(90deg, var(--pine-deep) 0%, var(--border-soft) 50%, var(--pine-deep) 100%);
+  background-size: 200% 100%; animation: rl-shimmer 1.4s linear infinite;
+}
+.gi-skel i.gi-skel-verb { width: 60px; height: 18px; border-radius: 4px; }
+.gi-skel i.gi-skel-age { width: 52px; }
+.gi-skel .col { display: flex; flex-direction: column; gap: 9px; }
+
+/* Live arrival: the row's background fades from a tint; no toast, no badge. */
+.gi-arrived { animation: gi-arrive 2.6s var(--ease-out); }
+@keyframes gi-arrive { from { background: color-mix(in srgb, var(--warn) 16%, transparent); } to { background: transparent; } }
+.gi-sum.gi-arrived { animation: gi-arrive-sum 2.6s var(--ease-out); }
+@keyframes gi-arrive-sum { from { background: color-mix(in srgb, var(--warn) 16%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .gi-arrived, .gi-skel i { animation: none; } }
 
 /* cross-repo activity: the repo prefix on the commit message */
 .rr-repo { color: var(--sage); font: var(--t-label); margin-right: 5px; }

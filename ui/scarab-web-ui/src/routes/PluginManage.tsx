@@ -130,7 +130,7 @@ function Manage(props: { org: string; id: string }) {
   return (
     <>
       <SettingsCrumbs
-        trail={[{ label: "Plugins", href: back() }, { label: plugin()?.name ?? props.id, mono: true }]}
+        trail={[{ label: "Plugins", href: back() }, { label: plugin()?.name ?? (installation.loading ? "…" : props.id), mono: true }]}
         sub={
           <>
             <span class="mono">{props.org}</span> · manage a plugin installation

@@ -275,6 +275,20 @@ impl EffectiveProtection {
         }
     }
 
+    /// Whether the release still waits on `who`'s approval, given
+    /// `approvals`: adding it would meet one more of
+    /// [`approval_violations`](Self::approval_violations). False for someone
+    /// who is not an approver, who already approved, or whose approval the
+    /// rules no longer need (`n` of the baseline's are in).
+    pub fn awaits_approval_of(&self, approvals: &[String], who: &str) -> bool {
+        if approvals.iter().any(|a| a == who) {
+            return false;
+        }
+        let mut with = approvals.to_vec();
+        with.push(who.to_string());
+        self.approval_violations(&with) != self.approval_violations(approvals)
+    }
+
     /// What `approvals` still lack (empty = enough). With no
     /// `required_approvals`, every approver must approve. With `n`, `n` of
     /// the baseline's approvers must, and every overlay approver as well.
@@ -312,6 +326,54 @@ impl EffectiveProtection {
             ));
         }
         violations
+    }
+
+    /// How many people must approve before [`approval_violations`] is
+    /// empty: every approver with no `required_approvals`; with `n`, every
+    /// overlay approver and `n` of the baseline's (an overlay approver who
+    /// is also a baseline one counts toward both). At least one: a gate
+    /// with no approvers releases on the first approval.
+    ///
+    /// [`approval_violations`]: EffectiveProtection::approval_violations
+    pub fn approvals_needed(&self) -> usize {
+        let needed = match self.approval_gate.required_approvals {
+            None => self.approvers.len(),
+            Some(n) => {
+                let need = (n as usize).min(self.baseline_approvers.len());
+                let shared = self
+                    .overlay_approvers
+                    .iter()
+                    .filter(|a| self.baseline_approvers.contains(a))
+                    .count();
+                self.overlay_approvers.len() - shared + need.max(shared)
+            }
+        };
+        needed.max(1)
+    }
+
+    /// How many of `approvals` count toward [`approvals_needed`]: every
+    /// approver's with no `required_approvals`; with `n`, each overlay
+    /// approver's, and the baseline's up to the `n` the rules need. Equals
+    /// [`approvals_needed`] exactly when
+    /// [`approval_violations`](Self::approval_violations) is empty (with at
+    /// least one approver).
+    ///
+    /// [`approvals_needed`]: EffectiveProtection::approvals_needed
+    pub fn approvals_counted(&self, approvals: &[String]) -> usize {
+        let approved = |who: &&String| approvals.iter().any(|a| a == *who);
+        let Some(n) = self.approval_gate.required_approvals else {
+            return self.approvers.iter().filter(approved).count();
+        };
+        let shared = |a: &&String| self.baseline_approvers.contains(a);
+        let need = (n as usize).min(self.baseline_approvers.len());
+        let shared_count = self.overlay_approvers.iter().filter(shared).count();
+        let overlay_approved = self.overlay_approvers.iter().filter(approved).count();
+        let baseline_only_approved = self
+            .baseline_approvers
+            .iter()
+            .filter(|a| approved(a) && !self.overlay_approvers.contains(a))
+            .count();
+        overlay_approved + baseline_only_approved.min(need.max(shared_count) - shared_count)
     }
 
     /// The wait timer that applies: none without approvers (ADR-0078 §4).
@@ -1182,5 +1244,22 @@ mod tests {
         );
         // The overlay approver does not count toward the baseline's two.
         assert!(!approvals(&["amy", "olga", "zed"]).is_empty());
+
+        // Counted as the rules count them: three in, olga's missing.
+        let counted = |who: &[&str]| p.approvals_counted(&strings(who));
+        assert_eq!(p.approvals_needed(), 3);
+        assert_eq!(counted(&["amy", "bob", "cid"]), 2);
+        assert_eq!(counted(&["amy", "bob", "cid", "olga"]), 3);
+        assert_eq!(counted(&["amy", "olga", "zed"]), 2);
+        // Whose approval the release still waits on.
+        let awaits = |who: &[&str], next: &str| p.awaits_approval_of(&strings(who), next);
+        assert!(awaits(&["amy", "bob"], "olga"));
+        assert!(
+            !awaits(&["amy", "bob"], "cid"),
+            "two of the baseline are in"
+        );
+        assert!(awaits(&["amy"], "cid"));
+        assert!(!awaits(&["amy"], "amy"));
+        assert!(!awaits(&[], "zed"));
     }
 }

@@ -44,6 +44,7 @@ import {
   Ban,
   Check,
   CircleX,
+  CircleAlert,
   FileCode,
   Trash2,
   X,
@@ -108,6 +109,8 @@ const ICONS: Record<string, IconNode> = {
   ban: Ban as IconNode,
   check: Check as IconNode,
   "circle-x": CircleX as IconNode,
+  // A list the dashboard could not load.
+  "circle-alert": CircleAlert as IconNode,
   "file-code": FileCode as IconNode,
   "trash-2": Trash2 as IconNode,
   x: X as IconNode,

@@ -80,9 +80,12 @@ function ById(props: { org: string; id: string }) {
   // The org's trusted sources and yanks, for the tags and the trust panel.
   const [libs, { refetch: refetchAll }] = createResource(() => listLibraries(props.org));
   const lib = () => (installed.error ? undefined : (installed() ?? undefined));
+  // While the installation loads the crumb holds a placeholder, not the
+  // id; once loading ends without one, the id (the not-found line names it).
   const title = () => {
     const l = lib();
-    return l ? libraryId(l) : props.id;
+    if (l) return libraryId(l);
+    return installed.loading ? "…" : props.id;
   };
 
   const [notice, setNotice] = createSignal<string | null>(null);

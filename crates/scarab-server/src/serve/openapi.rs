@@ -10,6 +10,7 @@ use crate::api::auth::identities::{
 };
 use crate::api::auth::login::AuthProviderDto;
 use crate::api::auth::me::MeResponse;
+use crate::api::auth::members::{MemberVia, OrgMemberDto};
 use crate::api::auth::rbac::{MemberDto, PrincipalDto, PrincipalIdentityDto};
 use crate::api::auth::tokens::{
     ApiTokenDto, MintOwnTokenRequest, MintTokenRequest, MintedTokenDto, TokenSort,
@@ -33,13 +34,17 @@ use crate::api::runs::catalog::{
 use crate::api::runs::create::{
     CreateRunRequest, CreateRunResponse, DispatchRequest, PipelineDto, StepDto,
 };
+use crate::api::runs::gate_lists::{
+    GateApprovalsDto, GateFailureDto, GateFailureOutcome, GateFailuresPage, GatePluginDto,
+    GateRunDto, GateWaitDto, GateWaitsPage,
+};
 use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto, RejectGateRequest};
 use crate::api::runs::read::{
     AttemptDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
-use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
+use crate::api::runs::run_gate_view::{DelegationTrailDto, GateNoteDto, GateResolutionDto};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secret_match;
@@ -146,6 +151,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         || path.contains("bindings")
         || path.contains("/principals")
         || path.contains("/members/")
+        || path.ends_with("/members")
         || path.contains("/tokens")
     {
         "Auth & Identity"
@@ -169,7 +175,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
         "Environments"
     } else if path.contains("/secrets") {
         "Secrets"
-    } else if path.contains("/runs") {
+    } else if path.contains("/runs") || path.starts_with("/v1/gates/") {
         "Runs"
     } else if path.starts_with("/v1/repos") || path == "/v1/orgs/{org}/repos" {
         "Repositories"
@@ -423,6 +429,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::tokens::list_own_api_tokens,
         api::auth::tokens::revoke_own_api_token,
         api::auth::rbac::list_bindings,
+        api::auth::members::list_members,
         api::auth::rbac::get_member,
         api::auth::rbac::put_binding,
         api::auth::rbac::delete_binding,
@@ -527,6 +534,8 @@ impl utoipa::Modify for StepUpResponses {
         api::runs::catalog::list_pipelines,
         api::runs::catalog::pipeline_interface,
         api::runs::read::list_runs,
+        api::runs::gate_lists::list_waiting_gates,
+        api::runs::gate_lists::list_failed_gates,
         api::forge::repos::list_projects,
         api::runs::read::list_repo_runs,
         api::runs::read::get_run,
@@ -597,6 +606,15 @@ impl utoipa::Modify for StepUpResponses {
         StepStatusDto,
         GateResolutionDto,
         GateNoteDto,
+        DelegationTrailDto,
+        GateRunDto,
+        GateWaitDto,
+        GateWaitsPage,
+        GateApprovalsDto,
+        GatePluginDto,
+        GateFailureDto,
+        GateFailureOutcome,
+        GateFailuresPage,
         StepServiceDto,
         AttemptDto,
         ServiceStatusDto,
@@ -656,6 +674,8 @@ impl utoipa::Modify for StepUpResponses {
         IdentityMergedDto,
         PrincipalDto,
         MemberDto,
+        OrgMemberDto,
+        MemberVia,
         people::PersonDto,
         PrincipalIdentityDto,
         MintTokenRequest,

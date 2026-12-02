@@ -1,6 +1,7 @@
 // People in the mock: /v1/me, sign-in providers, identity links, members,
 // API tokens, and the step-up and security settings.
 import type { components } from "../api/schema";
+import type { OrgMember } from "../api/identity";
 import { ago, json, min, now, pid } from "./base";
 import { RICH_RUN_ID } from "./runs";
 
@@ -142,7 +143,52 @@ export const principals = [
     claimed: true,
     identities: [{ provider: "okta", handle: "s.patel@acme.example" }],
   },
+  {
+    id: pid("d.okoye"),
+    handle: "d.okoye",
+    display_name: "Dana Okoye",
+    claimed: true,
+    identities: [{ provider: "default", handle: "d.okoye" }],
+  },
 ];
+
+// Dana holds no role: she is on acme's Members list because the forge listed
+// her as a member of acme's account when she signed in, three days ago.
+const forgeMembers: Record<string, { id: string; seenAt: number }[]> = {
+  acme: [{ id: pid("d.okoye"), seenAt: ago(3 * 24 * 60 * min) }],
+};
+
+
+/** `GET /v1/orgs/{org}/members`: one row per person who holds a role, plus
+ * the forge's members of the org, by handle. */
+export function orgMembers(org: string): OrgMember[] {
+  const rows = new Map<string, OrgMember>();
+  const row = (id: string, via: OrgMember["via"][number]) => {
+    let r = rows.get(id);
+    if (!r) {
+      const who = principals.find((x) => x.id === id) ?? bindings.find((b) => b.id === id);
+      r = {
+        id,
+        handle: who?.handle ?? id,
+        display_name: who?.display_name ?? null,
+        claimed: who?.claimed ?? true,
+        org_role: null,
+        repositories: [],
+        via: [],
+      };
+      rows.set(id, r);
+    }
+    if (!r.via.includes(via)) r.via.push(via);
+    return r;
+  };
+  for (const b of bindings) {
+    const r = row(b.id, "binding");
+    if (!b.project) r.org_role = b.role;
+    else if (!r.repositories.includes(b.project)) r.repositories.push(b.project);
+  }
+  for (const m of forgeMembers[org] ?? []) row(m.id, "forge_membership").seen_at = m.seenAt;
+  return [...rows.values()].sort((a, b) => a.handle.localeCompare(b.handle));
+}
 
 // ── API tokens (git-bug a4cb94f) ────────────────────────────────
 // Four records covering every state the panels render differently: a live token

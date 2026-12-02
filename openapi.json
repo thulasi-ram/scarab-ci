@@ -1008,6 +1008,148 @@
         ]
       }
     },
+    "/v1/gates/failed": {
+      "get": {
+        "tags": [
+          "Runs"
+        ],
+        "summary": "The gates a person rejected and the gates that expired in the Runs the\ncaller may read, since `since` (default 7 days ago, at most 30), newest\nfirst: each one's `outcome`, who rejected it, and, when a token or a\nplugin installation acted for that person, which (`via`). `total`,\n`expired_total`, `agent_total` and `latest_agent` cover the whole\nwindow. Paged by a cursor.",
+        "operationId": "list_failed_gates",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "Only this org's gates. Must not be empty.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "The window's start (Unix ms): gates that failed at or after it.\nDefault 7 days ago; at most 30 days ago.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` cursor of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many gates (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "a page of rejected and expired gates and the window's totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateFailuresPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`org` present but empty, `since` more than 30 days ago, or a bad cursor"
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/gates/waiting": {
+      "get": {
+        "tags": [
+          "Runs"
+        ],
+        "summary": "The gates waiting on the caller's approval in the Runs the caller may\nread, newest wait first: `manual` gates, Environment approval gates and\nFork Run approval gates whose current wait the caller may approve, each\nwith the approvals so far. That takes write in the repository; an\nEnvironment approval gate of an Environment with approvers also takes\nbeing an approver whose approval it still needs. A gate the caller\nalready approved, or may only reject, is not listed. Paged by a cursor;\n`total` counts the whole list.",
+        "operationId": "list_waiting_gates",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "Only this org's gates. Must not be empty.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` cursor of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many gates (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "a page of the gates waiting on the caller's approval",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateWaitsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`org` present but empty, or a bad cursor"
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "tags": [
@@ -3779,6 +3921,55 @@
           },
           "403": {
             "description": "not an org admin"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/members": {
+      "get": {
+        "tags": [
+          "Auth & Identity"
+        ],
+        "summary": "List an org's members",
+        "operationId": "list_members",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgMemberDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no role store (authorization off)"
           }
         },
         "security": [
@@ -11490,6 +11681,52 @@
           }
         }
       },
+      "DelegationTrailDto": {
+        "type": "object",
+        "description": "How a write arrived when a token made it for a person rather than the\nperson's own session (the DelegationTrail): an API token, an app's\n`oauth` token, or a plugin installation acting with one.",
+        "required": [
+          "token_kind",
+          "token_id"
+        ],
+        "properties": {
+          "oauth_client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app an `oauth` token was granted to."
+          },
+          "plugin_installation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the plugin installation the write came through, when a\nplugin made it for the person."
+          },
+          "plugin_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That installation's name: `null` once the plugin was removed, and\nwhen no plugin made the write."
+          },
+          "token_id": {
+            "type": "string",
+            "description": "The token's id. Never the secret."
+          },
+          "token_kind": {
+            "type": "string",
+            "description": "`issued` (an API token) or `oauth` (a token granted to an app)."
+          },
+          "token_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token's name, while the token is on record."
+          }
+        }
+      },
       "DispatchKind": {
         "type": "string",
         "description": "Which trigger a dispatch opts into: a human [`Manual`](DispatchKind::Manual)\ndispatch (the default) or its programmatic [`Api`](DispatchKind::Api) sibling.\nThe named pipeline must declare the matching `on:` trigger to\nbe dispatchable.",
@@ -12350,6 +12587,28 @@
           }
         }
       },
+      "GateApprovalsDto": {
+        "type": "object",
+        "description": "The approvals of a waiting gate's current wait.",
+        "required": [
+          "given",
+          "needed"
+        ],
+        "properties": {
+          "given": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many approvals count so far: on an Environment approval gate,\nits approvers' only.",
+            "minimum": 0
+          },
+          "needed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many must: 1 for a plain or Fork Run approval gate, the\nEnvironment's rules for an Environment approval gate.",
+            "minimum": 0
+          }
+        }
+      },
       "GateDefinitionDto": {
         "type": "object",
         "description": "A gate a plugin resolves: a Pipeline waits on it with `invoke:\nplugin:<installation>/<name>`.",
@@ -12379,6 +12638,151 @@
               "$ref": "#/components/schemas/GateFieldDto"
             },
             "description": "What the plugin returns when it releases the gate."
+          }
+        }
+      },
+      "GateFailureDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GateRunDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "step",
+              "kind",
+              "attempt",
+              "outcome",
+              "failed_at"
+            ],
+            "properties": {
+              "attempt": {
+                "type": "string",
+                "description": "The wait's Attempt the rejection or expiry closed."
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Who rejected it: the person's handle. Absent for an expiry."
+              },
+              "failed_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "When it failed (Unix ms)."
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The gate's step key, while the step is on record."
+              },
+              "kind": {
+                "type": "string",
+                "description": "As on a waiting gate: `manual`, `environment_approval`,\n`fork_approval`, `timer`, `external` or `plugin`."
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/GateFailureOutcome",
+                "description": "`rejected` (a person rejected it) or `expired` (nobody released it\nwithin its `gate_expires_after`)."
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The reason given, or for an expiry the reason it records."
+              },
+              "step": {
+                "type": "string",
+                "description": "The gate's step id."
+              },
+              "via": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DelegationTrailDto",
+                    "description": "When a token or a plugin installation rejected it for `by`, which.\nAbsent for a rejection from the person's own session and for an\nexpiry."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One gate a person rejected, or that expired."
+      },
+      "GateFailureOutcome": {
+        "type": "string",
+        "description": "How a listed failed gate ended: `rejected` by a person, or `expired`.",
+        "enum": [
+          "rejected",
+          "expired"
+        ]
+      },
+      "GateFailuresPage": {
+        "type": "object",
+        "description": "A page of rejected and expired gates, newest first, and the window's\ntotals.",
+        "required": [
+          "gates",
+          "since",
+          "total",
+          "expired_total",
+          "agent_total"
+        ],
+        "properties": {
+          "agent_total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of those a token or a plugin installation rejected for a\nperson.",
+            "minimum": 0
+          },
+          "expired_total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of those expired.",
+            "minimum": 0
+          },
+          "gates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GateFailureDto"
+            }
+          },
+          "latest_agent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GateFailureDto",
+                "description": "The newest of those, or null."
+              }
+            ]
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` for the next page; absent on the last."
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The window's start (Unix ms)."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many gates were rejected or expired in the window, every page\ntogether.",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The window held more failed gates than one request reads (1000): the\nlist and its totals cover the newest of them only."
           }
         }
       },
@@ -12447,6 +12851,19 @@
           }
         }
       },
+      "GatePluginDto": {
+        "type": "object",
+        "description": "The plugin a plugin gate waits on.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The plugin installation's name."
+          }
+        }
+      },
       "GateResolutionDto": {
         "type": "object",
         "description": "How a gate's wait resolved: its `GateResolved` journal entry.",
@@ -12482,6 +12899,183 @@
               "null"
             ],
             "description": "Why — a timer elapsing, an expiry, a rejection's reason."
+          },
+          "via": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DelegationTrailDto",
+                "description": "When a token or a plugin installation rejected it for `by`, which.\nAbsent for a rejection from the person's own session."
+              }
+            ]
+          }
+        }
+      },
+      "GateRunDto": {
+        "type": "object",
+        "description": "The Run a listed gate belongs to.",
+        "required": [
+          "run_id",
+          "org",
+          "project"
+        ],
+        "properties": {
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Environment a deploy Run deploys into."
+          },
+          "org": {
+            "type": "string"
+          },
+          "pipeline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The pipeline the Run executed."
+          },
+          "project": {
+            "type": "string",
+            "description": "The repository (Project)."
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "run_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The Run's number in its repository."
+          },
+          "run_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Run's Headline: a commit subject, a pull request title, a\ndispatch reason."
+          }
+        }
+      },
+      "GateWaitDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GateRunDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "step",
+              "key",
+              "kind",
+              "attempt",
+              "reached_at",
+              "approvals"
+            ],
+            "properties": {
+              "approvals": {
+                "$ref": "#/components/schemas/GateApprovalsDto",
+                "description": "The approvals so far, and how many release the gate."
+              },
+              "attempt": {
+                "type": "string",
+                "description": "The wait's Attempt."
+              },
+              "expires_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "When the wait expires and fails the gate (Unix ms), if it does."
+              },
+              "fork_author": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "A Fork Run approval gate's Run's author: who opened the pull request."
+              },
+              "gate_note": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/GateNoteDto",
+                    "description": "A `plugin` gate's latest note: why its plugin has not answered."
+                  }
+                ]
+              },
+              "key": {
+                "type": "string",
+                "description": "The gate's step key: the `{step}` of the approve and reject routes."
+              },
+              "kind": {
+                "type": "string",
+                "description": "`manual`, `environment_approval` (a `manual` gate the Environment's\napprovers release) or `fork_approval` (the gate a Run of fork code\nwaits at); `timer`, `external` or `plugin` if the list holds them."
+              },
+              "plugin": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/GatePluginDto",
+                    "description": "The plugin a `plugin` gate waits on."
+                  }
+                ]
+              },
+              "reached_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "When the gate was reached and its wait opened (Unix ms)."
+              },
+              "step": {
+                "type": "string",
+                "description": "The gate's step id."
+              }
+            }
+          }
+        ],
+        "description": "One gate waiting on the caller's approval."
+      },
+      "GateWaitsPage": {
+        "type": "object",
+        "description": "A page of the gates waiting on the caller's approval, newest wait\nfirst.",
+        "required": [
+          "gates",
+          "total"
+        ],
+        "properties": {
+          "gates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GateWaitDto"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` for the next page; absent on the last."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many gates the whole list holds, every page together.",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More gates wait than one request reads (1000 open waits): the list\nand its total cover the newest of them only."
           }
         }
       },
@@ -13294,6 +13888,14 @@
           }
         }
       },
+      "MemberVia": {
+        "type": "string",
+        "description": "Why a person is listed as a member of an org.",
+        "enum": [
+          "binding",
+          "forge_membership"
+        ]
+      },
       "MintOwnTokenRequest": {
         "type": "object",
         "description": "`POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the\npersonal route cannot take from its path.",
@@ -13516,6 +14118,68 @@
             "items": {
               "$ref": "#/components/schemas/LibraryYankDto"
             }
+          }
+        }
+      },
+      "OrgMemberDto": {
+        "type": "object",
+        "description": "One row of an org's Members list.",
+        "required": [
+          "id",
+          "handle",
+          "repositories",
+          "via"
+        ],
+        "properties": {
+          "claimed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` = created by a forge import and not signed into yet. Absent\nwhen no identity store knows them."
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handle": {
+            "type": "string",
+            "description": "What people read and type (`github:alice`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The Principal's id: what the member page's URL carries."
+          },
+          "org_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their org role (`viewer` | `member` | `admin` | `owner`); absent =\nnone."
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The repositories they hold a role in, by name."
+          },
+          "seen_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the forge last said they are a member, in milliseconds: the\nlatest across their login providers. A sign-in the forge did not\nanswer for leaves it as it was. Absent = listed for a role only."
+          },
+          "via": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemberVia"
+            },
+            "description": "Why they are listed: one or both."
           }
         }
       },

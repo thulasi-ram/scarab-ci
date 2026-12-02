@@ -1,0 +1,376 @@
+//! Which orgs a person belongs to, as their forge reports it at sign-in
+//! (git-bug 205c39b).
+//!
+//! At each sign-in through a provider whose identities are accounts on a
+//! forge (its `forge_url`), the server checks the person against each
+//! Scarab org whose connection is on that forge, and records one membership
+//! for each org they are in. The record lists the person on the org's
+//! Members page; it grants nothing, since roles come only from bindings.
+//!
+//! How each forge is asked:
+//!
+//! - **GitHub**: each connection's own GitHub App installation token asks
+//!   `GET /orgs/{org}/members/{login}` with the login the sign-in just
+//!   verified (GitHub has no form of this call that takes an account id).
+//!   The App needs the Organization permission Members: read. The person's
+//!   own token is not used, so the login provider needs no extra scope.
+//! - **Forgejo** `GET /api/v1/user/orgs` with the person's own token: an
+//!   OAuth2 token carries the person's full rights, so no scope is needed.
+//!   An org it lists is matched to a connection by the account's id when the
+//!   connection has one, else by login. No Forgejo connection records the
+//!   account id today, so Forgejo matches by login: after a Forgejo org is
+//!   renamed and someone creates a new org under the old name, that org's
+//!   members are listed on the Scarab org while the connection names the
+//!   old login. Being listed grants nothing.
+//!
+//! Each connection is asked by its own kind, so one forge URL served by
+//! both kinds asks both.
+//!
+//! A connection that serves the person's own account counts without asking
+//! only when the connection knows the account's id and it is the person's:
+//! a login can pass to someone else after a rename, an id cannot. A GitHub
+//! connection without the id asks GitHub, which says `404` for a user
+//! account; a Forgejo one records nothing for the person's own account.
+//!
+//! An org the forge did not answer for (a `403` because the installation
+//! has not approved Members: read, a redirect, an error, no answer within
+//! [`DEADLINE`]) keeps its earlier row with its earlier `seen_at`, and a
+//! sign-in is never refused over it: membership never decides whether
+//! someone may sign in.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
+use scarab_identity::{IdentityStore, ProviderIdentity};
+
+/// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
+/// one person belongs to.
+const MAX_PAGES: u32 = 10;
+
+/// Forgejo's page size for `GET /api/v1/user/orgs`.
+const FORGEJO_PAGE: usize = 50;
+
+/// The longest a sign-in waits for the forge's answers.
+const DEADLINE: Duration = Duration::from_secs(15);
+
+/// GitHub orgs checked at once.
+const CONCURRENT_CHECKS: usize = 8;
+
+/// One org's answer: the org, and whether the person is a member (`Err`:
+/// the forge did not say, and why).
+type Answer = (String, Result<bool, String>);
+
+/// One GitHub org's check.
+type GithubCheck<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Answer> + Send + 'a>>;
+
+/// One forge org the person is a member of, as Forgejo lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ForgeOrg {
+    /// The forge's immutable id of the org account.
+    id: Option<u64>,
+    /// Its login (a Forgejo `name`).
+    login: String,
+}
+
+/// Records, at each sign-in, the Scarab orgs a person belongs to through
+/// their forge account.
+pub(crate) struct ForgeOrgMemberships {
+    connections: Arc<dyn ForgeConnectionStore>,
+    /// The adapter of each connection, which asks GitHub with that
+    /// connection's installation token.
+    adapters: Arc<dyn ForgeAdapters>,
+    /// Asks Forgejo with the person's own token.
+    http: reqwest::Client,
+}
+
+impl ForgeOrgMemberships {
+    pub(crate) fn new(
+        connections: Arc<dyn ForgeConnectionStore>,
+        adapters: Arc<dyn ForgeAdapters>,
+    ) -> Self {
+        Self {
+            connections,
+            adapters,
+            http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .build()
+                .expect("build the forge org HTTP client"),
+        }
+    }
+
+    /// Check which orgs on the forge at `forge_url` `account` (signed in as
+    /// Principal `principal`, with the person's own `token`) belongs to, and
+    /// replace what is recorded for that Principal and provider. An org the
+    /// forge did not answer for keeps its row. Every failure is logged.
+    pub(crate) async fn record(
+        &self,
+        identities: &dyn IdentityStore,
+        forge_url: &str,
+        account: &ProviderIdentity,
+        principal: &str,
+        token: Option<&str>,
+        now_ms: i64,
+    ) {
+        let served = match self.connections.list_connections().await {
+            Ok(all) => serving(all, forge_url),
+            Err(e) => {
+                tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not list connections to record org memberships");
+                return;
+            }
+        };
+        let (github, forgejo): (Vec<ForgeConnection>, Vec<ForgeConnection>) = served
+            .into_iter()
+            .partition(|c| c.kind == ForgeKind::GitHub);
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        let (github, forgejo) = tokio::join!(
+            self.github(&github, account, deadline),
+            self.forgejo(&forgejo, forge_url, account, token, deadline),
+        );
+        let mut verdicts = Verdicts::default();
+        for (org, answer) in github.into_iter().chain(forgejo) {
+            verdicts.add(org, answer);
+        }
+        verdicts.settle();
+        for (org, why) in &verdicts.unknown {
+            tracing::warn!(provider = %account.provider, org = %org, error = %why, "sign-in: the forge did not say whether the person is a member of the org; its membership row left as it was");
+        }
+        let kept: Vec<String> = verdicts.unknown.into_keys().collect();
+        if let Err(e) = identities
+            .replace_forge_org_memberships(
+                principal,
+                &account.provider,
+                &verdicts.members,
+                &kept,
+                now_ms,
+            )
+            .await
+        {
+            tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not record org memberships");
+        }
+    }
+
+    /// Check `account` against every GitHub connection in `served`, each
+    /// with its own installation token, a few at once, all by `deadline`.
+    async fn github(
+        &self,
+        served: &[ForgeConnection],
+        account: &ProviderIdentity,
+        deadline: tokio::time::Instant,
+    ) -> Vec<Answer> {
+        let login = github_login(&account.handle);
+        let mut checks: Vec<GithubCheck<'_>> = Vec::new();
+        for c in served {
+            let Some(org) = c.org.clone() else {
+                continue;
+            };
+            checks.push(Box::pin(async move {
+                let answer = if serves_own_account(c, account) {
+                    Ok(true)
+                } else if let Some(login) = login {
+                    match tokio::time::timeout_at(deadline, self.github_member(c, &org, login))
+                        .await
+                    {
+                        Ok(answer) => answer,
+                        Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                    }
+                } else {
+                    Err("the sign-in carried no GitHub login".to_string())
+                };
+                (org, answer)
+            }));
+        }
+        futures::stream::iter(checks)
+            .buffer_unordered(CONCURRENT_CHECKS)
+            .collect()
+            .await
+    }
+
+    /// Check `account` against every Forgejo connection in `served`, from
+    /// one listing of the person's orgs made with their own `token` by
+    /// `deadline`. Without an answer every one of those orgs is unknown,
+    /// except one whose connection serves the person's own account.
+    async fn forgejo(
+        &self,
+        served: &[ForgeConnection],
+        forge_url: &str,
+        account: &ProviderIdentity,
+        token: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Vec<Answer> {
+        if served.is_empty() {
+            return Vec::new();
+        }
+        let listed = match token {
+            None => Err(
+                "the provider issued no access token to list the person's Forgejo orgs".to_string(),
+            ),
+            Some(token) => {
+                match tokio::time::timeout_at(deadline, self.forgejo_user_orgs(forge_url, token))
+                    .await
+                {
+                    Ok(listed) => listed,
+                    Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
+                }
+            }
+        };
+        served
+            .iter()
+            .filter_map(|c| {
+                let org = c.org.clone()?;
+                let answer = match &listed {
+                    _ if serves_own_account(c, account) => Ok(true),
+                    Ok(orgs) => Ok(in_listed_org(c, &org, orgs)),
+                    Err(why) => Err(why.clone()),
+                };
+                Some((org, answer))
+            })
+            .collect()
+    }
+
+    /// Ask GitHub, with connection `c`'s installation token, whether
+    /// `login` is a member of the account it serves.
+    async fn github_member(
+        &self,
+        c: &ForgeConnection,
+        org: &str,
+        login: &str,
+    ) -> Result<bool, String> {
+        let adapter = self
+            .adapters
+            .adapter_for_connection(c)
+            .await
+            .map_err(|e| e.to_string())?;
+        // The account's current login, kept up to date by installation
+        // deliveries; the org's name is the login it had when assigned.
+        let account = c.account_login.as_deref().unwrap_or(org);
+        adapter
+            .is_org_member(account, login)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every Forgejo org the token's owner is a member of, page by page.
+    async fn forgejo_user_orgs(
+        &self,
+        forge_url: &str,
+        token: &str,
+    ) -> Result<Vec<ForgeOrg>, String> {
+        let base = forge_url.trim_end_matches('/');
+        let mut out = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let resp = self
+                .http
+                .get(format!(
+                    "{base}/api/v1/user/orgs?limit={FORGEJO_PAGE}&page={page}"
+                ))
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::USER_AGENT, "scarab")
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|e| format!("request: {e}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(format!("the forge answered {status}"));
+            }
+            let body = super::read_json(resp)
+                .await
+                .map_err(|e| format!("body: {e}"))?;
+            let body = body
+                .as_array()
+                .ok_or_else(|| "body: not a list".to_string())?;
+            let n = body.len();
+            out.extend(body.iter().filter_map(forge_org));
+            if n < FORGEJO_PAGE {
+                return Ok(out);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What a sign-in learned: the orgs the person is in, and the orgs the
+/// forge did not answer for, with why.
+#[derive(Debug, Default)]
+struct Verdicts {
+    members: Vec<String>,
+    unknown: BTreeMap<String, String>,
+}
+
+impl Verdicts {
+    /// One connection's answer for `org`. Several connections can serve one
+    /// org: one that says member is enough.
+    fn add(&mut self, org: String, answer: Result<bool, String>) {
+        match answer {
+            Ok(true) => {
+                if !self.members.contains(&org) {
+                    self.members.push(org);
+                }
+            }
+            Ok(false) => {}
+            Err(why) => {
+                self.unknown.entry(org).or_insert(why);
+            }
+        }
+    }
+
+    /// An org another connection answered "member" for is not unknown.
+    fn settle(&mut self) {
+        let members = &self.members;
+        self.unknown.retain(|org, _| !members.contains(org));
+    }
+}
+
+/// `handle` when it is a GitHub login. A sign-in whose userinfo had no
+/// `login` carries an email there, or nothing. Logins may hold `_` (an
+/// Enterprise Managed User's `handle_shortcode`); the adapter encodes the
+/// path, so nothing else is screened.
+fn github_login(handle: &str) -> Option<&str> {
+    (!handle.is_empty() && !handle.contains('@')).then_some(handle)
+}
+
+/// An org as Forgejo (`id`, `name`, older `username`) lists it.
+fn forge_org(v: &serde_json::Value) -> Option<ForgeOrg> {
+    let login = ["login", "name", "username"]
+        .iter()
+        .find_map(|k| v.get(k).and_then(|s| s.as_str()).filter(|s| !s.is_empty()))?;
+    Some(ForgeOrg {
+        id: v.get("id").and_then(serde_json::Value::as_u64),
+        login: login.to_string(),
+    })
+}
+
+/// The connections that serve an org on the forge at `forge_url`.
+fn serving(all: Vec<ForgeConnection>, forge_url: &str) -> Vec<ForgeConnection> {
+    let forge_url = forge_url.trim_end_matches('/');
+    all.into_iter()
+        .filter(|c| c.org.is_some() && c.base_url.trim_end_matches('/') == forge_url)
+        .collect()
+}
+
+/// Connection `c` serves the person's own forge account: its account id is
+/// known and is the person's. A login is never enough: after a rename
+/// someone else can hold it.
+fn serves_own_account(c: &ForgeConnection, account: &ProviderIdentity) -> bool {
+    c.account_id
+        .is_some_and(|id| account.external_id == id.to_string())
+}
+
+/// Is the person, a member of the forge `orgs` Forgejo listed, in Scarab
+/// org `org` through connection `c`? Yes when `c` serves one of those orgs.
+/// An org is matched by the account id when
+/// the connection knows it, else by the account's login, or the org's name
+/// when no login is recorded (see the module doc for what a rename does).
+fn in_listed_org(c: &ForgeConnection, org: &str, orgs: &[ForgeOrg]) -> bool {
+    match c.account_id {
+        Some(id) => orgs.iter().any(|o| o.id == Some(id)),
+        None => {
+            let login = c.account_login.as_deref().unwrap_or(org);
+            orgs.iter().any(|o| o.login.eq_ignore_ascii_case(login))
+        }
+    }
+}

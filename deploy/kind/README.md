@@ -255,8 +255,11 @@ when either is wrong nothing reports an error:
 2. **Grant Commit statuses: read & write.** Without it, posting a status gets
    403 `Resource not accessible by integration`. Scarab logs it and
    dead-letters the status message after retries, but the Run still succeeds,
-   so the PR never shows a status. Also grant **Contents: read** (clone) and
-   **Metadata: read**.
+   so the PR never shows a status. Also grant **Contents: read** (clone),
+   **Metadata: read**, and the Organization permission **Members: read**: the
+   org's Members page lists org members who hold no role by checking them at
+   sign-in. Without it that check gets 403 and only people with a role are
+   listed.
 
 After a permission change, GitHub asks an installation owner to approve the
 new access by email; the change is not live until then.

@@ -5,14 +5,16 @@
 //! The Run: `approve` (the gate) → `build` (uses the shared service `db`) →
 //! `test`, and `docs`, which needs `approve` and was skipped by its `when:`.
 
-use scarab_engine::ports::ExecState;
+use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
 use scarab_engine::{
-    release_gate, rerun_step_widened, retry_step_widened, Clock, Db, EventPayload, Executor,
-    PlanReason, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+    release_gate, rerun_step_widened, retry_step_widened, AttemptFrontier, Clock, Db, EventKind,
+    EventPayload, Executor, PlanReason, RerunError, RunId, RunStatus, Scheduler, StepId, StepSpec,
+    StepStatus, Timestamp, EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
+use std::sync::Arc;
 
 use StepStatus::{Failed, Pending, Skipped, Succeeded};
 
@@ -41,7 +43,51 @@ fn ir(gate_origin: Option<&str>) -> serde_json::Value {
     })
 }
 
+/// Skip `step` for its `when:` as Run creation does: the transition and its
+/// journal entry, before the Run starts.
+async fn skip_at_creation(db: &InMemoryDb, run: &RunId, step: &str) {
+    let skipped = EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::StepTransitioned {
+            step: id(step),
+            from: Pending,
+            to: Skipped,
+        },
+        at: Timestamp(0),
+    };
+    db.commit_step_transition(
+        run,
+        &id(step),
+        Pending,
+        Skipped,
+        AttemptFrontier::Any,
+        None,
+        std::slice::from_ref(&skipped),
+        &[],
+    )
+    .await
+    .unwrap();
+}
+
+/// Journal the Run's start, as admission does: whatever it skips from here
+/// on, it skips for a need.
+async fn journal_start(db: &InMemoryDb, run: &RunId) {
+    db.append_event(&EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind: EventPayload::RunTransitioned {
+            from: RunStatus::Pending,
+            to: RunStatus::Running,
+        },
+        at: Timestamp(0),
+    })
+    .await
+    .unwrap();
+}
+
 /// The Run in `statuses` (approve, build, test, docs), with take 1 of `db`.
+/// A Skipped `docs` was skipped by its `when:`.
 async fn seed(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>, statuses: [StepStatus; 4]) {
     db.create_run(run, 2, 1, Timestamp(0)).await.unwrap();
     db.store_run_ir(run, &ir(gate_origin)).await.unwrap();
@@ -60,7 +106,11 @@ async fn seed(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>, statuses:
     db.set_step_gate(run, &id("approve"), "manual", None)
         .await
         .unwrap();
-    for ((step, _), status) in steps.into_iter().zip(statuses) {
+    if statuses[3] == Skipped {
+        skip_at_creation(db, run, "docs").await;
+    }
+    journal_start(db, run).await;
+    for ((step, _), status) in steps.into_iter().zip(statuses).take(3) {
         if status != Pending {
             db.record_step_transition(run, &id(step), Pending, status)
                 .await
@@ -341,15 +391,23 @@ fn ir_below(gate_origin: Option<&str>) -> serde_json::Value {
     })
 }
 
-/// That Run after its first Take: the gate released, `build` and `test`
-/// done, `docs` and `report` skipped, the Run Succeeded.
-async fn seed_below(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>) {
+/// That Run after its first Take, `build` ended `build_status`: the gate
+/// released, `docs` skipped by its `when:` at creation and `report` for
+/// `docs`. With `build` Succeeded, `test` is done and the Run Succeeded;
+/// with `build` Failed, `test` is skipped and the Run Failed.
+async fn seed_below(
+    db: &InMemoryDb,
+    run: &RunId,
+    gate_origin: Option<&str>,
+    build_status: StepStatus,
+) {
     db.create_run(run, 2, 1, Timestamp(0)).await.unwrap();
     db.store_run_ir(run, &ir_below(gate_origin)).await.unwrap();
+    let passed = build_status == Succeeded;
     let steps: [(&str, &[&str], StepStatus); 5] = [
         ("approve", &[], Succeeded),
-        ("build", &["approve"], Succeeded),
-        ("test", &["build"], Succeeded),
+        ("build", &["approve"], build_status),
+        ("test", &["build"], if passed { Succeeded } else { Skipped }),
         ("docs", &["build"], Skipped),
         ("report", &["docs"], Skipped),
     ];
@@ -363,12 +421,19 @@ async fn seed_below(db: &InMemoryDb, run: &RunId, gate_origin: Option<&str>) {
     db.set_step_gate(run, &id("approve"), "manual", None)
         .await
         .unwrap();
-    for (step, _, status) in steps {
+    skip_at_creation(db, run, "docs").await;
+    journal_start(db, run).await;
+    for (step, _, status) in steps.into_iter().filter(|(s, ..)| *s != "docs") {
         db.record_step_transition(run, &id(step), Pending, status)
             .await
             .unwrap();
     }
-    db.seed_run(run, RunStatus::Succeeded);
+    let settled = if passed {
+        RunStatus::Succeeded
+    } else {
+        RunStatus::Failed
+    };
+    db.seed_run(run, settled);
 }
 
 async fn statuses_below(db: &InMemoryDb, run: &RunId) -> [StepStatus; 5] {
@@ -425,7 +490,7 @@ async fn tick_to_end(db: &InMemoryDb, clock: &FakeClock, exec: &FakeExecutor, ru
 async fn a_rerun_leaves_a_when_skipped_step_in_its_cascade_skipped() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, Some(FORK)).await;
+    seed_below(&db, &run, Some(FORK), Succeeded).await;
     let clock = FakeClock::new(1_000);
     let plan = rerun_step_widened(
         &db,
@@ -485,7 +550,7 @@ async fn a_rerun_leaves_a_when_skipped_step_in_its_cascade_skipped() {
 async fn a_rerun_below_a_when_skipped_step_leaves_it_skipped() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, Some(FORK)).await;
+    seed_below(&db, &run, Some(FORK), Succeeded).await;
     let clock = FakeClock::new(1_000);
     let plan = rerun_step_widened(
         &db,
@@ -535,7 +600,7 @@ async fn a_rerun_below_a_when_skipped_step_leaves_it_skipped() {
 async fn without_the_gate_a_rerun_re_arms_its_whole_cascade_as_before() {
     let db = InMemoryDb::new();
     let run = RunId("run-1".into());
-    seed_below(&db, &run, None).await;
+    seed_below(&db, &run, None, Succeeded).await;
     let clock = FakeClock::new(1_000);
     let plan = rerun_step_widened(
         &db,
@@ -554,4 +619,876 @@ async fn without_the_gate_a_rerun_re_arms_its_whole_cascade_as_before() {
         statuses_below(&db, &run).await,
         [Succeeded, Pending, Pending, Pending, Pending]
     );
+}
+
+// --- A Retry after the Run settled ----------------------------------------
+//
+// The Run: `build` → `test`, which uses the shared service `db`. No gate:
+// a settled Run's services are torn down whatever its gates.
+
+fn spec_using(uses: &[&str]) -> StepSpec {
+    serde_json::from_value(json!({
+        "image": "busybox", "command": ["true"], "env": [], "uses": uses
+    }))
+    .unwrap()
+}
+
+/// That Run, created and ticked until `test` fails and the Run settles
+/// `Failed`, its `db` torn down.
+async fn settled_with_torn_down_db(
+    db: &InMemoryDb,
+    clock: &FakeClock,
+    exec: &FakeExecutor,
+) -> RunId {
+    let run = RunId("run-1".into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "build", "image": "busybox" },
+                { "id": "test", "image": "busybox", "needs": ["build"], "uses": ["db"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(&run, &id("build"), Some(&spec()), &[], Timestamp(0))
+        .await
+        .unwrap();
+    db.create_step_run(
+        &run,
+        &id("test"),
+        Some(&spec_using(&["db"])),
+        &[id("build")],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
+    db.seed_run(&run, RunStatus::Running);
+    exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 1, "db"));
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Failed {
+        exit_code: Some(1),
+        class: FailureClass::Step,
+        cause: None,
+    });
+    tick_to_end(db, clock, exec, &run, 20).await;
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+    let rows = db.run_services(&run).await.unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.status == scarab_engine::ServiceStatus::TornDown),
+        "{rows:?}"
+    );
+    run
+}
+
+/// A Retry of `test` after the Run settled, its `db` torn down, is refused:
+/// the Retry stays in its Take and cannot bring back the Take's service, and
+/// `test` would wait for it for good. Nothing is written and the Run stays
+/// `Failed`.
+/// Kills: a Retry that reopens the Run and leaves `test` Pending behind a
+/// torn-down service until a budget or a cancel ends the Run.
+#[tokio::test]
+async fn a_retry_after_the_run_settled_never_waits_on_a_torn_down_service() {
+    let db = InMemoryDb::new();
+    let clock = FakeClock::new(1_000);
+    let exec = FakeExecutor::new();
+    let run = settled_with_torn_down_db(&db, &clock, &exec).await;
+    let before = db.events(&run).await.unwrap().len();
+
+    let res = retry_step_widened(
+        &db,
+        &clock,
+        None,
+        &run,
+        &id("test"),
+        Some("alice".into()),
+        None,
+    )
+    .await;
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    let status = db.run_status(&run).await.unwrap().unwrap();
+    assert!(
+        status.is_terminal(),
+        "the Run hangs at {status:?} after {res:?}"
+    );
+    assert!(
+        matches!(&res, Err(RerunError::ServicesTornDown { step, services })
+            if step.0 == "test" && services == &["db".to_string()]),
+        "{res:?}"
+    );
+    assert_eq!(
+        db.events(&run).await.unwrap().len(),
+        before,
+        "nothing written"
+    );
+    assert_eq!(status, RunStatus::Failed);
+}
+
+/// The refusal is narrow: in a settled Run whose `build` failed, a Retry of
+/// `build` re-arms `test`. When `test` uses the torn-down `db` the Retry is
+/// refused; when no re-armed Step uses it, the same Retry runs to the end.
+/// Kills: a refusal keyed on the Run having services, or on it being
+/// settled, rather than on a re-armed Step using a torn-down service.
+#[tokio::test]
+async fn a_retry_after_the_run_settled_runs_when_no_step_uses_a_torn_down_service() {
+    for test_uses_db in [true, false] {
+        let db = InMemoryDb::new();
+        let clock = FakeClock::new(1_000);
+        let exec = FakeExecutor::new();
+        let run = RunId("run-1".into());
+        db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+        db.store_run_ir(
+            &run,
+            &json!({
+                "ir_version": 2,
+                "services": [{ "name": "db", "image": "postgres:16" }],
+                "steps": [
+                    { "id": "build", "image": "busybox" },
+                    { "id": "test", "image": "busybox", "needs": ["build"] }
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+        let uses: &[&str] = if test_uses_db { &["db"] } else { &[] };
+        db.create_step_run(&run, &id("build"), Some(&spec()), &[], Timestamp(0))
+            .await
+            .unwrap();
+        db.create_step_run(
+            &run,
+            &id("test"),
+            Some(&spec_using(uses)),
+            &[id("build")],
+            Timestamp(0),
+        )
+        .await
+        .unwrap();
+        db.seed_run(&run, RunStatus::Running);
+        exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 1, "db"));
+        exec.script_outcome(ExecState::Failed {
+            exit_code: Some(1),
+            class: FailureClass::Step,
+            cause: None,
+        });
+        tick_to_end(&db, &clock, &exec, &run, 20).await;
+        assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+
+        let res = retry_step_widened(&db, &clock, None, &run, &id("build"), None, None).await;
+        if test_uses_db {
+            assert!(
+                matches!(&res, Err(RerunError::ServicesTornDown { step, .. }) if step.0 == "test"),
+                "{res:?}"
+            );
+            continue;
+        }
+        res.expect("a Retry that needs no torn-down service runs");
+        exec.script_outcome(ExecState::Succeeded);
+        exec.script_outcome(ExecState::Succeeded);
+        tick_to_end(&db, &clock, &exec, &run, 20).await;
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Succeeded)
+        );
+    }
+}
+
+// --- A Rerun beside a Step that still waits for a shared service ----------
+//
+// The Run: `approve` (the Fork Run approval gate) → `build` → `test`, and
+// `approve` → `lint`; `test` and `lint` use the shared service `db`.
+
+const BRANCHES: [&str; 4] = ["approve", "build", "test", "lint"];
+
+/// That Run in its first Take: the gate released, `build` and `lint` done,
+/// `test` Pending while `db` comes up.
+async fn seed_branches(db: &InMemoryDb, run: &RunId) {
+    seed_branches_in(db, run, [Succeeded, Succeeded, Pending, Succeeded]).await;
+}
+
+/// That Run with its Steps (approve, build, test, lint) in `statuses`, the
+/// Run `Running`, take 1 of `db` born.
+async fn seed_branches_in(db: &InMemoryDb, run: &RunId, statuses: [StepStatus; 4]) {
+    db.create_run(run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "approve", "gate": "manual",
+                  "origin": [{ "kind": FORK, "name": "n", "content_hash": "" }] },
+                { "id": "build", "image": "busybox", "needs": ["approve"] },
+                { "id": "test", "image": "busybox", "needs": ["build"], "uses": ["db"] },
+                { "id": "lint", "image": "busybox", "needs": ["approve"], "uses": ["db"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    let steps: [(&str, &[&str], StepStatus, &[&str]); 4] = [
+        ("approve", &[], statuses[0], &[]),
+        ("build", &["approve"], statuses[1], &[]),
+        ("test", &["build"], statuses[2], &["db"]),
+        ("lint", &["approve"], statuses[3], &["db"]),
+    ];
+    for (step, needs, _, uses) in steps {
+        let needs: Vec<StepId> = needs.iter().map(|n| id(n)).collect();
+        let spec = (step != "approve").then(|| spec_using(uses));
+        db.create_step_run(run, &id(step), spec.as_ref(), &needs, Timestamp(0))
+            .await
+            .unwrap();
+    }
+    db.set_step_gate(run, &id("approve"), "manual", None)
+        .await
+        .unwrap();
+    for (step, _, status, _) in steps {
+        if status != Pending {
+            db.record_step_transition(run, &id(step), Pending, status)
+                .await
+                .unwrap();
+        }
+    }
+    db.create_run_service(None, run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    db.seed_run(run, RunStatus::Running);
+}
+
+async fn statuses_branches(db: &InMemoryDb, run: &RunId) -> [StepStatus; 4] {
+    let rows = db.steps_of_run(run).await.unwrap();
+    BRANCHES.map(|s| rows.iter().find(|r| r.step.0 == s).unwrap().status)
+}
+
+/// A Rerun of `lint` re-arms the gate. `test`, on the other branch, has not
+/// run: it now waits for the gate's new release too, with the new Take's
+/// `db`. Rejected, the gate stops `test` (Skipped, never launched) and the
+/// Run ends `Failed`; released, `test` and `lint` run.
+/// Kills: `test` left Pending for good after the reject, its needs met but
+/// its service held for a release that will not come; a `test` that runs
+/// after the reject.
+#[tokio::test]
+async fn a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch() {
+    for approve in [false, true] {
+        let db = InMemoryDb::new();
+        let run = RunId("run-1".into());
+        seed_branches(&db, &run).await;
+        let clock = FakeClock::new(1_000);
+        rerun_step_widened(&db, &clock, None, &run, &id("lint"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            statuses_branches(&db, &run).await,
+            [Pending, Succeeded, Pending, Pending]
+        );
+
+        let exec = FakeExecutor::new();
+        exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
+        tick(&db, &clock, &exec, &run).await; // the gate's wait opens
+        assert_eq!(attempts(&db, &run, "test").await, 0, "test waits");
+        if approve {
+            release_gate(&db, &clock, &run, &id("approve"))
+                .await
+                .unwrap();
+            exec.script_outcome(ExecState::Succeeded);
+            exec.script_outcome(ExecState::Succeeded);
+        } else {
+            scarab_engine::reject_gate(&db, &clock, &run, &id("approve"), "bob", "no", None)
+                .await
+                .unwrap();
+        }
+        tick_to_end(&db, &clock, &exec, &run, 20).await;
+
+        let status = db.run_status(&run).await.unwrap().unwrap();
+        let steps = statuses_branches(&db, &run).await;
+        if approve {
+            assert_eq!(status, RunStatus::Succeeded, "{steps:?}");
+            assert_eq!(steps, [Succeeded, Succeeded, Succeeded, Succeeded]);
+            assert_eq!(attempts(&db, &run, "test").await, 1);
+        } else {
+            assert_eq!(status, RunStatus::Failed, "the Run hangs: {steps:?}");
+            assert_eq!(steps, [Failed, Succeeded, Skipped, Skipped]);
+            assert_eq!(attempts(&db, &run, "test").await, 0, "test never ran");
+        }
+    }
+}
+
+/// A Rerun of `report`, behind the `when:`-skipped `docs`, re-arms no gate:
+/// nothing it can run is behind the gate. It births no new Take of `db`
+/// either, so no service starts on the first Take's release.
+/// Kills: a Rerun that births the next Take's services with no gate
+/// re-armed, which the gate's old release then lets launch.
+#[tokio::test]
+async fn a_rerun_that_re_arms_no_gate_starts_no_service() {
+    let db = InMemoryDb::new();
+    let run = RunId("run-1".into());
+    seed_below(&db, &run, Some(FORK), Succeeded).await;
+    let mut ir = ir_below(Some(FORK));
+    ir["services"] = json!([{ "name": "db", "image": "postgres:16" }]);
+    ir["steps"][2]["uses"] = json!(["db"]);
+    db.store_run_ir(&run, &ir).await.unwrap();
+    db.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    db.set_run_service(
+        None,
+        &run,
+        1,
+        "db",
+        scarab_engine::ServiceStatus::TornDown,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let clock = FakeClock::new(1_000);
+    rerun_step_widened(&db, &clock, None, &run, &id("report"), None, None)
+        .await
+        .unwrap();
+    let exec = FakeExecutor::new();
+    tick_to_end(&db, &clock, &exec, &run, 10).await;
+
+    assert!(
+        exec.launched_services().is_empty(),
+        "{:?}",
+        exec.launched_services()
+    );
+    let takes: Vec<i64> = db
+        .run_services(&run)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.take)
+        .collect();
+    assert_eq!(takes, vec![1]);
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}
+
+/// Behind a Fork Run approval gate, a Rerun or a Retry of `build`, which
+/// failed, leaves `docs`, which its `when:` skipped at creation, and
+/// `report`, skipped behind it, Skipped: neither launches when `build`
+/// passes. `test`, skipped only because `build` failed, runs.
+/// Kills: a `when:` exclusion read from the statuses of the Step's needs (it
+/// reads `docs` as skipped for `build` while `build` has not Succeeded, and
+/// re-arms it); a Retry that applies no `when:` rule at all.
+#[tokio::test]
+async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() {
+    for retry in [false, true] {
+        let db = InMemoryDb::new();
+        let run = RunId("run-1".into());
+        seed_below(&db, &run, Some(FORK), Failed).await;
+        let clock = FakeClock::new(1_000);
+        let plan = if retry {
+            retry_step_widened(&db, &clock, None, &run, &id("build"), None, None).await
+        } else {
+            rerun_step_widened(&db, &clock, None, &run, &id("build"), None, None).await
+        }
+        .unwrap();
+        let invalidated: Vec<&str> = plan.invalidated.iter().map(|s| s.0.as_str()).collect();
+        let want: &[&str] = if retry {
+            &["build", "test"]
+        } else {
+            &["approve", "build", "test"]
+        };
+        assert_eq!(invalidated, want, "retry: {retry}");
+
+        let exec = FakeExecutor::new();
+        for _ in 0..4 {
+            exec.script_outcome(ExecState::Succeeded);
+        }
+        tick(&db, &clock, &exec, &run).await;
+        if !retry {
+            release_gate(&db, &clock, &run, &id("approve"))
+                .await
+                .unwrap();
+        }
+        tick_to_end(&db, &clock, &exec, &run, 10).await;
+
+        assert_eq!(
+            statuses_below(&db, &run).await,
+            [Succeeded, Succeeded, Succeeded, Skipped, Skipped],
+            "retry: {retry}"
+        );
+        assert_eq!(attempts(&db, &run, "docs").await, 0, "docs never launched");
+        assert_eq!(
+            attempts(&db, &run, "report").await,
+            0,
+            "report never launched"
+        );
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Succeeded)
+        );
+    }
+}
+
+// --- A Step held behind a re-armed gate, and a pass inside a Rerun --------
+//
+// The Run of `seed_branches`: `approve` → `build` → `test` (uses `db`),
+// `approve` → `lint` (uses `db`).
+
+/// A Rerun of `lint` re-arms the gate. `test`, on the other branch, has its
+/// needs met and waits only for the gate's new release: the Run suspends on
+/// that wait, as it does for the gate's own dependents, and stays suspended
+/// pass after pass.
+/// Kills: a suspend check that reads only a Step's direct `needs`, which
+/// keeps the Run Running, and billing its budget, for the whole wait
+/// (438c98c).
+#[tokio::test]
+async fn a_step_behind_a_re_armed_fork_gate_lets_the_run_suspend() {
+    let db = InMemoryDb::new();
+    let run = RunId("run-1".into());
+    seed_branches(&db, &run).await;
+    let clock = FakeClock::new(1_000);
+    rerun_step_widened(&db, &clock, None, &run, &id("lint"), None, None)
+        .await
+        .unwrap();
+
+    let exec = FakeExecutor::new();
+    tick(&db, &clock, &exec, &run).await;
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Suspended),
+        "{:?}",
+        statuses_branches(&db, &run).await
+    );
+    let events = db.events(&run).await.unwrap().len();
+    tick(&db, &clock, &exec, &run).await;
+    tick(&db, &clock, &exec, &run).await;
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Suspended)
+    );
+    assert_eq!(
+        db.events(&run).await.unwrap().len(),
+        events,
+        "the Run does not reopen and suspend again on each pass"
+    );
+}
+
+/// A scheduler pass (this replica's or another's: the API holds no lease)
+/// runs after the Rerun of the failed `lint` has re-armed the gate and
+/// before it re-arms `lint`. `test` is still Pending, waiting for `db`. The
+/// pass leaves the gate waiting and `test` Pending; after the release both
+/// branches run and the Run succeeds.
+/// Kills: a gate skipped as no longer needed while a Step behind it, on
+/// another branch, can still run, and that Step then skipped for the gate,
+/// so a green Run never ran `test` (9f602b4).
+#[tokio::test]
+async fn a_pass_inside_a_rerun_never_skips_a_step_behind_the_re_armed_gate() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let run = RunId("run-1".into());
+    seed_branches_in(&db, &run, [Succeeded, Succeeded, Pending, Failed]).await;
+
+    // The Rerun's first step transition re-arms the gate; the pass runs at
+    // the start of its next one, the re-arm of `lint`.
+    let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
+    db.interleave_before_next(
+        "commit_step_transition",
+        Box::new(move || {
+            Box::pin(async move {
+                let pass_db = d.clone();
+                d.interleave_before_next(
+                    "commit_step_transition",
+                    Box::new(move || Box::pin(async move { tick(&pass_db, &c, &e, &r).await })),
+                );
+            })
+        }),
+    );
+    rerun_step_widened(&*db, &*clock, None, &run, &id("lint"), None, None)
+        .await
+        .unwrap();
+    assert!(!db.interleave_armed(), "the pass ran inside the Rerun");
+    assert_eq!(
+        statuses_branches(&db, &run).await,
+        [Pending, Succeeded, Pending, Pending]
+    );
+
+    tick(&db, &clock, &exec, &run).await;
+    release_gate(&*db, &*clock, &run, &id("approve"))
+        .await
+        .unwrap();
+    exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Succeeded);
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    assert_eq!(
+        statuses_branches(&db, &run).await,
+        [Succeeded, Succeeded, Succeeded, Succeeded]
+    );
+    assert_eq!(attempts(&db, &run, "test").await, 1, "test ran");
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}
+
+/// The other order. The gate waits again (a Rerun re-armed it and stopped)
+/// with nothing behind it left to run and `test` Failed, so a pass Skips it
+/// as no longer needed. Between that pass's read of the Run and its
+/// admission, a Rerun of `test` re-arms `build` and `test`: they wait for the
+/// gate, which goes back to Pending on the next pass, and run after its
+/// release.
+/// Kills: a Step skipped behind a gate skipped as no longer needed, which
+/// left the Rerun's target Skipped and the Run green without it (9f602b4).
+#[tokio::test]
+async fn a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let run = RunId("run-1".into());
+    seed_branches_in(&db, &run, [Succeeded, Succeeded, Failed, Succeeded]).await;
+    db.record_step_transition(&run, &id("approve"), Succeeded, Pending)
+        .await
+        .unwrap();
+
+    // The pass's skip of the gate is its first step transition; the Rerun
+    // runs at its start, after the pass read the Run.
+    let (d, c, r) = (db.clone(), clock.clone(), run.clone());
+    db.interleave_before_next(
+        "commit_step_transition",
+        Box::new(move || {
+            Box::pin(async move {
+                rerun_step_widened(&*d, &*c, None, &r, &id("test"), None, None)
+                    .await
+                    .unwrap();
+            })
+        }),
+    );
+    tick(&db, &clock, &exec, &run).await;
+    assert!(!db.interleave_armed(), "the Rerun ran inside the pass");
+    let after_pass = statuses_branches(&db, &run).await;
+    assert_eq!(after_pass[1..3], [Pending, Pending], "{after_pass:?}");
+
+    tick(&db, &clock, &exec, &run).await;
+    release_gate(&*db, &*clock, &run, &id("approve"))
+        .await
+        .unwrap();
+    exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Succeeded);
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    assert_eq!(
+        statuses_branches(&db, &run).await,
+        [Succeeded, Succeeded, Succeeded, Succeeded]
+    );
+    assert_eq!(attempts(&db, &run, "test").await, 1, "test ran");
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}
+
+/// The reported case: two Reruns of the failed `test` in a settled Run.
+/// The first re-arms the gate and reopens the Run; the second reads the
+/// Steps then, the gate `Pending` with no wait open, so it writes nothing
+/// for the gate. A pass between that read and the second Rerun's journal
+/// entry Skips the gate as no longer needed and settles the Run again. The
+/// second Rerun reopens it; `build` and `test` wait for the gate, which goes
+/// back to Pending, and run after its release.
+/// Kills: a gate Skipped as no longer needed read as refused because a later
+/// Rerun named it without re-arming it, which Skipped `test` and ended the
+/// Run green without it (9f602b4).
+#[tokio::test]
+async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let run = RunId("run-1".into());
+    seed_branches_in(&db, &run, [Succeeded, Succeeded, Failed, Succeeded]).await;
+    db.seed_run(&run, RunStatus::Failed);
+
+    // The first Rerun's first step transition re-arms the gate; it then
+    // reopens the Run. At its next one (the re-arm of `build`) the second
+    // Rerun runs, and the pass runs when it journals its request.
+    let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
+    db.interleave_before_next(
+        "commit_step_transition",
+        Box::new(move || {
+            Box::pin(async move {
+                let d2 = d.clone();
+                d.interleave_before_next(
+                    "commit_step_transition",
+                    Box::new(move || {
+                        Box::pin(async move {
+                            let (pd, pc, pe, pr) = (d2.clone(), c.clone(), e.clone(), r.clone());
+                            d2.interleave_before_next(
+                                "append_event",
+                                Box::new(move || {
+                                    Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })
+                                }),
+                            );
+                            rerun_step_widened(&*d2, &*c, None, &r, &id("test"), None, None)
+                                .await
+                                .unwrap();
+                        })
+                    }),
+                );
+            })
+        }),
+    );
+    rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)
+        .await
+        .unwrap();
+    assert!(!db.interleave_armed(), "the second Rerun and the pass ran");
+    let after = statuses_branches(&db, &run).await;
+    assert_eq!(after, [Skipped, Pending, Pending, Succeeded], "{after:?}");
+
+    tick(&db, &clock, &exec, &run).await;
+    let waiting = statuses_branches(&db, &run).await;
+    assert_eq!(
+        waiting,
+        [Pending, Pending, Pending, Succeeded],
+        "the gate waits again and `test` waits for it"
+    );
+    release_gate(&*db, &*clock, &run, &id("approve"))
+        .await
+        .unwrap();
+    for take in [2, 3] {
+        exec.mark_service_ready(&FakeExecutor::service_handle("run-1", take, "db"));
+    }
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Succeeded);
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    assert_eq!(
+        statuses_branches(&db, &run).await,
+        [Succeeded, Succeeded, Succeeded, Succeeded]
+    );
+    assert_eq!(attempts(&db, &run, "test").await, 1, "test ran");
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}
+
+/// Two Reruns of the failed `test` (a double click, or two people) in a Run
+/// kept `Running` by `other`, which is not behind the gate and waits for
+/// `db`. The first re-arms the gate. The second reads the Steps then: the
+/// gate `Pending` with no wait open, so it writes nothing for the gate. A
+/// pass between that read and the second Rerun's journal entry Skips the
+/// gate as no longer needed (`test` still Failed). The Reruns then re-arm
+/// `build` and `test`: they wait for the gate, which goes back to `Pending`,
+/// and run after its release.
+/// Kills: a gate Skipped as no longer needed read as refused because a later
+/// Rerun named it in its `invalidated` without re-arming it, which Skipped
+/// `test` and ended the Run green without it (9f602b4).
+#[tokio::test]
+async fn a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let run = RunId("run-1".into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "approve", "gate": "manual",
+                  "origin": [{ "kind": FORK, "name": "n", "content_hash": "" }] },
+                { "id": "build", "image": "busybox", "needs": ["approve"] },
+                { "id": "test", "image": "busybox", "needs": ["build"] },
+                { "id": "other", "image": "busybox", "uses": ["db"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    let steps: [(&str, &[&str], StepStatus, &[&str]); 4] = [
+        ("approve", &[], Succeeded, &[]),
+        ("build", &["approve"], Succeeded, &[]),
+        ("test", &["build"], Failed, &[]),
+        ("other", &[], Pending, &["db"]),
+    ];
+    for (step, needs, _, uses) in steps {
+        let needs: Vec<StepId> = needs.iter().map(|n| id(n)).collect();
+        let spec = (step != "approve").then(|| spec_using(uses));
+        db.create_step_run(&run, &id(step), spec.as_ref(), &needs, Timestamp(0))
+            .await
+            .unwrap();
+    }
+    db.set_step_gate(&run, &id("approve"), "manual", None)
+        .await
+        .unwrap();
+    journal_start(&db, &run).await;
+    for (step, _, status, _) in steps {
+        if status != Pending {
+            db.record_step_transition(&run, &id(step), Pending, status)
+                .await
+                .unwrap();
+        }
+    }
+    db.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    db.seed_run(&run, RunStatus::Running);
+    let status_of = |rows: Vec<scarab_engine::StepRun>| {
+        ["approve", "build", "test", "other"]
+            .map(|s| rows.iter().find(|r| r.step.0 == s).unwrap().status)
+    };
+
+    // The first Rerun's first step transition re-arms the gate. At its next
+    // one (the re-arm of `build`) the second Rerun runs, and the pass runs
+    // when the second journals its request.
+    let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
+    db.interleave_before_next(
+        "commit_step_transition",
+        Box::new(move || {
+            Box::pin(async move {
+                let d2 = d.clone();
+                d.interleave_before_next(
+                    "commit_step_transition",
+                    Box::new(move || {
+                        Box::pin(async move {
+                            let (pd, pc, pe, pr) = (d2.clone(), c.clone(), e.clone(), r.clone());
+                            d2.interleave_before_next(
+                                "append_event",
+                                Box::new(move || {
+                                    Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })
+                                }),
+                            );
+                            rerun_step_widened(&*d2, &*c, None, &r, &id("test"), None, None)
+                                .await
+                                .unwrap();
+                        })
+                    }),
+                );
+            })
+        }),
+    );
+    rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)
+        .await
+        .unwrap();
+    assert!(!db.interleave_armed(), "the second Rerun and the pass ran");
+    let after = status_of(db.steps_of_run(&run).await.unwrap());
+    assert_eq!(after, [Skipped, Pending, Pending, Pending], "{after:?}");
+
+    tick(&db, &clock, &exec, &run).await;
+    let waiting = status_of(db.steps_of_run(&run).await.unwrap());
+    assert_eq!(
+        waiting,
+        [Pending, Pending, Pending, Pending],
+        "the gate waits again and `test` waits for it"
+    );
+    release_gate(&*db, &*clock, &run, &id("approve"))
+        .await
+        .unwrap();
+    for take in 1..=3 {
+        exec.mark_service_ready(&FakeExecutor::service_handle("run-1", take, "db"));
+    }
+    for _ in 0..3 {
+        exec.script_outcome(ExecState::Succeeded);
+    }
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    assert_eq!(
+        status_of(db.steps_of_run(&run).await.unwrap()),
+        [Succeeded, Succeeded, Succeeded, Succeeded]
+    );
+    assert_eq!(attempts(&db, &run, "test").await, 1, "test ran");
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}
+
+/// A Retry of `test` in a Run that just settled, its `db` not yet torn down:
+/// the Retry's check passes, and the teardown lands before its re-arm. `test`
+/// fails, its service gone, and the Run ends `Failed` instead of waiting for
+/// `db` for good.
+/// Kills: a Step held Pending for a torn-down service of its Take (ee1ac2c).
+#[tokio::test]
+async fn a_retry_racing_the_teardown_fails_the_step_instead_of_waiting() {
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(1_000));
+    let exec = Arc::new(FakeExecutor::new());
+    let run = RunId("run-1".into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "build", "image": "busybox" },
+                { "id": "test", "image": "busybox", "needs": ["build"], "uses": ["db"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(&run, &id("build"), Some(&spec()), &[], Timestamp(0))
+        .await
+        .unwrap();
+    db.create_step_run(
+        &run,
+        &id("test"),
+        Some(&spec_using(&["db"])),
+        &[id("build")],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
+    journal_start(&db, &run).await;
+    db.record_step_transition(&run, &id("build"), Pending, Succeeded)
+        .await
+        .unwrap();
+    db.record_step_transition(&run, &id("test"), Pending, Failed)
+        .await
+        .unwrap();
+    db.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    let handle = FakeExecutor::service_handle("run-1", 1, "db").0;
+    db.set_run_service(
+        None,
+        &run,
+        1,
+        "db",
+        scarab_engine::ServiceStatus::Running,
+        Some(&handle),
+    )
+    .await
+    .unwrap();
+    db.seed_run(&run, RunStatus::Failed);
+
+    // The Retry journals its request after its check; the settled Run's
+    // teardown pass runs at that point.
+    let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
+    db.interleave_before_next(
+        "append_event",
+        Box::new(move || Box::pin(async move { tick(&d, &c, &e, &r).await })),
+    );
+    retry_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)
+        .await
+        .expect("db was up when the Retry checked");
+    assert!(!db.interleave_armed(), "the teardown ran inside the Retry");
+    assert!(
+        db.run_services(&run)
+            .await
+            .unwrap()
+            .iter()
+            .all(|s| s.status == scarab_engine::ServiceStatus::TornDown),
+        "db torn down"
+    );
+
+    tick_to_end(&db, &clock, &exec, &run, 20).await;
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+    let test = db
+        .steps_of_run(&run)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step.0 == "test")
+        .unwrap();
+    assert_eq!(test.status, Failed);
 }

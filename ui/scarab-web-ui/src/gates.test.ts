@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  waitingCutText,
   isGateOpen,
   isApprovable,
   gateBlockers,
@@ -13,8 +14,16 @@ import {
   rejectReasonError,
   gateWaitHint,
   inboxRuns,
-  inboxVerb,
-  inboxDetail,
+  agentForSegments,
+  arrivedKeys,
+  delegation,
+  gateKindLabel,
+  gateWaitSegments,
+  groupWaitingByRun,
+  listedGateKey,
+  failedOutcomeSegments,
+  failedSummarySegments,
+  segmentsText,
   addedByEnvironment,
   approvalNote,
   approvalReleaseIn,
@@ -286,28 +295,6 @@ describe("inboxRuns", () => {
   });
 });
 
-describe("inbox row text", () => {
-  const g = (step: string, kind: string) => ({ step, kind, since: 0 });
-
-  it("approves a manual gate and says the run is still running beside it", () => {
-    const r = { status: "running", waiting_gates: [g("approve", "manual")] };
-    expect(inboxVerb(r)).toBe("approve");
-    expect(inboxDetail(r)).toBe("gate approve (manual) waiting · other steps still running");
-  });
-
-  it("reviews a wait no human approves, and names every waiting gate", () => {
-    const r = { status: "suspended", waiting_gates: [g("live", "external"), g("soak", "timer")] };
-    expect(inboxVerb(r)).toBe("review");
-    expect(inboxDetail(r)).toBe("gates live (external), soak (timer) waiting");
-  });
-
-  it("keeps the old wording for a suspended run without waiting_gates", () => {
-    const r = { status: "suspended" };
-    expect(inboxVerb(r)).toBe("approve");
-    expect(inboxDetail(r)).toBe("suspended on a gate · waiting for a decision");
-  });
-});
-
 describe("Environment approval gates", () => {
   const prod = { name: "production", display_name: "Production" };
   const authored = { ...gate("approve", "pending", "manual", ["build"]), environment_approval_gate: true };
@@ -365,5 +352,139 @@ describe("Environment approval gates", () => {
       "approval recorded · the gate releases at t99, when the wait timer runs out",
     );
     expect(approvalNote({ released: false, approvals: ["a"] }, at)).toBe("1 approval recorded · awaiting more");
+  });
+});
+
+// --- git-bug ffedf7e: the dashboard's gate lists -----------------------------
+
+const wait = (o: Partial<Parameters<typeof gateWaitSegments>[0]> = {}) => ({
+  run_id: "r1",
+  org: "acme",
+  project: "web",
+  step: "approve",
+  kind: "manual",
+  attempt: "a1",
+  reached_at: 100,
+  approvals: { given: 0, needed: 1 },
+  ...o,
+});
+const waitText = (o: Parameters<typeof wait>[0]) => segmentsText(gateWaitSegments(wait(o)));
+
+describe("waiting gates", () => {
+  it("groups the gates by Run, a Run in the place of its newest gate, aged by its oldest", () => {
+    const groups = groupWaitingByRun([
+      wait({ run_id: "a", step: "prod", reached_at: 300 }),
+      wait({ run_id: "b", step: "fork", reached_at: 200 }),
+      wait({ run_id: "a", step: "qa", reached_at: 100 }),
+    ]);
+    expect(groups.map((g) => [g.run.run_id, g.gates.map((x) => x.step), g.since])).toEqual([
+      ["a", ["prod", "qa"], 100],
+      ["b", ["fork"], 200],
+    ]);
+  });
+
+  it("says what each kind waits for", () => {
+    const approvals = { given: 1, needed: 2 };
+    expect(waitText({ kind: "environment_approval", environment: "production", approvals })).toBe(
+      "production · 1 of 2 approvals",
+    );
+    expect(waitText({ kind: "environment_approval", approvals })).toBe(
+      "its Environment's approvers · 1 of 2 approvals",
+    );
+    expect(waitText({ kind: "fork_approval", fork_author: "octo" })).toBe("pull request from a fork by octo");
+    expect(waitText({ kind: "plugin", plugin: { name: "license-check" }, gate_note: { note: "3 of 9 checked" } })).toBe(
+      "waiting for license-check · 3 of 9 checked",
+    );
+    expect(waitText({ kind: "timer" })).toBe("waiting for its timer");
+    expect(waitText({ kind: "manual" })).toBe("waiting for a decision");
+  });
+
+  it("gives a chip only to the kinds it knows", () => {
+    expect(gateKindLabel("environment_approval")).toBe("Environment approval");
+    expect(gateKindLabel("fork_approval")).toBe("fork approval");
+    expect(gateKindLabel("quorum")).toBeNull();
+  });
+
+  it("marks as arrived only the rows the last poll did not hold, and none on the first load", () => {
+    const keys = [wait({ step: "a" }), wait({ step: "b" })].map(listedGateKey);
+    expect(arrivedKeys(null, keys)).toEqual(new Set());
+    expect(arrivedKeys(new Set([keys[0]!]), keys)).toEqual(new Set([keys[1]]));
+  });
+});
+
+describe("failed gates", () => {
+  const trail = (o: Record<string, string | null> = {}) => ({ token_kind: "issued", token_id: "tok_1", ...o });
+
+  it("reads which agent acted from the DelegationTrail", () => {
+    expect(delegation(null)).toBeNull();
+    expect(delegation(trail({ plugin_installation: "inst_1", plugin_name: "change-window" }))).toEqual({
+      through: "plugin",
+      name: "change-window",
+    });
+    expect(delegation(trail({ plugin_installation: "inst_1", plugin_name: null }))).toEqual({
+      through: "removed plugin",
+      installation: "inst_1",
+    });
+    expect(delegation(trail({ token_kind: "oauth", oauth_client: "release-cli" }))).toEqual({
+      through: "oauth",
+      client: "release-cli",
+    });
+    expect(delegation(trail({ token_name: "ci-bot" }))).toEqual({ through: "token", name: "ci-bot" });
+    expect(delegation(trail())).toEqual({ through: "token", name: "tok_1" });
+  });
+
+  it("says each row's outcome: who rejected it, through which agent, or that it expired", () => {
+    const outcome = (o: Parameters<typeof failedOutcomeSegments>[0]) => segmentsText(failedOutcomeSegments(o));
+    expect(outcome({ outcome: "rejected", by: "j.lee" })).toBe("Rejected by j.lee");
+    expect(
+      outcome({ outcome: "rejected", by: "j.lee", via: trail({ plugin_installation: "i", plugin_name: "change-window" }) }),
+    ).toBe("Rejected by an agent for j.lee through change-window");
+    // An expiry has no rejector: nothing about a person or an agent.
+    expect(outcome({ outcome: "expired" })).toBe("Expired");
+    expect(segmentsText(agentForSegments("j.lee", trail({ plugin_installation: "inst_8f", plugin_name: null })))).toBe(
+      "for j.lee through a plugin since removed (inst_8f)",
+    );
+    expect(segmentsText(agentForSegments("j.lee", trail({ token_kind: "oauth", oauth_client: "release-cli" })))).toBe(
+      "for j.lee through the app release-cli",
+    );
+  });
+
+  it("sums up the window in one line and names the newest agent rejection", () => {
+    const latest = {
+      run_id: "r",
+      org: "acme",
+      project: "web",
+      step: "ship",
+      kind: "manual",
+      attempt: "a1",
+      outcome: "rejected",
+      failed_at: 1,
+      by: "a.kim",
+      via: trail({ plugin_installation: "i", plugin_name: "change-window" }),
+    };
+    const line = (total: number, agent_total: number, latest_agent: typeof latest | null = latest) =>
+      segmentsText(failedSummarySegments({ total, expired_total: 1, agent_total, latest_agent }));
+    expect(line(3, 0, null)).toBe("3 gates rejected or expired in the last 7 days");
+    expect(line(3, 1)).toBe(
+      "3 gates rejected or expired in the last 7 days, one of them by an agent for a.kim through change-window",
+    );
+    expect(line(1, 1)).toBe("1 gate rejected or expired in the last 7 days, by an agent for a.kim through change-window");
+    expect(line(5, 2)).toBe(
+      "5 gates rejected or expired in the last 7 days, 2 of them by agents, the latest for a.kim through change-window",
+    );
+    expect(line(5, 2, null)).toBe("5 gates rejected or expired in the last 7 days, 2 of them by agents");
+  });
+});
+
+describe("waitingCutText", () => {
+  it("says nothing when the list was not cut", () => {
+    expect(waitingCutText({ total: 3 })).toBeNull();
+    expect(waitingCutText({ total: 3, truncated: false })).toBeNull();
+  });
+
+  it("says how many it shows when the list was cut", () => {
+    expect(waitingCutText({ total: 1000, truncated: true })).toBe(
+      "Showing the newest 1000. Older ones are on their Runs' pages.",
+    );
   });
 });

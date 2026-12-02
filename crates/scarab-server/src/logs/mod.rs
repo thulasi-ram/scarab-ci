@@ -43,6 +43,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use futures::stream::{self, BoxStream, StreamExt};
 
+use scarab_engine::stores::LogStore;
 use scarab_engine::{
     AttemptId, Db, DbError, LogAppendError, LogBody, LogChunkMeta, LogLease, LogRowKind,
     LogStreamId, LogStreamState, LogWriter, MountedValue, NewLogRow, NotStoredReason, RunId,
@@ -185,7 +186,7 @@ pub fn legacy_tail_lease_resource(run: &RunId, step: &StepId, attempt: &AttemptI
 /// key rotation adds them to the rows under a non-active key, so an old
 /// key is not removed while a ledger still needs it.
 pub async fn ledger_rows_under_nonactive_key(
-    db: &dyn Db,
+    db: &dyn LogStore,
     keys: &scarab_secrets_postgres::KeySealer,
 ) -> Result<u64, DbError> {
     db.count_log_values_not_sealed_with(&keys.active_seal_prefix())

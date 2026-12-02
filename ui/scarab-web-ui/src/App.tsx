@@ -21,6 +21,7 @@ import OAuthAuthorize from "./routes/OAuthAuthorize";
 import OrgPage from "./routes/OrgPage";
 import PolicyEditor from "./routes/PolicyEditor";
 import About from "./routes/About";
+import NotFound, { RepoTabRedirect } from "./routes/NotFound";
 
 export default function App() {
   // The sign-in gate sits ABOVE the Router, not inside its root, and that
@@ -102,6 +103,13 @@ export default function App() {
       <Route path="/:org/:repo/run" component={RunPipeline} />
       <Route path="/:org/:repo/runs/:id" component={RunDetail} />
       <Route path="/:org/:repo" component={RepoView} />
+      {/* A repository tab typed as a path (`/acme/web/settings`): its tabs
+          live in the query, so a tab moves to `?tab=`, anything else is not
+          found. Three segments with no static one, so every route above
+          outranks it. */}
+      <Route path="/:org/:repo/:tab" component={RepoTabRedirect} />
+      {/* Every other address: a page that says so, never a blank one. */}
+      <Route path="*404" component={NotFound} />
     </Router>
     </Show>
   );

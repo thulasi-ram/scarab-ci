@@ -619,6 +619,214 @@ pub struct PendingGateKey {
     pub attempt: String,
 }
 
+/// The Run a gate belongs to, as the gate lists name it: its tenant and what
+/// a person reads to tell the Run apart. Only tenanted Runs are listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateRunLabel {
+    pub org: String,
+    pub project: String,
+    pub run_number: Option<i64>,
+    pub pipeline: Option<String>,
+    /// The Run's Headline (`trigger_title`).
+    pub title: Option<String>,
+    /// Who caused the Run's trigger (`origin_actor`): a fork pull request's
+    /// author for a Run of fork code.
+    pub actor: Option<String>,
+    /// The Environment a deploy Run deploys into.
+    pub environment: Option<String>,
+}
+
+/// An open wait of a gate: the gate `Pending` and its last Attempt
+/// `Running`. Whether every need has succeeded is the caller's check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateWait {
+    pub run: RunId,
+    pub step: StepId,
+    /// The step's key ([`StepRun::key`]).
+    pub key: String,
+    /// `manual`, `timer`, `external` or `plugin`.
+    pub gate_kind: String,
+    /// The Principal that releases a `plugin` gate (`plugin:<installation>`).
+    pub releaser: Option<String>,
+    pub attempt: AttemptId,
+    pub started_at: Timestamp,
+    pub label: GateRunLabel,
+}
+
+impl GateWait {
+    /// Where the next batch of [`Db::open_gate_waits`] starts: after this
+    /// wait.
+    ///
+    /// [`Db::open_gate_waits`]: crate::ports::Db::open_gate_waits
+    pub fn cursor(&self) -> GateWaitCursor {
+        GateWaitCursor {
+            started_at: self.started_at,
+            run: self.run.0.clone(),
+            step: self.step.0.clone(),
+            attempt: self.attempt.0.clone(),
+        }
+    }
+}
+
+/// The order of the open-gate-waits query, and its cursor: newest wait
+/// first (`started_at` descending), then by run id, step id and attempt id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateWaitCursor {
+    pub started_at: Timestamp,
+    pub run: String,
+    pub step: String,
+    pub attempt: String,
+}
+
+impl GateWaitCursor {
+    /// The query's order: `self` before `other` when it sorts first.
+    pub fn order(&self) -> (std::cmp::Reverse<i64>, &str, &str, &str) {
+        (
+            std::cmp::Reverse(self.started_at.0),
+            &self.run,
+            &self.step,
+            &self.attempt,
+        )
+    }
+}
+
+/// The tenants whose Runs a cross-org list reads: every one, or whole orgs
+/// and single repositories (Projects). A caller's is the orgs and
+/// repositories they may act in; a store filters by it in its query, so a
+/// Run outside it never counts toward the query's limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantScope {
+    every: bool,
+    orgs: std::collections::BTreeSet<String>,
+    projects: std::collections::BTreeSet<(String, String)>,
+}
+
+impl TenantScope {
+    /// Every tenant.
+    pub fn every() -> Self {
+        Self {
+            every: true,
+            orgs: std::collections::BTreeSet::new(),
+            projects: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// No tenant.
+    pub fn none() -> Self {
+        Self {
+            every: false,
+            orgs: std::collections::BTreeSet::new(),
+            projects: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// The whole of `org`.
+    pub fn org(org: &str) -> Self {
+        let mut s = Self::none();
+        s.add_org(org);
+        s
+    }
+
+    /// The repository `org/project`.
+    pub fn project(org: &str, project: &str) -> Self {
+        let mut s = Self::none();
+        s.add_project(org, project);
+        s
+    }
+
+    /// Take in the whole of `org`.
+    pub fn add_org(&mut self, org: &str) {
+        self.projects.retain(|(o, _)| o != org);
+        self.orgs.insert(org.to_string());
+    }
+
+    /// Take in the repository `org/project`.
+    pub fn add_project(&mut self, org: &str, project: &str) {
+        if !self.every && !self.orgs.contains(org) {
+            self.projects.insert((org.to_string(), project.to_string()));
+        }
+    }
+
+    /// Does it hold the Runs of `org/project`?
+    pub fn holds(&self, org: &str, project: &str) -> bool {
+        self.every
+            || self.orgs.contains(org)
+            || self
+                .projects
+                .contains(&(org.to_string(), project.to_string()))
+    }
+
+    /// Does it hold no tenant at all?
+    pub fn is_empty(&self) -> bool {
+        !self.every && self.orgs.is_empty() && self.projects.is_empty()
+    }
+
+    /// The tenants both hold.
+    pub fn intersect(&self, other: &Self) -> Self {
+        if self.every {
+            return other.clone();
+        }
+        if other.every {
+            return self.clone();
+        }
+        let mut out = Self::none();
+        for org in self.orgs.intersection(&other.orgs) {
+            out.add_org(org);
+        }
+        for (a, b) in [(self, other), (other, self)] {
+            for (org, project) in &a.projects {
+                if b.holds(org, project) {
+                    out.add_project(org, project);
+                }
+            }
+        }
+        out
+    }
+
+    /// The query parameters a SQL store binds it as: whether it holds
+    /// every tenant, its whole orgs, and its repositories as two arrays of
+    /// the same length (orgs, names).
+    pub fn as_arrays(&self) -> (bool, Vec<String>, Vec<String>, Vec<String>) {
+        let orgs = self.orgs.iter().cloned().collect();
+        let (p_orgs, p_names) = self.projects.iter().cloned().unzip();
+        (self.every, orgs, p_orgs, p_names)
+    }
+}
+
+/// A gate's wait that ended failed: a `GateResolved` with `passed: false`.
+/// `by` names who failed it: a person (the reject route, from a session or
+/// from a token or plugin installation acting for that person, `via`), a
+/// plugin answering its own gate (`plugin:<installation>`) or an external
+/// gate's token (`external:<step>`); `None` when the scheduler failed it:
+/// an expiry (`expired`), or a gate whose inputs did not render or whose
+/// release was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateFailure {
+    pub run: RunId,
+    pub step: StepId,
+    /// The step's key, `None` when the step row is gone.
+    pub key: Option<String>,
+    /// The gate's kind as the step row stores it.
+    pub gate_kind: Option<String>,
+    pub attempt: AttemptId,
+    /// When the verdict was journalled.
+    pub at: Timestamp,
+    pub reason: Option<String>,
+    pub by: Option<String>,
+    pub via: Option<DelegationTrail>,
+    /// The wait outlived its `gate_expires_after`: a `GateExpired` for the
+    /// step was journalled with the verdict.
+    pub expired: bool,
+    pub label: GateRunLabel,
+}
+
+/// Whether a failed gate verdict's `by` names a person rather than a
+/// system: not a plugin's own answer (`plugin:<installation>`) and not an
+/// external gate's token (`external:<step>`).
+pub fn rejected_by_a_person(by: &str) -> bool {
+    !by.starts_with("plugin:") && !by.starts_with("external:")
+}
+
 impl GateResolution {
     /// The `failure_detail` (and `AttemptFinished.cause`) a failed verdict
     /// stamps on its Attempt: the reason, prefixed with who rejected it when a

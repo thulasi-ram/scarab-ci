@@ -108,6 +108,7 @@ import {
   parseSegment,
   runEnvironmentOptions,
   runListFilter,
+  segmentCountLabel,
   segmentCounts,
   segmentRows,
   SEGMENTS,
@@ -132,8 +133,10 @@ type Entry = { t: "day"; g: DayGroup<Row> } | { t: "row"; item: Placed<Row> };
 /** A row's key, stable across polls. */
 const listKey = (row: Row): string => (row.kind === "run" ? `r:${row.run.id}` : `x:${row.refused.id}`);
 
-/** How many Runs the list loads (the newest), and how often it polls. */
+/** How many Runs and refused triggers the list loads (the newest of each),
+ *  and how often it polls. */
 const RUNS_LIMIT = 50;
+const REFUSED_LIMIT = 50;
 const POLL_MS = 10_000;
 
 /** The pipeline guide, and the smallest pipeline file, for a repo that has
@@ -157,6 +160,11 @@ const TABS: [Tab, string][] = [
   ["secrets", "Secrets"],
   ["settings", "Settings"],
 ];
+
+/** Whether `t` names one of the repository page's tabs (`?tab=`). */
+export function isRepoTab(t: string): t is Tab {
+  return TABS.some(([k]) => k === t);
+}
 
 // A run is "live" (still accruing wall time) until it reaches a terminal status.
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "dead_lettered"]);
@@ -221,7 +229,7 @@ export default function RepoView() {
   const [search, setSearch] = useSearchParams();
   const tab = (): Tab => {
     const t = one(search.tab);
-    return TABS.some(([k]) => k === t) ? (t as Tab) : "runs";
+    return isRepoTab(t) ? t : "runs";
   };
   // A tab switch is a navigation (pushes history, so Back returns to the
   // previous tab); a filter tweak replaces the entry so Back doesn't replay
@@ -286,7 +294,7 @@ export default function RepoView() {
     async (k, info): Promise<Feed<RefusedRun>> => {
       const key = `${k.org}/${k.repo}`;
       try {
-        return { key, items: await listRefusedRuns(k.org, k.repo), at: Date.now(), failedAt: null };
+        return { key, items: await listRefusedRuns(k.org, k.repo, REFUSED_LIMIT), at: Date.now(), failedAt: null };
       } catch {
         const prev = info.value?.key === key ? info.value : null;
         return { key, items: prev?.items ?? [], at: prev?.at ?? null, failedAt: Date.now() };
@@ -453,6 +461,13 @@ export default function RepoView() {
   // triggers between them. Counts are over the same rows.
   const listRows = createMemo(() => segmentRows(shownRuns().filter(passes), shownRefused(), segment(), rowFilter()));
   const counts = createMemo(() => segmentCounts(shownRuns().filter(passes), shownRefused(), rowFilter()));
+  // A list that came back full may have older rows the server did not send:
+  // a count over it is a lower bound (`50+`). A filter refusals cannot match
+  // leaves them out, so a full refused list then counts for nothing.
+  const fullLists = () => ({
+    runs: (rows() ?? []).length >= RUNS_LIMIT,
+    refused: !rowFilter().runOnly && refused().length >= REFUSED_LIMIT,
+  });
   // How many rows of this view arrived since the list was last shown.
   const arrived = createMemo(() => {
     const all = segmentRows((rows() ?? []).filter(passes), refused(), segment(), rowFilter());
@@ -583,8 +598,13 @@ export default function RepoView() {
                     <span
                       class="rl-count"
                       classList={{ bad: (key === "failed" || key === "refused") && counts()[key] > 0 }}
+                      title={
+                        segmentCountLabel(key, counts()[key], fullLists()).endsWith("+")
+                          ? "Counted over the newest rows loaded; older ones are not counted."
+                          : undefined
+                      }
                     >
-                      {counts()[key]}
+                      {segmentCountLabel(key, counts()[key], fullLists())}
                     </span>
                   </Show>
                 </button>

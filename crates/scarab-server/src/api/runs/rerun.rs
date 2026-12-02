@@ -34,7 +34,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
         Err(
             e @ (RerunError::CreationUnfinished
             | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)),
+            | RerunError::WhenExcluded(_)
+            | RerunError::ServicesTornDown { .. }),
         ) => Err(ApiError::Conflict(e.to_string())),
         // Gate-approval-only variants (never produced by rerun/retry); mapped to
         // 409 for exhaustiveness.

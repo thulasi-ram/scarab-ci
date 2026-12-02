@@ -39,6 +39,10 @@ use tokio::sync::RwLock;
 
 use crate::base::config::OAuthConfig;
 
+/// The orgs a person belongs to as their forge reports it at sign-in.
+mod forge_orgs;
+use forge_orgs::ForgeOrgMemberships;
+
 /// Percent-encode a query value (RFC 3986: everything but unreserved).
 pub(crate) fn percent_encode(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
@@ -321,6 +325,9 @@ pub struct OAuthAuthenticator {
     /// tests, dev) maps claims straight to a subject with no record kept —
     /// and therefore with none of the recycled-login protection.
     identities: Option<Arc<dyn IdentityStore>>,
+    /// Records, at each sign-in, the orgs the person belongs to on the
+    /// forge (git-bug 205c39b). `None` = not recorded (no forge, or a test).
+    forge_org_memberships: Option<ForgeOrgMemberships>,
 }
 
 impl OAuthAuthenticator {
@@ -336,6 +343,7 @@ impl OAuthAuthenticator {
                 .expect("build the sign-in HTTP client"),
             jwks: RwLock::new(HashMap::new()),
             identities: None,
+            forge_org_memberships: None,
         }
     }
 
@@ -372,6 +380,20 @@ impl OAuthAuthenticator {
     /// holding `(provider, external_id)`, never whoever's id the handle spells.
     pub fn with_identities(mut self, store: Arc<dyn IdentityStore>) -> Self {
         self.identities = Some(store);
+        self
+    }
+
+    /// At each sign-in, ask the forge which orgs the person belongs to and
+    /// record each Scarab org one of `connections` serves for them
+    /// (git-bug 205c39b). GitHub is asked through each connection's adapter
+    /// from `adapters`, with its installation token. Only a provider with a
+    /// `forge_url` and an identity store records anything.
+    pub fn with_forge_org_memberships(
+        mut self,
+        connections: Arc<dyn scarab_forge::ForgeConnectionStore>,
+        adapters: Arc<dyn scarab_forge::ForgeAdapters>,
+    ) -> Self {
+        self.forge_org_memberships = Some(ForgeOrgMemberships::new(connections, adapters));
         self
     }
 
@@ -420,10 +442,41 @@ impl OAuthAuthenticator {
         verifier: Option<&str>,
         expected_nonce: Option<&str>,
     ) -> Result<Principal, IdentityError> {
-        let (claims, from_id_token) = self
+        let (claims, from_id_token, access_token) = self
             .exchange_claims(code, redirect_uri, verifier, expected_nonce)
             .await?;
-        self.principal_for(&claims, from_id_token).await
+        let (identity, legacy) = self.identity_from(&claims, from_id_token)?;
+        let principal = self.principal_for(&identity, &legacy).await?;
+        self.record_org_memberships(&identity, &principal.subject, access_token.as_deref())
+            .await;
+        Ok(principal)
+    }
+
+    /// Record the orgs the person belongs to on this provider's forge, when
+    /// this provider is a forge's and every part is wired. Never fails the
+    /// sign-in: [`ForgeOrgMemberships::record`] logs what goes wrong.
+    async fn record_org_memberships(
+        &self,
+        identity: &ProviderIdentity,
+        principal: &str,
+        access_token: Option<&str>,
+    ) {
+        if let (Some(memberships), Some(store), Some(forge_url)) = (
+            self.forge_org_memberships.as_ref(),
+            self.identities.as_deref(),
+            self.cfg.forge_url.as_deref(),
+        ) {
+            memberships
+                .record(
+                    store,
+                    forge_url,
+                    identity,
+                    principal,
+                    access_token,
+                    now_ms(),
+                )
+                .await;
+        }
     }
 
     /// The account an authorization `code` proves — WITHOUT signing anyone in
@@ -436,21 +489,22 @@ impl OAuthAuthenticator {
         verifier: Option<&str>,
         expected_nonce: Option<&str>,
     ) -> Result<ProviderIdentity, IdentityError> {
-        let (claims, from_id_token) = self
+        let (claims, from_id_token, _) = self
             .exchange_claims(code, redirect_uri, verifier, expected_nonce)
             .await?;
         Ok(self.identity_from(&claims, from_id_token)?.0)
     }
 
-    /// Code → verified claims, and whether they came from a verified
-    /// `id_token` (else userinfo).
+    /// Code → verified claims, whether they came from a verified
+    /// `id_token` (else userinfo), and the access token the provider issued,
+    /// if any (what Forgejo's org list is asked with).
     async fn exchange_claims(
         &self,
         code: &str,
         redirect_uri: Option<&str>,
         verifier: Option<&str>,
         expected_nonce: Option<&str>,
-    ) -> Result<(serde_json::Value, bool), IdentityError> {
+    ) -> Result<(serde_json::Value, bool, Option<String>), IdentityError> {
         let mut pairs: Vec<(&str, &str)> = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -495,6 +549,11 @@ impl OAuthAuthenticator {
         // OIDC mode with an id_token: the token IS the assertion. Verify it and
         // prefer its claims; a bad one fails the login outright — falling back
         // to userinfo here would make the verification decorative.
+        let access = token
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         let id_token = token
             .get("id_token")
             .and_then(|v| v.as_str())
@@ -507,19 +566,18 @@ impl OAuthAuthenticator {
                     return Err(IdentityError::AuthFailed);
                 }
             }
-            return Ok((claims, true));
+            return Ok((claims, true, access));
         }
 
-        let access = token
-            .get("access_token")
-            .and_then(|v| v.as_str())
-            .ok_or(IdentityError::AuthFailed)?;
+        let Some(bearer) = access.as_deref() else {
+            return Err(IdentityError::AuthFailed);
+        };
         let user_resp = self
             .http
             .get(&self.cfg.userinfo_url)
             .header(reqwest::header::ACCEPT, "application/json")
             .header(reqwest::header::USER_AGENT, "scarab")
-            .bearer_auth(access)
+            .bearer_auth(bearer)
             .send()
             .await
             .map_err(|e| IdentityError::Issuance(format!("userinfo endpoint: {e}")))?;
@@ -532,7 +590,7 @@ impl OAuthAuthenticator {
         let user = read_json(user_resp)
             .await
             .map_err(|e| IdentityError::Issuance(format!("userinfo body: {e}")))?;
-        Ok((user, false))
+        Ok((user, false, access))
     }
 
     /// Read who signed in out of provider claims (ADR-0069 §1): the
@@ -611,20 +669,19 @@ impl OAuthAuthenticator {
         Ok(self.principal_with(handle.clone(), handle, &identity, &[]))
     }
 
-    /// Map provider claims to a [`Principal`], pinned through the identity
+    /// Map a provider identity to a [`Principal`], pinned through the identity
     /// store when one is wired (ADR-0069). Its `subject` is the Principal's
     /// id and `handle` its handle (ADR-0080).
     async fn principal_for(
         &self,
-        claims: &serde_json::Value,
-        from_id_token: bool,
+        identity: &ProviderIdentity,
+        legacy: &str,
     ) -> Result<Principal, IdentityError> {
-        let (identity, legacy) = self.identity_from(claims, from_id_token)?;
-        let base = self.base_handle(&identity, &legacy);
+        let base = self.base_handle(identity, legacy);
         let (id, handle, aliases) = match &self.identities {
             Some(store) => {
                 let p = store
-                    .sign_in(&identity, &base, self.placeholder_rule(), now_ms())
+                    .sign_in(identity, &base, self.placeholder_rule(), now_ms())
                     .await?;
                 let aliases: Vec<String> = store
                     .aliases_of(&p.id)
@@ -636,7 +693,7 @@ impl OAuthAuthenticator {
             }
             None => (base.clone(), base, Vec::new()),
         };
-        Ok(self.principal_with(id, handle, &identity, &aliases))
+        Ok(self.principal_with(id, handle, identity, &aliases))
     }
 
     /// `aliases`: the ids and handles of Principals folded into this one by a

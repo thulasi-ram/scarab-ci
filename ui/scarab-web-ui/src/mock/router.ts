@@ -1,6 +1,7 @@
 // The mock's request router: a path and method in, a fixture Response out.
 import { libraryRoute, libraryRunSummaries } from "./libraries";
 import { policyRoute } from "./policies";
+import { failedGatesRoute, waitingGatesRoute } from "./gates";
 import { mockStepId, withStepKeys } from "./step-keys";
 import { type OrgEnvironmentDto, json, min, now } from "./base";
 import {
@@ -55,6 +56,7 @@ import {
   mockLeakChecks,
   mockResync,
   orgEventsPage,
+  orgMembers,
   orgSecuritySummary,
   principals,
   securityEvents,
@@ -157,6 +159,8 @@ export function route(pathname: string, search: string, method: string, body = "
     if (had && admin) without.push(handle);
     return json({ subject: id, handle, removed: had ? 2 : 0, windows_revoked: had ? 1 : 0 });
   }
+  const membersOf = method === "GET" ? p.match(/^\/v1\/orgs\/([^/]+)\/members$/) : null;
+  if (membersOf) return json(orgMembers(decodeURIComponent(membersOf[1]!)));
   // One member by id: who they are and their roles in the org.
   const member = method === "GET" ? p.match(/^\/v1\/orgs\/[^/]+\/members\/([^/]+)$/) : null;
   if (member) {
@@ -226,6 +230,9 @@ export function route(pathname: string, search: string, method: string, body = "
   const imported = p.match(/^\/v1\/repos\/[^/]+\/([^/]+)\/bindings\/import$/);
   if (imported) return json(mockResync(decodeURIComponent(imported[1]!)));
   if (p === "/v1/repos") return json(projects);
+  // The dashboard's gate lists (`?gates=` picks their state; see gates.ts).
+  if (p === "/v1/gates/waiting") return waitingGatesRoute();
+  if (p === "/v1/gates/failed") return failedGatesRoute(search);
   if (p === "/v1/runs") {
     const org = new URLSearchParams(search).get("org");
     return json({ runs: org ? runs.filter((r) => r.org === org) : runs });

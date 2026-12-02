@@ -196,6 +196,41 @@ export async function getMember(org: string, id: string): Promise<Member | null>
   return data;
 }
 
+/** One row of an org's Members list (`GET /v1/orgs/{org}/members`): a
+ * person who holds a role in the org, or whom the forge listed as a member
+ * of an account the org's connections serve when they last signed in.
+ * Typed here until `schema.ts` is generated from a spec that has it. */
+export type OrgMember = {
+  /** The Principal's id. */
+  id: string;
+  handle: string;
+  display_name?: string | null;
+  /** `false` = imported from the forge, nobody has signed in as them yet. */
+  claimed?: boolean | null;
+  /** Absent = no org role. */
+  org_role?: string | null;
+  /** The repositories they hold a role in, by name. */
+  repositories: string[];
+  /** Why they are listed: a role here (`binding`), the forge's org list
+   * at their last sign-in (`forge_membership`), or both. */
+  via: ("binding" | "forge_membership")[];
+  /** When the forge last said they are a member, in epoch ms; kept as it
+   * was when a sign-in got no answer. Absent = listed for a role only. */
+  seen_at?: number | null;
+};
+
+/** An org's members (`GET /v1/orgs/{org}/members`); `null` when the
+ * deployment has no RBAC store (dev). */
+export async function listMembers(org: string): Promise<OrgMember[] | null> {
+  const res = await fetch(`/v1/orgs/${encodeURIComponent(org)}/members`, {
+    headers: csrfToken() ? { "x-csrf-token": csrfToken()! } : {},
+  });
+  if (res.status === 404) return null;
+  if (res.status === 401) setUnauthenticated(true);
+  if (!res.ok) throw new Error((await res.text()).trim() || "failed to load members");
+  return (await res.json()) as OrgMember[];
+}
+
 /** An org's role bindings (`GET /v1/orgs/{org}/bindings`); `null` when the
  * deployment has no RBAC store (dev). */
 export async function listBindings(org: string): Promise<Binding[] | null> {

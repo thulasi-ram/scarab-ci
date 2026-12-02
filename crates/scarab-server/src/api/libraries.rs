@@ -554,7 +554,13 @@ pub(crate) async fn get_library_installation(
         .await?
         .ok_or(ApiError::NotFound)?;
     let yanks = store.yanks(&org).await?;
-    Ok(Json(installation_dto(&installation, &yanks)))
+    Ok(Json(
+        crate::base::people::shown(
+            st.identities.as_deref(),
+            installation_dto(&installation, &yanks),
+        )
+        .await,
+    ))
 }
 
 fn trusted_dto(t: &TrustedSource) -> TrustedSourceDto {

@@ -707,6 +707,10 @@ test("an upgrade whose source holds trust grants asks to confirm each one", asyn
   await expect(boxes).toContainText("github.com/acme/scarab-libs//deploy-helm.yaml");
   const upgrade = page.getByRole("button", { name: "Upgrade", exact: true });
   await expect(upgrade).toBeDisabled();
+  // Each box is named by its sentence, not by its value ("on").
+  await expect(boxes.getByRole("checkbox", { name: "Give this version the build sandbox", exact: true })).toHaveAccessibleDescription(
+    "A Step from it may run in a security.sandbox.",
+  );
   await boxes.getByText("Give this version forge credentials").click();
   await expect(upgrade).toBeDisabled();
   await boxes.getByText("Give this version the registry credential").click();
@@ -1586,6 +1590,11 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   const okafor = table.getByRole("row").filter({ hasText: "r.okafor" });
   await expect(okafor.getByRole("cell").nth(0)).toContainText("not signed in yet");
   await expect(okafor.getByRole("cell").nth(1)).toHaveText("no org role");
+  // No role at all: listed because the forge lists her in acme's account.
+  const dana = table.getByRole("row").filter({ hasText: "Dana Okoye" });
+  await expect(dana).toHaveCount(1);
+  // With when the forge last said she is a member.
+  await expect(dana.getByRole("cell").nth(1)).toHaveText(/^no org role\s*last checked 3d ago$/);
   // No inline revoke or grant form: those are on the person's page and in
   // the Grant role dialog. Re-sync lives on the repository.
   const view = page.locator("section.page");
@@ -1629,6 +1638,40 @@ test("Members lists one row per person, each managed on its own page", async ({ 
   await page.getByRole("link", { name: "scarab", exact: true }).click();
   await expect(page).toHaveURL(/\/acme\/scarab\?tab=settings$/);
   await expect(page.locator(".panel-h", { hasText: "Access" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Members lists a signed-in person with no role, granted a role from their row", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/members");
+  const table = page.getByRole("table", { name: "Members" });
+  const dana = table.getByRole("row").filter({ hasText: "Dana Okoye" });
+  await expect(dana.getByRole("cell")).toHaveText([
+    /^Dana Okoye\s*d\.okoye$/,
+    /^no org role\s*last checked 3d ago$/,
+    "none",
+    /^Grant role\s*Manage$/,
+  ]);
+  await expect(dana.getByRole("cell").nth(0)).not.toContainText("not signed in yet");
+  // A person with a role has no Grant role on their row.
+  const jordan = table.getByRole("row").filter({ hasText: "Jordan Lee" });
+  await expect(jordan.getByRole("button", { name: "Grant role" })).toHaveCount(0);
+
+  await dana.getByRole("button", { name: "Grant role" }).click();
+  const dialog = page.getByRole("dialog");
+  // The person is already picked: no search.
+  await expect(dialog.getByRole("textbox", { name: "Find a user" })).toHaveCount(0);
+  await expect(dialog.getByText("d.okoye", { exact: true })).toBeVisible();
+  await choose(page, dialog.getByRole("combobox", { name: "Role" }), "viewer");
+  await dialog.getByRole("button", { name: "Grant role" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("d.okoye is viewer on all of acme.")).toBeVisible();
+  await expect(dana.getByRole("cell").nth(1)).toHaveText("viewer");
+  await expect(dana.getByRole("button", { name: "Grant role" })).toHaveCount(0);
+
+  await dana.getByRole("link", { name: "Manage" }).click();
+  await expect(page).toHaveURL(/\/orgs\/acme\/settings\/members\/p_[0-9a-f]{32}\/manage$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Members\s*Dana Okoye$/);
   expect(errors).toEqual([]);
 });
 

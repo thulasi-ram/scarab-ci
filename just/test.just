@@ -114,6 +114,21 @@ record-compare:
 record-denials:
     bash deploy/kind/record-denials.sh
 
+# Probe whether rootless BuildKit runs with its process sandbox on the kind
+# node (git-bug dfa1b5f): the build library's BuildKit image, run the way the
+# executor runs a `rootless-buildkit` sandbox, once as today
+# (--oci-worker-no-process-sandbox) and in variants with `hostUsers: false` +
+# `procMount: Unmasked` and no flag. Each Pod builds a Dockerfile whose RUN
+# prints `ls /proc` and every visible pid's cmdline; each variant is first
+# dry-run created at Pod Security restricted, baseline and privileged. Needs the
+# kind cluster (`just stack up`); runs in the throwaway namespace
+# `scarab-buildkit-probe`, deleted at the end, and pulls nothing. Output in
+# deploy/kind/.state/buildkit-sandbox/. `just test buildkit-sandbox b` runs
+# one variant. See deploy/kind/buildkit-sandbox.sh.
+[doc('Probe rootless BuildKit with its process sandbox in a user-namespaced Pod on kind')]
+buildkit-sandbox *variants:
+    bash deploy/kind/buildkit-sandbox.sh {{variants}}
+
 # Coverage run (mirrors the CI `test-and-coverage` job): the suite under
 # cargo-llvm-cov against the compose Postgres AND MinIO, per-crate summary, and
 # REGENERATES docs/audits/coverage-baseline.toml — review + commit the baseline

@@ -6,13 +6,17 @@
 // re-sync created, their org role, and how many repositories they hold a role
 // in. Someone with
 // repository roles only is listed too: they are a member of the org in
-// practice. Grant role, top right, grants an org role in a dialog. Changing
+// practice. So is someone with no role whom the forge listed as a member of
+// the org's account when they last signed in; their row says when the forge
+// last confirmed that, and has Grant role. Grant
+// role, top right, grants an org role to anyone in a dialog. Changing
 // or revoking one is on the person's page (`…/settings/members/<id>/
 // manage`, routes/MemberManage.tsx), which also lists their repository roles.
 import { For, Show, createResource, createSignal } from "solid-js";
 import { A } from "@solidjs/router";
-import { grantRole, listBindings } from "../api/client";
-import { memberHref, memberRows, ORG_ROLES, repoCountLabel } from "../identities";
+import { grantRole, listMembers } from "../api/client";
+import { absTime, relTime } from "../fmt";
+import { memberHref, orgMemberRows, ORG_ROLES, repoCountLabel, type MemberRow } from "../identities";
 import Icon from "./Icon";
 import Chips from "./Chips";
 import Modal, { ModalMessage } from "./Modal";
@@ -21,13 +25,15 @@ import PrincipalSearch from "./PrincipalSearch";
 import Pill from "./Pill";
 
 export default function Members(props: { org: string }) {
-  const [bindings, { refetch }] = createResource(() => listBindings(props.org));
-  const [granting, setGranting] = createSignal(false);
+  const [members, { refetch }] = createResource(() => listMembers(props.org));
+  // `true` = the dialog with no one picked; a row = Grant role from that row.
+  const [granting, setGranting] = createSignal<MemberRow | true | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
 
-  const rows = () => (bindings.error ? [] : memberRows(bindings() ?? []));
+  const rows = () => (members.error ? [] : orgMemberRows(members() ?? []));
   // `null` is a deployment with no role store (authorization off).
-  const available = () => !bindings.loading && !bindings.error && bindings() !== null;
+  const available = () => !members.loading && !members.error && members() !== null;
+  const roleless = (r: MemberRow) => !r.orgRole && r.repos.length === 0;
 
   return (
     <div class="panel">
@@ -42,16 +48,16 @@ export default function Members(props: { org: string }) {
         </Show>
       </div>
       <div class="secrets-body">
-        <Show when={bindings.error}>
+        <Show when={members.error}>
           <p class="error">Could not load members.</p>
         </Show>
         <Show when={notice()}>
           <p class="notice-ok">{notice()}</p>
         </Show>
 
-        <Show when={!bindings.loading || bindings()} fallback={<p class="empty">loading…</p>}>
+        <Show when={!members.loading || members()} fallback={<p class="empty">loading…</p>}>
           <Show
-            when={bindings.error || bindings() !== null}
+            when={members.error || members() !== null}
             fallback={
               <p class="empty">
                 This deployment has no role store: authorization is off, so there is nobody to
@@ -62,7 +68,7 @@ export default function Members(props: { org: string }) {
             <Show
               when={rows().length > 0}
               fallback={
-                <Show when={!bindings.error}>
+                <Show when={!members.error}>
                   <p class="empty">Nobody holds a role in {props.org} yet.</p>
                 </Show>
               }
@@ -93,6 +99,16 @@ export default function Members(props: { org: string }) {
                             <Show when={r.orgRole} fallback={<span class="subtle">no org role</span>}>
                               {(role) => <Pill tone="copper">{role()}</Pill>}
                             </Show>
+                            <Show when={roleless(r) && r.seenAt}>
+                              {(at) => (
+                                <span
+                                  class="person-id subtle"
+                                  title={`The forge last said they are a member of ${props.org}'s account on ${absTime(at())}`}
+                                >
+                                  last checked {relTime(at())}
+                                </span>
+                              )}
+                            </Show>
                           </td>
                           <td>
                             <Show when={r.repos.length > 0} fallback={<span class="subtle">none</span>}>
@@ -100,6 +116,11 @@ export default function Members(props: { org: string }) {
                             </Show>
                           </td>
                           <td class="acts keep">
+                            <Show when={roleless(r)}>
+                              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setGranting(r)}>
+                                Grant role
+                              </button>
+                            </Show>
                             <A class="btn btn-ghost btn-sm" href={memberHref(props.org, r.id)}>
                               Manage
                             </A>
@@ -115,29 +136,37 @@ export default function Members(props: { org: string }) {
         </Show>
       </div>
 
-      <Show when={granting()}>
-        <GrantRoleDialog
-          org={props.org}
-          onClose={() => setGranting(false)}
-          onGranted={(subject, role) => {
-            setGranting(false);
-            setNotice(`${subject} is ${role} on all of ${props.org}.`);
-            void refetch();
-          }}
-        />
+      {/* Keyed: the dialog gets the value, not an accessor, so closing it
+          (granting back to null) never reads a stale accessor while it is
+          torn down — which would throw inside the grant's success path. */}
+      <Show when={granting()} keyed>
+        {(g) => (
+          <GrantRoleDialog
+            org={props.org}
+            person={g === true ? undefined : (g as MemberRow)}
+            onClose={() => setGranting(null)}
+            onGranted={(subject, role) => {
+              setGranting(null);
+              setNotice(`${subject} is ${role} on all of ${props.org}.`);
+              void refetch();
+            }}
+          />
+        )}
       </Show>
     </div>
   );
 }
 
-/** Grant an org role: find the user, pick the role. A grant to someone who
- *  holds an org role already replaces it. */
+/** Grant an org role: find the user (or take `person`, from their row), pick
+ *  the role. A grant to someone who holds an org role already replaces it. */
 export function GrantRoleDialog(props: {
   org: string;
+  person?: { id: string; handle: string };
   onClose: () => void;
   onGranted: (subject: string, role: string) => void;
 }) {
-  const [subject, setSubject] = createSignal("");
+  // A person from a row is granted by id, and shown by handle.
+  const [subject, setSubject] = createSignal(props.person?.handle ?? "");
   const [role, setRole] = createSignal("member");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -147,7 +176,8 @@ export function GrantRoleDialog(props: {
     setBusy(true);
     setError(null);
     try {
-      await grantRole(props.org, { subject: subject(), role: role() });
+      const who = props.person && subject() === props.person.handle ? props.person.id : subject();
+      await grantRole(props.org, { subject: who, role: role() });
       props.onGranted(subject(), role());
     } catch (e) {
       setError(e instanceof Error ? e.message : "The server refused the grant.");

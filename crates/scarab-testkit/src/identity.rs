@@ -217,6 +217,9 @@ struct IdentitiesState {
     identities: HashMap<(String, String), (String, scarab_identity::ProviderIdentity)>,
     /// Ids of legacy placeholders (migration 0093) not adopted yet.
     placeholders: std::collections::HashSet<String>,
+    /// (org, principal id, provider) → seen_at: the forge org memberships
+    /// sign-ins reported (git-bug 205c39b).
+    memberships: std::collections::BTreeMap<(String, String, String), i64>,
     minted: u64,
 }
 
@@ -418,7 +421,48 @@ impl IdentitiesState {
             )));
         }
         self.identities.remove(&key);
+        self.memberships
+            .retain(|(_, p, prov), _| !(p == principal && prov == provider));
         Ok(())
+    }
+
+    fn replace_forge_org_memberships(
+        &mut self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+        kept: &[String],
+        now_ms: i64,
+    ) {
+        self.memberships.retain(|(org, p, prov), _| {
+            !(p == principal && prov == provider) || kept.contains(org)
+        });
+        for org in orgs {
+            self.memberships.insert(
+                (org.clone(), principal.to_string(), provider.to_string()),
+                now_ms,
+            );
+        }
+    }
+
+    fn forge_org_memberships(&self, org: &str) -> Vec<scarab_identity::ForgeOrgMembership> {
+        self.memberships
+            .iter()
+            .filter(|((o, p, _), _)| {
+                o == org
+                    && self
+                        .principals
+                        .get(p)
+                        .is_some_and(|r| r.merged_into.is_none())
+            })
+            .map(
+                |((_, p, prov), seen_at)| scarab_identity::ForgeOrgMembership {
+                    principal: p.clone(),
+                    provider: prov.clone(),
+                    seen_at: *seen_at,
+                },
+            )
+            .collect()
     }
 
     fn aliases_of(&self, id: &str) -> Vec<scarab_identity::PrincipalRecord> {
@@ -613,6 +657,26 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         limit: usize,
     ) -> Result<Vec<scarab_identity::PrincipalMatch>, IdentityError> {
         Ok(self.state().search(query, limit))
+    }
+
+    async fn replace_forge_org_memberships(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+        kept: &[String],
+        now_ms: i64,
+    ) -> Result<(), IdentityError> {
+        self.state()
+            .replace_forge_org_memberships(principal, provider, orgs, kept, now_ms);
+        Ok(())
+    }
+
+    async fn forge_org_memberships(
+        &self,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::ForgeOrgMembership>, IdentityError> {
+        Ok(self.state().forge_org_memberships(org))
     }
 }
 

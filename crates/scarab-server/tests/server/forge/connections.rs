@@ -503,6 +503,7 @@ const HEALTHY_PERMISSIONS: &[(&str, &str)] = &[
     ("statuses", "write"),
     ("pull_requests", "write"),
     ("deployments", "write"),
+    ("members", "read"),
 ];
 const HEALTHY_EVENTS: &[&str] = &["push", "pull_request", "release", "issue_comment"];
 

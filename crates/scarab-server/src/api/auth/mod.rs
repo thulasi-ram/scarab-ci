@@ -3,6 +3,7 @@
 pub mod identities;
 pub mod login;
 pub mod me;
+pub mod members;
 pub mod rbac;
 pub mod session;
 pub mod tokens;

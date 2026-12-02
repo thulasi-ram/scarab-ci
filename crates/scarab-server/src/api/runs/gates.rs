@@ -20,7 +20,7 @@ use crate::auth::authorize_scoped_caller;
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::base::{people, policy_checkpoints};
-use crate::govern::gate_release::{gate_reject_reason, GateRelease};
+use crate::govern::gate_release::{gate_reject_reason, ApprovalRule, GateRelease};
 use crate::state::AppState;
 
 /// The answer to a gate approval.
@@ -130,7 +130,7 @@ pub(crate) async fn approve_gate(
     // ADR-0078 §1: only an Environment approval gate needs the approvers
     // and a step-up; a plain gate in the same Run releases on the first
     // approval.
-    let approval_gate = ctx.is_some() && is_environment_approval_gate(&st, &run, &step).await?;
+    let approval_gate = ctx.is_some() && stored_environment_approval_gate(&st, &run, &step).await?;
     // The approval stays recorded when the gate is held; it counts if the
     // Environment is restored.
     let release = GateRelease::check(
@@ -144,8 +144,8 @@ pub(crate) async fn approve_gate(
     )
     .await;
     let governance = release.environment;
-    match (&ctx, &governance) {
-        (Some(c), Ok(Some(p))) if approval_gate && !p.approvers.is_empty() => {
+    match (ApprovalRule::of(approval_gate, &governance), &ctx) {
+        (ApprovalRule::Approvers(_), Some(c)) => {
             guard
                 .require(vec![format!(
                     "approves a deploy of `{}` into `{}`, which requires approvers",
@@ -153,7 +153,7 @@ pub(crate) async fn approve_gate(
                 )])
                 .await?
         }
-        (Some(c), Err(_)) if approval_gate => {
+        (ApprovalRule::Held, Some(c)) => {
             guard
                 .require(vec![format!(
                     "approves a deploy of `{}` into `{}`, whose rules cannot be resolved",
@@ -327,7 +327,8 @@ pub(crate) async fn approve_gate(
             | RerunError::NotARejectableGate(_)
             | RerunError::CreationUnfinished
             | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)),
+            | RerunError::WhenExcluded(_)
+            | RerunError::ServicesTornDown { .. }),
         ) => return Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => return Err(ApiError::Db(e)),
     }
@@ -460,7 +461,8 @@ pub(crate) async fn approve_gate(
             | RerunError::NotARejectableGate(_)
             | RerunError::CreationUnfinished
             | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)),
+            | RerunError::WhenExcluded(_)
+            | RerunError::ServicesTornDown { .. }),
         ) => return Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => return Err(ApiError::Db(e)),
     }
@@ -705,7 +707,8 @@ pub(crate) async fn release_gate_external(
             | RerunError::NotARejectableGate(_)
             | RerunError::CreationUnfinished
             | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)),
+            | RerunError::WhenExcluded(_)
+            | RerunError::ServicesTornDown { .. }),
         ) => Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
     }
@@ -739,12 +742,24 @@ async fn approval_handles(st: &AppState, approvers: &[String]) -> Vec<String> {
         .handles(approvers)
 }
 
+/// Whether a `manual` gate is an **Environment approval gate** (ADR-0078
+/// §1): its Run is one an Environment governs (`governed`: it has a deploy
+/// context) and Run creation marked its stored Step `spec` one. A Step that
+/// cannot be read counts as one: fail-closed, the approvers are asked. A
+/// Fork Run approval gate never is.
+pub(crate) fn is_environment_approval_gate(
+    governed: bool,
+    spec: Option<&scarab_pipeline::StepSpec>,
+) -> bool {
+    governed && spec.is_none_or(scarab_pipeline::StepSpec::counts_as_environment_approval_gate)
+}
+
 /// Whether `step` of `run`, a Run an Environment governs, is an Environment
 /// approval gate (ADR-0078 §1), as Run creation marked it in the stored IR
 /// ([`scarab_pipeline::StepSpec::counts_as_environment_approval_gate`]). A
 /// Run whose stored IR cannot be read, or that has no such Step, counts as
 /// one: fail-closed, the approvers are asked.
-async fn is_environment_approval_gate(
+async fn stored_environment_approval_gate(
     st: &AppState,
     run: &RunId,
     step: &StepId,
@@ -754,8 +769,9 @@ async fn is_environment_approval_gate(
         .run_ir(run)
         .await?
         .and_then(|ir| serde_json::from_value::<scarab_pipeline::PipelineIr>(ir).ok());
-    Ok(ir
-        .as_ref()
-        .and_then(|ir| ir.steps.iter().find(|s| s.id == step.0))
-        .is_none_or(|s| s.counts_as_environment_approval_gate()))
+    Ok(is_environment_approval_gate(
+        true,
+        ir.as_ref()
+            .and_then(|ir| ir.steps.iter().find(|s| s.id == step.0)),
+    ))
 }

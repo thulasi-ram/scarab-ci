@@ -1,0 +1,3 @@
+# Build into this experiment's own target dir, never the Scarab workspace's.
+[build]
+target-dir = "target"

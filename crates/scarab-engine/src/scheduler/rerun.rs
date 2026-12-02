@@ -1,6 +1,8 @@
 //! Rerun and Retry: planning which steps a request re-arms, and committing the re-arm.
 
-use super::gates::{is_fork_run_approval_gate, open_gate_attempt, supersede_gate_attempt};
+use super::gates::{
+    fork_run_approval_gate_ids, open_gate_attempt, supersede_gate_attempt, NeedsGraph,
+};
 use super::run_status::{ensure_creation_finished, reopen};
 use super::*;
 
@@ -139,19 +141,6 @@ pub async fn plan_rerun(
         return Err(RerunError::StepNotFound(target.clone()));
     }
     plan_rerun_over(db, snapshots, run, target, &steps, true).await
-}
-
-/// The ids of the Fork Run approval gates (ADR-0086 §9) of the Run whose
-/// stored IR is `ir`, read as JSON.
-fn fork_run_approval_gate_ids(ir: &serde_json::Value) -> Vec<StepId> {
-    ir.get("steps")
-        .and_then(|s| s.as_array())
-        .into_iter()
-        .flatten()
-        .filter(|s| is_fork_run_approval_gate(s))
-        .filter_map(|s| s.get("id").and_then(|i| i.as_str()))
-        .map(|id| StepId(id.to_string()))
-        .collect()
 }
 
 /// What a Rerun re-arms besides `base` (the target's cascade, widened for
@@ -295,27 +284,31 @@ async fn plan_rerun_over(
     // status: one left `Pending` by a Rerun that failed partway still puts the
     // path back in front of the cascade, so the target never runs while the
     // gate waits.
+    let run_fork_gates = match db.run_ir(run).await? {
+        Some(ir) => fork_run_approval_gate_ids(&ir),
+        None => Vec::new(),
+    };
     let fork_gates = if rearm_fork_gates {
-        match db.run_ir(run).await? {
-            Some(ir) => fork_run_approval_gate_ids(&ir),
-            None => Vec::new(),
-        }
+        run_fork_gates.clone()
     } else {
         Vec::new()
     };
-    // In a Run with a Fork Run approval gate a Rerun evaluates no `when:`, so
-    // it leaves alone every Step its `when:` skipped at creation and every
-    // Step skipped only because it is behind one: they stay Skipped, as in
-    // the first Take, whether they are in the target's cascade or on the
-    // path to it. The target itself is re-armed (a `when:`-excluded target is
-    // refused before this); behind a Step that stays Skipped, the scheduler
-    // skips it again, and it re-arms no gate: the gate re-arms only in front
-    // of a Step that can run. A Run without such a gate re-arms as before.
-    let stays_skipped = if fork_gates.is_empty() {
-        std::collections::HashSet::new()
-    } else {
-        skipped_by_when(steps)
-    };
+    // In a Run with a Fork Run approval gate neither a Rerun nor a Retry
+    // evaluates `when:`, so each leaves alone every Step its `when:` skipped
+    // at creation and every Step skipped only because it is behind one: they
+    // stay Skipped, as in the first Take, whether they are in the target's
+    // cascade or on the path to it, and whatever the status of their needs.
+    // The target itself is re-armed (a `when:`-excluded target is refused
+    // before this); behind a Step that stays Skipped, the scheduler skips it
+    // again, and it re-arms no gate: the gate re-arms only in front of a Step
+    // that can run. A Run without such a gate re-arms as before. Only a
+    // `Skipped` Step can stay Skipped, so with none the journal is not read.
+    let stays_skipped =
+        if run_fork_gates.is_empty() || !steps.iter().any(|s| s.status == StepStatus::Skipped) {
+            std::collections::HashSet::new()
+        } else {
+            skipped_by_when(steps, &when_excluded(&db.events(run).await?))
+        };
     invalid.retain(|s| s == target || !stays_skipped.contains(s));
     widened.retain(|s| invalid.contains(s));
     let behind_skipped: std::collections::HashSet<StepId> = stays_skipped
@@ -607,7 +600,7 @@ pub async fn rerun_step_widened(
         Some(ir) => fork_run_approval_gate_ids(&ir),
         None => Vec::new(),
     };
-    if !fork_gates.is_empty() && when_excluded(target_step, &steps) {
+    if !fork_gates.is_empty() && when_excluded(&db.events(run).await?).contains(target) {
         return Err(RerunError::WhenExcluded(target.clone()));
     }
     let plan = plan_rerun_over(db, snapshots, run, target, &steps, true).await?;
@@ -669,8 +662,18 @@ pub async fn rerun_step_widened(
     // the birth (durable intent) happens here; launch/teardown ride the executor
     // in the scheduler's service reconcile. (A Retry stays in-Take, so it does
     // NOT bump the service generation — see `retry_step`.)
+    //
+    // In a Run with a Fork Run approval gate, only a Rerun whose new
+    // generation has a Step to serve births one (ADR-0086 §9): the gate
+    // holds the new generation until its next release, so a plan that
+    // re-arms no gate would launch it on the previous Take's release. Such
+    // a plan runs nothing behind the gate; the Steps that still use the
+    // current generation are the previous Take's, and keep it.
     let svc_rows = db.run_services(run).await?;
-    if let Some(cur) = svc_rows.iter().map(|r| r.take).max() {
+    let births = fork_gates.is_empty()
+        || plan.invalidated.iter().any(|s| fork_gates.contains(s))
+        || serves_outside_fork_gates(db, run, &plan, &steps, &fork_gates).await?;
+    if let Some(cur) = svc_rows.iter().map(|r| r.take).max().filter(|_| births) {
         let names: std::collections::BTreeSet<&str> = svc_rows
             .iter()
             .filter(|r| r.take == cur)
@@ -691,7 +694,10 @@ pub async fn rerun_step_widened(
 /// attribution/audit fact `deriveTakes` ignores) rather than the Take-boundary
 /// `RunRerunRequested`, and it does not bump the shared-service generation
 /// (the Take, and thus its services, is unchanged). Failed steps only — a
-/// non-failed step is *reran* (a fork), not retried.
+/// non-failed step is *reran* (a fork), not retried. Refused
+/// ([`RerunError::ServicesTornDown`]) when a Step it would run uses a shared
+/// service the Run tore down when it ended: the Take's services are gone,
+/// and only a Rerun brings up new ones.
 pub async fn retry_step(
     db: &dyn Db,
     clock: &dyn Clock,
@@ -739,6 +745,9 @@ pub async fn retry_step_widened(
     // A Retry stays in its Take: a released Fork Run approval gate stays
     // released (ADR-0086 §9).
     let plan = plan_rerun_over(db, snapshots, run, target, &steps, false).await?;
+    if let Some((step, services)) = uses_torn_down_service(db, run, &plan).await? {
+        return Err(RerunError::ServicesTornDown { step, services });
+    }
 
     // Attribution/audit fact — NOT a Take boundary (`deriveTakes` ignores it),
     // so the retried attempts land in the current Take's history.
@@ -761,38 +770,104 @@ pub async fn retry_step_widened(
     Ok(plan)
 }
 
-/// The Steps a Rerun in a Run with a Fork Run approval gate leaves Skipped
-/// (ADR-0086 §9): each Step its `when:` skipped at creation
-/// ([`when_excluded`]), and each `Skipped` Step downstream of one, which
-/// the scheduler skipped for that need.
-fn skipped_by_when(steps: &[StepRun]) -> std::collections::HashSet<StepId> {
+/// Whether a Step of `plan` uses a shared service and has none of `gates`
+/// upstream of it: a service such a Step uses is never held
+/// (`fork_approval_hold`), so its next generation needs no release.
+async fn serves_outside_fork_gates(
+    db: &dyn Db,
+    run: &RunId,
+    plan: &RerunPlan,
+    steps: &[StepRun],
+    gates: &[StepId],
+) -> Result<bool, DbError> {
+    let graph = NeedsGraph::of_rows(steps);
+    for step in &plan.invalidated {
+        if !graph.fork_gates_upstream(&step.0, gates).is_empty() {
+            continue;
+        }
+        let uses = db.step_spec(run, step).await?.map(|s| s.uses);
+        if uses.is_some_and(|u| !u.is_empty()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The first Step of `plan` that uses a shared service the Run tore down
+/// when it ended, with those services; `None` when there is none. A Retry
+/// stays in its Take, so it births no services, and admission holds a Step
+/// until each service it uses is ready: one torn down never is. Read from
+/// the Steps' launch specs, as admission reads them.
+async fn uses_torn_down_service(
+    db: &dyn Db,
+    run: &RunId,
+    plan: &RerunPlan,
+) -> Result<Option<(StepId, Vec<String>)>, DbError> {
+    let rows = db.run_services(run).await?;
+    let take = super::services::current_service_take(&rows);
+    let torn_down: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.take == take && r.status == crate::ServiceStatus::TornDown)
+        .map(|r| r.name.as_str())
+        .collect();
+    if torn_down.is_empty() {
+        return Ok(None);
+    }
+    for step in &plan.invalidated {
+        let uses = db
+            .step_spec(run, step)
+            .await?
+            .map(|s| s.uses)
+            .unwrap_or_default();
+        let gone: Vec<String> = uses
+            .into_iter()
+            .filter(|n| torn_down.contains(&n.as_str()))
+            .collect();
+        if !gone.is_empty() {
+            return Ok(Some((step.clone(), gone)));
+        }
+    }
+    Ok(None)
+}
+
+/// The Steps a Rerun or a Retry in a Run with a Fork Run approval gate
+/// leaves Skipped (ADR-0086 §9): each of `excluded`, the Steps its `when:`
+/// skipped at creation ([`when_excluded`]), and each `Skipped` Step
+/// downstream of one, which the scheduler skipped for that need.
+fn skipped_by_when(
+    steps: &[StepRun],
+    excluded: &std::collections::HashSet<StepId>,
+) -> std::collections::HashSet<StepId> {
     let mut out = std::collections::HashSet::new();
-    for e in steps.iter().filter(|s| when_excluded(s, steps)) {
-        out.extend(
-            crate::invalidation_set(&e.step, steps)
-                .into_iter()
-                .filter(|d| {
-                    steps
-                        .iter()
-                        .any(|s| &s.step == d && s.status == StepStatus::Skipped)
-                }),
-        );
+    for e in excluded {
+        out.extend(crate::invalidation_set(e, steps).into_iter().filter(|d| {
+            steps
+                .iter()
+                .any(|s| &s.step == d && s.status == StepStatus::Skipped)
+        }));
     }
     out
 }
 
-/// Was `step` skipped by its `when:` at Run creation? A Step that is not a
-/// gate, `Skipped`, with every need `Succeeded` (or none): the scheduler
-/// skips a Step only for a need that did not succeed, so nothing else skips
-/// such a Step. A `when:`-excluded Step that also has a skipped need reads
-/// as skipped by that need, which a rerun skips again.
-fn when_excluded(step: &StepRun, steps: &[StepRun]) -> bool {
-    let succeeded = |id: &StepId| {
-        steps
-            .iter()
-            .any(|s| &s.step == id && s.status == StepStatus::Succeeded)
-    };
-    !step.is_gate() && step.status == StepStatus::Skipped && step.needs.iter().all(succeeded)
+/// The Steps Run creation skipped for their `when:` (ADR-0033), read from
+/// the Run's `events`: each such skip is journalled before the Run's first
+/// `RunTransitioned`, when the scheduler has started nothing and so skipped
+/// nothing for a need. The statuses cannot tell: a Step skipped for a need
+/// that did not succeed looks the same as one its `when:` skipped while that
+/// need has not Succeeded.
+fn when_excluded(events: &[EventKind]) -> std::collections::HashSet<StepId> {
+    events
+        .iter()
+        .take_while(|e| !matches!(e.kind, EventPayload::RunTransitioned { .. }))
+        .filter_map(|e| match &e.kind {
+            EventPayload::StepTransitioned {
+                step,
+                from: StepStatus::Pending,
+                to: StepStatus::Skipped,
+            } => Some(step.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The first `need` of `step` that is **not** in a non-failing terminal state

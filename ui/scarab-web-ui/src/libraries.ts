@@ -482,7 +482,9 @@ export type ChipTone = "ok" | "motion" | "danger" | "muted";
 export type Chip = { label: string; tone: ChipTone; title: string };
 
 /** The state tags of one installation, most urgent first: yanked, then
- *  whether its source is trusted with forge credentials. */
+ *  what its source is trusted with. "untrusted source" only when the source
+ *  holds no grant at all; a source trusted with the build sandbox or the
+ *  registry credential alone shows those grants. */
 export function libraryChips(
   l: { source: string; yanked?: { reason: string; yanked_by: string } | null },
   trusted: { source: string; trusted_by: string; grant?: string }[],
@@ -492,15 +494,15 @@ export function libraryChips(
     out.push({ label: "yanked", tone: "danger", title: `Yanked by ${l.yanked.yanked_by}: ${l.yanked.reason}` });
   }
   const trust = trustNote(l, trusted);
-  out.push(
-    trust
-      ? { label: "trusted source", tone: "ok", title: trust }
-      : {
-          label: "untrusted source",
-          tone: "muted",
-          title: "No Step from this source receives a long-lived forge token until the org trusts the source.",
-        },
-  );
+  if (trust) {
+    out.push({ label: "trusted source", tone: "ok", title: trust });
+  } else if (!trusted.some((t) => t.source === trustKey(l.source))) {
+    out.push({
+      label: "untrusted source",
+      tone: "muted",
+      title: "The org trusts this source with nothing: no Step from it receives a long-lived forge token, the build sandbox or the registry credential.",
+    });
+  }
   const sandbox = trusted.find((t) => t.source === trustKey(l.source) && t.grant === "build_sandbox");
   if (sandbox) {
     out.push({

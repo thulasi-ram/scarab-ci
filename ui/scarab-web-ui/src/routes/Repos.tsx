@@ -1,34 +1,23 @@
 // Dashboard — the engineer's landing tier, driven by the real API:
-// (1) an ACTION INBOX of suspended runs (a gate is holding them until someone
-// decides); (2) RECENTLY VISITED repos (browser-local) as status
+// (1) an ACTION INBOX of the gates waiting for a decision, grouped by Run, and
+// a line for the gates rejected in the last 7 days (components/GateInbox); (2) RECENTLY VISITED repos (browser-local) as status
 // cards, each with a rounded pass/fail bar strip of its last runs; (3) the full
 // repo list, most-recently-active first, with a search for orgs with many repos.
 // The old flat activity table is gone — recency now lives on the repo cards.
 import { For, Show, createMemo, createResource, createSignal } from "solid-js";
-import { A, useNavigate } from "@solidjs/router";
-import {
-  listProjects,
-  listRuns,
-  listRepoRuns,
-  type Project,
-  type RunSummary,
-} from "../api/client";
+import { A } from "@solidjs/router";
+import { listProjects, listRepoRuns, type Project } from "../api/client";
 import { getVisited } from "../visited";
 import { me } from "../session";
 import { addConnectionHref } from "../settings-nav";
 import { orgPageHref } from "../org-page";
-import { inboxDetail, inboxRuns, inboxVerb } from "../gates";
 import { relTime, absTime } from "../fmt";
 import Icon from "../components/Icon";
 import RunBars from "../components/RunBars";
 import AsciiScene from "../components/AsciiScene";
 import dungroller from "../../../brand/ascii/generated/dungroller-bare.json";
-import Pill from "../components/Pill";
+import GateInbox from "../components/GateInbox";
 import { HomeCrumb } from "../components/PageCrumbs";
-
-const runHref = (r: RunSummary) => `/${r.org ?? "api"}/${r.project ?? "unknown"}/runs/${r.id}`;
-const tenant = (r: RunSummary) => (r.org && r.project ? `${r.org}/${r.project}` : null);
-const shortId = (id: string) => id.slice(0, 8);
 
 // The empty repo list: where repositories come from. An org admin enables
 // them on the org's page; with no org yet, a global admin connects a forge on
@@ -114,14 +103,8 @@ function RepoStatusCard(props: { p: Project }) {
 }
 
 export default function Repos() {
-  const nav = useNavigate();
   const [projects] = createResource(listProjects);
-  const [runs] = createResource(() => listRuns(50));
   const [query, setQuery] = createSignal("");
-
-  // Runs waiting on a gate — by their reached gates, not run status: a gate
-  // reached while a sibling still runs leaves the run `running` (c489346).
-  const inbox = () => inboxRuns(runs() ?? []);
 
   // Recently visited (browser-local); falls back to the most-active repos so a
   // fresh browser is never empty. Resolved against the project list for metadata.
@@ -145,8 +128,6 @@ export default function Repos() {
     );
   });
 
-  const loading = () => projects.loading || runs.loading;
-
   return (
     <>
       <section class="page">
@@ -160,59 +141,16 @@ export default function Repos() {
             first block at the height of the tabs on the other pages. */}
         <div class="page-toolbar" />
 
-        <Show when={runs.error || projects.error}>
-          <p class="error">
-            {runs.error ? "Could not load runs." : "Could not load repositories."} Is the server up?
-          </p>
+        {/* ── Waiting on you: the gates waiting for a decision, and the
+            gates rejected in the last 7 days. It polls on its own, so the
+            repo list's loading never hides it. ── */}
+        <GateInbox />
+
+        <Show when={projects.error}>
+          <p class="error">Could not load repositories. Is the server up?</p>
         </Show>
 
-        <Show when={!loading()} fallback={<p class="empty">loading…</p>}>
-          {/* ── Waiting on you (action inbox: runs with a waiting gate) ───────── */}
-          <Show
-            when={inbox().length > 0}
-            fallback={
-              <div class="allclear">
-                <Icon icon="shield-check" size={22} class="ac-ico" />
-                <div>
-                  <div class="ac-title">All clear — nothing needs you</div>
-                  <div class="ac-sub">No run is waiting on a gate. New work will surface here.</div>
-                </div>
-              </div>
-            }
-          >
-            <div class="dash-label">
-              Waiting on you <span class="count">· {inbox().length}</span>
-            </div>
-            <div class="inbox">
-              <For each={inbox()}>
-                {(r) => (
-                  <div class="inbox-row" onClick={() => nav(runHref(r))}>
-                    <Pill tone="ok" class="inbox-verb">{inboxVerb(r)}</Pill>
-                    <span class="inbox-what">
-                      <span class="inbox-msg">
-                        {inboxVerb(r)} gate — run <span class="sha mono">{shortId(r.id)}</span>
-                        <Show when={tenant(r)}>{(t) => <span class="repo"> {t()}</span>}</Show>
-                      </span>
-                      <span class="inbox-detail">{inboxDetail(r)}</span>
-                    </span>
-                    <span class="inbox-age" title={absTime(r.created_at)}>
-                      {relTime(r.created_at)}
-                    </span>
-                    <button
-                      class="btn btn-sm btn-primary"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        nav(runHref(r));
-                      }}
-                    >
-                      Review
-                    </button>
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
-
+        <Show when={!projects.loading} fallback={<p class="empty">loading…</p>}>
           {/* ── Recently visited (status cards with pass/fail strip) ──────────── */}
           <Show when={visited().length > 0}>
             <div class="dash-label">

@@ -1,9 +1,14 @@
 //! Whether a gate may release by request now: the governing Environment's
 //! rules at release time, and the yank of a library version its Step was
-//! inlined from. Also the reason a gate failed by request must give.
+//! inlined from. Also whose approval a `manual` gate's wait counts
+//! ([`ApprovalRule`]), and the reason a gate failed by request must give.
 //!
 //! The public gate handlers and the Plugin gate routes all release and fail
-//! gates by request, so this sits below both.
+//! gates by request, so this sits below both. The dashboard's waiting list
+//! reads the same rules, so it lists a gate for the people whose approval
+//! the approve route would count.
+
+use std::collections::HashMap;
 
 use scarab_engine::{Db, DbError, DeployContext, RunId, StepId};
 use scarab_policy::library::LibraryStore;
@@ -65,6 +70,183 @@ impl GateRelease {
         };
         GateRelease { environment, step }
     }
+}
+
+/// [`GateRelease::check`] for the many gates one list reads, with each
+/// Environment's rules read once per (org, Project, Environment) and each
+/// org's yanks read once: the same two checks, made no more often than the
+/// list needs them.
+pub(crate) struct GateReleaseChecks<'a> {
+    db: &'a dyn Db,
+    governance: Option<&'a dyn EnvironmentGovernanceStore>,
+    libraries: Option<&'a dyn LibraryStore>,
+    /// The rules of each Environment asked about; `None` when they cannot
+    /// be resolved (the gate is held).
+    environments: HashMap<(String, String, String), Option<Option<EffectiveProtection>>>,
+    /// Whether each org asked about has a yank (or its store failed).
+    yanks: HashMap<String, bool>,
+}
+
+impl<'a> GateReleaseChecks<'a> {
+    pub(crate) fn new(
+        db: &'a dyn Db,
+        governance: Option<&'a dyn EnvironmentGovernanceStore>,
+        libraries: Option<&'a dyn LibraryStore>,
+    ) -> Self {
+        Self {
+            db,
+            governance,
+            libraries,
+            environments: HashMap::new(),
+            yanks: HashMap::new(),
+        }
+    }
+
+    /// The Environment rules `step` of `run` (a Run of `org`, deploying
+    /// under `ctx` when it is a deploy Run) releases under now: `Some(None)`
+    /// for a plain gate; `None` when no request may release it now, the two
+    /// checks of [`GateRelease::check`] being that its Step was inlined from
+    /// a yanked library version, or that the Environment's rules cannot be
+    /// resolved (the gate is held), or a store failed answering either.
+    pub(crate) async fn releasable(
+        &mut self,
+        org: &str,
+        ctx: Option<&DeployContext>,
+        run: &RunId,
+        step: &StepId,
+    ) -> Option<Option<EffectiveProtection>> {
+        let environment = match ctx {
+            None => None,
+            Some(c) => self.rules_of(c).await?,
+        };
+        if self.yanked(org, run, step).await {
+            return None;
+        }
+        Some(environment)
+    }
+
+    /// The rules of `c`'s Environment for its Project, read once:
+    /// `Some(None)` with no governance store, `None` when they cannot be
+    /// resolved.
+    async fn rules_of(&mut self, c: &DeployContext) -> Option<Option<EffectiveProtection>> {
+        let k = (c.org.clone(), c.project.clone(), c.environment.clone());
+        if !self.environments.contains_key(&k) {
+            let rules = environment_rules(self.governance, Some(c), YANKED_REFUSED)
+                .await
+                .ok();
+            self.environments.insert(k.clone(), rules);
+        }
+        self.environments.get(&k).cloned().flatten()
+    }
+
+    /// Was `step` of `run` inlined from a library version yanked in `org`
+    /// (or did a store fail answering)? Asked of the Run only when the org
+    /// has a yank.
+    async fn yanked(&mut self, org: &str, run: &RunId, step: &StepId) -> bool {
+        if !self.org_has_yanks(org).await {
+            return false;
+        }
+        let refusal =
+            libraries::stored_step_yank_refusal(self.db, self.libraries, run, &step.0).await;
+        !matches!(refusal, Ok(None))
+    }
+
+    /// Does `org` have a yank? A store failure answers yes, so the full
+    /// check runs and fails closed.
+    async fn org_has_yanks(&mut self, org: &str) -> bool {
+        let Some(store) = self.libraries else {
+            return false;
+        };
+        if let Some(has) = self.yanks.get(org) {
+            return *has;
+        }
+        let has = store.yanks(org).await.map_or(true, |y| !y.is_empty());
+        self.yanks.insert(org.to_string(), has);
+        has
+    }
+}
+
+/// Whose approval counts on a `manual` gate's wait, from its kind
+/// ([`is_environment_approval_gate`](crate::api::runs::gates::is_environment_approval_gate)) and the Environment's rules resolved
+/// now ([`GateRelease::environment`]). The approve route decides the
+/// step-up and the release from it; the dashboard's waiting list decides
+/// whom a wait waits on ([`ApprovalRule::waiting_on`]).
+pub(crate) enum ApprovalRule<'a> {
+    /// A plain gate, a Fork Run approval gate, or an Environment approval
+    /// gate of an Environment with no approvers: the first approval of a
+    /// person with write on the repository releases it.
+    Plain,
+    /// An Environment approval gate of an Environment with approvers: only
+    /// theirs count, as many as its rules need, and each needs a step-up.
+    Approvers(&'a EffectiveProtection),
+    /// An Environment approval gate whose rules cannot be resolved (the
+    /// Environment is gone, no longer admits the Project, or the store
+    /// failed): an approval needs a step-up. The approve route records it
+    /// and releases no gate of the Run, of any kind, until the rules
+    /// resolve; a reject is the way out.
+    Held,
+}
+
+impl<'a> ApprovalRule<'a> {
+    pub(crate) fn of(
+        approval_gate: bool,
+        environment: &'a Result<Option<EffectiveProtection>, ApiError>,
+    ) -> Self {
+        match environment {
+            _ if !approval_gate => ApprovalRule::Plain,
+            Ok(Some(p)) if !p.approvers.is_empty() => ApprovalRule::Approvers(p),
+            Ok(_) => ApprovalRule::Plain,
+            Err(_) => ApprovalRule::Held,
+        }
+    }
+
+    /// The approvals that count on a wait that still waits on `person`'s
+    /// approval, `given` who approved it so far, for a person with write on
+    /// the Run's repository; `None` when the wait does not wait on them.
+    /// The rules' approvers and `given` must be ids
+    /// ([`people::canonical_protection`](crate::base::people::canonical_protection),
+    /// [`people::canonical_ids`](crate::base::people::canonical_ids)).
+    ///
+    /// The static part of what the approve route judges: someone who
+    /// already approved is not waited on again, nor is someone whose
+    /// approval an Environment's rules would not count, nor anyone while the
+    /// gate is held. (A plain or Fork Run approval gate of a Run whose
+    /// Environment cannot be resolved is held too, though its rule is
+    /// [`Plain`](Self::Plain): its caller checks
+    /// [`GateRelease::environment`].) What is decided only when an
+    /// approval arrives — a `gate.resolve` Policy's `require_approval` or
+    /// `require_step_up`, the step-up itself, a token's kind — is not
+    /// judged here: a person who passes these checks counts as one the wait
+    /// waits on.
+    ///
+    /// On an Environment approval gate with approvers only the approvals
+    /// its rules count are counted
+    /// ([`approvals_counted`](EffectiveProtection::approvals_counted)), so
+    /// an approval from anyone else is recorded and counts for nothing.
+    pub(crate) fn waiting_on(&self, given: &[String], person: &str) -> Option<ApprovalProgress> {
+        match self {
+            ApprovalRule::Held => None,
+            ApprovalRule::Plain => (!given.iter().any(|g| g == person)).then(|| ApprovalProgress {
+                counted: given.len(),
+                needed: 1,
+            }),
+            ApprovalRule::Approvers(p) => {
+                p.awaits_approval_of(given, person)
+                    .then(|| ApprovalProgress {
+                        counted: p.approvals_counted(given),
+                        needed: p.approvals_needed(),
+                    })
+            }
+        }
+    }
+}
+
+/// How far a wait's approvals have come ([`ApprovalRule::waiting_on`]):
+/// how many count, and how many release the gate (the Environment's rules
+/// for one with approvers, else 1).
+pub(crate) struct ApprovalProgress {
+    pub(crate) counted: usize,
+    pub(crate) needed: usize,
 }
 
 /// [`GateRelease::environment`]: the Run's Environment's effective rules

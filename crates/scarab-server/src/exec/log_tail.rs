@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
+use scarab_engine::stores::LeaseStore;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Db, ExecError, Executor, LogAppendError, LogChunkMeta,
     LogChunks, LogFrom, LogLease, LogRowKind, LogSourceRef, LogSourceState, LogStreamId,
@@ -1469,7 +1470,7 @@ impl Verifier {
 pub async fn pump_log_stream(
     mut chunks: Box<dyn LogChunks>,
     logs: &LogService,
-    db: &dyn Db,
+    db: &dyn LeaseStore,
     run: &RunId,
     step: &StepId,
     attempt: &AttemptId,
@@ -1655,7 +1656,7 @@ async fn sweep_unit(
 /// than after the lease's TTL (each revocation is idempotent).
 pub fn spawn_ledger_sweeper(
     logs: Arc<LogService>,
-    db: Arc<dyn Db>,
+    db: Arc<dyn LeaseStore>,
     forge: Arc<dyn scarab_forge::ForgePort>,
     owner: String,
     stop: impl std::future::Future<Output = ()> + Send + 'static,

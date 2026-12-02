@@ -78,7 +78,15 @@ describe("refused rows in the Runs list", () => {
   });
 });
 
-import { filterChips, inSegment, noMatchSentence, parseSegment, segmentCounts, segmentRows } from "./runs-filter";
+import {
+  filterChips,
+  inSegment,
+  noMatchSentence,
+  parseSegment,
+  segmentCountLabel,
+  segmentCounts,
+  segmentRows,
+} from "./runs-filter";
 
 describe("status segments", () => {
   const runs = [
@@ -120,6 +128,19 @@ describe("status segments", () => {
 
   it("a filter refusals cannot match leaves Refused at zero", () => {
     expect(segmentCounts(runs, refused, { ...f, runOnly: true }).refused).toBe(0);
+  });
+
+  it("a count over a list that came back full reads as a lower bound", () => {
+    // The demo's tabs read "All 50 / Refused 50": 50 refused triggers, the
+    // page size, shown as if they were all of them.
+    const refusedFull = { runs: false, refused: true };
+    expect(segmentCountLabel("refused", 50, refusedFull)).toBe("50+");
+    expect(segmentCountLabel("all", 50, refusedFull)).toBe("50+");
+    expect(segmentCountLabel("failed", 0, refusedFull)).toBe("0");
+    const runsFull = { runs: true, refused: false };
+    expect(segmentCountLabel("failed", 3, runsFull)).toBe("3+");
+    expect(segmentCountLabel("refused", 2, runsFull)).toBe("2");
+    expect(segmentCountLabel("all", 7, { runs: false, refused: false })).toBe("7");
   });
 });
 

@@ -141,6 +141,20 @@ export function segmentCounts<
   return out;
 }
 
+/** Which lists came back full: the server may hold older rows of them that
+ *  were not loaded. */
+export type FullLists = { runs: boolean; refused: boolean };
+
+/** A segment's count as its tab shows it. Counts are over the loaded rows
+ *  (the server returns no totals, and the author, pipeline and scheduled
+ *  filters run here), so when a list the segment draws from came back full
+ *  the count is a lower bound and reads `50+`. Refused draws on the refused
+ *  triggers, All on both lists, the others on the Runs. */
+export function segmentCountLabel(seg: StatusSegment, n: number, full: FullLists): string {
+  const partial = seg === "refused" ? full.refused : seg === "all" ? full.runs || full.refused : full.runs;
+  return partial ? `${n}+` : String(n);
+}
+
 // ── Active filters ─────────────────────────────────────────────────────────
 
 /** The filters the Filter panel sets, as their URL params hold them. */

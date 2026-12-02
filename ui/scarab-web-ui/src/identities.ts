@@ -207,6 +207,9 @@ export type MemberRow = {
   /** The repositories they also hold a role in, by name. Their roles there
    * are managed on each repository's Settings › Access. */
   repos: string[];
+  /** When the forge last said they are a member of the org's account, in
+   * epoch ms; absent for someone listed for a role only. */
+  seenAt?: number | null;
 };
 
 /** A person as the binding rows name them: who, under what name, and whether
@@ -241,6 +244,34 @@ export function memberRows(bindings: BindingLike[]): MemberRow[] {
   for (const row of by.values()) row.repos.sort((a, b) => a.localeCompare(b));
   return [...by.values()].sort(byName);
 }
+
+/** The org's Members list from the server's rows: the same row shape as
+ * `memberRows`, plus people with no role whom the forge lists as members
+ * (no org role, no repositories). Alphabetical by what is shown. */
+export function orgMemberRows(members: OrgMemberLike[]): MemberRow[] {
+  return members
+    .map((m) => ({
+      id: m.id,
+      handle: m.handle,
+      display: m.display_name || m.handle,
+      pending: m.claimed === false,
+      orgRole: m.org_role ?? null,
+      repos: [...m.repositories].sort((a, b) => a.localeCompare(b)),
+      seenAt: m.seen_at ?? null,
+    }))
+    .sort(byName);
+}
+
+/** A row of `GET /v1/orgs/{org}/members`, as `orgMemberRows` reads it. */
+export type OrgMemberLike = {
+  id: string;
+  handle: string;
+  display_name?: string | null;
+  claimed?: boolean | null;
+  org_role?: string | null;
+  repositories: string[];
+  seen_at?: number | null;
+};
 
 /** The roles an org role can be, lowest first. */
 export const ORG_ROLES = ["viewer", "member", "admin", "owner"] as const;

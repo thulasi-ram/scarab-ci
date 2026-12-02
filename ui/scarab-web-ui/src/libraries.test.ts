@@ -177,6 +177,18 @@ describe("the list and manage pages", () => {
     expect(yanked.map((c) => c.label)).toEqual(["yanked", "trusted source"]);
     expect(yanked[0]!.title).toBe("Yanked by j.lee: leaks a token");
   });
+  it("calls a source untrusted only when it holds no grant", () => {
+    const source = `github.com/acme/libs//x.yaml@${C}`;
+    const key = "github.com/acme/libs//x.yaml";
+    const grants = [
+      { source: key, trusted_by: "a.kim", grant: "build_sandbox" },
+      { source: key, trusted_by: "a.kim", grant: "registry_credential" },
+    ];
+    expect(libraryChips({ source }, grants).map((c) => c.label)).toEqual(["build sandbox", "registry credential"]);
+    // Another source's grant does not count.
+    const other = [{ source: "github.com/acme/libs//y.yaml", trusted_by: "a.kim", grant: "build_sandbox" }];
+    expect(libraryChips({ source }, other).map((c) => c.label)).toEqual(["untrusted source"]);
+  });
   it("lists every yank of a library on its page, the installed version's marked", () => {
     const y = (content_hash: string, name: string, yanked_at: number) => ({ content_hash, name, yanked_at });
     const helm = { name: "acme::helm", content_hash: "cc" };

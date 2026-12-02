@@ -1208,7 +1208,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .cloned()
             .map(|cfg| {
                 Arc::new(
-                    scarab_server::oauth::OAuthAuthenticator::new(cfg).with_identities(pg.clone()),
+                    scarab_server::oauth::OAuthAuthenticator::new(cfg)
+                        .with_identities(pg.clone())
+                        // A forge's sign-in records the orgs the person
+                        // belongs to there (git-bug 205c39b).
+                        .with_forge_org_memberships(pg.clone(), registry_forge.clone()),
                 )
             })
             .collect();

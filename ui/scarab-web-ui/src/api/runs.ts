@@ -47,6 +47,40 @@ export async function listRuns(limit = 50, org?: string): Promise<RunSummary[]> 
   return data.runs;
 }
 
+/** The gates waiting on the caller's approval (`GET /v1/gates/waiting`). */
+export type GateWaitsPage = components["schemas"]["GateWaitsPage"];
+export type GateWait = components["schemas"]["GateWaitDto"];
+/** The gates that failed since a time (`GET /v1/gates/failed`): rejected by
+ *  a person or expired. */
+export type GateFailuresPage = components["schemas"]["GateFailuresPage"];
+export type GateFailure = components["schemas"]["GateFailureDto"];
+
+/** Why a list request failed: its status line. */
+function statusLine(response: Response): string {
+  return `${response.status} ${response.statusText}`.trim();
+}
+
+/** The gates waiting on the caller's approval in the Runs the caller may
+ *  read, newest wait first: one page of at most `limit`, and the whole
+ *  list's `total`. */
+export async function listWaitingGates(limit = 200): Promise<GateWaitsPage> {
+  const { data, error, response } = await api.GET("/v1/gates/waiting", { params: { query: { limit } } });
+  if (error !== undefined || !data) throw new Error(statusLine(response));
+  for (const g of data.gates) rememberStepKeys(g.run_id, [{ id: g.step, key: g.key }]);
+  return data;
+}
+
+/** The gates that failed (rejected or expired) at or after `since` (Unix
+ *  ms), newest first, with the window's totals. */
+export async function listFailedGates(since: number, limit = 200): Promise<GateFailuresPage> {
+  const { data, error, response } = await api.GET("/v1/gates/failed", {
+    params: { query: { since: Math.floor(since), limit } },
+  });
+  if (error !== undefined || !data) throw new Error(statusLine(response));
+  for (const g of data.gates) rememberStepKeys(g.run_id, [{ id: g.step, key: g.key }]);
+  return data;
+}
+
 /** One repo's most recent runs (`GET /v1/repos/{org}/{repo}/runs`) — the source
  * for a repo card's pass/fail chart and the Runs tab. Newest first. `filter`
  * narrows by Environment and by the deploy marker on the server, before

@@ -63,6 +63,7 @@ macro_rules! contract_test {
     };
 }
 
+mod gate_lists;
 mod logs;
 
 fn attempt(id: &str, started_at: i64) -> Attempt {
@@ -1478,3 +1479,40 @@ contract_test!(
     run_list_fork_gate,
     run_summaries_never_count_a_fork_run_approval_gate
 );
+
+/// A Run gets one number (git-bug 7225678): allocating again for a Run that
+/// has one returns the same number and does not move the repo's counter, so
+/// the next Run of the repo gets the next number. Allocating for a Run that
+/// does not exist is an error and moves nothing.
+async fn run_number_is_allocated_once_per_run(db: &dyn Db) {
+    let first = RunId("num-first".into());
+    let second = RunId("num-second".into());
+    for run in [&first, &second] {
+        db.create_run(run, 1, 1, Timestamp(0)).await.unwrap();
+        db.set_run_tenant(run, "acme", "app").await.unwrap();
+    }
+
+    let n = db.allocate_run_number(&first, "acme", "app").await.unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        db.allocate_run_number(&first, "acme", "app").await.unwrap(),
+        1,
+        "a numbered Run keeps its number"
+    );
+    assert_eq!(db.run_number(&first).await.unwrap(), Some(1));
+
+    let missing = db
+        .allocate_run_number(&RunId("num-missing".into()), "acme", "app")
+        .await;
+    assert!(missing.is_err(), "no Run, no number: {missing:?}");
+
+    assert_eq!(
+        db.allocate_run_number(&second, "acme", "app")
+            .await
+            .unwrap(),
+        2,
+        "neither the repeat nor the missing Run moved the counter"
+    );
+}
+
+contract_test!(run_number_once, run_number_is_allocated_once_per_run);

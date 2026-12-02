@@ -9,6 +9,10 @@
 //! - **`gate_note`** — a waiting plugin gate's progress note: why its plugin
 //!   has not answered yet, as the plugin last posted it on the open wait.
 //!
+//! A rejection a token or a plugin installation made for a person carries
+//! its **DelegationTrail** ([`DelegationTrailDto`]), the same shape the gate
+//! lists (`GET /v1/gates/failed`) use.
+//!
 //! Cheap by construction: the caller reads the run's journal once and hands it
 //! in; the view walks it only when the run has a gate.
 
@@ -102,6 +106,7 @@ pub(crate) async fn step_gate_views(
             Err(e) => tracing::warn!(error = %e, step = %gate.step.0, "reading a gate note"),
         }
     }
+    let mut trails = TrailNames::default();
     for e in &events {
         // `deployment` (ADR-0070) is only ever set on events from before
         // ADR-0074; the view does not show it.
@@ -111,9 +116,14 @@ pub(crate) async fn step_gate_views(
             passed,
             reason,
             by,
+            via,
             ..
         } = &e.kind
         {
+            let via = match via {
+                Some(trail) => Some(trails.dto(st, trail).await),
+                None => None,
+            };
             // The journal is in append order: the last one is the latest.
             views.entry(step.0.clone()).or_default().gate_resolution = Some(GateResolutionDto {
                 passed: *passed,
@@ -121,10 +131,92 @@ pub(crate) async fn step_gate_views(
                 at: e.at.0,
                 attempt: attempt.0.clone(),
                 by: by.clone(),
+                via,
             });
         }
     }
     views
+}
+
+/// How a write arrived when a token made it for a person rather than the
+/// person's own session (the DelegationTrail): an API token, an app's
+/// `oauth` token, or a plugin installation acting with one.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DelegationTrailDto {
+    /// `issued` (an API token) or `oauth` (a token granted to an app).
+    pub token_kind: String,
+    /// The token's id. Never the secret.
+    pub token_id: String,
+    /// The token's name, while the token is on record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_name: Option<String>,
+    /// The app an `oauth` token was granted to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_client: Option<String>,
+    /// The id of the plugin installation the write came through, when a
+    /// plugin made it for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_installation: Option<String>,
+    /// That installation's name: `null` once the plugin was removed, and
+    /// when no plugin made the write.
+    pub plugin_name: Option<String>,
+}
+
+/// The token and plugin installation names of DelegationTrails, each looked
+/// up once.
+#[derive(Default)]
+pub(crate) struct TrailNames {
+    tokens: HashMap<String, Option<String>>,
+    plugins: HashMap<String, Option<String>>,
+}
+
+impl TrailNames {
+    /// `trail` as the API shows it. A name that cannot be read (no store
+    /// wired, the row gone, a store error) is left out.
+    pub(crate) async fn dto(
+        &mut self,
+        st: &AppState,
+        trail: &scarab_engine::DelegationTrail,
+    ) -> DelegationTrailDto {
+        if !self.tokens.contains_key(&trail.token_id) {
+            let name = match st.api_tokens.as_ref() {
+                Some(store) => store
+                    .by_id(&trail.token_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|t| t.name),
+                None => None,
+            };
+            self.tokens.insert(trail.token_id.clone(), name);
+        }
+        let plugin_name = match &trail.plugin_installation {
+            Some(id) => {
+                if !self.plugins.contains_key(id) {
+                    let name = match st.plugins.as_ref() {
+                        Some(store) => store
+                            .installation_by_id(id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|i| i.name),
+                        None => None,
+                    };
+                    self.plugins.insert(id.clone(), name);
+                }
+                self.plugins.get(id).cloned().flatten()
+            }
+            None => None,
+        };
+        DelegationTrailDto {
+            token_kind: trail.token_kind.clone(),
+            token_id: trail.token_id.clone(),
+            token_name: self.tokens.get(&trail.token_id).cloned().flatten(),
+            oauth_client: trail.oauth_client.clone(),
+            plugin_installation: trail.plugin_installation.clone(),
+            plugin_name,
+        }
+    }
 }
 
 /// A plugin's latest note on its gate's open wait.
@@ -152,4 +244,8 @@ pub struct GateResolutionDto {
     /// external gate's token). Absent for a verdict the engine reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// When a token or a plugin installation rejected it for `by`, which.
+    /// Absent for a rejection from the person's own session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<DelegationTrailDto>,
 }
