@@ -18,6 +18,18 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **A shared service's Pod gets the operator's placement baseline and default resources.** The
+  service Pod was created without them, so on a cluster whose nodes are all tainted it stayed
+  Pending until the service failed, and a policy that requires resource limits flagged it
+  (a61acc9). It now gets the baseline's tolerations, node selector, affinity, labels and
+  annotations, and the default requests and limits, as a step Pod does. It does not get the
+  baseline's ServiceAccount: the service image runs under the namespace's `default`
+  ServiceAccount, so it does not get a cloud role through it. A baseline that changes the service
+  Pod's labels or sets `hostNetwork` fails the service's launch with the reason. See
+  [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
+
 ## [0.11.0] - 2026-12-02
 
 ### Breaking changes

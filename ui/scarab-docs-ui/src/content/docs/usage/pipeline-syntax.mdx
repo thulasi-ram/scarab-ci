@@ -1527,6 +1527,15 @@ Step Pods, service Pods and debug Pods do not mount a Kubernetes ServiceAccount 
 namespace's default ServiceAccount. A step that needs the API names a placement profile that sets
 both `serviceAccountName` and `automountServiceAccountToken: true`.
 
+A shared service's Pod (pipeline-level `services:`) gets the placement baseline and the operator's
+default resources, as a step Pod does, so it schedules on the same nodes. It names no profile and
+takes no `k8s_overlay`. Two parts of the baseline are left out: the ServiceAccount fields
+(`serviceAccountName`, `serviceAccount`, `automountServiceAccountToken`), so the service image runs
+under the namespace's `default` ServiceAccount and not with a cloud role the baseline's
+ServiceAccount may carry; and the entries for the `step` container. A pull secret the service image needs
+goes in the baseline's `imagePullSecrets`. A baseline that changes the service Pod's name or
+labels, or sets `hostNetwork: true`, fails the service's launch with the reason.
+
 An operator marks a profile `registry_auth_only: true` when it grants push access to a registry
 (a ServiceAccount with a push role, an init container that logs in). Scarab applies such a profile
 only to a step with `registry_auth` that the launch found eligible for a registry credential: a

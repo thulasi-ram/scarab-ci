@@ -209,3 +209,73 @@ async fn each_take_reaches_its_own_db_while_an_earlier_takes_step_runs() {
     assert!(gone, "Take 1's Service was kept after its Step stopped");
     exec.teardown_service(&h2).await.expect("tear down Take 2");
 }
+
+/// A shared service's Pod carries the operator's placement baseline and
+/// default resources on a real API server, and still becomes ready: the
+/// baseline's node selector (one the kind node matches), a toleration, a
+/// label and an annotation, and the default requests and limits on its
+/// container. The kind node has no taint to tolerate, and tainting the
+/// stack's one node would stop every other Pod in it, so this proves what
+/// the API server admits and the Pod carries, not the scheduling on a
+/// tainted node.
+/// Kills: a service Pod created without the operator's placement, which on
+/// a cluster whose nodes are all tainted stays Pending (git-bug a61acc9).
+#[tokio::test]
+#[ignore = "requires a dev kubernetes cluster; opt in with SCARAB_TEST_KUBE=1"]
+async fn a_shared_service_pod_carries_the_placement_baseline() {
+    use k8s_openapi::api::core::v1::Pod;
+    let ns = enter_tier();
+    let client = kube_client().await;
+    let placement: scarab_executor_k8s::PlacementConfig =
+        serde_json::from_value(serde_json::json!({
+            "baseline": {
+                "metadata": {
+                    "labels": {"team": "ci"},
+                    "annotations": {"karpenter.sh/do-not-disrupt": "true"}
+                },
+                "spec": {
+                    "nodeSelector": {"kubernetes.io/os": "linux"},
+                    "tolerations": [{"key": "workload-type", "operator": "Equal",
+                                     "value": "ci", "effect": "NoSchedule"}]
+                }
+            },
+            "default_resources": {"cpu_millis": 100, "memory_mib": 64}
+        }))
+        .expect("placement");
+    let exec = K8sExecutor::with_client(ns.clone(), client.clone()).with_placement(placement);
+    let run = unique_run("svc-placed");
+    let h = exec
+        .launch_service(&RunId(run), 1, "db", &marked_server("placed"))
+        .await
+        .expect("launch the db");
+    wait_ready(&exec, &h).await;
+
+    let pods: kube::Api<Pod> = kube::Api::namespaced(client, &ns);
+    let pod = pods.get(&h.0).await.expect("the service Pod");
+    let spec = pod.spec.clone().unwrap();
+    assert_eq!(
+        spec.node_selector.unwrap_or_default()["kubernetes.io/os"],
+        "linux"
+    );
+    assert!(
+        spec.tolerations
+            .unwrap_or_default()
+            .iter()
+            .any(|t| t.key.as_deref() == Some("workload-type")),
+        "the baseline's toleration"
+    );
+    let labels = pod.metadata.labels.clone().unwrap_or_default();
+    assert_eq!(labels.get("team").map(String::as_str), Some("ci"));
+    assert!(
+        labels.contains_key("scarab.io/shared-service"),
+        "{labels:?}"
+    );
+    assert_eq!(
+        pod.metadata.annotations.unwrap_or_default()["karpenter.sh/do-not-disrupt"],
+        "true"
+    );
+    let resources = spec.containers[0].resources.clone().unwrap_or_default();
+    assert_eq!(resources.limits.unwrap_or_default()["memory"].0, "64Mi");
+
+    exec.teardown_service(&h).await.expect("tear down the db");
+}
