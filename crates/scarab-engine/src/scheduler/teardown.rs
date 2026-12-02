@@ -184,7 +184,15 @@ impl<'a> Scheduler<'a> {
                 // against rows read before the guard. A payload with neither
                 // (written by an older binary) keeps the old drain: every row
                 // not terminal.
+                //
+                // A unit launched after its row turned terminal names that
+                // one unit (`take` and `name`, git-bug 7f46a1a).
                 let rows = self.db.run_services(&msg.run).await?;
+                let unit = msg
+                    .payload
+                    .get("take")
+                    .and_then(|t| t.as_i64())
+                    .zip(msg.payload.get("name").and_then(|n| n.as_str()));
                 let through_take = match (
                     msg.payload.get("through_take").and_then(|t| t.as_i64()),
                     msg.payload.get("ended_rearm_seq").and_then(|t| t.as_u64()),
@@ -197,15 +205,15 @@ impl<'a> Scheduler<'a> {
                     (None, None) => None,
                 };
                 for svc in rows {
-                    let mine = match through_take {
-                        Some(t) => svc.take <= t,
-                        None => !svc.status.is_terminal(),
+                    let mine = match (unit, through_take) {
+                        (Some((take, name)), _) => svc.take == take && svc.name == name,
+                        (None, Some(t)) => svc.take <= t,
+                        (None, None) => !svc.status.is_terminal(),
                     };
                     if !mine {
                         continue;
                     }
-                    if let Some(h) = &svc.handle {
-                        let h = ExecHandle(h.clone());
+                    if let Some(h) = self.service_unit(&msg.run, &svc) {
                         match self.executor.teardown_service(&h).await {
                             // Kept for a Step that may still reach it: the
                             // message stays pending, and a later pass
@@ -240,6 +248,20 @@ impl<'a> Scheduler<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The unit of the shared-service row `svc` of `run`: its recorded
+    /// handle or, when none is recorded, the one the backend derives for
+    /// `{run, take, name}` ([`Executor::service_unit_handle`]). A crash
+    /// between a launch and its handle write leaves a unit with no handle
+    /// recorded, which the teardown of an ended Take still reaches this way
+    /// (git-bug 7f46a1a); tearing down a unit never launched costs one
+    /// idempotent call.
+    pub(super) fn service_unit(&self, run: &RunId, svc: &crate::RunService) -> Option<ExecHandle> {
+        svc.handle
+            .clone()
+            .map(ExecHandle)
+            .or_else(|| self.executor.service_unit_handle(run, svc.take, &svc.name))
     }
 
     /// Drain supersede-teardown intents (ADR-0056 amendment): a Rerun re-armed

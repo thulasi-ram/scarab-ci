@@ -243,6 +243,22 @@ pub(super) fn unread_services_intent(
     )
 }
 
+/// The [`CANCEL_SERVICES`] intent of one shared-service unit, `{take,
+/// name}` of `run`, launched after its row turned terminal (git-bug
+/// 7f46a1a): the drain tears down that unit only.
+pub(super) fn service_unit_teardown_intent(
+    run: &RunId,
+    take: i64,
+    name: &str,
+    now: Timestamp,
+) -> OutboxMessage {
+    services_intent(
+        run,
+        serde_json::json!({ "services": true, "take": take, "name": name }),
+        now,
+    )
+}
+
 fn services_intent(run: &RunId, payload: serde_json::Value, now: Timestamp) -> OutboxMessage {
     use std::hash::{BuildHasher, Hasher};
     // `RandomState` is seeded randomly per process and advanced per

@@ -201,9 +201,9 @@ async fn a_cancelled_runs_service_address_outlives_its_running_steps() {
 
 /// The Run is cancelled, and the cancel's services teardown drained,
 /// between the launch of `db`'s unit and the write of its handle: the
-/// teardown found no handle on the row and passed over it. The handle
-/// write finds the row torn down and records nothing, and the pass tears
-/// the unit it launched down itself. No later pass brings it back.
+/// teardown found no handle on the row. It tears the unit down by the
+/// handle the backend derives for it, the handle write records the handle
+/// and owes the unit's own teardown, and no later pass brings it back.
 /// Kills: a handle written onto the `TornDown` row after the teardown had
 /// passed it, which left the service Pod running with nothing to delete
 /// it but the sweep or the namespace (git-bug 7f46a1a).
@@ -230,20 +230,97 @@ async fn a_launch_that_lands_after_the_run_ended_leaves_no_unit() {
     w.sched().reconcile_services(&run_id()).await.unwrap();
     assert!(!w.db.interleave_armed(), "the cancel ran inside the launch");
     let take1 = FakeExecutor::service_handle("run-1", 1, "db").0;
-    assert_eq!(w.exec.launched_services(), [take1]);
+    assert_eq!(w.exec.launched_services(), [take1.clone()]);
     assert!(w.live_services().is_empty(), "{:?}", w.live_services());
     let rows = w.db.run_services(&run_id()).await.unwrap();
-    assert_eq!(rows[0].handle, None, "{rows:?}");
+    assert_eq!(rows[0].handle.as_deref(), Some(take1.as_str()), "{rows:?}");
 
     // Nothing later launches it again.
     w.sched().tick_all().await.unwrap();
     w.sched().reconcile_cancellations().await.unwrap();
     assert_eq!(w.exec.launched_services().len(), 1);
     assert!(w.live_services().is_empty());
+    assert_eq!(w.pending_teardowns().await, 0);
     assert_eq!(
         w.db.run_status(&run_id()).await.unwrap(),
         Some(RunStatus::Cancelled)
     );
+}
+
+/// The Run is cancelled, and its services teardown drained, after the
+/// service pass read the Run as running but before it created `db`'s row:
+/// the row is born `Starting` on an ended Run, which the drain never saw.
+/// The handle write owes the unit's teardown, and when the pass's own try
+/// fails the drain tears the unit down.
+/// Kills: a unit launched for a row born after the Run ended, its handle
+/// recorded as if the Run were live, and a first teardown try that failed
+/// with nothing to retry it (git-bug 7f46a1a).
+#[tokio::test]
+async fn a_unit_launched_after_the_run_ended_is_torn_down_by_the_drain() {
+    let w = World::new();
+    w.create().await;
+    let (d, c, e) = (w.db.clone(), w.clock.clone(), w.exec.clone());
+    w.db.interleave_before_next(
+        "create_run_service",
+        Box::new(move || {
+            Box::pin(async move {
+                assert!(cancel_run_request(&*d, &*c, &run_id(), None, None)
+                    .await
+                    .unwrap());
+                Scheduler::new(&*d, &*c, &*e, "drv")
+                    .with_outbox_visibility_ms(0)
+                    .reconcile_cancellations()
+                    .await
+                    .unwrap();
+            })
+        }),
+    );
+    w.exec.fail_service_teardowns(1);
+    w.sched().reconcile_services(&run_id()).await.unwrap();
+    assert!(!w.db.interleave_armed(), "the cancel ran inside the pass");
+    let take1 = FakeExecutor::service_handle("run-1", 1, "db").0;
+    assert_eq!(w.exec.launched_services(), [take1.clone()]);
+    assert_eq!(
+        w.exec.torn_down_services(),
+        [take1.clone()],
+        "the failed try"
+    );
+    assert_eq!(
+        w.pending_teardowns().await,
+        1,
+        "the unit's teardown is owed"
+    );
+
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.exec.torn_down_services(), [take1.clone(), take1]);
+    assert_eq!(w.pending_teardowns().await, 0, "the unit is gone");
+}
+
+/// A server that crashed between launching `db`'s unit and writing its
+/// handle left the row with no handle. When the Run then ends, its
+/// teardown reaches the unit by the handle the backend derives from
+/// `{run, take, name}`.
+/// Kills: a teardown that acted only on recorded handles, which left that
+/// unit to the step Pod sweep an hour later (git-bug 7f46a1a).
+#[tokio::test]
+async fn an_ended_runs_teardown_reaches_a_unit_whose_handle_was_never_recorded() {
+    let w = World::new();
+    w.create().await;
+    w.db.create_run_service(None, &run_id(), 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    // The launch the crash cut short: the unit exists, no handle recorded.
+    let unit = w
+        .exec
+        .launch_service(&run_id(), 1, "db", &Default::default())
+        .await
+        .unwrap();
+    assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
+        .await
+        .unwrap());
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.exec.torn_down_services(), [unit.0]);
+    assert!(w.live_services().is_empty());
 }
 
 /// A Rerun of `test` while its first Attempt still runs (its Pod in its

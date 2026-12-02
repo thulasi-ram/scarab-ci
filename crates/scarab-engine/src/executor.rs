@@ -423,6 +423,16 @@ pub trait Executor: Send + Sync {
         ))
     }
 
+    /// The handle the unit [`launch_service`](Self::launch_service) creates
+    /// for `{run, take, name}` maps to, when the backend derives it from them
+    /// (the k8s executor names the service Pod for them), so a teardown
+    /// reaches a unit whose handle was never recorded: a crash between the
+    /// launch and the handle write (git-bug 7f46a1a). `None` (the default)
+    /// when it does not. A decorator must forward it.
+    fn service_unit_handle(&self, _run: &RunId, _take: i64, _name: &str) -> Option<ExecHandle> {
+        None
+    }
+
     /// Whether the shared-service unit behind `handle` has passed its readiness
     /// probe (ADR-0058) — the scheduler's readiness-gate release signal. Default
     /// `false` (never ready) so a backend that cannot observe it holds opt-in

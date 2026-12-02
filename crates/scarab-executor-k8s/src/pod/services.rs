@@ -169,7 +169,7 @@ pub(crate) fn service_pinned_gid(svc: &scarab_pipeline::ServiceSpec) -> Option<i
 /// for people and for [`take_of_resource_name`], and the 63-char cut of the
 /// DNS-1123 label limit reaches only that suffix, for a Take of four or more
 /// digits. DNS-1123-safe, ≤63 chars.
-fn service_resource_name(run: &str, name: &str, take: i64) -> String {
+pub(crate) fn service_resource_name(run: &str, name: &str, take: i64) -> String {
     let hash = scarab_storage::sha256_hex(format!("{run}\u{0}{name}\u{0}{take}").as_bytes());
     let slug = truncate(&sanitize_dns(name), 30);
     truncate(&format!("scarab-svc-{slug}-{}-t{take}", &hash[..16]), 63)

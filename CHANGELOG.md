@@ -99,10 +99,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A shared service launched just as its Run ended no longer keeps running.** The scheduler
   launched a service's Pod and then recorded its handle. When the Run ended between the two, the
   ending's teardown found no handle and moved on, the handle was then written to the torn-down
-  record, and nothing deleted the Pod (7f46a1a). The handle is now recorded only while the
-  service is still starting or running; otherwise the scheduler tears down the Pod it just
-  launched. If the server stops between the launch and that write, the step Pod sweep deletes
-  the Pod once the Run is past its grace.
+  record, and nothing deleted the Pod (7f46a1a). When the service or its Run has ended by the
+  time the handle is written, the same database write now queues that Pod's own teardown, which
+  is retried until the Pod is gone, and the scheduler makes a first try at once. If the server
+  stops between the launch and that write, the Run's teardown finds the Pod by the name it
+  derives from the Run, service and Take.
 - **A shared service's Service is removed when its Pod is already gone.** When a service Pod had
   been evicted, lost with its node or deleted by hand, its teardown could not read the Run and
   service off it and left the k8s Service in place. The teardown now reads them off the

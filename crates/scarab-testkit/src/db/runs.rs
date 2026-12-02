@@ -64,19 +64,24 @@ impl InMemoryState {
         take: i64,
         name: &str,
         handle: &str,
+        teardown: &OutboxMessage,
     ) -> Result<bool, DbError> {
         self.holds_leader_term_if(leader)?;
-        match self
+        let Some(rec) = self
             .run_services
             .get_mut(&(run.clone(), take, name.to_string()))
-        {
-            // Only while the row is not terminal (see the port).
-            Some(rec) if !rec.0.is_terminal() => {
-                rec.1 = Some(handle.to_string());
-                Ok(true)
-            }
-            _ => Ok(false),
+        else {
+            return Ok(false);
+        };
+        rec.1 = Some(handle.to_string());
+        // A terminal row, or a row of a terminal Run, owes the unit's
+        // teardown (see the port).
+        let service_live = !rec.0.is_terminal();
+        let live = service_live && self.runs.get(run).is_some_and(|s| !s.is_terminal());
+        if !live {
+            self.enqueue_outbox(teardown);
         }
+        Ok(live)
     }
 
     fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
@@ -454,10 +459,11 @@ impl RunStore for InMemoryDb {
         take: i64,
         name: &str,
         handle: &str,
+        teardown: &OutboxMessage,
     ) -> Result<bool, DbError> {
         self.interleave_point("record_service_handle").await;
         self.state()
-            .record_service_handle(leader, run, take, name, handle)
+            .record_service_handle(leader, run, take, name, handle, teardown)
     }
 
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {

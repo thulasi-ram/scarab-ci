@@ -17,7 +17,7 @@ use crate::pod::services::{
     alias_shadowing, build_network_policy, build_service, build_service_pod,
     consumers_of_service_selector, host_aliases_hold, host_network_refusal,
     service_deleted_by_teardown, service_held, service_host_alias, service_object_names,
-    service_unit_adoptable, services_of_pod_selector, teardown_labels,
+    service_resource_name, service_unit_adoptable, services_of_pod_selector, teardown_labels,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -867,6 +867,12 @@ impl Executor for K8sExecutor {
         let created = netpols.create(&PostParams::default(), &policy).await;
         adopt_own_unit(&netpols, &policy, created).await?;
         Ok(ExecHandle(handle))
+    }
+
+    /// The service Pod's name, which the handle is
+    /// (`service_resource_name`).
+    fn service_unit_handle(&self, run: &RunId, take: i64, name: &str) -> Option<ExecHandle> {
+        Some(ExecHandle(service_resource_name(&run.0, name, take)))
     }
 
     /// A shared service is ready when its Pod reports the `Ready` condition

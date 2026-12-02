@@ -6,7 +6,7 @@
 use super::*;
 use scarab_engine::{
     AttemptStamp, EventKind, EventPayload, InterventionWrite, RunIntervention, ServiceStatus,
-    StepChange, EVENT_VERSION,
+    StepChange, CANCEL_SERVICES, EVENT_VERSION,
 };
 
 fn sid(s: &str) -> StepId {
@@ -347,14 +347,24 @@ contract_test!(
     a_terminal_transition_retires_the_services
 );
 
-/// A launched unit's handle is recorded while its row is not terminal,
-/// and refused once the Run's terminal commit marked the row `TornDown`
-/// (or the service `Failed`), which then keeps no handle.
+/// A launched unit's handle is recorded whatever its row says. While the
+/// row is not terminal the write says so; once the Run's terminal commit
+/// marked it `TornDown` (or the service `Failed`), the same write enqueues
+/// the unit's teardown, so the drain owns its retries.
 /// Kills: the handle of a launch that landed after the Run ended written
-/// onto the torn-down row, after the ending's teardown had read the row
-/// and found no handle to tear down (git-bug 7f46a1a).
+/// onto the torn-down row after the ending's teardown had passed it, with
+/// nothing left to tear the unit down (git-bug 7f46a1a), and a refused
+/// write whose only teardown was one untried inline call.
 async fn a_handle_lands_only_before_the_run_ends(db: &dyn Db) {
     let run = RunId("iv-handle".into());
+    let teardown = |name: &str| OutboxMessage {
+        id: OutboxId(0),
+        run: run.clone(),
+        kind: CANCEL_SERVICES.to_string(),
+        payload: serde_json::json!({ "services": true, "take": 1, "name": name }),
+        idempotency_key: format!("iv-handle:{name}"),
+        at: Timestamp(5),
+    };
     seed_settled(db, &run).await;
     db.record_transition(&run, RunStatus::Failed, RunStatus::Running)
         .await
@@ -368,11 +378,11 @@ async fn a_handle_lands_only_before_the_run_ends(db: &dyn Db) {
         .await
         .unwrap();
     assert!(!db
-        .record_service_handle(None, &run, 1, "failed", "h-failed")
+        .record_service_handle(None, &run, 1, "failed", "h-failed", &teardown("failed"))
         .await
         .unwrap());
     assert!(db
-        .record_service_handle(None, &run, 1, "early", "h-early")
+        .record_service_handle(None, &run, 1, "early", "h-early", &teardown("early"))
         .await
         .unwrap());
     let guard = guard_of(db, &run).await;
@@ -380,7 +390,7 @@ async fn a_handle_lands_only_before_the_run_ends(db: &dyn Db) {
         .await
         .unwrap();
     assert!(!db
-        .record_service_handle(None, &run, 1, "late", "h-late")
+        .record_service_handle(None, &run, 1, "late", "h-late", &teardown("late"))
         .await
         .unwrap());
     let rows: Vec<(String, ServiceStatus, Option<String>)> = db
@@ -399,10 +409,28 @@ async fn a_handle_lands_only_before_the_run_ends(db: &dyn Db) {
                 ServiceStatus::TornDown,
                 Some("h-early".into())
             ),
-            ("failed".into(), ServiceStatus::Failed, None),
-            ("late".into(), ServiceStatus::TornDown, None),
+            (
+                "failed".into(),
+                ServiceStatus::Failed,
+                Some("h-failed".into())
+            ),
+            (
+                "late".into(),
+                ServiceStatus::TornDown,
+                Some("h-late".into())
+            ),
         ]
     );
+    let mut owed: Vec<String> = db
+        .claim_outbox("peek", Some(CANCEL_SERVICES), 100, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.run == run)
+        .filter_map(|m| m.payload["name"].as_str().map(str::to_string))
+        .collect();
+    owed.sort();
+    assert_eq!(owed, ["failed", "late"]);
 }
 
 contract_test!(

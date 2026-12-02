@@ -73,29 +73,42 @@ impl RunStore for PostgresDb {
         take: i64,
         name: &str,
         handle: &str,
+        teardown: &OutboxMessage,
     ) -> Result<bool, DbError> {
-        // Conditional on the row's status (see the port): an ending's
-        // retire takes this row's lock first and this sees `torn-down`, or
-        // this goes first and the ending's teardown reads the handle.
+        // The row's lock orders this with an ending's retire: this sees
+        // `torn-down` and owes the teardown, or goes first and the ending's
+        // teardown reads the handle (see the port).
         let mut tx = self.begin_maybe_fenced(leader).await?;
-        let recorded = sqlx::query(
+        let row = sqlx::query(
             "UPDATE run_services
                 SET handle = $4,
                     updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE run_id = $1 AND take = $2 AND name = $3
-               AND status IN ('starting', 'ready', 'running')",
+             RETURNING status, (SELECT status FROM runs WHERE id = $1) AS run_status",
         )
         .bind(&run.0)
         .bind(take)
         .bind(name)
         .bind(handle)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(db_err)?
-        .rows_affected()
-            > 0;
+        .map_err(db_err)?;
+        let Some(row) = row else {
+            tx.commit().await.map_err(db_err)?;
+            return Ok(false);
+        };
+        let service_live = ServiceStatus::from_str(&row.get::<String, _>("status"))
+            .is_some_and(|s| !s.is_terminal());
+        let run_live = match row.get::<Option<String>, _>("run_status") {
+            Some(s) => !run_status_from_str(s)?.is_terminal(),
+            None => false,
+        };
+        let live = service_live && run_live;
+        if !live {
+            insert_outbox(&mut *tx, teardown).await?;
+        }
         tx.commit().await.map_err(db_err)?;
-        Ok(recorded)
+        Ok(live)
     }
 
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {

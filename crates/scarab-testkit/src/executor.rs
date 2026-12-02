@@ -770,6 +770,10 @@ impl Executor for FakeExecutor {
         Ok(handle)
     }
 
+    fn service_unit_handle(&self, run: &RunId, take: i64, name: &str) -> Option<ExecHandle> {
+        Some(Self::service_handle(&run.0, take, name))
+    }
+
     async fn service_ready(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
         let st = self.inner.lock().unwrap();
         if st.service_ready_failures.contains(&handle.0) {
