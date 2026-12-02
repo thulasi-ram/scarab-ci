@@ -355,9 +355,11 @@ async fn apply_intervention(
     }
     let steps: Vec<&str> = iv.steps().into_iter().map(|s| s.0.as_str()).collect();
     if !steps.is_empty() {
+        // FOR NO KEY UPDATE for the same reason as the run row: an Attempt
+        // insert takes KEY SHARE on its Step's row through the foreign key.
         sqlx::query(
             "SELECT step_id FROM step_runs WHERE run_id = $1 AND step_id = ANY($2)
-             ORDER BY step_id FOR UPDATE",
+             ORDER BY step_id FOR NO KEY UPDATE",
         )
         .bind(&run.0)
         .bind(&steps)
