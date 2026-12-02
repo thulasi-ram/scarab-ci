@@ -15,9 +15,9 @@ use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
     alias_shadowing, build_network_policy, build_service, build_service_pod,
-    consumers_of_service_selector, host_network_refusal, service_deleted_by_teardown, service_held,
-    service_host_alias, service_object_names, service_unit_adoptable, services_of_pod_selector,
-    teardown_labels,
+    consumers_of_service_selector, host_aliases_hold, host_network_refusal,
+    service_deleted_by_teardown, service_held, service_host_alias, service_object_names,
+    service_unit_adoptable, services_of_pod_selector, teardown_labels,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -191,7 +191,7 @@ impl Executor for K8sExecutor {
             .service_host_aliases(&step.run, &spec.uses, spec.service_take)
             .await?;
         pod.spec.get_or_insert_with(Default::default).host_aliases =
-            (!aliases.is_empty()).then_some(aliases);
+            (!aliases.is_empty()).then(|| aliases.clone());
         // ADR-0055: stamp the baseline, merge the named PlacementProfiles + the
         // governed k8s_overlay, and apply requested resources — fallible because a
         // named profile might not exist in the registry (fail-closed).
@@ -213,6 +213,25 @@ impl Executor for K8sExecutor {
         let pod = with_unschedulable_grace(pod, self.unschedulable_grace_secs);
         match pods.create(&PostParams::default(), &pod).await {
             Ok(created) => {
+                // The Services were read before the Pod existed: a teardown
+                // that checked for this Run's Steps in between found none and
+                // may have deleted one, its address free for another Service
+                // (git-bug 4f065ab). Read them again; a Pod whose entries no
+                // longer hold is deleted, and the launch fails.
+                if !aliases.is_empty() {
+                    let now = self
+                        .service_host_aliases(&step.run, &spec.uses, spec.service_take)
+                        .await;
+                    if !host_aliases_hold(&aliases, now.as_deref().ok()) {
+                        ignore_missing(pods.delete(&name, &DeleteParams::default()).await)?;
+                        return Err(ExecError::Launch(format!(
+                            "a shared service this Step uses ({}) lost its Service, or its \
+                             address changed, while the Step's Pod was created; the Pod was \
+                             deleted",
+                            spec.uses.join(", ")
+                        )));
+                    }
+                }
                 self.ensure_step_secrets(&name, &created, step, spec)
                     .await?;
                 Ok(ExecHandle(name))

@@ -256,6 +256,16 @@ pub(crate) fn service_host_alias(
     })
 }
 
+/// Whether the hosts entries a step Pod was created with (`launched`)
+/// still hold: the Step's Services, read again after the Pod exists, give
+/// the same entries (`now`, `None` when they could not be resolved). A
+/// teardown that checked for the Run's Steps before the Pod existed may
+/// have deleted a Service in between, its address free for another Service
+/// (git-bug 4f065ab).
+pub(crate) fn host_aliases_hold(launched: &[HostAlias], now: Option<&[HostAlias]>) -> bool {
+    now == Some(launched)
+}
+
 /// Why a step Pod that `uses:` shared services may not start: its spec,
 /// with every placement layer applied, sets `hostNetwork: true`. The
 /// kubelet ignores `hostAliases` on such a Pod, so the Step would resolve
@@ -683,10 +693,10 @@ pub fn build_network_policy(
 mod tests {
     use super::{
         alias_shadowing, build_network_policy, build_service, build_service_pod,
-        consumers_of_service_selector, host_network_refusal, labelled_take, may_reach_service,
-        service_deleted_by_teardown, service_held, service_host_alias, service_object_names,
-        service_resource_name, service_unit_adoptable, services_of_pod_selector,
-        take_of_resource_name, teardown_labels, SERVICE_TAKE_LABEL,
+        consumers_of_service_selector, host_aliases_hold, host_network_refusal, labelled_take,
+        may_reach_service, service_deleted_by_teardown, service_held, service_host_alias,
+        service_object_names, service_resource_name, service_unit_adoptable,
+        services_of_pod_selector, take_of_resource_name, teardown_labels, SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
@@ -1483,6 +1493,25 @@ mod tests {
         );
         assert_eq!(placed(&[], &host_network), None);
         assert_eq!(placed(&["db"], &PlacementConfig::default()), None);
+    }
+
+    /// A step Pod keeps its hosts entries only when its Services, read
+    /// again after the Pod was created, give the same ones: a Service gone
+    /// or made again with another address in between fails the launch.
+    /// Kills: a Step created after a teardown, which had found no Step of
+    /// the Run, deleted its Service, so the Step's entry named an address
+    /// the cluster could give to another Run's Service (git-bug 4f065ab).
+    #[test]
+    fn a_step_keeps_its_hosts_entries_only_while_its_services_hold() {
+        let alias = |ip: &str| {
+            let mut svc = build_service("run-1", "db", 1, "ns", &[5432]);
+            svc.spec.as_mut().unwrap().cluster_ip = Some(ip.to_string());
+            service_host_alias("run-1", "ns", "db", Some(1), &[Some(&svc)]).unwrap()
+        };
+        let launched = vec![alias("10.0.0.1")];
+        assert!(host_aliases_hold(&launched, Some(&[alias("10.0.0.1")])));
+        assert!(!host_aliases_hold(&launched, Some(&[alias("10.0.0.2")])));
+        assert!(!host_aliases_hold(&launched, None));
     }
 
     /// A shared service whose hosts entry would name the host Scarab's own

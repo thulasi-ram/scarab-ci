@@ -80,6 +80,11 @@ release.yml uses that version's section as the GitHub Release text. See
   entries of such a Pod, so the Step resolved the service's name through the node's DNS, where
   no Service has it (4f065ab). Such a Step now fails with a configuration error that names the
   services and `hostNetwork`. Remove `hostNetwork` from the placement, or `uses:` from the Step.
+- **A Step created just as its Run's service was torn down no longer keeps a stale hosts entry.**
+  A Step's launch read its Services before creating its Pod, so a teardown in between, which
+  found no Step of the Run, could delete a Service whose address the new Pod then named (4f065ab).
+  The launch now reads the Services again once the Pod exists, and deletes the Pod and fails the
+  launch when an entry no longer holds.
 
 ### Bug Fixes
 
