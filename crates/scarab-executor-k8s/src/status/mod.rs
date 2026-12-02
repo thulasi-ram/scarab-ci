@@ -822,9 +822,20 @@ pub(crate) fn user_namespace_sandbox_failure(
 /// `pod`: it has its own user namespace, it is bound to a node (the kubelet
 /// creates the sandbox only then), and nothing else decided its state yet.
 pub(crate) fn may_have_user_namespace_sandbox_failure(pod: &Pod) -> bool {
-    has_own_user_namespace(pod)
-        && pod_scheduled_at(pod).is_some()
-        && pod_state(pod) == ExecState::Pending
+    has_own_user_namespace(pod) && is_bound(pod) && pod_state(pod) == ExecState::Pending
+}
+
+/// Whether `pod` is bound to a node: its `nodeName` is set, or its
+/// `PodScheduled` condition is `True` (with or without a transition time).
+fn is_bound(pod: &Pod) -> bool {
+    pod.spec.as_ref().is_some_and(|s| s.node_name.is_some())
+        || pod
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .into_iter()
+            .flatten()
+            .any(|c| c.type_ == "PodScheduled" && c.status == "True")
 }
 
 /// The hint for an image whose `USER` is a name.

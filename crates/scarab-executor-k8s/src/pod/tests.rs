@@ -1104,6 +1104,15 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
     neither.spec.as_mut().unwrap().containers = no_proc_mount.spec.clone().unwrap().containers;
     let mut host_users_true = made.clone();
     host_users_true.spec.as_mut().unwrap().host_users = Some(true);
+    // An API server may reset the field to its default instead of dropping it.
+    let mut proc_mount_default = made.clone();
+    for c in &mut proc_mount_default.spec.as_mut().unwrap().containers {
+        if let Some(sc) = c.security_context.as_mut() {
+            if sc.proc_mount.is_some() {
+                sc.proc_mount = Some("Default".into());
+            }
+        }
+    }
     for (pod, names) in [
         (&no_host_users, vec!["`hostUsers: false`"]),
         (&no_proc_mount, vec!["`procMount: Unmasked`"]),
@@ -1112,6 +1121,7 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
             vec!["`hostUsers: false`", "`procMount: Unmasked`"],
         ),
         (&host_users_true, vec!["`hostUsers: false`"]),
+        (&proc_mount_default, vec!["`procMount: Unmasked`"]),
     ] {
         let why = process_sandbox_dropped(pod).expect("refused");
         assert!(why.contains("scarab.build.processSandbox: false"), "{why}");
