@@ -396,12 +396,19 @@ impl<'a> Scheduler<'a> {
 
         // A Rerun advanced the Take: tear down every earlier Take's instance so
         // the fresh Take never shares state with it.
+        // A teardown that keeps the earlier Take's Service for one of its
+        // Steps still running owes a retry, which the drain makes once that
+        // Step is gone (git-bug 4f40f09).
         for r in &rows {
             if r.take < take && !r.status.is_terminal() {
-                if let Some(h) = &r.handle {
-                    self.executor
-                        .teardown_service(&ExecHandle(h.clone()))
-                        .await?;
+                if let Some(h) = self.service_unit(run, r) {
+                    if !self.executor.teardown_service(&h).await? {
+                        self.db
+                            .enqueue_outbox(&service_unit_teardown_intent(
+                                run, r.take, &r.name, now,
+                            ))
+                            .await?;
+                    }
                 }
                 self.db
                     .set_run_service(

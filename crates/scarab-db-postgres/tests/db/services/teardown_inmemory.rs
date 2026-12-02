@@ -450,3 +450,31 @@ async fn a_teardown_waits_for_a_unit_whose_handle_is_not_recorded_yet() {
     w.sched().reconcile_cancellations().await.unwrap();
     assert_eq!(w.pending_teardowns().await, 0, "retired after the wait");
 }
+
+/// A Rerun's pass tears down the earlier Take's `db` while a superseded
+/// Step of that Take may still run: the address is kept, and the pass owes
+/// a retry, which the drain makes once the Step is gone.
+/// Kills: a pass that ignored the kept address and marked the row torn
+/// down, so nothing removed Take 1's Service once its Step was gone.
+#[tokio::test]
+async fn a_reruns_kept_teardown_of_the_earlier_take_is_retried() {
+    let w = World::new();
+    w.create().await;
+    w.exec
+        .mark_service_ready(&FakeExecutor::service_handle("run-1", 1, "db"));
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_until(|| async { w.step("test").await.status == StepStatus::Running })
+        .await;
+    w.exec.hold_service_consumer("run-1", "db");
+    rerun_step(&*w.db, &*w.clock, &run_id(), &id("test"), None)
+        .await
+        .unwrap();
+    w.sched().reconcile_services(&run_id()).await.unwrap();
+    assert_eq!(w.exec.service_addresses("run-1", "db"), [1, 2]);
+    assert_eq!(w.pending_teardowns().await, 1, "Take 1's teardown is owed");
+
+    w.exec.release_service_consumer("run-1", "db");
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.exec.service_addresses("run-1", "db"), [2]);
+    assert_eq!(w.pending_teardowns().await, 0);
+}
