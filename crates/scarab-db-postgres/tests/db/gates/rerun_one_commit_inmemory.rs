@@ -1,0 +1,694 @@
+//! A Rerun, a Retry and a cancel are each one store commit, and every
+//! writer that ends a Run checks the Run's intervention count
+//! (git-bug 05a9dc5, 9e01721). Each test puts a second writer inside the
+//! first one's window between its reads and its commit, through the
+//! in-memory store's interleave hook, and checks that neither is lost.
+//!
+//! The plain Run: `build` → `test`; `test` uses the shared service `db`.
+
+use scarab_engine::ports::{ExecState, FailureClass};
+use scarab_engine::stores::*;
+use scarab_engine::{
+    cancel_run_request, reject_gate, rerun_step_widened, retry_step_widened, Attempt, AttemptId,
+    AttemptOutcome, Clock, Db, EventKind, EventPayload, Executor, FailureKind, RerunError, RunId,
+    RunStatus, Scheduler, StepId, StepSpec, StepStatus, Timestamp, EVENT_VERSION,
+};
+use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
+use serde_json::json;
+use std::sync::Arc;
+
+use StepStatus::{Failed, Pending, Succeeded};
+
+fn id(s: &str) -> StepId {
+    StepId(s.into())
+}
+
+fn run_id() -> RunId {
+    RunId("run-1".into())
+}
+
+fn spec_using(uses: &[&str]) -> StepSpec {
+    serde_json::from_value(json!({
+        "image": "busybox", "command": ["true"], "env": [], "uses": uses
+    }))
+    .unwrap()
+}
+
+fn failed() -> ExecState {
+    ExecState::Failed {
+        exit_code: Some(1),
+        class: FailureClass::Step,
+        cause: None,
+    }
+}
+
+struct World {
+    db: Arc<InMemoryDb>,
+    clock: Arc<FakeClock>,
+    exec: Arc<FakeExecutor>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self {
+            db: Arc::new(InMemoryDb::new()),
+            clock: Arc::new(FakeClock::new(1_000)),
+            exec: Arc::new(FakeExecutor::new()),
+        }
+    }
+
+    fn sched(&self) -> Scheduler<'_> {
+        Scheduler::new(
+            &*self.db as &dyn Db,
+            &*self.clock as &dyn Clock,
+            &*self.exec as &dyn Executor,
+            "drv",
+        )
+        .with_outbox_visibility_ms(0)
+    }
+
+    async fn tick(&self) {
+        self.sched().tick(&run_id()).await.unwrap();
+    }
+
+    async fn tick_to_end(&self) {
+        for _ in 0..20 {
+            if self.status().await.is_terminal() {
+                return;
+            }
+            self.tick().await;
+        }
+    }
+
+    async fn status(&self) -> RunStatus {
+        self.db.run_status(&run_id()).await.unwrap().unwrap()
+    }
+
+    async fn step(&self, step: &str) -> scarab_engine::StepRun {
+        self.db
+            .steps_of_run(&run_id())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step.0 == step)
+            .unwrap()
+    }
+
+    /// The shared services launched and not torn down since.
+    fn live_services(&self) -> Vec<String> {
+        let gone = self.exec.torn_down_services();
+        self.exec
+            .launched_services()
+            .into_iter()
+            .filter(|h| !gone.contains(h))
+            .collect()
+    }
+
+    fn ready(&self, take: i64) {
+        self.exec
+            .mark_service_ready(&FakeExecutor::service_handle("run-1", take, "db"));
+    }
+
+    /// Run `hook` at the start of the next call of `method`.
+    fn inside<F, Fut>(&self, method: &'static str, hook: F)
+    where
+        F: FnOnce(Arc<InMemoryDb>, Arc<FakeClock>, Arc<FakeExecutor>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let (d, c, e) = (self.db.clone(), self.clock.clone(), self.exec.clone());
+        self.db
+            .interleave_before_next(method, Box::new(move || Box::pin(hook(d, c, e))));
+    }
+
+    async fn rerun(&self, step: &str) -> Result<scarab_engine::RerunPlan, RerunError> {
+        rerun_step_widened(
+            &*self.db,
+            &*self.clock,
+            None,
+            &run_id(),
+            &id(step),
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn events_where(&self, f: fn(&EventPayload) -> bool) -> usize {
+        self.db
+            .events(&run_id())
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| f(&e.kind))
+            .count()
+    }
+
+    /// The plain Run created, with its IR (plus `extra` at the top level),
+    /// its Run started in the journal and Running.
+    async fn create(&self, extra: serde_json::Value) {
+        let mut ir = json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "build", "image": "busybox" },
+                { "id": "test", "image": "busybox", "needs": ["build"], "uses": ["db"] }
+            ],
+        });
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            ir[k] = v.clone();
+        }
+        self.create_with(ir, &["db"]).await;
+    }
+
+    /// A Run of `ir` (`build` → `test`, `test` using `test_uses`), started
+    /// and Running.
+    async fn create_with(&self, ir: serde_json::Value, test_uses: &[&str]) {
+        let run = run_id();
+        self.db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+        self.db.store_run_ir(&run, &ir).await.unwrap();
+        self.db
+            .create_step_run(
+                &run,
+                &id("build"),
+                Some(&spec_using(&[])),
+                &[],
+                Timestamp(0),
+            )
+            .await
+            .unwrap();
+        self.db
+            .create_step_run(
+                &run,
+                &id("test"),
+                Some(&spec_using(test_uses)),
+                &[id("build")],
+                Timestamp(0),
+            )
+            .await
+            .unwrap();
+        self.db
+            .append_event(&EventKind {
+                version: EVENT_VERSION,
+                run: run.clone(),
+                kind: EventPayload::RunTransitioned {
+                    from: RunStatus::Pending,
+                    to: RunStatus::Running,
+                },
+                at: Timestamp(0),
+            })
+            .await
+            .unwrap();
+        self.db.seed_run(&run, RunStatus::Running);
+    }
+
+    /// The plain Run ticked until `test` fails and the Run settles
+    /// `Failed`, its `db` (take 1) torn down.
+    async fn settled(&self) {
+        self.create(json!({})).await;
+        self.ready(1);
+        self.exec.script_outcome(ExecState::Succeeded);
+        self.exec.script_outcome(failed());
+        self.tick_to_end().await;
+        assert_eq!(self.status().await, RunStatus::Failed);
+        assert!(self.live_services().is_empty());
+    }
+
+    /// The plain Run still `Running` with every Step terminal (`build`
+    /// Succeeded, `test` Failed), its `db` (take 1) launched and Ready: the
+    /// next pass settles it.
+    async fn about_to_settle(&self) {
+        self.create(json!({})).await;
+        let run = run_id();
+        self.db
+            .record_step_transition(&run, &id("build"), Pending, Succeeded)
+            .await
+            .unwrap();
+        self.db
+            .record_step_transition(&run, &id("test"), Pending, Failed)
+            .await
+            .unwrap();
+        self.ready(1);
+        self.sched().reconcile_services(&run).await.unwrap();
+        self.sched().reconcile_services(&run).await.unwrap();
+        assert_eq!(self.live_services().len(), 1);
+    }
+}
+
+/// (i) A pass lands inside a Rerun of a settled Run, between the Rerun's
+/// reads and its commit. The Rerun plans again on the Run as the pass left
+/// it, its target runs, and the Run reaches a verdict.
+/// Kills: a Rerun that reopens the Run in one commit and re-arms its Steps
+/// in another, so a pass between them settles the Run again with `test`
+/// left Pending and nothing to pick it up (05a9dc5).
+#[tokio::test]
+async fn a_pass_inside_a_rerun_of_a_settled_run_never_loses_it() {
+    let w = World::new();
+    w.settled().await;
+    w.inside("commit_intervention", |d, c, e| async move {
+        Scheduler::new(&*d, &*c, &*e, "drv")
+            .tick(&run_id())
+            .await
+            .unwrap();
+    });
+    w.rerun("test").await.unwrap();
+    assert!(!w.db.interleave_armed(), "the pass ran inside the Rerun");
+    assert_eq!(w.status().await, RunStatus::Running);
+    assert_eq!(w.step("test").await.status, Pending);
+
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    assert_eq!(w.step("test").await.attempts.len(), 2, "test ran again");
+}
+
+/// (ii) A Rerun commits inside a settle, between the settle's reads and its
+/// commit. The settle loses and the Run goes on to run the Rerun's target.
+/// Kills: a settle that commits `Failed` over a Rerun it did not see.
+#[tokio::test]
+async fn a_rerun_inside_a_settle_keeps_the_run_going() {
+    let w = World::new();
+    w.about_to_settle().await;
+    w.inside("commit_run_transition", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the settle");
+    assert_eq!(w.status().await, RunStatus::Running);
+
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    assert_eq!(w.step("test").await.attempts.len(), 1, "test ran");
+}
+
+/// (iv) A settled Run's service teardown reads the Run as terminal, and a
+/// Rerun commits before it reads the services. The teardown leaves the
+/// Rerun's new Take alone, and the Run reaches a verdict on it.
+/// Kills: a teardown of every service the Run has, which tore down the
+/// Take the Rerun had just born.
+#[tokio::test]
+async fn a_teardown_racing_a_rerun_spares_the_new_take() {
+    let w = World::new();
+    w.settled().await;
+    w.inside("run_services", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
+            .await
+            .unwrap();
+    });
+    w.sched().reconcile_services(&run_id()).await.unwrap();
+    assert!(
+        !w.db.interleave_armed(),
+        "the Rerun ran inside the teardown"
+    );
+    let take_2 = FakeExecutor::service_handle("run-1", 2, "db").0;
+    assert!(!w.exec.torn_down_services().contains(&take_2));
+    let row =
+        w.db.run_services(&run_id())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.take == 2)
+            .expect("take 2 born");
+    assert!(!row.status.is_terminal(), "{row:?}");
+
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+}
+
+/// (v) A second Rerun commits inside the first. Each is its own Take
+/// boundary with its own service generation: two `RunRerunRequested`, and
+/// Takes 2 and 3.
+/// Kills: two Reruns that both planned Take 2, so the second boundary event
+/// had no generation of its own.
+#[tokio::test]
+async fn two_racing_reruns_open_two_takes() {
+    let w = World::new();
+    w.settled().await;
+    w.inside("commit_intervention", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
+            .await
+            .unwrap();
+    });
+    w.rerun("test").await.unwrap();
+    assert!(!w.db.interleave_armed(), "the second Rerun ran inside");
+    assert_eq!(
+        w.events_where(|k| matches!(k, EventPayload::RunRerunRequested { .. }))
+            .await,
+        2
+    );
+    let mut takes: Vec<i64> =
+        w.db.run_services(&run_id())
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.take)
+            .collect();
+    takes.sort();
+    assert_eq!(takes, vec![1, 2, 3]);
+
+    w.ready(3);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+}
+
+/// (vi) The Run settles inside a Retry of `test`, tearing down `db`. The
+/// Retry, which reads `db` up and planned on it, plans again, finds it torn
+/// down and is refused (409) with nothing written.
+/// Kills: a Retry that reopens the Run on a Take whose services the settle
+/// tore down, so `test` fails on a missing `db` instead of the person being
+/// told to Rerun.
+#[tokio::test]
+async fn a_retry_racing_a_settle_is_refused_when_its_take_is_torn_down() {
+    let w = World::new();
+    w.about_to_settle().await;
+    w.inside("commit_intervention", |d, c, e| async move {
+        Scheduler::new(&*d, &*c, &*e, "drv")
+            .tick(&run_id())
+            .await
+            .unwrap();
+    });
+    let res = retry_step_widened(&*w.db, &*w.clock, None, &run_id(), &id("test"), None, None).await;
+    assert!(!w.db.interleave_armed(), "the settle ran inside the Retry");
+    assert!(
+        matches!(&res, Err(RerunError::ServicesTornDown { step, .. }) if step.0 == "test"),
+        "{res:?}"
+    );
+    assert_eq!(w.status().await, RunStatus::Failed);
+    assert_eq!(w.step("test").await.status, Failed);
+    assert!(w.live_services().is_empty());
+    assert_eq!(
+        w.events_where(|k| matches!(k, EventPayload::StepRetryRequested { .. }))
+            .await,
+        0
+    );
+}
+
+/// (vii) An operator cancel commits inside a Rerun: the Rerun plans again
+/// on the cancelled Run, reopens it and its target runs on a new Take,
+/// which the cancel's service teardown leaves alone.
+/// Kills: a Rerun that re-arms `test` in a Run a cancel ended in between,
+/// leaving it Pending in a Cancelled Run.
+#[tokio::test]
+async fn a_cancel_inside_a_rerun_is_answered_by_the_rerun() {
+    let w = World::new();
+    w.about_to_settle().await;
+    w.inside("commit_intervention", |d, c, _| async move {
+        assert!(cancel_run_request(&*d, &*c, &run_id(), None, None)
+            .await
+            .unwrap());
+    });
+    w.rerun("test").await.unwrap();
+    assert!(!w.db.interleave_armed(), "the cancel ran inside the Rerun");
+    assert_eq!(w.status().await, RunStatus::Running);
+    assert_eq!(w.step("test").await.status, Pending);
+
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    let take_2 = FakeExecutor::service_handle("run-1", 2, "db").0;
+    assert!(w.exec.launched_services().contains(&take_2));
+}
+
+/// (vii) The other order: a Rerun commits inside an operator cancel. The
+/// cancel plans again and cancels the Steps the Rerun re-armed, so the
+/// Cancelled Run holds no Step that is still to run.
+/// Kills: a cancel that ends the Run over Steps a Rerun re-armed after
+/// the cancel read them.
+#[tokio::test]
+async fn a_rerun_inside_a_cancel_is_cancelled_with_it() {
+    let w = World::new();
+    w.about_to_settle().await;
+    w.inside("commit_intervention", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
+            .await
+            .unwrap();
+    });
+    assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
+        .await
+        .unwrap());
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the cancel");
+    assert_eq!(w.status().await, RunStatus::Cancelled);
+    for s in ["build", "test"] {
+        assert!(w.step(s).await.status.is_terminal(), "{s}");
+    }
+    w.tick().await;
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert!(w.live_services().is_empty(), "{:?}", w.live_services());
+}
+
+/// (viii) A Rerun commits inside a budget failure. The budget counts the
+/// new Take from the Rerun, so it is not spent, and the Run goes on.
+/// Kills: a budget failure that cancels the Steps and fails the Run over a
+/// Rerun it did not see, leaving the Rerun's target Pending in a Failed Run.
+#[tokio::test]
+async fn a_rerun_inside_a_budget_failure_keeps_the_run_going() {
+    let w = World::new();
+    w.create(json!({ "budget": 1 })).await;
+    let run = run_id();
+    w.db.record_step_transition(&run, &id("build"), Pending, Succeeded)
+        .await
+        .unwrap();
+    w.ready(1);
+    w.clock.advance(10_000);
+    w.inside("commit_intervention", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("build"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the budget");
+    assert_eq!(w.status().await, RunStatus::Running);
+    assert_eq!(
+        w.events_where(|k| matches!(k, EventPayload::RunBudgetExhausted { .. }))
+            .await,
+        0
+    );
+
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+}
+
+/// (viii) A Rerun commits inside a dead-letter: `test` lost its last
+/// Attempt with no verdict, and the settle that would dead-letter the Run
+/// loses to the Rerun of `test`. No `RunDeadLettered` is journalled, and
+/// the Run goes on.
+/// Kills: a `RunDeadLettered` journalled before the Run's commit, and a
+/// dead-letter committed over a Rerun it did not see.
+#[tokio::test]
+async fn a_rerun_inside_a_dead_letter_keeps_the_run_going() {
+    let w = World::new();
+    w.about_to_settle().await;
+    let (run, a1) = (run_id(), AttemptId("a1".into()));
+    w.db.record_attempt(
+        &run,
+        &id("test"),
+        &Attempt {
+            id: a1.clone(),
+            started_at: Timestamp(0),
+            failure: None,
+            failure_detail: None,
+            outcome: AttemptOutcome::Running,
+        },
+    )
+    .await
+    .unwrap();
+    w.db.set_attempt_failure(&run, &id("test"), &a1, FailureKind::Lost, None)
+        .await
+        .unwrap();
+    w.inside("commit_run_transition", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(
+        !w.db.interleave_armed(),
+        "the Rerun ran inside the dead-letter"
+    );
+    assert_eq!(w.status().await, RunStatus::Running);
+    assert_eq!(
+        w.events_where(|k| matches!(k, EventPayload::RunDeadLettered { .. }))
+            .await,
+        0
+    );
+
+    w.ready(2);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+}
+
+/// (ix) Admission read `test` re-armed with unchanged inputs and is about
+/// to skip it; a Rerun naming `test` commits first and clears its stored
+/// input signature. The skip must not land: `test` runs again.
+/// Kills: a skip decided on a stale signature, which marked the Rerun's
+/// own target Succeeded without running it.
+#[tokio::test]
+async fn a_stale_skip_never_skips_a_re_armed_target() {
+    let w = World::new();
+    w.create_with(
+        json!({
+            "ir_version": 2,
+            "steps": [
+                { "id": "build", "image": "busybox" },
+                { "id": "test", "image": "busybox", "needs": ["build"] }
+            ],
+        }),
+        &[],
+    )
+    .await;
+    w.exec.set_output("build", "o-build");
+    w.exec.set_output("test", "o-test");
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+
+    // A Rerun of `build`: `test` re-armed with it, its signature kept.
+    w.rerun("build").await.unwrap();
+    w.exec.script_outcome(ExecState::Succeeded);
+    for _ in 0..5 {
+        if w.step("build").await.status == Succeeded {
+            break;
+        }
+        w.tick().await;
+    }
+    assert_eq!(w.step("build").await.status, Succeeded);
+    assert_eq!(w.step("test").await.status, Pending);
+
+    w.inside("skip_unchanged_step", |d, c, _| async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None)
+            .await
+            .unwrap();
+    });
+    w.tick().await;
+    assert!(!w.db.interleave_armed(), "the Rerun ran inside the skip");
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_to_end().await;
+    assert_eq!(w.status().await, RunStatus::Succeeded);
+    assert_eq!(w.step("test").await.attempts.len(), 2, "test ran again");
+}
+
+// --- A Run with a Fork Run approval gate (9e01721) -------------------------
+//
+// `approve` (the gate) → `build` (uses `db`) → `test`, all done, take 1 of
+// `db` launched and Ready.
+
+async fn fork_run_released(w: &World) {
+    let run = run_id();
+    w.db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    w.db.store_run_ir(
+        &run,
+        &json!({
+            "ir_version": 2,
+            "services": [{ "name": "db", "image": "postgres:16" }],
+            "steps": [
+                { "id": "approve", "gate": "manual", "origin": [
+                    { "kind": "fork_run_approval_gate", "name": "n", "content_hash": "" }
+                ] },
+                { "id": "build", "image": "busybox", "needs": ["approve"], "uses": ["db"] },
+                { "id": "test", "image": "busybox", "needs": ["build"] }
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    for (s, needs, uses) in [
+        ("approve", vec![], vec![]),
+        ("build", vec![id("approve")], vec!["db"]),
+        ("test", vec![id("build")], vec![]),
+    ] {
+        let spec = (s != "approve").then(|| spec_using(&uses));
+        w.db.create_step_run(&run, &id(s), spec.as_ref(), &needs, Timestamp(0))
+            .await
+            .unwrap();
+    }
+    w.db.set_step_gate(&run, &id("approve"), "manual", None)
+        .await
+        .unwrap();
+    for s in ["approve", "build", "test"] {
+        w.db.record_step_transition(&run, &id(s), Pending, Succeeded)
+            .await
+            .unwrap();
+    }
+    w.db.seed_run(&run, RunStatus::Running);
+    w.ready(1);
+    w.sched().reconcile_services(&run).await.unwrap();
+    w.sched().reconcile_services(&run).await.unwrap();
+    assert_eq!(w.live_services().len(), 1);
+}
+
+/// (iii) A Rerun of `test` that fails partway writes nothing: the gate
+/// stays released and take 1 keeps serving it. A Rerun that lands re-arms
+/// the gate and births take 2 in the same commit, so the next reconcile
+/// tears take 1 down while the gate waits, and a reject of the gate leaves
+/// no service of the earlier Take live.
+/// Kills: a gate re-armed in one commit and the next Take born in another,
+/// so a crash between them left take 1, released under the earlier
+/// approval, running behind a gate that waits for a new one (9e01721).
+#[tokio::test]
+async fn a_failed_rerun_writes_nothing_and_a_re_armed_fork_gate_leaves_no_old_take_live() {
+    let w = World::new();
+    fork_run_released(&w).await;
+    let run = run_id();
+    let take_1 = FakeExecutor::service_handle("run-1", 1, "db").0;
+    let events = w.db.events(&run).await.unwrap().len();
+
+    w.db.fail_next_event_append(|p| matches!(p, EventPayload::RunRerunRequested { .. }));
+    assert!(w.rerun("test").await.is_err());
+    assert!(!w.db.event_append_failure_armed());
+    assert_eq!(w.db.events(&run).await.unwrap().len(), events);
+    assert_eq!(w.step("approve").await.status, Succeeded);
+    assert_eq!(w.db.run_services(&run).await.unwrap().len(), 1);
+    w.sched().reconcile_services(&run).await.unwrap();
+    assert_eq!(w.live_services(), vec![take_1.clone()]);
+
+    w.rerun("test").await.unwrap();
+    w.tick().await;
+    assert_eq!(w.step("approve").await.status, Pending);
+    assert!(w.live_services().is_empty(), "{:?}", w.live_services());
+
+    assert!(
+        reject_gate(&*w.db, &*w.clock, &run, &id("approve"), "amy", "no", None)
+            .await
+            .unwrap()
+    );
+    w.tick_to_end().await;
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.status().await, RunStatus::Failed);
+    assert!(w.live_services().is_empty(), "{:?}", w.live_services());
+}
+
+/// (iii) The crash the ticket names, at the point the old Rerun had it:
+/// after its reads, before its writes land. A gate that waits again has no
+/// service of the earlier Take live behind it.
+#[tokio::test]
+async fn a_rerun_that_stops_partway_never_leaves_an_old_take_behind_a_waiting_gate() {
+    let w = World::new();
+    fork_run_released(&w).await;
+    w.inside("commit_intervention", |_, _, _| async move {
+        panic!("the server stops here");
+    });
+    let (d, c) = (w.db.clone(), w.clock.clone());
+    let stopped = tokio::spawn(async move {
+        rerun_step_widened(&*d, &*c, None, &run_id(), &id("test"), None, None).await
+    })
+    .await;
+    assert!(stopped.is_err(), "the Rerun stopped partway");
+    w.sched().reconcile_services(&run_id()).await.unwrap();
+    if w.step("approve").await.status == Pending {
+        assert!(w.live_services().is_empty(), "{:?}", w.live_services());
+    }
+    assert_eq!(w.step("approve").await.status, Succeeded, "nothing landed");
+}

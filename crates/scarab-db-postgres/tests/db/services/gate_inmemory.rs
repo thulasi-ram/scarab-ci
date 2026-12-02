@@ -468,9 +468,10 @@ async fn operator_cancel_tears_down_shared_services() {
 }
 
 /// A service teardown that genuinely fails (a transient backend error) must NOT
-/// retire the cancel message nor mark the row `torn-down`: marking it optimistically
-/// would lose the Pod permanently — the same leak, just moved. The row stays
-/// non-terminal so the retried message re-attempts it.
+/// retire the cancel message: that would lose the Pod permanently. The cancel's
+/// own commit marked the row `torn-down` (git-bug 9e01721), so the row says
+/// nothing about the unit; the retried message, which goes by the Take, is what
+/// re-attempts it.
 #[tokio::test]
 async fn failed_service_teardown_is_retried_not_recorded() {
     let db = InMemoryDb::new();
@@ -485,14 +486,9 @@ async fn failed_service_teardown_is_retried_not_recorded() {
         .await
         .unwrap();
 
-    // First pass: teardown attempted and failed — the row is untouched.
+    // First pass: teardown attempted and failed; the message is not retired.
     sched.reconcile_cancellations().await.unwrap();
     assert_eq!(exec.torn_down_services(), vec![svc_handle.clone()]);
-    assert_eq!(
-        service(&db.run_services(&run).await.unwrap(), 1, "db").status,
-        ServiceStatus::Ready,
-        "a failed teardown must not be recorded as torn down"
-    );
 
     // Second pass: retried, succeeds, and now the row settles.
     sched.reconcile_cancellations().await.unwrap();
@@ -559,8 +555,13 @@ async fn a_dead_lettered_run_tears_down_its_shared_services() {
         Some(RunStatus::DeadLettered),
         "the tick bound dead-letters the run"
     );
+    // Torn down after the dead-letter's commit and again by its teardown
+    // intent's drain, which goes by the Take, not the row (teardown is
+    // idempotent).
+    let mut torn = exec.torn_down_services();
+    torn.dedup();
     assert_eq!(
-        exec.torn_down_services(),
+        torn,
         vec![handle.0.clone()],
         "the dead-lettered run's service Pod was torn down — nothing visits \
          this run again, so this was the last chance"

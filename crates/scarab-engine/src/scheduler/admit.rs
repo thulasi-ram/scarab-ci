@@ -83,8 +83,12 @@ impl<'a> Scheduler<'a> {
                     return Ok(()); // slot busy — wait for it to free
                 }
             }
-            self.transition_run(run, RunStatus::Pending, RunStatus::Running)
-                .await?;
+            if !self
+                .transition_run(run, RunStatus::Pending, RunStatus::Running)
+                .await?
+            {
+                return Ok(()); // a peer moved it first: the next pass decides
+            }
         }
 
         // Per-gate waits (slice b, criterion 3) — evaluated whether the run is
@@ -111,8 +115,12 @@ impl<'a> Scheduler<'a> {
             if only_gate_waits(self.db, run, &steps, &mut fork_gates).await? {
                 return Ok(());
             }
-            self.transition_run(run, RunStatus::Suspended, RunStatus::Running)
-                .await?;
+            if !self
+                .transition_run(run, RunStatus::Suspended, RunStatus::Running)
+                .await?
+            {
+                return Ok(()); // a peer moved it first: the next pass decides
+            }
         }
 
         // Opt-in run budget (ADR-0047): active time only — gate-suspended time
@@ -296,8 +304,8 @@ impl<'a> Scheduler<'a> {
                 let prev = self.db.step_input(run, &step.step).await?;
                 let unchanged =
                     signature_of.contains_key(&step.step) && prev.as_deref() == Some(cur.as_str());
-                if unchanged {
-                    self.skip_unchanged(run, &step.step).await?;
+                if let Some(prev) = prev.as_deref().filter(|_| unchanged) {
+                    self.skip_unchanged(leader, run, &step.step, prev).await?;
                 } else {
                     // Will run: record the input it consumes and promote, as one
                     // fenced commit. A lost CAS is benign, as in
@@ -387,6 +395,7 @@ impl<'a> Scheduler<'a> {
         }
         let now_steps = self.db.steps_of_run(run).await?;
         if only_gate_waits(self.db, run, &now_steps, &mut fork_gates).await? {
+            // Lost: a peer moved it first, and the next pass decides again.
             self.transition_run(run, RunStatus::Running, RunStatus::Suspended)
                 .await?;
         }

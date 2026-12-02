@@ -1,0 +1,235 @@
+//! The Postgres twin of `gates::rerun_one_commit_inmemory` (git-bug 05a9dc5,
+//! 9e01721): a Rerun and a settle racing on two connections, in each order,
+//! and a Rerun's commit beside a claim and a service birth with no deadlock.
+//! A third connection holds the run row so the two writers queue on it in a
+//! known order. Skipped when `SCARAB_TEST_DATABASE_URL` is unset.
+
+use crate::common::{blocked_count, fresh_db};
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
+use scarab_engine::{
+    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, Db, DbError, RunGuard,
+    RunId, RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp, SCHEDULER_LEASE,
+};
+use scarab_testkit::FakeClock;
+use sqlx::PgPool;
+use std::sync::Arc;
+
+fn run_id() -> RunId {
+    RunId("run-1".into())
+}
+
+fn id(s: &str) -> StepId {
+    StepId(s.into())
+}
+
+/// A Run still `Running` with every Step terminal: `build` Succeeded,
+/// `test` Failed. The next settle would end it `Failed`.
+async fn about_to_settle(db: &PostgresDb) -> RunGuard {
+    let run = run_id();
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    db.create_step_run(&run, &id("build"), None, &[], Timestamp(0))
+        .await
+        .unwrap();
+    db.create_step_run(&run, &id("test"), None, &[id("build")], Timestamp(0))
+        .await
+        .unwrap();
+    for (s, to) in [
+        ("build", StepStatus::Succeeded),
+        ("test", StepStatus::Failed),
+    ] {
+        db.record_step_transition(&run, &id(s), StepStatus::Pending, to)
+            .await
+            .unwrap();
+    }
+    db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+        .await
+        .unwrap();
+    db.run_guard(&run).await.unwrap().unwrap()
+}
+
+/// Wait until `n` backends of this database wait on a lock.
+async fn until_blocked(pool: &PgPool, n: i64) {
+    for _ in 0..200 {
+        if blocked_count(pool, "%").await >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("{n} backends did not block within 5 s");
+}
+
+/// A transaction on its own connection holding the run row.
+async fn hold_run_row(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM runs WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(&run_id().0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+async fn status_of(db: &PostgresDb, step: &str) -> StepStatus {
+    db.steps_of_run(&run_id())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step == id(step))
+        .unwrap()
+        .status
+}
+
+/// (i) A settle that read the Run before a Rerun commits first; the Rerun,
+/// which planned on the Run `Running`, finds it settled, plans again,
+/// reopens it and re-arms `test`.
+#[tokio::test]
+async fn a_settle_that_commits_first_makes_the_rerun_plan_again() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    let read = about_to_settle(&db).await;
+    let holder = hold_run_row(&tdb.pool).await;
+
+    let d = db.clone();
+    let settle = tokio::spawn(async move {
+        d.commit_run_transition(None, &run_id(), &read, RunStatus::Failed, &[], &[])
+            .await
+    });
+    until_blocked(&tdb.pool, 1).await;
+    let d = db.clone();
+    let rerun = tokio::spawn(async move {
+        rerun_step(&*d, &FakeClock::new(1_000), &run_id(), &id("test"), None).await
+    });
+    until_blocked(&tdb.pool, 2).await;
+    holder.rollback().await.unwrap();
+
+    settle.await.unwrap().expect("the settle was queued first");
+    rerun.await.unwrap().expect("the Rerun planned again");
+    let now = db.run_guard(&run_id()).await.unwrap().unwrap();
+    assert_eq!(
+        now,
+        RunGuard {
+            status: RunStatus::Running,
+            generation: 1,
+            rearm_seq: 1,
+        }
+    );
+    assert_eq!(status_of(&db, "test").await, StepStatus::Pending);
+    tdb.cleanup().await;
+}
+
+/// (ii) A Rerun commits first; the settle that read the Run before it
+/// loses on the intervention count, and the Run goes on.
+#[tokio::test]
+async fn a_rerun_that_commits_first_makes_the_settle_lose() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    let read = about_to_settle(&db).await;
+    let holder = hold_run_row(&tdb.pool).await;
+
+    let d = db.clone();
+    let rerun = tokio::spawn(async move {
+        rerun_step(&*d, &FakeClock::new(1_000), &run_id(), &id("test"), None).await
+    });
+    until_blocked(&tdb.pool, 1).await;
+    let d = db.clone();
+    let settle = tokio::spawn(async move {
+        d.commit_run_transition(None, &run_id(), &read, RunStatus::Failed, &[], &[])
+            .await
+    });
+    until_blocked(&tdb.pool, 2).await;
+    holder.rollback().await.unwrap();
+
+    rerun.await.unwrap().expect("the Rerun was queued first");
+    assert!(matches!(settle.await.unwrap(), Err(DbError::Conflict)));
+    assert_eq!(
+        db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Running)
+    );
+    assert_eq!(status_of(&db, "test").await, StepStatus::Pending);
+    tdb.cleanup().await;
+}
+
+fn launch(s: &StepRun) -> Result<StepLaunch, DbError> {
+    Ok(StepLaunch {
+        attempt: Attempt {
+            id: AttemptId(format!("a{}", s.attempts.len() + 1)),
+            started_at: Timestamp(1_000),
+            failure: None,
+            failure_detail: None,
+            outcome: AttemptOutcome::Running,
+        },
+        events: Vec::new(),
+        outbox: Vec::new(),
+    })
+}
+
+/// Lock order: a cancel's one commit (run row, then the Steps by id, then
+/// their Attempts), a leader's claim of the same Steps and a service birth
+/// on the same Run, all at once, many times. None deadlocks, and every
+/// cancel that lands leaves no Step of its Run still to run.
+#[tokio::test]
+async fn an_intervention_a_claim_and_a_birth_never_deadlock() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    db.migrate().await.unwrap();
+    let term = db
+        .lease(SCHEDULER_LEASE, "leader", 60_000)
+        .await
+        .unwrap()
+        .held_by(SCHEDULER_LEASE, "leader")
+        .expect("the lease is free");
+    let steps = ["s1", "s2", "s3", "s4", "s5", "s6"];
+    for round in 0..20 {
+        let run = RunId(format!("run-{round}"));
+        db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+        // Created in reverse id order, so the claim's row order is not the
+        // commit's.
+        for s in steps.iter().rev() {
+            db.create_step_run(&run, &id(s), None, &[], Timestamp(0))
+                .await
+                .unwrap();
+            db.record_step_transition(&run, &id(s), StepStatus::Pending, StepStatus::Ready)
+                .await
+                .unwrap();
+        }
+        db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+            .await
+            .unwrap();
+
+        let (d, r) = (db.clone(), run.clone());
+        let cancel = tokio::spawn(async move {
+            cancel_run_request(&*d, &FakeClock::new(1_000), &r, None, None).await
+        });
+        let (d, t) = (db.clone(), term.clone());
+        let claim =
+            tokio::spawn(async move { d.claim_ready_steps(&t, steps.len() as u32, &launch).await });
+        let (d, r) = (db.clone(), run.clone());
+        let birth =
+            tokio::spawn(
+                async move { d.create_run_service(None, &r, 1, "db", Timestamp(0)).await },
+            );
+        assert!(cancel.await.unwrap().expect("no deadlock"), "round {round}");
+        claim.await.unwrap().expect("no deadlock");
+        birth.await.unwrap().expect("no deadlock");
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Cancelled)
+        );
+        for s in db.steps_of_run(&run).await.unwrap() {
+            assert_eq!(s.status, StepStatus::Cancelled, "round {round}: {s:?}");
+        }
+    }
+    tdb.cleanup().await;
+}

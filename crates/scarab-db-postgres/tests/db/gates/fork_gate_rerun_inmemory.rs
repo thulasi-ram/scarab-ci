@@ -1089,20 +1089,12 @@ async fn a_pass_inside_a_rerun_never_skips_a_step_behind_the_re_armed_gate() {
     let run = RunId("run-1".into());
     seed_branches_in(&db, &run, [Succeeded, Succeeded, Pending, Failed]).await;
 
-    // The Rerun's first step transition re-arms the gate; the pass runs at
-    // the start of its next one, the re-arm of `lint`.
+    // The Rerun re-arms the gate and `lint` in one commit (05a9dc5); the
+    // pass runs between its reads and that commit.
     let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
     db.interleave_before_next(
-        "commit_step_transition",
-        Box::new(move || {
-            Box::pin(async move {
-                let pass_db = d.clone();
-                d.interleave_before_next(
-                    "commit_step_transition",
-                    Box::new(move || Box::pin(async move { tick(&pass_db, &c, &e, &r).await })),
-                );
-            })
-        }),
+        "commit_intervention",
+        Box::new(move || Box::pin(async move { tick(&d, &c, &e, &r).await })),
     );
     rerun_step_widened(&*db, &*clock, None, &run, &id("lint"), None, None)
         .await
@@ -1188,13 +1180,12 @@ async fn a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it() {
     );
 }
 
-/// The reported case: two Reruns of the failed `test` in a settled Run.
-/// The first re-arms the gate and reopens the Run; the second reads the
-/// Steps then, the gate `Pending` with no wait open, so it writes nothing
-/// for the gate. A pass between that read and the second Rerun's journal
-/// entry Skips the gate as no longer needed and settles the Run again. The
-/// second Rerun reopens it; `build` and `test` wait for the gate, which goes
-/// back to Pending, and run after its release.
+/// The reported case, two Reruns of the failed `test` in a settled Run, as
+/// it can interleave now that each Rerun is one commit (05a9dc5): the
+/// second commits between the first's reads and its commit, and a pass runs
+/// between the second's reads and its commit. The first plans again on the
+/// Run the second left and is refused, `build` re-armed in front of `test`.
+/// `build` and `test` wait for the gate and run after its release.
 /// Kills: a gate Skipped as no longer needed read as refused because a later
 /// Rerun named it without re-arming it, which Skipped `test` and ended the
 /// Run green without it (9f602b4).
@@ -1207,41 +1198,37 @@ async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
     seed_branches_in(&db, &run, [Succeeded, Succeeded, Failed, Succeeded]).await;
     db.seed_run(&run, RunStatus::Failed);
 
-    // The first Rerun's first step transition re-arms the gate; it then
-    // reopens the Run. At its next one (the re-arm of `build`) the second
-    // Rerun runs, and the pass runs when it journals its request.
+    // Each Rerun is one commit (05a9dc5). The second Rerun runs between the
+    // first one's reads and its commit, and the pass runs between the
+    // second one's reads and its commit: the first plans again on the Run
+    // the second left.
     let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
     db.interleave_before_next(
-        "commit_step_transition",
+        "commit_intervention",
         Box::new(move || {
             Box::pin(async move {
-                let d2 = d.clone();
+                let (pd, pc, pe, pr) = (d.clone(), c.clone(), e.clone(), r.clone());
                 d.interleave_before_next(
-                    "commit_step_transition",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            let (pd, pc, pe, pr) = (d2.clone(), c.clone(), e.clone(), r.clone());
-                            d2.interleave_before_next(
-                                "append_event",
-                                Box::new(move || {
-                                    Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })
-                                }),
-                            );
-                            rerun_step_widened(&*d2, &*c, None, &r, &id("test"), None, None)
-                                .await
-                                .unwrap();
-                        })
-                    }),
+                    "commit_intervention",
+                    Box::new(move || Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })),
                 );
+                rerun_step_widened(&*d, &*c, None, &r, &id("test"), None, None)
+                    .await
+                    .unwrap();
             })
         }),
     );
-    rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)
-        .await
-        .unwrap();
+    // The first plans again on the Run the second left, `build` re-armed in
+    // front of `test`, and is refused: `test` reruns once, as the second
+    // Rerun asked.
+    let first = rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None).await;
+    assert!(
+        matches!(first, Err(RerunError::DependencyNotSatisfied { .. })),
+        "{first:?}"
+    );
     assert!(!db.interleave_armed(), "the second Rerun and the pass ran");
     let after = statuses_branches(&db, &run).await;
-    assert_eq!(after, [Skipped, Pending, Pending, Succeeded], "{after:?}");
+    assert_eq!(after, [Pending, Pending, Pending, Succeeded], "{after:?}");
 
     tick(&db, &clock, &exec, &run).await;
     let waiting = statuses_branches(&db, &run).await;
@@ -1272,12 +1259,11 @@ async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
 
 /// Two Reruns of the failed `test` (a double click, or two people) in a Run
 /// kept `Running` by `other`, which is not behind the gate and waits for
-/// `db`. The first re-arms the gate. The second reads the Steps then: the
-/// gate `Pending` with no wait open, so it writes nothing for the gate. A
-/// pass between that read and the second Rerun's journal entry Skips the
-/// gate as no longer needed (`test` still Failed). The Reruns then re-arm
-/// `build` and `test`: they wait for the gate, which goes back to `Pending`,
-/// and run after its release.
+/// `db`. Each Rerun is one commit (05a9dc5): the second commits between the
+/// first's reads and its commit, and a pass runs between the second's reads
+/// and its commit. The first plans again on the Run the second left and is
+/// refused, `build` re-armed in front of `test`. `build` and `test` wait for
+/// the gate and run after its release.
 /// Kills: a gate Skipped as no longer needed read as refused because a later
 /// Rerun named it in its `invalidated` without re-arming it, which Skipped
 /// `test` and ended the Run green without it (9f602b4).
@@ -1337,41 +1323,37 @@ async fn a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target() 
             .map(|s| rows.iter().find(|r| r.step.0 == s).unwrap().status)
     };
 
-    // The first Rerun's first step transition re-arms the gate. At its next
-    // one (the re-arm of `build`) the second Rerun runs, and the pass runs
-    // when the second journals its request.
+    // Each Rerun is one commit (05a9dc5). The second Rerun runs between the
+    // first one's reads and its commit, and the pass runs between the
+    // second one's reads and its commit: the first plans again on the Run
+    // the second left.
     let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
     db.interleave_before_next(
-        "commit_step_transition",
+        "commit_intervention",
         Box::new(move || {
             Box::pin(async move {
-                let d2 = d.clone();
+                let (pd, pc, pe, pr) = (d.clone(), c.clone(), e.clone(), r.clone());
                 d.interleave_before_next(
-                    "commit_step_transition",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            let (pd, pc, pe, pr) = (d2.clone(), c.clone(), e.clone(), r.clone());
-                            d2.interleave_before_next(
-                                "append_event",
-                                Box::new(move || {
-                                    Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })
-                                }),
-                            );
-                            rerun_step_widened(&*d2, &*c, None, &r, &id("test"), None, None)
-                                .await
-                                .unwrap();
-                        })
-                    }),
+                    "commit_intervention",
+                    Box::new(move || Box::pin(async move { tick(&pd, &pc, &pe, &pr).await })),
                 );
+                rerun_step_widened(&*d, &*c, None, &r, &id("test"), None, None)
+                    .await
+                    .unwrap();
             })
         }),
     );
-    rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)
-        .await
-        .unwrap();
+    // The first plans again on the Run the second left, `build` re-armed in
+    // front of `test`, and is refused: `test` reruns once, as the second
+    // Rerun asked.
+    let first = rerun_step_widened(&*db, &*clock, None, &run, &id("test"), None, None).await;
+    assert!(
+        matches!(first, Err(RerunError::DependencyNotSatisfied { .. })),
+        "{first:?}"
+    );
     assert!(!db.interleave_armed(), "the second Rerun and the pass ran");
     let after = status_of(db.steps_of_run(&run).await.unwrap());
-    assert_eq!(after, [Skipped, Pending, Pending, Pending], "{after:?}");
+    assert_eq!(after, [Pending, Pending, Pending, Pending], "{after:?}");
 
     tick(&db, &clock, &exec, &run).await;
     let waiting = status_of(db.steps_of_run(&run).await.unwrap());
@@ -1461,11 +1443,11 @@ async fn a_retry_racing_the_teardown_fails_the_step_instead_of_waiting() {
     .unwrap();
     db.seed_run(&run, RunStatus::Failed);
 
-    // The Retry journals its request after its check; the settled Run's
-    // teardown pass runs at that point.
+    // The settled Run's teardown pass runs between the Retry's check and
+    // its commit.
     let (d, c, e, r) = (db.clone(), clock.clone(), exec.clone(), run.clone());
     db.interleave_before_next(
-        "append_event",
+        "commit_intervention",
         Box::new(move || Box::pin(async move { tick(&d, &c, &e, &r).await })),
     );
     retry_step_widened(&*db, &*clock, None, &run, &id("test"), None, None)

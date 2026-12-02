@@ -939,31 +939,6 @@ pub(super) async fn supersede_gate_attempt(
         .await
 }
 
-/// Stamp a cancelled gate's open wait `Cancelled`, so a gate cancelled while
-/// waiting never shows a forever-`running` Attempt. A no-op for a non-gate or
-/// a gate with no open wait. Call it AFTER the step's cancel CAS: it reads the
-/// Attempts fresh, so a wait minted concurrently (before the CAS — the mint
-/// holds the step row) is seen and closed, and one attempted after it finds
-/// the gate `Cancelled` and mints nothing.
-pub(super) async fn cancel_open_gate_attempt(
-    db: &dyn StepStore,
-    run: &RunId,
-    step: &StepRun,
-) -> Result<(), DbError> {
-    if !step.is_gate() {
-        return Ok(());
-    }
-    let attempts = db.attempts_of_step(run, &step.step).await?;
-    if let Some(a) = attempts
-        .last()
-        .filter(|a| a.outcome == AttemptOutcome::Running)
-    {
-        db.close_running_attempt(run, &step.step, &a.id, AttemptOutcome::Cancelled, None)
-            .await?;
-    }
-    Ok(())
-}
-
 /// The reason journalled on `StepSkipped` for a gate whose dependents have all
 /// finished, so its verdict can no longer change the Run (git-bug 2c37802).
 pub const GATE_NO_LONGER_NEEDED: &str = "no longer needed: every step that needs it has finished";
@@ -1368,6 +1343,15 @@ impl<'a> Scheduler<'a> {
                         Err(e) => return Err(e.into()),
                     }
                 }
+                // Back to `Pending` with no new intervention count on the
+                // Run (git-bug 05a9dc5), because the count already moved: the
+                // gate goes back only because a Rerun or Retry made one of its
+                // dependents not terminal, and that commit is what changed the
+                // count. A settle that read the Run before it loses on the
+                // count; one that read after it sees that dependent not
+                // terminal and does not settle. A Rerun or Retry that planned
+                // on the gate `Skipped` requires it `Skipped` in its own
+                // commit, and plans again.
                 StepStatus::Skipped if !all_finished => {
                     if events.is_none() {
                         events = Some(self.db.events(run).await?);

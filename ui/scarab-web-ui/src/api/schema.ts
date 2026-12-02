@@ -13905,7 +13905,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description run already terminal */
+            /** @description run already terminal, or the Run kept changing while cancelling (try again) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14633,7 +14633,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description target's dependencies have not succeeded, or the run's creation failed */
+            /** @description target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14780,7 +14780,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description step is not failed, or the run's creation failed */
+            /** @description step is not failed, the run's creation failed, or the Run kept changing while retrying (try again) */
             409: {
                 headers: {
                     [name: string]: unknown;

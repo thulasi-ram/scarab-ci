@@ -21,7 +21,8 @@ use crate::state::AppState;
 /// through untouched — the POST handlers return the **executed plan** as their
 /// `202` body, git-bug 4afaa3e). `404` for an unknown step; `409` when the
 /// request conflicts with the step's state (ADR-0056 amendment: rerunning a step
-/// whose dependency has not succeeded, or retrying a non-failed step). Generic
+/// whose dependency has not succeeded, or retrying a non-failed step), or the
+/// Run kept changing under every plan (git-bug 05a9dc5). Generic
 /// so the error mapping is never forked per handler.
 pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError> {
     match res {
@@ -35,7 +36,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             e @ (RerunError::CreationUnfinished
             | RerunError::Replaced(_)
             | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }),
+            | RerunError::ServicesTornDown { .. }
+            | RerunError::Contended),
         ) => Err(ApiError::Conflict(e.to_string())),
         // Gate-approval-only variants (never produced by rerun/retry); mapped to
         // 409 for exhaustiveness.
@@ -64,7 +66,7 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
     responses(
         (status = 202, description = "rerun accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "target's dependencies have not succeeded, or the run's creation failed")
+        (status = 409, description = "target's dependencies have not succeeded, the run's creation failed, or the Run kept changing while rerunning (try again)")
     )
 )]
 pub(crate) async fn rerun_step(
@@ -130,7 +132,7 @@ fn snapshot_oracle(st: &AppState) -> Option<Box<dyn scarab_engine::WorkspaceSnap
     responses(
         (status = 202, description = "retry accepted — the body is the EXECUTED plan", body = RerunPlanResponse),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "step is not failed, or the run's creation failed")
+        (status = 409, description = "step is not failed, the run's creation failed, or the Run kept changing while retrying (try again)")
     )
 )]
 pub(crate) async fn retry_step(
@@ -409,7 +411,7 @@ async fn current_snapshot_retention(
     responses(
         (status = 202, description = "cancellation recorded; Pods tear down asynchronously"),
         (status = 404, description = "no such run"),
-        (status = 409, description = "run already terminal")
+        (status = 409, description = "run already terminal, or the Run kept changing while cancelling (try again)")
     )
 )]
 pub(crate) async fn cancel_run(
@@ -438,6 +440,9 @@ pub(crate) async fn cancel_run(
             // Known run, nothing to cancel: already terminal.
             let _ = status;
             Ok(StatusCode::CONFLICT)
+        }
+        Err(e @ scarab_engine::SchedulerError::Contended(_)) => {
+            Err(ApiError::Conflict(e.to_string()))
         }
         Err(e) => Err(ApiError::BadRequest(e.to_string())),
     }

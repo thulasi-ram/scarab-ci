@@ -1,9 +1,10 @@
 //! Cancelling a Run and its steps: the operator's request, the teardown intents a
-//! cancel owes, and the scheduler's own cancel.
+//! cancel owes, the scheduler's own cancel, and the one commit every Run
+//! ending with its Steps cancelled makes.
 
-use super::gates::cancel_open_gate_attempt;
+use super::gates::open_gate_attempt;
 use super::rerun::in_flight_attempt;
-use super::run_status::commit_run_transition;
+use super::run_status::run_transition_writes;
 use super::services::current_service_take;
 use super::*;
 
@@ -13,6 +14,21 @@ use super::*;
 /// (SIGTERM + grace — the executor's `cancel`) and a [`CANCEL_SERVICES`] for the
 /// Run's shared services. Returns `Ok(false)` when the run is unknown or
 /// already terminal (nothing to do).
+///
+/// The request, every Step's `→ Cancelled`, the Run's `→ Cancelled` and
+/// every teardown intent are ONE commit ([`RunStore::commit_intervention`],
+/// git-bug 05a9dc5), against the Run as this read it: a Rerun or a settle
+/// that commits in between makes it plan again on the Run as it is now.
+/// Each intent names exactly what its transition stops (red team R2-E1):
+/// each Step's `→ Cancelled` carries the [`CANCEL_ATTEMPT`] of the in-flight
+/// Attempt it stamps `Cancelled`, the Run's the [`CANCEL_SERVICES`] of its
+/// shared services through the newest Take this read saw. No Step goes
+/// `Cancelled` without its intent (review MED1), and no intent exists
+/// without its transition. The request (ADR-0054 attribution) carries the
+/// acting principal and tells an operator cancel apart from the system's
+/// concurrency auto-cancel ([`Scheduler::cancel_run`]), which journals none.
+///
+/// [`RunStore::commit_intervention`]: crate::stores::RunStore::commit_intervention
 pub async fn cancel_run_request(
     db: &dyn Db,
     clock: &dyn Clock,
@@ -20,57 +36,120 @@ pub async fn cancel_run_request(
     by: Option<String>,
     via: Option<DelegationTrail>,
 ) -> Result<bool, SchedulerError> {
-    let Some(current) = db.run_status(run).await? else {
-        return Ok(false);
+    for _ in 0..REPLAN_LIMIT {
+        let Some(guard) = db.run_guard(run).await? else {
+            return Ok(false);
+        };
+        if guard.status.is_terminal() {
+            return Ok(false);
+        }
+        let now = clock.now().await;
+        let steps = db.steps_of_run(run).await?;
+        let through = current_service_take(&db.run_services(run).await?);
+        let request = EventPayload::RunCancelRequested {
+            by: by.clone(),
+            via: via.clone(),
+        };
+        let mut writes = vec![InterventionWrite::Journal(event(run, request, now))];
+        writes.extend(steps.iter().flat_map(|s| cancel_step_writes(run, s, now)));
+        writes.push(end_run_write(
+            run,
+            &guard,
+            RunStatus::Cancelled,
+            now,
+            Vec::new(),
+            Some(through),
+        ));
+        let intervention = RunIntervention {
+            run: run.clone(),
+            guard,
+            at: now,
+            writes,
+        };
+        if won(db.commit_intervention(None, &intervention).await)? {
+            if let Some((group, _)) = db.run_concurrency(run).await? {
+                db.release_slot(&group, run).await?;
+            }
+            return Ok(true);
+        }
+    }
+    Err(SchedulerError::Contended(run.clone()))
+}
+
+/// The writes that cancel `step` in a Run being ended, as it was read
+/// (git-bug 586187a): its `→ Cancelled` on the Attempt it was read on
+/// ([`AttemptFrontier`] at run grain, red team R2-E3: status alone is
+/// ABA-blind), its in-flight Attempt stamped `Cancelled` with that
+/// Attempt's [`CANCEL_ATTEMPT`], and a gate's open wait closed `Cancelled`,
+/// so a gate cancelled while waiting never shows a forever-`running`
+/// Attempt. None for a Step already terminal.
+///
+/// Only a `Running` step has a live Pod; cancelling tears that Pod down, and
+/// the backend then reports the dying Pod `Lost`. Without a recorded
+/// terminal outcome that self-inflicted `Lost` would settle onto the attempt
+/// row as `failed`/`lost` and render an intentionally-cancelled attempt as a
+/// failure. No extra event: the `StepTransitioned`→Cancelled and the Run's
+/// `RunTransitioned` record the boundary in the immutable log.
+fn cancel_step_writes(run: &RunId, step: &StepRun, now: Timestamp) -> Vec<InterventionWrite> {
+    if step.status.is_terminal() {
+        return Vec::new();
+    }
+    let live = in_flight_attempt(step).filter(|_| step.status == StepStatus::Running);
+    let change = StepChange {
+        step: step.step.clone(),
+        from: step.status,
+        to: StepStatus::Cancelled,
+        frontier: step.attempts.last().map(|a| a.id.clone()),
+        stamp: live.map(|a| {
+            (
+                a.id.clone(),
+                AttemptStamp::Outcome(AttemptOutcome::Cancelled),
+            )
+        }),
+        events: vec![event(
+            run,
+            EventPayload::StepTransitioned {
+                step: step.step.clone(),
+                from: step.status,
+                to: StepStatus::Cancelled,
+            },
+            now,
+        )],
+        outbox: live
+            .map(|a| cancel_attempt_intent(run, &step.step, &a.id, now))
+            .into_iter()
+            .collect(),
     };
-    if current.is_terminal() {
-        return Ok(false);
+    let mut writes = vec![InterventionWrite::Step(change)];
+    if let Some(wait) = open_gate_attempt(step).filter(|_| step.status == StepStatus::Pending) {
+        writes.push(InterventionWrite::CloseWait {
+            step: step.step.clone(),
+            attempt: wait.id.clone(),
+            outcome: AttemptOutcome::Cancelled,
+            event: None,
+        });
     }
-    let now = clock.now().await;
-    // Every teardown intent — processed by the driver, which owns the
-    // executor — rides IN THE SAME COMMIT as the transition it guards (red
-    // team A3), and names exactly what that transition stops (red team
-    // R2-E1): each Step's `→ Cancelled` carries the [`CANCEL_ATTEMPT`] of the
-    // in-flight Attempt it stamps `Cancelled` ([`cancel_step`]), the Run's
-    // `→ Cancelled` the [`CANCEL_SERVICES`] of its shared services. An intent is
-    // what gets a cancelled Step's unit torn down (git-bug f22056d), so no
-    // Step may go `Cancelled` without its own (review MED1); nor may
-    // one exist without its transition (a cancel that then failed must not
-    // tear down a live attempt of a Run that was never cancelled).
-    //
-    // Attribution (ADR-0054): record the operator's cancel request FIRST, so an
-    // operator cancel carries the acting principal and is distinguishable in the
-    // durable log from the system's concurrency auto-cancel (which drives the
-    // internal `Scheduler::cancel_run` and emits no request event).
-    db.append_event(&EventKind {
-        version: EVENT_VERSION,
-        run: run.clone(),
-        kind: EventPayload::RunCancelRequested { by, via },
-        at: now,
-    })
-    .await?;
-    for step in db.steps_of_run(run).await? {
-        cancel_step(db, run, step, now).await?;
-    }
-    match commit_run_transition(
-        db,
-        None,
-        run,
-        current,
-        RunStatus::Cancelled,
-        now,
-        true,
-        &[cancel_services_intent(db, run, now).await?],
-    )
-    .await
-    {
-        Ok(()) | Err(DbError::Conflict) => {}
-        Err(e) => return Err(e.into()),
-    }
-    if let Some((group, _)) = db.run_concurrency(run).await? {
-        db.release_slot(&group, run).await?;
-    }
-    Ok(true)
+    writes
+}
+
+/// The Run's own write in an intervention that ends it: `guard.status →
+/// to`, with `journal` ahead of its `RunTransitioned`, the status post, and
+/// (`services_through`) the [`CANCEL_SERVICES`] of its shared services
+/// through that Take.
+fn end_run_write(
+    run: &RunId,
+    guard: &RunGuard,
+    to: RunStatus,
+    now: Timestamp,
+    journal: Vec<EventKind>,
+    services_through: Option<i64>,
+) -> InterventionWrite {
+    let intents: Vec<OutboxMessage> = services_through
+        .map(|t| cancel_services_intent(run, t, now))
+        .into_iter()
+        .collect();
+    let (events, outbox) = run_transition_writes(run, guard, to, now, true, &intents, journal);
+    InterventionWrite::Run { to, events, outbox }
 }
 
 /// Whether the Run's latest operator cancel request still stands: no rerun
@@ -120,31 +199,27 @@ pub(super) fn cancel_attempt_intent(
     }
 }
 
-/// The [`CANCEL_SERVICES`] intent of a Run's `→ Cancelled` commit: tear down its
+/// The [`CANCEL_SERVICES`] intent of a Run's ending commit: tear down its
 /// shared services (ADR-0058), which no Attempt names. It names no step
 /// unit and the drain touches none.
 ///
-/// It names the newest service Take the cancel stops (`through_take`, git-bug
-/// 8335544), the services twin of an attempt-scoped intent: a cancel whose
-/// services teardown is still pending when the Run is rerun must not tear
-/// down the rerun's fresh Take — the drain spares every later Take while the
-/// Run is live again.
+/// It names the newest service Take the ending stops (`through_take`,
+/// git-bug 8335544), the services twin of an attempt-scoped intent: a
+/// Rerun after the Run ended births a later Take, which the drain never
+/// touches. A Take born after the ending read the services came with an
+/// intervention, which made the ending's commit a `Conflict`, so every Take
+/// the commit retired is at most `through_take`.
 ///
 /// Its key needs no determinism — it rides the Run's status CAS, which one
-/// writer wins, so it lands exactly once per cancel — but it must be unique
-/// per cancel: a deterministic per-run (or per-generation) key collided with
+/// writer wins, so it lands exactly once per ending — but it must be unique
+/// per ending: a deterministic per-run (or per-generation) key collided with
 /// an earlier cancel's dispatched row and silently wrote nothing (red team
 /// A1, R2-E8). A per-call random nonce never does.
-async fn cancel_services_intent(
-    db: &dyn Db,
+pub(super) fn cancel_services_intent(
     run: &RunId,
+    through_take: i64,
     now: Timestamp,
-) -> Result<OutboxMessage, DbError> {
-    let through_take = current_service_take(&db.run_services(run).await?);
-    Ok(cancel_services_intent_through(run, through_take, now))
-}
-
-fn cancel_services_intent_through(run: &RunId, through_take: i64, now: Timestamp) -> OutboxMessage {
+) -> OutboxMessage {
     use std::hash::{BuildHasher, Hasher};
     // `RandomState` is seeded randomly per process and advanced per
     // instance: a dependency-free nonce.
@@ -160,120 +235,60 @@ fn cancel_services_intent_through(run: &RunId, through_take: i64, now: Timestamp
     }
 }
 
-/// Drive one step of a Run being cancelled to `Cancelled`, in ONE commit
-/// with its in-flight attempt stamped `Cancelled` and that attempt's
-/// [`CANCEL_ATTEMPT`] (git-bug 586187a). A step already terminal is left
-/// alone.
-///
-/// Only a `Running` step has a live Pod / frontier attempt; cancelling tears
-/// that Pod down, and the backend then reports the dying Pod `Lost`. Without
-/// a recorded terminal outcome that self-inflicted `Lost` would settle onto
-/// the attempt row as `failed`/`lost` and render an intentionally-cancelled
-/// attempt as a failure. No extra event: the `StepTransitioned`→Cancelled and
-/// the Run's `RunTransitioned`→Cancelled record the boundary in the immutable
-/// log.
-///
-/// The CAS also requires the `Running` step still to be on the attempt this
-/// read saw ([`AttemptFrontier`], red team R2-E3): status alone is ABA-blind
-/// — a step cancelled, rerun and claimed again between the read and the
-/// commit is `Running` once more, on a NEW attempt this cancel would leave
-/// running, unstamped and owned by nothing.
-///
-/// A CAS that conflicts is re-read and retried from the step's LIVE status
-/// and attempt until the step is terminal (red team A5): a step claimed
-/// between the snapshot and the CAS (`Pending`/`Ready` → `Running`) was
-/// skipped before, left `Running` inside a `Cancelled` Run — half-cancelled
-/// limbo, its Pod alive and owned by nothing. Each
-/// competing write moves the step forward toward a terminal sink, so this
-/// converges in a couple of passes; the bound only guards a pathological
-/// write storm.
-async fn cancel_step(
-    db: &dyn Db,
-    run: &RunId,
-    mut step: StepRun,
-    now: Timestamp,
-) -> Result<(), DbError> {
-    for _ in 0..8 {
-        if step.status.is_terminal() {
-            return Ok(());
-        }
-        let cancelled = AttemptStamp::Outcome(AttemptOutcome::Cancelled);
-        let (frontier, live) = match step.status {
-            StepStatus::Running => (
-                AttemptFrontier::Is(step.attempts.last().map(|a| &a.id)),
-                in_flight_attempt(&step),
-            ),
-            _ => (AttemptFrontier::Any, None),
-        };
-        let intent: Vec<OutboxMessage> = live
-            .map(|a| cancel_attempt_intent(run, &step.step, &a.id, now))
-            .into_iter()
-            .collect();
-        let transitioned = event(
-            run,
-            EventPayload::StepTransitioned {
-                step: step.step.clone(),
-                from: step.status,
-                to: StepStatus::Cancelled,
-            },
-            now,
-        );
-        match db
-            .commit_step_transition(
-                run,
-                &step.step,
-                step.status,
-                StepStatus::Cancelled,
-                frontier,
-                live.map(|a| (&a.id, &cancelled)),
-                std::slice::from_ref(&transitioned),
-                &intent,
-            )
-            .await
-        {
-            Ok(()) => {
-                // A gate cancelled mid-wait: its open Attempt is cancelled too.
-                return cancel_open_gate_attempt(db, run, &step).await;
-            }
-            Err(DbError::Conflict) => {
-                let live = db.steps_of_run(run).await?;
-                match live.into_iter().find(|s| s.step == step.step) {
-                    Some(s) => step = s,
-                    None => return Ok(()),
-                }
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
 impl<'a> Scheduler<'a> {
-    /// Cancel every non-terminal step of `run`: ask its in-flight unit to
-    /// stop (best-effort — SIGTERM + grace via the backend), then
-    /// [`cancel_step`], whose one commit carries the step transition, the
-    /// attempt's `Cancelled` stamp and its [`CANCEL_ATTEMPT`], and closes a
-    /// gate's open Attempt. The intent re-cancels until the unit is gone, so
-    /// an inline cancel that fails is retried there. Shared by every path
-    /// that cancels a Run's steps: an operator or concurrency cancel, budget
-    /// exhaustion, and dead-lettering (git-bug e25c3b5).
-    pub(super) async fn cancel_live_steps(
+    /// End `run` in `to` with every one of `steps` that is not terminal
+    /// cancelled, as ONE commit against `guard`, the Run as the caller read
+    /// it before deciding (git-bug 05a9dc5): `journal` (the reason) rides the
+    /// Run's `→ to`, and the commit marks the Run's services torn down. `true`
+    /// when this call ended the Run; `false` when the Run changed since
+    /// `guard` was read, nothing written, and the caller decides again.
+    ///
+    /// Only after a win does it ask each cancelled unit to stop and tear
+    /// down the services ([`after_run_ended`](Self::after_run_ended)); the
+    /// intents in the commit retry both until each unit is gone. Shared by
+    /// every path that ends a Run with its Steps: the concurrency cancel,
+    /// budget exhaustion and dead-lettering (git-bug e25c3b5).
+    pub(super) async fn end_run_with_steps(
         &self,
         run: &RunId,
+        guard: &RunGuard,
+        steps: &[StepRun],
+        to: RunStatus,
+        journal: Vec<EventKind>,
         now: Timestamp,
-    ) -> Result<(), SchedulerError> {
-        for step in self.db.steps_of_run(run).await? {
-            if step.status.is_terminal() {
-                continue;
-            }
-            if let Some(attempt) = in_flight_attempt(&step) {
-                if let Some(h) = self.db.attempt_handle(run, &step.step, &attempt.id).await? {
+    ) -> Result<bool, SchedulerError> {
+        let services = self.db.run_services(run).await?;
+        // A cancel always writes its services intent, as it always has; an
+        // ending of a Run with no services writes none.
+        let through = (to == RunStatus::Cancelled || !services.is_empty())
+            .then(|| current_service_take(&services));
+        let mut writes: Vec<InterventionWrite> = steps
+            .iter()
+            .flat_map(|s| cancel_step_writes(run, s, now))
+            .collect();
+        writes.push(end_run_write(run, guard, to, now, journal, through));
+        let intervention = RunIntervention {
+            run: run.clone(),
+            guard: *guard,
+            at: now,
+            writes,
+        };
+        if !won(self
+            .db
+            .commit_intervention(self.leader.as_ref(), &intervention)
+            .await)?
+        {
+            return Ok(false);
+        }
+        for step in steps.iter().filter(|s| s.status == StepStatus::Running) {
+            if let Some(attempt) = in_flight_attempt(step) {
+                if let Ok(Some(h)) = self.db.attempt_handle(run, &step.step, &attempt.id).await {
                     let _ = self.executor.cancel(&ExecHandle(h)).await;
                 }
             }
-            cancel_step(self.db, run, step, now).await?;
         }
-        Ok(())
+        self.after_run_ended(run, through).await?;
+        Ok(true)
     }
 
     /// Cancel `run` because `by` started (newest-wins, or a
@@ -295,46 +310,33 @@ impl<'a> Scheduler<'a> {
     /// kill) is the executor's job on the k8s-live path; the durable terminal
     /// state recorded here is the guarantee the control plane owns.
     ///
-    /// `true` when this call moved the run to `Cancelled`; `false` when it
-    /// had already ended or a peer moved it first. The teardown runs either
-    /// way.
+    /// The same commit an operator cancel makes (review fit-F3), without
+    /// its request event, and never a supersession: a cancel is not a
+    /// Superseded attempt (CONTEXT.md). `true` when this call moved the run
+    /// to `Cancelled`; `false` when it had already ended, or kept changing
+    /// under each plan. Nothing is torn down unless this call ended it.
     pub async fn cancel_run(&self, run: &RunId) -> Result<bool, SchedulerError> {
-        // The same teardown an operator cancel leaves (review fit-F3), never
-        // a supersession: a cancel is not a Superseded attempt (CONTEXT.md).
-        // Each step's commit carries the [`CANCEL_ATTEMPT`] of the attempt it
-        // stamps, the Run's the [`CANCEL_SERVICES`] of its shared services
-        // ([`cancel_run_request`] says why). The best-effort cancel below
-        // only ASKS each unit to stop; an intent re-cancels until its unit is
-        // GONE (git-bug f22056d) — so an inline cancel that fails is retried
-        // there (red team R2-E2b).
-        let now = self.clock.now().await;
-        self.cancel_live_steps(run, now).await?;
-        let mut cancelled = false;
-        if let Some(current) = self.db.run_status(run).await? {
-            if !current.is_terminal() {
-                match commit_run_transition(
-                    self.db,
-                    self.leader.as_ref(),
-                    run,
-                    current,
-                    RunStatus::Cancelled,
-                    now,
-                    true,
-                    &[cancel_services_intent(self.db, run, now).await?],
-                )
-                .await
-                {
-                    Ok(()) => cancelled = true,
-                    Err(DbError::Conflict) => {}
-                    Err(e) => return Err(e.into()),
-                }
+        for _ in 0..REPLAN_LIMIT {
+            let Some(guard) = self.db.run_guard(run).await? else {
+                break;
+            };
+            if guard.status.is_terminal() {
+                break;
+            }
+            let now = self.clock.now().await;
+            let steps = self.db.steps_of_run(run).await?;
+            if self
+                .end_run_with_steps(run, &guard, &steps, RunStatus::Cancelled, Vec::new(), now)
+                .await?
+            {
+                return Ok(true);
             }
         }
-        // Tear down shared services (ADR-0058) on cancel too.
-        self.teardown_services(run).await?;
+        // A run that ended by another writer holds no slot it may keep:
+        // `release_slot` frees only the slot of a settled run.
         if let Some((group, _)) = self.db.run_concurrency(run).await? {
             self.db.release_slot(&group, run).await?;
         }
-        Ok(cancelled)
+        Ok(false)
     }
 }

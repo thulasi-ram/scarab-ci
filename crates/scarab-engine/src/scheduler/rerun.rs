@@ -1,9 +1,7 @@
 //! Rerun and Retry: planning which steps a request re-arms, and committing the re-arm.
 
-use super::gates::{
-    fork_run_approval_gate_ids, open_gate_attempt, supersede_gate_attempt, NeedsGraph,
-};
-use super::run_status::{ensure_creation_finished, reopen};
+use super::gates::{fork_run_approval_gate_ids, open_gate_attempt, NeedsGraph};
+use super::run_status::{ensure_creation_finished, run_transition_writes};
 use super::*;
 
 /// One expired input on a rerun: the Workspace Snapshot `consumer` would have
@@ -578,114 +576,319 @@ pub async fn rerun_step_widened(
     via: Option<DelegationTrail>,
 ) -> Result<RerunPlan, RerunError> {
     ensure_creation_finished(db, run).await?;
-    let steps = db.steps_of_run(run).await?;
-    let Some(target_step) = steps.iter().find(|s| &s.step == target) else {
-        return Err(RerunError::StepNotFound(target.clone()));
+    let ask = Intervention {
+        db,
+        clock,
+        snapshots,
+        run,
+        target,
+        by: by.as_deref(),
+        via: via.as_ref(),
     };
-    // Rerun validation (ADR-0056 amendment): a prerequisite that FAILED blocks
-    // the rerun — the pipeline has a real upstream failure, so the user should
-    // rerun/retry THAT, not this. A prerequisite that Succeeded OR was Skipped
-    // does not block (a skipped upstream is a resolved, non-failing outcome; the
-    // rerun replays and re-skips as needed). The gate never inspects the
-    // target's own status.
-    if let Some(blocker) = blocking_dep(target_step, &steps) {
-        return Err(RerunError::DependencyNotSatisfied {
-            step: target.clone(),
-            blocker,
-        });
-    }
-    // ADR-0086 §9: the Run's Fork Run approval gates; empty for a Run
-    // without one, which reruns exactly as before.
-    let fork_gates: Vec<StepId> = match db.run_ir(run).await? {
-        Some(ir) => fork_run_approval_gate_ids(&ir),
-        None => Vec::new(),
-    };
-    if !fork_gates.is_empty() && when_excluded(&db.events(run).await?).contains(target) {
-        return Err(RerunError::WhenExcluded(target.clone()));
-    }
-    let plan = plan_rerun_over(db, snapshots, run, target, &steps, true).await?;
-
-    // The Take boundary (ADR-0056): record the human intervention FIRST, so a
-    // Take view — a pure event-log replay up to this event — sees the run
-    // exactly as it stood when the button was pressed. Carries the resolved
-    // invalidation set (deterministic record), the widened subset (ADR-0061 s5)
-    // and the acting principal.
-    let now = clock.now().await;
-    db.append_event(&EventKind {
-        version: EVENT_VERSION,
-        run: run.clone(),
-        kind: EventPayload::RunRerunRequested {
-            target: target.clone(),
-            invalidated: plan.invalidated.clone(),
-            by: by.clone(),
-            widened: plan.widened.clone(),
-            via: via.clone(),
-        },
-        at: now,
-    })
-    .await?;
-
-    // Each resolved Fork Run approval gate (ADR-0086 §9) the Rerun re-arms
-    // goes back to `Pending` before the new Take's shared services are born,
-    // so it holds them from their birth: no service of the new Take launches
-    // on the old Take's release. The rest of the set is re-armed below, from
-    // a fresh read of the Steps. Only those gates: a Run without one writes
-    // exactly the events it did before.
-    let resolved_gates: Vec<&StepRun> = steps
-        .iter()
-        .filter(|s| {
-            fork_gates.contains(&s.step)
-                && s.status.is_terminal()
-                && plan.invalidated.contains(&s.step)
-        })
-        .collect();
-    for s in &resolved_gates {
-        match commit_rearm(db, clock, run, target, s, by.as_deref(), via.as_ref()).await {
-            Ok(()) => {}
-            Err(DbError::Conflict) => {
-                rearm_raced_step(db, clock, run, target, &s.step, by.as_deref(), via.as_ref())
-                    .await?
-            }
+    // Read the guard, plan, commit; a commit that finds the Run changed
+    // since the guard was read plans again on the Run as it is now
+    // (git-bug 05a9dc5). The executed plan is the winning one.
+    for _ in 0..REPLAN_LIMIT {
+        let (plan, intervention) = ask.plan_rerun().await?;
+        match db.commit_intervention(None, &intervention).await {
+            Ok(()) => return Ok(plan),
+            Err(DbError::Conflict) => continue,
             Err(e) => return Err(e.into()),
         }
     }
-    let steps = if resolved_gates.is_empty() {
-        steps
-    } else {
-        db.steps_of_run(run).await?
-    };
+    Err(RerunError::Contended)
+}
 
-    // Fresh service instance per Take (ADR-0058): a Rerun opens a new Take, so
-    // birth a new generation of every shared service keyed by the new take. The
-    // prior Take's instances are torn down by `reconcile_services`, and the new
-    // instances start empty — a Rerun never sees the prior Take's writes. Only
-    // the birth (durable intent) happens here; launch/teardown ride the executor
-    // in the scheduler's service reconcile. (A Retry stays in-Take, so it does
-    // NOT bump the service generation — see `retry_step`.)
-    //
-    // In a Run with a Fork Run approval gate, only a Rerun whose new
-    // generation has a Step to serve births one (ADR-0086 §9): the gate
-    // holds the new generation until its next release, so a plan that
-    // re-arms no gate would launch it on the previous Take's release. Such
-    // a plan runs nothing behind the gate; the Steps that still use the
-    // current generation are the previous Take's, and keep it.
-    let svc_rows = db.run_services(run).await?;
-    let births = fork_gates.is_empty()
-        || plan.invalidated.iter().any(|s| fork_gates.contains(s))
-        || serves_outside_fork_gates(db, run, &plan, &steps, &fork_gates).await?;
-    if let Some(cur) = svc_rows.iter().map(|r| r.take).max().filter(|_| births) {
-        let names: std::collections::BTreeSet<&str> = svc_rows
-            .iter()
-            .filter(|r| r.take == cur)
-            .map(|r| r.name.as_str())
-            .collect();
-        for name in names {
-            db.create_run_service(None, run, cur + 1, name, now).await?;
+/// One Rerun or Retry request: what it reads and plans each time it plans
+/// again.
+struct Intervention<'a> {
+    db: &'a dyn Db,
+    clock: &'a dyn Clock,
+    snapshots: Option<&'a dyn WorkspaceSnapshots>,
+    run: &'a RunId,
+    target: &'a StepId,
+    by: Option<&'a str>,
+    via: Option<&'a DelegationTrail>,
+}
+
+impl Intervention<'_> {
+    /// The Run's guard, then its Steps, read for one plan. `StepNotFound`
+    /// for an unknown Run or target.
+    async fn read(&self) -> Result<(RunGuard, Vec<StepRun>), RerunError> {
+        let missing = || RerunError::StepNotFound(self.target.clone());
+        let guard = self.db.run_guard(self.run).await?.ok_or_else(missing)?;
+        let steps = self.db.steps_of_run(self.run).await?;
+        if !steps.iter().any(|s| &s.step == self.target) {
+            return Err(missing());
         }
+        Ok((guard, steps))
     }
 
-    rearm_invalidation_set(db, clock, run, target, &plan, &steps, by, via).await?;
-    Ok(plan)
+    /// A Rerun's plan and every write of it, against the guard read first
+    /// (ADR-0056 Take boundary, ADR-0058 next service generation, ADR-0086
+    /// §9 Fork Run approval gates re-armed).
+    async fn plan_rerun(&self) -> Result<(RerunPlan, RunIntervention), RerunError> {
+        let (db, run, target) = (self.db, self.run, self.target);
+        let (guard, steps) = self.read().await?;
+        let target_step = steps
+            .iter()
+            .find(|s| &s.step == target)
+            .expect("read checks it");
+        // Rerun validation (ADR-0056 amendment): a prerequisite that FAILED blocks
+        // the rerun — the pipeline has a real upstream failure, so the user should
+        // rerun/retry THAT, not this. A prerequisite that Succeeded OR was Skipped
+        // does not block (a skipped upstream is a resolved, non-failing outcome; the
+        // rerun replays and re-skips as needed). The gate never inspects the
+        // target's own status.
+        if let Some(blocker) = blocking_dep(target_step, &steps) {
+            return Err(RerunError::DependencyNotSatisfied {
+                step: target.clone(),
+                blocker,
+            });
+        }
+        // ADR-0086 §9: the Run's Fork Run approval gates; empty for a Run
+        // without one, which reruns exactly as before.
+        let fork_gates: Vec<StepId> = match db.run_ir(run).await? {
+            Some(ir) => fork_run_approval_gate_ids(&ir),
+            None => Vec::new(),
+        };
+        if !fork_gates.is_empty() && when_excluded(&db.events(run).await?).contains(target) {
+            return Err(RerunError::WhenExcluded(target.clone()));
+        }
+        let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, true).await?;
+
+        // The Take boundary (ADR-0056) comes first in the journal, so a Take
+        // view — a pure event-log replay up to this event — sees the run
+        // exactly as it stood when the button was pressed. Carries the resolved
+        // invalidation set (deterministic record), the widened subset (ADR-0061 s5)
+        // and the acting principal.
+        let now = self.clock.now().await;
+        let head = EventPayload::RunRerunRequested {
+            target: target.clone(),
+            invalidated: plan.invalidated.clone(),
+            by: self.by.map(str::to_string),
+            widened: plan.widened.clone(),
+            via: self.via.cloned(),
+        };
+        let mut writes = self.rearm_writes(&guard, head, &plan, &steps, now);
+
+        // Fresh service instance per Take (ADR-0058): a Rerun opens a new Take, so
+        // birth a new generation of every shared service keyed by the new take,
+        // in the same commit as the re-arm. The prior Take's instances are torn
+        // down by `reconcile_services` once the new Take exists, and the new
+        // instances start empty — a Rerun never sees the prior Take's writes. Only
+        // the rows are born here; launch and teardown ride the executor in the
+        // scheduler's service reconcile. (A Retry stays in-Take, so it does
+        // NOT bump the service generation — see `retry_step`.)
+        //
+        // A Fork Run approval gate the Rerun re-arms goes back to `Pending` in
+        // this same commit, so it holds the new generation from its birth: no
+        // service of the new Take launches on the old Take's release, and no
+        // crash can leave the gate waiting while the old Take runs on
+        // (git-bug 9e01721). In a Run with such a gate, only a Rerun whose new
+        // generation has a Step to serve births one (ADR-0086 §9): a plan that
+        // re-arms no gate runs nothing behind it; the Steps that still use the
+        // current generation are the previous Take's, and keep it.
+        let svc_rows = db.run_services(run).await?;
+        let births = fork_gates.is_empty()
+            || plan.invalidated.iter().any(|s| fork_gates.contains(s))
+            || serves_outside_fork_gates(db, run, &plan, &steps, &fork_gates).await?;
+        if let Some(cur) = svc_rows.iter().map(|r| r.take).max().filter(|_| births) {
+            let names: std::collections::BTreeSet<&str> = svc_rows
+                .iter()
+                .filter(|r| r.take == cur)
+                .map(|r| r.name.as_str())
+                .collect();
+            writes.extend(
+                names
+                    .into_iter()
+                    .map(|name| InterventionWrite::BirthService {
+                        take: cur + 1,
+                        name: name.to_string(),
+                    }),
+            );
+        }
+        let intervention = RunIntervention {
+            run: run.clone(),
+            guard,
+            at: now,
+            writes,
+        };
+        Ok((plan, intervention))
+    }
+
+    /// A Retry's plan and every write of it, against the guard read first.
+    async fn plan_retry(&self) -> Result<(RerunPlan, RunIntervention), RerunError> {
+        let (db, run, target) = (self.db, self.run, self.target);
+        let (guard, steps) = self.read().await?;
+        let target_step = steps
+            .iter()
+            .find(|s| &s.step == target)
+            .expect("read checks it");
+        if target_step.status != StepStatus::Failed {
+            return Err(RerunError::NotFailed {
+                step: target.clone(),
+                status: target_step.status,
+            });
+        }
+        // Same prerequisite gate as rerun (a failed dependency blocks). A genuinely
+        // Failed target ran, so its deps all Succeeded — this is defensive/consistent.
+        if let Some(blocker) = blocking_dep(target_step, &steps) {
+            return Err(RerunError::DependencyNotSatisfied {
+                step: target.clone(),
+                blocker,
+            });
+        }
+        // A Retry stays in its Take: a released Fork Run approval gate stays
+        // released (ADR-0086 §9).
+        let plan = plan_rerun_over(db, self.snapshots, run, target, &steps, false).await?;
+        if let Some((step, services)) = uses_torn_down_service(db, run, &plan).await? {
+            return Err(RerunError::ServicesTornDown { step, services });
+        }
+        // Attribution/audit fact — NOT a Take boundary (`deriveTakes` ignores it),
+        // so the retried attempts land in the current Take's history.
+        let now = self.clock.now().await;
+        let head = EventPayload::StepRetryRequested {
+            target: target.clone(),
+            invalidated: plan.invalidated.clone(),
+            by: self.by.map(str::to_string),
+            widened: plan.widened.clone(),
+            via: self.via.cloned(),
+        };
+        let writes = self.rearm_writes(&guard, head, &plan, &steps, now);
+        let intervention = RunIntervention {
+            run: run.clone(),
+            guard,
+            at: now,
+            writes,
+        };
+        Ok((plan, intervention))
+    }
+
+    /// The writes a Rerun and a Retry share, in journal order: the request
+    /// (`head`), the reopen of a settled Run, each Step of the plan back to
+    /// `Pending`, and the input signatures cleared.
+    ///
+    /// Each Step of the plan is re-armed from the status and Attempt it was
+    /// read in, terminal or in flight, and one already `Pending` is required
+    /// to be still `Pending` on the same Attempt: a Step that moved since the
+    /// read makes the commit a `Conflict`, and the request plans again from
+    /// the Step's live row. An in-flight Step re-armed here has its running
+    /// attempt SUPERSEDED (ADR-0056 amendment): its Pod's teardown intent,
+    /// its attempt stamped `Superseded` (never a green `failed:false`), and an
+    /// `AttemptSuperseded` event ride its re-arm (git-bug 586187a). A gate
+    /// still WAITING (Pending, open Attempt) has that wait closed: its
+    /// premise is gone (its upstream, or the gate itself, is being re-run),
+    /// so the next wait is a new Attempt with a fresh clock and its own
+    /// approvals (slice b, criterion 3). A gate has no Pod, so nothing joins
+    /// the teardown intent.
+    ///
+    /// The explicit target has its stored input signature cleared so
+    /// admission never mistakes it for an unchanged descendant and skips it
+    /// (ADR-0027); its descendants keep theirs, so they skip-if-unchanged once
+    /// the target has re-run and its output is known. Every WIDENED step
+    /// likewise (ADR-0061 s5): a widened step is upstream, so it is *not* a
+    /// descendant of the target, and its stored signature still matches what
+    /// it consumed last time (a re-run `clone` reproduces the same tree hash by
+    /// construction). Left alone, admission would "skip — inputs unchanged" and
+    /// carry the DEAD snapshot forward, and the widening would have achieved
+    /// nothing.
+    ///
+    /// The set comes from the PLAN, not from a second `invalidation_set`
+    /// call: the plan is what the request event records and (for a widened
+    /// rerun) what the user was shown.
+    fn rearm_writes(
+        &self,
+        guard: &RunGuard,
+        head: EventPayload,
+        plan: &RerunPlan,
+        steps: &[StepRun],
+        now: Timestamp,
+    ) -> Vec<InterventionWrite> {
+        let run = self.run;
+        let mut writes = vec![InterventionWrite::Journal(event(run, head, now))];
+        // Reopen a settled run so admission picks the re-armed steps back
+        // up. Out of a terminal status it tells the forge the run is going
+        // again (red team A7): left at the settled run's verdict, a required
+        // check read green — or red — for the whole rerun.
+        if guard.status.is_terminal() {
+            let (events, outbox) =
+                run_transition_writes(run, guard, RunStatus::Running, now, true, &[], Vec::new());
+            writes.push(InterventionWrite::Run {
+                to: RunStatus::Running,
+                events,
+                outbox,
+            });
+        }
+        let superseded = |s: &StepRun, a: &Attempt| {
+            event(
+                run,
+                EventPayload::AttemptSuperseded {
+                    step: s.step.clone(),
+                    attempt: a.id.clone(),
+                    by: self.by.map(str::to_string),
+                    via: self.via.cloned(),
+                },
+                now,
+            )
+        };
+        for s in steps.iter().filter(|s| plan.invalidated.contains(&s.step)) {
+            let mut change = StepChange {
+                step: s.step.clone(),
+                from: s.status,
+                to: StepStatus::Pending,
+                frontier: s.attempts.last().map(|a| a.id.clone()),
+                stamp: None,
+                events: Vec::new(),
+                outbox: Vec::new(),
+            };
+            let wait = open_gate_attempt(s).filter(|_| s.status == StepStatus::Pending);
+            if s.status != StepStatus::Pending {
+                change.events.push(event(
+                    run,
+                    EventPayload::StepTransitioned {
+                        step: s.step.clone(),
+                        from: s.status,
+                        to: StepStatus::Pending,
+                    },
+                    now,
+                ));
+            }
+            if let Some(a) = in_flight_attempt(s).filter(|_| s.status == StepStatus::Running) {
+                change.stamp = Some((
+                    a.id.clone(),
+                    AttemptStamp::Outcome(AttemptOutcome::Superseded),
+                ));
+                change.outbox.push(supersede_teardown_intent(
+                    run,
+                    self.target,
+                    TeardownAttempt {
+                        step: s.step.0.clone(),
+                        attempt: a.id.0.clone(),
+                    },
+                    now,
+                ));
+                change.events.push(superseded(s, a));
+            }
+            writes.push(InterventionWrite::Step(change));
+            if let Some(a) = wait {
+                writes.push(InterventionWrite::CloseWait {
+                    step: s.step.clone(),
+                    attempt: a.id.clone(),
+                    outcome: AttemptOutcome::Superseded,
+                    event: Some(superseded(s, a)),
+                });
+            }
+        }
+        writes.push(InterventionWrite::ClearInput(self.target.clone()));
+        writes.extend(
+            plan.widened
+                .iter()
+                .cloned()
+                .map(InterventionWrite::ClearInput),
+        );
+        writes
+    }
 }
 
 /// Retry a **Failed** step (ADR-0056 amendment 2026-07-22): re-execute it (and
@@ -724,50 +927,24 @@ pub async fn retry_step_widened(
     via: Option<DelegationTrail>,
 ) -> Result<RerunPlan, RerunError> {
     ensure_creation_finished(db, run).await?;
-    let steps = db.steps_of_run(run).await?;
-    let Some(target_step) = steps.iter().find(|s| &s.step == target) else {
-        return Err(RerunError::StepNotFound(target.clone()));
+    let ask = Intervention {
+        db,
+        clock,
+        snapshots,
+        run,
+        target,
+        by: by.as_deref(),
+        via: via.as_ref(),
     };
-    if target_step.status != StepStatus::Failed {
-        return Err(RerunError::NotFailed {
-            step: target.clone(),
-            status: target_step.status,
-        });
+    for _ in 0..REPLAN_LIMIT {
+        let (plan, intervention) = ask.plan_retry().await?;
+        match db.commit_intervention(None, &intervention).await {
+            Ok(()) => return Ok(plan),
+            Err(DbError::Conflict) => continue,
+            Err(e) => return Err(e.into()),
+        }
     }
-    // Same prerequisite gate as rerun (a failed dependency blocks). A genuinely
-    // Failed target ran, so its deps all Succeeded — this is defensive/consistent.
-    if let Some(blocker) = blocking_dep(target_step, &steps) {
-        return Err(RerunError::DependencyNotSatisfied {
-            step: target.clone(),
-            blocker,
-        });
-    }
-    // A Retry stays in its Take: a released Fork Run approval gate stays
-    // released (ADR-0086 §9).
-    let plan = plan_rerun_over(db, snapshots, run, target, &steps, false).await?;
-    if let Some((step, services)) = uses_torn_down_service(db, run, &plan).await? {
-        return Err(RerunError::ServicesTornDown { step, services });
-    }
-
-    // Attribution/audit fact — NOT a Take boundary (`deriveTakes` ignores it),
-    // so the retried attempts land in the current Take's history.
-    let now = clock.now().await;
-    db.append_event(&EventKind {
-        version: EVENT_VERSION,
-        run: run.clone(),
-        kind: EventPayload::StepRetryRequested {
-            target: target.clone(),
-            invalidated: plan.invalidated.clone(),
-            by: by.clone(),
-            widened: plan.widened.clone(),
-            via: via.clone(),
-        },
-        at: now,
-    })
-    .await?;
-
-    rearm_invalidation_set(db, clock, run, target, &plan, &steps, by, via).await?;
-    Ok(plan)
+    Err(RerunError::Contended)
 }
 
 /// Whether a Step of `plan` uses a shared service and has none of `gates`
@@ -888,107 +1065,6 @@ fn blocking_dep(step: &StepRun, steps: &[StepRun]) -> Option<StepId> {
         .cloned()
 }
 
-/// Re-arm the invalidation set to `Pending` (superseding any in-flight attempt),
-/// reopen a settled run, and clear the target's input signature so it re-runs.
-/// Shared by rerun ([`rerun_step`]) and retry ([`retry_step`]); the caller has
-/// already emitted the boundary/attribution event (and, for rerun, bumped the
-/// service generation).
-#[allow(clippy::too_many_arguments)] // the re-arm's arguments plus who acted and how
-async fn rearm_invalidation_set(
-    db: &dyn Db,
-    clock: &dyn Clock,
-    run: &RunId,
-    target: &StepId,
-    plan: &RerunPlan,
-    steps: &[StepRun],
-    by: Option<String>,
-    via: Option<DelegationTrail>,
-) -> Result<(), RerunError> {
-    // The set to re-arm comes from the PLAN, not from a second `invalidation_set`
-    // call: the plan is what was recorded on the boundary event and (for a widened
-    // rerun) what the user was shown, so re-deriving it here could only ever
-    // disagree with both.
-    let invalid: std::collections::HashSet<&StepId> = plan.invalidated.iter().collect();
-    // Force the explicit target to re-run: clear its stored input signature so
-    // admission never mistakes it for an unchanged descendant and skips it
-    // (ADR-0027). Its descendants keep their signatures, so they skip-if-unchanged
-    // once the target has re-run and its output is known.
-    db.set_step_input(run, target, None).await?;
-
-    // Every WIDENED step likewise (ADR-0061 s5). This is load-bearing, not
-    // belt-and-braces: a widened step is upstream, so it is *not* a descendant of
-    // the target, and its stored signature still matches what it consumed last
-    // time (a re-run `clone` reproduces the same tree hash by construction). Left
-    // alone, admission would "skip — inputs unchanged" and carry the DEAD
-    // snapshot forward, and the widening would have achieved nothing.
-    for w in &plan.widened {
-        db.set_step_input(run, w, None).await?;
-    }
-
-    // Reopen a settled run so admission picks the re-armed steps back up.
-    if let Some(current) = db.run_status(run).await? {
-        if current.is_terminal() {
-            reopen(db, clock, run, current, RunStatus::Running).await?;
-        }
-    }
-
-    // Re-arm each invalidated step (terminal or in-flight) to Pending. A peer
-    // that already moved it is a benign Conflict. An in-flight step re-armed
-    // here has its running attempt SUPERSEDED (ADR-0056 amendment): its Pod's
-    // teardown intent, its attempt stamped `Superseded` (never a green
-    // `failed:false`), and an `AttemptSuperseded` event all land in the same
-    // commit as the re-arm and its `StepTransitioned` (git-bug 586187a,
-    // [`commit_rearm`]).
-    for s in steps {
-        // A gate still WAITING (Pending, open Attempt) is not re-armed by the
-        // status loop below — it is already Pending — but its wait's premise
-        // is gone (its upstream, or the gate itself, is being re-run). Close
-        // the open Attempt so the next wait is a new Attempt with a fresh
-        // clock and its own approvals (slice b, criterion 3). A gate has no
-        // Pod, so nothing joins the teardown intent.
-        if invalid.contains(&s.step) && s.status == StepStatus::Pending {
-            if let Some(a) = open_gate_attempt(s) {
-                let closed = supersede_gate_attempt(
-                    db,
-                    clock,
-                    run,
-                    &s.step,
-                    &a.id,
-                    by.as_deref(),
-                    via.as_ref(),
-                )
-                .await?;
-                if !closed {
-                    // The wait ended under us — the gate resolved between the
-                    // snapshot and now (or a cancel closed it). A resolved gate
-                    // is terminal, so re-arm it from its LIVE status, exactly
-                    // like a step that raced past the snapshot.
-                    rearm_raced_step(db, clock, run, target, &s.step, by.as_deref(), via.as_ref())
-                        .await?;
-                }
-            }
-        }
-        if invalid.contains(&s.step) && s.status != StepStatus::Pending {
-            match commit_rearm(db, clock, run, target, s, by.as_deref(), via.as_ref()).await {
-                Ok(()) => {}
-                // TOCTOU (orphan fix): the optimistic `from` came from a stale
-                // snapshot. A descendant may have raced Pending/Ready→Running
-                // between the snapshot and now, so the guarded UPDATE matched 0
-                // rows. Naively swallowing this leaves that descendant Running
-                // under the old generation with no teardown — an orphan Pod.
-                // Re-read the live row and re-arm from its ACTUAL status,
-                // capturing an in-flight attempt for teardown.
-                Err(DbError::Conflict) => {
-                    rearm_raced_step(db, clock, run, target, &s.step, by.as_deref(), via.as_ref())
-                        .await?;
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The [`SUPERSEDE_TEARDOWN`] intent for one superseded attempt. The driver
 /// (which owns the executor) SIGTERMs its Pod; the run itself stays alive.
 fn supersede_teardown_intent(
@@ -1021,81 +1097,6 @@ fn supersede_teardown_intent(
     }
 }
 
-/// Re-arm `s` from the status it was read in to `Pending`, as ONE commit
-/// (git-bug 586187a): the guarded CAS, its `StepTransitioned`, and — when it
-/// was `Running` on an in-flight attempt — that attempt stamped `Superseded`
-/// with an [`AttemptSuperseded`](EventPayload::AttemptSuperseded) fact
-/// (ADR-0056 amendment) and its [`SUPERSEDE_TEARDOWN`] intent. `Conflict`
-/// when `s` is no longer in that status, or (a `Running` step) no longer on
-/// the attempt `s` read ([`AttemptFrontier`], red team R2-E3) — nothing
-/// written.
-///
-/// The intent rides this commit (red team A6), not one before it: it is what
-/// gets a superseded Step's Pod torn down (git-bug f22056d), so the Step may
-/// not leave `Running` without it (review MED2); and written on its own
-/// ahead of a re-arm that then failed, it killed the still-current attempt
-/// and that self-inflicted `Lost` settled as a real failure.
-async fn commit_rearm(
-    db: &dyn Db,
-    clock: &dyn Clock,
-    run: &RunId,
-    target: &StepId,
-    s: &StepRun,
-    by: Option<&str>,
-    via: Option<&DelegationTrail>,
-) -> Result<(), DbError> {
-    let now = clock.now().await;
-    let mut events = vec![event(
-        run,
-        EventPayload::StepTransitioned {
-            step: s.step.clone(),
-            from: s.status,
-            to: StepStatus::Pending,
-        },
-        now,
-    )];
-    let superseded = AttemptStamp::Outcome(AttemptOutcome::Superseded);
-    let mut stamp = None;
-    let mut intent = Vec::new();
-    let mut frontier = AttemptFrontier::Any;
-    if s.status == StepStatus::Running {
-        frontier = AttemptFrontier::Is(s.attempts.last().map(|a| &a.id));
-        if let Some(a) = in_flight_attempt(s) {
-            stamp = Some((&a.id, &superseded));
-            intent.push(supersede_teardown_intent(
-                run,
-                target,
-                TeardownAttempt {
-                    step: s.step.0.clone(),
-                    attempt: a.id.0.clone(),
-                },
-                now,
-            ));
-            events.push(event(
-                run,
-                EventPayload::AttemptSuperseded {
-                    step: s.step.clone(),
-                    attempt: a.id.clone(),
-                    by: by.map(str::to_string),
-                    via: via.cloned(),
-                },
-                now,
-            ));
-        }
-    }
-    db.commit_step_transition(
-        run,
-        &s.step,
-        s.status,
-        StepStatus::Pending,
-        frontier,
-        stamp,
-        &events,
-        &intent,
-    )
-    .await
-}
-
 /// The attempt of a `Running` step whose unit may be alive: its latest
 /// attempt, if that one is still `Running` (not stamped `Cancelled`,
 /// `Superseded`, or a verdict). A step just claimed `Running` whose new
@@ -1106,41 +1107,6 @@ pub(super) fn in_flight_attempt(s: &StepRun) -> Option<&Attempt> {
     s.attempts
         .last()
         .filter(|a| a.outcome == AttemptOutcome::Running)
-}
-
-/// Recover a re-arm that hit [`DbError::Conflict`] because the invalidation-set
-/// snapshot was stale (the TOCTOU orphan fix). Re-read the live row and re-arm
-/// from its ACTUAL status; a step that raced into `Running` (an in-flight Pod
-/// the snapshot missed) is re-armed with its teardown in the same commit
-/// ([`commit_rearm`]), so it is torn down rather than orphaned. A step a peer already re-armed to `Pending`, or one now
-/// terminal with no live attempt, is genuinely benign. Bounded re-read/retry:
-/// each competing transition moves the step toward `Pending` or a terminal sink,
-/// so this converges in a couple of passes — the bound only guards a
-/// pathological write storm.
-async fn rearm_raced_step(
-    db: &dyn Db,
-    clock: &dyn Clock,
-    run: &RunId,
-    target: &StepId,
-    step: &StepId,
-    by: Option<&str>,
-    via: Option<&DelegationTrail>,
-) -> Result<(), RerunError> {
-    for _ in 0..8 {
-        let live = db.steps_of_run(run).await?;
-        let Some(s) = live.iter().find(|x| &x.step == step) else {
-            return Ok(());
-        };
-        if s.status == StepStatus::Pending {
-            return Ok(());
-        }
-        match commit_rearm(db, clock, run, target, s, by, via).await {
-            Ok(()) => return Ok(()),
-            Err(DbError::Conflict) => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

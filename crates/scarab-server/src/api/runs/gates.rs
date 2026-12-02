@@ -328,7 +328,8 @@ pub(crate) async fn approve_gate(
             | RerunError::CreationUnfinished
             | RerunError::Replaced(_)
             | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }),
+            | RerunError::ServicesTornDown { .. }
+            | RerunError::Contended),
         ) => return Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => return Err(ApiError::Db(e)),
     }
@@ -462,7 +463,8 @@ pub(crate) async fn approve_gate(
             | RerunError::CreationUnfinished
             | RerunError::Replaced(_)
             | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }),
+            | RerunError::ServicesTornDown { .. }
+            | RerunError::Contended),
         ) => return Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => return Err(ApiError::Db(e)),
     }
@@ -708,7 +710,8 @@ pub(crate) async fn release_gate_external(
             | RerunError::CreationUnfinished
             | RerunError::Replaced(_)
             | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }),
+            | RerunError::ServicesTornDown { .. }
+            | RerunError::Contended),
         ) => Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
     }

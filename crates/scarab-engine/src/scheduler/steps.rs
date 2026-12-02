@@ -6,12 +6,17 @@ use super::*;
 impl<'a> Scheduler<'a> {
     /// Skip a re-armed step whose inputs are unchanged (ADR-0027): mark it
     /// `Succeeded` (its prior output stays recorded and flows to dependents) and
-    /// surface the skip on the event log, minting no attempt. A peer that already
-    /// moved it is a benign `Conflict`.
+    /// surface the skip on the event log, minting no attempt. `signature` is
+    /// the stored input signature admission compared: the skip lands only
+    /// while it is still stored, so a Rerun that named the step since (and
+    /// cleared it) makes the skip a `Conflict` and the step runs
+    /// (git-bug 05a9dc5). A lost skip is benign: the next pass decides again.
     pub(super) async fn skip_unchanged(
         &self,
+        leader: &LeaderTerm,
         run: &RunId,
         step: &StepId,
+        signature: &str,
     ) -> Result<(), SchedulerError> {
         // The CAS and its events are one commit (git-bug 586187a): a failure
         // leaves the step re-armed (`Pending`) for the next pass to skip.
@@ -28,24 +33,11 @@ impl<'a> Scheduler<'a> {
             },
         ]
         .map(|kind| event(run, kind, now));
-        match self
+        won(self
             .db
-            .commit_step_transition(
-                run,
-                step,
-                StepStatus::Pending,
-                StepStatus::Succeeded,
-                AttemptFrontier::Any,
-                None,
-                &events,
-                &[],
-            )
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(DbError::Conflict) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+            .skip_unchanged_step(leader, run, step, signature, &events)
+            .await)
+        .map(|_| ())
     }
 
     /// Settle a classified attempt failure per ADR-0047 retry policy:

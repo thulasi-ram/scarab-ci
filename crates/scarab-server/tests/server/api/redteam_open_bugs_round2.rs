@@ -538,10 +538,10 @@ async fn mid_cancel_drain(w: World, blip: bool) {
         .cancel_run(&rid("ra"))
         .await
         .unwrap();
-    assert!(
-        w.launched(&cb_h),
-        "precondition: c_bump launched mid-cancel"
-    );
+    // Since git-bug 05a9dc5 the cancel is one commit and its inline cancels
+    // run after it, so replica B's drain finds c_bump Cancelled and never
+    // launches it. Had it launched, its Pod must be torn down below.
+    let launched = w.launched(&cb_h);
     assert_eq!(w.run_status("ra").await, RunStatus::Cancelled);
     assert_eq!(w.step("ra", "c_bump").await.status, StepStatus::Cancelled);
     // A fresh Run on the same target.
@@ -552,7 +552,7 @@ async fn mid_cancel_drain(w: World, blip: bool) {
     // failure consumed one, so a real teardown needs a SECOND.
     let needed = if blip { 2 } else { 1 };
     assert!(
-        w.teardowns_of(&cb_h) >= needed,
+        !launched || w.teardowns_of(&cb_h) >= needed,
         "c_bump's Pod, launched while ra was being cancelled, was never torn down: the \
          one `cancel:ra:g0` intent was drained after a_build's commit and c_bump's own \
          commit re-inserted the dispatched key as a no-op (cancelled: {:?}); meanwhile \
@@ -591,7 +591,9 @@ async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
             Box::new(move || {
                 Box::pin(async move {
                     let clock = FakeClock::new(T0);
-                    assert!(cancel_run_request(&*db, &clock, &rid("rp"), None, None)
+                    // A's cancel is one commit, made before its inline
+                    // cancel of a1 (git-bug 05a9dc5): the Run is Cancelled.
+                    assert!(!cancel_run_request(&*db, &clock, &rid("rp"), None, None)
                         .await
                         .unwrap());
                     // The leader (lease owner "sched") — only it admits.
@@ -620,8 +622,8 @@ async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
     let build = w.step("rp", "build").await;
     let a2_row = build.attempts.iter().find(|a| a.id.0 == "a2").cloned();
     assert!(
-        w.torn_down(&a2),
-        "the rerun's a2 was never torn down after A's stale-generation cancel \
+        !w.torn_down(&a2) && w.run_status("rp").await == RunStatus::Running,
+        "A's cancel, committed before the rerun, touched the rerun's a2 \
          (run {:?}, build {:?}, a2 outcome {:?}, cancelled: {:?})",
         w.run_status("rp").await,
         build.status,
@@ -632,6 +634,9 @@ async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
 }
 // Fixed round 3: the cancel's CAS names the attempt it read
 // (`AttemptFrontier`), so the ABA conflicts, re-reads, and cancels a2.
+// Since git-bug 05a9dc5 a cancel is one commit made before its inline
+// executor cancels, so no stale read can commit after the rerun: the rerun
+// answers the cancel and a2 runs on.
 both!(a_stale_generation_read_cannot_orphan_the_reruns_attempt);
 
 // ---------------------------------------------------------------------------

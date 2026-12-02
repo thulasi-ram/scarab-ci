@@ -355,6 +355,26 @@ impl InMemoryState {
         Ok(())
     }
 
+    fn retire_run_services(
+        &mut self,
+        run: &RunId,
+        guard: &RunGuard,
+    ) -> Result<Option<i64>, DbError> {
+        if self.run_guard(run)?.as_ref() != Some(guard) || !guard.status.is_terminal() {
+            return Ok(None);
+        }
+        let mut through = 1;
+        for ((r, take, _), rec) in self.run_services.iter_mut() {
+            if r == run {
+                through = through.max(*take);
+                if !rec.0.is_terminal() {
+                    rec.0 = ServiceStatus::TornDown;
+                }
+            }
+        }
+        Ok(Some(through))
+    }
+
     fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError> {
         let mut counts: HashMap<String, u64> = HashMap::new();
         for status in self.runs.values() {
@@ -473,6 +493,14 @@ impl RunStore for InMemoryDb {
     ) -> Result<(), DbError> {
         self.interleave_point("commit_intervention").await;
         self.state().commit_intervention(leader, intervention)
+    }
+
+    async fn retire_run_services(
+        &self,
+        run: &RunId,
+        guard: &RunGuard,
+    ) -> Result<Option<i64>, DbError> {
+        self.state().retire_run_services(run, guard)
     }
 
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError> {

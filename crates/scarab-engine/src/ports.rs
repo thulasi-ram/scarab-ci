@@ -341,6 +341,19 @@ pub trait RunStore: Send + Sync {
         intervention: &RunIntervention,
     ) -> Result<(), DbError>;
 
+    /// Mark each of `run`'s shared services that is not terminal `TornDown`,
+    /// only while the Run still matches `guard` and `guard.status` is
+    /// terminal; returns the newest Take marked through (`None`: the Run
+    /// moved since, and nothing was written). Every Take born after `guard`
+    /// was read came with an intervention that changed its count, so the
+    /// returned Take bounds the units the caller may tear down (git-bug
+    /// 9e01721).
+    async fn retire_run_services(
+        &self,
+        run: &RunId,
+        guard: &RunGuard,
+    ) -> Result<Option<i64>, DbError>;
+
     /// Current run counts by status token (ADR-0053 metrics gauge).
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError>;
 }
@@ -665,6 +678,23 @@ pub trait StepStore: Send + Sync {
     /// overwrite the signature a step really consumed, and a later
     /// skip-if-unchanged would compare against the wrong one.
     async fn promote_step(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError>;
+
+    /// Admission's skip of one re-armed step whose inputs are unchanged
+    /// (ADR-0027): `Pending → Succeeded` with `events`, as ONE commit, only
+    /// while the step's stored input signature is still `signature`, the one
+    /// admission compared. A Rerun that named the step since cleared it, so
+    /// the skip is a [`DbError::Conflict`] with nothing written and the step
+    /// runs (git-bug 05a9dc5).
+    ///
+    /// Leader-only, fenced on `leader` in this transaction.
+    async fn skip_unchanged_step(
         &self,
         leader: &LeaderTerm,
         run: &RunId,

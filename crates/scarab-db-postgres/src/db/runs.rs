@@ -274,6 +274,39 @@ impl RunStore for PostgresDb {
         }
     }
 
+    async fn retire_run_services(
+        &self,
+        run: &RunId,
+        guard: &RunGuard,
+    ) -> Result<Option<i64>, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        // FOR SHARE: an intervention's FOR NO KEY UPDATE waits for this
+        // check and the marks, or this waits for it and sees its count.
+        let row = sqlx::query(
+            "SELECT status, reopen_generation, rearm_seq FROM runs WHERE id = $1 FOR SHARE",
+        )
+        .bind(&run.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let holds = match row {
+            Some(r) => run_guard_from_row(&r)? == *guard && guard.status.is_terminal(),
+            None => false,
+        };
+        if !holds {
+            return Ok(None);
+        }
+        retire_run_services(&mut *tx, run).await?;
+        let through: Option<i64> =
+            sqlx::query_scalar("SELECT max(take) FROM run_services WHERE run_id = $1")
+                .bind(&run.0)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(through.unwrap_or(1)))
+    }
+
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError> {
         let rows = sqlx::query("SELECT status, count(*) AS n FROM runs GROUP BY status")
             .fetch_all(self.pool())

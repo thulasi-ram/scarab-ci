@@ -510,7 +510,8 @@ async fn a_cancel_failing_after_its_intent_neither_kills_a_live_run_nor_orphans_
 // failure commit status.
 // ---------------------------------------------------------------------------
 // Fixed (git-bug 0962583): `advance` settles a Run whose operator cancel
-// request still stands as Cancelled.
+// request still stands as Cancelled. Since git-bug 05a9dc5 the cancel is one
+// commit, so the failed write lands nothing and the re-sent cancel ends it.
 #[tokio::test]
 async fn a_cancel_interrupted_before_its_run_commit_still_ends_cancelled() {
     let w = World::inmemory().await;
@@ -530,7 +531,9 @@ async fn a_cancel_interrupted_before_its_run_commit_still_ends_cancelled() {
             .await
             .is_err()
     );
-    assert_eq!(w.step("ra", "bump").await.status, StepStatus::Cancelled);
+    // The cancel is one commit (git-bug 05a9dc5): the failed write landed
+    // none of it, so nothing is half-cancelled for a pass to settle Failed.
+    assert_eq!(w.step("ra", "bump").await.status, StepStatus::Running);
     w.ticks(1).await;
     let resent = cancel_run_request(&*w.db, &w.clock, &rid("ra"), Some("amy".into()), None)
         .await
