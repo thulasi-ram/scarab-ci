@@ -915,7 +915,7 @@ pub struct RunService {
     pub run: RunId,
     /// The Take generation this instance belongs to (1 for the first Take).
     pub take: i64,
-    /// The declared service name — also the cluster DNS hostname.
+    /// The declared service name: the host a consuming Step reaches it at.
     pub name: String,
     pub status: ServiceStatus,
     /// The executor handle once launched (`None` before launch / after a crash

@@ -14,8 +14,9 @@ use crate::names::{
 use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
-    build_network_policy, build_service, build_service_pod, service_deleted_by_teardown,
-    service_taken_over,
+    alias_shadowing, build_network_policy, build_service, build_service_pod,
+    service_deleted_by_teardown, service_host_alias, service_object_names, service_taken_over,
+    services_of_pod_selector, ServiceClaim,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -28,9 +29,9 @@ use crate::status::{
     with_unschedulable_grace, workspace_fetch_terminated,
 };
 use async_trait::async_trait;
-use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::api::core::v1::{HostAlias, Pod, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
-use kube::api::{Api, DeleteParams, PostParams, Preconditions};
+use kube::api::{Api, DeleteParams, ListParams, PostParams, Preconditions};
 use scarab_engine::ports::{
     ExecHandle, ExecState, FailureClass, LogChunks, LogFrom, LogSourceRef, LogSourceState,
 };
@@ -68,6 +69,77 @@ impl K8sExecutor {
             .map_err(|e| ExecError::Other(e.to_string()))?;
         Ok(latest_warning_message(list.items, scheduled_at))
     }
+
+    /// The `/etc/hosts` entries of a Step of `run` that opts into the shared
+    /// services `uses`: each declared name mapped to the ClusterIP of its own
+    /// Run's Service ([`service_host_alias`]), so two Runs that both declare
+    /// `db` reach their own (git-bug 4f065ab). A service whose Run has no
+    /// Service of its own is a launch error, which the scheduler retries:
+    /// the Step's services are ready before it launches, so the Service is
+    /// there unless something removed it, and a Step without the entry would
+    /// resolve the bare name through cluster DNS.
+    async fn service_host_aliases(
+        &self,
+        run: &RunId,
+        uses: &[String],
+    ) -> Result<Vec<HostAlias>, ExecError> {
+        if uses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let services: Api<Service> = Api::namespaced(client, &self.namespace);
+        let mut aliases = Vec::with_capacity(uses.len());
+        for name in uses {
+            let mut found: [Option<Service>; 2] = [None, None];
+            for (slot, object) in found.iter_mut().zip(service_object_names(&run.0, name)) {
+                *slot = services
+                    .get_opt(&object)
+                    .await
+                    .map_err(|e| ExecError::Launch(e.to_string()))?;
+            }
+            let alias = service_host_alias(
+                &run.0,
+                &self.namespace,
+                name,
+                found.each_ref().map(Option::as_ref),
+            )
+            .ok_or_else(|| {
+                ExecError::Launch(format!(
+                    "shared service `{name}` has no Service of this Run in namespace `{}`",
+                    self.namespace
+                ))
+            })?;
+            if let Some(host) = alias_shadowing(&alias, &self.own_container_urls()) {
+                return Err(ExecError::Refused(format!(
+                    "shared service `{name}` would take the name `{host}`, which Scarab's own \
+                     containers in the step Pod reach; give the service another name"
+                )));
+            }
+            aliases.push(alias);
+        }
+        Ok(aliases)
+    }
+
+    /// The addresses Scarab's own containers in a step Pod reach: the
+    /// results sidecar's server, and the workspace fetcher's Depot with
+    /// each Cache home replica ([`alias_shadowing`]).
+    fn own_container_urls(&self) -> Vec<String> {
+        let mut urls: Vec<String> = self
+            .results_egress
+            .iter()
+            .map(|e| e.base_url.clone())
+            .collect();
+        if let Some(fetch) = &self.workspace_fetch {
+            urls.push(fetch.url.clone());
+            if let Some(home) = &fetch.cache_home {
+                urls.extend((0..home.replicas).map(|ordinal| {
+                    home.url_template
+                        .replace(crate::cache_home::ORDINAL_PLACEHOLDER, &ordinal.to_string())
+                }));
+            }
+        }
+        urls
+    }
 }
 
 #[async_trait]
@@ -101,7 +173,7 @@ impl Executor for K8sExecutor {
             return self.adopt(&pods, pod, step, spec).await;
         }
 
-        let pod = build_pod(
+        let mut pod = build_pod(
             &name,
             &self.namespace,
             step,
@@ -111,6 +183,11 @@ impl Executor for K8sExecutor {
             self.workspace_cas.is_some(),
             self.workspace_fetch.as_ref(),
         );
+        // The Run's shared services by their declared names (git-bug 4f065ab),
+        // set before the overlay so the Pod tried without it keeps them.
+        let aliases = self.service_host_aliases(&step.run, &spec.uses).await?;
+        pod.spec.get_or_insert_with(Default::default).host_aliases =
+            (!aliases.is_empty()).then_some(aliases);
         // ADR-0055: stamp the baseline, merge the named PlacementProfiles + the
         // governed k8s_overlay, and apply requested resources — fallible because a
         // named profile might not exist in the registry (fail-closed).
@@ -739,9 +816,9 @@ impl Executor for K8sExecutor {
 
         // Take-scope the Pod / NetworkPolicy so a Rerun's fresh Take never collides
         // with the prior (still-terminating) Take in this single-namespace executor
-        // (see `service_resource_name`). The k8s Service keeps the stable declared
-        // DNS name (`<name>:<port>`) — it is deliberately NOT Take-scoped, and its
-        // `{run, name}` selector converges on whichever Take's Pod is currently
+        // (see `service_resource_name`). The k8s Service is named for the
+        // `{run, name}` (`service_object_name`) — deliberately NOT Take-scoped, and
+        // its `{run, name}` selector converges on whichever Take's Pod is currently
         // live as the stale one drains. It carries the Take that owns it, and
         // this launch takes it over from an older Take (`claim_service`), so a
         // late teardown of that older Take leaves it alone.
@@ -793,9 +870,10 @@ impl Executor for K8sExecutor {
     }
 
     /// Tear down a shared service's Pod, Service, and NetworkPolicy (ADR-0058).
-    /// Idempotent: a 404 (already gone) is success. The Service and NetworkPolicy
-    /// share the Pod's resource name except the Service, which is named for the
-    /// declared service — recovered from the Pod's `scarab.io/service` label.
+    /// Idempotent: a 404 (already gone) is success. The NetworkPolicy shares the
+    /// Pod's resource name; the Service is found by the Pod's `{run, service}`
+    /// labels, which also find the one an older binary named for the declared
+    /// service.
     ///
     /// The Service is shared by every Take of the `{run, name}`, so it goes
     /// only when no newer Take owns it (`delete_service_of_take`): this
@@ -814,11 +892,15 @@ impl Executor for K8sExecutor {
             .await
             .map_err(|e| ExecError::Other(e.to_string()))?
             .and_then(|p| p.metadata.labels);
-        let svc_name = labels
-            .as_ref()
-            .and_then(|l| l.get("scarab.io/service").cloned());
-        if let Some(sn) = svc_name {
-            delete_service_of_take(&services, &sn, labels.as_ref(), &handle.0).await?;
+        if let Some(selector) = services_of_pod_selector(labels.as_ref()) {
+            let found = services
+                .list(&ListParams::default().labels(&selector))
+                .await
+                .map_err(|e| ExecError::Other(e.to_string()))?;
+            for svc in found.items {
+                let name = svc.metadata.name.unwrap_or_default();
+                delete_service_of_take(&services, &name, labels.as_ref(), &handle.0).await?;
+            }
         }
         ignore_missing(netpols.delete(&handle.0, &dp).await)?;
         ignore_missing(pods.delete(&handle.0, &dp).await)?;
@@ -849,7 +931,8 @@ const SERVICE_OWNER_TRIES: usize = 5;
 /// `take` on it. Each write is conditional on the object read (a create, or
 /// a replace at the read `resourceVersion`), so a teardown that deletes it
 /// in between makes this read again rather than adopt a Service that is
-/// gone. A Service a newer Take owns is left as it is.
+/// gone. A Service a newer Take owns is left as it is; one another Run made
+/// fails the launch.
 async fn claim_service(
     services: &Api<Service>,
     fresh: &Service,
@@ -867,8 +950,14 @@ async fn claim_service(
                 Err(e) => return Err(launch_err(e)),
             }
         };
-        let Some(svc) = service_taken_over(&svc, run, take) else {
-            return Ok(());
+        let svc = match service_taken_over(&svc, run, take) {
+            ServiceClaim::TakeOver(svc) => *svc,
+            ServiceClaim::Newer => return Ok(()),
+            ServiceClaim::OtherRun => {
+                return Err(ExecError::Launch(format!(
+                    "the Service `{name}` belongs to another Run"
+                )))
+            }
         };
         match services.replace(&name, &pp, &svc).await {
             Ok(_) => return Ok(()),
@@ -917,4 +1006,57 @@ async fn delete_service_of_take(
     Err(ExecError::Other(format!(
         "the Service `{name}` kept changing while it was torn down"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alias_shadowing, HostAlias, K8sExecutor};
+    use crate::cache_home::CacheHome;
+    use crate::pod::{ResultsEgress, WorkspaceFetch};
+
+    /// The names a shared service's hosts entry may not take are the hosts
+    /// Scarab's own containers in a step Pod reach: the results API, the
+    /// Depot and each Cache home replica, whatever port, case, trailing dot
+    /// or userinfo the configured URL carries.
+    /// Kills: a refused set that left out the Depot or a Cache home replica,
+    /// or compared the URL as written, so a service named for the host of
+    /// `http://user@Host.:9000` got the entry and the tokens sent to it.
+    #[test]
+    fn own_container_urls_name_every_host_scarabs_containers_reach() {
+        let executor = K8sExecutor::new("scarab")
+            .with_results_egress(ResultsEgress {
+                base_url: "http://Scarab.scarab.svc:8080/".into(),
+                token_secret: Vec::new(),
+                sidecar_image: String::new(),
+            })
+            .with_workspace_service(WorkspaceFetch {
+                url: "http://ws:t@scarab-workspace.scarab.svc.cluster.local.:9000".into(),
+                token_secret: Vec::new(),
+                fetcher_image: String::new(),
+                helper_resources: Default::default(),
+                cache_home: CacheHome::new(
+                    3,
+                    "http://scarab-workspace-{ordinal}.Scarab-Workspace.scarab.svc.:9000/",
+                ),
+            });
+        let urls = executor.own_container_urls();
+        let alias = |host: &str| HostAlias {
+            ip: "10.0.0.9".into(),
+            hostnames: Some(vec![host.to_string()]),
+        };
+        for host in [
+            "scarab.scarab.svc",
+            "Scarab.Scarab.svc",
+            "scarab-workspace.scarab.svc.cluster.local",
+            "scarab-workspace-0.scarab-workspace.scarab.svc",
+            "scarab-workspace-1.scarab-workspace.scarab.svc",
+            "scarab-workspace-2.scarab-workspace.scarab.svc",
+        ] {
+            assert_eq!(alias_shadowing(&alias(host), &urls), Some(host), "{host}");
+        }
+        // A replica past the count, and a name the URLs only start with.
+        for host in ["scarab-workspace-3.scarab-workspace.scarab.svc", "scarab"] {
+            assert_eq!(alias_shadowing(&alias(host), &urls), None, "{host}");
+        }
+    }
 }

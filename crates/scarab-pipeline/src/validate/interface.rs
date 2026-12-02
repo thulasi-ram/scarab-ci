@@ -256,8 +256,8 @@ pub(crate) fn interpolatable_strings(step: &StepSpec) -> Vec<&str> {
 }
 
 /// Is `s` an RFC-1123 DNS label (lowercase alnum + interior `-`, ≤63 chars)? A
-/// shared service's name is used verbatim as a k8s Service name / cluster DNS
-/// hostname (ADR-0058), so it must be a valid label.
+/// shared service's name is the hostname Steps reach it by (ADR-0058), so it
+/// must be a valid label.
 pub(crate) fn is_dns_label(s: &str) -> bool {
     if s.is_empty() || s.len() > 63 {
         return false;

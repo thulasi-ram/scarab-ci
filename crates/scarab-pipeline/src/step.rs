@@ -771,8 +771,8 @@ fn default_http_path() -> String {
 /// A **shared service** (ADR-0058): a pipeline-level, Run-scoped standalone
 /// service instance that Steps opt into via [`StepSpec::uses`]. It reuses the
 /// slice-1 [`ServiceSpec`] shape (image/command/args/env/ports/`ready:`) and adds
-/// the `name` that becomes both the opt-in key and the cluster DNS hostname
-/// (`<name>:<port>`). Distinct from a per-Step sidecar: a shared service is a
+/// the `name` that becomes both the opt-in key and the hostname a consuming
+/// Step resolves through its Pod's hosts file (`<name>:<port>`). Distinct from a per-Step sidecar: a shared service is a
 /// standalone Pod + k8s Service reachable across Pods (scoped by NetworkPolicy to
 /// the opt-in Pods only), born eagerly at Run start and torn down at Run/Take
 /// terminal — a fresh instance per Take, never shared across Takes. It is **not**
