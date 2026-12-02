@@ -49,10 +49,18 @@
 #              with rootless BuildKit and asks for
 #              `security: { sandbox: rootless-buildkit }`, which Run
 #              creation admits only when the org trusts this file's source
-#              for the sandbox. They hold no registry credential: BuildKit
-#              runs with --oci-worker-no-process-sandbox, so a Dockerfile RUN
-#              shares buildkitd's PID namespace and could read anything the
-#              Step holds. With `push: true` each writes its image as an OCI
+#              for the sandbox. BuildKit runs with its process sandbox when
+#              Scarab made the Step's Pod for it (its own user namespace and
+#              an unmasked /proc; Scarab sets
+#              SCARAB_BUILDKIT_PROCESS_SANDBOX=true) and the container shows
+#              both: each Dockerfile RUN then gets its own PID namespace and
+#              /proc. A Step Scarab made the Pod for that is in the node's
+#              user namespace fails (exit 2). Otherwise (an operator turned
+#              it off on a cluster without user namespaces for Pods, or an
+#              older Scarab) it runs with --oci-worker-no-process-sandbox,
+#              and a RUN shares buildkitd's PID namespace. They hold no registry credential:
+#              a RUN could reach anything the Step holds when it shares that
+#              namespace. With `push: true` each writes its image as an OCI
 #              image layout at /workspace/.scarab-build/<key>/oci, the key
 #              the first 32 hex characters of the SHA-256 of the Step's id,
 #              and names the path and the image's digest in its `image`
@@ -301,7 +309,8 @@ steps:
     image: moby/buildkit:rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
     security: { sandbox: rootless-buildkit }
     env:
-      # Rootless buildkitd cannot use the process sandbox.
+      # Without BuildKit's process sandbox, unless the script below finds
+      # the Pod Scarab made for it (SCARAB_BUILDKIT_PROCESS_SANDBOX).
       - [BUILDKITD_FLAGS, --oci-worker-no-process-sandbox]
       - [SCARAB_BUILD_IMAGE, "${{ inputs.image }}"]
       - [SCARAB_BUILD_CONTEXT, "${{ inputs.context }}"]
@@ -506,6 +515,62 @@ steps:
         if [ -d /scarab/results ]; then
           meta=/scarab/results/image.json
           set -- "$@" --metadata-file "$meta"
+        fi
+        # BuildKit's process sandbox: each Dockerfile RUN in its own PID
+        # namespace and /proc, where it cannot see buildkitd, rootlesskit or
+        # buildctl. BuildKit mounts that /proc itself, which needs the Pod's
+        # own user namespace (hostUsers: false) and a /proc with nothing
+        # masked (procMount: Unmasked). Scarab sets
+        # SCARAB_BUILDKIT_PROCESS_SANDBOX=true when it made such a Pod, and
+        # then mounts /etc/subuid with ids that are the Pod's own. In the
+        # node's user namespace those would be node ids, so the Step stops
+        # there. Otherwise the flag is dropped only when this container shows
+        # no mount under /proc; anything else keeps BUILDKITD_FLAGS as the env
+        # above sets it, so this file still builds where Scarab does not set
+        # the variable.
+        uid_map=/proc/self/uid_map
+        mountinfo=/proc/self/mountinfo
+        if [ "${SCARAB_BUILDKIT_PROCESS_SANDBOX-}" = true ]; then
+          why=
+          # The node's user namespace maps all of its ids: one line, 0 to 0
+          # for 4294967295 ids, its fields padded with spaces or tabs. awk
+          # exits 0 for that map, 1 for any other, and above 1 when it could
+          # not tell: 2 for a map with no line, 127 when awk is missing.
+          node_ns=0
+          if [ -r "$uid_map" ]; then
+            awk 'NF { n++; if (n == 1 && NF == 3 && $1 == 0 && $2 == 0 && $3 == 4294967295) h = 1 } END { if (!n) exit 2; exit !(h && n == 1) }' "$uid_map" || node_ns=$?
+          fi
+          if [ ! -r "$uid_map" ]; then
+            why="it cannot read $uid_map"
+          elif [ "$node_ns" -gt 1 ]; then
+            why="it cannot tell its user namespace from $uid_map (awk exit $node_ns)"
+          elif [ "$node_ns" -eq 0 ]; then
+            fail "Scarab made this Step's Pod for BuildKit's process sandbox, but the container is in the node's user namespace (the cluster dropped the Pod's hostUsers: false), so /etc/subuid would map node ids into BuildKit; set the Scarab chart value scarab.build.processSandbox: false on a cluster without user namespaces for Pods"
+          elif [ ! -r "$mountinfo" ]; then
+            why="it cannot read $mountinfo"
+          else
+            # awk exits 0 when a mount lies under /proc, 1 when none does,
+            # and above 1 (127 when it is missing) when it could not tell.
+            masked=0
+            awk '$5 ~ /^\/proc\// { m = 1 } END { exit !m }' "$mountinfo" || masked=$?
+            if [ "$masked" -eq 0 ]; then
+              why="part of /proc is masked"
+            elif [ "$masked" -ne 1 ]; then
+              why="awk could not read $mountinfo (exit $masked)"
+            fi
+          fi
+          if [ -z "$why" ]; then
+            flags=
+            set -f
+            for f in ${BUILDKITD_FLAGS-}; do
+              [ "$f" = --oci-worker-no-process-sandbox ] || flags="${flags:+$flags }$f"
+            done
+            set +f
+            export BUILDKITD_FLAGS="$flags"
+            echo "scarab: BuildKit runs with its process sandbox: --oci-worker-no-process-sandbox was dropped, as this container has its own user namespace and nothing mounted under /proc"
+          else
+            echo "scarab: warning: Scarab made this Step's Pod for BuildKit's process sandbox, but $why; BuildKit runs without it" >&2
+          fi
         fi
         # The build runs as a child, not with exec, so this script can add to
         # the result after it. A stop signal is passed on to it; the trap is
