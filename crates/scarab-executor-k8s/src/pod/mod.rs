@@ -897,7 +897,8 @@ const BUILDKIT_SUBID_FILE: &str = "subid";
 /// ("write to uid_map failed: Operation not permitted", measured on EKS 1.35,
 /// git-bug dfa1b5f).
 ///
-/// Not final: an EKS probe decides the value. Two changes are open. Ids
+/// Not final: an EKS probe decides the value, and the sandbox is off by
+/// default until it has run. Two changes are open. Ids
 /// 64536 to 65535 inside BuildKit are unmapped with this one line, which an
 /// image owning files as 65532 or 65534 may need (candidate: two lines,
 /// `user:1:999` and `user:1001:64535`). And the line names the user `user`,
@@ -906,10 +907,9 @@ const BUILDKIT_SUBID_FILE: &str = "subid";
 /// here, and the tests that read it follow.
 pub(crate) const BUILDKIT_SUBID: &str = "user:1001:64535";
 
-/// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`,
-/// or as before it when the operator turned it off
-/// (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false`, for a cluster without user
-/// namespaces for Pods) (git-bug dfa1b5f). Any other Pod is returned as it
+/// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`
+/// (the operator opted in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true`), or as
+/// before it when off, the default (git-bug dfa1b5f). Any other Pod is returned as it
 /// is. Applied to the Pod [`build_pod`] made, before the operator's placement
 /// is merged.
 ///

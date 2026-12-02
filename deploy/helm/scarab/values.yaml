@@ -89,21 +89,23 @@ scarab:
   unschedulableGraceSecs: ""
   # The build library's build Steps (rootless BuildKit).
   build:
-    # BuildKit's process sandbox (git-bug dfa1b5f). true: a build Step's Pod
-    # runs in its own user namespace (hostUsers: false), with an unmasked /proc
-    # on the build container (procMount: Unmasked), so each Dockerfile RUN gets
-    # its own PID namespace and /proc and cannot see buildkitd or buildctl.
-    # Needs user namespaces for Pods: Kubernetes 1.33 or later (1.30 to 1.32
-    # with the UserNamespacesSupport and ProcMountType feature gates on),
-    # containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later
-    # on the nodes. See docs: Build steps and user namespaces.
+    # BuildKit's process sandbox (git-bug dfa1b5f). Off by default.
     # false: the build Step's Pod of Scarab 0.11.1 and earlier, and BuildKit
-    # runs with --oci-worker-no-process-sandbox. Set it on a cluster without
-    # user namespaces for Pods, where a build Step otherwise fails with a
-    # message naming this value. Either way the step namespace needs Pod
-    # Security `privileged` for build Steps: seccomp and AppArmor are
-    # unconfined.
-    processSandbox: true
+    # runs with --oci-worker-no-process-sandbox.
+    # true: a build Step's Pod runs in its own user namespace
+    # (hostUsers: false), with an unmasked /proc on the build container
+    # (procMount: Unmasked), so each Dockerfile RUN gets its own PID namespace
+    # and /proc and cannot see buildkitd or buildctl. Needs user namespaces for
+    # Pods: Kubernetes 1.33 or later (1.30 to 1.32 with the
+    # UserNamespacesSupport and ProcMountType feature gates on), containerd 2.0
+    # or later with runc 1.2 or later, and Linux 6.3 or later on the nodes. On
+    # a cluster without them a build Step fails with a message naming this
+    # value. With it on, ids inside BuildKit run 0 to 64535, so a layer with
+    # files owned by a higher id (65532 in distroless images, 65534 nobody) is
+    # expected to fail to unpack (not measured yet). See docs: Build steps and
+    # user namespaces. Either way the step namespace needs Pod Security
+    # `privileged` for build Steps: seccomp and AppArmor are unconfined.
+    processSandbox: false
   # Scheduler loop limits. A pass of the loop that makes no progress for
   # driverStallCutoffSecs is stopped with a warning naming the part it was
   # in, and the next pass starts. When the loop has made no progress for

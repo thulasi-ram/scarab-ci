@@ -92,9 +92,9 @@ data:
   {{- if ne (toString .Values.scarab.unschedulableGraceSecs) "" }}
   SCARAB_UNSCHEDULABLE_GRACE_SECS: {{ .Values.scarab.unschedulableGraceSecs | quote }}
   {{- end }}
-  {{- /* Rendered for false as well: `with` would skip it, and the server's
-         default is true. */}}
-  SCARAB_BUILDKIT_PROCESS_SANDBOX: {{ dig "build" "processSandbox" true .Values.scarab | toString | quote }}
+  {{- /* Rendered for false as well, so the ConfigMap states the mode; the
+         server's default is false. */}}
+  SCARAB_BUILDKIT_PROCESS_SANDBOX: {{ dig "build" "processSandbox" false .Values.scarab | toString | quote }}
   {{- if ne (toString .Values.scarab.driverStallCutoffSecs) "" }}
   SCARAB_DRIVER_STALL_CUTOFF_SECS: {{ .Values.scarab.driverStallCutoffSecs | quote }}
   {{- end }}

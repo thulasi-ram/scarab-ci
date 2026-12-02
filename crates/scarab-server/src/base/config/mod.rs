@@ -268,8 +268,8 @@ pub struct Config {
     pub unschedulable_grace_secs: u32,
     /// `SCARAB_BUILDKIT_PROCESS_SANDBOX`: whether a `rootless-buildkit` Step's
     /// Pod lets BuildKit use its process sandbox (`hostUsers: false`,
-    /// `procMount: Unmasked`; git-bug dfa1b5f). Default `true`; `false` for a
-    /// cluster without user namespaces for Pods.
+    /// `procMount: Unmasked`; git-bug dfa1b5f). Default `false`; `true` on a
+    /// cluster with user namespaces for Pods.
     pub buildkit_process_sandbox: bool,
     /// `SCARAB_DRIVER_STALL_CUTOFF_SECS`: how long a scheduler driver cycle
     /// may go without progress before it is cut off and the next starts
@@ -680,7 +680,7 @@ impl Config {
 
         let buildkit_process_sandbox =
             match env("SCARAB_BUILDKIT_PROCESS_SANDBOX").filter(|v| !v.trim().is_empty()) {
-                None => true,
+                None => false,
                 Some(v) => match v.trim() {
                     "true" => true,
                     "false" => false,

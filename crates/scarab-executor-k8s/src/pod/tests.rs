@@ -1028,9 +1028,9 @@ fn the_process_sandbox_unmasks_proc_for_the_build_container_only() {
     ));
 }
 
-/// git-bug dfa1b5f: the operator's fallback (`SCARAB_BUILDKIT_PROCESS_SANDBOX
-/// =false`) keeps the Pod of 0.11.1, for a cluster without user namespaces
-/// for Pods: the same Pod in every field but the one env the build library
+/// git-bug dfa1b5f: with the sandbox off (`SCARAB_BUILDKIT_PROCESS_SANDBOX`
+/// unset or `false`, the default) a build Step keeps the Pod of 0.11.1:
+/// the same Pod in every field but the one env the build library
 /// reads, `false`. A value a stored spec carries under that name is
 /// replaced, in either mode.
 #[test]

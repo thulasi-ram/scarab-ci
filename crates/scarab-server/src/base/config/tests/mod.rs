@@ -44,11 +44,11 @@ fn webhook_delivery_retention_defaults_to_30_and_refuses_under_7() {
     }
 }
 
-/// git-bug dfa1b5f: BuildKit's process sandbox is on unless the operator
-/// sets `SCARAB_BUILDKIT_PROCESS_SANDBOX=false`; any other value refuses to
+/// git-bug dfa1b5f: BuildKit's process sandbox is off unless the operator
+/// sets `SCARAB_BUILDKIT_PROCESS_SANDBOX=true`; any other value refuses to
 /// start, so a typo does not pick a mode.
 #[test]
-fn buildkit_process_sandbox_defaults_on_and_takes_only_true_or_false() {
+fn buildkit_process_sandbox_defaults_off_and_takes_only_true_or_false() {
     let url = Some("postgres://localhost/scarab");
     let on = |value: Option<&'static str>| {
         let base = dev_env(&[]);
@@ -61,9 +61,10 @@ fn buildkit_process_sandbox_defaults_on_and_takes_only_true_or_false() {
         })
         .map(|c| c.buildkit_process_sandbox)
     };
-    assert!(on(None).unwrap());
-    assert!(on(Some("")).unwrap());
+    assert!(!on(None).unwrap());
+    assert!(!on(Some("")).unwrap());
     assert!(on(Some("true")).unwrap());
+    assert!(on(Some(" true ")).unwrap());
     assert!(!on(Some("false")).unwrap());
     assert!(!on(Some(" false ")).unwrap());
     for bad in ["0", "off", "False"] {

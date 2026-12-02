@@ -51,8 +51,8 @@ pub struct K8sExecutor {
     /// Whether a `rootless-buildkit` Step's Pod lets BuildKit use its process
     /// sandbox (git-bug dfa1b5f): `hostUsers: false`, `procMount: Unmasked`
     /// on the step container, and `/etc/subuid` inside the Pod's ids. Default
-    /// on; the operator turns it off for a cluster without user namespaces
-    /// for Pods. See [`crate::pod::with_buildkit_process_sandbox`].
+    /// off; the operator turns it on for a cluster with user namespaces for
+    /// Pods. See [`crate::pod::with_buildkit_process_sandbox`].
     buildkit_process_sandbox: bool,
     /// The workspace CAS (ADR-0029/0045). When wired, every step Pod gets the
     /// `/workspace` machinery: an init container that **fetches** the merged
@@ -121,7 +121,7 @@ impl K8sExecutor {
             results_egress: None,
             default_step_timeout_secs: DEFAULT_STEP_TIMEOUT_SECS,
             unschedulable_grace_secs: DEFAULT_UNSCHEDULABLE_GRACE_SECS,
-            buildkit_process_sandbox: true,
+            buildkit_process_sandbox: false,
             workspace_cas: None,
             workspace_fetch: None,
             workspace_depot: None,
@@ -140,7 +140,7 @@ impl K8sExecutor {
             results_egress: None,
             default_step_timeout_secs: DEFAULT_STEP_TIMEOUT_SECS,
             unschedulable_grace_secs: DEFAULT_UNSCHEDULABLE_GRACE_SECS,
-            buildkit_process_sandbox: true,
+            buildkit_process_sandbox: false,
             workspace_cas: None,
             workspace_fetch: None,
             workspace_depot: None,
@@ -222,10 +222,11 @@ impl K8sExecutor {
     }
 
     /// Whether a `rootless-buildkit` Step's Pod lets BuildKit use its process
-    /// sandbox (git-bug dfa1b5f). `false` keeps the Pod of 0.11.1 and earlier,
-    /// for a cluster without user namespaces for Pods (Kubernetes before
-    /// 1.30 or the feature off, a runtime or kernel without ID-mapped
-    /// mounts). There a build Step with `true` fails without a retry: its
+    /// sandbox (git-bug dfa1b5f). `false`, the default, keeps the Pod of
+    /// 0.11.1 and earlier. `true` needs user namespaces for Pods; on a
+    /// cluster without them (Kubernetes before 1.30 or the feature off, a
+    /// runtime or kernel without ID-mapped mounts) a build Step with `true`
+    /// fails without a retry: its
     /// Pod is stored without `hostUsers: false` and the launch refuses it
     /// (`crate::pod::process_sandbox_dropped`), or the node cannot create
     /// it (`crate::status::user_namespace_sandbox_failure`).

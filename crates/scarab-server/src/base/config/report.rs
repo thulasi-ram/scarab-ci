@@ -154,8 +154,8 @@ impl Config {
                 "build sandbox: BuildKit runs with its process sandbox (hostUsers: false)"
                     .to_string()
             } else {
-                "build sandbox: BuildKit runs without its process sandbox \
-                 (SCARAB_BUILDKIT_PROCESS_SANDBOX=false)"
+                "build sandbox: BuildKit runs without its process sandbox (the default; \
+                 SCARAB_BUILDKIT_PROCESS_SANDBOX=true turns it on)"
                     .to_string()
             },
             format!(

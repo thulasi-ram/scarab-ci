@@ -1,6 +1,6 @@
 //! A build step's Pod for BuildKit's process sandbox (git-bug dfa1b5f),
-//! through `K8sExecutor::launch` against a fake API server. The Pod it POSTs
-//! has `hostUsers: false`, the build container's `procMount: Unmasked` and
+//! through `K8sExecutor::launch` against a fake API server. With the
+//! sandbox on (opt-in), the Pod it POSTs has `hostUsers: false`, the build container's `procMount: Unmasked` and
 //! the subid volume. When the API server stores it without those fields (a
 //! feature gate off drops them), the launch deletes the Pod and refuses the
 //! step, naming the chart value that turns the sandbox off: on the create,
@@ -132,11 +132,18 @@ async fn fake_api(fake: Fake) -> (String, Arc<Fake>) {
     (format!("http://{addr}"), fake)
 }
 
-fn executor(url: &str) -> K8sExecutor {
+/// An executor as the server makes it with no setting: the sandbox off.
+fn default_executor(url: &str) -> K8sExecutor {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = kube::Config::new(url.parse().unwrap());
     let client = kube::Client::try_from(config).expect("kube client");
     K8sExecutor::with_client(NS, client)
+}
+
+/// An executor the operator opted in to the sandbox
+/// (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true`).
+fn executor(url: &str) -> K8sExecutor {
+    default_executor(url).with_buildkit_process_sandbox(true)
 }
 
 fn step() -> StepRun {
@@ -234,8 +241,8 @@ async fn the_launch_sends_the_process_sandbox_pod() {
     assert!(fake.deleted.lock().unwrap().is_empty());
 }
 
-/// The operator's fallback sends the Pod of 0.11.1 and tells the build
-/// library so; nothing is checked or deleted.
+/// By default the launch sends the Pod of 0.11.1 and tells the build library
+/// so; nothing is checked or deleted.
 #[tokio::test]
 async fn the_fallback_sends_the_earlier_pod() {
     let (url, fake) = fake_api(Fake {
@@ -246,8 +253,7 @@ async fn the_fallback_sends_the_earlier_pod() {
         ..Fake::default()
     })
     .await;
-    executor(&url)
-        .with_buildkit_process_sandbox(false)
+    default_executor(&url)
         .launch(&step(), &build_spec())
         .await
         .expect("launched");

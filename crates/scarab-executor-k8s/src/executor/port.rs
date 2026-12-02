@@ -259,8 +259,8 @@ impl Executor for K8sExecutor {
             self.workspace_cas.is_some(),
             self.workspace_fetch.as_ref(),
         );
-        // A `rootless-buildkit` Step: BuildKit's process sandbox, or the
-        // operator's fallback (git-bug dfa1b5f). Before the placement overlay,
+        // A `rootless-buildkit` Step: BuildKit's process sandbox when the
+        // operator opted in, else the Pod of 0.11.1 (git-bug dfa1b5f). Before the placement overlay,
         // and before the copy kept for the overlay's dry run below.
         pod = with_buildkit_process_sandbox(pod, spec, self.buildkit_process_sandbox);
         // The Run's shared services by their declared names (git-bug 4f065ab),
