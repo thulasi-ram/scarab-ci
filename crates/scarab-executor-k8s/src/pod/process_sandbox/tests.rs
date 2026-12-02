@@ -343,6 +343,22 @@ fn a_stored_pod_without_the_process_sandbox_fields_is_refused() {
         assert!(why.contains(&format!("`{field}: true`")), "{why}");
         assert!(!why.contains("`hostUsers: false` on the Pod"), "{why}");
     }
+    // A raw block volume on any container, an init container included.
+    for init in [false, true] {
+        let mut pod = made.clone();
+        let ps = pod.spec.as_mut().unwrap();
+        let c = if init {
+            &mut ps.init_containers.as_mut().unwrap()[0]
+        } else {
+            &mut ps.containers[0]
+        };
+        c.volume_devices = Some(vec![k8s_openapi::api::core::v1::VolumeDevice {
+            name: "disk".into(),
+            device_path: "/dev/xvda".into(),
+        }]);
+        let why = process_sandbox_refusal(&pod, SandboxCheck::Placed).expect("refused");
+        assert!(why.contains("`volumeDevices`"), "{why}");
+    }
 
     // The fallback's Pod, a Pod of 0.11.1 and a Pod of another Step are not
     // made for the sandbox.

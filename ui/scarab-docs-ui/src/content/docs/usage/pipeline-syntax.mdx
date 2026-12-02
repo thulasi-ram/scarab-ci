@@ -645,8 +645,8 @@ request's push step exit 0 before this check.
   cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 64535, so a base image
   with files owned by a higher id (65532, 65534) is expected to fail to unpack (not measured
   yet). Scarab tells the
-  build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which no Pipeline or
-  library may set. The build library uses the sandbox from the commit that reads that variable
+  build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which no Pipeline,
+  library or `k8s_overlay` may set. The build library uses the sandbox from the commit that reads that variable
   on; an earlier commit keeps BuildKit's process sandbox off. Only a step from an installed library whose source
   the org trusts for the build sandbox gets it; a step written in your Pipeline file never does.
   A sandboxed step may not have `secrets:`. The push step runs in the default restricted Pod
@@ -1444,7 +1444,7 @@ support dry run.
 | `spec.topologySpreadConstraints` | Spreads step Pods over zones or nodes. |
 | `spec.volumes[]` with `name` and `emptyDir` only | Scratch space that starts empty and holds no credential. The name must be new to the Pod and appear once in the overlay. |
 | `spec.containers[]` entry `step`: `resources.requests`, `resources.limits` | CPU, memory or an extended resource such as a GPU. |
-| `spec.containers[]` entry `step`: `env[]` with `name` and `value` | A literal value. `valueFrom` and `envFrom` can read a Secret. |
+| `spec.containers[]` entry `step`: `env[]` with `name` and `value` | A literal value. `valueFrom` and `envFrom` can read a Secret. Not `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which Scarab sets on a build step. |
 | `spec.containers[]` entry `step`: `volumeMounts[]` with `name`, `mountPath`, `readOnly` | Mounts an emptyDir volume the same overlay adds. |
 
 Labels, annotations and tolerations are refused unless the operator lists their key. A label can

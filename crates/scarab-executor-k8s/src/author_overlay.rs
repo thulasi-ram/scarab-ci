@@ -83,7 +83,7 @@ pub const AUTHOR_OVERLAY_FIELDS: &[(&str, &str)] = &[
     ),
     (
         "spec.containers[step].env[].name",
-        "names a variable the overlay adds",
+        "names a variable the overlay adds; not `SCARAB_BUILDKIT_PROCESS_SANDBOX`",
     ),
     (
         "spec.containers[step].env[].value",

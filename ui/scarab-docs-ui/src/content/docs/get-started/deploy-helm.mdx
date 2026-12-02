@@ -592,14 +592,13 @@ minutes.
 With the sandbox on, placement can cause either one on a cluster that supports user namespaces:
 
 - A placement baseline or profile that sets `hostNetwork: true`, `hostPID: true` or
-  `hostIPC: true`: Kubernetes does not run a Pod with its own user namespace in a host
-  namespace. One that sets `hostUsers: true`, or another `procMount` on the build container,
-  undoes the sandbox. Scarab fails the build step before it creates a Pod, without a retry,
-  naming the field. Remove it from the placement, or turn the sandbox off.
-- A placement profile that gives the build container `volumeDevices` (a raw block device),
-  which Kubernetes does not support in a Pod with its own user namespace, or that adds an NFS,
-  EFS or other CSI volume whose driver does not support ID-mapped mounts: the build container
-  does not start.
+  `hostIPC: true`, or gives a container `volumeDevices` (a raw block volume): Kubernetes does
+  not allow these with `hostUsers: false`. One that sets `hostUsers: true`, or another
+  `procMount` on the build container, undoes the sandbox. Scarab fails the build step before it
+  creates a Pod, without a retry, naming the field. Remove it from the placement, or turn the
+  sandbox off.
+- A placement profile that adds an NFS, EFS or other CSI volume whose driver does not support
+  ID-mapped mounts: the build container does not start.
 
 On such a cluster, leave `scarab.build.processSandbox` at `false`. Build steps then get the Pod
 of Scarab 0.11.1 and earlier.

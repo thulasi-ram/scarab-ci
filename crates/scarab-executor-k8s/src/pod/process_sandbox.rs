@@ -170,9 +170,10 @@ pub(crate) enum SandboxCheck {
 ///   build container. With `UserNamespacesSupport` or `ProcMountType` off
 ///   the API server drops those fields and stores the Pod anyway; an
 ///   operator's placement can set `hostUsers: true` or another `procMount`;
-/// - `hostNetwork`, `hostPID` or `hostIPC`, which Kubernetes does not accept
-///   with `hostUsers: false`: from the placement, the create would fail with
-///   a launch error the scheduler retries until the Run dead-letters.
+/// - `hostNetwork`, `hostPID` or `hostIPC`, or `volumeDevices` (a raw block
+///   volume) on any container, which Kubernetes does not allow with
+///   `hostUsers: false`: from the placement, the create would fail with a
+///   launch error the scheduler retries until the Run dead-letters.
 ///
 /// `at` words the reason for where the launch found it: before the create
 /// ([`SandboxCheck::Placed`], [`SandboxCheck::DryRun`]) no Pod was created;
@@ -204,6 +205,19 @@ pub(crate) fn process_sandbox_refusal(pod: &Pod, at: SandboxCheck) -> Option<Str
             faults.push(field);
         }
     }
+    if spec
+        .containers
+        .iter()
+        .chain(spec.init_containers.iter().flatten())
+        .any(|c| c.volume_devices.as_ref().is_some_and(|d| !d.is_empty()))
+        || spec
+            .ephemeral_containers
+            .iter()
+            .flatten()
+            .any(|c| c.volume_devices.as_ref().is_some_and(|d| !d.is_empty()))
+    {
+        faults.push("with `volumeDevices` on a container");
+    }
     if faults.is_empty() {
         return None;
     }
@@ -218,7 +232,8 @@ pub(crate) fn process_sandbox_refusal(pod: &Pod, at: SandboxCheck) -> Option<Str
             "the build step's Pod is made for BuildKit's process sandbox, but the operator's \
              placement (the baseline or a placement profile) leaves it {faults}. BuildKit's \
              process sandbox needs the Pod in a user namespace of its own, which Kubernetes \
-             does not run with a host network, PID or IPC namespace. No Pod was created. \
+             does not run with a host network, PID or IPC namespace or a raw block volume. \
+             No Pod was created. \
              Change the placement, or {OFF}"
         ),
         SandboxCheck::DryRun => format!(

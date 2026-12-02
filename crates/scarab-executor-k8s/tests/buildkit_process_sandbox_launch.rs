@@ -488,6 +488,38 @@ async fn a_pod_replaced_while_it_is_deleted_is_adopted() {
     );
 }
 
+/// The Pod that took the name is refused too (another launcher on the same
+/// cluster stored it without the fields): the launch does not loop on it
+/// and does not refuse the step for it either. It fails to be retried, and
+/// the retry finds whatever then holds the name.
+#[tokio::test]
+async fn a_replacement_also_stored_without_the_fields_is_left_to_the_retry() {
+    let (url, probe) = fake_api(Fake::default()).await;
+    executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect("launched");
+    let mut theirs = without_fields(probe.stored.lock().unwrap().clone().unwrap());
+    theirs["metadata"]["uid"] = json!("pod-uid-2");
+
+    let (url, fake) = fake_api(Fake {
+        cluster: Cluster {
+            stores_without_fields: true,
+            replaced_by: Some(theirs),
+            ..Cluster::default()
+        },
+        ..Fake::default()
+    })
+    .await;
+    let err = executor(&url)
+        .launch(&step(), &build_spec())
+        .await
+        .expect_err("a launch error");
+    assert!(matches!(&err, ExecError::Launch(_)), "{err:?}");
+    assert_eq!(fake.deleted.lock().unwrap().len(), 1);
+    assert_deletes_at_once(&fake);
+}
+
 /// A re-drive finds such a Pod already there (a launcher stopped between
 /// the create and its check): deleted and refused, and no Pod is created.
 #[tokio::test]

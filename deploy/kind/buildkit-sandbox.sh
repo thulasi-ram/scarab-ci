@@ -19,7 +19,7 @@
 #
 # Each Pod runs the build library's BuildKit image (the digest in
 # crates/scarab-testkit/fixtures/libraries/build.yaml) as the executor runs a
-# `rootless-buildkit` sandbox (crates/scarab-executor-k8s/src/pod/mod.rs,
+# `rootless-buildkit` sandbox (crates/scarab-executor-k8s/src/pod/process_sandbox.rs,
 # sandbox_security_context and the AppArmor annotation). The build is
 # `FROM scratch` + a busybox copied from the image, so nothing is pulled; its
 # one RUN prints `ls /proc`, /proc/1/cmdline and the cmdline of every pid it
