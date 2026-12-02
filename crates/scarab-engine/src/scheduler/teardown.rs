@@ -18,7 +18,8 @@ enum TeardownPass {
     Launching(String),
     /// The shared service behind this handle is stopped, but its address
     /// is kept because a Step of the Run that uses it may still run
-    /// (git-bug 4f40f09): retried, not a failure.
+    /// (git-bug 4f40f09): retried without counting a failed delivery, up to
+    /// [`SERVICE_HOLD_LIMIT_MS`] after the Run ended.
     ServiceHeld(String),
     /// A cancel (or a shared-service teardown) the backend refused.
     Failed(ExecError),
@@ -406,12 +407,29 @@ impl<'a> Scheduler<'a> {
                  termination grace longer than the retry window, or an unreachable node); \
                  the teardown is abandoned, so the unit may still be running (fencing keeps run state correct)"
             ),
-            TeardownPass::ServiceHeld(handle) => format!(
-                "the shared service `{handle}` was stopped, but its address was kept through \
-                 {MAX_DELIVERY_ATTEMPTS} checks because a Step of the Run that uses it was still \
-                 running (a termination grace longer than the retry window); the step Pod sweep \
-                 removes it once no such Step is left and the Run is past its grace"
-            ),
+            // A Step that uses the service may still run: a normal wait,
+            // so it counts no failed delivery. The message is redelivered
+            // once its claim lapses, until the longest step grace has
+            // passed since the Run ended.
+            TeardownPass::ServiceHeld(handle) => {
+                let now = self.clock.now().await;
+                if now.0 - msg.at.0 <= SERVICE_HOLD_LIMIT_MS {
+                    return Ok(());
+                }
+                return self
+                    .abandon_teardown(
+                        msg,
+                        format!(
+                            "the shared service `{handle}` was stopped, but its address was kept \
+                             for {} s because a Step of the Run that uses it was still running, \
+                             longer than any step's termination grace; the teardown is \
+                             abandoned, and the step Pod sweep removes the address once no \
+                             such Step is left and the Run is past its grace",
+                            SERVICE_HOLD_LIMIT_MS / 1000
+                        ),
+                    )
+                    .await;
+            }
             TeardownPass::Launching(launch) => format!(
                 "`{launch}` was still pending after {MAX_DELIVERY_ATTEMPTS} checks — an attempt \
                  to tear down had no unit recorded while its launch could still create one; \
@@ -424,25 +442,34 @@ impl<'a> Scheduler<'a> {
         };
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
-            // Giving up. A service row the Run's ending marked `TornDown`
-            // keeps saying so, and a step's Attempt keeps its outcome, so
-            // this event is the only record that the unit may still run: an
-            // operator sees it on the Run's event log (`GET
-            // /v1/runs/{id}/events`) and deletes the unit by hand.
-            self.db.dead_letter_outbox(msg.id).await?;
-            let now = self.clock.now().await;
-            self.append(
-                &msg.run,
-                EventPayload::Raw(serde_json::json!({
-                    "event": "TeardownAbandoned",
-                    "outbox_kind": msg.kind,
-                    "outbox_id": msg.id.0,
-                    "reason": why,
-                })),
-                now,
-            )
-            .await?;
+            self.abandon_teardown(msg, why).await?;
         }
         Ok(())
+    }
+
+    /// Give up on the teardown message `msg`, for the reason `why`. A
+    /// service row the Run's ending marked `TornDown` keeps saying so, and
+    /// a step's Attempt keeps its outcome, so the `TeardownAbandoned` event
+    /// is the only record that the unit may still run: an operator sees it
+    /// on the Run's event log (`GET /v1/runs/{id}/events`) and deletes the
+    /// unit by hand.
+    async fn abandon_teardown(
+        &self,
+        msg: &OutboxMessage,
+        why: String,
+    ) -> Result<(), SchedulerError> {
+        self.db.dead_letter_outbox(msg.id).await?;
+        let now = self.clock.now().await;
+        self.append(
+            &msg.run,
+            EventPayload::Raw(serde_json::json!({
+                "event": "TeardownAbandoned",
+                "outbox_kind": msg.kind,
+                "outbox_id": msg.id.0,
+                "reason": why,
+            })),
+            now,
+        )
+        .await
     }
 }

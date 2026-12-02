@@ -67,9 +67,10 @@ release.yml uses that version's section as the GitHub Release text. See
   that window could reach another Run's service where the cluster does not enforce
   NetworkPolicy (4f40f09). The teardown now stops the service Pod at once but keeps the Service
   (and its NetworkPolicy) while a step Pod of the Run that `uses:` the service is Pending or
-  Running, and retries until none is. If that takes longer than the teardown's retries (about
-  five minutes), the Run's event log records a `TeardownAbandoned` event and the step Pod sweep
-  removes the Service once the Run is past its grace and no such Pod is left. The sweep also
+  Running, and retries until none is, for up to 15 minutes after the Run ended (the longest step
+  grace, 600 seconds, plus 5 minutes); this wait does not count against the teardown's 10
+  failed tries. Past that, the Run's event log records a `TeardownAbandoned` event and the step
+  Pod sweep removes the Service once the Run is past its grace and no such Pod is left. The sweep also
   deletes a Service only at the version it listed. Each Take of a Run now has its own Service,
   which selects only that Take's service Pod and whose NetworkPolicy admits only that Take's
   Steps: before, every Take shared one Service and a Rerun's launch took it over in place, so a

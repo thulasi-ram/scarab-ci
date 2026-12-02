@@ -11,6 +11,7 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     cancel_run_request, rerun_step, Clock, Db, EventKind, EventPayload, Executor, RunId, RunStatus,
     Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp, CANCEL_SERVICES, EVENT_VERSION,
+    MAX_DELIVERY_ATTEMPTS, SERVICE_HOLD_LIMIT_MS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -283,4 +284,51 @@ async fn each_takes_steps_reach_their_own_takes_service() {
         [1, 2],
         "Take 1's address is held for the superseded Attempt; Take 2 has its own"
     );
+}
+
+/// A teardown held for a Step that may still run is retried past the
+/// delivery ceiling: it counts no failed delivery, and is abandoned only
+/// once the longest step grace has passed since the Run ended, with a
+/// reason that says the sweep removes the address.
+/// Kills: a held teardown counted as a failed delivery, which abandoned it
+/// with a `TeardownAbandoned` event after about five minutes (10 checks 30
+/// s apart), inside a 600 s step grace (git-bug 4f40f09).
+#[tokio::test]
+async fn a_held_teardown_outlasts_the_delivery_ceiling_until_the_grace_ends() {
+    let w = World::new();
+    w.create().await;
+    w.sched().reconcile_services(&run_id()).await.unwrap();
+    w.exec.hold_service_consumer("run-1", "db");
+    assert!(cancel_run_request(&*w.db, &*w.clock, &run_id(), None, None)
+        .await
+        .unwrap());
+    let abandoned = || async {
+        w.db.events(&run_id())
+            .await
+            .unwrap()
+            .iter()
+            .filter(
+                |e| matches!(&e.kind, EventPayload::Raw(v) if v["event"] == "TeardownAbandoned"),
+            )
+            .map(|e| match &e.kind {
+                EventPayload::Raw(v) => v["reason"].as_str().unwrap_or_default().to_string(),
+                _ => String::new(),
+            })
+            .collect::<Vec<String>>()
+    };
+    let checks = MAX_DELIVERY_ATTEMPTS as i64 + 2;
+    let step = SERVICE_HOLD_LIMIT_MS / checks;
+    for _ in 0..checks {
+        w.sched().reconcile_cancellations().await.unwrap();
+        w.clock.advance(step);
+    }
+    assert!(abandoned().await.is_empty(), "{:?}", abandoned().await);
+    assert_eq!(w.pending_teardowns().await, 1, "still retried");
+
+    w.clock.advance(SERVICE_HOLD_LIMIT_MS);
+    w.sched().reconcile_cancellations().await.unwrap();
+    let reasons = abandoned().await;
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(reasons[0].contains("step Pod sweep"), "{}", reasons[0]);
+    assert_eq!(w.pending_teardowns().await, 0);
 }

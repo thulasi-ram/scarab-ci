@@ -69,6 +69,15 @@ const NEVER_STARTED_AUTO_ATTEMPTS: u32 = 3;
 /// errors do — so this only trips on a permanently-failing message.
 pub const MAX_DELIVERY_ATTEMPTS: u32 = 10;
 
+/// How long a shared service's teardown keeps its address for a Step of
+/// the Run that may still run, counted from when the Run ended (its
+/// teardown intent's `at`), before the teardown is abandoned: the longest
+/// termination grace the k8s executor gives a step Pod (600 s, a Step with
+/// a workspace) and 5 minutes more. A held teardown is a normal wait, not
+/// a failed delivery, so [`MAX_DELIVERY_ATTEMPTS`] does not bound it
+/// (git-bug 4f40f09).
+pub const SERVICE_HOLD_LIMIT_MS: i64 = (600 + 5 * 60) * 1000;
+
 /// Slack the engine-side timeout backstop waits past a step's deadline before
 /// enforcing it (ADR-0047). The backend's own enforcement (kubelet
 /// `activeDeadlineSeconds`, the local kill-timer) is primary — it survives
