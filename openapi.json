@@ -17588,7 +17588,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The declared service name — also its cluster DNS hostname (`<name>:<port>`)."
+            "description": "The declared service name: the host a consuming Step reaches it at (`<name>:<port>`)."
           },
           "status": {
             "type": "string",

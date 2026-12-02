@@ -603,7 +603,7 @@ fn attempt_dto(a: &scarab_engine::Attempt, finished_at: Option<i64>) -> AttemptD
 /// Take is a fresh instance.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ServiceStatusDto {
-    /// The declared service name — also its cluster DNS hostname (`<name>:<port>`).
+    /// The declared service name: the host a consuming Step reaches it at (`<name>:<port>`).
     pub name: String,
     /// Lifecycle: `starting` | `ready` | `running` | `torn-down` | `failed`.
     pub status: String,

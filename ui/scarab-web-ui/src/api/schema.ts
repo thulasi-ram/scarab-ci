@@ -6832,7 +6832,7 @@ export interface components {
              * @description When the instance was born (unix-ms).
              */
             created_at: number;
-            /** @description The declared service name — also its cluster DNS hostname (`<name>:<port>`). */
+            /** @description The declared service name: the host a consuming Step reaches it at (`<name>:<port>`). */
             name: string;
             /** @description Lifecycle: `starting` | `ready` | `running` | `torn-down` | `failed`. */
             status: string;
