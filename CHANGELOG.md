@@ -23,9 +23,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A step that names no placement profile gets the profile marked `default: true`.** The
   `default` flag was read by nothing, so such a step got the baseline only, though the docs and
   ADR-0055 say it lands on the default profile. It now gets the baseline and then that profile,
-  and so does a shared service's Pod. If your placement config marks a profile `default: true`,
-  check before you upgrade that every step that names no profile, and every shared service,
-  should run with it. When more than one profile is marked, only the first applies, and the
+  and so does a shared service's Pod. Like the baseline, it reaches every step that names no
+  profile, fork pull request and library steps included, with whatever ServiceAccount it sets
+  (a shared service's Pod does not get the ServiceAccount). If your placement config marks a
+  profile `default: true`, check before you upgrade that every such step, and every shared
+  service, should run with it. When more than one profile is marked, only the first applies, and the
   server warns about it when it loads the config. See
   [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
 
