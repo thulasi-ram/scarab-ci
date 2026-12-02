@@ -64,6 +64,38 @@ impl RunStore for PostgresDb {
         tx.commit().await.map_err(db_err)
     }
 
+    async fn record_service_handle(
+        &self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        handle: &str,
+    ) -> Result<bool, DbError> {
+        // Conditional on the row's status (see the port): an ending's
+        // retire takes this row's lock first and this sees `torn-down`, or
+        // this goes first and the ending's teardown reads the handle.
+        let mut tx = self.begin_maybe_fenced(leader).await?;
+        let recorded = sqlx::query(
+            "UPDATE run_services
+                SET handle = $4,
+                    updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE run_id = $1 AND take = $2 AND name = $3
+               AND status IN ('starting', 'ready', 'running')",
+        )
+        .bind(&run.0)
+        .bind(take)
+        .bind(name)
+        .bind(handle)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected()
+            > 0;
+        tx.commit().await.map_err(db_err)?;
+        Ok(recorded)
+    }
+
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
         let rows = sqlx::query(
             "SELECT run_id, take, name, status, handle, created_at

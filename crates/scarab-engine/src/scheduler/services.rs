@@ -179,7 +179,8 @@ impl<'a> Scheduler<'a> {
     ///   instead of the tick spinning on the launch forever.
     ///
     /// Returns the launch handle on success (so the caller can readiness-poll it
-    /// this same tick), else `None` (left `Starting`, or newly `Failed`). This is
+    /// this same tick), else `None` (left `Starting`, newly `Failed`, or
+    /// launched after the Run ended and torn down again). This is
     /// the launch-error twin of the readiness budget — no separate counter/clock.
     async fn launch_service_bounded(
         &self,
@@ -195,16 +196,20 @@ impl<'a> Scheduler<'a> {
             .await
         {
             Ok(handle) => {
-                self.db
-                    .set_run_service(
-                        self.leader.as_ref(),
-                        run,
-                        take,
-                        &svc.name,
-                        crate::ServiceStatus::Starting,
-                        Some(&handle.0),
-                    )
+                let recorded = self
+                    .db
+                    .record_service_handle(self.leader.as_ref(), run, take, &svc.name, &handle.0)
                     .await?;
+                if !recorded {
+                    // The Run ended (or the service failed) between the
+                    // launch and this write: the ending's teardown read no
+                    // handle for this row and passed over it, so the unit
+                    // just launched is torn down here (git-bug 7f46a1a). A
+                    // crash before this line leaves it to the step Pod
+                    // sweep, which finds it by its Run's labels.
+                    self.executor.teardown_service(&handle).await?;
+                    return Ok(None);
+                }
                 Ok(Some(handle))
             }
             Err(_) if now.0 - created_at.0 > self.cfg.service_ready_timeout_ms => {

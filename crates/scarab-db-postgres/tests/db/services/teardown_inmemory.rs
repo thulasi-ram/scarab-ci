@@ -171,3 +171,50 @@ async fn a_cancelled_runs_service_address_outlives_its_running_steps() {
     );
     assert_eq!(w.pending_teardowns().await, 0, "the teardown is done");
 }
+
+/// The Run is cancelled, and the cancel's services teardown drained,
+/// between the launch of `db`'s unit and the write of its handle: the
+/// teardown found no handle on the row and passed over it. The handle
+/// write finds the row torn down and records nothing, and the pass tears
+/// the unit it launched down itself. No later pass brings it back.
+/// Kills: a handle written onto the `TornDown` row after the teardown had
+/// passed it, which left the service Pod running with nothing to delete
+/// it but the sweep or the namespace (git-bug 7f46a1a).
+#[tokio::test]
+async fn a_launch_that_lands_after_the_run_ended_leaves_no_unit() {
+    let w = World::new();
+    w.create().await;
+    let (d, c, e) = (w.db.clone(), w.clock.clone(), w.exec.clone());
+    w.db.interleave_before_next(
+        "record_service_handle",
+        Box::new(move || {
+            Box::pin(async move {
+                assert!(cancel_run_request(&*d, &*c, &run_id(), None, None)
+                    .await
+                    .unwrap());
+                Scheduler::new(&*d, &*c, &*e, "drv")
+                    .with_outbox_visibility_ms(0)
+                    .reconcile_cancellations()
+                    .await
+                    .unwrap();
+            })
+        }),
+    );
+    w.sched().reconcile_services(&run_id()).await.unwrap();
+    assert!(!w.db.interleave_armed(), "the cancel ran inside the launch");
+    let take1 = FakeExecutor::service_handle("run-1", 1, "db").0;
+    assert_eq!(w.exec.launched_services(), [take1]);
+    assert!(w.live_services().is_empty(), "{:?}", w.live_services());
+    let rows = w.db.run_services(&run_id()).await.unwrap();
+    assert_eq!(rows[0].handle, None, "{rows:?}");
+
+    // Nothing later launches it again.
+    w.sched().tick_all().await.unwrap();
+    w.sched().reconcile_cancellations().await.unwrap();
+    assert_eq!(w.exec.launched_services().len(), 1);
+    assert!(w.live_services().is_empty());
+    assert_eq!(
+        w.db.run_status(&run_id()).await.unwrap(),
+        Some(RunStatus::Cancelled)
+    );
+}

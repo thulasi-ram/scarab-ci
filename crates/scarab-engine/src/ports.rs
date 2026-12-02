@@ -207,6 +207,25 @@ pub trait RunStore: Send + Sync {
         handle: Option<&str>,
     ) -> Result<(), DbError>;
 
+    /// Record `handle`, the executor handle of the unit just launched for
+    /// shared service `{run, take, name}`, only while its row is not
+    /// terminal (`Starting`, `Ready` or `Running`); `true` when it was
+    /// recorded. `false` when the row is `TornDown` or `Failed` (or gone):
+    /// the Run's ending marked it so between the launch and this write, and
+    /// the ending's teardown read no handle and passed over it, so nothing
+    /// else would tear the unit down. The caller tears it down itself
+    /// (git-bug 7f46a1a).
+    ///
+    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]).
+    async fn record_service_handle(
+        &self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        handle: &str,
+    ) -> Result<bool, DbError>;
+
     /// All shared-service instances of a run, across every Take, name-ordered
     /// then take-ordered. The scheduler folds these to find the current Take
     /// (`max(take)`), gate opt-in steps on readiness, and drive teardown.

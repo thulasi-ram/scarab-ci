@@ -346,3 +346,66 @@ contract_test!(
     terminal_transition_retires_services,
     a_terminal_transition_retires_the_services
 );
+
+/// A launched unit's handle is recorded while its row is not terminal,
+/// and refused once the Run's terminal commit marked the row `TornDown`
+/// (or the service `Failed`), which then keeps no handle.
+/// Kills: the handle of a launch that landed after the Run ended written
+/// onto the torn-down row, after the ending's teardown had read the row
+/// and found no handle to tear down (git-bug 7f46a1a).
+async fn a_handle_lands_only_before_the_run_ends(db: &dyn Db) {
+    let run = RunId("iv-handle".into());
+    seed_settled(db, &run).await;
+    db.record_transition(&run, RunStatus::Failed, RunStatus::Running)
+        .await
+        .unwrap();
+    for name in ["early", "failed", "late"] {
+        db.create_run_service(None, &run, 1, name, Timestamp(0))
+            .await
+            .unwrap();
+    }
+    db.set_run_service(None, &run, 1, "failed", ServiceStatus::Failed, None)
+        .await
+        .unwrap();
+    assert!(!db
+        .record_service_handle(None, &run, 1, "failed", "h-failed")
+        .await
+        .unwrap());
+    assert!(db
+        .record_service_handle(None, &run, 1, "early", "h-early")
+        .await
+        .unwrap());
+    let guard = guard_of(db, &run).await;
+    db.commit_run_transition(None, &run, &guard, RunStatus::Cancelled, &[], &[])
+        .await
+        .unwrap();
+    assert!(!db
+        .record_service_handle(None, &run, 1, "late", "h-late")
+        .await
+        .unwrap());
+    let rows: Vec<(String, ServiceStatus, Option<String>)> = db
+        .run_services(&run)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.name != "db")
+        .map(|s| (s.name, s.status, s.handle))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "early".into(),
+                ServiceStatus::TornDown,
+                Some("h-early".into())
+            ),
+            ("failed".into(), ServiceStatus::Failed, None),
+            ("late".into(), ServiceStatus::TornDown, None),
+        ]
+    );
+}
+
+contract_test!(
+    handle_lands_only_before_the_run_ends,
+    a_handle_lands_only_before_the_run_ends
+);

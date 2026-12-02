@@ -57,6 +57,28 @@ impl InMemoryState {
         Ok(())
     }
 
+    fn record_service_handle(
+        &mut self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        handle: &str,
+    ) -> Result<bool, DbError> {
+        self.holds_leader_term_if(leader)?;
+        match self
+            .run_services
+            .get_mut(&(run.clone(), take, name.to_string()))
+        {
+            // Only while the row is not terminal (see the port).
+            Some(rec) if !rec.0.is_terminal() => {
+                rec.1 = Some(handle.to_string());
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
         let mut out: Vec<RunService> = self
             .run_services
@@ -413,6 +435,19 @@ impl RunStore for InMemoryDb {
     ) -> Result<(), DbError> {
         self.state()
             .set_run_service(leader, run, take, name, status, handle)
+    }
+
+    async fn record_service_handle(
+        &self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        handle: &str,
+    ) -> Result<bool, DbError> {
+        self.interleave_point("record_service_handle").await;
+        self.state()
+            .record_service_handle(leader, run, take, name, handle)
     }
 
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
