@@ -90,7 +90,8 @@ release.yml uses that version's section as the GitHub Release text. See
   A Step's launch read its Services before creating its Pod, so a teardown in between, which
   found no Step of the Run, could delete a Service whose address the new Pod then named (4f065ab).
   The launch now reads the Services again once the Pod exists, and deletes the Pod and fails the
-  launch when an entry no longer holds.
+  launch when an entry no longer holds or the service's Pod is gone or being deleted; the
+  teardown deletes the service Pod before it looks for the Run's Steps.
 
 ### Bug Fixes
 

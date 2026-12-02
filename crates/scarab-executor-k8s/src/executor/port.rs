@@ -125,6 +125,37 @@ impl K8sExecutor {
         Ok(aliases)
     }
 
+    /// Whether the service Pod of each of `uses` of Take `take` of `run` is
+    /// there and not being deleted (`unit_pod_live`), where the Take's own
+    /// Service is: a teardown deletes the Pod before it asks for the Run's
+    /// Steps, so a Step created after that question sees it here (git-bug
+    /// 4f40f09). A service whose Take has no Service of its own (an older
+    /// binary's unit) is not checked.
+    async fn service_units_live(
+        &self,
+        run: &RunId,
+        uses: &[String],
+        take: Option<i64>,
+    ) -> Result<bool, ExecError> {
+        let Some(take) = take else {
+            return Ok(true);
+        };
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let services: Api<Service> = Api::namespaced(client.clone(), &self.namespace);
+        let pods: Api<Pod> = Api::namespaced(client, &self.namespace);
+        let err = |e: kube::Error| ExecError::Launch(e.to_string());
+        for name in uses {
+            let unit = service_resource_name(&run.0, name, take);
+            if services.get_opt(&unit).await.map_err(err)?.is_none() {
+                continue;
+            }
+            if !unit_pod_live(pods.get_opt(&unit).await.map_err(err)?.as_ref()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The addresses Scarab's own containers in a step Pod reach: the
     /// results sidecar's server, and the workspace fetcher's Depot with
     /// each Cache home replica (`step_host_alias`).
@@ -225,12 +256,17 @@ impl Executor for K8sExecutor {
                     let now = self
                         .service_host_aliases(&step.run, &spec.uses, spec.service_take)
                         .await;
-                    if !host_aliases_hold(&aliases, now.as_deref().ok()) {
+                    let units = self
+                        .service_units_live(&step.run, &spec.uses, spec.service_take)
+                        .await;
+                    if !host_aliases_hold(&aliases, now.as_deref().ok())
+                        || !matches!(units, Ok(true))
+                    {
                         ignore_missing(pods.delete(&name, &DeleteParams::default()).await)?;
                         return Err(ExecError::Launch(format!(
-                            "a shared service this Step uses ({}) lost its Service, or its \
-                             address changed, while the Step's Pod was created; the Pod was \
-                             deleted",
+                            "a shared service this Step uses ({}) lost its Service or its \
+                             Pod, or its address changed, while the Step's Pod was created; \
+                             the Pod was deleted",
                             spec.uses.join(", ")
                         )));
                     }
@@ -929,6 +965,12 @@ impl Executor for K8sExecutor {
         };
         let own = services.get_opt(&handle.0).await.map_err(other)?;
         let labels = teardown_labels(pod.as_ref(), policy.as_ref(), own.as_ref());
+        // The service Pod goes first, before the Steps are asked: a Step
+        // created after that question finds the Pod deleting when its
+        // launch reads its services again, and does not start (git-bug
+        // 4f40f09). The labels were read above; a retried call reads them
+        // off the NetworkPolicy or the Take's Service.
+        ignore_missing(pods.delete(&handle.0, &dp).await)?;
         let mut candidates: Vec<Service> = own.into_iter().collect();
         if let Some(selector) = services_of_pod_selector(labels.as_ref()) {
             let listed = services
@@ -970,7 +1012,6 @@ impl Executor for K8sExecutor {
         if !kept {
             ignore_missing(netpols.delete(&handle.0, &dp).await)?;
         }
-        ignore_missing(pods.delete(&handle.0, &dp).await)?;
         Ok(!kept)
     }
 
@@ -987,6 +1028,12 @@ impl Executor for K8sExecutor {
         let LogFrom::Start = from;
         self.open_ledger_log(&handle.0, SERVICE_POD_CONTAINER).await
     }
+}
+
+/// Whether a service Pod (`None`: gone) still serves: it is there and no
+/// deletion of it was requested.
+fn unit_pod_live(pod: Option<&Pod>) -> bool {
+    pod.is_some_and(|p| p.metadata.deletion_timestamp.is_none())
 }
 
 /// Whether the hosts entries a step Pod was created with (`launched`)
@@ -1092,7 +1139,7 @@ async fn delete_service_of_take(
 
 #[cfg(test)]
 mod tests {
-    use super::{host_aliases_hold, K8sExecutor};
+    use super::{host_aliases_hold, unit_pod_live, K8sExecutor};
     use crate::cache_home::CacheHome;
     use crate::pod::services::{build_service, step_host_alias, StepAliasRefusal};
     use crate::pod::{ResultsEgress, WorkspaceFetch};
@@ -1158,6 +1205,24 @@ mod tests {
         // A replica past the count, and a name the URLs only start with.
         assert!(entry("scarab-workspace-3", "scarab-workspace.scarab").is_ok());
         assert!(entry("scarab", "x").is_ok());
+    }
+
+    /// A Step created while its service Pod is gone, or being deleted,
+    /// does not keep its Pod.
+    /// Kills: a Step created between a teardown's question for the Run's
+    /// Steps and its delete of the Service, which kept an address the
+    /// cluster could give to another Run's Service (git-bug 4f40f09).
+    #[test]
+    fn a_step_needs_its_service_pod_live() {
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+        let pod = k8s_openapi::api::core::v1::Pod::default();
+        assert!(unit_pod_live(Some(&pod)));
+        assert!(!unit_pod_live(None));
+        let mut deleting = pod.clone();
+        deleting.metadata.deletion_timestamp = Some(Time(
+            k8s_openapi::jiff::Timestamp::from_second(1_000).unwrap(),
+        ));
+        assert!(!unit_pod_live(Some(&deleting)));
     }
 
     /// A step Pod keeps its hosts entries only when its Services, read
