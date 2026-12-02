@@ -192,13 +192,13 @@ fn run_service_name(run: &str, name: &str) -> String {
 /// ([`run_service_name`]) and the one named for the declared service, which
 /// older binaries made and a Run they started may still have. Each counts
 /// only when it is the Run's own and, when it names a Take, the Step's
-/// ([`service_host_alias`]). Without a Take (a Step the engine stamped no
-/// Take on) only the older two are tried.
-pub(crate) fn service_object_names(run: &str, name: &str, take: Option<i64>) -> Vec<String> {
-    take.map(|t| service_resource_name(run, name, t))
-        .into_iter()
-        .chain([run_service_name(run, name), sanitize_dns(name)])
-        .collect()
+/// ([`service_host_alias`]).
+pub(crate) fn service_object_names(run: &str, name: &str, take: i64) -> [String; 3] {
+    [
+        service_resource_name(run, name, take),
+        run_service_name(run, name),
+        sanitize_dns(name),
+    ]
 }
 
 /// The `/etc/hosts` entry a Step of Take `take` of `run` reaches shared
@@ -225,7 +225,7 @@ fn service_host_alias(
     run: &str,
     namespace: &str,
     name: &str,
-    take: Option<i64>,
+    take: i64,
     found: &[Option<&Service>],
 ) -> Option<HostAlias> {
     let run = sanitize_label(run);
@@ -234,10 +234,8 @@ fn service_host_alias(
         if labelled_run(labels) != Some(run.as_str()) {
             return None;
         }
-        if let (Some(owner), Some(take)) = (labelled_take(labels), take) {
-            if owner != take {
-                return None;
-            }
+        if labelled_take(labels).is_some_and(|owner| owner != take) {
+            return None;
         }
         svc.spec
             .as_ref()?
@@ -263,6 +261,10 @@ pub(crate) enum StepAliasRefusal {
     /// No Service of the Run (and of the Step's Take, when it names one)
     /// has an address.
     NoService,
+    /// The Step names no service Take, so which Take's Service it may reach
+    /// is not known; the scheduler stamps one on every Step that `uses:` a
+    /// service, and a Step without one must not pick any Take's.
+    NoTake,
     /// The entry would take this host, which Scarab's own containers in the
     /// step Pod reach ([`alias_shadowing`]).
     Shadows(String),
@@ -273,7 +275,7 @@ pub(crate) enum StepAliasRefusal {
 /// [`service_object_names`] in that order, and `own_urls`, the addresses
 /// Scarab's own containers in the step Pod reach: the entry
 /// [`service_host_alias`] gives, unless there is none or it would take the
-/// host of one of `own_urls`.
+/// host of one of `own_urls`. A Step with no Take (`None`) is refused.
 pub(crate) fn step_host_alias(
     run: &str,
     namespace: &str,
@@ -282,6 +284,7 @@ pub(crate) fn step_host_alias(
     found: &[Option<&Service>],
     own_urls: &[String],
 ) -> Result<HostAlias, StepAliasRefusal> {
+    let take = take.ok_or(StepAliasRefusal::NoTake)?;
     let alias =
         service_host_alias(run, namespace, name, take, found).ok_or(StepAliasRefusal::NoService)?;
     if let Some(host) = alias_shadowing(&alias, own_urls) {
@@ -716,8 +719,8 @@ mod tests {
         alias_shadowing, build_network_policy, build_service, build_service_pod,
         consumers_of_service_selector, labelled_take, service_deleted_by_teardown, service_held,
         service_host_alias, service_labels, service_object_names, service_resource_name,
-        service_unit_adoptable, services_of_pod_selector, take_of_resource_name, teardown_labels,
-        SERVICE_TAKE_LABEL,
+        service_unit_adoptable, services_of_pod_selector, step_host_alias, take_of_resource_name,
+        teardown_labels, StepAliasRefusal, SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
@@ -1352,14 +1355,18 @@ mod tests {
                 .remove(SERVICE_TAKE_LABEL);
             svc
         };
-        let names = service_object_names("run-b", "db", Some(2));
-        assert_eq!(names.len(), 3);
+        let names = service_object_names("run-b", "db", 2);
         assert_eq!(names[0], service_resource_name("run-b", "db", 2));
         assert_eq!(names[2], "db");
-        assert_eq!(service_object_names("run-b", "db", None).len(), 2);
+        // A Step with no Take reaches no Take's Service.
+        let any = scoped("run-b", 2, "10.0.0.2");
+        assert_eq!(
+            step_host_alias("run-b", "ns", "db", None, &[Some(&any)], &[]),
+            Err(StepAliasRefusal::NoTake)
+        );
 
         let ip = |take: i64, found: &[Option<&k8s_openapi::api::core::v1::Service>]| {
-            service_host_alias("run-b", "ns", "db", Some(take), found).map(|a| a.ip)
+            service_host_alias("run-b", "ns", "db", take, found).map(|a| a.ip)
         };
         let (t1, t2) = (
             scoped("run-b", 1, "10.0.0.1"),
@@ -1395,7 +1402,7 @@ mod tests {
             None
         );
 
-        let alias = service_host_alias("run-b", "steps", "db", Some(1), &[Some(&t1)]).unwrap();
+        let alias = service_host_alias("run-b", "steps", "db", 1, &[Some(&t1)]).unwrap();
         assert_eq!(
             alias.hostnames.unwrap(),
             [
@@ -1546,7 +1553,7 @@ mod tests {
             s
         };
         let alias = |name: &str| {
-            service_host_alias("run-1", "scarab", name, Some(1), &[Some(&svc(name))]).unwrap()
+            service_host_alias("run-1", "scarab", name, 1, &[Some(&svc(name))]).unwrap()
         };
         let urls = vec![
             "http://scarab.scarab.svc".to_string(),

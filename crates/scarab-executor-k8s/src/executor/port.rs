@@ -95,7 +95,8 @@ impl K8sExecutor {
         let mut aliases = Vec::with_capacity(uses.len());
         for name in uses {
             let mut found: Vec<Option<Service>> = Vec::new();
-            for object in service_object_names(&run.0, name, take) {
+            let objects = take.map(|t| service_object_names(&run.0, name, t));
+            for object in objects.into_iter().flatten() {
                 found.push(
                     services
                         .get_opt(&object)
@@ -107,6 +108,12 @@ impl K8sExecutor {
             let own = self.own_container_urls();
             let alias = match step_host_alias(&run.0, &self.namespace, name, take, &found, &own) {
                 Ok(alias) => alias,
+                Err(StepAliasRefusal::NoTake) => {
+                    return Err(ExecError::Launch(format!(
+                        "the Step uses shared service `{name}` but names no service Take, so \
+                         which Take's Service it may reach is not known"
+                    )))
+                }
                 Err(StepAliasRefusal::NoService) => {
                     return Err(ExecError::Launch(format!(
                         "shared service `{name}` has no Service of this Run in namespace `{}`",
