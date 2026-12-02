@@ -28,6 +28,10 @@ characters), which a rule can compare when it must name exactly one person. Inpu
 before the id fields existed do not have them, so a rule reads them with `has()`. `GET /v1/policy-checkpoints` serves each checkpoint's full input schema: every field, its type,
 whether it can be absent, and what it means. The editor completes field names from it.
 
+At `run.create`, a Step's `placement_profiles` lists only the profiles the Step names. A Step that
+names none gets the operator's `default: true` profile at launch, and its `placement_profiles` is
+empty.
+
 ## A Policy
 
 ```yaml
