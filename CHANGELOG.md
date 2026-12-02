@@ -91,7 +91,9 @@ release.yml uses that version's section as the GitHub Release text. See
   found no Step of the Run, could delete a Service whose address the new Pod then named (4f065ab).
   The launch now reads the Services again once the Pod exists, and deletes the Pod and fails the
   launch when an entry no longer holds or the service's Pod is gone or being deleted; the
-  teardown deletes the service Pod before it looks for the Run's Steps.
+  teardown deletes the service Pod before it looks for the Run's Steps. A Step that uses a shared service
+  whose Pod is gone (evicted, its node lost) now fails with "shared service `<name>` is not
+  running" instead of a launch error retried until the Run dead-lettered.
 
 ### Bug Fixes
 

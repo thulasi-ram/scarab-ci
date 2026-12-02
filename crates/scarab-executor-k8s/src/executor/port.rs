@@ -239,6 +239,13 @@ impl Executor for K8sExecutor {
             .zip(&entries)
             .filter_map(|(name, (_, unit))| Some((name.clone(), unit.clone()?)))
             .collect();
+        // A service whose Pod is gone (evicted, its node lost) is not
+        // running, and no retry brings it back: the Step fails with that
+        // reason rather than a launch error retried until the Run
+        // dead-letters (git-bug 4f40f09).
+        if let Some(name) = self.unit_not_serving(&units).await? {
+            return Err(not_running(name));
+        }
         let aliases: Vec<HostAlias> = entries.into_iter().map(|(alias, _)| alias).collect();
         pod.spec.get_or_insert_with(Default::default).host_aliases =
             (!aliases.is_empty()).then(|| aliases.clone());
@@ -285,6 +292,7 @@ impl Executor for K8sExecutor {
                         });
                     let refusal = match serving {
                         Ok(None) if host_aliases_hold(&aliases, now.as_deref().ok()) => None,
+                        Ok(Some(name)) => Some(not_running(name)),
                         _ => Some(ExecError::Launch(format!(
                             "a shared service this Step uses ({}) lost its Service, or its \
                              address changed, while the Step's Pod was created; the Pod was \
@@ -1063,6 +1071,16 @@ fn unit_serves(service: Option<&Service>, pod: Option<&Pod>) -> bool {
     service.is_some() && pod.is_some_and(|p| p.metadata.deletion_timestamp.is_none())
 }
 
+/// The Step's refusal when shared service `name` is not running: its
+/// Pod is gone, or being deleted. The Step fails with it, as a
+/// configuration error, rather than a launch error retried until the Run
+/// dead-letters.
+fn not_running(name: &str) -> ExecError {
+    ExecError::Refused(format!(
+        "shared service `{name}` is not running: its Pod is gone or being deleted"
+    ))
+}
+
 /// Whether the hosts entries a step Pod was created with (`launched`)
 /// still hold: the Step's Services, read again after the Pod exists, give
 /// the same entries (`now`, `None` when they could not be resolved). A
@@ -1166,7 +1184,7 @@ async fn delete_service_of_take(
 
 #[cfg(test)]
 mod tests {
-    use super::{host_aliases_hold, unit_serves, K8sExecutor};
+    use super::{host_aliases_hold, not_running, unit_serves, K8sExecutor};
     use crate::cache_home::CacheHome;
     use crate::pod::services::{build_service, step_host_alias, StepAliasRefusal};
     use crate::pod::{ResultsEgress, WorkspaceFetch};
@@ -1257,6 +1275,9 @@ mod tests {
         assert!(!unit_serves(None, Some(&deleting)));
         assert!(!unit_serves(None, Some(&pod)));
         assert!(!unit_serves(None, None));
+        assert!(
+            matches!(not_running("db"), scarab_engine::ExecError::Refused(m) if m.contains("`db` is not running"))
+        );
     }
 
     /// A step Pod keeps its hosts entries only when its Services, read
