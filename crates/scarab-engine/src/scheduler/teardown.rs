@@ -16,6 +16,10 @@ enum TeardownPass {
     /// key) is still pending — a unit may be being created right now:
     /// retried, not a failure.
     Launching(String),
+    /// The shared service behind this handle is stopped, but its address
+    /// is kept because a Step of the Run that uses it may still run
+    /// (git-bug 4f40f09): retried, not a failure.
+    ServiceHeld(String),
     /// A cancel (or a shared-service teardown) the backend refused.
     Failed(ExecError),
 }
@@ -38,6 +42,19 @@ impl TeardownPass {
     fn launching(&mut self, launch: &str) {
         if matches!(self, Self::Gone) {
             *self = Self::Launching(launch.to_string());
+        }
+    }
+
+    /// Fold in one shared service's [`Executor::teardown_service`] answer.
+    fn service(&mut self, done: Result<bool, ExecError>, handle: &ExecHandle) {
+        match done {
+            Ok(true) => {}
+            Ok(false) => {
+                if matches!(self, Self::Gone) {
+                    *self = Self::ServiceHeld(handle.0.clone());
+                }
+            }
+            Err(e) => *self = Self::Failed(e),
         }
     }
 }
@@ -187,12 +204,18 @@ impl<'a> Scheduler<'a> {
                         continue;
                     }
                     if let Some(h) = &svc.handle {
-                        if let Err(e) = self.executor.teardown_service(&ExecHandle(h.clone())).await
-                        {
-                            // Leave the row as it is so the retried message
-                            // re-attempts it.
-                            outcome.absorb(Err(e), &ExecHandle(h.clone()));
-                            continue;
+                        let h = ExecHandle(h.clone());
+                        match self.executor.teardown_service(&h).await {
+                            // Kept for a Step that may still reach it: the
+                            // message stays pending, and a later pass
+                            // removes what is left once that Step is gone.
+                            Ok(done) => outcome.service(Ok(done), &h),
+                            Err(e) => {
+                                // Leave the row as it is so the retried message
+                                // re-attempts it.
+                                outcome.service(Err(e), &h);
+                                continue;
+                            }
                         }
                     }
                     if !svc.status.is_terminal() {
@@ -382,6 +405,12 @@ impl<'a> Scheduler<'a> {
                  cancel was accepted, but the backend never reported the unit gone (a \
                  termination grace longer than the retry window, or an unreachable node); \
                  the teardown is abandoned, so the unit may still be running (fencing keeps run state correct)"
+            ),
+            TeardownPass::ServiceHeld(handle) => format!(
+                "the shared service `{handle}` was stopped, but its address was kept through \
+                 {MAX_DELIVERY_ATTEMPTS} checks because a Step of the Run that uses it was still \
+                 running (a termination grace longer than the retry window); the step Pod sweep \
+                 removes it once no such Step is left and the Run is past its grace"
             ),
             TeardownPass::Launching(launch) => format!(
                 "`{launch}` was still pending after {MAX_DELIVERY_ATTEMPTS} checks — an attempt \

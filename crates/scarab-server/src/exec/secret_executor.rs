@@ -1225,7 +1225,7 @@ impl Executor for SecretInjectingExecutor {
         self.inner.service_ready(handle).await
     }
 
-    async fn teardown_service(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+    async fn teardown_service(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
         self.inner.teardown_service(handle).await
     }
 

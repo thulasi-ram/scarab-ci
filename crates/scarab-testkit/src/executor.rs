@@ -73,6 +73,11 @@ struct FakeExecState {
     /// older Take, and a teardown removes it only when no newer Take owns it
     /// ([`Executor::teardown_service`]).
     service_dns: HashMap<(String, String), i64>,
+    /// `{run, name}` of each shared service a Step unit of the Run that
+    /// uses it is still running against (a cancelled step Pod in its
+    /// termination grace): its teardown keeps the address until the test
+    /// releases it (git-bug 4f40f09). Empty unless a test holds one.
+    service_consumers: std::collections::HashSet<(String, String)>,
     /// Remaining number of `launch_service` calls to fail before succeeding
     /// (ADR-0058 launch-error bound, git-bug 6825830). `u32::MAX` models a
     /// poison launch that never recovers; a small N models a transient blip.
@@ -440,6 +445,28 @@ impl FakeExecutor {
         self.inner.lock().unwrap().service_teardown_failures = n;
     }
 
+    /// Model a Step unit of `run` that uses shared service `name` and is
+    /// still running (a cancelled step Pod in its termination grace): until
+    /// [`release_service_consumer`](Self::release_service_consumer), a
+    /// teardown of that service keeps its address and answers `Ok(false)`.
+    pub fn hold_service_consumer(&self, run: &str, name: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .service_consumers
+            .insert((run.to_string(), name.to_string()));
+    }
+
+    /// The Step unit [`hold_service_consumer`](Self::hold_service_consumer)
+    /// modelled is gone.
+    pub fn release_service_consumer(&self, run: &str, name: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .service_consumers
+            .remove(&(run.to_string(), name.to_string()));
+    }
+
     /// Handles of shared services launched via `launch_service`, in call order.
     pub fn launched_services(&self) -> Vec<String> {
         self.inner.lock().unwrap().services_launched.clone()
@@ -749,7 +776,7 @@ impl Executor for FakeExecutor {
         Ok(st.ready_services.contains(&handle.0))
     }
 
-    async fn teardown_service(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+    async fn teardown_service(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
         // Record the attempt first (so `torn_down_services` counts retries too),
         // then consume one scripted failure if any are budgeted — the same shape
         // as `cancel`: a genuine `Err` is retryable, an already-gone unit is `Ok`.
@@ -762,12 +789,18 @@ impl Executor for FakeExecutor {
                 handle.0
             )));
         }
+        // The address goes only when no newer Take owns it and no Step that
+        // uses it may still run; while one may, the service is stopped and
+        // its address kept, as the k8s executor keeps the Service.
         if let Some((run, take, name)) = Self::service_key(handle) {
             let key = (run, name);
             if st.service_dns.get(&key).is_some_and(|owner| *owner <= take) {
+                if st.service_consumers.contains(&key) {
+                    return Ok(false);
+                }
                 st.service_dns.remove(&key);
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

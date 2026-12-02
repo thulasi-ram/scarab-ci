@@ -221,9 +221,10 @@ pub(crate) fn service_object_names(run: &str, name: &str) -> [String; 2] {
 /// While the Run is live the address holds: every Take of the Run shares
 /// the Service and a Take's Steps start after its service is ready, so the
 /// Service is deleted and made again (a new address) only between Takes.
-/// It does not hold after the Run ends: teardown deletes the Service at
-/// once, and a Step Pod still terminating then keeps an entry for an
-/// address the cluster may already have given to another Service.
+/// After the Run ends, teardown keeps the Service while a Step Pod of the
+/// Run that uses it may still run ([`may_reach_service`]), so the cluster
+/// does not give its address to another Service while such a Pod holds the
+/// entry (git-bug 4f40f09).
 pub(crate) fn service_host_alias(
     run: &str,
     namespace: &str,
@@ -292,6 +293,35 @@ pub(crate) fn services_of_pod_selector(
     let run = labels.get("scarab.io/run")?;
     let service = labels.get("scarab.io/service")?;
     Some(format!("scarab.io/run={run},scarab.io/service={service}"))
+}
+
+/// The label selector of the step Pods of the Run that `uses:` the shared
+/// service whose Pod or NetworkPolicy carries `labels`: its `scarab.io/run`
+/// label and the service's opt-in label ([`service_uses_label`]). `None`
+/// for an object without them.
+pub(crate) fn consumers_of_service_selector(
+    labels: Option<&std::collections::BTreeMap<String, String>>,
+) -> Option<String> {
+    let labels = labels?;
+    let run = labels.get("scarab.io/run")?;
+    let service = labels.get("scarab.io/service")?;
+    Some(format!(
+        "scarab.io/run={run},{}=true",
+        service_uses_label(service)
+    ))
+}
+
+/// Whether `pod`, a step Pod that `uses:` a shared service, may still run a
+/// process that connects to the service's address in its hosts entry: in
+/// any phase but `Succeeded` or `Failed`. A Pod in its termination grace
+/// (still `Running`) counts, and so does a `Pending` one, which may yet
+/// start. Its teardown keeps the k8s Service while one does (git-bug
+/// 4f40f09).
+pub(crate) fn may_reach_service(pod: &Pod) -> bool {
+    !matches!(
+        pod.status.as_ref().and_then(|s| s.phase.as_deref()),
+        Some("Succeeded" | "Failed")
+    )
 }
 
 /// The opt-in label key a Step's Pod carries for shared service `name` (ADR-0058)
@@ -620,7 +650,8 @@ pub fn build_network_policy(
 #[cfg(test)]
 mod tests {
     use super::{
-        alias_shadowing, build_network_policy, build_service, build_service_pod, labelled_take,
+        alias_shadowing, build_network_policy, build_service, build_service_pod,
+        consumers_of_service_selector, labelled_take, may_reach_service,
         service_deleted_by_teardown, service_host_alias, service_object_name, service_object_names,
         service_resource_name, service_taken_over, service_unit_adoptable,
         services_of_pod_selector, take_of_resource_name, ServiceClaim, SERVICE_TAKE_LABEL,
@@ -1338,6 +1369,66 @@ mod tests {
                 deleted,
                 "{run} take {owner}"
             );
+        }
+    }
+
+    /// The teardown of a shared service asks for the step Pods of its Run
+    /// that `uses:` it, by the labels of the service's Pod or NetworkPolicy:
+    /// the selector matches such a step Pod and not one of another Run or
+    /// one that opts into nothing. Of those, a Pod still running, in its
+    /// termination grace or Pending holds the Service; a finished one
+    /// (`Succeeded`, `Failed`) does not.
+    /// Kills: a teardown that deleted the Service while a cancelled Step
+    /// that uses it was still in its grace with the Service's ClusterIP in
+    /// its hosts file (git-bug 4f40f09); and one that waited on finished
+    /// step Pods, which the executor keeps until the sweep, so the Service
+    /// stayed for an hour after every Run.
+    #[test]
+    fn a_service_is_kept_only_while_a_step_that_uses_it_may_run() {
+        use k8s_openapi::api::core::v1::PodStatus;
+        let pod = build_service_pod("run-1", "db", 1, "ns", &Default::default());
+        let policy = build_network_policy("run-1", "db", 1, "ns", &[5432]);
+        let selector = consumers_of_service_selector(pod.metadata.labels.as_ref()).unwrap();
+        assert_eq!(selector, "scarab.io/run=run-1,scarab.io/uses.db=true");
+        assert_eq!(
+            consumers_of_service_selector(policy.metadata.labels.as_ref()).as_deref(),
+            Some(selector.as_str())
+        );
+        assert_eq!(consumers_of_service_selector(None), None);
+        let matches = |p: &k8s_openapi::api::core::v1::Pod| {
+            let labels = p.metadata.labels.clone().unwrap_or_default();
+            selector.split(',').all(|term| {
+                let (k, v) = term.split_once('=').unwrap();
+                labels.get(k).map(String::as_str) == Some(v)
+            })
+        };
+        let mut uses_db = busybox();
+        uses_db.uses = vec!["db".into()];
+        let step = pod_for(&uses_db);
+        assert!(matches(&step), "a step Pod of run-1 that uses db");
+        assert!(
+            !matches(&pod_for(&busybox())),
+            "a step Pod that uses nothing"
+        );
+        assert!(!matches(&pod), "the service Pod itself");
+
+        let in_phase = |phase: Option<&str>| {
+            let mut p = step.clone();
+            p.status = Some(PodStatus {
+                phase: phase.map(str::to_string),
+                ..Default::default()
+            });
+            p
+        };
+        for (phase, holds) in [
+            (None, true),
+            (Some("Pending"), true),
+            (Some("Running"), true),
+            (Some("Unknown"), true),
+            (Some("Succeeded"), false),
+            (Some("Failed"), false),
+        ] {
+            assert_eq!(may_reach_service(&in_phase(phase)), holds, "{phase:?}");
         }
     }
 

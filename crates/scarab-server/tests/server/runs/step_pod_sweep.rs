@@ -21,6 +21,9 @@ const GRACE_MS: i64 = 60 * 60 * 1000;
 #[derive(Default)]
 struct FakeNamespace {
     objects: Mutex<Vec<ManagedObject>>,
+    /// A Service another writer (a Rerun's launch) writes between the
+    /// sweep's list and its delete of it.
+    written_before_delete: Mutex<Option<String>>,
 }
 
 impl FakeNamespace {
@@ -40,6 +43,7 @@ impl FakeNamespace {
             name: name.to_string(),
             labels,
             active: false,
+            resource_version: Some("1".to_string()),
         });
     }
 
@@ -79,12 +83,34 @@ impl StepPodCluster for FakeNamespace {
         })
     }
 
-    async fn delete(&self, kind: ManagedKind, name: &str) -> Result<(), String> {
-        self.objects
-            .lock()
-            .unwrap()
-            .retain(|o| !(o.kind == kind && o.name == name));
-        Ok(())
+    async fn delete(
+        &self,
+        kind: ManagedKind,
+        name: &str,
+        resource_version: Option<&str>,
+    ) -> Result<bool, String> {
+        let mut objects = self.objects.lock().unwrap();
+        let is = |o: &ManagedObject| o.kind == kind && o.name == name;
+        if self.written_before_delete.lock().unwrap().as_deref() == Some(name) {
+            for o in objects
+                .iter_mut()
+                .filter(|o| o.kind == kind && o.name == name)
+            {
+                o.resource_version = Some("2".to_string());
+            }
+        }
+        // Like the API server: a delete with a version holds only while the
+        // object is at it.
+        if let Some(v) = resource_version {
+            if objects
+                .iter()
+                .any(|o| is(o) && o.resource_version.as_deref() != Some(v))
+            {
+                return Ok(false);
+            }
+        }
+        objects.retain(|o| !is(o));
+        Ok(true)
     }
 }
 
@@ -228,4 +254,48 @@ async fn deletes_only_the_leftovers_of_runs_this_database_finished_past_the_grac
     .unwrap();
     assert!(report.deleted.is_empty());
     assert!(ns.names().contains(&"done-late".to_string()));
+}
+
+/// A Run's Service that a Rerun's launch takes over between the sweep's
+/// list and its delete is left: the delete holds only at the version the
+/// sweep listed. A Service nobody wrote is deleted as before.
+/// Kills: the sweep deleting by name the Service a Rerun's new Take had
+/// just taken over (git-bug 4f40f09), so the Take's next Steps found no
+/// Service of their Run and the Run dead-lettered.
+#[tokio::test]
+async fn a_service_taken_over_after_the_listing_is_left() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = PostgresDb::with_pool(tdb.pool.clone());
+    pg.migrate().await.unwrap();
+    use RunStatus::*;
+    seed_run(&pg, "r-svc-old", &[(Pending, Running), (Running, Failed)]).await;
+    sqlx::query("UPDATE runs SET updated_at = 0 WHERE id = 'r-svc-old'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let ns = Arc::new(FakeNamespace::default());
+    ns.add(ManagedKind::Service, "taken", Some("r-svc-old"), true);
+    ns.add(ManagedKind::Service, "untouched", Some("r-svc-old"), true);
+    *ns.written_before_delete.lock().unwrap() = Some("taken".to_string());
+
+    let db: Arc<dyn Db> = Arc::new(pg);
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(wall_clock_ms()));
+    let report = sweep_step_pods(
+        &db,
+        ns.as_ref(),
+        &clock,
+        RETENTION_LEASE,
+        RETENTION_LEASE_TTL_MS,
+        "me",
+        GRACE_MS,
+    )
+    .await
+    .unwrap();
+    let deleted: Vec<&str> = report.deleted.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(deleted, ["untouched"]);
+    assert_eq!(ns.names(), ["taken"]);
 }

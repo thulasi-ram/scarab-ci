@@ -60,6 +60,18 @@ release.yml uses that version's section as the GitHub Release text. See
   object at the name uses it only when its `scarab.io/run`, `scarab.io/service` and
   `scarab.io/take` labels are its own; otherwise the launch fails. Pods and NetworkPolicies
   named by an earlier release are torn down by the handle their Run recorded, as before.
+- **A Run's shared-service Service is kept while a Step that uses it may still run.** When a Run
+  ended, its teardown deleted the k8s Service at once, while a cancelled Step could stay in its
+  termination grace for up to 600 seconds with the Service's ClusterIP in its hosts file.
+  Kubernetes can give that address to a new Service, so a Step that reconnected to `db:5432` in
+  that window could reach another Run's service where the cluster does not enforce
+  NetworkPolicy (4f40f09). The teardown now stops the service Pod at once but keeps the Service
+  (and its NetworkPolicy) while a step Pod of the Run that `uses:` the service is Pending or
+  Running, and retries until none is. If that takes longer than the teardown's retries (about
+  five minutes), the Run's event log records a `TeardownAbandoned` event and the step Pod sweep
+  removes the Service once the Run is past its grace and no such Pod is left. The sweep also
+  deletes a Service only at the version it listed, so it no longer deletes a Service a Rerun
+  took over after the sweep read it.
 
 ### Bug Fixes
 

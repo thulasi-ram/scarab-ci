@@ -15,8 +15,9 @@ use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
     alias_shadowing, build_network_policy, build_service, build_service_pod,
-    service_deleted_by_teardown, service_host_alias, service_object_names, service_taken_over,
-    service_unit_adoptable, services_of_pod_selector, teardown_labels, ServiceClaim,
+    consumers_of_service_selector, may_reach_service, service_deleted_by_teardown,
+    service_host_alias, service_object_names, service_taken_over, service_unit_adoptable,
+    services_of_pod_selector, teardown_labels, ServiceClaim,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -875,10 +876,17 @@ impl Executor for K8sExecutor {
     /// The Service is shared by every Take of the `{run, name}`, so it goes
     /// only when no newer Take owns it (`delete_service_of_take`): this
     /// teardown may be a retried intent that runs after a Rerun's next Take
-    /// took the Service over. The NetworkPolicy and the Pod go after it,
-    /// because the Service's name and the Take are read off them: a teardown
-    /// that stopped after deleting both could not find the Service again.
-    async fn teardown_service(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+    /// took the Service over.
+    ///
+    /// The Service is also kept while a step Pod of the Run that `uses:` the
+    /// service may still run (`may_reach_service`): that Pod's hosts entry
+    /// holds the Service's ClusterIP, and a deleted Service's address can be
+    /// given to another Run's Service while the Pod, cancelled and in its
+    /// termination grace, can still connect (git-bug 4f40f09). The service
+    /// Pod goes anyway, and the NetworkPolicy stays with the Service, since
+    /// its labels are how the next call finds the Service. That call is the
+    /// caller's: `Ok(false)` says the Service was kept.
+    async fn teardown_service(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
         let netpols: Api<NetworkPolicy> = Api::namespaced(client.clone(), &self.namespace);
@@ -891,19 +899,43 @@ impl Executor for K8sExecutor {
             None => netpols.get_opt(&handle.0).await.map_err(other)?,
         };
         let labels = teardown_labels(pod.as_ref(), policy.as_ref());
+        let mut kept = false;
         if let Some(selector) = services_of_pod_selector(labels.as_ref()) {
             let found = services
                 .list(&ListParams::default().labels(&selector))
                 .await
                 .map_err(other)?;
-            for svc in found.items {
-                let name = svc.metadata.name.unwrap_or_default();
-                delete_service_of_take(&services, &name, labels.as_ref(), &handle.0).await?;
+            // The Services this teardown may delete: none a newer Take or
+            // another Run owns. Only for those are the Run's Steps asked.
+            let deletable: Vec<String> = found
+                .items
+                .into_iter()
+                .filter(|svc| service_deleted_by_teardown(svc, labels.as_ref(), &handle.0))
+                .filter_map(|svc| svc.metadata.name)
+                .collect();
+            if !deletable.is_empty() {
+                kept = match consumers_of_service_selector(labels.as_ref()) {
+                    Some(consumers) => pods
+                        .list(&ListParams::default().labels(&consumers))
+                        .await
+                        .map_err(other)?
+                        .items
+                        .iter()
+                        .any(may_reach_service),
+                    None => false,
+                };
+            }
+            if !kept {
+                for name in &deletable {
+                    delete_service_of_take(&services, name, labels.as_ref(), &handle.0).await?;
+                }
             }
         }
-        ignore_missing(netpols.delete(&handle.0, &dp).await)?;
+        if !kept {
+            ignore_missing(netpols.delete(&handle.0, &dp).await)?;
+        }
         ignore_missing(pods.delete(&handle.0, &dp).await)?;
-        Ok(())
+        Ok(!kept)
     }
 
     /// Best-effort live tail of a shared service's Pod logs (ADR-0058 evidence):
