@@ -308,6 +308,19 @@ impl<'a> Scheduler<'a> {
                     ExecHandle(h)
                 }
                 None => {
+                    // The service Take this Step reaches (git-bug 4f40f09):
+                    // read BEFORE the still-wanted check, so a Rerun that
+                    // births the next Take after this read also supersedes
+                    // this attempt, and the check refuses it.
+                    let stored = self.db.step_spec(&run, &step).await?;
+                    let service_take = match &stored {
+                        Some(spec) if !spec.uses.is_empty() => {
+                            Some(super::services::current_service_take(
+                                &self.db.run_services(&run).await?,
+                            ))
+                        }
+                        _ => None,
+                    };
                     // Launch only a unit that is still wanted (red team A2):
                     // the step still `Running` on THIS attempt, in a Run not
                     // terminal. A launch intent can outlive its claim — an
@@ -325,11 +338,9 @@ impl<'a> Scheduler<'a> {
                         self.db.mark_dispatched(msg.id).await?;
                         return Ok(());
                     }
-                    let spec = self
-                        .db
-                        .step_spec(&run, &step)
-                        .await?
-                        .ok_or_else(|| SchedulerError::MissingSpec(step.clone()))?;
+                    let mut spec =
+                        stored.ok_or_else(|| SchedulerError::MissingSpec(step.clone()))?;
+                    spec.service_take = service_take;
 
                     // Workspace inputs (ADR-0007/0029/0045): the CAS roots of
                     // the workspaces this step consumes — its explicit
@@ -337,7 +348,6 @@ impl<'a> Scheduler<'a> {
                     // order. The executor materializes them into `/workspace`
                     // before the step starts. Deterministic on re-drive: the
                     // outputs are re-read from the store.
-                    let mut spec = spec;
                     {
                         let all = self.db.steps_of_run(&run).await?;
                         if let Some(me) = all.iter().find(|s| s.step == step) {

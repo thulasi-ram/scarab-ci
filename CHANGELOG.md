@@ -30,10 +30,10 @@ release.yml uses that version's section as the GitHub Release text. See
   selected the first Run's service Pod. The second Run's Steps resolved `db` to it: where the
   cluster enforces NetworkPolicy their connections were refused, and where it does not they
   reached the first Run's service, which can belong to another repository or org. The first
-  Run's teardown also deleted the Service the second Run used (4f065ab). The Service is now named
-  for its Run (`scarab-svc-<name>-<hash>`), and each Step that `uses:` a service gets a
-  `/etc/hosts` entry that maps `<name>` (and `<name>.<namespace>`, `.svc` and
-  `.svc.cluster.local`) to its own Run's Service. Steps still reach the service at
+  Run's teardown also deleted the Service the second Run used (4f065ab). Each Take of a Run now
+  has its own Service, named like its service Pod (`scarab-svc-<name>-<hash>-t<take>`), and each
+  Step that `uses:` a service gets a `/etc/hosts` entry that maps `<name>` (and
+  `<name>.<namespace>`, `.svc` and `.svc.cluster.local`) to its own Run's and Take's Service. Steps still reach the service at
   `<name>:<port>` from the containers in the Step's Pod. Cluster DNS no longer has the name, so
   these no longer resolve it: containers a Step starts itself (docker-in-docker, testcontainers,
   a BuildKit `RUN`), which do not inherit the Pod's hosts file; glibc images without
@@ -70,8 +70,11 @@ release.yml uses that version's section as the GitHub Release text. See
   Running, and retries until none is. If that takes longer than the teardown's retries (about
   five minutes), the Run's event log records a `TeardownAbandoned` event and the step Pod sweep
   removes the Service once the Run is past its grace and no such Pod is left. The sweep also
-  deletes a Service only at the version it listed, so it no longer deletes a Service a Rerun
-  took over after the sweep read it.
+  deletes a Service only at the version it listed. Each Take of a Run now has its own Service,
+  which selects only that Take's service Pod and whose NetworkPolicy admits only that Take's
+  Steps: before, every Take shared one Service and a Rerun's launch took it over in place, so a
+  Step of the earlier Take still in its grace reached the Rerun's fresh instance. A Run started
+  before the upgrade keeps resolving the Service it has, and its teardown removes it.
 - **A Step that `uses:` a shared service no longer starts on the host network.** An operator's
   placement baseline or profile can set `hostNetwork: true`, and the kubelet ignores the hosts
   entries of such a Pod, so the Step resolved the service's name through the node's DNS, where
@@ -109,9 +112,9 @@ release.yml uses that version's section as the GitHub Release text. See
   budget failure, a dead-letter, a cancel) commits only if no Rerun, Retry or cancel landed since
   it read the Run. When the Run keeps changing under a Rerun, Retry or cancel, the request is
   refused with a 409 ("the Run changed while rerunning; try again"). A Run's shared services are
-  torn down only for the Takes it had when it ended, never a Take a later Rerun started, and the
-  k8s Service behind a shared service's name records the Take that owns it, so a late teardown
-  of an earlier Take leaves it to the later one. A dead-letter that cannot read the Run's
+  torn down only for the Takes it had when it ended, never a Take a later Rerun started, and
+  each Take has its own k8s Service, so a late teardown of an earlier Take never removes a
+  later one's. A dead-letter that cannot read the Run's
   services still tears them down once they can be read, and its reason says they were not read.
   Migration 0118 adds `runs.rearm_seq`; `rollback/0118_revert.sql` removes it.
 

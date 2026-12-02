@@ -997,6 +997,16 @@ pub struct StepSpec {
     /// file and never puts a value in a Pod spec or argv.
     #[serde(skip)]
     pub resolved_secrets: ResolvedSecrets,
+    /// The generation of the Run's shared services this Step's
+    /// [`uses`](Self::uses) reach (ADR-0058): the Run's newest service Take
+    /// when its launch was still wanted, stamped at LAUNCH and **never
+    /// serialized**, like [`resolved_secrets`](Self::resolved_secrets). The
+    /// executor resolves each used service to that Take's own address, so a
+    /// Step of an earlier Take still running after a Rerun never reaches the
+    /// next Take's fresh instance (git-bug 4f40f09). `None` for a Step that
+    /// uses no shared service.
+    #[serde(skip)]
+    pub service_take: Option<i64>,
     /// The privilege escalations **admitted** for this step (ADR-0039) — already
     /// authorized against the run's Environment whitelist and fork-lockout at run
     /// creation. The executor applies *exactly* these above the hardened baseline

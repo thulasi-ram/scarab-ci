@@ -15,9 +15,9 @@ use crate::overlay::{apply_placement, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
     alias_shadowing, build_network_policy, build_service, build_service_pod,
-    consumers_of_service_selector, host_network_refusal, may_reach_service,
-    service_deleted_by_teardown, service_host_alias, service_object_names, service_taken_over,
-    service_unit_adoptable, services_of_pod_selector, teardown_labels, ServiceClaim,
+    consumers_of_service_selector, host_network_refusal, service_deleted_by_teardown, service_held,
+    service_host_alias, service_object_names, service_unit_adoptable, services_of_pod_selector,
+    teardown_labels,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -71,10 +71,12 @@ impl K8sExecutor {
         Ok(latest_warning_message(list.items, scheduled_at))
     }
 
-    /// The `/etc/hosts` entries of a Step of `run` that opts into the shared
-    /// services `uses`: each declared name mapped to the ClusterIP of its own
-    /// Run's Service ([`service_host_alias`]), so two Runs that both declare
-    /// `db` reach their own (git-bug 4f065ab). A service whose Run has no
+    /// The `/etc/hosts` entries of a Step of Take `take` of `run` that opts
+    /// into the shared services `uses`: each declared name mapped to the
+    /// ClusterIP of its own Run's and Take's Service ([`service_host_alias`]),
+    /// so two Runs that both declare `db` reach their own (git-bug 4f065ab),
+    /// and a Step of an earlier Take never reaches a later Take's instance
+    /// (git-bug 4f40f09). A service whose Run has no
     /// Service of its own is a launch error, which the scheduler retries:
     /// the Step's services are ready before it launches, so the Service is
     /// there unless something removed it, and a Step without the entry would
@@ -83,6 +85,7 @@ impl K8sExecutor {
         &self,
         run: &RunId,
         uses: &[String],
+        take: Option<i64>,
     ) -> Result<Vec<HostAlias>, ExecError> {
         if uses.is_empty() {
             return Ok(Vec::new());
@@ -91,25 +94,23 @@ impl K8sExecutor {
         let services: Api<Service> = Api::namespaced(client, &self.namespace);
         let mut aliases = Vec::with_capacity(uses.len());
         for name in uses {
-            let mut found: [Option<Service>; 2] = [None, None];
-            for (slot, object) in found.iter_mut().zip(service_object_names(&run.0, name)) {
-                *slot = services
-                    .get_opt(&object)
-                    .await
-                    .map_err(|e| ExecError::Launch(e.to_string()))?;
+            let mut found: Vec<Option<Service>> = Vec::new();
+            for object in service_object_names(&run.0, name, take) {
+                found.push(
+                    services
+                        .get_opt(&object)
+                        .await
+                        .map_err(|e| ExecError::Launch(e.to_string()))?,
+                );
             }
-            let alias = service_host_alias(
-                &run.0,
-                &self.namespace,
-                name,
-                found.each_ref().map(Option::as_ref),
-            )
-            .ok_or_else(|| {
-                ExecError::Launch(format!(
-                    "shared service `{name}` has no Service of this Run in namespace `{}`",
-                    self.namespace
-                ))
-            })?;
+            let found: Vec<Option<&Service>> = found.iter().map(Option::as_ref).collect();
+            let alias = service_host_alias(&run.0, &self.namespace, name, take, &found)
+                .ok_or_else(|| {
+                    ExecError::Launch(format!(
+                        "shared service `{name}` has no Service of this Run in namespace `{}`",
+                        self.namespace
+                    ))
+                })?;
             if let Some(host) = alias_shadowing(&alias, &self.own_container_urls()) {
                 return Err(ExecError::Refused(format!(
                     "shared service `{name}` would take the name `{host}`, which Scarab's own \
@@ -186,7 +187,9 @@ impl Executor for K8sExecutor {
         );
         // The Run's shared services by their declared names (git-bug 4f065ab),
         // set before the overlay so the Pod tried without it keeps them.
-        let aliases = self.service_host_aliases(&step.run, &spec.uses).await?;
+        let aliases = self
+            .service_host_aliases(&step.run, &spec.uses, spec.service_take)
+            .await?;
         pod.spec.get_or_insert_with(Default::default).host_aliases =
             (!aliases.is_empty()).then_some(aliases);
         // ADR-0055: stamp the baseline, merge the named PlacementProfiles + the
@@ -800,9 +803,9 @@ impl Executor for K8sExecutor {
     }
 
     /// Provision a shared service (ADR-0058): create the service Pod, the cluster
-    /// DNS Service, and the opt-in-scoped NetworkPolicy. Idempotent — a 409 on the
-    /// Pod or the NetworkPolicy adopts the object there when its labels say it is
-    /// this unit (`service_unit_adoptable`), and fails the launch when they do not
+    /// DNS Service, and the opt-in-scoped NetworkPolicy. Idempotent — a 409 on
+    /// any of them adopts the object there when its labels say it is this unit
+    /// (`service_unit_adoptable`), and fails the launch when they do not
     /// (git-bug ac663bd). The handle is the service Pod name (what
     /// readiness/teardown address).
     ///
@@ -824,14 +827,11 @@ impl Executor for K8sExecutor {
         let services: Api<Service> = Api::namespaced(client.clone(), &self.namespace);
         let netpols: Api<NetworkPolicy> = Api::namespaced(client, &self.namespace);
 
-        // Take-scope the Pod / NetworkPolicy so a Rerun's fresh Take never collides
-        // with the prior (still-terminating) Take in this single-namespace executor
-        // (see `service_resource_name`). The k8s Service is named for the
-        // `{run, name}` (`service_object_name`) — deliberately NOT Take-scoped, and
-        // its `{run, name}` selector converges on whichever Take's Pod is currently
-        // live as the stale one drains. It carries the Take that owns it, and
-        // this launch takes it over from an older Take (`claim_service`), so a
-        // late teardown of that older Take leaves it alone.
+        // Take-scope the Pod, Service and NetworkPolicy so a Rerun's fresh Take
+        // never collides with the prior (still-terminating) Take in this
+        // single-namespace executor (see `service_resource_name`), and a Step
+        // of the prior Take never reaches the fresh Take's instance (git-bug
+        // 4f40f09). All three have one name, the handle.
         let pod = build_service_pod(&run.0, name, take, &self.namespace, spec);
         let handle = pod.metadata.name.clone().unwrap_or_default();
         // A denial by the step Pod admission policy is the service's
@@ -841,13 +841,9 @@ impl Executor for K8sExecutor {
             return Err(refused);
         }
         adopt_own_unit(&pods, &pod, created).await?;
-        claim_service(
-            &services,
-            &build_service(&run.0, name, take, &self.namespace, &spec.ports),
-            &run.0,
-            take,
-        )
-        .await?;
+        let service = build_service(&run.0, name, take, &self.namespace, &spec.ports);
+        let created = services.create(&PostParams::default(), &service).await;
+        adopt_own_unit(&services, &service, created).await?;
         let policy = build_network_policy(&run.0, name, take, &self.namespace, &spec.ports);
         let created = netpols.create(&PostParams::default(), &policy).await;
         adopt_own_unit(&netpols, &policy, created).await?;
@@ -874,25 +870,23 @@ impl Executor for K8sExecutor {
     }
 
     /// Tear down a shared service's Pod, Service, and NetworkPolicy (ADR-0058).
-    /// Idempotent: a 404 (already gone) is success. The NetworkPolicy shares the
-    /// Pod's resource name; the Service is found by the `{run, service}`
-    /// labels of the Pod, or of the NetworkPolicy once the Pod is gone
-    /// (`teardown_labels`, git-bug 4f40f09), which also find the one an older
-    /// binary named for the declared service.
+    /// Idempotent: a 404 (already gone) is success. All three of a Take
+    /// share the handle's name. The Services an older binary made (one per
+    /// Run, or one named for the declared service) are found by the
+    /// `{run, service}` labels of the Pod, or of the NetworkPolicy or the
+    /// Take's Service once the Pod is gone (`teardown_labels`, git-bug
+    /// 4f40f09); one goes only when it names no Take or this one
+    /// (`service_deleted_by_teardown`), never another Run's.
     ///
-    /// The Service is shared by every Take of the `{run, name}`, so it goes
-    /// only when no newer Take owns it (`delete_service_of_take`): this
-    /// teardown may be a retried intent that runs after a Rerun's next Take
-    /// took the Service over.
-    ///
-    /// The Service is also kept while a step Pod of the Run that `uses:` the
-    /// service may still run (`may_reach_service`): that Pod's hosts entry
-    /// holds the Service's ClusterIP, and a deleted Service's address can be
-    /// given to another Run's Service while the Pod, cancelled and in its
-    /// termination grace, can still connect (git-bug 4f40f09). The service
-    /// Pod goes anyway, and the NetworkPolicy stays with the Service, since
-    /// its labels are how the next call finds the Service. That call is the
-    /// caller's: `Ok(false)` says the Service was kept.
+    /// A Service is kept while a step Pod of the Run that `uses:` the
+    /// service and resolved it may still run (`service_held`): that Pod's
+    /// hosts entry holds the Service's ClusterIP, and a deleted Service's
+    /// address can be given to another Run's Service while the Pod,
+    /// cancelled and in its termination grace, can still connect (git-bug
+    /// 4f40f09). The service Pod goes anyway, and the NetworkPolicy stays
+    /// with a kept Service, since its labels are how the next call finds an
+    /// older binary's Service. That call is the caller's: `Ok(false)` says a
+    /// Service was kept.
     async fn teardown_service(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
@@ -905,37 +899,43 @@ impl Executor for K8sExecutor {
             Some(_) => None,
             None => netpols.get_opt(&handle.0).await.map_err(other)?,
         };
-        let labels = teardown_labels(pod.as_ref(), policy.as_ref());
-        let mut kept = false;
+        let own = services.get_opt(&handle.0).await.map_err(other)?;
+        let labels = teardown_labels(pod.as_ref(), policy.as_ref(), own.as_ref());
+        let mut candidates: Vec<Service> = own.into_iter().collect();
         if let Some(selector) = services_of_pod_selector(labels.as_ref()) {
-            let found = services
+            let listed = services
                 .list(&ListParams::default().labels(&selector))
                 .await
                 .map_err(other)?;
-            // The Services this teardown may delete: none a newer Take or
-            // another Run owns. Only for those are the Run's Steps asked.
-            let deletable: Vec<String> = found
-                .items
-                .into_iter()
-                .filter(|svc| service_deleted_by_teardown(svc, labels.as_ref(), &handle.0))
-                .filter_map(|svc| svc.metadata.name)
-                .collect();
-            if !deletable.is_empty() {
-                kept = match consumers_of_service_selector(labels.as_ref()) {
-                    Some(consumers) => pods
-                        .list(&ListParams::default().labels(&consumers))
+            candidates.extend(
+                listed
+                    .items
+                    .into_iter()
+                    .filter(|svc| svc.metadata.name.as_deref() != Some(handle.0.as_str())),
+            );
+        }
+        let deletable: Vec<Service> = candidates
+            .into_iter()
+            .filter(|svc| service_deleted_by_teardown(svc, labels.as_ref(), &handle.0))
+            .collect();
+        let mut kept = false;
+        if !deletable.is_empty() {
+            let consumers: Vec<Pod> = match consumers_of_service_selector(labels.as_ref()) {
+                Some(selector) => {
+                    pods.list(&ListParams::default().labels(&selector))
                         .await
                         .map_err(other)?
                         .items
-                        .iter()
-                        .any(may_reach_service),
-                    None => false,
-                };
-            }
-            if !kept {
-                for name in &deletable {
-                    delete_service_of_take(&services, name, labels.as_ref(), &handle.0).await?;
                 }
+                None => Vec::new(),
+            };
+            for svc in &deletable {
+                if service_held(svc, &handle.0, &consumers) {
+                    kept = true;
+                    continue;
+                }
+                let name = svc.metadata.name.clone().unwrap_or_default();
+                delete_service_of_take(&services, &name, labels.as_ref(), &handle.0).await?;
             }
         }
         if !kept {
@@ -1009,59 +1009,15 @@ where
     }
 }
 
-/// How many times a launch or a teardown reads the shared k8s Service again
-/// after another writer changed it between the read and the write.
+/// How many times a teardown reads a k8s Service again after another
+/// writer changed it between the read and the delete.
 const SERVICE_OWNER_TRIES: usize = 5;
 
-/// Create `fresh`, the k8s Service of Take `take`, or take over the one
-/// already there from an older Take ([`service_taken_over`]) by stamping
-/// `take` on it. Each write is conditional on the object read (a create, or
-/// a replace at the read `resourceVersion`), so a teardown that deletes it
-/// in between makes this read again rather than adopt a Service that is
-/// gone. A Service a newer Take owns is left as it is; one another Run made
-/// fails the launch.
-async fn claim_service(
-    services: &Api<Service>,
-    fresh: &Service,
-    run: &str,
-    take: i64,
-) -> Result<(), ExecError> {
-    let name = fresh.metadata.name.clone().unwrap_or_default();
-    let pp = PostParams::default();
-    let launch_err = |e: kube::Error| ExecError::Launch(e.to_string());
-    for _ in 0..SERVICE_OWNER_TRIES {
-        let Some(svc) = services.get_opt(&name).await.map_err(launch_err)? else {
-            match services.create(&pp, fresh).await {
-                Ok(_) => return Ok(()),
-                Err(kube::Error::Api(ae)) if ae.code == 409 => continue,
-                Err(e) => return Err(launch_err(e)),
-            }
-        };
-        let svc = match service_taken_over(&svc, run, take) {
-            ServiceClaim::TakeOver(svc) => *svc,
-            ServiceClaim::Newer => return Ok(()),
-            ServiceClaim::OtherRun => {
-                return Err(ExecError::Launch(format!(
-                    "the Service `{name}` belongs to another Run"
-                )))
-            }
-        };
-        match services.replace(&name, &pp, &svc).await {
-            Ok(_) => return Ok(()),
-            Err(kube::Error::Api(ae)) if ae.code == 409 || ae.code == 404 => continue,
-            Err(e) => return Err(launch_err(e)),
-        }
-    }
-    Err(ExecError::Launch(format!(
-        "the Service `{name}` kept changing while Take {take} took it over"
-    )))
-}
-
-/// Delete the k8s Service `name` for the teardown of the service Pod
-/// `pod_name` (labels `pod_labels`, its own or its NetworkPolicy's), unless a newer Take owns it
-/// ([`service_deleted_by_teardown`]). The delete is conditional on the
-/// object read (its uid and `resourceVersion`), so a launch that takes the
-/// Service over in between makes this read again.
+/// Delete the k8s Service `name` for the teardown of the service unit
+/// `pod_name` (labels `pod_labels`: its Pod's, NetworkPolicy's or Service's),
+/// unless it is not the unit's to delete ([`service_deleted_by_teardown`]).
+/// The delete is conditional on the object read (its uid and
+/// `resourceVersion`), so a Service written in between is read again.
 async fn delete_service_of_take(
     services: &Api<Service>,
     name: &str,

@@ -6,10 +6,11 @@
 //!
 //! The Run: `build` → `test`; `test` uses the shared service `db`.
 
+use scarab_engine::ports::ExecState;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, Clock, Db, EventKind, EventPayload, Executor, RunId, RunStatus, Scheduler,
-    StepId, StepSpec, Timestamp, CANCEL_SERVICES, EVENT_VERSION,
+    cancel_run_request, rerun_step, Clock, Db, EventKind, EventPayload, Executor, RunId, RunStatus,
+    Scheduler, StepId, StepRun, StepSpec, StepStatus, Timestamp, CANCEL_SERVICES, EVENT_VERSION,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -119,6 +120,31 @@ impl World {
             .collect()
     }
 
+    async fn step(&self, step: &str) -> StepRun {
+        self.db
+            .steps_of_run(&run_id())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step.0 == step)
+            .unwrap()
+    }
+
+    /// Tick the Run until `done` holds, at most 20 times.
+    async fn tick_until<F, Fut>(&self, done: F)
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        for _ in 0..20 {
+            if done().await {
+                return;
+            }
+            self.sched().tick(&run_id()).await.unwrap();
+        }
+        assert!(done().await, "never reached");
+    }
+
     /// The services teardown intents still pending.
     async fn pending_teardowns(&self) -> usize {
         self.db
@@ -216,5 +242,45 @@ async fn a_launch_that_lands_after_the_run_ended_leaves_no_unit() {
     assert_eq!(
         w.db.run_status(&run_id()).await.unwrap(),
         Some(RunStatus::Cancelled)
+    );
+}
+
+/// A Rerun of `test` while its first Attempt still runs (its Pod in its
+/// termination grace, so `db`'s Take 1 address is held): each Attempt was
+/// launched against its own Take's `db`, Take 1's address stays while the
+/// superseded Attempt may run, and Take 2 has its own.
+/// Kills: one address per Run, which the Rerun's launch took over in place
+/// (git-bug 4f40f09): the superseded Attempt, still running, reached the
+/// Rerun's fresh instance of `db`.
+#[tokio::test]
+async fn each_takes_steps_reach_their_own_takes_service() {
+    let w = World::new();
+    w.create().await;
+    w.exec
+        .mark_service_ready(&FakeExecutor::service_handle("run-1", 1, "db"));
+    w.exec.script_outcome(ExecState::Succeeded);
+    w.tick_until(|| async { w.step("test").await.status == StepStatus::Running })
+        .await;
+    let first = FakeExecutor::handle_for(&w.step("test").await);
+    let spec = w.exec.launched_spec(&first).expect("test launched");
+    assert_eq!(spec.service_take, Some(1));
+
+    w.exec.hold_service_consumer("run-1", "db");
+    rerun_step(&*w.db, &*w.clock, &run_id(), &id("test"), None)
+        .await
+        .unwrap();
+    w.exec
+        .mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
+    w.tick_until(|| async {
+        let h = FakeExecutor::handle_for(&w.step("test").await);
+        h != first && w.exec.launched_spec(&h).is_some()
+    })
+    .await;
+    let second = FakeExecutor::handle_for(&w.step("test").await);
+    assert_eq!(w.exec.launched_spec(&second).unwrap().service_take, Some(2));
+    assert_eq!(
+        w.exec.service_addresses("run-1", "db"),
+        [1, 2],
+        "Take 1's address is held for the superseded Attempt; Take 2 has its own"
     );
 }

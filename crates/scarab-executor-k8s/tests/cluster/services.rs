@@ -57,6 +57,7 @@ async fn step_reaches(exec: &K8sExecutor, ns: &str, run: &str, step: &str, mark:
     );
     let mut spec = busybox_spec(&cmd, true);
     spec.uses = vec!["db".to_string()];
+    spec.service_take = Some(1);
     let h = exec
         .launch(&step_run_of(run, step), &spec)
         .await

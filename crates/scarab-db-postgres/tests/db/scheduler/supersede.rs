@@ -32,6 +32,7 @@ fn spec() -> StepSpec {
         resources: Default::default(),
         k8s_overlay: None,
         oidc_token: None,
+        service_take: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

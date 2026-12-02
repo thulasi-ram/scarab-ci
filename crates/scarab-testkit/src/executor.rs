@@ -66,13 +66,11 @@ struct FakeExecState {
     ready_services: std::collections::HashSet<String>,
     /// Service handles torn down via `teardown_service`, in call order.
     services_torn_down: Vec<String>,
-    /// The address a Run's Steps resolve each shared service's name to
-    /// (`<name>:<port>`), keyed `{run, name}`: one per service of a Run
-    /// whatever the Take, as the k8s Service is, and never shared between
-    /// Runs. The value is the Take that owns it: a launch takes it over from an
-    /// older Take, and a teardown removes it only when no newer Take owns it
-    /// ([`Executor::teardown_service`]).
-    service_dns: HashMap<(String, String), i64>,
+    /// The address each Take's Steps resolve a shared service's name to
+    /// (`<name>:<port>`), keyed `{run, name, take}`: one per Take, as the k8s
+    /// Service is, never shared between Takes or Runs. A launch creates it and
+    /// a teardown removes its own Take's ([`Executor::teardown_service`]).
+    service_dns: std::collections::HashSet<(String, String, i64)>,
     /// `{run, name}` of each shared service a Step unit of the Run that
     /// uses it is still running against (a cancelled step Pod in its
     /// termination grace): its teardown keeps the address until the test
@@ -477,15 +475,25 @@ impl FakeExecutor {
         self.inner.lock().unwrap().services_torn_down.clone()
     }
 
-    /// The Take that owns the cluster-DNS name of service `name` of `run`,
+    /// The newest Take of `run` whose address for service `name` is there,
     /// or `None` when no Step could resolve it.
     pub fn service_dns_owner(&self, run: &str, name: &str) -> Option<i64> {
-        self.inner
+        self.service_addresses(run, name).into_iter().max()
+    }
+
+    /// Every Take of `run` whose address for service `name` is there.
+    pub fn service_addresses(&self, run: &str, name: &str) -> Vec<i64> {
+        let mut takes: Vec<i64> = self
+            .inner
             .lock()
             .unwrap()
             .service_dns
-            .get(&(run.to_string(), name.to_string()))
-            .copied()
+            .iter()
+            .filter(|(r, n, _)| r == run && n == name)
+            .map(|(_, _, take)| *take)
+            .collect();
+        takes.sort();
+        takes
     }
 
     /// `{run, take, name}` of a [`service_handle`](Self::service_handle).
@@ -756,12 +764,9 @@ impl Executor for FakeExecutor {
         if !st.services_launched.contains(&handle.0) {
             st.services_launched.push(handle.0.clone());
         }
-        // The DNS name is created, or taken over from an older Take.
-        let owner = st
-            .service_dns
-            .entry((run.0.clone(), name.to_string()))
-            .or_insert(take);
-        *owner = (*owner).max(take);
+        // The Take's own address.
+        st.service_dns
+            .insert((run.0.clone(), name.to_string(), take));
         Ok(handle)
     }
 
@@ -789,13 +794,16 @@ impl Executor for FakeExecutor {
                 handle.0
             )));
         }
-        // The address goes only when no newer Take owns it and no Step that
-        // uses it may still run; while one may, the service is stopped and
-        // its address kept, as the k8s executor keeps the Service.
+        // The Take's own address goes once no Step that uses the service
+        // may still run; while one may, the service is stopped and its
+        // address kept, as the k8s executor keeps the Service.
         if let Some((run, take, name)) = Self::service_key(handle) {
-            let key = (run, name);
-            if st.service_dns.get(&key).is_some_and(|owner| *owner <= take) {
-                if st.service_consumers.contains(&key) {
+            let key = (run, name, take);
+            if st.service_dns.contains(&key) {
+                if st
+                    .service_consumers
+                    .contains(&(key.0.clone(), key.1.clone()))
+                {
                     return Ok(false);
                 }
                 st.service_dns.remove(&key);

@@ -315,6 +315,7 @@ pub(crate) async fn create_run(
             resources: step.resources.clone(),
             k8s_overlay,
             oidc_token: None,
+            service_take: None,
             resolved_secrets: Default::default(),
             services: step.services.clone(),
             uses: step.uses.clone(),
