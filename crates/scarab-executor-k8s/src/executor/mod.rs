@@ -275,16 +275,6 @@ impl K8sExecutor {
 // specs with no live cluster; the `Executor` impl creates/deletes them.
 // ---------------------------------------------------------------------------
 
-/// Treat a create that 409s (already exists) as success — launch is idempotent
-/// on the service fence, so a re-drive adopts the existing object.
-fn adopt_conflict<T>(r: Result<T, kube::Error>) -> Result<(), ExecError> {
-    match r {
-        Ok(_) => Ok(()),
-        Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(()),
-        Err(e) => Err(ExecError::Launch(e.to_string())),
-    }
-}
-
 /// Treat a delete that 404s (already gone) as success — teardown is idempotent.
 fn ignore_missing<T>(r: Result<T, kube::Error>) -> Result<(), ExecError> {
     match r {

@@ -1,6 +1,6 @@
 //! The engine's `Executor` port for [`K8sExecutor`].
 
-use super::{adopt_conflict, ignore_missing, K8sExecutor, CANCEL_GRACE_SECS};
+use super::{ignore_missing, K8sExecutor, CANCEL_GRACE_SECS};
 use crate::admission::{
     admission_policy_refusal, dry_run_create, overlay_may_be_refused, overlay_refusal, DryRun,
 };
@@ -16,7 +16,7 @@ use crate::pod::build_pod;
 use crate::pod::services::{
     alias_shadowing, build_network_policy, build_service, build_service_pod,
     service_deleted_by_teardown, service_host_alias, service_object_names, service_taken_over,
-    services_of_pod_selector, ServiceClaim,
+    service_unit_adoptable, services_of_pod_selector, ServiceClaim,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -792,14 +792,16 @@ impl Executor for K8sExecutor {
     }
 
     /// Provision a shared service (ADR-0058): create the service Pod, the cluster
-    /// DNS Service, and the opt-in-scoped NetworkPolicy. Idempotent — a 409 on any
-    /// object means a prior launch created it, so we adopt rather than fail. The
-    /// handle is the service Pod name (what readiness/teardown address).
+    /// DNS Service, and the opt-in-scoped NetworkPolicy. Idempotent — a 409 on the
+    /// Pod or the NetworkPolicy adopts the object there when its labels say it is
+    /// this unit (`service_unit_adoptable`), and fails the launch when they do not
+    /// (git-bug ac663bd). The handle is the service Pod name (what
+    /// readiness/teardown address).
     ///
     /// NOTE: this executor uses ONE fixed namespace for every Take (there is no
     /// namespace-per-Take substrate here). Per-Take isolation is therefore carried
-    /// by the resource NAME: `service_resource_name` folds the `take`, so a
-    /// Rerun's fresh instance is a distinct Pod/NetworkPolicy that never collides
+    /// by the resource NAME: `service_resource_name` hashes `{run, name, take}`, so
+    /// a Rerun's fresh instance is a distinct Pod/NetworkPolicy that never collides
     /// with the prior Take's still-terminating one. The durable per-Take instancing
     /// is mirrored at the engine layer (`RunService` keyed `{run, take}`).
     async fn launch_service(
@@ -824,14 +826,13 @@ impl Executor for K8sExecutor {
         // late teardown of that older Take leaves it alone.
         let pod = build_service_pod(&run.0, name, take, &self.namespace, spec);
         let handle = pod.metadata.name.clone().unwrap_or_default();
-        // Ignore 409 (adopt existing) on every object — launch is idempotent.
         // A denial by the step Pod admission policy is the service's
         // `Refused`, with the policy's reason (git-bug 07f0de3).
         let created = pods.create(&PostParams::default(), &pod).await;
         if let Some(refused) = created.as_ref().err().and_then(admission_policy_refusal) {
             return Err(refused);
         }
-        adopt_conflict(created)?;
+        adopt_own_unit(&pods, &pod, created).await?;
         claim_service(
             &services,
             &build_service(&run.0, name, take, &self.namespace, &spec.ports),
@@ -839,14 +840,9 @@ impl Executor for K8sExecutor {
             take,
         )
         .await?;
-        adopt_conflict(
-            netpols
-                .create(
-                    &PostParams::default(),
-                    &build_network_policy(&run.0, name, take, &self.namespace, &spec.ports),
-                )
-                .await,
-        )?;
+        let policy = build_network_policy(&run.0, name, take, &self.namespace, &spec.ports);
+        let created = netpols.create(&PostParams::default(), &policy).await;
+        adopt_own_unit(&netpols, &policy, created).await?;
         Ok(ExecHandle(handle))
     }
 
@@ -919,6 +915,55 @@ impl Executor for K8sExecutor {
     ) -> Result<Option<Box<dyn LogChunks>>, ExecError> {
         let LogFrom::Start = from;
         self.open_ledger_log(&handle.0, SERVICE_POD_CONTAINER).await
+    }
+}
+
+/// What a shared service's launch does with `created`, its create of
+/// `object` (the service Pod or its NetworkPolicy): an object already at
+/// the name is adopted only when it is this launch's own unit
+/// ([`service_unit_adoptable`]: the same Run, service and Take labels). One
+/// that is not fails the launch and is left as it is, so this Run never
+/// shares, or later deletes, another Run's Pod (git-bug ac663bd). One gone
+/// by the time it is read fails this launch too; the next pass creates it.
+async fn adopt_own_unit<K>(
+    api: &Api<K>,
+    object: &K,
+    created: Result<K, kube::Error>,
+) -> Result<(), ExecError>
+where
+    K: kube::Resource + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    let name = kube::Resource::meta(object)
+        .name
+        .clone()
+        .unwrap_or_default();
+    match created {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(ae)) if ae.code == 409 => {
+            let found = api
+                .get_opt(&name)
+                .await
+                .map_err(|e| ExecError::Launch(e.to_string()))?;
+            match found {
+                Some(found)
+                    if service_unit_adoptable(
+                        kube::Resource::meta(&found).labels.as_ref(),
+                        kube::Resource::meta(object).labels.as_ref(),
+                    ) =>
+                {
+                    Ok(())
+                }
+                Some(_) => Err(ExecError::Launch(format!(
+                    "`{name}` already exists and is not this unit of the shared service: its \
+                     Run, service or Take labels differ, so the launch does not adopt it"
+                ))),
+                None => Err(ExecError::Launch(format!(
+                    "`{name}` was deleted while the shared service launched; the next pass \
+                     creates it again"
+                ))),
+            }
+        }
+        Err(e) => Err(ExecError::Launch(e.to_string())),
     }
 }
 

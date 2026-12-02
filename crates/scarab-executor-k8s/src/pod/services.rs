@@ -3,7 +3,7 @@
 
 use super::{env_var, pass_through_k8s_expansion};
 use crate::names::{
-    fnv1a, sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX, SERVICE_POD_CONTAINER,
+    sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX, SERVICE_POD_CONTAINER,
     VALUE_LEDGER_LABEL,
 };
 use k8s_openapi::api::core::v1::{
@@ -150,24 +150,29 @@ pub(crate) fn service_pinned_gid(svc: &scarab_pipeline::ServiceSpec) -> Option<i
 }
 
 /// The k8s object name for a shared service's Pod / NetworkPolicy in a run's
-/// namespace: `scarab-svc-<name>-<runhash>-t<take>`. Keyed on `{run, name, take}`
-/// — the ADR-0058 instance key. This executor pins ONE fixed namespace for every
-/// Take (not a namespace-per-Take substrate), so a human Rerun advances the Take
-/// while the prior Take's Pod is still terminating in the SAME namespace. A
-/// Take-agnostic name would collide: `pods.create` for the fresh Take would 409
-/// onto the terminating prior Pod, `adopt_conflict` would swallow it, no fresh
-/// Pod would be born, and readiness would never resolve → the service fails-closed
-/// on a Rerun even though it ran fine earlier. Folding the Take in makes each
-/// generation's resources distinct so the races never touch.
+/// namespace: `scarab-svc-<name>-<hash>-t<take>`, the hash the first 64 bits
+/// of SHA-256 over `{run, name, take}` — the ADR-0058 instance key. This
+/// executor pins ONE fixed namespace for every Take (not a namespace-per-Take
+/// substrate), so a human Rerun advances the Take while the prior Take's Pod
+/// is still terminating in the SAME namespace. A Take-agnostic name would
+/// collide: `pods.create` for the fresh Take would 409 onto the terminating
+/// prior Pod, no fresh Pod would be born, and readiness would never resolve.
+/// Folding the Take in makes each generation's resources distinct.
 ///
-/// The `take` is folded into the hash (so distinctness holds for ANY i64) AND a
-/// human-readable `-t<take>` suffix is appended; the whole thing is truncated to
-/// the 63-char DNS-1123 label limit (the hash guarantees uniqueness even if the
-/// suffix is clipped for an absurdly large take). DNS-1123-safe, ≤63 chars.
+/// SHA-256 over all three, not a 32-bit FNV of `{run, take}`: the step
+/// namespace holds every Run's objects, so two Runs whose short hashes met
+/// shared one Pod, and the second Run's teardown deleted the first's
+/// (git-bug ac663bd). A launch that finds an object at the name adopts it
+/// only when its labels say it is the same unit ([`service_unit_adoptable`]).
+///
+/// The hash ends at character 58 at most; the `-t<take>` suffix after it is
+/// for people and for [`take_of_resource_name`], and the 63-char cut of the
+/// DNS-1123 label limit reaches only that suffix, for a Take of four or more
+/// digits. DNS-1123-safe, ≤63 chars.
 fn service_resource_name(run: &str, name: &str, take: i64) -> String {
-    let hash = fnv1a(&format!("{run}\u{0}{take}"));
+    let hash = scarab_storage::sha256_hex(format!("{run}\u{0}{name}\u{0}{take}").as_bytes());
     let slug = truncate(&sanitize_dns(name), 30);
-    truncate(&format!("scarab-svc-{slug}-{hash:08x}-t{take}"), 63)
+    truncate(&format!("scarab-svc-{slug}-{}-t{take}", &hash[..16]), 63)
 }
 
 /// The name of a shared service's k8s Service: `scarab-svc-<name>-<hash>`,
@@ -314,6 +319,8 @@ fn labelled_take(labels: Option<&std::collections::BTreeMap<String, String>>) ->
 
 /// The Take a shared service's Pod name ([`service_resource_name`]) ends
 /// in, for a Pod an older binary created without [`SERVICE_TAKE_LABEL`].
+/// Its names (a 32-bit FNV hash, then `-t<take>`) end the same way as this
+/// binary's, whose objects all carry the label.
 fn take_of_resource_name(name: &str) -> Option<i64> {
     name.rsplit_once("-t")?.1.parse().ok()
 }
@@ -353,6 +360,27 @@ pub(crate) fn service_taken_over(existing: &Service, run: &str, take: i64) -> Se
         .get_or_insert_with(Default::default)
         .insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
     ServiceClaim::TakeOver(Box::new(svc))
+}
+
+/// Whether `existing`, the labels of the object a shared service's launch
+/// found at the name of the Pod or NetworkPolicy it tried to create (whose
+/// labels are `created`), is that launch's own unit: the same Run, service
+/// and Take. The name hashes `{run, name, take}`, so only a launch of the
+/// same unit (a relaunch after a lost handle, or a second leader) finds its
+/// own object there. Anything else, a hash collision or an object someone
+/// else made, is never adopted: adopting it would send this Run's Steps to
+/// another Run's service, and this Run's teardown would delete it (git-bug
+/// ac663bd).
+pub(crate) fn service_unit_adoptable(
+    existing: Option<&std::collections::BTreeMap<String, String>>,
+    created: Option<&std::collections::BTreeMap<String, String>>,
+) -> bool {
+    let (Some(existing), Some(created)) = (existing, created) else {
+        return false;
+    };
+    ["scarab.io/run", "scarab.io/service", SERVICE_TAKE_LABEL]
+        .into_iter()
+        .all(|key| created.get(key).is_some() && existing.get(key) == created.get(key))
 }
 
 /// Whether the teardown of the service Pod `pod_name` (its labels
@@ -539,7 +567,14 @@ pub fn build_network_policy(
         metadata: ObjectMeta {
             name: Some(service_resource_name(run, name, take)),
             namespace: Some(namespace.to_string()),
-            labels: Some(service_labels(run, name)),
+            // The Take only in the metadata, never in the selector: a launch
+            // adopts the object at this name only when it is its own
+            // ([`service_unit_adoptable`]).
+            labels: Some({
+                let mut labels = service_labels(run, name);
+                labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+                labels
+            }),
             ..Default::default()
         },
         spec: Some(NetworkPolicySpec {
@@ -573,8 +608,8 @@ mod tests {
     use super::{
         alias_shadowing, build_network_policy, build_service, build_service_pod, labelled_take,
         service_deleted_by_teardown, service_host_alias, service_object_name, service_object_names,
-        service_resource_name, service_taken_over, services_of_pod_selector, take_of_resource_name,
-        ServiceClaim, SERVICE_TAKE_LABEL,
+        service_resource_name, service_taken_over, service_unit_adoptable,
+        services_of_pod_selector, take_of_resource_name, ServiceClaim, SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
@@ -1045,6 +1080,93 @@ mod tests {
         // Even when the readable suffix is clipped, folding the Take into the hash
         // keeps different Takes distinct.
         assert_ne!(n, service_resource_name("some-run-id", long, i64::MAX - 1));
+    }
+
+    /// A shared service's Pod / NetworkPolicy name carries the first 64 bits
+    /// of SHA-256 over `{run, name, take}`: a different Run, service or Take
+    /// gets a different name, two long service names that share their first
+    /// 30 characters included, and the name is a DNS label of at most 63
+    /// characters.
+    /// Kills: the 32-bit FNV of `{run, take}` (git-bug ac663bd), which left
+    /// the service name out of the hash, so two such long names of one Run
+    /// shared a Pod, and whose short hash two Runs could share.
+    #[test]
+    fn the_unit_name_hashes_run_name_and_take_with_sha256() {
+        let long = "a-really-long-service-name-that-exceeds-the-slug-budget-considerably";
+        let base = service_resource_name("run-a", "db", 1);
+        let sha = scarab_storage::sha256_hex("run-a\u{0}db\u{0}1".as_bytes());
+        assert!(base.contains(&format!("-{}-", &sha[..16])), "{base}");
+        assert!(base.ends_with("-t1"), "{base}");
+        for other in [
+            service_resource_name("run-b", "db", 1),
+            service_resource_name("run-a", "cache", 1),
+            service_resource_name("run-a", "db", 2),
+        ] {
+            assert_ne!(base, other);
+        }
+        assert_ne!(
+            service_resource_name("run-a", &format!("{long}-one"), 1),
+            service_resource_name("run-a", &format!("{long}-two"), 1),
+        );
+        for take in [1, 999, i64::MAX, i64::MIN] {
+            let n = service_resource_name("0192f3a4-5b6c-7d8e-9f01-23456789abcd", long, take);
+            assert!(n.len() <= 63, "{n:?}");
+            assert!(
+                n.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{n:?}"
+            );
+            assert!(!n.starts_with('-') && !n.ends_with('-'), "{n:?}");
+            let sha = scarab_storage::sha256_hex(
+                format!("0192f3a4-5b6c-7d8e-9f01-23456789abcd\u{0}{long}\u{0}{take}").as_bytes(),
+            );
+            assert!(
+                n.contains(&sha[..16]),
+                "the 63-char cut never reaches the hash: {n:?}"
+            );
+        }
+    }
+
+    /// A launch that finds an object at its Pod's or NetworkPolicy's name
+    /// adopts it only when the object's Run, service and Take labels are
+    /// those of the object it tried to create.
+    /// Kills: the adopt-every-409 launch (git-bug ac663bd), under which a
+    /// Run whose name met another Run's used that Run's service Pod, and
+    /// its teardown later deleted it.
+    #[test]
+    fn a_launch_adopts_only_its_own_unit() {
+        type Labels = Option<std::collections::BTreeMap<String, String>>;
+        fn pod(run: &str, name: &str, take: i64) -> Labels {
+            build_service_pod(run, name, take, "ns", &Default::default())
+                .metadata
+                .labels
+        }
+        fn policy(run: &str, name: &str, take: i64) -> Labels {
+            build_network_policy(run, name, take, "ns", &[5432])
+                .metadata
+                .labels
+        }
+        let makers: [fn(&str, &str, i64) -> Labels; 2] = [pod, policy];
+        for labels in makers {
+            let mine = labels("run-a", "db", 1);
+            assert!(service_unit_adoptable(mine.as_ref(), mine.as_ref()));
+            for theirs in [
+                labels("run-b", "db", 1),
+                labels("run-a", "cache", 1),
+                labels("run-a", "db", 2),
+            ] {
+                assert!(
+                    !service_unit_adoptable(theirs.as_ref(), mine.as_ref()),
+                    "{theirs:?}"
+                );
+            }
+            // An object with no labels, or without the Take (made by
+            // someone else, or by an older binary), is not adopted.
+            assert!(!service_unit_adoptable(None, mine.as_ref()));
+            let mut no_take = mine.clone().unwrap();
+            no_take.remove(SERVICE_TAKE_LABEL);
+            assert!(!service_unit_adoptable(Some(&no_take), mine.as_ref()));
+        }
     }
 
     /// The k8s Service of a shared service is named for its `{run, name}`:

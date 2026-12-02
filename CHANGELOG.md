@@ -50,6 +50,16 @@ release.yml uses that version's section as the GitHub Release text. See
   upgrade. A Step launched by an old replica gets no hosts entry and resolves `<name>` through
   cluster DNS, where no Service has that name; as for the Rerun fix below, do not run old and new
   replicas side by side.
+- **A shared service's Pod is no longer shared with another Run whose name hash matched.** The
+  k8s executor named a shared service's Pod and NetworkPolicy with a 32-bit hash of the Run and
+  Take, and a launch that found an object at that name used it. Two Runs whose hashes matched
+  (about 1 in 65,000 with a few hundred service Pods in the namespace, and a follow-up Run's id
+  can be predicted) shared one Pod: the second Run's Steps reached the first Run's service, and
+  the second Run's teardown deleted it (ac663bd). The name now hashes the Run, the service name
+  and the Take with SHA-256 (`scarab-svc-<name>-<hash>-t<take>`), and a launch that finds an
+  object at the name uses it only when its `scarab.io/run`, `scarab.io/service` and
+  `scarab.io/take` labels are its own; otherwise the launch fails. Pods and NetworkPolicies
+  named by an earlier release are torn down by the handle their Run recorded, as before.
 
 ### Bug Fixes
 
