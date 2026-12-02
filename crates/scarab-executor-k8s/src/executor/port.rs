@@ -29,8 +29,9 @@ use crate::status::settle::{
     pod_results_delivery_failure, results_settled_state, settled_state, workspace_leg, WorkspaceLeg,
 };
 use crate::status::{
-    latest_warning_message, pod_infra_condition, pod_scheduled_at, unix_now_secs,
-    with_unschedulable_grace, workspace_fetch_terminated,
+    latest_warning_message, may_have_user_namespace_sandbox_failure, pod_infra_condition,
+    pod_scheduled_at, unix_now_secs, user_namespace_sandbox_failure, with_unschedulable_grace,
+    workspace_fetch_terminated,
 };
 use async_trait::async_trait;
 use k8s_openapi::api::core::v1::{HostAlias, Pod, Service};
@@ -72,6 +73,33 @@ impl K8sExecutor {
             .await
             .map_err(|e| ExecError::Other(e.to_string()))?;
         Ok(latest_warning_message(list.items, scheduled_at))
+    }
+
+    /// A build step's Pod the node cannot start in a user namespace of its
+    /// own, from the Pod's Events ([`user_namespace_sandbox_failure`],
+    /// git-bug dfa1b5f), as the failed state `poll` reports. Asked only while
+    /// [`may_have_user_namespace_sandbox_failure`] holds, so a Pod that shares
+    /// the node's user namespace costs no Event read. Best-effort: an Event
+    /// read that fails (no RBAC grant, an API error) leaves the Pod's own
+    /// state, and the engine's provisioning deadline still bounds it.
+    async fn read_user_namespace_sandbox_failure(&self, pod: &Pod) -> Option<ExecState> {
+        use k8s_openapi::api::core::v1::Event;
+        let name = pod.metadata.name.as_deref()?;
+        let client = self.client.clone()?;
+        let events: Api<Event> = Api::namespaced(client, &self.namespace);
+        let params = ListParams::default()
+            .fields(&format!("involvedObject.name={name}"))
+            .limit(64);
+        match events.list(&params).await {
+            Ok(list) => user_namespace_sandbox_failure(pod, &list.items),
+            Err(e) => {
+                tracing::debug!(
+                    pod = %name, error = %e,
+                    "could not read Pod events for a user-namespace sandbox failure"
+                );
+                None
+            }
+        }
     }
 
     /// The `/etc/hosts` entries of a Step of Take `take` of `run` that opts
@@ -389,6 +417,15 @@ impl Executor for K8sExecutor {
             .map_err(|e| ExecError::Other(e.to_string()))?
         {
             Some(pod) => {
+                // A build step's Pod the node cannot run in a user namespace
+                // of its own sits in ContainerCreating, its cause only in an
+                // Event (git-bug dfa1b5f). Before the workspace leg, which
+                // has nothing to do for a Pod whose containers never start.
+                if may_have_user_namespace_sandbox_failure(&pod) {
+                    if let Some(failed) = self.read_user_namespace_sandbox_failure(&pod).await {
+                        return Ok(failed);
+                    }
+                }
                 // Workspace orchestration (ADR-0029/0045): feed the init
                 // container / snapshot the finished workspace. Both legs are
                 // idempotent and derive ALL state from the Pod itself, so an

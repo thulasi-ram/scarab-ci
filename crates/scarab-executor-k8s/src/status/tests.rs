@@ -963,3 +963,208 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
     assert!(crate::status::pod_may_still_run(&late, 50_000 + 600));
     assert!(!crate::status::pod_may_still_run(&late, 50_000 + 601));
 }
+
+/// git-bug dfa1b5f: a build step's Pod with its own user namespace
+/// (`hostUsers: false`) that the node cannot run fails at once, not after
+/// the engine's 30-minute provisioning deadline, and is not retried: the
+/// same nodes refuse it again. The cause keeps the kubelet's words and
+/// names the chart value that turns BuildKit's process sandbox off.
+mod user_namespace_sandbox {
+    use super::super::{
+        may_have_user_namespace_sandbox_failure, pod_state, user_namespace_sandbox_failure,
+        PROCESS_SANDBOX_HINT,
+    };
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateWaiting, ContainerStatus, Event, ObjectReference, Pod,
+        PodCondition, PodSpec, PodStatus,
+    };
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+    use scarab_engine::ports::{ExecState, FailureClass};
+
+    /// kind's node (2026-12-01): runc cannot mount sysfs in the Pod's user
+    /// namespace, so the sandbox is never created.
+    const SYSFS: &str = "Failed to create pod sandbox: rpc error: code = Unknown desc = \
+        failed to create containerd task: failed to create shim task: OCI runtime create \
+        failed: runc create failed: unable to start container process: error during \
+        container init: error mounting \"sysfs\" to rootfs at \"/sys\": mount sysfs:/sys \
+        (via /proc/self/fd/7), flags: 0xf: operation not permitted";
+
+    /// A scheduled Pod still in `ContainerCreating`, `hostUsers` as given.
+    fn creating(host_users: Option<bool>) -> Pod {
+        Pod {
+            metadata: ObjectMeta {
+                name: Some("scarab-image-a1".into()),
+                uid: Some("uid-1".into()),
+                ..Default::default()
+            },
+            spec: Some(PodSpec {
+                host_users,
+                ..Default::default()
+            }),
+            status: Some(PodStatus {
+                phase: Some("Pending".into()),
+                conditions: Some(vec![PodCondition {
+                    type_: "PodScheduled".into(),
+                    status: "True".into(),
+                    ..Default::default()
+                }]),
+                container_statuses: Some(vec![ContainerStatus {
+                    name: "step".into(),
+                    state: Some(ContainerState {
+                        waiting: Some(ContainerStateWaiting {
+                            reason: Some("ContainerCreating".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn event(reason: &str, message: &str, uid: &str) -> Event {
+        Event {
+            type_: Some("Warning".into()),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            involved_object: ObjectReference {
+                kind: Some("Pod".into()),
+                name: Some("scarab-image-a1".into()),
+                uid: Some(uid.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_sandbox_the_node_cannot_create_fails_the_step_at_once() {
+        let pod = creating(Some(false));
+        assert_eq!(pod_state(&pod), ExecState::Pending);
+        assert!(may_have_user_namespace_sandbox_failure(&pod));
+        let state = user_namespace_sandbox_failure(
+            &pod,
+            &[event("FailedCreatePodSandBox", SYSFS, "uid-1")],
+        );
+        let Some(ExecState::Failed {
+            exit_code: None,
+            class: FailureClass::Config,
+            cause: Some(cause),
+        }) = state
+        else {
+            panic!("a Config failure: {state:?}");
+        };
+        assert!(cause.starts_with("FailedCreatePodSandBox: "), "{cause}");
+        assert!(cause.contains("mounting \"sysfs\""), "{cause}");
+        assert!(cause.ends_with(PROCESS_SANDBOX_HINT), "{cause}");
+        assert!(PROCESS_SANDBOX_HINT.contains("scarab.build.processSandbox: false"));
+
+        // The other messages a node without user namespaces for Pods gives.
+        for message in [
+            "Failed to create pod sandbox: user namespaces are not supported by the runtime",
+            "failed to create containerd container: idmap mounts not supported",
+            "write /proc/1234/uid_map: operation not permitted",
+        ] {
+            assert!(
+                user_namespace_sandbox_failure(
+                    &pod,
+                    &[event("FailedCreatePodSandBox", message, "uid-1")]
+                )
+                .is_some(),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_this_pods_user_namespace_failure_counts() {
+        let own = creating(Some(false));
+        // An Event about an earlier Pod of the same name.
+        assert_eq!(
+            user_namespace_sandbox_failure(&own, &[event("FailedCreatePodSandBox", SYSFS, "old")]),
+            None
+        );
+        // A sandbox failure for another cause (the network plugin) waits.
+        assert_eq!(
+            user_namespace_sandbox_failure(
+                &own,
+                &[event(
+                    "FailedCreatePodSandBox",
+                    "Failed to create pod sandbox: plugin type=\"aws-cni\" failed (add): \
+                     add cmd: failed to assign an IP address to container",
+                    "uid-1",
+                )]
+            ),
+            None
+        );
+        // Another Event reason, or a Normal Event, is not read.
+        assert_eq!(
+            user_namespace_sandbox_failure(&own, &[event("FailedMount", SYSFS, "uid-1")]),
+            None
+        );
+        let mut normal = event("FailedCreatePodSandBox", SYSFS, "uid-1");
+        normal.type_ = Some("Normal".into());
+        assert_eq!(user_namespace_sandbox_failure(&own, &[normal]), None);
+
+        // A Pod in the node's user namespace is never read for it.
+        for host_users in [None, Some(true)] {
+            let shared = creating(host_users);
+            assert!(!may_have_user_namespace_sandbox_failure(&shared));
+            assert_eq!(
+                user_namespace_sandbox_failure(
+                    &shared,
+                    &[event("FailedCreatePodSandBox", SYSFS, "uid-1")]
+                ),
+                None
+            );
+        }
+
+        // Nor a Pod not yet on a node, or one whose state is decided.
+        let mut unscheduled = creating(Some(false));
+        unscheduled.status.as_mut().unwrap().conditions = None;
+        assert!(!may_have_user_namespace_sandbox_failure(&unscheduled));
+        let mut running = creating(Some(false));
+        running.status.as_mut().unwrap().phase = Some("Running".into());
+        assert!(!may_have_user_namespace_sandbox_failure(&running));
+    }
+
+    /// A container the runtime cannot create or start in the Pod's user
+    /// namespace (a volume without ID-mapped mounts) was already a `Config`
+    /// failure; its cause now says what to change. The same message from a
+    /// Pod in the node's user namespace gets no such hint.
+    #[test]
+    fn a_container_the_runtime_cannot_create_in_a_user_namespace_names_the_fallback() {
+        let message = "failed to create containerd task: failed to create shim task: \
+                       mount source \"/var/lib/kubelet/pods/x/volumes/kubernetes.io~nfs/data\": \
+                       idmapped mounts are not supported by the filesystem";
+        for reason in ["CreateContainerError", "RunContainerError"] {
+            for (host_users, hinted) in [(Some(false), true), (None, false)] {
+                let mut pod = creating(host_users);
+                let waiting = pod
+                    .status
+                    .as_mut()
+                    .unwrap()
+                    .container_statuses
+                    .as_mut()
+                    .unwrap()[0]
+                    .state
+                    .as_mut()
+                    .unwrap()
+                    .waiting
+                    .as_mut()
+                    .unwrap();
+                waiting.reason = Some(reason.into());
+                waiting.message = Some(message.into());
+                let ExecState::Failed { class, cause, .. } = pod_state(&pod) else {
+                    panic!("{reason} is terminal");
+                };
+                assert_eq!(class, FailureClass::Config);
+                let cause = cause.unwrap();
+                assert!(cause.starts_with(&format!("{reason}: ")), "{cause}");
+                assert_eq!(cause.ends_with(PROCESS_SANDBOX_HINT), hinted, "{cause}");
+            }
+        }
+    }
+}

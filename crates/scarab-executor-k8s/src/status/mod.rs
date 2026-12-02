@@ -711,7 +711,7 @@ fn terminal_waiting_class(pod: &Pod) -> Option<(FailureClass, String)> {
             let cause = render_cause(reason, w.message.as_deref());
             return Some((
                 FailureClass::Config,
-                with_config_hint(cause, w.message.as_deref()),
+                with_config_hint(pod, cause, w.message.as_deref()),
             ));
         }
         if WAITING_IMAGE_PULL.contains(&reason) {
@@ -731,11 +731,100 @@ fn terminal_waiting_class(pod: &Pod) -> Option<(FailureClass, String)> {
 /// (the restricted baseline), and the image's user is never overridden: the
 /// kubelet refuses an image whose `USER` is a name, since it cannot check that
 /// the name is not root (git-bug c87bc8e).
-fn with_config_hint(cause: String, message: Option<&str>) -> String {
+///
+/// A Pod with its own user namespace (a build step's, for BuildKit's process
+/// sandbox, git-bug dfa1b5f) whose container the runtime cannot create for
+/// that reason ([`names_user_namespace_support`]) is the operator's to fix,
+/// with [`PROCESS_SANDBOX_HINT`].
+fn with_config_hint(pod: &Pod, cause: String, message: Option<&str>) -> String {
     if message.is_some_and(|m| m.contains("non-numeric user")) {
         return format!("{cause} — {NUMERIC_USER_HINT}");
     }
+    if has_own_user_namespace(pod) && message.is_some_and(names_user_namespace_support) {
+        return format!("{cause} — {PROCESS_SANDBOX_HINT}");
+    }
     cause
+}
+
+/// The hint for a build step's Pod the node cannot run in a user namespace
+/// of its own (git-bug dfa1b5f).
+pub const PROCESS_SANDBOX_HINT: &str = "the node cannot run this build step's Pod in a user \
+     namespace of its own (hostUsers: false), which BuildKit's process sandbox needs: it needs \
+     containerd 2.0 or later with runc 1.2 or later, Linux 6.3 or later, and volumes that \
+     support ID-mapped mounts. Set the Scarab chart value `scarab.build.processSandbox: false` \
+     (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) to run build steps without it";
+
+/// Whether `pod` runs in a user namespace of its own (`hostUsers: false`).
+fn has_own_user_namespace(pod: &Pod) -> bool {
+    pod.spec.as_ref().and_then(|s| s.host_users) == Some(false)
+}
+
+/// Whether a kubelet or runtime message is about running a Pod in its own
+/// user namespace: user namespaces themselves, ID-mapped mounts, the uid or
+/// gid map, or the `sysfs` mount a user namespace refuses on some nodes (a
+/// kind node: `error mounting "sysfs" to rootfs at "/sys" ... operation not
+/// permitted`, measured 2026-12-01).
+fn names_user_namespace_support(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    [
+        "user namespace",
+        "usernamespace",
+        "userns",
+        "idmap",
+        "id-mapped",
+        "id mapped",
+        "uid_map",
+        "gid_map",
+        "\"sysfs\"",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
+/// Why a build step's Pod with its own user namespace (git-bug dfa1b5f) can
+/// never start, read from the Pod's `FailedCreatePodSandBox` Events: the
+/// kubelet could not create the Pod's sandbox for a reason
+/// [`names_user_namespace_support`] matches. The Pod then sits in
+/// `ContainerCreating` with no container status to say why, and without this
+/// it waits out the engine's provisioning deadline (30 minutes), then is
+/// retried as never started, on the same nodes. `None` for a Pod that shares
+/// the node's user namespace, or with no such Event about this Pod (by its
+/// uid, so an Event about an earlier Pod of the same name is not read).
+///
+/// The failure is [`FailureClass::Config`]: not retried, and its cause names
+/// [`PROCESS_SANDBOX_HINT`].
+pub(crate) fn user_namespace_sandbox_failure(
+    pod: &Pod,
+    events: &[k8s_openapi::api::core::v1::Event],
+) -> Option<ExecState> {
+    if !has_own_user_namespace(pod) {
+        return None;
+    }
+    let uid = pod.metadata.uid.as_deref();
+    let message = events
+        .iter()
+        .filter(|e| e.type_.as_deref() == Some("Warning"))
+        .filter(|e| e.reason.as_deref() == Some("FailedCreatePodSandBox"))
+        .filter(|e| uid.is_none() || e.involved_object.uid.as_deref() == uid)
+        .filter_map(|e| e.message.as_deref())
+        .find(|m| names_user_namespace_support(m))?;
+    Some(ExecState::Failed {
+        exit_code: None,
+        class: FailureClass::Config,
+        cause: Some(format!(
+            "{} — {PROCESS_SANDBOX_HINT}",
+            render_cause("FailedCreatePodSandBox", Some(message))
+        )),
+    })
+}
+
+/// Whether [`user_namespace_sandbox_failure`] is worth an Event read for
+/// `pod`: it has its own user namespace, it is bound to a node (the kubelet
+/// creates the sandbox only then), and nothing else decided its state yet.
+pub(crate) fn may_have_user_namespace_sandbox_failure(pod: &Pod) -> bool {
+    has_own_user_namespace(pod)
+        && pod_scheduled_at(pod).is_some()
+        && pod_state(pod) == ExecState::Pending
 }
 
 /// The hint for an image whose `USER` is a name.

@@ -225,7 +225,10 @@ impl K8sExecutor {
     /// sandbox (git-bug dfa1b5f). `false` keeps the Pod of 0.11.1 and earlier,
     /// for a cluster without user namespaces for Pods (Kubernetes before
     /// 1.30 or the feature off, a runtime or kernel without ID-mapped
-    /// mounts), where a Pod with `hostUsers: false` does not start.
+    /// mounts). There a build Step with `true` fails without a retry: its
+    /// Pod is stored without `hostUsers: false` and the launch refuses it
+    /// (`crate::pod::process_sandbox_dropped`), or the node cannot create
+    /// it (`crate::status::user_namespace_sandbox_failure`).
     pub fn with_buildkit_process_sandbox(mut self, on: bool) -> Self {
         self.buildkit_process_sandbox = on;
         self
