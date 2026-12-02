@@ -437,3 +437,77 @@ contract_test!(
     handle_lands_only_before_the_run_ends,
     a_handle_lands_only_before_the_run_ends
 );
+
+/// The commit that moves a Run into a terminal status gives a services
+/// teardown intent that names no Take (a dead-letter that could not read
+/// the Run's services) the newest Take of the Run's services in that same
+/// commit, and leaves one that names its Take as it is.
+/// Kills: a drain that worked the Take out later from the Run's
+/// intervention count, which a Retry also changes, and left the ended
+/// Take's units running (git-bug 9e01721).
+async fn an_ending_names_the_newest_take_its_teardown_stops(db: &dyn Db) {
+    let run = RunId("iv-ending-take".into());
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+        .await
+        .unwrap();
+    for take in [1, 2] {
+        db.create_run_service(None, &run, take, "db", Timestamp(0))
+            .await
+            .unwrap();
+    }
+    let intent = |key: &str, payload: serde_json::Value| OutboxMessage {
+        id: OutboxId(0),
+        run: run.clone(),
+        kind: CANCEL_SERVICES.to_string(),
+        payload,
+        idempotency_key: format!("iv-ending-take:{key}"),
+        at: Timestamp(5),
+    };
+    let guard = guard_of(db, &run).await;
+    db.commit_intervention(
+        None,
+        &RunIntervention {
+            run: run.clone(),
+            guard,
+            at: Timestamp(5),
+            writes: vec![InterventionWrite::Run {
+                to: RunStatus::DeadLettered,
+                events: vec![],
+                outbox: vec![
+                    intent(
+                        "unread",
+                        serde_json::json!({ "services": true, "ended_rearm_seq": 1 }),
+                    ),
+                    intent(
+                        "named",
+                        serde_json::json!({ "services": true, "through_take": 1 }),
+                    ),
+                ],
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let mut through: Vec<(String, Option<i64>)> = db
+        .claim_outbox("peek", Some(CANCEL_SERVICES), 100, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.run == run)
+        .map(|m| (m.idempotency_key, m.payload["through_take"].as_i64()))
+        .collect();
+    through.sort();
+    assert_eq!(
+        through,
+        [
+            ("iv-ending-take:named".to_string(), Some(1)),
+            ("iv-ending-take:unread".to_string(), Some(2)),
+        ]
+    );
+}
+
+contract_test!(
+    ending_names_the_newest_take_its_teardown_stops,
+    an_ending_names_the_newest_take_its_teardown_stops
+);
