@@ -66,9 +66,10 @@ struct FakeExecState {
     ready_services: std::collections::HashSet<String>,
     /// Service handles torn down via `teardown_service`, in call order.
     services_torn_down: Vec<String>,
-    /// The cluster-DNS name of each shared service (`<name>:<port>`), keyed
-    /// `{run, name}`: one per service whatever the Take, as the k8s Service
-    /// is. The value is the Take that owns it: a launch takes it over from an
+    /// The address a Run's Steps resolve each shared service's name to
+    /// (`<name>:<port>`), keyed `{run, name}`: one per service of a Run
+    /// whatever the Take, as the k8s Service is, and never shared between
+    /// Runs. The value is the Take that owns it: a launch takes it over from an
     /// older Take, and a teardown removes it only when no newer Take owns it
     /// ([`Executor::teardown_service`]).
     service_dns: HashMap<(String, String), i64>,

@@ -401,12 +401,13 @@ pub trait Executor: Send + Sync {
     }
 
     /// Provision (or re-attach to) the standalone **shared-service** unit for
-    /// `{run, take, name}` (ADR-0058): a service Pod + a cluster-DNS Service +
-    /// a NetworkPolicy scoping reachability to opt-in Pods. Returns a handle the
-    /// orchestrator records for readiness polling and teardown. Idempotent on
-    /// `{run, take, name}` (like `launch`). What every Take of a `{run, name}`
-    /// shares (the DNS name Steps resolve, `<name>:<port>`) the launch takes
-    /// over from an older Take, never from a newer one. The default **rejects** — a backend
+    /// `{run, take, name}` (ADR-0058): a service Pod + an address the Run's
+    /// opt-in Steps reach as `<name>:<port>` + a NetworkPolicy scoping
+    /// reachability to opt-in Pods. Returns a handle the orchestrator records
+    /// for readiness polling and teardown. Idempotent on `{run, take, name}`
+    /// (like `launch`). What every Take of a `{run, name}` shares (the address
+    /// Steps resolve `<name>` to) the launch takes over from an older Take,
+    /// never from a newer one, and never from another Run. The default **rejects** — a backend
     /// without cross-Pod networking (the host-process local executor) cannot run
     /// a shared service, mirroring how it rejects `clone`/`build`.
     async fn launch_service(

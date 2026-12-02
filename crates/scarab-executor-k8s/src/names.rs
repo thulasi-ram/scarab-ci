@@ -204,6 +204,18 @@ pub(crate) fn fnv1a(s: &str) -> u32 {
     hash
 }
 
+/// FNV-1a 64-bit, for a name whose hash is the only thing keeping two Runs'
+/// objects apart (a shared service's k8s Service): 32 bits leave a collision
+/// within reach of an install that runs many Runs at once.
+pub(crate) fn fnv1a64(s: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 #[cfg(test)]
 mod tests {
     use super::pod_name;

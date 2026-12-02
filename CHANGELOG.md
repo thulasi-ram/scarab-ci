@@ -24,6 +24,20 @@ release.yml uses that version's section as the GitHub Release text. See
   it or moving it to another commit no longer accepts the 5-minute step-up window opened for
   another change: each asks for a confirmation of that install, used once. See
   [Install a library](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#install-a-library).
+- **Concurrent Runs with the same service name no longer share one Service.** The k8s executor
+  runs every Run's Pods in one step namespace and named a shared service's k8s Service for the
+  declared name, so two Runs that both declared `db` at the same time got one Service `db`, which
+  selected the first Run's service Pod. The second Run's Steps resolved `db` to it: where the
+  cluster enforces NetworkPolicy their connections were refused, and where it does not they
+  reached the first Run's service, which can belong to another repository or org. The first
+  Run's teardown also deleted the Service the second Run used (4f065ab). The Service is now named
+  for its Run (`scarab-svc-<name>-<hash>`), and each Step that `uses:` a service gets a
+  `/etc/hosts` entry that maps `<name>` (and `<name>.<namespace>`, `.svc` and
+  `.svc.cluster.local`) to its own Run's Service. Steps still reach the service at
+  `<name>:<port>`. Tools that query DNS directly, such as `nslookup` and `dig`, no longer find
+  the name. A Run started before the upgrade keeps the Service it has; a Run whose service
+  launch had found another Run's `db` has no Service of its own, and its later Steps fail to
+  launch until the Run is cancelled, so let running Runs finish before you upgrade.
 
 ### Bug Fixes
 

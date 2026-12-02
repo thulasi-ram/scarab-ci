@@ -268,8 +268,9 @@ impl K8sExecutor {
 }
 
 // ---------------------------------------------------------------------------
-// Shared services (ADR-0058): a Run-scoped standalone Pod + k8s Service (cluster
-// DNS `<name>:<port>`) + a NetworkPolicy scoping reachability to opt-in Pods.
+// Shared services (ADR-0058): a Run-scoped standalone Pod + a k8s Service named
+// for the `{run, name}`, which opt-in Pods reach as `<name>:<port>` through a
+// hosts entry + a NetworkPolicy scoping reachability to opt-in Pods.
 // These builders are pure (no client), so they are unit-tested against the typed
 // specs with no live cluster; the `Executor` impl creates/deletes them.
 // ---------------------------------------------------------------------------
