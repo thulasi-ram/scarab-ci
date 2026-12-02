@@ -5,7 +5,7 @@
 use super::gates::open_gate_attempt;
 use super::rerun::in_flight_attempt;
 use super::run_status::run_transition_writes;
-use super::services::current_service_take;
+use super::services::{cancel_services_intent, current_service_take, unread_services_intent};
 use super::*;
 
 /// Cancel a run from the API (ADR-0054): drive its non-terminal steps and
@@ -191,86 +191,6 @@ pub(super) fn cancel_attempt_intent(
         })
         .unwrap_or(serde_json::Value::Null),
         idempotency_key: format!("cancel:{}:{}/{}", run.0, step.0, attempt.0),
-        at: now,
-    }
-}
-
-/// The [`CANCEL_SERVICES`] intent of a Run's ending commit: tear down its
-/// shared services (ADR-0058), which no Attempt names. It names no step
-/// unit and the drain touches none.
-///
-/// It names the newest service Take the ending stops (`through_take`,
-/// git-bug 8335544), the services twin of an attempt-scoped intent: a
-/// Rerun after the Run ended births a later Take, which the drain never
-/// touches. A Take born after the ending read the services came with an
-/// intervention, which made the ending's commit a `Conflict`, so every Take
-/// the commit retired is at most `through_take`.
-///
-/// Its key needs no determinism — it rides the Run's status CAS, which one
-/// writer wins, so it lands exactly once per ending — but it must be unique
-/// per ending: a deterministic per-run (or per-generation) key collided with
-/// an earlier cancel's dispatched row and silently wrote nothing (red team
-/// A1, R2-E8). A per-call random nonce never does.
-pub(super) fn cancel_services_intent(
-    run: &RunId,
-    through_take: i64,
-    now: Timestamp,
-) -> OutboxMessage {
-    services_intent(
-        run,
-        serde_json::json!({ "services": true, "through_take": through_take }),
-        now,
-    )
-}
-
-/// The [`CANCEL_SERVICES`] intent of an ending that could not read the
-/// Run's shared services (a dead-letter, which must land whatever fails):
-/// it cannot name the newest Take, so the store's commit names it
-/// ([`ending_outbox_message`](crate::ending_outbox_message), git-bug
-/// 9e01721). It also names the Run's intervention count after the ending's
-/// commit (`ended_rearm_seq`), which only a binary that wrote no
-/// `through_take` relied on
-/// ([`unread_ending_through`](super::teardown::unread_ending_through)).
-pub(super) fn unread_services_intent(
-    run: &RunId,
-    ended_rearm_seq: u64,
-    now: Timestamp,
-) -> OutboxMessage {
-    services_intent(
-        run,
-        serde_json::json!({ "services": true, "ended_rearm_seq": ended_rearm_seq }),
-        now,
-    )
-}
-
-/// The [`CANCEL_SERVICES`] intent of one shared-service unit, `{take,
-/// name}` of `run`, launched after its row turned terminal (git-bug
-/// 7f46a1a): the drain tears down that unit only.
-pub(super) fn service_unit_teardown_intent(
-    run: &RunId,
-    take: i64,
-    name: &str,
-    now: Timestamp,
-) -> OutboxMessage {
-    services_intent(
-        run,
-        serde_json::json!({ "services": true, "take": take, "name": name }),
-        now,
-    )
-}
-
-fn services_intent(run: &RunId, payload: serde_json::Value, now: Timestamp) -> OutboxMessage {
-    use std::hash::{BuildHasher, Hasher};
-    // `RandomState` is seeded randomly per process and advanced per
-    // instance: a dependency-free nonce.
-    let mut nonce = std::collections::hash_map::RandomState::new().build_hasher();
-    nonce.write_i64(now.0);
-    OutboxMessage {
-        id: crate::OutboxId(0),
-        run: run.clone(),
-        kind: CANCEL_SERVICES.to_string(),
-        payload,
-        idempotency_key: format!("cancel:{}:services:{:016x}", run.0, nonce.finish()),
         at: now,
     }
 }

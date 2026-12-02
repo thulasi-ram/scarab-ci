@@ -101,7 +101,7 @@ impl K8sExecutor {
                             name: p.metadata.name.clone().unwrap_or_default(),
                             labels: labels_of(&p.metadata),
                             resource_version: p.metadata.resource_version.clone(),
-                            active: crate::pod::services::pod_may_still_run(&p, now),
+                            active: crate::status::pod_may_still_run(&p, now),
                         })
                         .collect(),
                 }

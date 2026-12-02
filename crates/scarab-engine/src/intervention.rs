@@ -82,7 +82,7 @@ pub enum InterventionWrite {
     /// `outbox`. Out of a terminal status it opens the next reopen
     /// generation and clears the supersede mark; into a terminal status it
     /// marks each of the Run's services that is not terminal `TornDown`,
-    /// and writes each of `outbox` as [`ending_outbox_message`] has it.
+    /// and writes each of `outbox` as `ending_outbox_message` has it.
     Run {
         to: RunStatus,
         events: Vec<EventKind>,
@@ -142,29 +142,4 @@ impl RunIntervention {
         }
         out
     }
-}
-
-/// `msg` as a store writes it in the commit that moves a Run into a
-/// terminal status, given `newest_take`, the newest Take of the Run's
-/// shared services in that same commit (`None`: it has none). A services
-/// teardown intent ([`CANCEL_SERVICES`]) that names no Take, the one a
-/// dead-letter writes when it could not read the Run's services, is given
-/// that Take as its `through_take` (`1` when there is none), so its drain
-/// tears down exactly the Takes the ending stopped. The drain used to work
-/// that out later from the Run's intervention count, which a Retry, or a
-/// Rerun that births no Take, also changes: it then left the ended Take
-/// running (git-bug 9e01721). Every other message is written as it is.
-///
-/// [`CANCEL_SERVICES`]: crate::CANCEL_SERVICES
-pub fn ending_outbox_message(msg: &OutboxMessage, newest_take: Option<i64>) -> OutboxMessage {
-    let mut msg = msg.clone();
-    if msg.kind == crate::CANCEL_SERVICES && msg.payload.get("through_take").is_none() {
-        if let Some(fields) = msg.payload.as_object_mut() {
-            fields.insert(
-                "through_take".to_string(),
-                serde_json::json!(newest_take.unwrap_or(1)),
-            );
-        }
-    }
-    msg
 }

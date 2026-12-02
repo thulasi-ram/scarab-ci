@@ -42,6 +42,7 @@ pub use self::rerun::{
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
+pub use self::services::ending_outbox_message;
 
 use std::collections::{BTreeMap, HashMap};
 

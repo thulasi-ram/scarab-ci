@@ -250,20 +250,6 @@ impl<'a> Scheduler<'a> {
         Ok(())
     }
 
-    /// The unit of the shared-service row `svc` of `run`: its recorded
-    /// handle or, when none is recorded, the one the backend derives for
-    /// `{run, take, name}` ([`Executor::service_unit_handle`]). A crash
-    /// between a launch and its handle write leaves a unit with no handle
-    /// recorded, which the teardown of an ended Take still reaches this way
-    /// (git-bug 7f46a1a); tearing down a unit never launched costs one
-    /// idempotent call.
-    pub(super) fn service_unit(&self, run: &RunId, svc: &crate::RunService) -> Option<ExecHandle> {
-        svc.handle
-            .clone()
-            .map(ExecHandle)
-            .or_else(|| self.executor.service_unit_handle(run, svc.take, &svc.name))
-    }
-
     /// Drain supersede-teardown intents (ADR-0056 amendment): a Rerun re-armed
     /// in-flight descendants, so each superseded attempt's Pod is cancelled
     /// (SIGTERM + grace) to stop it orphaning. Scoped to the named attempts —

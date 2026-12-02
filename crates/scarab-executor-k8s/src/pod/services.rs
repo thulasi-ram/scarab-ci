@@ -221,7 +221,7 @@ pub(crate) fn service_object_names(run: &str, name: &str, take: Option<i64>) -> 
 /// while such a Step may run: teardown keeps the Service until then
 /// ([`pod_may_still_run`]), so the cluster does not give the address to
 /// another Service while a Step holds the entry.
-pub(crate) fn service_host_alias(
+fn service_host_alias(
     run: &str,
     namespace: &str,
     name: &str,
@@ -256,38 +256,38 @@ pub(crate) fn service_host_alias(
     })
 }
 
-/// Whether the hosts entries a step Pod was created with (`launched`)
-/// still hold: the Step's Services, read again after the Pod exists, give
-/// the same entries (`now`, `None` when they could not be resolved). A
-/// teardown that checked for the Run's Steps before the Pod existed may
-/// have deleted a Service in between, its address free for another Service
-/// (git-bug 4f065ab).
-pub(crate) fn host_aliases_hold(launched: &[HostAlias], now: Option<&[HostAlias]>) -> bool {
-    now == Some(launched)
+/// Why a Step of Take `take` of `run` gets no `/etc/hosts` entry for
+/// shared service `name` ([`step_host_alias`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StepAliasRefusal {
+    /// No Service of the Run (and of the Step's Take, when it names one)
+    /// has an address.
+    NoService,
+    /// The entry would take this host, which Scarab's own containers in the
+    /// step Pod reach ([`alias_shadowing`]).
+    Shadows(String),
 }
 
-/// Why a step Pod that `uses:` shared services may not start: its spec,
-/// with every placement layer applied, sets `hostNetwork: true`. The
-/// kubelet ignores `hostAliases` on such a Pod, so the Step would resolve
-/// each service's name through the node's DNS, where no Service has it, or
-/// where an older binary's Service of that name may belong to another Run
-/// (git-bug 4f065ab). A Step author's `k8s_overlay` cannot set the field;
-/// an operator's placement baseline or profile can. `None` when the Step
-/// uses no service or the Pod keeps the Pod network.
-pub(crate) fn host_network_refusal(pod: &Pod, uses: &[String]) -> Option<String> {
-    let host_network = pod.spec.as_ref().and_then(|s| s.host_network) == Some(true);
-    (host_network && !uses.is_empty()).then(|| {
-        format!(
-            "the Step uses the shared services {} and its placement sets `hostNetwork: true`; \
-             on the host network the kubelet ignores the hosts entries that map those names \
-             to this Run's services, so remove `hostNetwork` from the placement baseline or \
-             profile, or the `uses:` from the Step",
-            uses.iter()
-                .map(|u| format!("`{u}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })
+/// The `/etc/hosts` entry a Step of Take `take` of `run` reaches shared
+/// service `name` by, given `found`, the Services at
+/// [`service_object_names`] in that order, and `own_urls`, the addresses
+/// Scarab's own containers in the step Pod reach: the entry
+/// [`service_host_alias`] gives, unless there is none or it would take the
+/// host of one of `own_urls`.
+pub(crate) fn step_host_alias(
+    run: &str,
+    namespace: &str,
+    name: &str,
+    take: Option<i64>,
+    found: &[Option<&Service>],
+    own_urls: &[String],
+) -> Result<HostAlias, StepAliasRefusal> {
+    let alias =
+        service_host_alias(run, namespace, name, take, found).ok_or(StepAliasRefusal::NoService)?;
+    if let Some(host) = alias_shadowing(&alias, own_urls) {
+        return Err(StepAliasRefusal::Shadows(host.to_string()));
+    }
+    Ok(alias)
 }
 
 /// The host of `url` (`scheme://[user@]host[:port][/path]`), lowercased and
@@ -309,7 +309,7 @@ fn url_host(url: &str) -> String {
 /// them (`scarab` beside a server at `http://scarab.<ns>.svc`, with steps
 /// in the release namespace) would send those containers, and the tokens
 /// they hold, to the author's service Pod. Such a Step is refused.
-pub(crate) fn alias_shadowing<'a>(alias: &'a HostAlias, urls: &[String]) -> Option<&'a str> {
+fn alias_shadowing<'a>(alias: &'a HostAlias, urls: &[String]) -> Option<&'a str> {
     let hosts: Vec<String> = urls.iter().map(|u| url_host(u)).collect();
     alias
         .hostnames
@@ -348,53 +348,9 @@ pub(crate) fn consumers_of_service_selector(
     ))
 }
 
-/// How long past its `deletionTimestamp` (its deletion request plus its
-/// termination grace) a Pod still counts as one that may run: the kubelet
-/// kills its containers by then, and this covers a slow kill.
-const DELETION_MARGIN_SECS: i64 = 2 * 60;
-
-/// How long a Pod in phase `Unknown` (its node unreachable) still counts as
-/// one that may run, from its `Ready` condition's last change: the node
-/// controller evicts a lost node's Pods after 5 minutes by default, and
-/// this is twice that.
-const NODE_LOST_SECS: i64 = 10 * 60;
-
-/// Whether `pod` may still run a process at `now_secs` (unix seconds): any
-/// phase but `Succeeded` or `Failed`, a Pod in its termination grace
-/// (still `Running`) and a `Pending` one, which may yet start, included.
-/// A Pod stuck in deletion past its `deletionTimestamp` and
-/// [`DELETION_MARGIN_SECS`], or in phase `Unknown` for [`NODE_LOST_SECS`],
-/// no longer counts: its node is gone or its containers are, and counting
-/// it would keep what it holds forever (git-bug 4f40f09). A step Pod that
-/// `uses:` a shared service keeps the service's k8s Service while it may
-/// run, and the step Pod sweep leaves a running debug Pod alone.
-pub(crate) fn pod_may_still_run(pod: &Pod, now_secs: i64) -> bool {
-    let status = pod.status.as_ref();
-    let phase = status.and_then(|s| s.phase.as_deref());
-    if matches!(phase, Some("Succeeded" | "Failed")) {
-        return false;
-    }
-    if let Some(gone_by) = &pod.metadata.deletion_timestamp {
-        if now_secs > gone_by.0.as_second() + DELETION_MARGIN_SECS {
-            return false;
-        }
-    }
-    if phase == Some("Unknown") {
-        let since = status
-            .and_then(|s| s.conditions.as_ref())
-            .and_then(|cs| cs.iter().find(|c| c.type_ == "Ready"))
-            .and_then(|c| c.last_transition_time.as_ref())
-            .map(|t| t.0.as_second());
-        if since.is_some_and(|since| now_secs > since + NODE_LOST_SECS) {
-            return false;
-        }
-    }
-    true
-}
-
 /// Whether `svc`, a Service the teardown of the service unit `unit_name`
 /// would delete, is kept for a Step that resolved it and may still run at
-/// `now_secs` ([`pod_may_still_run`]): among `consumers`, the Run's step Pods that
+/// `now_secs` ([`pod_may_still_run`](crate::status::pod_may_still_run)): among `consumers`, the Run's step Pods that
 /// `uses:` the service, one of the Take's own Service's Take (the Service
 /// named like the unit), or any one for a Service an older binary made,
 /// whose Steps carried no Take.
@@ -409,7 +365,7 @@ pub(crate) fn service_held(
         .flatten();
     consumers
         .iter()
-        .filter(|p| pod_may_still_run(p, now_secs))
+        .filter(|p| crate::status::pod_may_still_run(p, now_secs))
         .any(|p| match own_take {
             Some(take) => labelled_take(p.metadata.labels.as_ref()) == Some(take),
             None => true,
@@ -729,9 +685,8 @@ pub fn build_network_policy(
 mod tests {
     use super::{
         alias_shadowing, build_network_policy, build_service, build_service_pod,
-        consumers_of_service_selector, host_aliases_hold, host_network_refusal, labelled_take,
-        pod_may_still_run, service_deleted_by_teardown, service_held, service_host_alias,
-        service_object_names, service_resource_name, service_unit_adoptable,
+        consumers_of_service_selector, labelled_take, service_deleted_by_teardown, service_held,
+        service_host_alias, service_object_names, service_resource_name, service_unit_adoptable,
         services_of_pod_selector, take_of_resource_name, teardown_labels, SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
@@ -1498,92 +1453,12 @@ mod tests {
             (Some("Succeeded"), false),
             (Some("Failed"), false),
         ] {
-            assert_eq!(pod_may_still_run(&in_phase(phase), 0), holds, "{phase:?}");
+            assert_eq!(
+                crate::status::pod_may_still_run(&in_phase(phase), 0),
+                holds,
+                "{phase:?}"
+            );
         }
-    }
-
-    /// A Step that `uses:` a shared service is refused when an operator's
-    /// placement puts its Pod on the host network, where the kubelet
-    /// ignores the hosts entries; a Step that uses no service, or keeps the
-    /// Pod network, is not.
-    /// Kills: a Step on the host network that resolved `db` through the
-    /// node's DNS, to no Service or to another Run's (git-bug 4f065ab).
-    #[test]
-    fn a_step_that_uses_a_service_is_refused_on_the_host_network() {
-        use crate::overlay::apply_placement;
-        use crate::placement::PlacementConfig;
-        let host_network = PlacementConfig {
-            baseline: Some(serde_json::json!({"spec": {"hostNetwork": true}})),
-            ..Default::default()
-        };
-        let placed = |uses: &[&str], placement: &PlacementConfig| {
-            let mut spec = busybox();
-            spec.uses = uses.iter().map(|u| u.to_string()).collect();
-            let pod = apply_placement(pod_for(&spec), "s", &spec, placement).unwrap();
-            host_network_refusal(&pod, &spec.uses)
-        };
-        let why = placed(&["db", "cache"], &host_network).expect("refused");
-        assert!(
-            why.contains("`db`, `cache`") && why.contains("hostNetwork"),
-            "{why}"
-        );
-        assert_eq!(placed(&[], &host_network), None);
-        assert_eq!(placed(&["db"], &PlacementConfig::default()), None);
-    }
-
-    /// A step Pod keeps its hosts entries only when its Services, read
-    /// again after the Pod was created, give the same ones: a Service gone
-    /// or made again with another address in between fails the launch.
-    /// Kills: a Step created after a teardown, which had found no Step of
-    /// the Run, deleted its Service, so the Step's entry named an address
-    /// the cluster could give to another Run's Service (git-bug 4f065ab).
-    #[test]
-    fn a_step_keeps_its_hosts_entries_only_while_its_services_hold() {
-        let alias = |ip: &str| {
-            let mut svc = build_service("run-1", "db", 1, "ns", &[5432]);
-            svc.spec.as_mut().unwrap().cluster_ip = Some(ip.to_string());
-            service_host_alias("run-1", "ns", "db", Some(1), &[Some(&svc)]).unwrap()
-        };
-        let launched = vec![alias("10.0.0.1")];
-        assert!(host_aliases_hold(&launched, Some(&[alias("10.0.0.1")])));
-        assert!(!host_aliases_hold(&launched, Some(&[alias("10.0.0.2")])));
-        assert!(!host_aliases_hold(&launched, None));
-    }
-
-    /// A Pod stuck in deletion past its deletion time and a margin, or in
-    /// phase `Unknown` (its node lost) for longer than the node-lost bound,
-    /// no longer counts as one that may run; before then it does.
-    /// Kills: a consumer Pod stuck Terminating or on a lost node that held
-    /// its Run's Service and NetworkPolicy, and kept the sweep from
-    /// removing them, forever (git-bug 4f40f09).
-    #[test]
-    fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
-        use k8s_openapi::api::core::v1::{PodCondition, PodStatus};
-        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
-        let at = |secs: i64| Time(k8s_openapi::jiff::Timestamp::from_second(secs).unwrap());
-        let mut deleting = pod_for(&busybox());
-        deleting.status = Some(PodStatus {
-            phase: Some("Running".into()),
-            ..Default::default()
-        });
-        deleting.metadata.deletion_timestamp = Some(at(1_000));
-        assert!(pod_may_still_run(&deleting, 1_000));
-        assert!(pod_may_still_run(&deleting, 1_000 + 120));
-        assert!(!pod_may_still_run(&deleting, 1_000 + 121));
-
-        let mut lost = pod_for(&busybox());
-        lost.status = Some(PodStatus {
-            phase: Some("Unknown".into()),
-            conditions: Some(vec![PodCondition {
-                type_: "Ready".into(),
-                status: "Unknown".into(),
-                last_transition_time: Some(at(1_000)),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        });
-        assert!(pod_may_still_run(&lost, 1_000 + 600));
-        assert!(!pod_may_still_run(&lost, 1_000 + 601));
     }
 
     /// A shared service whose hosts entry would name the host Scarab's own

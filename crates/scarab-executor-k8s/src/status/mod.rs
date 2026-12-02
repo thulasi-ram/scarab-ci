@@ -10,6 +10,50 @@ use k8s_openapi::api::core::v1::Pod;
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::InfraCondition;
 
+/// How long past its `deletionTimestamp` (its deletion request plus its
+/// termination grace) a Pod still counts as one that may run: the kubelet
+/// kills its containers by then, and this covers a slow kill.
+const DELETION_MARGIN_SECS: i64 = 2 * 60;
+
+/// How long a Pod in phase `Unknown` (its node unreachable) still counts as
+/// one that may run, from its `Ready` condition's last change: the node
+/// controller evicts a lost node's Pods after 5 minutes by default, and
+/// this is twice that.
+const NODE_LOST_SECS: i64 = 10 * 60;
+
+/// Whether `pod` may still run a process at `now_secs` (unix seconds): any
+/// phase but `Succeeded` or `Failed`, a Pod in its termination grace
+/// (still `Running`) and a `Pending` one, which may yet start, included.
+/// A Pod stuck in deletion past its `deletionTimestamp` and
+/// [`DELETION_MARGIN_SECS`], or in phase `Unknown` for [`NODE_LOST_SECS`],
+/// no longer counts: its node is gone or its containers are, and counting
+/// it would keep what it holds forever (git-bug 4f40f09). A step Pod that
+/// `uses:` a shared service keeps the service's k8s Service while it may
+/// run, and the step Pod sweep leaves a running debug Pod alone.
+pub(crate) fn pod_may_still_run(pod: &Pod, now_secs: i64) -> bool {
+    let status = pod.status.as_ref();
+    let phase = status.and_then(|s| s.phase.as_deref());
+    if matches!(phase, Some("Succeeded" | "Failed")) {
+        return false;
+    }
+    if let Some(gone_by) = &pod.metadata.deletion_timestamp {
+        if now_secs > gone_by.0.as_second() + DELETION_MARGIN_SECS {
+            return false;
+        }
+    }
+    if phase == Some("Unknown") {
+        let since = status
+            .and_then(|s| s.conditions.as_ref())
+            .and_then(|cs| cs.iter().find(|c| c.type_ == "Ready"))
+            .and_then(|c| c.last_transition_time.as_ref())
+            .map(|t| t.0.as_second());
+        if since.is_some_and(|since| now_secs > since + NODE_LOST_SECS) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Wall-clock unix seconds, the `now` the pure verdict functions take.
 pub(crate) fn unix_now_secs() -> i64 {
     unix_secs(std::time::SystemTime::now())

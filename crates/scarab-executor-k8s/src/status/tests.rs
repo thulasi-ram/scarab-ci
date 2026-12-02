@@ -888,3 +888,39 @@ mod failure_classification {
         assert_eq!(pod_state(&pod), ExecState::Pending);
     }
 }
+
+/// A Pod stuck in deletion past its deletion time and a margin, or in
+/// phase `Unknown` (its node lost) for longer than the node-lost bound,
+/// no longer counts as one that may run; before then it does.
+/// Kills: a consumer Pod stuck Terminating or on a lost node that held
+/// its Run's Service and NetworkPolicy, and kept the sweep from
+/// removing them, forever (git-bug 4f40f09).
+#[test]
+fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
+    use k8s_openapi::api::core::v1::{PodCondition, PodStatus};
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+    let at = |secs: i64| Time(k8s_openapi::jiff::Timestamp::from_second(secs).unwrap());
+    let mut deleting = Pod::default();
+    deleting.status = Some(PodStatus {
+        phase: Some("Running".into()),
+        ..Default::default()
+    });
+    deleting.metadata.deletion_timestamp = Some(at(1_000));
+    assert!(crate::status::pod_may_still_run(&deleting, 1_000));
+    assert!(crate::status::pod_may_still_run(&deleting, 1_000 + 120));
+    assert!(!crate::status::pod_may_still_run(&deleting, 1_000 + 121));
+
+    let mut lost = Pod::default();
+    lost.status = Some(PodStatus {
+        phase: Some("Unknown".into()),
+        conditions: Some(vec![PodCondition {
+            type_: "Ready".into(),
+            status: "Unknown".into(),
+            last_transition_time: Some(at(1_000)),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    });
+    assert!(crate::status::pod_may_still_run(&lost, 1_000 + 600));
+    assert!(!crate::status::pod_may_still_run(&lost, 1_000 + 601));
+}

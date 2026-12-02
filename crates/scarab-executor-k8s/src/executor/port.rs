@@ -11,13 +11,13 @@ use crate::names::{
     ANNOTATION_CACHE_ROOTS, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_ROOT, SERVICE_POD_CONTAINER,
     STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
 };
-use crate::overlay::{apply_placement, PlacementError};
+use crate::overlay::{apply_placement, host_network_refusal, PlacementError};
 use crate::pod::build_pod;
 use crate::pod::services::{
-    alias_shadowing, build_network_policy, build_service, build_service_pod,
-    consumers_of_service_selector, host_aliases_hold, host_network_refusal,
-    service_deleted_by_teardown, service_held, service_host_alias, service_object_names,
-    service_resource_name, service_unit_adoptable, services_of_pod_selector, teardown_labels,
+    build_network_policy, build_service, build_service_pod, consumers_of_service_selector,
+    service_deleted_by_teardown, service_held, service_object_names, service_resource_name,
+    service_unit_adoptable, services_of_pod_selector, step_host_alias, teardown_labels,
+    StepAliasRefusal,
 };
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
@@ -104,19 +104,22 @@ impl K8sExecutor {
                 );
             }
             let found: Vec<Option<&Service>> = found.iter().map(Option::as_ref).collect();
-            let alias = service_host_alias(&run.0, &self.namespace, name, take, &found)
-                .ok_or_else(|| {
-                    ExecError::Launch(format!(
+            let own = self.own_container_urls();
+            let alias = match step_host_alias(&run.0, &self.namespace, name, take, &found, &own) {
+                Ok(alias) => alias,
+                Err(StepAliasRefusal::NoService) => {
+                    return Err(ExecError::Launch(format!(
                         "shared service `{name}` has no Service of this Run in namespace `{}`",
                         self.namespace
-                    ))
-                })?;
-            if let Some(host) = alias_shadowing(&alias, &self.own_container_urls()) {
-                return Err(ExecError::Refused(format!(
-                    "shared service `{name}` would take the name `{host}`, which Scarab's own \
-                     containers in the step Pod reach; give the service another name"
-                )));
-            }
+                    )))
+                }
+                Err(StepAliasRefusal::Shadows(host)) => {
+                    return Err(ExecError::Refused(format!(
+                        "shared service `{name}` would take the name `{host}`, which Scarab's own \
+                         containers in the step Pod reach; give the service another name"
+                    )))
+                }
+            };
             aliases.push(alias);
         }
         Ok(aliases)
@@ -124,7 +127,7 @@ impl K8sExecutor {
 
     /// The addresses Scarab's own containers in a step Pod reach: the
     /// results sidecar's server, and the workspace fetcher's Depot with
-    /// each Cache home replica ([`alias_shadowing`]).
+    /// each Cache home replica (`step_host_alias`).
     fn own_container_urls(&self) -> Vec<String> {
         let mut urls: Vec<String> = self
             .results_egress
@@ -986,6 +989,16 @@ impl Executor for K8sExecutor {
     }
 }
 
+/// Whether the hosts entries a step Pod was created with (`launched`)
+/// still hold: the Step's Services, read again after the Pod exists, give
+/// the same entries (`now`, `None` when they could not be resolved). A
+/// teardown that checked for the Run's Steps before the Pod existed may
+/// have deleted a Service in between, its address free for another Service
+/// (git-bug 4f065ab).
+fn host_aliases_hold(launched: &[HostAlias], now: Option<&[HostAlias]>) -> bool {
+    now == Some(launched)
+}
+
 /// What a shared service's launch does with `created`, its create of
 /// `object` (the service Pod or its NetworkPolicy): an object already at
 /// the name is adopted only when it is this launch's own unit
@@ -1079,8 +1092,9 @@ async fn delete_service_of_take(
 
 #[cfg(test)]
 mod tests {
-    use super::{alias_shadowing, HostAlias, K8sExecutor};
+    use super::{host_aliases_hold, K8sExecutor};
     use crate::cache_home::CacheHome;
+    use crate::pod::services::{build_service, step_host_alias, StepAliasRefusal};
     use crate::pod::{ResultsEgress, WorkspaceFetch};
 
     /// The names a shared service's hosts entry may not take are the hosts
@@ -1109,23 +1123,59 @@ mod tests {
                 ),
             });
         let urls = executor.own_container_urls();
-        let alias = |host: &str| HostAlias {
-            ip: "10.0.0.9".into(),
-            hostnames: Some(vec![host.to_string()]),
+        // A Step's entry for service `name` in step namespace `ns` names
+        // `<name>.<ns>.svc` among others.
+        let entry = |name: &str, ns: &str| {
+            let mut svc = build_service("run-1", name, 1, ns, &[80]);
+            svc.spec.as_mut().unwrap().cluster_ip = Some("10.0.0.9".into());
+            step_host_alias("run-1", ns, name, Some(1), &[Some(&svc)], &urls)
         };
-        for host in [
-            "scarab.scarab.svc",
-            "Scarab.Scarab.svc",
-            "scarab-workspace.scarab.svc.cluster.local",
-            "scarab-workspace-0.scarab-workspace.scarab.svc",
-            "scarab-workspace-1.scarab-workspace.scarab.svc",
-            "scarab-workspace-2.scarab-workspace.scarab.svc",
+        for (name, ns, host) in [
+            ("scarab", "scarab", "scarab.scarab.svc"),
+            ("Scarab", "Scarab", "Scarab.Scarab.svc"),
+            (
+                "scarab-workspace",
+                "scarab",
+                "scarab-workspace.scarab.svc.cluster.local",
+            ),
+            (
+                "scarab-workspace-0",
+                "scarab-workspace.scarab",
+                "scarab-workspace-0.scarab-workspace.scarab.svc",
+            ),
+            (
+                "scarab-workspace-2",
+                "scarab-workspace.scarab",
+                "scarab-workspace-2.scarab-workspace.scarab.svc",
+            ),
         ] {
-            assert_eq!(alias_shadowing(&alias(host), &urls), Some(host), "{host}");
+            assert_eq!(
+                entry(name, ns),
+                Err(StepAliasRefusal::Shadows(host.to_string())),
+                "{host}"
+            );
         }
         // A replica past the count, and a name the URLs only start with.
-        for host in ["scarab-workspace-3.scarab-workspace.scarab.svc", "scarab"] {
-            assert_eq!(alias_shadowing(&alias(host), &urls), None, "{host}");
-        }
+        assert!(entry("scarab-workspace-3", "scarab-workspace.scarab").is_ok());
+        assert!(entry("scarab", "x").is_ok());
+    }
+
+    /// A step Pod keeps its hosts entries only when its Services, read
+    /// again after the Pod was created, give the same ones: a Service gone
+    /// or made again with another address in between fails the launch.
+    /// Kills: a Step created after a teardown, which had found no Step of
+    /// the Run, deleted its Service, so the Step's entry named an address
+    /// the cluster could give to another Run's Service (git-bug 4f065ab).
+    #[test]
+    fn a_step_keeps_its_hosts_entries_only_while_its_services_hold() {
+        let alias = |ip: &str| {
+            let mut svc = build_service("run-1", "db", 1, "ns", &[5432]);
+            svc.spec.as_mut().unwrap().cluster_ip = Some(ip.to_string());
+            step_host_alias("run-1", "ns", "db", Some(1), &[Some(&svc)], &[]).unwrap()
+        };
+        let launched = vec![alias("10.0.0.1")];
+        assert!(host_aliases_hold(&launched, Some(&[alias("10.0.0.1")])));
+        assert!(!host_aliases_hold(&launched, Some(&[alias("10.0.0.2")])));
+        assert!(!host_aliases_hold(&launched, None));
     }
 }
