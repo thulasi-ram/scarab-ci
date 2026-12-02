@@ -28,10 +28,12 @@ release.yml uses that version's section as the GitHub Release text. See
   (a shared service's Pod does not get the ServiceAccount). If your placement config marks a
   profile `default: true`, check before you upgrade that every such step, and every shared
   service, should run with it. When more than one profile is marked, only the first applies, and the
-  server warns about it when it loads the config. See
+  server warns about it when it loads the config. The server also warns when the default profile
+  sets `serviceAccountName`, `serviceAccount` or `automountServiceAccountToken: true`. See
   [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
-- **The placement baseline and the default profile reach shared service Pods.** They reached
-  step Pods only (see the Bug Fixes entry for a61acc9). A baseline or default profile that sets
+- **The placement baseline and the default profile reach shared service Pods.** The baseline
+  reached step Pods only, and the default profile reached no Pod (see the Bug Fixes entry for
+  a61acc9). A baseline or default profile that sets
   `hostNetwork: true` now fails every shared service: the service's launch is refused, and each
   step that uses it fails. A Pod-level `securityContext.runAsUser` in the baseline or default
   profile now applies to a shared service that sets neither `run_as_user` nor `run_as_root`, in
