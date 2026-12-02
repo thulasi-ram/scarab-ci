@@ -775,28 +775,52 @@ async fn cas_run_status<'e, E: sqlx::PgExecutor<'e>>(
     run: &RunId,
     from: RunStatus,
     to: RunStatus,
-    generation: Option<u64>,
+    guard: Option<&scarab_engine::RunGuard>,
 ) -> Result<bool, DbError> {
-    // `generation`, when given, is the reopen generation the caller read:
-    // a run reopened since (and back in `from`) is a miss, not an ABA hit.
+    // `guard`, when given, is what the caller read: a run reopened since
+    // (and back in `from`) is a miss, not an ABA hit, and so is a run a
+    // Rerun, Retry or cancel was committed on since (git-bug 05a9dc5).
     let affected = sqlx::query(
         "UPDATE runs
          SET status = $3, updated_at = (extract(epoch from now()) * 1000)::bigint,
              reopen_generation = reopen_generation + CASE WHEN $4 THEN 1 ELSE 0 END,
              superseded_by = CASE WHEN $4 THEN NULL ELSE superseded_by END
          WHERE id = $1 AND status = $2
-           AND ($5::BIGINT IS NULL OR reopen_generation = $5)",
+           AND ($5::BIGINT IS NULL OR reopen_generation = $5)
+           AND ($6::BIGINT IS NULL OR rearm_seq = $6)",
     )
     .bind(&run.0)
     .bind(run_status_str(from))
     .bind(run_status_str(to))
     .bind(from.is_terminal())
-    .bind(generation.map(|g| g as i64))
+    .bind(guard.map(|g| g.generation as i64))
+    .bind(guard.map(|g| g.rearm_seq as i64))
     .execute(exec)
     .await
     .map_err(db_err)?
     .rows_affected();
     Ok(affected > 0)
+}
+
+/// Mark each of `run`'s shared services that is not terminal `TornDown`, on
+/// any executor: the part of a Run's move into a terminal status that
+/// retires its services (git-bug 9e01721). The caller tears the units down
+/// after the commit.
+async fn retire_run_services<'e, E: sqlx::PgExecutor<'e>>(
+    exec: E,
+    run: &RunId,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE run_services
+            SET status = 'torn-down',
+                updated_at = (extract(epoch from now()) * 1000)::bigint
+         WHERE run_id = $1 AND status NOT IN ('torn-down', 'failed')",
+    )
+    .bind(&run.0)
+    .execute(exec)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Enqueue one outbox message on any executor. Unique idempotency_key: a
@@ -1000,6 +1024,27 @@ async fn close_attempt_on(
     .map_err(db_err)?
     .rows_affected();
     Ok(closed == 1)
+}
+
+/// The id of `step`'s latest Attempt by mint order (numerically: `a10`
+/// outranks `a2`), or `None` when it has none: what an
+/// [`AttemptFrontier`](scarab_engine::AttemptFrontier) names.
+async fn latest_attempt_on(
+    conn: &mut sqlx::PgConnection,
+    run: &RunId,
+    step: &StepId,
+) -> Result<Option<String>, DbError> {
+    sqlx::query_scalar(
+        "SELECT attempt_id FROM attempts
+         WHERE run_id = $1 AND step_id = $2
+         ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER) DESC
+         LIMIT 1",
+    )
+    .bind(&run.0)
+    .bind(&step.0)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)
 }
 
 /// Drop and build again each index of [`CONCURRENT_INDEXES`] that is

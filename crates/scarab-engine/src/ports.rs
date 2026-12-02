@@ -14,8 +14,8 @@ use crate::lease::{LeaderTerm, LeaseStore};
 use crate::logstore::LogStore;
 use crate::{
     Attempt, AttemptId, ConcurrencyPolicy, DbError, EventKind, FailureKind, OutboxId,
-    OutboxMessage, RunId, RunListFilter, RunService, RunStatus, RunSummary, ServiceStatus, StepId,
-    StepRun, StepSpec, StepStatus, Timestamp,
+    OutboxMessage, RunGuard, RunId, RunIntervention, RunListFilter, RunService, RunStatus,
+    RunSummary, ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 
 /// The lease resource the scheduler's leader holds (ADR-0003).
@@ -186,7 +186,10 @@ pub trait RunStore: Send + Sync {
 
     /// Update a shared service's lifecycle status (and, when launched, its
     /// executor handle) — the `starting → ready → running → torn-down | failed`
-    /// transition. Unconditional (last-writer-wins); the scheduler owns ordering.
+    /// transition. Last-writer-wins, except that a `TornDown` row stays
+    /// `TornDown` (its handle is still recorded): the Run's terminal commit
+    /// marks a service torn down before its unit is gone, and a launch or a
+    /// readiness verdict that lands after it must not bring the row back.
     ///
     /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]).
     /// The leader's readiness verdicts pass its term: unconditional, a
@@ -267,7 +270,12 @@ pub trait RunStore: Send + Sync {
         environment: &str,
     ) -> Result<Vec<String>, DbError>;
 
-    /// Record a run status transition (guarded by optimistic concurrency).
+    /// Move a run `from → to` on its status alone. For seeding a store in
+    /// tests: it checks neither the reopen generation nor the intervention
+    /// count, and writes no journal, so the engine never calls it. Every
+    /// engine write of a Run's status goes through
+    /// [`commit_run_transition`](Self::commit_run_transition) or
+    /// [`commit_intervention`](Self::commit_intervention).
     async fn record_transition(
         &self,
         run: &RunId,
@@ -275,22 +283,28 @@ pub trait RunStore: Send + Sync {
         to: RunStatus,
     ) -> Result<(), DbError>;
 
+    /// What a writer must read of `run` before it decides to change the
+    /// Run's status: its status, reopen generation and intervention count
+    /// ([`RunGuard`]). `None` for an unknown run.
+    async fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError>;
+
     /// One run transition as ONE commit (review correctness F4, the run-level
-    /// residual of git-bug 586187a): the guarded `from → to` CAS (exactly
-    /// [`record_transition`](Self::record_transition), and ALSO requiring the
-    /// run's [`reopen generation`](Self::run_reopen_generation) still to be
-    /// `generation`, the one the caller read — so a run cancelled, rerun and
-    /// back in `from` between the read and the commit is a
-    /// [`DbError::Conflict`], never a status post or intent keyed to a
-    /// generation it does not belong to: red team R2-E3's ABA at run grain),
-    /// then — only if it won —
-    /// every one of `events` and every one of `outbox` (each idempotent on its
-    /// key, as [`enqueue_outbox`](JournalStore::enqueue_outbox)), in order. All of it
-    /// lands or none of it does: a lost CAS is [`DbError::Conflict`] with
-    /// nothing written; any later failure rolls the CAS back, leaving the run
-    /// in `from` for the caller's re-drive. Separately, a crash after the CAS
-    /// left a terminal run with no `RunTransitioned` and no forge status post,
-    /// and nothing could ever write them: the re-driven CAS conflicts.
+    /// residual of git-bug 586187a): the guarded `guard.status → to` CAS,
+    /// which ALSO requires the run's [`reopen generation`](Self::run_reopen_generation)
+    /// and intervention count still to be the ones in `guard` (git-bug
+    /// 05a9dc5: a settle that read the Run before a Rerun committed loses,
+    /// and so does a run cancelled, rerun and back in `from` in between, red
+    /// team R2-E3's ABA at run grain), then, only if it won, every one of
+    /// `events` and every one of `outbox` (each idempotent on its key, as
+    /// [`enqueue_outbox`](JournalStore::enqueue_outbox)), in order. Into a
+    /// terminal status it also marks each of the Run's shared services that
+    /// is not terminal `TornDown` (git-bug 9e01721): a Retry then sees the
+    /// Take's services gone, and the caller tears their units down after
+    /// the commit. All of it lands or none of it does: a lost CAS is
+    /// [`DbError::Conflict`] with nothing written; any later failure rolls
+    /// the CAS back.
+    ///
+    /// The caller reads `guard` before every read its decision rests on.
     ///
     /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]):
     /// every run transition a scheduler leader leg makes passes its term
@@ -300,11 +314,31 @@ pub trait RunStore: Send + Sync {
         &self,
         leader: Option<&LeaderTerm>,
         run: &RunId,
-        from: RunStatus,
+        guard: &RunGuard,
         to: RunStatus,
-        generation: u64,
         events: &[EventKind],
         outbox: &[OutboxMessage],
+    ) -> Result<(), DbError>;
+
+    /// Commit every write of `intervention` (a Rerun, a Retry, a cancel, or
+    /// a Run ended with its Steps) in ONE transaction, in order, and add one
+    /// to the Run's intervention count (git-bug 05a9dc5, 9e01721). It lands
+    /// only while the Run still matches `intervention.guard` and each write's
+    /// own precondition holds ([`InterventionWrite`](crate::InterventionWrite)); a miss is
+    /// [`DbError::Conflict`] with nothing written, and the caller reads the
+    /// guard again and plans again.
+    ///
+    /// Postgres locks the run row `FOR NO KEY UPDATE` (the foreign keys of
+    /// `step_runs`, `run_services` and the rest take `KEY SHARE` on it, which
+    /// that does not block), then the named Steps' rows in step id order,
+    /// then writes the Attempts.
+    ///
+    /// With `leader`, fenced on it in this transaction (the scheduler's own
+    /// cancels and Run endings); the API passes `None`.
+    async fn commit_intervention(
+        &self,
+        leader: Option<&LeaderTerm>,
+        intervention: &RunIntervention,
     ) -> Result<(), DbError>;
 
     /// Current run counts by status token (ADR-0053 metrics gauge).

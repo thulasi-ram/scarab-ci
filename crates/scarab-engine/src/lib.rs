@@ -21,6 +21,7 @@ pub mod delivery;
 mod event;
 mod executor;
 mod inputs;
+mod intervention;
 pub mod lease;
 pub mod logstore;
 pub mod ports;
@@ -51,6 +52,7 @@ pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
 pub use inputs::{
     cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
 };
+pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
 pub use logstore::{
     ledger_revoke_backoff_ms, marker_text, LogAppendError, LogBody, LogLease, LogLedgerRows,

@@ -52,8 +52,9 @@ use crate::ports::{ExecHandle, ExecState, FailureClass, StepLaunch, SCHEDULER_LE
 use crate::{
     ports::WorkspaceSnapshots, Attempt, AttemptFrontier, AttemptId, AttemptOutcome, AttemptStamp,
     Clock, ConcurrencyPolicy, Db, DbError, DelegationTrail, EventKind, EventPayload, ExecError,
-    Executor, FailureKind, GateResolution, OutboxMessage, RunId, RunStatus, StepId, StepRun,
-    StepSpec, StepStatus, Timestamp, TransitionError, EVENT_VERSION,
+    Executor, FailureKind, GateResolution, InterventionWrite, OutboxMessage, RunGuard, RunId,
+    RunIntervention, RunStatus, StepChange, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    TransitionError, EVENT_VERSION,
 };
 
 /// The bounded auto-retry budget for **never-started infra** failures

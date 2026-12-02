@@ -314,17 +314,7 @@ impl StepStore for PostgresDb {
         // statement (READ COMMITTED: a fresh snapshot) or minted after this
         // commit, under the status it writes.
         if let scarab_engine::AttemptFrontier::Is(expected) = frontier {
-            let latest: Option<String> = sqlx::query_scalar(
-                "SELECT attempt_id FROM attempts
-                 WHERE run_id = $1 AND step_id = $2
-                 ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER) DESC
-                 LIMIT 1",
-            )
-            .bind(&run.0)
-            .bind(&step.0)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
+            let latest = latest_attempt_on(&mut tx, run, step).await?;
             if latest.as_deref() != expected.map(|a| a.0.as_str()) {
                 tx.rollback().await.map_err(db_err)?;
                 return Err(DbError::Conflict);

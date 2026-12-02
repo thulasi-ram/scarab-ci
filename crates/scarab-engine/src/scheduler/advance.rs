@@ -186,11 +186,14 @@ impl<'a> Scheduler<'a> {
             },
             now,
         )];
+        let Some(guard) = self.db.run_guard(run).await? else {
+            return Ok(true);
+        };
         match commit_run_transition_after(
             self.db,
             self.leader.as_ref(),
             run,
-            RunStatus::Running,
+            &guard,
             RunStatus::Failed,
             now,
             true,

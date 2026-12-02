@@ -6,7 +6,7 @@
 use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
-use scarab_engine::{RunId, RunStatus, Scheduler, Timestamp};
+use scarab_engine::{RunGuard, RunId, RunStatus, Scheduler, Timestamp};
 use scarab_testkit::{FakeClock, FakeExecutor};
 
 /// Seed a run (no steps needed — we only exercise admission) in `project` with
@@ -118,9 +118,12 @@ async fn a_suspended_run_does_not_count_toward_the_project_cap() {
     db.commit_run_transition(
         None,
         &RunId("waiting".into()),
-        RunStatus::Running,
+        &RunGuard {
+            status: RunStatus::Running,
+            generation: 0,
+            rearm_seq: 0,
+        },
         RunStatus::Suspended,
-        0,
         &[],
         &[],
     )

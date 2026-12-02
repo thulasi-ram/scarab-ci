@@ -372,18 +372,7 @@ impl InMemoryState {
     ) -> Result<bool, DbError> {
         if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) {
             let (_, at) = self.gate_resolve_race.take().unwrap();
-            let release = scarab_engine::GateResolution {
-                passed: true,
-                reason: "released".to_string(),
-                expired: false,
-                by: None,
-                via: None,
-                fence: None,
-                legacy_started_at: at,
-                at,
-                outputs: None,
-            };
-            self.resolve_gate_wait(run, step, &release);
+            self.resolve_gate_wait(run, step, &super::runs::released_at(at));
         }
         let Some(a) = self
             .steps

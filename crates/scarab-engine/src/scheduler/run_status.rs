@@ -43,9 +43,13 @@ pub(super) async fn reopen(
 /// Move `run` `from → to` with its `RunTransitioned` — and, when `notify`,
 /// the exactly-once [`RUN_STATUS_CHANGED`] post for external observers (e.g.
 /// forge commit statuses) — as ONE commit
-/// ([`RunStore::commit_run_transition`]), with any `intents` the transition owes
-/// (a cancel's services teardown). `Conflict` = a peer already moved it, or
-/// the run was reopened since this read its generation — nothing written.
+/// ([`RunStore::commit_run_transition`]), with any `intents` the transition owes.
+/// It reads the Run's [`RunGuard`] itself, right before the commit, so it is
+/// for a move whose decision rests on nothing else it read: a writer that
+/// ends a Run reads the guard before its decision reads and calls
+/// [`commit_run_transition_after`]. `Conflict` = the run is no longer in
+/// `from`, or a peer moved it, or it was reopened or intervened on since —
+/// nothing written.
 ///
 /// [`RunStore::commit_run_transition`]: crate::stores::RunStore::commit_run_transition
 #[allow(clippy::too_many_arguments)] // the commit's arguments plus the leader fence
@@ -59,7 +63,22 @@ pub(super) async fn commit_run_transition(
     notify: bool,
     intents: &[OutboxMessage],
 ) -> Result<(), DbError> {
-    commit_run_transition_after(db, leader, run, from, to, now, notify, intents, Vec::new()).await
+    let guard = match db.run_guard(run).await? {
+        Some(g) if g.status == from => g,
+        _ => return Err(DbError::Conflict),
+    };
+    commit_run_transition_after(
+        db,
+        leader,
+        run,
+        &guard,
+        to,
+        now,
+        notify,
+        intents,
+        Vec::new(),
+    )
+    .await
 }
 
 /// End a run whose creation failed after [`RunCreationStore::begin_run_creation`]:
@@ -88,12 +107,19 @@ pub(super) async fn fail_run_creation_as(
     reason: String,
     now: Timestamp,
 ) -> Result<(), DbError> {
+    // Creation failure is the one Run ending that needs no guard read
+    // before its decision: nothing can intervene on a Run whose creation
+    // never finished (`ensure_creation_finished`).
+    let guard = match db.run_guard(run).await? {
+        Some(g) if g.status == RunStatus::Pending => g,
+        _ => return Err(DbError::Conflict),
+    };
     let journal = vec![event(run, EventPayload::RunCreationFailed { reason }, now)];
     commit_run_transition_after(
         db,
         leader,
         run,
-        RunStatus::Pending,
+        &guard,
         RunStatus::Failed,
         now,
         true,
@@ -103,27 +129,48 @@ pub(super) async fn fail_run_creation_as(
     .await
 }
 
-/// [`commit_run_transition`], with `journal` committed ahead of its
-/// `RunTransitioned`.
+/// Move `run` out of `guard.status` into `to` against `guard`, the Run as
+/// the caller read it before deciding (git-bug 05a9dc5), with `journal`
+/// committed ahead of its `RunTransitioned`; see [`commit_run_transition`].
 #[allow(clippy::too_many_arguments)] // commit_run_transition's arguments plus the journal
 pub(super) async fn commit_run_transition_after(
     db: &dyn Db,
     leader: Option<&LeaderTerm>,
     run: &RunId,
-    from: RunStatus,
+    guard: &RunGuard,
+    to: RunStatus,
+    now: Timestamp,
+    notify: bool,
+    intents: &[OutboxMessage],
+    journal: Vec<EventKind>,
+) -> Result<(), DbError> {
+    let (events, outbox) = run_transition_writes(run, guard, to, now, notify, intents, journal);
+    db.commit_run_transition(leader, run, guard, to, &events, &outbox)
+        .await
+}
+
+/// The journal and outbox of a Run's move out of `guard.status` into `to`:
+/// `journal`, then its `RunTransitioned`; `intents`, then (when `notify`)
+/// the exactly-once status post and, for a Run that ran and then succeeded
+/// or failed, its [`RUN_FINISHED`].
+pub(super) fn run_transition_writes(
+    run: &RunId,
+    guard: &RunGuard,
     to: RunStatus,
     now: Timestamp,
     notify: bool,
     intents: &[OutboxMessage],
     mut journal: Vec<EventKind>,
-) -> Result<(), DbError> {
+) -> (Vec<EventKind>, Vec<OutboxMessage>) {
+    let from = guard.status;
     journal.push(event(run, EventPayload::RunTransitioned { from, to }, now));
     let events = journal;
     let mut outbox: Vec<OutboxMessage> = intents.to_vec();
-    // The commit is guarded on this read (red team R2-E3 at run grain): a
-    // run cancelled, rerun and back in `from` in between conflicts, so the
-    // generation the post names is the one its transition happens in.
-    let generation = db.run_reopen_generation(run).await?;
+    // The commit is guarded on the generation in `guard` (red team R2-E3 at
+    // run grain): a run cancelled, rerun and back in `from` in between
+    // conflicts, so the generation the post names is the one its transition
+    // happens in.
+    let generation = guard.generation;
     if notify {
         // Exactly once per transition: the post rides the CAS's commit, so
         // only the winner's lands. The key is unique per (run, generation,
@@ -159,8 +206,7 @@ pub(super) async fn commit_run_transition_after(
             });
         }
     }
-    db.commit_run_transition(leader, run, from, to, generation, &events, &outbox)
-        .await
+    (events, outbox)
 }
 
 /// The idempotency key of the [`RUN_STATUS_CHANGED`] post a transition of

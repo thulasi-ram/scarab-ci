@@ -184,6 +184,11 @@ struct InMemoryState {
     ///
     /// [`RunStore::run_reopen_generation`]: scarab_engine::stores::RunStore::run_reopen_generation
     run_reopen_generations: HashMap<RunId, u64>,
+    /// Per-run intervention count (`runs.rearm_seq`, [`RunStore::run_guard`]);
+    /// absent = 0.
+    ///
+    /// [`RunStore::run_guard`]: scarab_engine::stores::RunStore::run_guard
+    run_rearm_seqs: HashMap<RunId, u64>,
     /// Compiled IR stored per run (self-describing runs, ADR-0022).
     run_ir: HashMap<RunId, serde_json::Value>,
     /// Resolved launch parameters per run (ADR-0043).
@@ -456,7 +461,9 @@ impl InMemoryDb {
     /// another — that commits between two of a caller's separate writes.
     /// Constructs the interleaving instead of scheduling it. Supported
     /// methods: `set_run_params`, `set_run_concurrency`,
-    /// `commit_step_transition`, `append_event`, `begin_delivery_try`,
+    /// `commit_step_transition`, `append_event`, `commit_intervention`,
+    /// `commit_run_transition`, `run_services`, `create_run_service`,
+    /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
     /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.
     pub fn interleave_before_next(&self, method: &'static str, hook: DbHook) {

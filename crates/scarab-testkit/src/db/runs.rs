@@ -7,8 +7,9 @@ use async_trait::async_trait;
 use scarab_engine::lease::LeaderTerm;
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    DbError, EventKind, OutboxMessage, RunId, RunService, RunStatus, RunSummary, ServiceStatus,
-    StepId, StepStatus, Timestamp,
+    AttemptOutcome, DbError, EventKind, InterventionWrite, OutboxMessage, RunGuard, RunId,
+    RunIntervention, RunService, RunStatus, RunSummary, ServiceStatus, StepId, StepStatus,
+    Timestamp,
 };
 
 use super::{InMemoryDb, InMemoryState};
@@ -44,7 +45,10 @@ impl InMemoryState {
             .run_services
             .get_mut(&(run.clone(), take, name.to_string()))
         {
-            rec.0 = status;
+            // A torn-down row stays torn down (see the port).
+            if rec.0 != ServiceStatus::TornDown {
+                rec.0 = status;
+            }
             // Preserve an already-recorded handle if this update carries none.
             if let Some(h) = handle {
                 rec.1 = Some(h.to_string());
@@ -179,33 +183,175 @@ impl InMemoryState {
         Ok(())
     }
 
+    fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError> {
+        Ok(self.runs.get(run).map(|status| RunGuard {
+            status: *status,
+            generation: self.run_reopen_generations.get(run).copied().unwrap_or(0),
+            rearm_seq: self.run_rearm_seqs.get(run).copied().unwrap_or(0),
+        }))
+    }
+
+    /// The Postgres guarded CAS: `run` still matches `guard`.
+    fn holds_run_guard(&self, run: &RunId, guard: &RunGuard) -> Result<(), DbError> {
+        if self.run_guard(run)?.as_ref() != Some(guard) {
+            return Err(DbError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Move `run` out of `from` into `to` after its guard was checked: the
+    /// reopen bump, and into a terminal status the services' retirement
+    /// (mirrors the Postgres `cas_run_status` and `retire_run_services`).
+    fn move_run(&mut self, run: &RunId, from: RunStatus, to: RunStatus) {
+        self.runs.insert(run.clone(), to);
+        self.bump_reopen_generation(run, from);
+        if to.is_terminal() {
+            for ((r, _, _), rec) in self.run_services.iter_mut() {
+                if r == run && !rec.0.is_terminal() {
+                    rec.0 = ServiceStatus::TornDown;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn commit_run_transition(
         &mut self,
         leader: Option<&LeaderTerm>,
         run: &RunId,
-        from: RunStatus,
+        guard: &RunGuard,
         to: RunStatus,
-        generation: u64,
         events: &[EventKind],
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError> {
         // One lock = the Postgres transaction: every check (including the
         // leader fence and the crash injector) runs before the first mutation.
         self.holds_leader_term_if(leader)?;
-        let current = self.runs.get(run).copied().unwrap_or(RunStatus::Pending);
-        // The Postgres CAS's generation guard: a run reopened since the
-        // caller read `generation` is a miss, never an ABA hit.
-        let current_generation = self.run_reopen_generations.get(run).copied().unwrap_or(0);
-        if current != from || current_generation != generation {
-            return Err(DbError::Conflict);
-        }
+        self.holds_run_guard(run, guard)?;
         self.take_event_append_failure(events)?;
-        self.runs.insert(run.clone(), to);
-        self.bump_reopen_generation(run, from);
+        self.move_run(run, guard.status, to);
         self.events.extend(events.iter().cloned());
         for msg in outbox {
             self.enqueue_outbox(msg);
         }
+        Ok(())
+    }
+
+    /// [`RunStore::commit_intervention`] under one lock: every precondition,
+    /// the leader fence and the crash injector are checked against the state
+    /// before the first write, so a miss leaves nothing behind (the Postgres
+    /// rollback). The seams [`InMemoryDb::arm_toctou_race`] and
+    /// [`InMemoryDb::arm_gate_resolve_race`] fire first, as a peer's commit
+    /// that landed before this one.
+    ///
+    /// [`RunStore::commit_intervention`]: scarab_engine::stores::RunStore::commit_intervention
+    /// [`InMemoryDb::arm_toctou_race`]: super::InMemoryDb::arm_toctou_race
+    /// [`InMemoryDb::arm_gate_resolve_race`]: super::InMemoryDb::arm_gate_resolve_race
+    fn commit_intervention(
+        &mut self,
+        leader: Option<&LeaderTerm>,
+        iv: &RunIntervention,
+    ) -> Result<(), DbError> {
+        let run = &iv.run;
+        for w in &iv.writes {
+            match w {
+                InterventionWrite::Step(c) => self.check_step_transition(run, &c.step, c.from)?,
+                InterventionWrite::CloseWait { step, .. } if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) =>
+                {
+                    let (_, at) = self.gate_resolve_race.take().expect("matched above");
+                    self.resolve_gate_wait(run, step, &released_at(at));
+                }
+                _ => {}
+            }
+        }
+        self.holds_leader_term_if(leader)?;
+        self.holds_run_guard(run, &iv.guard)?;
+        for w in &iv.writes {
+            let holds = match w {
+                InterventionWrite::Step(c) => {
+                    let rec = self.steps.get(&(run.clone(), c.step.clone()));
+                    rec.is_some_and(|r| {
+                        r.status == Some(c.from)
+                            && r.attempts
+                                .iter()
+                                .max_by_key(|a| super::attempt_order_key(a))
+                                .map(|a| &a.id)
+                                == c.frontier.as_ref()
+                    })
+                }
+                InterventionWrite::CloseWait { step, attempt, .. } => self
+                    .steps
+                    .get(&(run.clone(), step.clone()))
+                    .and_then(|r| r.attempts.iter().find(|a| &a.id == attempt))
+                    .is_some_and(|a| a.outcome == AttemptOutcome::Running),
+                InterventionWrite::BirthService { take, name } => !self
+                    .run_services
+                    .contains_key(&(run.clone(), *take, name.clone())),
+                InterventionWrite::Journal(_)
+                | InterventionWrite::ClearInput(_)
+                | InterventionWrite::Run { .. } => true,
+            };
+            if !holds {
+                return Err(DbError::Conflict);
+            }
+        }
+        let events: Vec<EventKind> = iv.events().into_iter().cloned().collect();
+        self.take_event_append_failure(&events)?;
+        for w in &iv.writes {
+            match w {
+                InterventionWrite::Journal(e) => self.events.push(e.clone()),
+                InterventionWrite::Step(c) => {
+                    let rec = self
+                        .steps
+                        .get_mut(&(run.clone(), c.step.clone()))
+                        .expect("checked above");
+                    if c.from != c.to {
+                        rec.set_status(c.to);
+                    }
+                    if let Some((attempt, stamp)) = &c.stamp {
+                        self.stamp_attempt(run, &c.step, attempt, stamp);
+                    }
+                    self.events.extend(c.events.iter().cloned());
+                    for m in &c.outbox {
+                        self.enqueue_outbox(m);
+                    }
+                }
+                InterventionWrite::CloseWait {
+                    step,
+                    attempt,
+                    outcome,
+                    event,
+                } => {
+                    if let Some(a) = self
+                        .steps
+                        .get_mut(&(run.clone(), step.clone()))
+                        .and_then(|r| r.attempts.iter_mut().find(|a| &a.id == attempt))
+                    {
+                        a.outcome = *outcome;
+                    }
+                    self.events.extend(event.iter().cloned());
+                }
+                InterventionWrite::ClearInput(step) => {
+                    if let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) {
+                        rec.input = None;
+                    }
+                }
+                InterventionWrite::BirthService { take, name } => {
+                    self.run_services.insert(
+                        (run.clone(), *take, name.clone()),
+                        (ServiceStatus::Starting, None, iv.at),
+                    );
+                }
+                InterventionWrite::Run { to, events, outbox } => {
+                    self.move_run(run, iv.guard.status, *to);
+                    self.events.extend(events.iter().cloned());
+                    for m in outbox {
+                        self.enqueue_outbox(m);
+                    }
+                }
+            }
+        }
+        *self.run_rearm_seqs.entry(run.clone()).or_default() += 1;
         Ok(())
     }
 
@@ -232,6 +378,7 @@ impl RunStore for InMemoryDb {
         name: &str,
         at: Timestamp,
     ) -> Result<(), DbError> {
+        self.interleave_point("create_run_service").await;
         self.state().create_run_service(leader, run, take, name, at)
     }
 
@@ -249,6 +396,7 @@ impl RunStore for InMemoryDb {
     }
 
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
+        self.interleave_point("run_services").await;
         self.state().run_services(run)
     }
 
@@ -300,18 +448,31 @@ impl RunStore for InMemoryDb {
         self.state().record_transition(run, from, to)
     }
 
+    async fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError> {
+        self.state().run_guard(run)
+    }
+
     async fn commit_run_transition(
         &self,
         leader: Option<&LeaderTerm>,
         run: &RunId,
-        from: RunStatus,
+        guard: &RunGuard,
         to: RunStatus,
-        generation: u64,
         events: &[EventKind],
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError> {
+        self.interleave_point("commit_run_transition").await;
         self.state()
-            .commit_run_transition(leader, run, from, to, generation, events, outbox)
+            .commit_run_transition(leader, run, guard, to, events, outbox)
+    }
+
+    async fn commit_intervention(
+        &self,
+        leader: Option<&LeaderTerm>,
+        intervention: &RunIntervention,
+    ) -> Result<(), DbError> {
+        self.interleave_point("commit_intervention").await;
+        self.state().commit_intervention(leader, intervention)
     }
 
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError> {
@@ -392,5 +553,23 @@ impl InMemoryState {
             failed_steps: failed.len() as u32,
             environment_approval_gates,
         }
+    }
+}
+
+/// The release the [`InMemoryDb::arm_gate_resolve_race`] seam lands at `at`:
+/// a pass, unfenced.
+///
+/// [`InMemoryDb::arm_gate_resolve_race`]: super::InMemoryDb::arm_gate_resolve_race
+pub(super) fn released_at(at: Timestamp) -> scarab_engine::GateResolution {
+    scarab_engine::GateResolution {
+        passed: true,
+        reason: "released".to_string(),
+        expired: false,
+        by: None,
+        via: None,
+        fence: None,
+        legacy_started_at: at,
+        at,
+        outputs: None,
     }
 }
