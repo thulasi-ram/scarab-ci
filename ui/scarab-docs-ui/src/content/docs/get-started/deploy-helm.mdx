@@ -523,8 +523,8 @@ The build library's build steps run rootless BuildKit. Each one runs in a Pod wi
 namespace (`hostUsers: false`), and the build container gets an unmasked `/proc`
 (`procMount: Unmasked`). BuildKit then runs with its process sandbox: each Dockerfile `RUN` gets
 its own PID namespace and `/proc`, and cannot see buildkitd, rootlesskit or buildctl. Measured on
-2026-12-03 on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7): a `RUN` that lists
-`/proc` sees only itself.
+2026-12-03 with a probe Pod of the same shape on EKS 1.35 (Amazon Linux 2023, kernel 6.12,
+containerd 2.3.7): a `RUN` that lists `/proc` sees only itself.
 
 This needs user namespaces for Pods on the nodes that run build steps:
 
@@ -533,8 +533,9 @@ This needs user namespaces for Pods on the nodes that run build steps:
 - containerd 2.0 or later with runc 1.2 or later (or CRI-O 1.25 or later).
 - Linux 6.3 or later, for ID-mapped mounts on every volume type the Pod uses.
 
-On a cluster without them a build step's Pod does not start (it stays in `ContainerCreating`, or
-the API server refuses it), and the step fails. A kind cluster is one: its node cannot mount
+On a cluster without them a build step's Pod does not start. The API server refuses it, or it
+stays in `ContainerCreating` and the step fails as never started after 30 minutes, then retries
+as any step whose Pod never starts. A kind cluster is one: its node cannot mount
 `sysfs` in a Pod's user namespace. There, set `scarab.build.processSandbox: false`. Build steps
 then get the Pod of Scarab 0.11.1 and earlier, and BuildKit runs with
 `--oci-worker-no-process-sandbox`: a `RUN` shares buildkitd's PID namespace and can list its

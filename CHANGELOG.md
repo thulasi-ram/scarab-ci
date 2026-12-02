@@ -55,13 +55,14 @@ release.yml uses that version's section as the GitHub Release text. See
   `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or `false`, which no Pipeline or library may set. The
   build library (github.com/scarab-ci/image) drops `--oci-worker-no-process-sandbox` only when it
   reads `true` and sees a user namespace and an unmasked `/proc`; an earlier commit of it keeps the
-  flag and still builds. Measured on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7):
-  a `RUN` that lists `/proc` sees only itself.
+  flag and still builds. Measured with a probe Pod of the same shape on EKS 1.35 (Amazon Linux
+  2023, kernel 6.12, containerd 2.3.7): a `RUN` that lists `/proc` sees only itself.
 
   Before you upgrade: this needs user namespaces for Pods on the nodes that run build steps:
   Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType`
   feature gates on), containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On a
-  cluster without them a build step's Pod does not start. Set the chart value
+  cluster without them a build step's Pod does not start (it can wait 30 minutes in
+  `ContainerCreating` before the step fails). Set the chart value
   `scarab.build.processSandbox: false` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) to
   keep the build Pod of 0.11.1. The step namespace's Pod Security level does not change: build
   steps already needed `privileged`, as seccomp and AppArmor are unconfined. See
