@@ -382,7 +382,7 @@ Every key in this table exists in `values.yaml`:
 | `rbac.create` | `true` | Role/RoleBinding for Pod execution; with `false`, an empty `scarab.namespace` means the release namespace |
 | `ingress.enabled` | `false` | expose the HTTP API. Scarab's clients name a Step by its key; an API caller that sends a Step id with `/` needs a proxy that keeps `%2F` (see [A proxy in front of Scarab](#a-proxy-in-front-of-scarab)) |
 | `scarab.resultsApiUrl` | the in-cluster Service | where step Pods post results; leave it empty, or point it at the in-cluster Service |
-| `scarab.build.processSandbox` | `true` | run the build library's build steps in a user-namespaced Pod so BuildKit uses its process sandbox; `false` on a cluster without user namespaces for Pods (see [Build steps and user namespaces](#build-steps-and-user-namespaces)) |
+| `scarab.build.processSandbox` | `true` | run the build library's build steps in a user-namespaced Pod so BuildKit uses its process sandbox; `false` on a cluster without user namespaces for Pods, where a build step fails naming this value (see [Build steps and user namespaces](#build-steps-and-user-namespaces)) |
 
 See `deploy/helm/scarab/README.md` and `values.yaml` for every value.
 
@@ -522,33 +522,58 @@ With the policy on, the render fails when:
 The build library's build steps run rootless BuildKit. Each one runs in a Pod with its own user
 namespace (`hostUsers: false`), and the build container gets an unmasked `/proc`
 (`procMount: Unmasked`). BuildKit then runs with its process sandbox: each Dockerfile `RUN` gets
-its own PID namespace and `/proc`, and cannot see buildkitd, rootlesskit or buildctl. Measured on
-2026-12-03 with a probe Pod of the same shape on EKS 1.35 (Amazon Linux 2023, kernel 6.12,
-containerd 2.3.7): a `RUN` that lists `/proc` sees only itself.
+its own PID namespace and `/proc`, and cannot see buildkitd, rootlesskit or buildctl.
+
+What we measured, on 2026-12-03 on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7):
+a Pod running only rootless BuildKit, with `hostUsers: false`, `procMount: Unmasked`, seccomp
+unconfined and the subordinate id file from a ConfigMap. A `RUN` that lists `/proc` sees only
+itself. That Pod had none of the other parts of a build step's Pod: the workspace fetch
+container, the workspace drain helper, the results sidecar and the Secret volumes. The whole
+build step's Pod has not run on EKS yet.
 
 This needs user namespaces for Pods on the nodes that run build steps:
 
 - Kubernetes 1.33 or later. From 1.30 to 1.32 it needs the `UserNamespacesSupport` and
   `ProcMountType` feature gates on, on the API server and the kubelet.
 - containerd 2.0 or later with runc 1.2 or later (or CRI-O 1.25 or later).
-- Linux 6.3 or later, for ID-mapped mounts on every volume type the Pod uses.
+- Linux 6.3 or later, for ID-mapped mounts on every volume type the Pod uses, the tmpfs of its
+  Secret volumes included.
 
-On a cluster without them a build step's Pod does not start. The API server refuses it, or it
-stays in `ContainerCreating` and the step fails as never started after 30 minutes, then retries
-as any step whose Pod never starts. A kind cluster is one: its node cannot mount
-`sysfs` in a Pod's user namespace. There, set `scarab.build.processSandbox: false`. Build steps
-then get the Pod of Scarab 0.11.1 and earlier, and BuildKit runs with
-`--oci-worker-no-process-sandbox`: a `RUN` shares buildkitd's PID namespace and can list its
-processes, and the kernel's capability rule keeps it from reading their memory, environment and
-files (see [Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)). A
-build step holds no registry credential in either mode.
+On a cluster without them a build step fails in one of two ways, and neither is retried:
+
+- **The API server drops the fields.** With `UserNamespacesSupport` or `ProcMountType` off, it
+  stores the Pod without `hostUsers` or `procMount`. Such a Pod would run in the node's user
+  namespace. Scarab reads the Pod the API server stored, deletes it and fails the step at once, naming
+  `scarab.build.processSandbox: false`.
+- **The node cannot run the Pod.** containerd 1.x, a kernel before 6.3 or a kind node (it
+  cannot mount `sysfs` in a Pod's user namespace) leaves the Pod in `ContainerCreating`, or the
+  runtime cannot create the build container. When the kubelet's error names user namespaces, ID-mapped mounts, the
+  uid map or the `sysfs` mount, the step fails at once with that error and the same hint. An
+  error Scarab does not recognize leaves the Pod waiting: the step fails as never started after
+  30 minutes and is retried as any step whose Pod never starts.
+
+Placement can cause either one on a cluster that supports user namespaces:
+
+- A placement baseline or profile that sets `hostNetwork: true`: the API server refuses a Pod
+  with both `hostNetwork: true` and `hostUsers: false`, and the launch fails with its reason.
+- A placement profile that adds an NFS, EFS or other CSI volume whose driver does not support
+  ID-mapped mounts: the build container does not start.
+
+On such a cluster, set `scarab.build.processSandbox: false`. Build steps then get the Pod of
+Scarab 0.11.1 and earlier, and BuildKit runs with `--oci-worker-no-process-sandbox`: a `RUN`
+shares buildkitd's PID namespace and can list its processes, and the kernel's capability rule
+keeps it from reading their memory, environment and files (see
+[Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)). A build step
+holds no registry credential in either mode.
 
 Scarab tells each build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or
 `false`. The build library drops `--oci-worker-no-process-sandbox` only when it reads `true`, its
-uid map shows a user namespace and no mount is masking part of `/proc`. Otherwise it keeps the
-flag and, when it read `true`, logs a warning that names why. So a build library commit from
-before this change keeps the flag and still builds, and so does a build on an API server that
-drops the two fields.
+uid map shows a user namespace of its own and nothing is mounted under `/proc`, and logs a line
+saying so. When it reads `true` in the node's user namespace, the build step fails before
+BuildKit starts. In the other cases it keeps the flag and, when it read `true`, logs a warning
+that names why. A build library commit from before this change does not read the variable: it
+keeps the flag in the new Pod (we have not measured it there). The sandbox takes effect for an
+org once its installed build library moves to a commit that reads the variable.
 
 Inside a Pod with its own user namespace the kubelet maps 65536 ids, 0 to 65535, and the image's
 `/etc/subuid` (`user:100000:65536`) lies outside them. So Scarab mounts `user:1001:64535` over

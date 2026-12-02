@@ -99,9 +99,10 @@ scarab:
     # on the nodes. See docs: Build steps and user namespaces.
     # false: the build Step's Pod of Scarab 0.11.1 and earlier, and BuildKit
     # runs with --oci-worker-no-process-sandbox. Set it on a cluster without
-    # user namespaces for Pods, where a build Step's Pod otherwise does not
-    # start. Either way the step namespace needs Pod Security `privileged`
-    # for build Steps: seccomp and AppArmor are unconfined.
+    # user namespaces for Pods, where a build Step otherwise fails with a
+    # message naming this value. Either way the step namespace needs Pod
+    # Security `privileged` for build Steps: seccomp and AppArmor are
+    # unconfined.
     processSandbox: true
   # Scheduler loop limits. A pass of the loop that makes no progress for
   # driverStallCutoffSecs is stopped with a warning naming the part it was

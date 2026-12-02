@@ -643,7 +643,8 @@ request's push step exit 0 before this check.
   namespaces for Pods turns that off
   ([Build steps and user namespaces](/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces)),
   and Scarab tells the build step which it is with `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which no
-  Pipeline or library may set. Only a step from an installed library whose source
+  Pipeline or library may set. The build library uses the sandbox from the commit that reads
+  that variable on; an earlier commit keeps BuildKit's process sandbox off. Only a step from an installed library whose source
   the org trusts for the build sandbox gets it; a step written in your Pipeline file never does.
   A sandboxed step may not have `secrets:`. The push step runs in the default restricted Pod
   shape as uid 1000, so an org Policy that denies run-as-root does not refuse it.

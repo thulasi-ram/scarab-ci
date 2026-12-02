@@ -54,18 +54,26 @@ release.yml uses that version's section as the GitHub Release text. See
   API volume. Scarab tells the build step which Pod it is in with
   `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or `false`, which no Pipeline or library may set. The
   build library (github.com/scarab-ci/image) drops `--oci-worker-no-process-sandbox` only when it
-  reads `true` and sees a user namespace and an unmasked `/proc`; an earlier commit of it keeps the
-  flag and still builds. Measured with a probe Pod of the same shape on EKS 1.35 (Amazon Linux
-  2023, kernel 6.12, containerd 2.3.7): a `RUN` that lists `/proc` sees only itself.
+  reads `true` and sees a user namespace of its own and an unmasked `/proc`, and fails the build
+  step when it reads `true` in the node's user namespace. The sandbox takes effect only once an
+  org's installed build library moves to a commit that reads the variable; an earlier commit
+  keeps the flag. Measured on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7) with a
+  Pod running only rootless BuildKit, its subordinate ids from a ConfigMap, without the build
+  step Pod's workspace fetch container, drain helper, results sidecar or Secret volumes: a `RUN`
+  that lists `/proc` sees only itself.
 
   Before you upgrade: this needs user namespaces for Pods on the nodes that run build steps:
   Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType`
   feature gates on), containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On a
-  cluster without them a build step's Pod does not start (it can wait 30 minutes in
-  `ContainerCreating` before the step fails). Set the chart value
-  `scarab.build.processSandbox: false` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) to
-  keep the build Pod of 0.11.1. The step namespace's Pod Security level does not change: build
-  steps already needed `privileged`, as seccomp and AppArmor are unconfined. See
+  cluster without them a build step fails without a retry. Where the API server drops the two
+  fields, Scarab deletes the stored Pod and refuses the step at once. Where the node cannot run
+  the Pod (containerd 1.x, an older kernel, kind, a volume without ID-mapped mounts), the step
+  fails as soon as the kubelet reports an error about user namespaces or ID-mapped mounts. Either
+  failure names the chart value `scarab.build.processSandbox: false`
+  (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server), which keeps the build Pod of 0.11.1.
+  A placement baseline or profile that sets `hostNetwork: true` also keeps build steps from
+  launching. The step namespace's Pod Security level does not change: build steps already needed
+  `privileged`, as seccomp and AppArmor are unconfined. See
   [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
 
 ### Bug Fixes

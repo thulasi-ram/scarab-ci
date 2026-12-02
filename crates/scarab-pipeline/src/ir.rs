@@ -327,7 +327,8 @@ pub const FORK_PR_ENV: &str = "SCARAB_FORK_PR";
 /// that off (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server, for a
 /// cluster without user namespaces for Pods). The build library drops
 /// `--oci-worker-no-process-sandbox` only when it is `true` and the
-/// container's uid map shows a user namespace. No Step may set it.
+/// container's uid map shows a user namespace of its own, and stops when it
+/// is `true` and the uid map is the node's. No Step may set it.
 pub const BUILDKIT_PROCESS_SANDBOX_ENV: &str = "SCARAB_BUILDKIT_PROCESS_SANDBOX";
 
 /// `id` as one URL path segment: every byte but RFC 3986's unreserved
