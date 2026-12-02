@@ -1007,3 +1007,56 @@ async fn delete_service_of_take(
         "the Service `{name}` kept changing while it was torn down"
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{alias_shadowing, HostAlias, K8sExecutor};
+    use crate::cache_home::CacheHome;
+    use crate::pod::{ResultsEgress, WorkspaceFetch};
+
+    /// The names a shared service's hosts entry may not take are the hosts
+    /// Scarab's own containers in a step Pod reach: the results API, the
+    /// Depot and each Cache home replica, whatever port, case, trailing dot
+    /// or userinfo the configured URL carries.
+    /// Kills: a refused set that left out the Depot or a Cache home replica,
+    /// or compared the URL as written, so a service named for the host of
+    /// `http://user@Host.:9000` got the entry and the tokens sent to it.
+    #[test]
+    fn own_container_urls_name_every_host_scarabs_containers_reach() {
+        let executor = K8sExecutor::new("scarab")
+            .with_results_egress(ResultsEgress {
+                base_url: "http://Scarab.scarab.svc:8080/".into(),
+                token_secret: Vec::new(),
+                sidecar_image: String::new(),
+            })
+            .with_workspace_service(WorkspaceFetch {
+                url: "http://ws:t@scarab-workspace.scarab.svc.cluster.local.:9000".into(),
+                token_secret: Vec::new(),
+                fetcher_image: String::new(),
+                helper_resources: Default::default(),
+                cache_home: CacheHome::new(
+                    3,
+                    "http://scarab-workspace-{ordinal}.Scarab-Workspace.scarab.svc.:9000/",
+                ),
+            });
+        let urls = executor.own_container_urls();
+        let alias = |host: &str| HostAlias {
+            ip: "10.0.0.9".into(),
+            hostnames: Some(vec![host.to_string()]),
+        };
+        for host in [
+            "scarab.scarab.svc",
+            "Scarab.Scarab.svc",
+            "scarab-workspace.scarab.svc.cluster.local",
+            "scarab-workspace-0.scarab-workspace.scarab.svc",
+            "scarab-workspace-1.scarab-workspace.scarab.svc",
+            "scarab-workspace-2.scarab-workspace.scarab.svc",
+        ] {
+            assert_eq!(alias_shadowing(&alias(host), &urls), Some(host), "{host}");
+        }
+        // A replica past the count, and a name the URLs only start with.
+        for host in ["scarab-workspace-3.scarab-workspace.scarab.svc", "scarab"] {
+            assert_eq!(alias_shadowing(&alias(host), &urls), None, "{host}");
+        }
+    }
+}

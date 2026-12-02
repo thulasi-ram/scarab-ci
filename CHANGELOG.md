@@ -34,11 +34,17 @@ release.yml uses that version's section as the GitHub Release text. See
   for its Run (`scarab-svc-<name>-<hash>`), and each Step that `uses:` a service gets a
   `/etc/hosts` entry that maps `<name>` (and `<name>.<namespace>`, `.svc` and
   `.svc.cluster.local`) to its own Run's Service. Steps still reach the service at
-  `<name>:<port>`. Tools that query DNS directly, such as `nslookup` and `dig`, no longer find
-  the name. A Step whose service name, as `<name>` or `<name>.<namespace>[.svc[.cluster.local]]`,
-  is the host of the server or the Data Depot that Scarab's own containers in the Pod reach (a
-  service named `scarab` with steps in the release namespace) is refused, so the entry cannot send
-  those containers' tokens to the service. A Run started before the upgrade keeps the Service it
+  `<name>:<port>` from the containers in the Step's Pod. Cluster DNS no longer has the name, so
+  these no longer resolve it: containers a Step starts itself (docker-in-docker, testcontainers,
+  a BuildKit `RUN`), which do not inherit the Pod's hosts file; glibc images without
+  `/etc/nsswitch.conf`, whose resolver asks DNS first and stops there; clients that only query
+  DNS, such as SRV lookups, c-ares (Node's `dns.resolve`) and an nginx or HAProxy `resolver`;
+  and `nslookup` and `dig`. Shared-service Pods get no hosts entries, so one shared service can
+  no longer reach another by its name. A Step whose service name, as `<name>` or
+  `<name>.<namespace>[.svc[.cluster.local]]`, is the host of the server, the Data Depot or a
+  Cache home replica that Scarab's own containers in the Pod reach (a service named `scarab`
+  with steps in the release namespace) is refused, so the entry cannot send those containers'
+  tokens to the service. A Run started before the upgrade keeps the Service it
   has. A Run whose service launch had found another Run's `db` has no Service of its own: its
   later Steps fail to launch and the Run dead-letters, so let running Runs finish before you
   upgrade. A Step launched by an old replica gets no hosts entry and resolves `<name>` through

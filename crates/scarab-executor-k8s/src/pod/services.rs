@@ -3,8 +3,8 @@
 
 use super::{env_var, pass_through_k8s_expansion};
 use crate::names::{
-    fnv1a, fnv1a64, sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX,
-    SERVICE_POD_CONTAINER, VALUE_LEDGER_LABEL,
+    fnv1a, sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX, SERVICE_POD_CONTAINER,
+    VALUE_LEDGER_LABEL,
 };
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, ContainerPort, ExecAction, HTTPGetAction, HostAlias, Pod, PodSpec,
@@ -171,8 +171,8 @@ fn service_resource_name(run: &str, name: &str, take: i64) -> String {
 }
 
 /// The name of a shared service's k8s Service: `scarab-svc-<name>-<hash>`,
-/// the hash 64 bits of `{run, name}`. The step namespace holds every Run's
-/// objects, so a Service named for the declared service alone (`db`, as an
+/// the hash the first 64 bits of SHA-256 over `{run, name}`. The step
+/// namespace holds every Run's objects, so a Service named for the declared service alone (`db`, as an
 /// older binary named it) was one Service for every Run that declared `db`,
 /// and a Step of one Run reached another Run's service (git-bug 4f065ab).
 ///
@@ -180,11 +180,16 @@ fn service_resource_name(run: &str, name: &str, take: i64) -> String {
 /// matches every Take's Pod), and a later Take takes it over
 /// ([`service_taken_over`]). Steps do not resolve this name: their Pod maps
 /// the declared name to the Service's address ([`service_host_alias`]).
-/// Starts with a letter, as a Service name must; ≤63 chars.
+///
+/// SHA-256, not FNV: a follow-up Run's id can be predicted before it exists,
+/// and an FNV preimage for a chosen hash is cheap to find with a long service
+/// name, so a pipeline author could name a service to land on another Run's
+/// Service name. A clash fails the launch ([`ServiceClaim::OtherRun`]).
+/// Starts with a letter, as a Service name must; ≤58 chars.
 pub(crate) fn service_object_name(run: &str, name: &str) -> String {
-    let hash = fnv1a64(&format!("{run}\u{0}{name}"));
+    let hash = scarab_storage::sha256_hex(format!("{run}\u{0}{name}").as_bytes());
     let slug = truncate(&sanitize_dns(name), 30);
-    format!("scarab-svc-{slug}-{hash:016x}")
+    format!("scarab-svc-{slug}-{}", &hash[..16])
 }
 
 /// The Services a Step of `run` may reach shared service `name` through, in
@@ -208,9 +213,12 @@ pub(crate) fn service_object_names(run: &str, name: &str) -> [String; 2] {
 /// The resolver reads `/etc/hosts` before DNS. Tools that query DNS directly
 /// (`nslookup`, `dig`) do not read it.
 ///
-/// The address holds for the Step's life: every Take of the Run shares the
-/// Service and a Take's Steps start after its service is ready, so the
+/// While the Run is live the address holds: every Take of the Run shares
+/// the Service and a Take's Steps start after its service is ready, so the
 /// Service is deleted and made again (a new address) only between Takes.
+/// It does not hold after the Run ends: teardown deletes the Service at
+/// once, and a Step Pod still terminating then keeps an entry for an
+/// address the cluster may already have given to another Service.
 pub(crate) fn service_host_alias(
     run: &str,
     namespace: &str,
@@ -1042,9 +1050,11 @@ mod tests {
     /// The k8s Service of a shared service is named for its `{run, name}`:
     /// two Runs that declare `db` in one step namespace get two Services,
     /// and every Take of one Run gets the same one (a later Take takes it
-    /// over). The name is a valid Service name for any declared name.
-    /// Kills: the Service named `db` for every Run (git-bug 4f065ab), and a
-    /// Take in the name, which would break the takeover across Takes.
+    /// over). The name is a valid Service name for any declared name, and
+    /// its hash is SHA-256 (64 bits of it), not one cheap to aim at.
+    /// Kills: the Service named `db` for every Run (git-bug 4f065ab), a
+    /// Take in the name, which would break the takeover across Takes, and
+    /// an FNV hash a long chosen name could land on another Run's.
     #[test]
     fn the_service_name_is_run_scoped_and_take_stable() {
         let a = build_service("run-a", "db", 1, "ns", &[5432]);
@@ -1066,7 +1076,9 @@ mod tests {
             ("run-1", "9lives"),
         ] {
             let n = service_object_name(run, name);
-            assert!(n.len() <= 63, "{n:?} is longer than a DNS label");
+            assert!(n.len() <= 58, "{n:?} is longer than 58 characters");
+            let sha = scarab_storage::sha256_hex(format!("{run}\u{0}{name}").as_bytes());
+            assert!(n.ends_with(&format!("-{}", &sha[..16])), "{n:?}");
             assert!(n.starts_with(|c: char| c.is_ascii_lowercase()), "{n:?}");
             assert!(
                 n.chars()

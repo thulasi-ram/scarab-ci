@@ -746,8 +746,9 @@ pub(crate) fn validate_with(
     }
 
     // Pipeline-level shared services (ADR-0058): each needs a unique,
-    // DNS-label-safe name (it is also the cluster DNS hostname), an image, and a
-    // well-formed `ready:` probe (the same rules a sidecar's probe obeys).
+    // DNS-label-safe name (the hostname a consuming Step resolves through its
+    // Pod's hosts file), an image, and a well-formed `ready:` probe (the same
+    // rules a sidecar's probe obeys).
     let mut service_names = BTreeSet::new();
     for svc in &ir.services {
         if svc.name.trim().is_empty() {
@@ -756,7 +757,8 @@ pub(crate) fn validate_with(
             if !is_dns_label(&svc.name) {
                 diagnostics.push(format!(
                     "service `{}`: name must be a DNS label (lowercase letters, digits, `-`; \
-                     it is the cluster DNS hostname)",
+                     it is the hostname a Step that `uses:` it resolves through its Pod's \
+                     hosts file)",
                     svc.name
                 ));
             }
