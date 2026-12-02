@@ -63,6 +63,11 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Bug Fixes
 
+- **A shared service's Service is removed when its Pod is already gone.** When a service Pod had
+  been evicted, lost with its node or deleted by hand, its teardown could not read the Run and
+  service off it and left the k8s Service in place. The teardown now reads them off the
+  service's NetworkPolicy, which has the Pod's name and labels, and removes the Service under
+  the same rules: never one a newer Take owns, never another Run's.
 - **A Rerun is no longer lost to a scheduler pass, and a crashed one no longer leaves the old
   services running.** A Rerun of a settled Run reopened the Run in one write and re-armed its
   Steps in another, so a pass between them settled the Run again and the Rerun was lost

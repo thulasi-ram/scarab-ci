@@ -413,6 +413,20 @@ pub(crate) fn service_deleted_by_teardown(
     }
 }
 
+/// The labels a shared service's teardown reads its Run, service and Take
+/// off: its Pod's or, once the Pod is gone (evicted, its node lost, deleted
+/// by hand), its NetworkPolicy's, which has the Pod's name and the same
+/// labels. Without them the teardown could not find the Run's Service and
+/// left it (git-bug 4f40f09). `None` when both are gone; the step Pod
+/// sweep then removes the Service once the Run is past its grace.
+pub(crate) fn teardown_labels(
+    pod: Option<&Pod>,
+    policy: Option<&NetworkPolicy>,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    pod.and_then(|p| p.metadata.labels.clone())
+        .or_else(|| policy.and_then(|n| n.metadata.labels.clone()))
+}
+
 /// Labels stamped on a shared service's Pod/Service/NetworkPolicy — the anchor
 /// the Service selector, the NetworkPolicy podSelector, and teardown-by-label all
 /// key on. `scarab.io/service` names the instance within the run.
@@ -1287,6 +1301,44 @@ mod tests {
             assert_eq!(labels.get(k).map(String::as_str), Some(v), "{k}");
         }
         assert_eq!(services_of_pod_selector(None), None);
+    }
+
+    /// A teardown whose service Pod is already gone (evicted, its node
+    /// lost, deleted by hand) reads the Run, service and Take off the
+    /// NetworkPolicy instead, and decides about the Service as it would
+    /// from the Pod: its own Take's Service goes, a newer Take's and another
+    /// Run's stay. The Pod's name says nothing here (`x`): the Take comes
+    /// from the NetworkPolicy's label.
+    /// Kills: a teardown that found no labels once the Pod was gone and
+    /// left the Run's Service behind (git-bug 4f40f09), and a NetworkPolicy
+    /// without the Take label, whose teardown kept a Service it owned.
+    #[test]
+    fn a_teardown_finds_the_service_after_the_pod_is_gone() {
+        let pod = build_service_pod("run-1", "db", 2, "ns", &Default::default());
+        let policy = build_network_policy("run-1", "db", 2, "ns", &[5432]);
+        let from_pod = teardown_labels(Some(&pod), Some(&policy));
+        let from_policy = teardown_labels(None, Some(&policy));
+        assert_eq!(from_pod, pod.metadata.labels);
+        assert_eq!(teardown_labels(None, None), None);
+        assert_eq!(
+            services_of_pod_selector(from_policy.as_ref()),
+            services_of_pod_selector(from_pod.as_ref()),
+        );
+        assert!(services_of_pod_selector(from_policy.as_ref()).is_some());
+        let owned_by = |run: &str, take: i64| build_service(run, "db", take, "ns", &[5432]);
+        // (the Service's Run, its owner Take, deleted)
+        for (run, owner, deleted) in [
+            ("run-1", 1, true),
+            ("run-1", 2, true),
+            ("run-1", 3, false),
+            ("run-2", 1, false),
+        ] {
+            assert_eq!(
+                service_deleted_by_teardown(&owned_by(run, owner), from_policy.as_ref(), "x"),
+                deleted,
+                "{run} take {owner}"
+            );
+        }
     }
 
     /// A shared service whose hosts entry would name the host Scarab's own
