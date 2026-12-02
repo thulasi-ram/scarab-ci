@@ -141,7 +141,7 @@ impl<'a> Scheduler<'a> {
         )
         .await)?;
         if settled {
-            self.after_run_ended(run, through).await?;
+            self.after_run_ended(run, to, through).await?;
         }
         Ok(settled)
     }

@@ -1719,7 +1719,10 @@ fn report_live_error(state: &Mutex<TailState>, fence: &LogStreamId, msg: &str) {
             (class, stuck_for)
         } else {
             st.not_ready.remove(fence);
-            (TailErrorClass::Failed, Duration::ZERO)
+            (
+                classify_tail_error(msg, Duration::ZERO, None),
+                Duration::ZERO,
+            )
         }
     };
     let (run, step) = (&fence.run.0, &fence.step.0);
@@ -1732,6 +1735,10 @@ fn report_live_error(state: &Mutex<TailState>, fence: &LogStreamId, msg: &str) {
             "log tail: step Pod still has not started its container — no logs will appear; \
              check its init containers / image pull"
         ),
+        TailErrorClass::KubeletNotServing => tracing::warn!(
+            %run, %step, kubelet = kubelet_address(msg).unwrap_or("unknown"), error = %msg,
+            "log tail: the node's kubelet is not serving yet; retrying"
+        ),
         TailErrorClass::Failed => {
             tracing::warn!(%run, %step, error = %msg, "log tail: read failed; retrying");
         }
@@ -1743,6 +1750,9 @@ fn report_live_error(state: &Mutex<TailState>, fence: &LogStreamId, msg: &str) {
 enum TailErrorClass {
     Quiet,
     StuckNotReady,
+    /// The API server could not reach the Pod's node: its kubelet has no
+    /// serving certificate yet, as on a node created seconds before.
+    KubeletNotServing,
     Failed,
 }
 
@@ -1753,6 +1763,9 @@ fn classify_tail_error(
     since_last_warn: Option<Duration>,
 ) -> TailErrorClass {
     if !is_pod_not_ready(err) {
+        if is_kubelet_not_serving(err) {
+            return TailErrorClass::KubeletNotServing;
+        }
         return TailErrorClass::Failed;
     }
     // A Pod waiting for a node is not wedged (git-bug 1dee2f3).
@@ -1764,6 +1777,26 @@ fn classify_tail_error(
         Some(d) if d >= STUCK_WARN_INTERVAL => TailErrorClass::StuckNotReady,
         Some(_) => TailErrorClass::Quiet,
     }
+}
+
+/// True when the API server answered 500 (`code: 500` in kube's error)
+/// because its TLS connection to the node's kubelet failed with
+/// `remote error: tls: internal error`: on a node Karpenter created seconds
+/// before, the kubelet's serving certificate is not issued yet, and a retry
+/// reads the log once it is (git-bug 0f1ebb2). Another TLS error, or that
+/// text with another status, is a failed read.
+fn is_kubelet_not_serving(err: &str) -> bool {
+    err.contains("code: 500") && err.contains("remote error: tls: internal error")
+}
+
+/// The kubelet address (`host:port`) in a log read's error, which names the
+/// URL the API server could not reach: the node the Pod runs on.
+fn kubelet_address(err: &str) -> Option<&str> {
+    let rest = &err[err.find("https://")? + "https://".len()..];
+    let end = rest
+        .find(|c: char| c == '/' || c == '"' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    Some(&rest[..end]).filter(|a| !a.is_empty())
 }
 
 /// True when a log-tail error just means the step Pod has not started its
@@ -1778,8 +1811,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        classify_tail_error, is_pod_not_ready, wait_for_redactor, RedactorWait, TailErrorClass,
-        NOT_READY_GRACE, STUCK_WARN_INTERVAL,
+        classify_tail_error, is_pod_not_ready, kubelet_address, wait_for_redactor, RedactorWait,
+        TailErrorClass, NOT_READY_GRACE, STUCK_WARN_INTERVAL,
     };
 
     /// A read waiting for room in the automata budget stops when its tail
@@ -1839,6 +1872,77 @@ mod tests {
         assert!(!is_pod_not_ready(
             "container \"step\" is waiting to start: ImagePullBackOff"
         ));
+    }
+
+    /// A log read's error as kube 4 prints it: `ApiError: {message}:
+    /// {reason} ({status:?})`, with the API server's `Status` derived
+    /// `Debug`.
+    fn kube_api_error(message: &str, reason: &str, code: u16) -> String {
+        format!(
+            "ApiError: {message}: {reason} (Status {{ status: Some(Failure), code: {code}, \
+             message: {message:?}, metadata: Some(ListMeta {{ continue_: None, \
+             remaining_item_count: None, resource_version: None, self_link: None }}), \
+             reason: {reason:?}, details: None }})"
+        )
+    }
+
+    /// The API server's 500 for a log read on a node whose kubelet has no
+    /// serving certificate yet (a node Karpenter created seconds before) is
+    /// told apart, with the kubelet it could not reach; any other 500 or
+    /// TLS error is a failed read as before.
+    /// Kills: that error logged as a bare "read failed" (git-bug 0f1ebb2);
+    /// and a matcher that takes any `500` and any `tls:` in the text, which
+    /// each negative case below has.
+    #[test]
+    fn a_kubelet_without_its_serving_certificate_is_named() {
+        let not_serving = kube_api_error(
+            "Get \"https://10.0.12.7:10250/containerLogs/ci-steps/scarab-x/step?follow=true\": \
+             remote error: tls: internal error",
+            "InternalError",
+            500,
+        );
+        assert_eq!(
+            classify_tail_error(&not_serving, Duration::ZERO, None),
+            TailErrorClass::KubeletNotServing
+        );
+        assert_eq!(kubelet_address(&not_serving), Some("10.0.12.7:10250"));
+        assert_eq!(
+            classify_tail_error(
+                &kube_api_error("etcdserver: leader changed", "InternalError", 500),
+                Duration::ZERO,
+                None
+            ),
+            TailErrorClass::Failed
+        );
+        // A 500 with another TLS error, and the kubelet's TLS text with
+        // another status (a `500` in the Pod's name), are failed reads.
+        for other in [
+            kube_api_error(
+                "Get \"https://10.0.12.7:10250/containerLogs/x\": remote error: tls: bad \
+                 certificate",
+                "InternalError",
+                500,
+            ),
+            kube_api_error(
+                "Get \"https://10.0.12.7:10250/containerLogs/ci/scarab-x-500/step\": remote \
+                 error: tls: internal error",
+                "Forbidden",
+                403,
+            ),
+            kube_api_error(
+                "error trying to reach service: proxy error 500: tls: internal error",
+                "ServiceUnavailable",
+                503,
+            ),
+        ] {
+            assert!(other.contains("500") && other.contains("tls:"), "{other}");
+            assert_eq!(
+                classify_tail_error(&other, Duration::ZERO, None),
+                TailErrorClass::Failed,
+                "{other}"
+            );
+        }
+        assert_eq!(kubelet_address("ApiError: no url"), None);
     }
 
     #[test]

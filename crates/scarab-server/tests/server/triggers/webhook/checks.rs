@@ -153,6 +153,61 @@ async fn a_forgejo_push_whose_pipeline_does_not_compile_fails_its_check_once() {
     assert_compile_failure_status(&statuses_on_push(&forge, &db).await);
 }
 
+/// A Pipeline file whose Step sets `env:` as a map, which the Pipeline
+/// schema reads as a list: the file does not parse.
+const ENV_MAP_YAML: &str = r#"
+name: checks
+on:
+  push: {}
+steps:
+  - id: build
+    image: busybox
+    command: ["true"]
+    env: { FOO: bar }
+"#;
+
+/// git-bug 2233e9c: a pushed Pipeline file that does not parse (the dg1
+/// report: a Step's `env:` as a map) starts no Run, and its error reaches
+/// the author in two places: the refused Run on the repository's Runs
+/// page, with the parser's error, and a `failure` check on the commit that
+/// names it and links to that page. The server log line names it too,
+/// which no test here reads.
+#[tokio::test]
+async fn a_pushed_pipeline_that_does_not_parse_is_refused_with_its_error() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
+    let forge = Arc::new(FakeForge::new().with_file(".scarab/checks.yaml", ENV_MAP_YAML));
+    let app = multi_forge_app_arc(db.clone(), forge.clone());
+
+    let resp = app.oneshot(push_request("gh-env-map-1")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(db.active_runs().await.unwrap().is_empty());
+
+    let rows = db.refused_runs_for_tenant("acme", "app", 10).await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].pipeline, ".scarab/checks.yaml");
+    assert_eq!(rows[0].reason_kind, "compile");
+    assert!(
+        rows[0].errors.to_string().contains("expected a sequence"),
+        "{:?}",
+        rows[0].errors
+    );
+
+    let statuses = statuses_on_push(&forge, &db).await;
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(statuses[0].context, "scarab/checks");
+    assert_eq!(statuses[0].state, scarab_forge::StatusState::Failure);
+    assert_eq!(statuses[0].target_url, "https://scarab.example/acme/app");
+    assert!(
+        statuses[0]
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .contains("invalid type: map"),
+        "{statuses:?}"
+    );
+}
+
 /// git-bug 2a680c8: a `when:` that cannot be decided in the first Pipeline
 /// file stopped the delivery, so the second file, whose trigger matches,
 /// never ran. Now the first is refused on its own (recorded, named in the

@@ -469,21 +469,23 @@ The policy is `templates/admission-policy.yaml`.
 
 ## Step Pod placement (`scarab.placement`, ADR-0055)
 
-Step Pods are created by the server at run time, so the chart's `tolerations` /
-`nodeSelector` (which place the **server**) never reach them. On a cluster whose
-every node pool is tainted, step Pods (checkout Steps included) stay `Pending`
-until you give them tolerations here:
+Step Pods and shared service Pods are created by the server at run time, so the
+chart's `tolerations` / `nodeSelector` (which place the **server**) never reach
+them. On a cluster whose every node pool is tainted, step Pods (checkout Steps
+included) and service Pods stay `Pending` until you give them tolerations here:
 
 ```yaml
 scarab:
   placement:
-    baseline:            # merged onto EVERY step Pod
+    baseline:            # merged onto EVERY step Pod and shared service Pod
       spec:
         tolerations:
           - { key: dedicated, operator: Equal, value: ci, effect: NoSchedule }
         nodeSelector:
           pool: ci
-    profiles:            # opt-in per step: `placement_profiles: [big]`
+    profiles:            # opt-in per step: `placement_profiles: [big]`;
+                         # `default: true` marks the one a step that names
+                         # none, and a service Pod, get
       - name: big
         k8s:
           spec:

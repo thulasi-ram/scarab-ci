@@ -1352,9 +1352,10 @@ still uses them fails the pipeline check; replace the gate with a wait step as s
 
 ## Placement & resources
 
-By default steps land on the operator's `default` placement profile. An author targets scheduling by
-**naming profiles** (never raw Kubernetes) via `placement_profiles`, and requests exact compute
-with `resources`:
+Every step Pod gets the operator's placement baseline. A step that names no profile also gets the
+profile the operator marks `default: true`, if there is one; a step that names profiles gets those
+instead. An author targets scheduling by **naming profiles** (never raw Kubernetes) via
+`placement_profiles`, and requests exact compute with `resources`:
 
 ```yaml
 - id: heavy
@@ -1477,8 +1478,9 @@ To use a field the list does not allow, ask the operator to put it in a placemen
 that profile in `placement_profiles`. The baseline and profiles are written by the operator and are
 not limited by this list.
 
-The operator's baseline, each named profile in the order you list them, and then the
-`k8s_overlay` are merged onto the Pod one after another, with a Kubernetes strategic merge:
+The operator's baseline, each named profile in the order you list them (or the `default: true`
+profile when you list none), and then the `k8s_overlay` are merged onto the Pod one after another,
+with a Kubernetes strategic merge:
 
 - Objects merge key by key, and a `null` deletes a key.
 - Lists Kubernetes merges by a key are merged item by item: `containers`, `initContainers` and
@@ -1526,6 +1528,34 @@ Step Pods, service Pods and debug Pods do not mount a Kubernetes ServiceAccount 
 (`automountServiceAccountToken: false`), so code in a step cannot call the Kubernetes API with the
 namespace's default ServiceAccount. A step that needs the API names a placement profile that sets
 both `serviceAccountName` and `automountServiceAccountToken: true`.
+
+A shared service's Pod (pipeline-level `services:`) gets the placement baseline and the
+`default: true` profile, as a step Pod that names no profile does, so it schedules on the same
+nodes. It names no profile of its own and takes no `k8s_overlay`. The rest of the Pod-level
+baseline applies to it too, for example `spec.securityContext.runAsUser`, and annotations such as
+`karpenter.sh/do-not-disrupt`. Some parts of the baseline and the default profile are left out:
+
+- the ServiceAccount fields (`serviceAccountName`, `serviceAccount`,
+  `automountServiceAccountToken`). The service image runs under the namespace's `default`
+  ServiceAccount and not with a cloud role the layer's ServiceAccount may carry (EKS IRSA or Pod
+  Identity). An identity given through annotations, as kube2iam and kiam read them, still reaches
+  the service Pod with the baseline's annotations. A pull secret the service image needs goes in
+  the baseline's `imagePullSecrets`.
+- `restartPolicy`: the service Pod keeps `Always`, since it runs until its Run ends.
+- `activeDeadlineSeconds` and `readinessGates`: a deadline would stop the service while steps use
+  it, and a gate nothing sets would keep it from being ready.
+- a `scarab.io/` label the service Pod was not built with. Scarab selects and finds the Pod by
+  those labels.
+- the entries for the `step` container.
+
+The operator's `default_resources` become the `service` container's requests, with no limits: the
+scheduler counts the service, and a database that needs more memory than a step's default is not
+OOM-killed. A service sets no `resources:` of its own, so a cluster policy that requires limits
+refuses service Pods.
+
+A baseline or default profile that changes the service Pod's name or the labels it was built with,
+or sets `hostNetwork: true`, refuses the service's launch. The service fails at once, and each step
+that uses it fails with the reason.
 
 An operator marks a profile `registry_auth_only: true` when it grants push access to a registry
 (a ServiceAccount with a push role, an init container that logs in). Scarab applies such a profile

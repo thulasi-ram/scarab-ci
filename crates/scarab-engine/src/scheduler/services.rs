@@ -18,6 +18,44 @@ struct ForkApprovalHold {
     released_by: BTreeMap<String, Vec<Vec<StepId>>>,
 }
 
+/// The `event` of the [`EventPayload::Raw`] entry a shared service's
+/// failure journals: `{event, take, service, reason}`. A Raw entry, so a
+/// binary that predates it reads the log as before.
+pub(super) const SHARED_SERVICE_FAILED: &str = "SharedServiceFailed";
+
+/// The most bytes of a shared service's failure reason the journal keeps,
+/// as a step's refusal is cut: the reason quotes the backend (a refusal's
+/// reason, the scheduler's message), and the Run's author reads it.
+const JOURNALLED_REASON_MAX_BYTES: usize = 1024;
+
+/// `why` cut on a char boundary to [`JOURNALLED_REASON_MAX_BYTES`].
+fn journalled_reason(why: &str) -> &str {
+    let mut end = why.len().min(JOURNALLED_REASON_MAX_BYTES);
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    &why[..end]
+}
+
+/// Why each shared service of `take` failed, by name, from the
+/// [`SHARED_SERVICE_FAILED`] entries of `events`; the latest wins.
+pub(super) fn shared_service_failures(events: &[EventKind], take: i64) -> BTreeMap<String, String> {
+    events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventPayload::Raw(v)
+                if v["event"] == SHARED_SERVICE_FAILED && v["take"].as_i64() == Some(take) =>
+            {
+                Some((
+                    v["service"].as_str()?.to_string(),
+                    v["reason"].as_str()?.to_string(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The engine's "current Take" for a run's shared services: the max stored
 /// generation, or `1` when none have been born yet (ADR-0058). A Rerun
 /// advances it by birthing rows at `max + 1` in [`rerun_step`].
@@ -323,30 +361,145 @@ impl<'a> Scheduler<'a> {
                 }
                 Ok(Some(handle))
             }
-            Err(_) if now.0 - created_at.0 > self.cfg.service_ready_timeout_ms => {
-                // Launch kept erroring past the readiness budget → fail-closed,
-                // unified with the readiness-timeout path (git-bug 6825830).
-                self.db
-                    .set_run_service(
-                        self.leader.as_ref(),
-                        run,
-                        take,
-                        &svc.name,
-                        crate::ServiceStatus::Failed,
-                        None,
-                    )
-                    .await?;
+            // A refusal comes from the backend's own checks (on k8s, the
+            // operator's placement layers are ones a service Pod may not
+            // take, or Scarab's `scarab-step-pods` admission policy denied
+            // the Pod) and is permanent until someone acts, as for a Step:
+            // the service fails now, with the reason, rather than at the
+            // readiness deadline. Any other error, another admission
+            // policy's denial included, is retried until that deadline.
+            Err(ExecError::Refused(why)) => {
+                self.fail_service(
+                    run,
+                    take,
+                    &svc.name,
+                    &format!("its launch was refused: {why}"),
+                    None,
+                )
+                .await?;
                 Ok(None)
             }
-            Err(_) => {
+            Err(e) if now.0 - created_at.0 > self.cfg.service_ready_timeout_ms => {
+                // Launch kept erroring past the readiness budget → fail-closed,
+                // unified with the readiness-timeout path (git-bug 6825830).
+                // The error is the cluster's own text, which can name other
+                // objects and nodes: the server log keeps it, the journal
+                // the Run's author reads does not.
+                self.fail_service(
+                    run,
+                    take,
+                    &svc.name,
+                    &format!(
+                        "its launch kept failing for {} s; the server log has the error",
+                        self.cfg.service_ready_timeout_ms / 1000
+                    ),
+                    Some(&e),
+                )
+                .await?;
+                Ok(None)
+            }
+            Err(e) => {
                 // Within the startup window: swallow and retry next tick. The
                 // durable `Starting` row (its `created_at` already ticking) is
                 // left untouched so the next tick's `Starting` arm relaunches it.
-                // No engine log: this pure domain crate surfaces the transient
-                // launch retry only through the service STATUS (`Starting`), the
-                // same way slice-3 surfaces readiness-timeout / mid-run-death —
-                // status only, never an engine-side log line.
+                // Each try logs at debug; the WARN comes once, when the
+                // deadline fails the service (git-bug 0f1ebb2).
+                tracing::debug!(
+                    run = %run.0,
+                    take,
+                    service = %svc.name,
+                    error = %e,
+                    "shared service launch failed; retried until its readiness deadline"
+                );
                 Ok(None)
+            }
+        }
+    }
+
+    /// Mark the shared service `{run, take, name}` `Failed`, journal why,
+    /// and log it at WARN (git-bug 0f1ebb2). The service row has no reason
+    /// of its own: the journalled [`SHARED_SERVICE_FAILED`] event is where
+    /// `admit` reads it for the failure of each Step that uses the service,
+    /// which the author reads, and the log line is where an operator does.
+    /// `error`, the backend's error text, goes on the log line only.
+    async fn fail_service(
+        &self,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        why: &str,
+        error: Option<&ExecError>,
+    ) -> Result<(), SchedulerError> {
+        self.db
+            .set_run_service(
+                self.leader.as_ref(),
+                run,
+                take,
+                name,
+                crate::ServiceStatus::Failed,
+                None,
+            )
+            .await?;
+        tracing::warn!(
+            run = %run.0,
+            take,
+            service = %name,
+            reason = %why,
+            error = error.map(tracing::field::display),
+            "shared service failed; the Steps that use it fail"
+        );
+        // Best effort: the row is `Failed` already, and no later tick comes
+        // back here. Without the entry (an append error, a crash between the
+        // writes) the Steps fail with "never became ready", as before.
+        let now = self.clock.now().await;
+        let journalled = self
+            .append(
+                run,
+                EventPayload::Raw(serde_json::json!({
+                    "event": SHARED_SERVICE_FAILED,
+                    "take": take,
+                    "service": name,
+                    "reason": journalled_reason(why),
+                })),
+                now,
+            )
+            .await;
+        if let Err(e) = journalled {
+            tracing::warn!(
+                run = %run.0,
+                take,
+                service = %name,
+                error = %e,
+                "shared service failure not journalled; the Steps that use it fail without \
+                 its reason"
+            );
+        }
+        Ok(())
+    }
+
+    /// What the backend reports about the unit behind `handle` that keeps
+    /// it from running (a Pod the scheduler cannot place, an image it
+    /// cannot pull), for a failed service's reason. A service handle
+    /// names its unit as a step handle does, so
+    /// [`Executor::infra_condition`] reads it. Best effort: no condition
+    /// says so, and an error that it could not be read, with the error
+    /// logged at WARN and kept out of the reason, as a launch error is.
+    async fn service_condition(&self, handle: &ExecHandle) -> String {
+        match self.executor.infra_condition(handle).await {
+            Ok(Some(c)) => match c.message {
+                Some(m) => format!("{}: {m}", c.reason),
+                None => c.reason,
+            },
+            Ok(None) => "the backend reports nothing keeping it from running (its readiness probe \
+                 did not pass, or its unit is gone)"
+                .to_string(),
+            Err(e) => {
+                tracing::warn!(
+                    unit = %handle.0,
+                    error = %e,
+                    "shared service condition could not be read"
+                );
+                "its condition could not be read; the server log has the error".to_string()
             }
         }
     }
@@ -384,6 +537,17 @@ impl<'a> Scheduler<'a> {
         // only while the Run is still as this read it: the Takes retired are
         // the ones it had then, never one a Rerun births after (9e01721).
         if guard.status.is_terminal() {
+            // Reached when the Run ended after this tick read the active
+            // set, which lists no ended Run. The process that ended it runs
+            // `after_run_ended`, which logs the teardown, and nothing here
+            // tells whether it has: `retire_run_services` answers the same
+            // either way (the ending's commit already marked the rows), and
+            // a unit `after_run_ended` deleted may still be terminating. So
+            // this try logs nothing, and an ending is not logged twice.
+            // After a crash between the ending's commit and
+            // `after_run_ended`, the teardown is this try or the
+            // `CANCEL_SERVICES` drain's, and neither logs it at INFO: the
+            // drain logs a failed try at WARN.
             if let Some(through) = self.db.retire_run_services(run, &guard).await? {
                 self.teardown_service_units(run, through).await?;
             }
@@ -401,8 +565,10 @@ impl<'a> Scheduler<'a> {
         // Step is gone (git-bug 4f40f09).
         for r in &rows {
             if r.take < take && !r.status.is_terminal() {
+                let mut held = false;
                 if let Some(h) = self.service_unit(run, r) {
                     if !self.executor.teardown_service(&h).await? {
+                        held = true;
                         self.db
                             .enqueue_outbox(&service_unit_teardown_intent(
                                 run, r.take, &r.name, now,
@@ -420,6 +586,24 @@ impl<'a> Scheduler<'a> {
                         None,
                     )
                     .await?;
+                // One line per unit, with what this pass did to it.
+                if held {
+                    tracing::info!(
+                        run = %run.0,
+                        take = r.take,
+                        service = %r.name,
+                        "shared service retired: a Rerun started Take {take}; its Pod is \
+                         deleted and its Service kept while a Step that uses it may still \
+                         run, and removed after"
+                    );
+                } else {
+                    tracing::info!(
+                        run = %run.0,
+                        take = r.take,
+                        service = %r.name,
+                        "shared service torn down: a Rerun started Take {take}"
+                    );
+                }
             }
         }
 
@@ -497,16 +681,14 @@ impl<'a> Scheduler<'a> {
                         // bound on that retry, no separate counter. Exhausted → the
                         // service Failed; its opt-in steps then fail with an
                         // unbound-dependency diagnostic in `admit`, failing the Run.
-                        self.db
-                            .set_run_service(
-                                self.leader.as_ref(),
-                                run,
-                                take,
-                                &svc.name,
-                                crate::ServiceStatus::Failed,
-                                None,
-                            )
-                            .await?;
+                        // A Pod that never scheduled fails here too: its
+                        // condition says so.
+                        let why = format!(
+                            "not ready within {} s: {}",
+                            self.cfg.service_ready_timeout_ms / 1000,
+                            self.service_condition(&handle).await
+                        );
+                        self.fail_service(run, take, &svc.name, &why, None).await?;
                     }
                 }
                 Some(r)
@@ -526,17 +708,13 @@ impl<'a> Scheduler<'a> {
                     // a fresh instance, which *is* a human Rerun (ADR-0056), never
                     // an engine auto-rerun.
                     if let Some(h) = &r.handle {
-                        if !self.executor.service_ready(&ExecHandle(h.clone())).await? {
-                            self.db
-                                .set_run_service(
-                                    self.leader.as_ref(),
-                                    run,
-                                    take,
-                                    &svc.name,
-                                    crate::ServiceStatus::Failed,
-                                    None,
-                                )
-                                .await?;
+                        let h = ExecHandle(h.clone());
+                        if !self.executor.service_ready(&h).await? {
+                            let why = format!(
+                                "it stopped being ready after it was ready: {}",
+                                self.service_condition(&h).await
+                            );
+                            self.fail_service(run, take, &svc.name, &why, None).await?;
                         }
                     }
                 }
@@ -564,21 +742,30 @@ impl<'a> Scheduler<'a> {
     /// `through` (ADR-0058), whatever its row says: a Run's ending marks
     /// the rows `TornDown` in its own commit, before the units are gone.
     /// Idempotent (teardown_service is). A later Take, a Rerun's, is never
-    /// touched.
+    /// touched. Returns `None` when the Run has no service of those Takes
+    /// (a cancel writes `through` whether or not any was born), else the
+    /// services whose Service a Step may still reach was kept
+    /// (`teardown_service` answered `false`), which the Run's
+    /// [`CANCEL_SERVICES`] intent removes later. Logs nothing: the caller
+    /// that ended the Run logs once.
     pub(super) async fn teardown_service_units(
         &self,
         run: &RunId,
         through: i64,
-    ) -> Result<(), SchedulerError> {
+    ) -> Result<Option<Vec<String>>, SchedulerError> {
+        let mut held = None;
         for r in self.db.run_services(run).await? {
             if r.take > through {
                 continue;
             }
+            let held = held.get_or_insert_with(Vec::new);
             if let Some(h) = self.service_unit(run, &r) {
-                self.executor.teardown_service(&h).await?;
+                if !self.executor.teardown_service(&h).await? {
+                    held.push(format!("`{}` (Take {})", r.name, r.take));
+                }
             }
         }
-        Ok(())
+        Ok(held)
     }
 
     /// What follows a won commit that ended `run`: tear down its services'
@@ -590,14 +777,103 @@ impl<'a> Scheduler<'a> {
     pub(super) async fn after_run_ended(
         &self,
         run: &RunId,
+        ended: RunStatus,
         services_through: Option<i64>,
     ) -> Result<(), SchedulerError> {
+        // The one line for the ending's teardown, after it was tried: the
+        // drain retries what is left, and logs at debug while a Service is
+        // kept and at WARN when a try fails.
         if let Some(through) = services_through {
-            let _ = self.teardown_service_units(run, through).await;
+            match self.teardown_service_units(run, through).await {
+                Ok(None) => {}
+                Ok(Some(held)) if held.is_empty() => tracing::info!(
+                    run = %run.0,
+                    "shared services torn down: the Run ended {ended:?}"
+                ),
+                Ok(Some(held)) => tracing::info!(
+                    run = %run.0,
+                    held = %held.join(", "),
+                    "shared services torn down: the Run ended {ended:?}; the Services of the \
+                     held ones are kept while a Step that uses them may still run, and removed \
+                     after"
+                ),
+                Err(e) => tracing::warn!(
+                    run = %run.0,
+                    error = %e,
+                    "shared services teardown failed after the Run ended {ended:?}; retried"
+                ),
+            }
         }
         if let Some((group, _)) = self.db.run_concurrency(run).await? {
             self.db.release_slot(&group, run).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{journalled_reason, shared_service_failures, SHARED_SERVICE_FAILED};
+    use crate::{EventKind, EventPayload, RunId, Timestamp};
+
+    fn failed(take: i64, service: &str, reason: &str) -> EventKind {
+        EventKind {
+            version: 1,
+            run: RunId("run-1".into()),
+            kind: EventPayload::Raw(serde_json::json!({
+                "event": SHARED_SERVICE_FAILED,
+                "take": take,
+                "service": service,
+                "reason": reason,
+            })),
+            at: Timestamp(0),
+        }
+    }
+
+    /// A Rerun's Take reads only its own service failures: the earlier
+    /// Take's `db` failed, and the newer Take's `db`, failed with no entry
+    /// journalled, has no reason (its Steps say "never became ready"); an
+    /// earlier Take's entry journalled after the newer Take's does not
+    /// replace it.
+    /// Kills: a Step of the newer Take whose failure gives the earlier
+    /// Take's reason.
+    #[test]
+    fn a_take_reads_only_its_own_service_failures() {
+        let older = failed(1, "db", "its launch was refused: Take 1");
+        assert!(shared_service_failures(std::slice::from_ref(&older), 2).is_empty());
+        let events = [
+            older.clone(),
+            failed(2, "db", "not ready within 300 s: Take 2"),
+            failed(1, "db", "its launch was refused: Take 1, again"),
+        ];
+        let newer = shared_service_failures(&events, 2);
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer["db"], "not ready within 300 s: Take 2");
+        assert_eq!(
+            shared_service_failures(&events, 1)["db"],
+            "its launch was refused: Take 1, again"
+        );
+    }
+
+    /// The journal keeps at most 1 KB of a failure reason, cut on a char
+    /// boundary: a reason whose 1024th byte is inside a character keeps
+    /// the characters before it.
+    /// Kills: a cut at byte 1024 that panics inside a multibyte character.
+    #[test]
+    fn a_journalled_reason_is_cut_to_1_kb_on_a_char_boundary() {
+        let short = "not ready within 300 s: Unschedulable";
+        assert_eq!(journalled_reason(short), short);
+        // 1023 ASCII bytes, then 'é' (2 bytes) straddles byte 1024.
+        let reason = format!("{}é and more", "a".repeat(1023));
+        assert!(!reason.is_char_boundary(1024));
+        let cut = journalled_reason(&reason);
+        assert_eq!(cut.len(), 1023);
+        assert_eq!(cut, "a".repeat(1023));
+        // A 3-byte character at bytes 1022..1025 is dropped whole.
+        let reason = format!("{}€", "a".repeat(1022));
+        assert_eq!(journalled_reason(&reason), "a".repeat(1022));
+        // Exactly 1 KB of 2-byte characters is kept whole.
+        let reason = "é".repeat(512);
+        assert_eq!(journalled_reason(&reason), reason);
     }
 }

@@ -1,6 +1,11 @@
 //! Applying the placement layers (baseline, profiles, the step's `k8s_overlay`)
 //! onto the Pod Scarab built, and refusing a layer that would change what
-//! Scarab owns.
+//! Scarab owns. A shared service's Pod gets the operator's layers through
+//! [`service`].
+
+mod service;
+
+pub(crate) use service::apply_service_placement;
 
 use crate::author_overlay::{self, author_overlay_refusals, AuthorOverlayConfig};
 use crate::names::{
@@ -15,7 +20,8 @@ use scarab_engine::{ExecError, StepSpec};
 
 /// Apply the operator placement config + the step's requested placement to a
 /// freshly built Pod (ADR-0055). Layer order (later wins): **baseline** → each
-/// named **PlacementProfile** (in listed order) → the governed **`k8s_overlay`**.
+/// named **PlacementProfile** (in listed order; the `default: true` profile
+/// when the step names none) → the governed **`k8s_overlay`**.
 /// Container resources are applied to the step container from the step's
 /// `resources`, falling back per-field to the baseline default. Each layer is
 /// strategic-merged onto the Pod in turn (see [`strategic_merge`]): objects merge,
@@ -67,7 +73,18 @@ pub(crate) fn apply_placement(
     if let Some(base) = &placement.baseline {
         layers.push(("the placement baseline".to_string(), base, false));
     }
-    for name in &spec.placement_profiles {
+    // A Step that names no profile gets the operator's `default: true`
+    // profile, if there is one (ADR-0055 §C).
+    let named: Vec<&str> = if spec.placement_profiles.is_empty() {
+        placement
+            .default_profile()
+            .map(|p| p.name.as_str())
+            .into_iter()
+            .collect()
+    } else {
+        spec.placement_profiles.iter().map(String::as_str).collect()
+    };
+    for name in named {
         // Not the author's fault once Run creation checked the name: the
         // operator removed the profile after the Run was created, or two
         // replicas hold different config during a roll, which a retry covers.
@@ -1677,5 +1694,46 @@ mod tests {
         );
         assert_eq!(placed(&[], &host_network), None);
         assert_eq!(placed(&["db"], &PlacementConfig::default()), None);
+    }
+
+    /// A Step that names no placement profile gets the operator's
+    /// `default: true` profile after the baseline (ADR-0055 §C); a Step
+    /// that names profiles gets those and not the default.
+    /// Kills: the `default` flag read by nothing, so a Step with no
+    /// `placement_profiles` landed on the baseline only.
+    #[test]
+    fn a_step_that_names_no_profile_gets_the_default_profile() {
+        let profile = |name: &str, default: bool, selector: serde_json::Value| {
+            scarab_pipeline::PlacementProfile {
+                name: name.into(),
+                default,
+                k8s: Some(serde_json::json!({"spec": {"nodeSelector": selector}})),
+                registry_auth_only: false,
+            }
+        };
+        let placement = PlacementConfig {
+            baseline: Some(serde_json::json!({"spec": {"nodeSelector": {"workload-type": "ci"}}})),
+            profiles: vec![
+                profile(
+                    "amd64",
+                    true,
+                    serde_json::json!({"kubernetes.io/arch": "amd64"}),
+                ),
+                profile("gpu", false, serde_json::json!({"gpu": "a100"})),
+            ],
+            ..Default::default()
+        };
+        let selector = |profiles: &[&str]| {
+            let mut spec = busybox();
+            spec.placement_profiles = profiles.iter().map(|p| p.to_string()).collect();
+            let pod = apply_placement(pod_for(&spec), "build", &spec, &placement).expect("placed");
+            pod.spec.unwrap().node_selector.unwrap_or_default()
+        };
+        let default = selector(&[]);
+        assert_eq!(default["workload-type"], "ci");
+        assert_eq!(default["kubernetes.io/arch"], "amd64");
+        let named = selector(&["gpu"]);
+        assert_eq!(named["gpu"], "a100");
+        assert!(!named.contains_key("kubernetes.io/arch"), "{named:?}");
     }
 }

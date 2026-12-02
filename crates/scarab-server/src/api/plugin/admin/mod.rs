@@ -529,7 +529,7 @@ async fn set_state(
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
     if state == InstallationState::Killed {
-        tracing::warn!(
+        tracing::info!(
             org,
             installation = name,
             by,
@@ -857,7 +857,7 @@ pub(crate) async fn upgrade_plugin(
     // is new code, and a new manifest can drop or narrow the operations a
     // handle was minted for.
     delete_delegated_caller_handles(&st, &current.id, "upgraded").await;
-    tracing::warn!(
+    tracing::info!(
         org,
         installation = name,
         by,
@@ -1171,7 +1171,9 @@ pub(crate) async fn put_plugin_connection(
         delete_connection_credential(&st, &previous).await;
     }
     // The destination is part of the authority: who aimed it where is the
-    // audit line worth keeping.
+    // audit line worth keeping. WARN, not INFO: the row keeps only the
+    // current binding's `updated_by`, so this line is the only record of an
+    // earlier binding, and must survive `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,
@@ -1219,6 +1221,8 @@ pub(crate) async fn delete_plugin_connection(
         .map_err(plugin_store_api_error)?
         .ok_or(ApiError::NotFound)?;
     delete_connection_credential(&st, &removed.credential_ref).await;
+    // WARN: the row is gone, so this line is the only record of who unbound
+    // it, and must survive `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,

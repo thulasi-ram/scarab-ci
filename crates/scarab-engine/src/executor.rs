@@ -410,6 +410,12 @@ pub trait Executor: Send + Sync {
     /// never from a newer one, and never from another Run. The default **rejects** — a backend
     /// without cross-Pod networking (the host-process local executor) cannot run
     /// a shared service, mirroring how it rejects `clone`/`build`.
+    ///
+    /// [`ExecError::Refused`] says no retry changes the answer (a policy
+    /// denies the unit, or the operator's config gives it something a
+    /// service may not have): the scheduler fails the service at once with
+    /// the reason. Any other error is retried until the service's readiness
+    /// deadline.
     async fn launch_service(
         &self,
         _run: &RunId,

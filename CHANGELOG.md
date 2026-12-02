@@ -18,6 +18,80 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A step that names no placement profile gets the profile marked `default: true`.** The
+  `default` flag was read by nothing, so such a step got the baseline only, though the docs and
+  ADR-0055 say it lands on the default profile. It now gets the baseline and then that profile,
+  and so does a shared service's Pod. Like the baseline, it reaches every step that names no
+  profile, fork pull request and library steps included, with whatever ServiceAccount it sets
+  (a shared service's Pod does not get the ServiceAccount). If your placement config marks a
+  profile `default: true`, check before you upgrade that every such step, and every shared
+  service, should run with it. When more than one profile is marked, only the first applies, and the
+  server warns about it when it loads the config. The server also warns when the default profile
+  sets `serviceAccountName`, `serviceAccount` or `automountServiceAccountToken: true`. See
+  [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
+- **The placement baseline and the default profile reach shared service Pods.** The baseline
+  reached step Pods only, and the default profile reached no Pod (see the Bug Fixes entry for
+  a61acc9). A baseline or default profile that sets
+  `hostNetwork: true` now fails every shared service: the service's launch is refused, and each
+  step that uses it fails. A Pod-level `securityContext.runAsUser` in the baseline or default
+  profile now applies to a shared service that sets neither `run_as_user` nor `run_as_root`, in
+  place of the user its image names, so an image that must start as its own user may fail to
+  start. Check both before you upgrade.
+
+### Bug Fixes
+
+- **A shared service's Pod gets the operator's placement and default resources.** The service
+  Pod was created without them, so on a cluster whose nodes are all tainted it stayed Pending
+  until the service failed (a61acc9). It now gets the baseline's and the default profile's
+  tolerations, node selector, affinity, labels, annotations and the rest of the Pod-level
+  fields, as a step Pod does. The operator's `default_resources` become the `service`
+  container's requests, with no limits, so a database that needs more memory than a step's
+  default is not OOM-killed; a cluster policy that requires limits still refuses service Pods,
+  as it did in 0.11.0. The service Pod does not get the layers' ServiceAccount: the service
+  image runs under the namespace's `default` ServiceAccount, so it does not get a cloud role
+  through it, and an image pull secret attached to the baseline's ServiceAccount is not used
+  for the service image; put it in the baseline's `imagePullSecrets`. It keeps its
+  `restartPolicy: Always`, and does not get the layers' `activeDeadlineSeconds`,
+  `readinessGates`, or a `scarab.io/` label it was not built with. A baseline or default profile
+  that changes the service Pod's name or its own labels, or sets `hostNetwork: true`, refuses
+  the launch: the service fails at once, and each step that uses it fails with the reason. See
+  [Placement & resources](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#placement--resources).
+- **A step whose shared service failed says why.** The step failed with "shared service(s)
+  `db` never became ready" whatever the cause. It now names the cause, as the Run page's
+  Activity shows it: not ready within the deadline (with what the cluster reports, such as
+  `Unschedulable` and the scheduler's message), a launch that was refused (with the reason) or
+  kept failing (the error itself is in the server log only), or a service that stopped being
+  ready.
+- **A shared service that fails, and the teardown of a Run's services, are logged.** A service
+  whose Pod stayed Pending failed at its readiness deadline and its Pod, Service and NetworkPolicy
+  were deleted with no line in the server log (0f1ebb2). The server now logs at WARN, with the
+  Run, the Take and the service, when a service fails and why. When a Run ends it logs one INFO
+  line for its services' teardown, with the Run's status, naming the services whose Service is
+  kept while a Step that uses it may still run. When a Rerun starts a new Take it logs one INFO
+  line per service of the earlier Take. It logs WARN when a teardown fails or is abandoned. A
+  launch refused by Scarab's own checks (the `scarab-step-pods` admission policy, or placement
+  layers a service Pod may not take) now fails the service at once instead of at the readiness
+  deadline. A denial by any other admission policy is retried until the readiness deadline, as
+  before.
+- **The server log names why a pushed pipeline file does not compile.** The line read only
+  `no pipeline run: a pipeline file does not compile` (2233e9c). It now carries the file's
+  compile errors, one line per file, each cut to 2 KB, for at most 10 files and one more line
+  counting the rest. Each line names the commit (`sha`: a push's pushed head, a pull request's
+  head), the one the `failure` check is posted on. The author sees every error, as before, in the refused Run on the
+  repository's Runs page and in the `failure` check on the commit, which links to that page.
+- **Two log lines say what happened instead of warning.** The line each step Pod with inputs
+  logged at WARN about the workspace fetcher is now at DEBUG: it is normal operation. A log read
+  on a node whose kubelet has no serving certificate yet (a node created seconds before, where
+  the API server answers 500 with `remote error: tls: internal error`) now logs "the node's
+  kubelet is not serving yet; retrying" with the kubelet's address, in place of "read failed".
+  The kube client's own ERROR line for that 500 is still logged.
+- **A plugin upgrade and the kill switch are logged at INFO.** They were logged at WARN, though
+  each is an org admin's action and not a fault, and the installation keeps who did it. Binding
+  and unbinding a plugin connection stay at WARN: the log line is the only record of an earlier
+  binding and of an unbinding.
+
 ## [0.11.0] - 2026-12-02
 
 ### Breaking changes

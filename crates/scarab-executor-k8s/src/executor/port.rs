@@ -11,7 +11,9 @@ use crate::names::{
     ANNOTATION_CACHE_ROOTS, ANNOTATION_WS_IDENTITY, ANNOTATION_WS_ROOT, SERVICE_POD_CONTAINER,
     STEP_CONTAINER, WORKSPACE_EGRESS_CONTAINER,
 };
-use crate::overlay::{apply_placement, host_network_refusal, PlacementError};
+use crate::overlay::{
+    apply_placement, apply_service_placement, host_network_refusal, PlacementError,
+};
 use crate::pod::build_pod;
 use crate::pod::services::{
     build_network_policy, build_service, build_service_pod, consumers_of_service_selector,
@@ -914,18 +916,26 @@ impl Executor for K8sExecutor {
         name: &str,
         spec: &scarab_pipeline::ServiceSpec,
     ) -> Result<ExecHandle, ExecError> {
-        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
-        let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
-        let services: Api<Service> = Api::namespaced(client.clone(), &self.namespace);
-        let netpols: Api<NetworkPolicy> = Api::namespaced(client, &self.namespace);
-
         // Take-scope the Pod, Service and NetworkPolicy so a Rerun's fresh Take
         // never collides with the prior (still-terminating) Take in this
         // single-namespace executor (see `service_resource_name`), and a Step
         // of the prior Take never reaches the fresh Take's instance (git-bug
         // 4f40f09). All three have one name, the handle.
-        let pod = build_service_pod(&run.0, name, take, &self.namespace, spec);
+        // The operator's placement baseline, default profile and default
+        // resources, as a step Pod gets them (git-bug a61acc9). A layer the
+        // service Pod may not take is the operator's config, which no retry
+        // changes: the service's `Refused`, which fails it at once with the
+        // reason.
+        let pod = apply_service_placement(
+            build_service_pod(&run.0, name, take, &self.namespace, spec),
+            &self.placement,
+        )
+        .map_err(|e| ExecError::Refused(e.to_string()))?;
         let handle = pod.metadata.name.clone().unwrap_or_default();
+        let client = self.client.clone().ok_or(ExecError::Unavailable)?;
+        let pods: Api<Pod> = Api::namespaced(client.clone(), &self.namespace);
+        let services: Api<Service> = Api::namespaced(client.clone(), &self.namespace);
+        let netpols: Api<NetworkPolicy> = Api::namespaced(client, &self.namespace);
         // A denial by the step Pod admission policy is the service's
         // `Refused`, with the policy's reason (git-bug 07f0de3).
         let created = pods.create(&PostParams::default(), &pod).await;
@@ -1297,5 +1307,34 @@ mod tests {
         assert!(host_aliases_hold(&launched, Some(&[alias("10.0.0.1")])));
         assert!(!host_aliases_hold(&launched, Some(&[alias("10.0.0.2")])));
         assert!(!host_aliases_hold(&launched, None));
+    }
+
+    /// A shared service's launch places its Pod before it reaches the
+    /// cluster, and a baseline the service Pod may not take refuses the
+    /// launch with the reason, which fails the service at once. This
+    /// executor has no client, so a launch that skipped the placement
+    /// would answer `Unavailable`.
+    /// Kills: a service Pod created without the operator's placement
+    /// (git-bug a61acc9).
+    #[tokio::test]
+    async fn a_service_launch_applies_the_placement_baseline() {
+        use scarab_engine::{ExecError, Executor, RunId};
+        let placement: crate::PlacementConfig = serde_json::from_value(serde_json::json!({
+            "baseline": {"metadata": {"labels": {"scarab.io/run": "another-run"}}}
+        }))
+        .expect("placement");
+        let executor = K8sExecutor::new("ns").with_placement(placement);
+        let service = scarab_pipeline::ServiceSpec {
+            image: "postgres:16".into(),
+            ports: vec![5432],
+            ..Default::default()
+        };
+        match executor
+            .launch_service(&RunId("run-1".into()), 1, "db", &service)
+            .await
+        {
+            Err(ExecError::Refused(m)) => assert!(m.contains("`scarab.io/run`"), "{m}"),
+            other => panic!("expected the placement's refusal: {other:?}"),
+        }
     }
 }

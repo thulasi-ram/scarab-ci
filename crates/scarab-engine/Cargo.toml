@@ -18,3 +18,8 @@ scarab-pipeline = { workspace = true }
 sha2 = { workspace = true }
 # A ledger generation carries value bytes as base64 in JSON.
 base64 = { workspace = true }
+# A no-op facade without a subscriber, which the server installs
+# (ADR-0031's amendment): a shared service that fails, and a teardown of
+# a Run's services, change only rows the operator does not read, so the
+# log line is where the cause shows (git-bug 0f1ebb2).
+tracing = { workspace = true }

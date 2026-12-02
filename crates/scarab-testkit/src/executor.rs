@@ -80,6 +80,10 @@ struct FakeExecState {
     /// (ADR-0058 launch-error bound, git-bug 6825830). `u32::MAX` models a
     /// poison launch that never recovers; a small N models a transient blip.
     service_launch_failures: u32,
+    /// The reason every `launch_service` call is refused with
+    /// (`ExecError::Refused`), when set: a policy that denies the service's
+    /// unit, which no retry changes.
+    service_launch_refusal: Option<String>,
     /// Service handles whose readiness probe should return `Err` — drives a
     /// `reconcile_services` error that is NOT a launch error, for the per-run
     /// tick-isolation test (git-bug 6825830).
@@ -409,6 +413,13 @@ impl FakeExecutor {
     /// transient/since-fixed error that recovers on a later tick.
     pub fn fail_service_launches(&self, n: u32) {
         self.inner.lock().unwrap().service_launch_failures = n;
+    }
+
+    /// Refuse every `launch_service` call with `why`
+    /// (`ExecError::Refused`), as a policy that denies the service's unit
+    /// does.
+    pub fn refuse_service_launches(&self, why: &str) {
+        self.inner.lock().unwrap().service_launch_refusal = Some(why.to_string());
     }
 
     /// Make `service_ready` for `handle` return `Err` — a non-launch
@@ -753,6 +764,9 @@ impl Executor for FakeExecutor {
         // Scripted launch failure (git-bug 6825830): consume one budgeted failure
         // and reject *before* recording the launch, so a failed launch never
         // counts as one and the launch-error bound path is exercised.
+        if let Some(why) = &st.service_launch_refusal {
+            return Err(ExecError::Refused(why.clone()));
+        }
         if st.service_launch_failures > 0 {
             st.service_launch_failures = st.service_launch_failures.saturating_sub(1);
             return Err(ExecError::Launch(format!(

@@ -2,7 +2,7 @@
 //! claiming ready steps with a launch intent.
 
 use super::gates::{only_gate_waits, ForkGates, ForkHold, GateHolds};
-use super::services::current_service_take;
+use super::services::{current_service_take, shared_service_failures};
 use super::*;
 
 impl<'a> Scheduler<'a> {
@@ -206,6 +206,10 @@ impl<'a> Scheduler<'a> {
             .filter(|r| r.take == svc_take)
             .map(|r| (r.name.as_str(), r.status))
             .collect();
+        // Why each failed service of this Take failed, read from the journal
+        // the first time a Step fails on one, and at most once per pass.
+        let mut service_failures: Option<BTreeMap<String, String>> = None;
+        let no_failures = BTreeMap::new();
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -256,7 +260,33 @@ impl<'a> Scheduler<'a> {
                     if !failed.is_empty() || !torn_down.is_empty() {
                         let mut why = Vec::new();
                         if !failed.is_empty() {
-                            why.push(format!("shared service(s) {failed} never became ready"));
+                            // Each failed service with the reason its failure
+                            // journalled, read on a failing move only.
+                            if service_failures.is_none() {
+                                service_failures = Some(shared_service_failures(
+                                    &self.db.events(run).await?,
+                                    svc_take,
+                                ));
+                            }
+                            let reasons = service_failures.as_ref().unwrap_or(&no_failures);
+                            let mut unknown = Vec::new();
+                            for n in uses.iter().filter(|n| {
+                                service_status.get(n.as_str())
+                                    == Some(&crate::ServiceStatus::Failed)
+                            }) {
+                                match reasons.get(n) {
+                                    Some(r) => {
+                                        why.push(format!("shared service `{n}` failed: {r}"))
+                                    }
+                                    None => unknown.push(format!("`{n}`")),
+                                }
+                            }
+                            if !unknown.is_empty() {
+                                why.push(format!(
+                                    "shared service(s) {} never became ready",
+                                    unknown.join(", ")
+                                ));
+                            }
                         }
                         if !torn_down.is_empty() {
                             why.push(format!(

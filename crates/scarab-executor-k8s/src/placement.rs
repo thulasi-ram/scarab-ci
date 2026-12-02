@@ -56,11 +56,61 @@ impl PlacementConfig {
 
     /// What the server warns about when it loads the config: an
     /// `author_overlay` entry that covers reserved keys (it has no effect),
-    /// and `default_resources` that sets one axis only.
+    /// `default_resources` that sets one axis only, more than one
+    /// `default: true` profile (only the first is applied), and a default
+    /// profile that sets a ServiceAccount or mounts its token (every Step
+    /// that names no profile gets it, a fork pull request's included).
     pub fn warnings(&self) -> Vec<String> {
         let mut out = self.author_overlay.warnings();
         out.extend(self.resource_warnings());
+        let defaults: Vec<&str> = self
+            .profiles
+            .iter()
+            .filter(|p| p.default)
+            .map(|p| p.name.as_str())
+            .collect();
+        if defaults.len() > 1 {
+            out.push(format!(
+                "placement config: profiles {} are all marked `default: true`; a Step that \
+                 names no profile, and a shared service's Pod, get only the first, `{}`",
+                defaults
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                defaults[0]
+            ));
+        }
+        out.extend(self.default_profile_identity_warning());
         out
+    }
+
+    /// The warning for a `default: true` profile that sets
+    /// `serviceAccountName`, `serviceAccount` or
+    /// `automountServiceAccountToken: true`: it reaches every Step that
+    /// names no profile, a fork pull request's Steps included, with that
+    /// identity. A shared service's Pod does not get these fields.
+    fn default_profile_identity_warning(&self) -> Option<String> {
+        let profile = self.default_profile()?;
+        let spec = profile.k8s.as_ref()?.get("spec")?;
+        let mut set: Vec<&str> = ["serviceAccountName", "serviceAccount"]
+            .into_iter()
+            .filter(|k| spec.get(*k).is_some_and(|v| !v.is_null()))
+            .collect();
+        if spec.get("automountServiceAccountToken") == Some(&serde_json::Value::Bool(true)) {
+            set.push("automountServiceAccountToken: true");
+        }
+        (!set.is_empty()).then(|| {
+            format!(
+                "placement config: the default profile `{}` sets {}; it applies to every step \
+                 that names no placement profile, fork pull requests' steps included",
+                profile.name,
+                set.iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
     }
 
     /// `memory_mib` becomes both the memory request and the memory limit, so
@@ -119,6 +169,16 @@ impl PlacementConfig {
             "step `{step}` names placement profile `{name}`, which is not in the operator's \
              placement config"
         )
+    }
+
+    /// The profile a Step that names none gets (ADR-0055 §B), and a shared
+    /// service's Pod (git-bug a61acc9, [`apply_service_placement`]): the
+    /// first profile marked `default: true`. `validate` keeps a
+    /// `registry_auth_only` profile from being it.
+    ///
+    /// [`apply_service_placement`]: crate::overlay::apply_service_placement
+    pub(crate) fn default_profile(&self) -> Option<&scarab_pipeline::PlacementProfile> {
+        scarab_pipeline::default_profile(&self.profiles)
     }
 
     pub(crate) fn profile(&self, name: &str) -> Option<&scarab_pipeline::PlacementProfile> {
@@ -338,6 +398,80 @@ mod tests {
         );
         assert!(with(Some(500), Some(1024)).warnings().is_empty());
         assert!(with(None, None).warnings().is_empty());
+    }
+
+    /// Two `default: true` profiles: the first is applied, and the server
+    /// says so when it loads the config.
+    #[test]
+    fn two_default_profiles_are_warned_about() {
+        let parsed: PlacementConfig = serde_json::from_value(serde_json::json!({
+            "profiles": [
+                { "name": "a", "default": true },
+                { "name": "b", "default": true }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(parsed.default_profile().map(|p| p.name.as_str()), Some("a"));
+        let warnings = parsed.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("only the first, `a`"),
+            "{}",
+            warnings[0]
+        );
+    }
+
+    /// A default profile that sets a ServiceAccount, or mounts its token,
+    /// is warned about: every Step that names no profile gets it, a fork
+    /// pull request's included. A profile that is not the default, and a
+    /// default one that keeps the token unmounted, are not.
+    /// Kills: an operator who gives the default profile a ServiceAccount
+    /// with a cloud role and learns only from the docs that fork pull
+    /// requests' steps run with it.
+    #[test]
+    fn a_default_profile_with_a_service_account_is_warned_about() {
+        let with = |default: bool, spec: serde_json::Value| PlacementConfig {
+            profiles: vec![scarab_pipeline::PlacementProfile {
+                name: "base".into(),
+                default,
+                k8s: Some(serde_json::json!({ "spec": spec })),
+                registry_auth_only: false,
+            }],
+            ..Default::default()
+        };
+        for (spec, names) in [
+            (
+                serde_json::json!({"serviceAccountName": "ci-runner"}),
+                "`serviceAccountName`",
+            ),
+            (
+                serde_json::json!({"serviceAccount": "ci-runner"}),
+                "`serviceAccount`",
+            ),
+            (
+                serde_json::json!({"automountServiceAccountToken": true}),
+                "`automountServiceAccountToken: true`",
+            ),
+        ] {
+            let warnings = with(true, spec.clone()).warnings();
+            assert_eq!(warnings.len(), 1, "{spec}: {warnings:?}");
+            assert!(
+                warnings[0].contains("default profile `base`")
+                    && warnings[0].contains(names)
+                    && warnings[0].contains("fork pull requests' steps included"),
+                "{}",
+                warnings[0]
+            );
+            assert!(with(false, spec).warnings().is_empty());
+        }
+        let quiet = with(
+            true,
+            serde_json::json!({
+                "automountServiceAccountToken": false,
+                "nodeSelector": {"pool": "ci"}
+            }),
+        );
+        assert!(quiet.warnings().is_empty(), "{:?}", quiet.warnings());
     }
 
     /// A profile that carries a registry credential cannot be the default:
