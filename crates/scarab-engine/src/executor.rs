@@ -423,6 +423,16 @@ pub trait Executor: Send + Sync {
         ))
     }
 
+    /// The handle the unit [`launch_service`](Self::launch_service) creates
+    /// for `{run, take, name}` maps to, when the backend derives it from them
+    /// (the k8s executor names the service Pod for them), so a teardown
+    /// reaches a unit whose handle was never recorded: a crash between the
+    /// launch and the handle write (git-bug 7f46a1a). `None` (the default)
+    /// when it does not. A decorator must forward it.
+    fn service_unit_handle(&self, _run: &RunId, _take: i64, _name: &str) -> Option<ExecHandle> {
+        None
+    }
+
     /// Whether the shared-service unit behind `handle` has passed its readiness
     /// probe (ADR-0058) — the scheduler's readiness-gate release signal. Default
     /// `false` (never ready) so a backend that cannot observe it holds opt-in
@@ -439,8 +449,15 @@ pub trait Executor: Send + Sync {
     /// shared DNS name included: a teardown intent is retried until the unit
     /// is gone, so it can run after a Rerun launched the next Take, whose
     /// Steps resolve that name.
-    async fn teardown_service(&self, _handle: &ExecHandle) -> Result<(), ExecError> {
-        Ok(())
+    ///
+    /// `Ok(true)` when nothing of the unit this teardown may remove is left.
+    /// `Ok(false)` when it stopped the service but kept the address Steps
+    /// reach it at, because a Step unit of the Run that uses the service
+    /// may still run and still holds that address: removed, the address
+    /// could be given to another Run's service while that Step can still
+    /// connect to it (git-bug 4f40f09). The caller calls again later.
+    async fn teardown_service(&self, _handle: &ExecHandle) -> Result<bool, ExecError> {
+        Ok(true)
     }
 
     /// Open a best-effort **live tail** of a shared-service unit's stdout/stderr

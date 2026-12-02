@@ -620,6 +620,7 @@ async fn write_run_from_ir(
                 resources: step.resources.clone(),
                 k8s_overlay,
                 oidc_token: None,
+                service_take: None,
                 resolved_secrets: Default::default(),
                 // Sidecar services (ADR-0058) co-locate in this executed step's Pod.
                 services: step.services.clone(),

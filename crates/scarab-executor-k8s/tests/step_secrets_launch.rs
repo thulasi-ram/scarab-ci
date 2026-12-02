@@ -212,6 +212,7 @@ fn spec() -> StepSpec {
             "KUBECONFIG_DATA".into(),
             scarab_pipeline::SecretRef::file_and_env("ARGOCD_AUTH_TOKEN"),
         ],
+        service_take: None,
         resolved_secrets: ResolvedSecrets(vec![
             // Not UTF-8: the Secret must carry the bytes (git-bug c1f61c9).
             (

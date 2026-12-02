@@ -81,7 +81,8 @@ pub enum InterventionWrite {
     /// Move the Run from the guard's status to `to`, with `events` and
     /// `outbox`. Out of a terminal status it opens the next reopen
     /// generation and clears the supersede mark; into a terminal status it
-    /// marks each of the Run's services that is not terminal `TornDown`.
+    /// marks each of the Run's services that is not terminal `TornDown`,
+    /// and writes each of `outbox` as `ending_outbox_message` has it.
     Run {
         to: RunStatus,
         events: Vec<EventKind>,

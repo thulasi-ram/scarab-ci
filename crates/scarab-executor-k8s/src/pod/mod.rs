@@ -17,7 +17,9 @@ use crate::pod::secrets::{
     FORGE_SECRETS_VOLUME, OIDC_TOKEN_KEY, OIDC_TOKEN_MOUNT_PATH, OIDC_TOKEN_VOLUME,
     REGISTRY_AUTH_MOUNT_PATH, REGISTRY_AUTH_VOLUME, SECRETS_DIR_ENV, STEP_SECRETS_VOLUME,
 };
-use crate::pod::services::{service_pinned_gid, service_sidecar, service_uses_label};
+use crate::pod::services::{
+    service_pinned_gid, service_sidecar, service_uses_label, SERVICE_TAKE_LABEL,
+};
 use crate::pod::workspace::{
     workspace_fetch_container, workspace_token_volume, ARTIFACTS_MOUNT_PATH, ARTIFACTS_VOLUME,
     CTL_MOUNT_PATH, CTL_VOLUME, DEFAULT_WSFETCH_IMAGE, RESULTS_MOUNT_PATH, RESULTS_VOLUME,
@@ -397,6 +399,12 @@ pub fn build_pod(
     // `build_network_policy` ingress rule looks for.
     for name in &spec.uses {
         labels.insert(service_uses_label(name), "true".to_string());
+    }
+    // The Take whose Services this Pod's hosts entries name (git-bug
+    // 4f40f09): a Take's service NetworkPolicy admits only that Take's
+    // Steps, and its teardown keeps the Service while one may still run.
+    if let Some(take) = spec.service_take.filter(|_| !spec.uses.is_empty()) {
+        labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
     }
 
     // Egress wiring (ADR-0042): a shared emptyDir + the sidecar as a native

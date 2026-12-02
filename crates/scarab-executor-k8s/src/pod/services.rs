@@ -3,7 +3,7 @@
 
 use super::{env_var, pass_through_k8s_expansion};
 use crate::names::{
-    fnv1a, sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX, SERVICE_POD_CONTAINER,
+    sanitize_dns, sanitize_label, truncate, SERVICE_CONTAINER_PREFIX, SERVICE_POD_CONTAINER,
     VALUE_LEDGER_LABEL,
 };
 use k8s_openapi::api::core::v1::{
@@ -150,84 +150,91 @@ pub(crate) fn service_pinned_gid(svc: &scarab_pipeline::ServiceSpec) -> Option<i
 }
 
 /// The k8s object name for a shared service's Pod / NetworkPolicy in a run's
-/// namespace: `scarab-svc-<name>-<runhash>-t<take>`. Keyed on `{run, name, take}`
-/// — the ADR-0058 instance key. This executor pins ONE fixed namespace for every
-/// Take (not a namespace-per-Take substrate), so a human Rerun advances the Take
-/// while the prior Take's Pod is still terminating in the SAME namespace. A
-/// Take-agnostic name would collide: `pods.create` for the fresh Take would 409
-/// onto the terminating prior Pod, `adopt_conflict` would swallow it, no fresh
-/// Pod would be born, and readiness would never resolve → the service fails-closed
-/// on a Rerun even though it ran fine earlier. Folding the Take in makes each
-/// generation's resources distinct so the races never touch.
+/// namespace: `scarab-svc-<name>-<hash>-t<take>`, the hash the first 64 bits
+/// of SHA-256 over `{run, name, take}` — the ADR-0058 instance key. This
+/// executor pins ONE fixed namespace for every Take (not a namespace-per-Take
+/// substrate), so a human Rerun advances the Take while the prior Take's Pod
+/// is still terminating in the SAME namespace. A Take-agnostic name would
+/// collide: `pods.create` for the fresh Take would 409 onto the terminating
+/// prior Pod, no fresh Pod would be born, and readiness would never resolve.
+/// Folding the Take in makes each generation's resources distinct.
 ///
-/// The `take` is folded into the hash (so distinctness holds for ANY i64) AND a
-/// human-readable `-t<take>` suffix is appended; the whole thing is truncated to
-/// the 63-char DNS-1123 label limit (the hash guarantees uniqueness even if the
-/// suffix is clipped for an absurdly large take). DNS-1123-safe, ≤63 chars.
-fn service_resource_name(run: &str, name: &str, take: i64) -> String {
-    let hash = fnv1a(&format!("{run}\u{0}{take}"));
+/// SHA-256 over all three, not a 32-bit FNV of `{run, take}`: the step
+/// namespace holds every Run's objects, so two Runs whose short hashes met
+/// shared one Pod, and the second Run's teardown deleted the first's
+/// (git-bug ac663bd). A launch that finds an object at the name adopts it
+/// only when its labels say it is the same unit ([`service_unit_adoptable`]).
+///
+/// The hash ends at character 58 at most; the `-t<take>` suffix after it is
+/// for people and for [`take_of_resource_name`], and the 63-char cut of the
+/// DNS-1123 label limit reaches only that suffix, for a Take of four or more
+/// digits. DNS-1123-safe, ≤63 chars.
+pub(crate) fn service_resource_name(run: &str, name: &str, take: i64) -> String {
+    let hash = scarab_storage::sha256_hex(format!("{run}\u{0}{name}\u{0}{take}").as_bytes());
     let slug = truncate(&sanitize_dns(name), 30);
-    truncate(&format!("scarab-svc-{slug}-{hash:08x}-t{take}"), 63)
+    truncate(&format!("scarab-svc-{slug}-{}-t{take}", &hash[..16]), 63)
 }
 
-/// The name of a shared service's k8s Service: `scarab-svc-<name>-<hash>`,
-/// the hash the first 64 bits of SHA-256 over `{run, name}`. The step
-/// namespace holds every Run's objects, so a Service named for the declared service alone (`db`, as an
-/// older binary named it) was one Service for every Run that declared `db`,
-/// and a Step of one Run reached another Run's service (git-bug 4f065ab).
-///
-/// No Take in it: every Take of the Run shares the one Service (its selector
-/// matches every Take's Pod), and a later Take takes it over
-/// ([`service_taken_over`]). Steps do not resolve this name: their Pod maps
-/// the declared name to the Service's address ([`service_host_alias`]).
-///
-/// SHA-256, not FNV: a follow-up Run's id can be predicted before it exists,
-/// and an FNV preimage for a chosen hash is cheap to find with a long service
-/// name, so a pipeline author could name a service to land on another Run's
-/// Service name. A clash fails the launch ([`ServiceClaim::OtherRun`]).
-/// Starts with a letter, as a Service name must; ≤58 chars.
-pub(crate) fn service_object_name(run: &str, name: &str) -> String {
+/// The name a binary between 0.10.0 and per-Take Services gave a shared
+/// service's k8s Service: `scarab-svc-<name>-<hash>`, the hash the first 64
+/// bits of SHA-256 over `{run, name}`, one Service for every Take of the Run
+/// (git-bug 4f065ab). This binary makes none; a Run that binary started may
+/// still have one, which its Steps resolve and its teardown removes.
+fn run_service_name(run: &str, name: &str) -> String {
     let hash = scarab_storage::sha256_hex(format!("{run}\u{0}{name}").as_bytes());
     let slug = truncate(&sanitize_dns(name), 30);
     format!("scarab-svc-{slug}-{}", &hash[..16])
 }
 
-/// The Services a Step of `run` may reach shared service `name` through, in
-/// the order it tries them: the Run-scoped one ([`service_object_name`]),
-/// then the one an older binary named for the declared service, which a Run
-/// that binary started still has. Either counts only when it is the Run's
-/// own ([`service_host_alias`]).
-pub(crate) fn service_object_names(run: &str, name: &str) -> [String; 2] {
-    [service_object_name(run, name), sanitize_dns(name)]
+/// The Services a Step of Take `take` of `run` may reach shared service
+/// `name` through, in the order it tries them: its Take's own
+/// ([`build_service`], named like the service Pod), then the Run-scoped one
+/// ([`run_service_name`]) and the one named for the declared service, which
+/// older binaries made and a Run they started may still have. Each counts
+/// only when it is the Run's own and, when it names a Take, the Step's
+/// ([`service_host_alias`]).
+pub(crate) fn service_object_names(run: &str, name: &str, take: i64) -> [String; 3] {
+    [
+        service_resource_name(run, name, take),
+        run_service_name(run, name),
+        sanitize_dns(name),
+    ]
 }
 
-/// The `/etc/hosts` entry a Step of `run` reaches shared service `name` by,
-/// given `found`, the Services at [`service_object_names`] in that order
-/// (`None` where there is none): the first that is labelled with `run` and
-/// has a ClusterIP. `None` when neither is, and the Step must not start: its
-/// `name` would resolve through cluster DNS, to a Service an older binary
-/// named `name` for another Run, or to nothing.
+/// The `/etc/hosts` entry a Step of Take `take` of `run` reaches shared
+/// service `name` by, given `found`, the Services at
+/// [`service_object_names`] in that order (`None` where there is none): the
+/// first that is labelled with `run`, names no Take or the Step's, and has a
+/// ClusterIP. `None` when none is, and the Step must not start: its `name`
+/// would resolve through cluster DNS, to a Service an older binary named
+/// `name` for another Run, or to nothing.
 ///
 /// The entry names the forms a Step resolved while the Service carried the
 /// declared name: `<name>` and `<name>.<namespace>[.svc[.cluster.local]]`.
 /// The resolver reads `/etc/hosts` before DNS. Tools that query DNS directly
 /// (`nslookup`, `dig`) do not read it.
 ///
-/// While the Run is live the address holds: every Take of the Run shares
-/// the Service and a Take's Steps start after its service is ready, so the
-/// Service is deleted and made again (a new address) only between Takes.
-/// It does not hold after the Run ends: teardown deletes the Service at
-/// once, and a Step Pod still terminating then keeps an entry for an
-/// address the cluster may already have given to another Service.
-pub(crate) fn service_host_alias(
+/// Each Take has its own Service, which selects only that Take's service
+/// Pod, so a Step reaches its own Take's instance: a Step of an earlier Take
+/// still running after a Rerun (cancelled, in its termination grace) never
+/// reaches the next Take's fresh one (git-bug 4f40f09). The address holds
+/// while such a Step may run: teardown keeps the Service until then
+/// ([`pod_may_still_run`]), so the cluster does not give the address to
+/// another Service while a Step holds the entry.
+fn service_host_alias(
     run: &str,
     namespace: &str,
     name: &str,
-    found: [Option<&Service>; 2],
+    take: i64,
+    found: &[Option<&Service>],
 ) -> Option<HostAlias> {
     let run = sanitize_label(run);
-    let ip = found.into_iter().flatten().find_map(|svc| {
-        if labelled_run(svc.metadata.labels.as_ref()) != Some(run.as_str()) {
+    let ip = found.iter().flatten().find_map(|svc| {
+        let labels = svc.metadata.labels.as_ref();
+        if labelled_run(labels) != Some(run.as_str()) {
+            return None;
+        }
+        if labelled_take(labels).is_some_and(|owner| owner != take) {
             return None;
         }
         svc.spec
@@ -245,6 +252,45 @@ pub(crate) fn service_host_alias(
             format!("{name}.{namespace}.svc.cluster.local"),
         ]),
     })
+}
+
+/// Why a Step of Take `take` of `run` gets no `/etc/hosts` entry for
+/// shared service `name` ([`step_host_alias`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StepAliasRefusal {
+    /// No Service of the Run (and of the Step's Take, when it names one)
+    /// has an address.
+    NoService,
+    /// The Step names no service Take, so which Take's Service it may reach
+    /// is not known; the scheduler stamps one on every Step that `uses:` a
+    /// service, and a Step without one must not pick any Take's.
+    NoTake,
+    /// The entry would take this host, which Scarab's own containers in the
+    /// step Pod reach ([`alias_shadowing`]).
+    Shadows(String),
+}
+
+/// The `/etc/hosts` entry a Step of Take `take` of `run` reaches shared
+/// service `name` by, given `found`, the Services at
+/// [`service_object_names`] in that order, and `own_urls`, the addresses
+/// Scarab's own containers in the step Pod reach: the entry
+/// [`service_host_alias`] gives, unless there is none or it would take the
+/// host of one of `own_urls`. A Step with no Take (`None`) is refused.
+pub(crate) fn step_host_alias(
+    run: &str,
+    namespace: &str,
+    name: &str,
+    take: Option<i64>,
+    found: &[Option<&Service>],
+    own_urls: &[String],
+) -> Result<HostAlias, StepAliasRefusal> {
+    let take = take.ok_or(StepAliasRefusal::NoTake)?;
+    let alias =
+        service_host_alias(run, namespace, name, take, found).ok_or(StepAliasRefusal::NoService)?;
+    if let Some(host) = alias_shadowing(&alias, own_urls) {
+        return Err(StepAliasRefusal::Shadows(host.to_string()));
+    }
+    Ok(alias)
 }
 
 /// The host of `url` (`scheme://[user@]host[:port][/path]`), lowercased and
@@ -266,7 +312,7 @@ fn url_host(url: &str) -> String {
 /// them (`scarab` beside a server at `http://scarab.<ns>.svc`, with steps
 /// in the release namespace) would send those containers, and the tokens
 /// they hold, to the author's service Pod. Such a Step is refused.
-pub(crate) fn alias_shadowing<'a>(alias: &'a HostAlias, urls: &[String]) -> Option<&'a str> {
+fn alias_shadowing<'a>(alias: &'a HostAlias, urls: &[String]) -> Option<&'a str> {
     let hosts: Vec<String> = urls.iter().map(|u| url_host(u)).collect();
     alias
         .hostnames
@@ -285,8 +331,48 @@ pub(crate) fn services_of_pod_selector(
 ) -> Option<String> {
     let labels = pod_labels?;
     let run = labels.get("scarab.io/run")?;
-    let service = labels.get("scarab.io/service")?;
+    let service = labelled_service(labels)?;
     Some(format!("scarab.io/run={run},scarab.io/service={service}"))
+}
+
+/// The label selector of the step Pods of the Run that `uses:` the shared
+/// service whose Pod or NetworkPolicy carries `labels`: its `scarab.io/run`
+/// label and the service's opt-in label ([`service_uses_label`]). `None`
+/// for an object without them.
+pub(crate) fn consumers_of_service_selector(
+    labels: Option<&std::collections::BTreeMap<String, String>>,
+) -> Option<String> {
+    let labels = labels?;
+    let run = labels.get("scarab.io/run")?;
+    let service = labelled_service(labels)?;
+    Some(format!(
+        "scarab.io/run={run},{}=true",
+        service_uses_label(service)
+    ))
+}
+
+/// Whether `svc`, a Service the teardown of the service unit `unit_name`
+/// would delete, is kept for a Step that resolved it and may still run at
+/// `now_secs` ([`pod_may_still_run`](crate::status::pod_may_still_run)): among `consumers`, the Run's step Pods that
+/// `uses:` the service, one of the Take's own Service's Take (the Service
+/// named like the unit), or any one for a Service an older binary made,
+/// whose Steps carried no Take.
+pub(crate) fn service_held(
+    svc: &Service,
+    unit_name: &str,
+    consumers: &[Pod],
+    now_secs: i64,
+) -> bool {
+    let own_take = (svc.metadata.name.as_deref() == Some(unit_name))
+        .then(|| labelled_take(svc.metadata.labels.as_ref()))
+        .flatten();
+    consumers
+        .iter()
+        .filter(|p| crate::status::pod_may_still_run(p, now_secs))
+        .any(|p| match own_take {
+            Some(take) => labelled_take(p.metadata.labels.as_ref()) == Some(take),
+            None => true,
+        })
 }
 
 /// The opt-in label key a Step's Pod carries for shared service `name` (ADR-0058)
@@ -296,10 +382,18 @@ pub(crate) fn service_uses_label(name: &str) -> String {
     format!("scarab.io/uses.{}", sanitize_label(name))
 }
 
-/// The label naming the Take of a shared service's Pod, and the Take that
-/// owns its k8s Service. Only on the objects' metadata, never in a selector:
-/// the Service selects every Take's Pod of its `{run, name}`.
-const SERVICE_TAKE_LABEL: &str = "scarab.io/take";
+/// The label naming the Take of a shared service's Pod, Service and
+/// NetworkPolicy, and of a step Pod that `uses:` a service (the Take whose
+/// Services its hosts entries name). A Take's Service and NetworkPolicy
+/// select on it, so each Take's Steps reach only that Take's instance.
+pub(crate) const SERVICE_TAKE_LABEL: &str = "scarab.io/take";
+
+/// The label naming the service unit a shared service's Pod is (its
+/// resource name). The Service and NetworkPolicy of a Take select on it too,
+/// so they never select a Pod an older binary made for the same Take under
+/// another name (a `Starting` service it launched without recording the
+/// handle, which this binary launches again).
+const SERVICE_UNIT_LABEL: &str = "scarab.io/unit";
 
 /// The Run a shared service's object was made for (`scarab.io/run`).
 fn labelled_run(labels: Option<&std::collections::BTreeMap<String, String>>) -> Option<&str> {
@@ -314,75 +408,120 @@ fn labelled_take(labels: Option<&std::collections::BTreeMap<String, String>>) ->
 
 /// The Take a shared service's Pod name ([`service_resource_name`]) ends
 /// in, for a Pod an older binary created without [`SERVICE_TAKE_LABEL`].
+/// Its names (a 32-bit FNV hash, then `-t<take>`) end the same way as this
+/// binary's, whose objects all carry the label.
 fn take_of_resource_name(name: &str) -> Option<i64> {
     name.rsplit_once("-t")?.1.parse().ok()
 }
 
-/// What the launch of a Take does with the k8s Service already at its name
-/// ([`service_taken_over`]).
-#[derive(Debug)]
-pub(crate) enum ServiceClaim {
-    /// Write this: the Service stamped with the launching Take.
-    TakeOver(Box<Service>),
-    /// Leave it: a newer Take of the Run owns it.
-    Newer,
-    /// Another Run made it. The name is Run-scoped ([`service_object_name`]),
-    /// so only a hash collision gets here, and the launch fails rather than
-    /// share the Service: its selector sends Steps to the other Run's Pod.
-    OtherRun,
+/// Whether `existing`, the labels of the object a shared service's launch
+/// found at the name of the Pod or NetworkPolicy it tried to create (whose
+/// labels are `created`), is that launch's own unit: the same Run, service
+/// and Take. The name hashes `{run, name, take}`, so only a launch of the
+/// same unit (a relaunch after a lost handle, or a second leader) finds its
+/// own object there. Anything else, a hash collision or an object someone
+/// else made, is never adopted: adopting it would send this Run's Steps to
+/// another Run's service, and this Run's teardown would delete it (git-bug
+/// ac663bd).
+pub(crate) fn service_unit_adoptable(
+    existing: Option<&std::collections::BTreeMap<String, String>>,
+    created: Option<&std::collections::BTreeMap<String, String>>,
+) -> bool {
+    let (Some(existing), Some(created)) = (existing, created) else {
+        return false;
+    };
+    let run = |l: &std::collections::BTreeMap<String, String>| l.get("scarab.io/run").cloned();
+    let take = |l: &std::collections::BTreeMap<String, String>| l.get(SERVICE_TAKE_LABEL).cloned();
+    let service = |l: &std::collections::BTreeMap<String, String>| labelled_service(l).cloned();
+    [run, take, service]
+        .into_iter()
+        .all(|key| key(created).is_some() && key(existing) == key(created))
 }
 
-/// What the launch of Take `take` of `run` does with `existing`, the k8s
-/// Service already at its name: every Take of a `{run, name}` shares that
-/// one Service, so the launch takes it over from an older Take or an
-/// unlabelled one (the Service stamped with `take`, to be written at the
-/// `resourceVersion` read), and leaves it to a newer one. A Service another
-/// Run made is never taken over (git-bug 4f065ab).
-pub(crate) fn service_taken_over(existing: &Service, run: &str, take: i64) -> ServiceClaim {
-    if labelled_run(existing.metadata.labels.as_ref())
-        .is_some_and(|owner| owner != sanitize_label(run))
-    {
-        return ServiceClaim::OtherRun;
-    }
-    if labelled_take(existing.metadata.labels.as_ref()).is_some_and(|owner| owner >= take) {
-        return ServiceClaim::Newer;
-    }
-    let mut svc = existing.clone();
-    svc.metadata
-        .labels
-        .get_or_insert_with(Default::default)
-        .insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
-    ServiceClaim::TakeOver(Box::new(svc))
-}
-
-/// Whether the teardown of the service Pod `pod_name` (its labels
-/// `pod_labels`, `None` once it is gone) deletes `existing`, the k8s
-/// Service: only when no newer Take owns it. A teardown runs late (an
-/// intent retried until the unit is gone), after a Rerun's next Take has
-/// taken the Service over, and the next Take's Steps resolve it. The Take
-/// torn down is the Pod's label, or the end of its name for a Pod an older
-/// binary made. An unlabelled Service, made by an older binary, goes as it
-/// always did; a labelled one is kept when the Take torn down is unknown.
-/// A Service another Run made is never deleted by this Run's teardown.
+/// Whether the teardown of the service unit `unit_name` (whose Run and
+/// Take `unit_labels` name: its Pod's, its NetworkPolicy's or its Take's
+/// Service's) deletes `existing`, a k8s Service of its `{run, service}`.
+/// Each Take has its own Service, so a teardown deletes only its own Take's
+/// (labelled with that Take) and one an older binary made without a Take,
+/// and never another Run's. A Service an older binary made for a later Take
+/// (the Run-scoped one a Rerun took over) is that Take's to delete. The
+/// Take torn down is the labels', or the end of the unit's name for a Pod
+/// an older binary made without the label; a Service that names a Take is
+/// kept when the Take torn down is unknown.
 pub(crate) fn service_deleted_by_teardown(
     existing: &Service,
-    pod_labels: Option<&std::collections::BTreeMap<String, String>>,
-    pod_name: &str,
+    unit_labels: Option<&std::collections::BTreeMap<String, String>>,
+    unit_name: &str,
 ) -> bool {
-    if let (Some(owner), Some(pod_run)) = (
+    if let (Some(owner), Some(unit_run)) = (
         labelled_run(existing.metadata.labels.as_ref()),
-        labelled_run(pod_labels),
+        labelled_run(unit_labels),
     ) {
-        if owner != pod_run {
+        if owner != unit_run {
             return false;
         }
     }
-    let take = labelled_take(pod_labels).or_else(|| take_of_resource_name(pod_name));
-    match (labelled_take(existing.metadata.labels.as_ref()), take) {
-        (None, _) => true,
-        (Some(owner), Some(t)) => owner <= t,
-        (Some(_), None) => false,
+    let take = labelled_take(unit_labels).or_else(|| take_of_resource_name(unit_name));
+    match labelled_take(existing.metadata.labels.as_ref()) {
+        None => true,
+        Some(owner) => Some(owner) == take,
     }
+}
+
+/// The labels a shared service's teardown reads its Run, service and Take
+/// off: its Pod's or, once the Pod is gone (evicted, its node lost, deleted
+/// by hand), its NetworkPolicy's or its Take's Service's, which have the
+/// Pod's name and its Run, service and Take labels. Without them the
+/// teardown could not find the Run's older Services and left them (git-bug
+/// 4f40f09). `None` when all three are gone; the step Pod sweep then
+/// removes what is left once the Run is past its grace.
+pub(crate) fn teardown_labels(
+    pod: Option<&Pod>,
+    policy: Option<&NetworkPolicy>,
+    service: Option<&Service>,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    pod.and_then(|p| p.metadata.labels.clone())
+        .or_else(|| policy.and_then(|n| n.metadata.labels.clone()))
+        .or_else(|| service.and_then(|s| s.metadata.labels.clone()))
+}
+
+/// The label a Take's service Pod names its shared service by, in place of
+/// `scarab.io/service`. A Service or NetworkPolicy an older binary made
+/// selects `{run, service}` with no Take; were a later Take's Pod labelled
+/// `scarab.io/service`, that older Service (kept while a Step of the
+/// earlier Take may still run) would send that Step to the later Take's
+/// fresh instance, and the older NetworkPolicy would admit it (git-bug
+/// 4f40f09). Without the label no such selector matches the Pod: the Step
+/// of the earlier Take finds no endpoint, and fails.
+const SHARED_SERVICE_LABEL: &str = "scarab.io/shared-service";
+
+/// The shared service `labels` name: `scarab.io/service` on a Service, a
+/// NetworkPolicy or an older binary's Pod, [`SHARED_SERVICE_LABEL`] on a
+/// service Pod this binary made.
+fn labelled_service(labels: &std::collections::BTreeMap<String, String>) -> Option<&String> {
+    labels
+        .get("scarab.io/service")
+        .or_else(|| labels.get(SHARED_SERVICE_LABEL))
+}
+
+/// The labels a Take's Service and NetworkPolicy select its service Pod by,
+/// which the Pod carries: its Run, service ([`SHARED_SERVICE_LABEL`]), Take
+/// and unit, so each selects exactly the one Pod.
+fn unit_selector(run: &str, name: &str, take: i64) -> std::collections::BTreeMap<String, String> {
+    let mut labels = std::collections::BTreeMap::from([
+        (
+            "app.kubernetes.io/managed-by".to_string(),
+            "scarab".to_string(),
+        ),
+        ("scarab.io/run".to_string(), sanitize_label(run)),
+        (SHARED_SERVICE_LABEL.to_string(), sanitize_label(name)),
+    ]);
+    labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+    labels.insert(
+        SERVICE_UNIT_LABEL.to_string(),
+        service_resource_name(run, name, take),
+    );
+    labels
 }
 
 /// Labels stamped on a shared service's Pod/Service/NetworkPolicy — the anchor
@@ -437,9 +576,8 @@ pub fn build_service_pod(
             name: Some(service_resource_name(run, name, take)),
             namespace: Some(namespace.to_string()),
             labels: Some({
-                let mut labels = service_labels(run, name);
+                let mut labels = unit_selector(run, name, take);
                 labels.insert(VALUE_LEDGER_LABEL.to_string(), "1".to_string());
-                labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
                 labels
             }),
             ..Default::default()
@@ -471,21 +609,20 @@ pub fn build_service_pod(
     pod
 }
 
-/// Build the **k8s Service** for a shared service (ADR-0058), named for its
-/// `{run, name}` ([`service_object_name`]); opt-in Pods reach it at
-/// `<name>:<port>` through the `/etc/hosts` entry their launch writes
-/// ([`service_host_alias`]). Its selector targets the service Pod's labels.
+/// Build the **k8s Service** of Take `take` of a shared service (ADR-0058),
+/// named like its service Pod ([`service_resource_name`]); the Take's opt-in
+/// Pods reach it at `<name>:<port>` through the `/etc/hosts` entry their
+/// launch writes ([`service_host_alias`]). Its selector is the Take's one
+/// service Pod ([`unit_selector`]).
 ///
-/// Deliberately NOT Take-scoped (unlike the Pod / NetworkPolicy): its
-/// `{run, name}` selector matches every Take's service Pod, so as a stale
-/// Take's Pod drains the Service converges on the live Take's Pod. It
-/// carries the Take that owns it ([`SERVICE_TAKE_LABEL`]), `take` here: a
-/// later Take's launch takes it over ([`service_taken_over`]) and an earlier
-/// Take's teardown leaves it alone ([`service_deleted_by_teardown`]).
+/// One Service per Take: a Step of an earlier Take, still running after a
+/// Rerun, keeps reaching that Take's instance and never the next Take's
+/// fresh one (git-bug 4f40f09). A Take's teardown deletes only its own
+/// Service ([`service_deleted_by_teardown`]).
 pub fn build_service(run: &str, name: &str, take: i64, namespace: &str, ports: &[u16]) -> Service {
     Service {
         metadata: ObjectMeta {
-            name: Some(service_object_name(run, name)),
+            name: Some(service_resource_name(run, name, take)),
             namespace: Some(namespace.to_string()),
             labels: Some({
                 let mut labels = service_labels(run, name);
@@ -495,7 +632,7 @@ pub fn build_service(run: &str, name: &str, take: i64, namespace: &str, ports: &
             ..Default::default()
         },
         spec: Some(ServiceSpec {
-            selector: Some(service_labels(run, name)),
+            selector: Some(unit_selector(run, name, take)),
             ports: Some(
                 ports
                     .iter()
@@ -513,11 +650,12 @@ pub fn build_service(run: &str, name: &str, take: i64, namespace: &str, ports: &
     }
 }
 
-/// Build the **NetworkPolicy** for a shared service (ADR-0058): default-deny
-/// ingress to the service Pod, with a single rule admitting only Pods **in the
-/// same run** that carry the service's opt-in label ([`service_uses_label`]).
-/// Non-opt-in Pods (and Pods of other runs) cannot reach it — the least-privilege
-/// hole `uses:` scopes.
+/// Build the **NetworkPolicy** of Take `take` of a shared service (ADR-0058):
+/// default-deny ingress to the Take's service Pod, with a single rule
+/// admitting only Pods **of the same Run and Take** that carry the service's
+/// opt-in label ([`service_uses_label`]). Non-opt-in Pods, Pods of other Runs
+/// and a Step of another Take of this Run cannot reach it — the
+/// least-privilege hole `uses:` scopes.
 pub fn build_network_policy(
     run: &str,
     name: &str,
@@ -530,6 +668,7 @@ pub fn build_network_policy(
             match_labels: Some(std::collections::BTreeMap::from([
                 ("scarab.io/run".to_string(), sanitize_label(run)),
                 (service_uses_label(name), "true".to_string()),
+                (SERVICE_TAKE_LABEL.to_string(), take.to_string()),
             ])),
             ..Default::default()
         }),
@@ -539,13 +678,19 @@ pub fn build_network_policy(
         metadata: ObjectMeta {
             name: Some(service_resource_name(run, name, take)),
             namespace: Some(namespace.to_string()),
-            labels: Some(service_labels(run, name)),
+            // A launch adopts the object at this name only when it is its
+            // own ([`service_unit_adoptable`]).
+            labels: Some({
+                let mut labels = service_labels(run, name);
+                labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
+                labels
+            }),
             ..Default::default()
         },
         spec: Some(NetworkPolicySpec {
-            // Selects the service Pod (the policy target).
+            // Selects the Take's service Pod (the policy target).
             pod_selector: Some(LabelSelector {
-                match_labels: Some(service_labels(run, name)),
+                match_labels: Some(unit_selector(run, name, take)),
                 ..Default::default()
             }),
             policy_types: Some(vec!["Ingress".to_string()]),
@@ -571,10 +716,11 @@ pub fn build_network_policy(
 #[cfg(test)]
 mod tests {
     use super::{
-        alias_shadowing, build_network_policy, build_service, build_service_pod, labelled_take,
-        service_deleted_by_teardown, service_host_alias, service_object_name, service_object_names,
-        service_resource_name, service_taken_over, services_of_pod_selector, take_of_resource_name,
-        ServiceClaim, SERVICE_TAKE_LABEL,
+        alias_shadowing, build_network_policy, build_service, build_service_pod,
+        consumers_of_service_selector, labelled_take, service_deleted_by_teardown, service_held,
+        service_host_alias, service_labels, service_object_names, service_resource_name,
+        service_unit_adoptable, services_of_pod_selector, step_host_alias, take_of_resource_name,
+        teardown_labels, StepAliasRefusal, SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
@@ -810,7 +956,7 @@ mod tests {
             Some("run-1")
         );
         assert_eq!(
-            labels.get("scarab.io/service").map(String::as_str),
+            labels.get("scarab.io/shared-service").map(String::as_str),
             Some("db")
         );
 
@@ -839,74 +985,124 @@ mod tests {
         );
     }
 
-    /// Two Runs in one step namespace that both declare `db` share the
-    /// Service name. A Run never takes over, or tears down, the Service
-    /// another Run made.
-    /// Kills: Run B's launch rewriting Run A's `db` Service (by a higher
-    /// Take number) so Run A's Steps reached Run B's database, or Run B's
-    /// teardown deleting it.
+    /// Each Take of a shared service has its own k8s Service, named like
+    /// its service Pod, whose selector and NetworkPolicy match only that
+    /// Take's Pod and admit only that Take's Steps. A Pod an older binary
+    /// made for the same Take under another name, without the unit label,
+    /// is not selected.
+    /// Kills: one Service per Run whose `{run, name}` selector matched every
+    /// Take's Pod, so a Step of Take 1 still running after a Rerun reached
+    /// Take 2's fresh instance (git-bug 4f40f09), and a selector that also
+    /// matched an older binary's Pod of the same Take.
     #[test]
-    fn a_run_never_takes_or_deletes_another_runs_service() {
-        let theirs = build_service("run-a", "db", 1, "ns", &[5432]);
-        assert!(matches!(
-            service_taken_over(&theirs, "run-b", 5),
-            ServiceClaim::OtherRun
+    fn each_take_has_its_own_service_selecting_only_its_pod() {
+        let svc = |take: i64| build_service("run-1", "db", take, "ns", &[5432]);
+        let pod = |take: i64| build_service_pod("run-1", "db", take, "ns", &Default::default());
+        let (s1, s2) = (svc(1), svc(2));
+        assert_ne!(s1.metadata.name, s2.metadata.name);
+        assert_eq!(s1.metadata.name, pod(1).metadata.name);
+        assert_eq!(labelled_take(s1.metadata.labels.as_ref()), Some(1));
+        let selects =
+            |selector: &std::collections::BTreeMap<String, String>,
+             labels: Option<&std::collections::BTreeMap<String, String>>| {
+                let labels = labels.cloned().unwrap_or_default();
+                selector.iter().all(|(k, v)| labels.get(k) == Some(v))
+            };
+        let sel1 = s1.spec.as_ref().unwrap().selector.clone().unwrap();
+        assert!(selects(&sel1, pod(1).metadata.labels.as_ref()));
+        assert!(!selects(&sel1, pod(2).metadata.labels.as_ref()));
+        assert!(!selects(
+            &sel1,
+            build_service_pod("run-2", "db", 1, "ns", &Default::default())
+                .metadata
+                .labels
+                .as_ref()
         ));
-        let mine = build_service_pod("run-b", "db", 5, "ns", &Default::default());
-        let name = mine.metadata.name.clone().unwrap();
-        assert!(!service_deleted_by_teardown(
-            &theirs,
-            mine.metadata.labels.as_ref(),
-            &name
-        ));
-        // The same Run still takes over and tears down as before.
-        assert!(matches!(
-            service_taken_over(&theirs, "run-a", 2),
-            ServiceClaim::TakeOver(_)
-        ));
-        let own = build_service_pod("run-a", "db", 1, "ns", &Default::default());
-        let own_name = own.metadata.name.clone().unwrap();
-        assert!(service_deleted_by_teardown(
-            &theirs,
-            own.metadata.labels.as_ref(),
-            &own_name
-        ));
-    }
-
-    // ADR-0058: the k8s Service is named for its `{run, name}` and selects the
-    // service Pod by its labels.
-    #[test]
-    fn shared_service_object_is_run_scoped_and_selects_the_pod() {
-        let svc = build_service("run-1", "db", 3, "ns", &[5432]);
-        assert_eq!(
-            svc.metadata.name.as_deref(),
-            Some(service_object_name("run-1", "db").as_str()),
-        );
-        assert_eq!(labelled_take(svc.metadata.labels.as_ref()), Some(3));
-        let sp = svc.spec.unwrap();
-        let sel = sp.selector.unwrap();
-        assert_eq!(sel.get("scarab.io/service").map(String::as_str), Some("db"));
-        assert_eq!(sel.get("scarab.io/run").map(String::as_str), Some("run-1"));
-        assert!(
-            !sel.contains_key(SERVICE_TAKE_LABEL),
-            "the Service selects every Take's Pod: {sel:?}"
-        );
-        let port = &sp.ports.unwrap()[0];
+        // What an older binary labelled its Pod of Take 1 with.
+        let mut older = pod(1).metadata.labels.unwrap();
+        older.remove("scarab.io/unit");
+        assert!(!selects(&sel1, Some(&older)));
+        let port = &s1.spec.as_ref().unwrap().ports.as_ref().unwrap()[0];
         assert_eq!(port.port, 5432);
         assert_eq!(port.target_port, Some(IntOrString::Int(5432)));
+
+        let np = build_network_policy("run-1", "db", 1, "ns", &[5432]);
+        let spec = np.spec.unwrap();
+        let target = spec.pod_selector.unwrap().match_labels.unwrap();
+        assert_eq!(target, sel1);
+        let peer = spec.ingress.unwrap()[0].from.as_ref().unwrap()[0]
+            .pod_selector
+            .as_ref()
+            .unwrap()
+            .match_labels
+            .clone()
+            .unwrap();
+        assert_eq!(peer.get(SERVICE_TAKE_LABEL).map(String::as_str), Some("1"));
     }
 
-    /// Every Take of a `{run, name}` shares one k8s Service. A Take's
-    /// teardown, which may run after a Rerun's next Take took the Service
-    /// over, never deletes it from under that Take; a launch takes it over
-    /// from an older Take and never from a newer one. The Take of the Pod
-    /// being torn down comes from its label, or from its name when an older
-    /// binary made it.
-    /// Kills: a late teardown of Take 1 that deleted the Service Take 2's
-    /// Steps resolve, which no launch recreated.
+    /// A Service or NetworkPolicy an older binary made for a Run selects
+    /// `{run, service}` with no Take. No service Pod this binary makes, of
+    /// any Take, matches it, while the Pod's own Take's Service and
+    /// NetworkPolicy still do, and a launch still adopts the Pod it made.
+    /// Kills: after an upgrade and a Rerun, the older Service, kept for a
+    /// Step of the earlier Take still in its grace, selecting the Rerun's
+    /// fresh Pod, and the older NetworkPolicy admitting that Step to it
+    /// (git-bug 4f40f09).
     #[test]
-    fn a_take_never_deletes_or_takes_the_service_a_newer_take_owns() {
-        let owned_by = |take: Option<i64>| {
+    fn an_older_binarys_selectors_never_match_a_takes_pod() {
+        let older = service_labels("run-1", "db");
+        for take in [1, 2] {
+            let pod = build_service_pod("run-1", "db", take, "ns", &Default::default());
+            let labels = pod.metadata.labels.clone().unwrap();
+            let matches = |selector: &std::collections::BTreeMap<String, String>| {
+                selector.iter().all(|(k, v)| labels.get(k) == Some(v))
+            };
+            assert!(!matches(&older), "take {take}: {labels:?}");
+            let svc = build_service("run-1", "db", take, "ns", &[5432]);
+            assert!(matches(
+                svc.spec.as_ref().unwrap().selector.as_ref().unwrap()
+            ));
+            let np = build_network_policy("run-1", "db", take, "ns", &[5432]);
+            assert!(matches(
+                np.spec
+                    .as_ref()
+                    .unwrap()
+                    .pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap()
+            ));
+            assert!(service_unit_adoptable(Some(&labels), Some(&labels)));
+            assert_eq!(
+                services_of_pod_selector(Some(&labels)).as_deref(),
+                Some("scarab.io/run=run-1,scarab.io/service=db")
+            );
+        }
+    }
+
+    /// A Take's teardown deletes its own Take's Service and one an older
+    /// binary made for the Run without a Take, or for this Take; never a
+    /// Service of another Take or of another Run. The Take torn down comes
+    /// from the unit's labels, or from its name when an older binary made
+    /// its Pod without the label.
+    /// Kills: a late teardown of Take 1 that deleted the Service Take 2's
+    /// Steps resolve, and a Run whose teardown deleted another Run's.
+    #[test]
+    fn a_take_deletes_only_its_own_services() {
+        let unit = build_service_pod("run-1", "db", 1, "ns", &Default::default());
+        let unit_name = unit.metadata.name.clone().unwrap();
+        let labels = unit.metadata.labels.as_ref();
+        let deleted = |svc: &k8s_openapi::api::core::v1::Service| {
+            service_deleted_by_teardown(svc, labels, &unit_name)
+        };
+        assert!(deleted(&build_service("run-1", "db", 1, "ns", &[5432])));
+        assert!(!deleted(&build_service("run-1", "db", 2, "ns", &[5432])));
+        assert!(!deleted(&build_service("run-2", "db", 1, "ns", &[5432])));
+        // What older binaries made: one Service per Run that names the
+        // Take owning it, or one named `db` that names none.
+        let older = |take: Option<i64>| {
             let mut svc = build_service("run-1", "db", 1, "ns", &[5432]);
             let labels = svc.metadata.labels.as_mut().unwrap();
             match take {
@@ -915,53 +1111,45 @@ mod tests {
             };
             svc
         };
-        let pod_of = |take: i64| build_service_pod("run-1", "db", take, "ns", &Default::default());
-        // (owner, take of the Pod torn down, deleted)
-        for (owner, take, deleted) in [
-            (Some(2), 1, false),
-            (Some(1), 1, true),
-            (Some(1), 2, true),
-            (None, 1, true),
-        ] {
-            let pod = pod_of(take);
-            let name = pod.metadata.name.clone().unwrap();
-            assert_eq!(
-                service_deleted_by_teardown(&owned_by(owner), pod.metadata.labels.as_ref(), &name),
-                deleted,
-                "owner {owner:?}, take {take}"
-            );
-            // A Pod an older binary made, without the label: its name says.
-            assert_eq!(
-                service_deleted_by_teardown(&owned_by(owner), None, &name),
-                deleted,
-                "unlabelled Pod of take {take}, owner {owner:?}"
-            );
-        }
-        assert!(service_deleted_by_teardown(&owned_by(None), None, "x"));
-        assert!(!service_deleted_by_teardown(&owned_by(Some(1)), None, "x"));
-        // (owner, take launched, taken over)
-        for (owner, take, claimed) in [
-            (Some(1), 2, true),
-            (Some(2), 2, false),
-            (Some(3), 2, false),
-            (None, 1, true),
-        ] {
-            match service_taken_over(&owned_by(owner), "run-1", take) {
-                ServiceClaim::TakeOver(svc) => {
-                    assert!(claimed, "owner {owner:?}, take {take}");
-                    assert_eq!(labelled_take(svc.metadata.labels.as_ref()), Some(take));
-                }
-                ServiceClaim::Newer => assert!(!claimed, "owner {owner:?}, take {take}"),
-                ServiceClaim::OtherRun => panic!("the Run's own Service"),
-            }
-        }
-        let pod = pod_of(4);
-        assert_eq!(labelled_take(pod.metadata.labels.as_ref()), Some(4));
-        let name = pod.metadata.name.unwrap();
-        assert_eq!(take_of_resource_name(&name), Some(4), "{name}");
+        assert!(deleted(&older(None)));
+        assert!(deleted(&older(Some(1))));
+        assert!(!deleted(&older(Some(2))));
+        // A unit an older binary made without the Take label: its name says.
+        assert!(service_deleted_by_teardown(
+            &older(Some(1)),
+            None,
+            &unit_name
+        ));
+        assert!(!service_deleted_by_teardown(&older(Some(1)), None, "x"));
+        assert!(service_deleted_by_teardown(&older(None), None, "x"));
+        assert_eq!(take_of_resource_name(&unit_name), Some(1), "{unit_name}");
         assert_eq!(take_of_resource_name("db"), None);
     }
 
+    /// A Take's own Service is kept while a step Pod of that Take that
+    /// uses it may still run; a Step of another Take does not hold it. A
+    /// Service an older binary made is kept while any such Step may run,
+    /// since its Steps carried no Take.
+    /// Kills: a Take 1 Service held, or deleted, by Take 2's Steps.
+    #[test]
+    fn a_service_is_held_only_by_the_steps_that_resolved_it() {
+        let unit_name = service_resource_name("run-1", "db", 1);
+        let own = build_service("run-1", "db", 1, "ns", &[5432]);
+        let mut older = build_service("run-1", "db", 1, "ns", &[5432]);
+        older.metadata.name = Some("db".to_string());
+        let step_of = |take: Option<i64>| {
+            let mut spec = busybox();
+            spec.uses = vec!["db".into()];
+            spec.service_take = take;
+            pod_for(&spec)
+        };
+        assert!(service_held(&own, &unit_name, &[step_of(Some(1))], 0));
+        assert!(!service_held(&own, &unit_name, &[step_of(Some(2))], 0));
+        assert!(!service_held(&own, &unit_name, &[step_of(None)], 0));
+        assert!(!service_held(&own, &unit_name, &[], 0));
+        assert!(service_held(&older, &unit_name, &[step_of(None)], 0));
+        assert!(service_held(&older, &unit_name, &[step_of(Some(2))], 0));
+    }
     // ADR-0058: the NetworkPolicy targets the service Pod and admits ingress ONLY
     // from same-run Pods carrying the service's opt-in label — the least-privilege
     // hole `uses:` scopes. A Pod that opts into nothing is denied.
@@ -972,7 +1160,7 @@ mod tests {
         // Target = the service Pod.
         let target = spec.pod_selector.unwrap().match_labels.unwrap();
         assert_eq!(
-            target.get("scarab.io/service").map(String::as_str),
+            target.get("scarab.io/shared-service").map(String::as_str),
             Some("db")
         );
         assert_eq!(
@@ -1047,96 +1235,174 @@ mod tests {
         assert_ne!(n, service_resource_name("some-run-id", long, i64::MAX - 1));
     }
 
-    /// The k8s Service of a shared service is named for its `{run, name}`:
-    /// two Runs that declare `db` in one step namespace get two Services,
-    /// and every Take of one Run gets the same one (a later Take takes it
-    /// over). The name is a valid Service name for any declared name, and
-    /// its hash is SHA-256 (64 bits of it), not one cheap to aim at.
-    /// Kills: the Service named `db` for every Run (git-bug 4f065ab), a
-    /// Take in the name, which would break the takeover across Takes, and
-    /// an FNV hash a long chosen name could land on another Run's.
+    /// A shared service's Pod / NetworkPolicy name carries the first 64 bits
+    /// of SHA-256 over `{run, name, take}`: a different Run, service or Take
+    /// gets a different name, two long service names that share their first
+    /// 30 characters included, and the name is a DNS label of at most 63
+    /// characters.
+    /// Kills: the 32-bit FNV of `{run, take}` (git-bug ac663bd), which left
+    /// the service name out of the hash, so two such long names of one Run
+    /// shared a Pod, and whose short hash two Runs could share.
     #[test]
-    fn the_service_name_is_run_scoped_and_take_stable() {
-        let a = build_service("run-a", "db", 1, "ns", &[5432]);
-        let b = build_service("run-b", "db", 1, "ns", &[5432]);
-        assert_ne!(a.metadata.name, b.metadata.name);
-        assert_eq!(
-            a.metadata.name,
-            build_service("run-a", "db", 7, "ns", &[5432]).metadata.name,
-            "every Take of a Run shares the Service"
-        );
-        assert_ne!(
-            service_object_name("run-a", "db"),
-            service_object_name("run-a", "cache")
-        );
+    fn the_unit_name_hashes_run_name_and_take_with_sha256() {
         let long = "a-really-long-service-name-that-exceeds-the-slug-budget-considerably";
-        for (run, name) in [
-            ("0192f3a4-5b6c-7d8e-9f01-23456789abcd", long),
-            ("run-1", "db"),
-            ("run-1", "9lives"),
+        let base = service_resource_name("run-a", "db", 1);
+        let sha = scarab_storage::sha256_hex("run-a\u{0}db\u{0}1".as_bytes());
+        assert!(base.contains(&format!("-{}-", &sha[..16])), "{base}");
+        assert!(base.ends_with("-t1"), "{base}");
+        for other in [
+            service_resource_name("run-b", "db", 1),
+            service_resource_name("run-a", "cache", 1),
+            service_resource_name("run-a", "db", 2),
         ] {
-            let n = service_object_name(run, name);
-            assert!(n.len() <= 58, "{n:?} is longer than 58 characters");
-            let sha = scarab_storage::sha256_hex(format!("{run}\u{0}{name}").as_bytes());
-            assert!(n.ends_with(&format!("-{}", &sha[..16])), "{n:?}");
-            assert!(n.starts_with(|c: char| c.is_ascii_lowercase()), "{n:?}");
+            assert_ne!(base, other);
+        }
+        assert_ne!(
+            service_resource_name("run-a", &format!("{long}-one"), 1),
+            service_resource_name("run-a", &format!("{long}-two"), 1),
+        );
+        for take in [1, 999, i64::MAX, i64::MIN] {
+            let n = service_resource_name("0192f3a4-5b6c-7d8e-9f01-23456789abcd", long, take);
+            assert!(n.len() <= 63, "{n:?}");
             assert!(
                 n.chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
-                "{n:?} is not a DNS label"
+                "{n:?}"
             );
-            assert!(!n.ends_with('-'), "{n:?}");
+            assert!(!n.starts_with('-') && !n.ends_with('-'), "{n:?}");
+            let sha = scarab_storage::sha256_hex(
+                format!("0192f3a4-5b6c-7d8e-9f01-23456789abcd\u{0}{long}\u{0}{take}").as_bytes(),
+            );
+            assert!(
+                n.contains(&sha[..16]),
+                "the 63-char cut never reaches the hash: {n:?}"
+            );
         }
-        // Two long names that share the first 30 characters stay apart.
-        assert_ne!(
-            service_object_name("run-1", &format!("{long}-one")),
-            service_object_name("run-1", &format!("{long}-two"))
-        );
     }
 
-    /// A Step resolves the declared service name to its own Run's Service:
-    /// the Run-scoped one, else the one an older binary named for the
-    /// declared service for this Run, and never a Service another Run made.
-    /// Kills: a Step of Run B that reached Run A's `db` (git-bug 4f065ab),
-    /// and an upgrade fallback that took the bare `db` Service whoever made it.
+    /// A launch that finds an object at its Pod's or NetworkPolicy's name
+    /// adopts it only when the object's Run, service and Take labels are
+    /// those of the object it tried to create.
+    /// Kills: the adopt-every-409 launch (git-bug ac663bd), under which a
+    /// Run whose name met another Run's used that Run's service Pod, and
+    /// its teardown later deleted it.
     #[test]
-    fn a_step_reaches_only_its_own_runs_service() {
+    fn a_launch_adopts_only_its_own_unit() {
+        type Labels = Option<std::collections::BTreeMap<String, String>>;
+        fn pod(run: &str, name: &str, take: i64) -> Labels {
+            build_service_pod(run, name, take, "ns", &Default::default())
+                .metadata
+                .labels
+        }
+        fn policy(run: &str, name: &str, take: i64) -> Labels {
+            build_network_policy(run, name, take, "ns", &[5432])
+                .metadata
+                .labels
+        }
+        let makers: [fn(&str, &str, i64) -> Labels; 2] = [pod, policy];
+        for labels in makers {
+            let mine = labels("run-a", "db", 1);
+            assert!(service_unit_adoptable(mine.as_ref(), mine.as_ref()));
+            for theirs in [
+                labels("run-b", "db", 1),
+                labels("run-a", "cache", 1),
+                labels("run-a", "db", 2),
+            ] {
+                assert!(
+                    !service_unit_adoptable(theirs.as_ref(), mine.as_ref()),
+                    "{theirs:?}"
+                );
+            }
+            // An object with no labels, or without the Take (made by
+            // someone else, or by an older binary), is not adopted.
+            assert!(!service_unit_adoptable(None, mine.as_ref()));
+            let mut no_take = mine.clone().unwrap();
+            no_take.remove(SERVICE_TAKE_LABEL);
+            assert!(!service_unit_adoptable(Some(&no_take), mine.as_ref()));
+        }
+    }
+
+    /// A Step resolves the declared service name to its own Run's and its
+    /// own Take's Service; failing that, to the one an older binary made
+    /// for the Run (Run-scoped, or named for the declared service) when it
+    /// names no Take or the Step's; never to a Service another Run made.
+    /// Kills: a Step of Run B that reached Run A's `db` (git-bug 4f065ab),
+    /// and a Step of Take 1, still running after a Rerun, that reached Take
+    /// 2's fresh instance (git-bug 4f40f09).
+    #[test]
+    fn a_step_reaches_only_its_own_runs_and_takes_service() {
         let with_ip = |mut svc: k8s_openapi::api::core::v1::Service, ip: &str| {
             svc.spec.as_mut().unwrap().cluster_ip = Some(ip.to_string());
             svc
         };
-        let scoped = |run: &str, ip: &str| with_ip(build_service(run, "db", 1, "ns", &[5432]), ip);
-        // What an older binary made: the same labels, named `db`.
-        let legacy = |run: &str, ip: &str| {
-            let mut svc = scoped(run, ip);
-            svc.metadata.name = Some("db".to_string());
+        let scoped = |run: &str, take: i64, ip: &str| {
+            with_ip(build_service(run, "db", take, "ns", &[5432]), ip)
+        };
+        // What older binaries made: the same labels, one Service per Run
+        // (owned by a Take) or one named `db` without a Take.
+        let run_wide = |run: &str, take: i64, ip: &str| {
+            let mut svc = scoped(run, take, ip);
+            svc.metadata.name = Some("run-wide".to_string());
             svc
         };
-        let names = service_object_names("run-b", "db");
-        assert_eq!(names[0], service_object_name("run-b", "db"));
-        assert_eq!(names[1], "db");
-
-        let ip = |found: [Option<&k8s_openapi::api::core::v1::Service>; 2]| {
-            service_host_alias("run-b", "ns", "db", found).map(|a| a.ip)
+        let bare = |run: &str, ip: &str| {
+            let mut svc = scoped(run, 1, ip);
+            svc.metadata.name = Some("db".to_string());
+            svc.metadata
+                .labels
+                .as_mut()
+                .unwrap()
+                .remove(SERVICE_TAKE_LABEL);
+            svc
         };
-        let (own, other) = (scoped("run-b", "10.0.0.2"), scoped("run-a", "10.0.0.1"));
-        let (own_old, other_old) = (legacy("run-b", "10.0.0.4"), legacy("run-a", "10.0.0.3"));
-        // Run B's Service, with Run A's old `db` beside it.
+        let names = service_object_names("run-b", "db", 2);
+        assert_eq!(names[0], service_resource_name("run-b", "db", 2));
+        assert_eq!(names[2], "db");
+        // A Step with no Take reaches no Take's Service.
+        let any = scoped("run-b", 2, "10.0.0.2");
         assert_eq!(
-            ip([Some(&own), Some(&other_old)]).as_deref(),
-            Some("10.0.0.2")
+            step_host_alias("run-b", "ns", "db", None, &[Some(&any)], &[]),
+            Err(StepAliasRefusal::NoTake)
         );
-        // Run B started by an older binary: its own `db`.
-        assert_eq!(ip([None, Some(&own_old)]).as_deref(), Some("10.0.0.4"));
-        // Only another Run's Service, at either name: the Step does not start.
-        assert_eq!(ip([None, Some(&other_old)]), None);
-        assert_eq!(ip([Some(&other), None]), None);
-        assert_eq!(ip([None, None]), None);
-        // A Service with no address yet (or headless) is not reachable.
-        assert_eq!(ip([Some(&with_ip(own.clone(), "")), None]), None);
-        assert_eq!(ip([Some(&with_ip(own.clone(), "None")), None]), None);
 
-        let alias = service_host_alias("run-b", "steps", "db", [Some(&own), None]).unwrap();
+        let ip = |take: i64, found: &[Option<&k8s_openapi::api::core::v1::Service>]| {
+            service_host_alias("run-b", "ns", "db", take, found).map(|a| a.ip)
+        };
+        let (t1, t2) = (
+            scoped("run-b", 1, "10.0.0.1"),
+            scoped("run-b", 2, "10.0.0.2"),
+        );
+        // Each Take's Step finds its own Take's Service first.
+        assert_eq!(ip(1, &[Some(&t1), None, None]).as_deref(), Some("10.0.0.1"));
+        assert_eq!(ip(2, &[Some(&t2), None, None]).as_deref(), Some("10.0.0.2"));
+        // A Service of another Take is never one to reach.
+        assert_eq!(ip(1, &[Some(&t2), None, None]), None);
+        // Run B started by an older binary: its Run-wide Service of the
+        // Step's Take, or its `db`.
+        let old = run_wide("run-b", 1, "10.0.0.4");
+        assert_eq!(
+            ip(1, &[None, Some(&old), None]).as_deref(),
+            Some("10.0.0.4")
+        );
+        assert_eq!(ip(2, &[None, Some(&old), None]), None);
+        let older = bare("run-b", "10.0.0.5");
+        assert_eq!(
+            ip(2, &[None, None, Some(&older)]).as_deref(),
+            Some("10.0.0.5")
+        );
+        // Only another Run's Services: the Step does not start.
+        let theirs = scoped("run-a", 2, "10.0.0.9");
+        let theirs_bare = bare("run-a", "10.0.0.8");
+        assert_eq!(ip(2, &[Some(&theirs), None, Some(&theirs_bare)]), None);
+        assert_eq!(ip(2, &[None, None, None]), None);
+        // A Service with no address yet (or headless) is not reachable.
+        assert_eq!(ip(1, &[Some(&with_ip(t1.clone(), "")), None, None]), None);
+        assert_eq!(
+            ip(1, &[Some(&with_ip(t1.clone(), "None")), None, None]),
+            None
+        );
+
+        let alias = service_host_alias("run-b", "steps", "db", 1, &[Some(&t1)]).unwrap();
         assert_eq!(
             alias.hostnames.unwrap(),
             [
@@ -1147,7 +1413,6 @@ mod tests {
             ]
         );
     }
-
     /// A shared service's teardown lists its Services by the `{run, service}`
     /// labels of its Pod, which every Service of it carries, whatever its
     /// name (Run-scoped, or the declared name an older binary gave it).
@@ -1167,6 +1432,114 @@ mod tests {
         assert_eq!(services_of_pod_selector(None), None);
     }
 
+    /// A teardown whose service Pod is already gone (evicted, its node
+    /// lost, deleted by hand) reads the Run, service and Take off the
+    /// NetworkPolicy, or off the Take's Service, instead, and decides about
+    /// the Services as it would from the Pod: its own Take's goes, another
+    /// Take's and another Run's stay. The unit's name says nothing here
+    /// (`x`): the Take comes from the label.
+    /// Kills: a teardown that found no labels once the Pod was gone and
+    /// left the Run's Service behind (git-bug 4f40f09), and a NetworkPolicy
+    /// without the Take label, whose teardown kept a Service it owned.
+    #[test]
+    fn a_teardown_finds_the_service_after_the_pod_is_gone() {
+        let pod = build_service_pod("run-1", "db", 2, "ns", &Default::default());
+        let policy = build_network_policy("run-1", "db", 2, "ns", &[5432]);
+        let service = build_service("run-1", "db", 2, "ns", &[5432]);
+        let from_pod = teardown_labels(Some(&pod), Some(&policy), Some(&service));
+        let from_policy = teardown_labels(None, Some(&policy), Some(&service));
+        let from_service = teardown_labels(None, None, Some(&service));
+        assert_eq!(from_pod, pod.metadata.labels);
+        assert_eq!(teardown_labels(None, None, None), None);
+        assert_eq!(
+            services_of_pod_selector(from_service.as_ref()),
+            services_of_pod_selector(from_pod.as_ref()),
+        );
+        assert_eq!(
+            services_of_pod_selector(from_policy.as_ref()),
+            services_of_pod_selector(from_pod.as_ref()),
+        );
+        assert!(services_of_pod_selector(from_policy.as_ref()).is_some());
+        let of_take = |run: &str, take: i64| build_service(run, "db", take, "ns", &[5432]);
+        // (the Service's Run, its Take, deleted)
+        for (run, owner, deleted) in [
+            ("run-1", 1, false),
+            ("run-1", 2, true),
+            ("run-1", 3, false),
+            ("run-2", 1, false),
+        ] {
+            assert_eq!(
+                service_deleted_by_teardown(&of_take(run, owner), from_policy.as_ref(), "x"),
+                deleted,
+                "{run} take {owner}"
+            );
+        }
+    }
+
+    /// The teardown of a shared service asks for the step Pods of its Run
+    /// that `uses:` it, by the labels of the service's Pod or NetworkPolicy:
+    /// the selector matches such a step Pod and not one of another Run or
+    /// one that opts into nothing. Of those, a Pod still running, in its
+    /// termination grace or Pending holds the Service; a finished one
+    /// (`Succeeded`, `Failed`) does not.
+    /// Kills: a teardown that deleted the Service while a cancelled Step
+    /// that uses it was still in its grace with the Service's ClusterIP in
+    /// its hosts file (git-bug 4f40f09); and one that waited on finished
+    /// step Pods, which the executor keeps until the sweep, so the Service
+    /// stayed for an hour after every Run.
+    #[test]
+    fn a_service_is_kept_only_while_a_step_that_uses_it_may_run() {
+        use k8s_openapi::api::core::v1::PodStatus;
+        let pod = build_service_pod("run-1", "db", 1, "ns", &Default::default());
+        let policy = build_network_policy("run-1", "db", 1, "ns", &[5432]);
+        let selector = consumers_of_service_selector(pod.metadata.labels.as_ref()).unwrap();
+        assert_eq!(selector, "scarab.io/run=run-1,scarab.io/uses.db=true");
+        assert_eq!(
+            consumers_of_service_selector(policy.metadata.labels.as_ref()).as_deref(),
+            Some(selector.as_str())
+        );
+        assert_eq!(consumers_of_service_selector(None), None);
+        let matches = |p: &k8s_openapi::api::core::v1::Pod| {
+            let labels = p.metadata.labels.clone().unwrap_or_default();
+            selector.split(',').all(|term| {
+                let (k, v) = term.split_once('=').unwrap();
+                labels.get(k).map(String::as_str) == Some(v)
+            })
+        };
+        let mut uses_db = busybox();
+        uses_db.uses = vec!["db".into()];
+        let step = pod_for(&uses_db);
+        assert!(matches(&step), "a step Pod of run-1 that uses db");
+        assert!(
+            !matches(&pod_for(&busybox())),
+            "a step Pod that uses nothing"
+        );
+        assert!(!matches(&pod), "the service Pod itself");
+
+        let in_phase = |phase: Option<&str>| {
+            let mut p = step.clone();
+            p.status = Some(PodStatus {
+                phase: phase.map(str::to_string),
+                ..Default::default()
+            });
+            p
+        };
+        for (phase, holds) in [
+            (None, true),
+            (Some("Pending"), true),
+            (Some("Running"), true),
+            (Some("Unknown"), true),
+            (Some("Succeeded"), false),
+            (Some("Failed"), false),
+        ] {
+            assert_eq!(
+                crate::status::pod_may_still_run(&in_phase(phase), 0),
+                holds,
+                "{phase:?}"
+            );
+        }
+    }
+
     /// A shared service whose hosts entry would name the host Scarab's own
     /// containers reach is found, in every form the entry has, and a host
     /// that only starts with the name is not.
@@ -1180,7 +1553,7 @@ mod tests {
             s
         };
         let alias = |name: &str| {
-            service_host_alias("run-1", "scarab", name, [Some(&svc(name)), None]).unwrap()
+            service_host_alias("run-1", "scarab", name, 1, &[Some(&svc(name))]).unwrap()
         };
         let urls = vec![
             "http://scarab.scarab.svc".to_string(),

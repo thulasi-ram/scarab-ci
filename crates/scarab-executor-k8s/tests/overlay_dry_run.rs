@@ -150,6 +150,7 @@ fn overlay_spec() -> StepSpec {
             "spec": { "nodeSelector": { "pool": "not a label value!" } }
         })),
         oidc_token: None,
+        service_take: None,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

@@ -174,3 +174,33 @@ async fn the_production_stack_forwards_log_source_state() {
         want
     );
 }
+
+/// Every layer of the production stack forwards `service_unit_handle`: a
+/// layer that answered with the trait's default (`None`) would leave the
+/// unit of a launch whose handle write a crash cut short to the step Pod
+/// sweep (git-bug 7f46a1a). Kills: a decorator without the forward.
+#[tokio::test]
+async fn the_production_stack_forwards_service_unit_handle() {
+    let inner = Arc::new(FakeExecutor::new());
+    let db = Arc::new(InMemoryDb::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let secret_logs = logs.clone();
+    let stack = scarab_server::build_executor_stack(
+        inner,
+        logs,
+        Arc::new(scarab_testkit::FakeClock::new(0)),
+        move |ledger| {
+            SecretInjectingExecutor::new(ledger, db, Arc::new(FakeSecrets::new()), secret_logs)
+        },
+        |with_secrets, ledger_logs| {
+            ForgeCredentialExecutor::new(with_secrets, Arc::new(FakeForge::new()), ledger_logs)
+        },
+    );
+    assert_eq!(
+        stack.service_unit_handle(&RunId("r1".into()), 2, "db"),
+        Some(FakeExecutor::service_handle("r1", 2, "db"))
+    );
+}

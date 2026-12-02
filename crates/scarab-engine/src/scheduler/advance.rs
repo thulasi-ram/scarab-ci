@@ -1,9 +1,9 @@
 //! Settling a Run: advancing it once its steps are terminal, holding it to its
 //! budget, and dead-lettering it.
 
-use super::cancel::{cancel_request_stands, cancel_services_intent};
+use super::cancel::cancel_request_stands;
 use super::run_status::commit_run_transition_after;
-use super::services::current_service_take;
+use super::services::{cancel_services_intent, current_service_take};
 use super::*;
 
 impl<'a> Scheduler<'a> {

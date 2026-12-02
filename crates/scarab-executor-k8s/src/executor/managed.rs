@@ -1,11 +1,11 @@
 //! Listing and deleting the objects Scarab manages, for the step Pod sweep.
 
-use super::{ignore_missing, K8sExecutor};
+use super::K8sExecutor;
 use crate::names::sanitize_label;
 use k8s_openapi::api::core::v1::{Pod, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use kube::api::{Api, DeleteParams};
+use kube::api::{Api, DeleteParams, Preconditions};
 use scarab_engine::{ExecError, RunId};
 
 // ---------------------------------------------------------------------------
@@ -40,9 +40,14 @@ pub struct ManagedObject {
     pub kind: ManagedKind,
     pub name: String,
     pub labels: std::collections::BTreeMap<String, String>,
-    /// A Pod in phase `Pending` or `Running` (or with no phase yet). Always
-    /// false for a Service or NetworkPolicy.
+    /// A Pod that may still run: not `Succeeded` or `Failed`, and not stuck
+    /// in deletion or on a lost node past the executor's bounds for those.
+    /// Always false for a Service or NetworkPolicy.
     pub active: bool,
+    /// The object's `resourceVersion` as listed: a delete given it removes
+    /// the object only while it is unchanged
+    /// ([`K8sExecutor::delete_managed`]).
+    pub resource_version: Option<String>,
 }
 
 /// One page of [`K8sExecutor::list_managed`]; `continue_token` is `None` on
@@ -78,6 +83,7 @@ impl K8sExecutor {
             params = params.continue_token(&token);
         }
         let err = |e: kube::Error| ExecError::Other(e.to_string());
+        let now = crate::status::unix_now_secs();
         let labels_of = |meta: &ObjectMeta| meta.labels.clone().unwrap_or_default();
         Ok(match kind {
             ManagedKind::Pod => {
@@ -94,10 +100,8 @@ impl K8sExecutor {
                             kind,
                             name: p.metadata.name.clone().unwrap_or_default(),
                             labels: labels_of(&p.metadata),
-                            active: !matches!(
-                                p.status.as_ref().and_then(|s| s.phase.as_deref()),
-                                Some("Succeeded" | "Failed")
-                            ),
+                            resource_version: p.metadata.resource_version.clone(),
+                            active: crate::status::pod_may_still_run(&p, now),
                         })
                         .collect(),
                 }
@@ -116,6 +120,7 @@ impl K8sExecutor {
                             kind,
                             name: s.metadata.name.clone().unwrap_or_default(),
                             labels: labels_of(&s.metadata),
+                            resource_version: s.metadata.resource_version.clone(),
                             active: false,
                         })
                         .collect(),
@@ -135,6 +140,7 @@ impl K8sExecutor {
                             kind,
                             name: n.metadata.name.clone().unwrap_or_default(),
                             labels: labels_of(&n.metadata),
+                            resource_version: n.metadata.resource_version.clone(),
                             active: false,
                         })
                         .collect(),
@@ -144,26 +150,52 @@ impl K8sExecutor {
     }
 
     /// Delete one object of `kind` from the step namespace. Already gone is
-    /// success. A Pod's owner-referenced Secrets go with it.
-    pub async fn delete_managed(&self, kind: ManagedKind, name: &str) -> Result<(), ExecError> {
+    /// success (`true`). With `resource_version`, only while the object is
+    /// still at that version: one written since it was listed is left, and
+    /// the answer is `false` (git-bug 4f40f09: a Rerun's launch that took
+    /// a Run's Service over after the sweep listed it). A Pod's
+    /// owner-referenced Secrets go with it.
+    pub async fn delete_managed(
+        &self,
+        kind: ManagedKind,
+        name: &str,
+        resource_version: Option<&str>,
+    ) -> Result<bool, ExecError> {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
-        let dp = DeleteParams::default();
+        let dp = DeleteParams {
+            preconditions: resource_version.map(|v| Preconditions {
+                resource_version: Some(v.to_string()),
+                uid: None,
+            }),
+            ..DeleteParams::default()
+        };
         match kind {
-            ManagedKind::Pod => ignore_missing(
+            ManagedKind::Pod => deleted(
                 Api::<Pod>::namespaced(client, &self.namespace)
                     .delete(name, &dp)
                     .await,
             ),
-            ManagedKind::Service => ignore_missing(
+            ManagedKind::Service => deleted(
                 Api::<Service>::namespaced(client, &self.namespace)
                     .delete(name, &dp)
                     .await,
             ),
-            ManagedKind::NetworkPolicy => ignore_missing(
+            ManagedKind::NetworkPolicy => deleted(
                 Api::<NetworkPolicy>::namespaced(client, &self.namespace)
                     .delete(name, &dp)
                     .await,
             ),
         }
+    }
+}
+
+/// A delete's answer: `true` once the object is gone (a 404 included),
+/// `false` when its precondition failed (409: it changed since it was read).
+fn deleted<T>(r: Result<T, kube::Error>) -> Result<bool, ExecError> {
+    match r {
+        Ok(_) => Ok(true),
+        Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(true),
+        Err(kube::Error::Api(ae)) if ae.code == 409 => Ok(false),
+        Err(e) => Err(ExecError::Other(e.to_string())),
     }
 }

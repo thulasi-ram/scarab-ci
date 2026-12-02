@@ -77,6 +77,7 @@ async fn compile_and_create(db: &PostgresDb, run: &RunId) -> Vec<scarab_pipeline
             resources: Default::default(),
             k8s_overlay: None,
             oidc_token: None,
+            service_take: None,
             resolved_secrets: Default::default(),
             services: Vec::new(),
             uses: Vec::new(),

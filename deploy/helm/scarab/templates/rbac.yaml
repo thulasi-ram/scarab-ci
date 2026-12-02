@@ -57,14 +57,13 @@ rules:
     resources: ["pods/exec"]
     verbs: ["create", "get"]
   - apiGroups: [""]
-    # Shared services (ADR-0058): the executor creates a cluster-DNS Service per
-    # shared-service instance so opt-in step Pods can reach it, and deletes it on
-    # Run/Take teardown. (The service *Pod* itself is covered by the pods rule.)
-    # `list`: the step Pod sweep finds a finished Run's leftover Services.
-    # `update`: a Rerun's next Take takes the Run's Service over from the
-    # earlier Take (a conditional replace at the resourceVersion it read).
+    # Shared services (ADR-0058): the executor creates a Service per Take of
+    # each shared service so that Take's opt-in step Pods can reach it, and
+    # deletes it on Run/Take teardown. (The service *Pod* itself is covered by
+    # the pods rule.) `list`: teardown finds a Run's Services by label, and the
+    # step Pod sweep finds a finished Run's leftover Services.
     resources: ["services"]
-    verbs: ["get", "list", "create", "update", "delete"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["networking.k8s.io"]
     # Shared services (ADR-0058): a NetworkPolicy scopes reachability of each
     # shared service to the Pods that opted in via `uses:`; created with the

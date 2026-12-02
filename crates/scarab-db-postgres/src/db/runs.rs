@@ -2,7 +2,9 @@
 //! shared services.
 
 use scarab_engine::stores::RunStore;
-use scarab_engine::{AttemptStamp, InterventionWrite, RunGuard, RunIntervention, StepChange};
+use scarab_engine::{
+    ending_outbox_message, AttemptStamp, InterventionWrite, RunGuard, RunIntervention, StepChange,
+};
 
 use crate::*;
 
@@ -62,6 +64,58 @@ impl RunStore for PostgresDb {
         .await
         .map_err(db_err)?;
         tx.commit().await.map_err(db_err)
+    }
+
+    async fn record_service_handle(
+        &self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        handle: &str,
+        teardown: &OutboxMessage,
+    ) -> Result<bool, DbError> {
+        // The run row first, FOR SHARE, as every writer that ends a Run
+        // locks it (ADR-0087's order: run, then its rows): an ending that
+        // commits first is seen here as a terminal Run, and one that
+        // commits after waits for this write and its teardown then reads
+        // the handle (see the port).
+        let mut tx = self.begin_maybe_fenced(leader).await?;
+        let run_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM runs WHERE id = $1 FOR SHARE")
+                .bind(&run.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let status: Option<String> = sqlx::query_scalar(
+            "UPDATE run_services
+                SET handle = $4,
+                    updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE run_id = $1 AND take = $2 AND name = $3
+             RETURNING status",
+        )
+        .bind(&run.0)
+        .bind(take)
+        .bind(name)
+        .bind(handle)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let Some(status) = status else {
+            tx.commit().await.map_err(db_err)?;
+            return Ok(false);
+        };
+        let service_live = ServiceStatus::from_str(&status).is_some_and(|s| !s.is_terminal());
+        let run_live = match run_status {
+            Some(s) => !run_status_from_str(s)?.is_terminal(),
+            None => false,
+        };
+        let live = service_live && run_live;
+        if !live {
+            insert_outbox(&mut *tx, teardown).await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(live)
     }
 
     async fn run_services(&self, run: &RunId) -> Result<Vec<RunService>, DbError> {
@@ -421,14 +475,29 @@ async fn apply_intervention(
                 if !cas_run_status(&mut *tx, run, iv.guard.status, *to, Some(&iv.guard)).await? {
                     return Ok(false);
                 }
-                if to.is_terminal() {
+                // The newest Take in this commit names the Takes the ending
+                // stopped (`ending_outbox_message`): a Take born after it
+                // comes with an intervention, which waits on this one's
+                // lock on the run row.
+                let newest: Option<i64> = if to.is_terminal() {
                     retire_run_services(&mut *tx, run).await?;
-                }
+                    sqlx::query_scalar("SELECT max(take) FROM run_services WHERE run_id = $1")
+                        .bind(&run.0)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(db_err)?
+                } else {
+                    None
+                };
                 for e in events {
                     insert_event(&mut *tx, e).await?;
                 }
                 for m in outbox {
-                    insert_outbox(&mut *tx, m).await?;
+                    if to.is_terminal() {
+                        insert_outbox(&mut *tx, &ending_outbox_message(m, newest)).await?;
+                    } else {
+                        insert_outbox(&mut *tx, m).await?;
+                    }
                 }
             }
         }

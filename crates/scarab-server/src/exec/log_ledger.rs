@@ -290,7 +290,11 @@ impl Executor for RedactionLedgerExecutor {
         self.inner.service_ready(handle).await
     }
 
-    async fn teardown_service(&self, handle: &ExecHandle) -> Result<(), ExecError> {
+    fn service_unit_handle(&self, run: &RunId, take: i64, name: &str) -> Option<ExecHandle> {
+        self.inner.service_unit_handle(run, take, name)
+    }
+
+    async fn teardown_service(&self, handle: &ExecHandle) -> Result<bool, ExecError> {
         self.inner.teardown_service(handle).await
     }
 

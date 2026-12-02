@@ -67,15 +67,16 @@ pub use ports::{
     SnapshotRetention, StepLaunch, WorkspaceSnapshots, SCHEDULER_LEASE,
 };
 pub use scheduler::{
-    cancel_run_request, environment_approval_met, fail_run_creation, gate_approvers,
-    gate_released_at, note_plugin_gate, pin_run_snapshots, plan_rerun, record_gate_approval,
-    reject_gate, release_gate, releases_plugin_gate, rerun_step, rerun_step_widened,
-    resolve_plugin_gate, retry_step, retry_step_widened, run_status_post_key, unpin_run_snapshots,
-    wait_began_at, AttemptTeardown, EnvironmentApproval, ExpiredInput, LeaderPulse, PlanReason,
-    PlannedStep, PluginGateError, PluginGateVerdict, RerunError, RerunPlan, Scheduler,
-    SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT, CANCEL_RUN,
-    CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
-    PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED, SUPERSEDE_TEARDOWN,
+    cancel_run_request, ending_outbox_message, environment_approval_met, fail_run_creation,
+    gate_approvers, gate_released_at, note_plugin_gate, pin_run_snapshots, plan_rerun,
+    record_gate_approval, reject_gate, release_gate, releases_plugin_gate, rerun_step,
+    rerun_step_widened, resolve_plugin_gate, retry_step, retry_step_widened, run_status_post_key,
+    unpin_run_snapshots, wait_began_at, AttemptTeardown, EnvironmentApproval, ExpiredInput,
+    LeaderPulse, PlanReason, PlannedStep, PluginGateError, PluginGateVerdict, RerunError,
+    RerunPlan, Scheduler, SchedulerError, Supervision, TeardownAttempt, TickHealth, CANCEL_ATTEMPT,
+    CANCEL_RUN, CANCEL_SERVICES, GATE_NO_LONGER_NEEDED, LAUNCH_STEP, MAX_DELIVERY_ATTEMPTS,
+    PROVISIONING_DEADLINE_SECS, RUN_FINISHED, RUN_STATUS_CHANGED, SERVICE_HOLD_LIMIT_MS,
+    SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
 
@@ -995,6 +996,16 @@ pub struct StepSpec {
     /// file and never puts a value in a Pod spec or argv.
     #[serde(skip)]
     pub resolved_secrets: ResolvedSecrets,
+    /// The generation of the Run's shared services this Step's
+    /// [`uses`](Self::uses) reach (ADR-0058): the Run's newest service Take
+    /// when its launch was still wanted, stamped at LAUNCH and **never
+    /// serialized**, like [`resolved_secrets`](Self::resolved_secrets). The
+    /// executor resolves each used service to that Take's own address, so a
+    /// Step of an earlier Take still running after a Rerun never reaches the
+    /// next Take's fresh instance (git-bug 4f40f09). `None` for a Step that
+    /// uses no shared service.
+    #[serde(skip)]
+    pub service_take: Option<i64>,
     /// The privilege escalations **admitted** for this step (ADR-0039) — already
     /// authorized against the run's Environment whitelist and fork-lockout at run
     /// creation. The executor applies *exactly* these above the hardened baseline

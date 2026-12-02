@@ -16,6 +16,17 @@ enum TeardownPass {
     /// key) is still pending — a unit may be being created right now:
     /// retried, not a failure.
     Launching(String),
+    /// A shared service with no handle recorded was torn down by the
+    /// handle the backend derives: its launch may still be creating the
+    /// unit, or have created it and failed to record it, so the message
+    /// stays pending, without counting a failed delivery, until
+    /// [`UNRECORDED_HANDLE_WAIT_MS`] after the Run ended (git-bug 7f46a1a).
+    Unrecorded,
+    /// The shared service behind this handle is stopped, but its address
+    /// is kept because a Step of the Run that uses it may still run
+    /// (git-bug 4f40f09): retried without counting a failed delivery, up to
+    /// [`SERVICE_HOLD_LIMIT_MS`] after the Run ended.
+    ServiceHeld(String),
     /// A cancel (or a shared-service teardown) the backend refused.
     Failed(ExecError),
 }
@@ -38,6 +49,27 @@ impl TeardownPass {
     fn launching(&mut self, launch: &str) {
         if matches!(self, Self::Gone) {
             *self = Self::Launching(launch.to_string());
+        }
+    }
+
+    /// Fold in one shared service's [`Executor::teardown_service`] answer.
+    fn service(&mut self, done: Result<bool, ExecError>, handle: &ExecHandle) {
+        match done {
+            Ok(true) => {}
+            Ok(false) => {
+                if matches!(self, Self::Gone | Self::Unrecorded) {
+                    *self = Self::ServiceHeld(handle.0.clone());
+                }
+            }
+            Err(e) => *self = Self::Failed(e),
+        }
+    }
+
+    /// Fold in a shared service torn down by its derived handle, none being
+    /// recorded.
+    fn unrecorded(&mut self) {
+        if matches!(self, Self::Gone) {
+            *self = Self::Unrecorded;
         }
     }
 }
@@ -166,7 +198,15 @@ impl<'a> Scheduler<'a> {
                 // against rows read before the guard. A payload with neither
                 // (written by an older binary) keeps the old drain: every row
                 // not terminal.
+                //
+                // A unit launched after its row turned terminal names that
+                // one unit (`take` and `name`, git-bug 7f46a1a).
                 let rows = self.db.run_services(&msg.run).await?;
+                let unit = msg
+                    .payload
+                    .get("take")
+                    .and_then(|t| t.as_i64())
+                    .zip(msg.payload.get("name").and_then(|n| n.as_str()));
                 let through_take = match (
                     msg.payload.get("through_take").and_then(|t| t.as_i64()),
                     msg.payload.get("ended_rearm_seq").and_then(|t| t.as_u64()),
@@ -179,20 +219,31 @@ impl<'a> Scheduler<'a> {
                     (None, None) => None,
                 };
                 for svc in rows {
-                    let mine = match through_take {
-                        Some(t) => svc.take <= t,
-                        None => !svc.status.is_terminal(),
+                    let mine = match (unit, through_take) {
+                        (Some((take, name)), _) => svc.take == take && svc.name == name,
+                        (None, Some(t)) => svc.take <= t,
+                        (None, None) => !svc.status.is_terminal(),
                     };
                     if !mine {
                         continue;
                     }
-                    if let Some(h) = &svc.handle {
-                        if let Err(e) = self.executor.teardown_service(&ExecHandle(h.clone())).await
-                        {
-                            // Leave the row as it is so the retried message
-                            // re-attempts it.
-                            outcome.absorb(Err(e), &ExecHandle(h.clone()));
-                            continue;
+                    if let Some(h) = self.service_unit(&msg.run, &svc) {
+                        match self.executor.teardown_service(&h).await {
+                            // Kept for a Step that may still reach it: the
+                            // message stays pending, and a later pass
+                            // removes what is left once that Step is gone.
+                            Ok(done) => {
+                                outcome.service(Ok(done), &h);
+                                if svc.handle.is_none() {
+                                    outcome.unrecorded();
+                                }
+                            }
+                            Err(e) => {
+                                // Leave the row as it is so the retried message
+                                // re-attempts it.
+                                outcome.service(Err(e), &h);
+                                continue;
+                            }
                         }
                     }
                     if !svc.status.is_terminal() {
@@ -383,6 +434,39 @@ impl<'a> Scheduler<'a> {
                  termination grace longer than the retry window, or an unreachable node); \
                  the teardown is abandoned, so the unit may still be running (fencing keeps run state correct)"
             ),
+            // A Step that uses the service may still run: a normal wait,
+            // so it counts no failed delivery. The message is redelivered
+            // once its claim lapses, until the longest step grace has
+            // passed since the Run ended.
+            // No handle was recorded: wait a short while for a launch that
+            // may still create the unit, tearing it down on each pass, then
+            // retire the message. Not a failed delivery.
+            TeardownPass::Unrecorded => {
+                let now = self.clock.now().await;
+                if now.0 - msg.at.0 > UNRECORDED_HANDLE_WAIT_MS {
+                    self.db.mark_dispatched(msg.id).await?;
+                }
+                return Ok(());
+            }
+            TeardownPass::ServiceHeld(handle) => {
+                let now = self.clock.now().await;
+                if now.0 - msg.at.0 <= SERVICE_HOLD_LIMIT_MS {
+                    return Ok(());
+                }
+                return self
+                    .abandon_teardown(
+                        msg,
+                        format!(
+                            "the shared service `{handle}` was stopped, but its address was kept \
+                             for {} s because a Step of the Run that uses it was still running, \
+                             longer than any step's termination grace; the teardown is \
+                             abandoned, and the step Pod sweep removes the address once no \
+                             such Step is left and the Run is past its grace",
+                            SERVICE_HOLD_LIMIT_MS / 1000
+                        ),
+                    )
+                    .await;
+            }
             TeardownPass::Launching(launch) => format!(
                 "`{launch}` was still pending after {MAX_DELIVERY_ATTEMPTS} checks — an attempt \
                  to tear down had no unit recorded while its launch could still create one; \
@@ -395,25 +479,34 @@ impl<'a> Scheduler<'a> {
         };
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
-            // Giving up. A service row the Run's ending marked `TornDown`
-            // keeps saying so, and a step's Attempt keeps its outcome, so
-            // this event is the only record that the unit may still run: an
-            // operator sees it on the Run's event log (`GET
-            // /v1/runs/{id}/events`) and deletes the unit by hand.
-            self.db.dead_letter_outbox(msg.id).await?;
-            let now = self.clock.now().await;
-            self.append(
-                &msg.run,
-                EventPayload::Raw(serde_json::json!({
-                    "event": "TeardownAbandoned",
-                    "outbox_kind": msg.kind,
-                    "outbox_id": msg.id.0,
-                    "reason": why,
-                })),
-                now,
-            )
-            .await?;
+            self.abandon_teardown(msg, why).await?;
         }
         Ok(())
+    }
+
+    /// Give up on the teardown message `msg`, for the reason `why`. A
+    /// service row the Run's ending marked `TornDown` keeps saying so, and
+    /// a step's Attempt keeps its outcome, so the `TeardownAbandoned` event
+    /// is the only record that the unit may still run: an operator sees it
+    /// on the Run's event log (`GET /v1/runs/{id}/events`) and deletes the
+    /// unit by hand.
+    async fn abandon_teardown(
+        &self,
+        msg: &OutboxMessage,
+        why: String,
+    ) -> Result<(), SchedulerError> {
+        self.db.dead_letter_outbox(msg.id).await?;
+        let now = self.clock.now().await;
+        self.append(
+            &msg.run,
+            EventPayload::Raw(serde_json::json!({
+                "event": "TeardownAbandoned",
+                "outbox_kind": msg.kind,
+                "outbox_id": msg.id.0,
+                "reason": why,
+            })),
+            now,
+        )
+        .await
     }
 }

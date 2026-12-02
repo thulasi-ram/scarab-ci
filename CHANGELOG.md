@@ -30,10 +30,10 @@ release.yml uses that version's section as the GitHub Release text. See
   selected the first Run's service Pod. The second Run's Steps resolved `db` to it: where the
   cluster enforces NetworkPolicy their connections were refused, and where it does not they
   reached the first Run's service, which can belong to another repository or org. The first
-  Run's teardown also deleted the Service the second Run used (4f065ab). The Service is now named
-  for its Run (`scarab-svc-<name>-<hash>`), and each Step that `uses:` a service gets a
-  `/etc/hosts` entry that maps `<name>` (and `<name>.<namespace>`, `.svc` and
-  `.svc.cluster.local`) to its own Run's Service. Steps still reach the service at
+  Run's teardown also deleted the Service the second Run used (4f065ab). Each Take of a Run now
+  has its own Service, named like its service Pod (`scarab-svc-<name>-<hash>-t<take>`), and each
+  Step that `uses:` a service gets a `/etc/hosts` entry that maps `<name>` (and
+  `<name>.<namespace>`, `.svc` and `.svc.cluster.local`) to its own Run's and Take's Service. Steps still reach the service at
   `<name>:<port>` from the containers in the Step's Pod. Cluster DNS no longer has the name, so
   these no longer resolve it: containers a Step starts itself (docker-in-docker, testcontainers,
   a BuildKit `RUN`), which do not inherit the Pod's hosts file; glibc images without
@@ -50,9 +50,75 @@ release.yml uses that version's section as the GitHub Release text. See
   upgrade. A Step launched by an old replica gets no hosts entry and resolves `<name>` through
   cluster DNS, where no Service has that name; as for the Rerun fix below, do not run old and new
   replicas side by side.
+- **A shared service's Pod is no longer shared with another Run whose name hash matched.** The
+  k8s executor named a shared service's Pod and NetworkPolicy with a 32-bit hash of the Run and
+  Take, and a launch that found an object at that name used it. Two Runs whose hashes matched
+  (about 1 in 65,000 with a few hundred service Pods in the namespace, and a follow-up Run's id
+  can be predicted) shared one Pod: the second Run's Steps reached the first Run's service, and
+  the second Run's teardown deleted it (ac663bd). The name now hashes the Run, the service name
+  and the Take with SHA-256 (`scarab-svc-<name>-<hash>-t<take>`), and a launch that finds an
+  object at the name uses it only when its `scarab.io/run`, service (`scarab.io/shared-service`
+  on a service Pod, `scarab.io/service` on a NetworkPolicy or Service) and `scarab.io/take`
+  labels are its own; otherwise the launch fails. Pods and NetworkPolicies
+  named by an earlier release are torn down by the handle their Run recorded, as before.
+- **A Run's shared-service Service is kept while a Step that uses it may still run.** When a Run
+  ended, its teardown deleted the k8s Service at once, while a cancelled Step could stay in its
+  termination grace for up to 600 seconds with the Service's ClusterIP in its hosts file.
+  Kubernetes can give that address to a new Service, so a Step that reconnected to `db:5432` in
+  that window could reach another Run's service where the cluster does not enforce
+  NetworkPolicy (4f40f09). The teardown now stops the service Pod at once but keeps the Service
+  (and its NetworkPolicy) while a step Pod of the Run that `uses:` the service is Pending or
+  Running, and retries until none is, for up to 15 minutes after the Run ended (the longest step
+  grace, 600 seconds, plus 5 minutes); this wait does not count against the teardown's 10
+  failed tries. Past that, the Run's event log records a `TeardownAbandoned` event and the step
+  Pod sweep removes the Service once the Run is past its grace and no such Pod is left. A Pod
+  stuck in deletion two minutes past its grace, or on a lost node (phase `Unknown`) for ten
+  minutes, no longer counts, so it cannot keep a Service forever. The sweep also
+  deletes a Service only at the version it listed. Each Take of a Run now has its own Service,
+  which selects only that Take's service Pod and whose NetworkPolicy admits only that Take's
+  Steps: before, every Take shared one Service and a Rerun's launch took it over in place, so a
+  Step of the earlier Take still in its grace reached the Rerun's fresh instance. A Run started
+  before the upgrade keeps resolving the Service it has, and its teardown removes it. A service
+  Pod now names its service with the label `scarab.io/shared-service` instead of
+  `scarab.io/service`, so a Service or NetworkPolicy an earlier release made, which selects by
+  `scarab.io/service` with no Take, never selects a later Take's Pod.
+- **A Step that `uses:` a shared service no longer starts on the host network.** An operator's
+  placement baseline or profile can set `hostNetwork: true`, and the kubelet ignores the hosts
+  entries of such a Pod, so the Step resolved the service's name through the node's DNS, where
+  no Service has it (4f065ab). Such a Step now fails with a configuration error that names the
+  services and `hostNetwork`. Remove `hostNetwork` from the placement, or `uses:` from the Step.
+- **A Step created just as its Run's service was torn down no longer keeps a stale hosts entry.**
+  A Step's launch read its Services before creating its Pod, so a teardown in between, which
+  found no Step of the Run, could delete a Service whose address the new Pod then named (4f065ab).
+  The launch now reads the Services again once the Pod exists, and deletes the Pod and fails the
+  launch when an entry no longer holds or the service's Pod is gone or being deleted; the
+  teardown deletes the service Pod before it looks for the Run's Steps. A Step that uses a shared service
+  whose Pod is gone (evicted, its node lost) now fails with "shared service `<name>` is not
+  running" instead of a launch error retried until the Run dead-lettered.
 
 ### Bug Fixes
 
+- **A dead-lettered Run's services are torn down after a Retry.** A Run dead-lettered while its
+  shared services could not be read wrote a teardown that worked out later which Takes to tear
+  down, from how many Reruns, Retries and cancels the Run had had since. A Retry, or a Rerun that
+  starts no new Take, changed that count too, and the teardown then left the ended Take's
+  service Pods running while their records said torn down (9e01721). The database commit that
+  ends the Run now records the newest Take it stopped, and the teardown tears down that Take and
+  the earlier ones.
+- **A shared service launched just as its Run ended no longer keeps running.** The scheduler
+  launched a service's Pod and then recorded its handle. When the Run ended between the two, the
+  ending's teardown found no handle and moved on, the handle was then written to the torn-down
+  record, and nothing deleted the Pod (7f46a1a). When the service or its Run has ended by the
+  time the handle is written, the same database write now queues that Pod's own teardown, which
+  is retried until the Pod is gone, and the scheduler makes a first try at once. If the server
+  stops between the launch and that write, the Run's teardown finds the Pod by the name it
+  derives from the Run, service and Take, and keeps trying for 90 seconds after the Run ended,
+  for a launch that was still creating the Pod.
+- **A shared service's Service is removed when its Pod is already gone.** When a service Pod had
+  been evicted, lost with its node or deleted by hand, its teardown could not read the Run and
+  service off it and left the k8s Service in place. The teardown now reads them off the
+  service's NetworkPolicy, which has the Pod's name and labels, and removes the Service under
+  the same rules: never one a newer Take owns, never another Run's.
 - **A Rerun is no longer lost to a scheduler pass, and a crashed one no longer leaves the old
   services running.** A Rerun of a settled Run reopened the Run in one write and re-armed its
   Steps in another, so a pass between them settled the Run again and the Rerun was lost
@@ -63,9 +129,9 @@ release.yml uses that version's section as the GitHub Release text. See
   budget failure, a dead-letter, a cancel) commits only if no Rerun, Retry or cancel landed since
   it read the Run. When the Run keeps changing under a Rerun, Retry or cancel, the request is
   refused with a 409 ("the Run changed while rerunning; try again"). A Run's shared services are
-  torn down only for the Takes it had when it ended, never a Take a later Rerun started, and the
-  k8s Service behind a shared service's name records the Take that owns it, so a late teardown
-  of an earlier Take leaves it to the later one. A dead-letter that cannot read the Run's
+  torn down only for the Takes it had when it ended, never a Take a later Rerun started, and
+  each Take has its own k8s Service, so a late teardown of an earlier Take never removes a
+  later one's. A dead-letter that cannot read the Run's
   services still tears them down once they can be read, and its reason says they were not read.
   Migration 0118 adds `runs.rearm_seq`; `rollback/0118_revert.sql` removes it.
 
@@ -77,9 +143,12 @@ release.yml uses that version's section as the GitHub Release text. See
   window then leaves its service Pods running, because a cancel tears nothing down until the
   drain. A settle, a budget failure, a scheduler cancel or a dead-letter that could read the
   services, made by a new replica, tears them down itself, so those are not affected. An old replica's launch also does
-  not record its Take on the k8s Service. To remove what a Run that ended in a mixed window left
+  not record its Take on the k8s Service, and an old replica reads `scarab.io/service` off a
+  service Pod, which a new replica's Pods no longer carry, so it cannot adopt or tear down a
+  service a new replica launched. To remove what a Run that ended in a mixed window left
   behind, once nothing reruns it:
-  `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>,scarab.io/service'`.
+  `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>'`
+  (this also deletes the Run's step Pods, which the sweep would delete later).
 
 ## [0.10.0] - 2026-12-01
 

@@ -42,6 +42,7 @@ pub use self::rerun::{
 };
 use self::run_status::{commit_run_transition, fail_run_creation_as};
 pub use self::run_status::{fail_run_creation, run_status_post_key};
+pub use self::services::ending_outbox_message;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -68,6 +69,23 @@ const NEVER_STARTED_AUTO_ATTEMPTS: u32 = 3;
 /// work (a Running step re-polled each tick) never count — only processing
 /// errors do — so this only trips on a permanently-failing message.
 pub const MAX_DELIVERY_ATTEMPTS: u32 = 10;
+
+/// How long a shared service's teardown keeps its address for a Step of
+/// the Run that may still run, counted from when the Run ended (its
+/// teardown intent's `at`), before the teardown is abandoned: the longest
+/// termination grace the k8s executor gives a step Pod (600 s, a Step with
+/// a workspace) and 5 minutes more. A held teardown is a normal wait, not
+/// a failed delivery, so [`MAX_DELIVERY_ATTEMPTS`] does not bound it
+/// (git-bug 4f40f09).
+pub const SERVICE_HOLD_LIMIT_MS: i64 = (600 + 5 * 60) * 1000;
+
+/// How long a services teardown keeps retrying a shared service with no
+/// handle recorded, by the handle the backend derives, counted from when
+/// the Run ended: a launch that read the Run live may still be creating the
+/// unit, or have created it and failed to record its handle (a database
+/// error, a lost leader term), and the Run gets no later pass of its own
+/// (git-bug 7f46a1a).
+pub const UNRECORDED_HANDLE_WAIT_MS: i64 = 90 * 1000;
 
 /// Slack the engine-side timeout backstop waits past a step's deadline before
 /// enforcing it (ADR-0047). The backend's own enforcement (kubelet

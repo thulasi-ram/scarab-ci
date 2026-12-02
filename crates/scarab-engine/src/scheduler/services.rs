@@ -25,6 +25,110 @@ pub(super) fn current_service_take(rows: &[crate::RunService]) -> i64 {
     rows.iter().map(|r| r.take).max().unwrap_or(1)
 }
 
+/// The [`CANCEL_SERVICES`] intent of a Run's ending commit: tear down its
+/// shared services (ADR-0058), which no Attempt names. It names no step
+/// unit and the drain touches none.
+///
+/// It names the newest service Take the ending stops (`through_take`,
+/// git-bug 8335544), the services twin of an attempt-scoped intent: a
+/// Rerun after the Run ended births a later Take, which the drain never
+/// touches. A Take born after the ending read the services came with an
+/// intervention, which made the ending's commit a `Conflict`, so every Take
+/// the commit retired is at most `through_take`.
+///
+/// Its key needs no determinism — it rides the Run's status CAS, which one
+/// writer wins, so it lands exactly once per ending — but it must be unique
+/// per ending: a deterministic per-run (or per-generation) key collided with
+/// an earlier cancel's dispatched row and silently wrote nothing (red team
+/// A1, R2-E8). A per-call random nonce never does.
+pub(super) fn cancel_services_intent(
+    run: &RunId,
+    through_take: i64,
+    now: Timestamp,
+) -> OutboxMessage {
+    services_intent(
+        run,
+        serde_json::json!({ "services": true, "through_take": through_take }),
+        now,
+    )
+}
+
+/// The [`CANCEL_SERVICES`] intent of an ending that could not read the
+/// Run's shared services (a dead-letter, which must land whatever fails):
+/// it cannot name the newest Take, so the store's commit names it
+/// ([`ending_outbox_message`](crate::ending_outbox_message), git-bug
+/// 9e01721). It also names the Run's intervention count after the ending's
+/// commit (`ended_rearm_seq`), which only a binary that wrote no
+/// `through_take` relied on
+/// (`unread_ending_through` in the teardown drain).
+pub(super) fn unread_services_intent(
+    run: &RunId,
+    ended_rearm_seq: u64,
+    now: Timestamp,
+) -> OutboxMessage {
+    services_intent(
+        run,
+        serde_json::json!({ "services": true, "ended_rearm_seq": ended_rearm_seq }),
+        now,
+    )
+}
+
+/// The [`CANCEL_SERVICES`] intent of one shared-service unit, `{take,
+/// name}` of `run`, launched after its row turned terminal (git-bug
+/// 7f46a1a): the drain tears down that unit only.
+pub(super) fn service_unit_teardown_intent(
+    run: &RunId,
+    take: i64,
+    name: &str,
+    now: Timestamp,
+) -> OutboxMessage {
+    services_intent(
+        run,
+        serde_json::json!({ "services": true, "take": take, "name": name }),
+        now,
+    )
+}
+
+fn services_intent(run: &RunId, payload: serde_json::Value, now: Timestamp) -> OutboxMessage {
+    use std::hash::{BuildHasher, Hasher};
+    // `RandomState` is seeded randomly per process and advanced per
+    // instance: a dependency-free nonce.
+    let mut nonce = std::collections::hash_map::RandomState::new().build_hasher();
+    nonce.write_i64(now.0);
+    OutboxMessage {
+        id: crate::OutboxId(0),
+        run: run.clone(),
+        kind: CANCEL_SERVICES.to_string(),
+        payload,
+        idempotency_key: format!("cancel:{}:services:{:016x}", run.0, nonce.finish()),
+        at: now,
+    }
+}
+
+/// `msg` as a store writes it in the commit that moves a Run into a
+/// terminal status, given `newest_take`, the newest Take of the Run's
+/// shared services in that same commit (`None`: it has none). A services
+/// teardown intent ([`CANCEL_SERVICES`]) that names no Take, the one a
+/// dead-letter writes when it could not read the Run's services, is given
+/// that Take as its `through_take` (`1` when there is none), so its drain
+/// tears down exactly the Takes the ending stopped. The drain used to work
+/// that out later from the Run's intervention count, which a Retry, or a
+/// Rerun that births no Take, also changes: it then left the ended Take
+/// running (git-bug 9e01721). Every other message is written as it is.
+///
+pub fn ending_outbox_message(msg: &OutboxMessage, newest_take: Option<i64>) -> OutboxMessage {
+    let mut msg = msg.clone();
+    if msg.kind == CANCEL_SERVICES && msg.payload.get("through_take").is_none() {
+        if let Some(fields) = msg.payload.as_object_mut() {
+            fields.insert(
+                "through_take".to_string(),
+                serde_json::json!(newest_take.unwrap_or(1)),
+            );
+        }
+    }
+    msg
+}
+
 impl<'a> Scheduler<'a> {
     /// The pipeline-level shared services declared in the run's stored `ir`
     /// (ADR-0058), read the same way per-step config is (self-describing runs,
@@ -179,7 +283,8 @@ impl<'a> Scheduler<'a> {
     ///   instead of the tick spinning on the launch forever.
     ///
     /// Returns the launch handle on success (so the caller can readiness-poll it
-    /// this same tick), else `None` (left `Starting`, or newly `Failed`). This is
+    /// this same tick), else `None` (left `Starting`, newly `Failed`, or
+    /// launched after the Run ended and torn down again). This is
     /// the launch-error twin of the readiness budget — no separate counter/clock.
     async fn launch_service_bounded(
         &self,
@@ -195,16 +300,27 @@ impl<'a> Scheduler<'a> {
             .await
         {
             Ok(handle) => {
-                self.db
-                    .set_run_service(
+                let teardown = service_unit_teardown_intent(run, take, &svc.name, now);
+                let recorded = self
+                    .db
+                    .record_service_handle(
                         self.leader.as_ref(),
                         run,
                         take,
                         &svc.name,
-                        crate::ServiceStatus::Starting,
-                        Some(&handle.0),
+                        &handle.0,
+                        &teardown,
                     )
                     .await?;
+                if !recorded {
+                    // The Run ended (or the service failed) between the
+                    // launch and this write, and the ending's teardown read
+                    // no handle for this row. The write enqueued this unit's
+                    // own teardown, which the drain retries until the unit
+                    // is gone (git-bug 7f46a1a); this is its first try.
+                    let _ = self.executor.teardown_service(&handle).await;
+                    return Ok(None);
+                }
                 Ok(Some(handle))
             }
             Err(_) if now.0 - created_at.0 > self.cfg.service_ready_timeout_ms => {
@@ -280,12 +396,19 @@ impl<'a> Scheduler<'a> {
 
         // A Rerun advanced the Take: tear down every earlier Take's instance so
         // the fresh Take never shares state with it.
+        // A teardown that keeps the earlier Take's Service for one of its
+        // Steps still running owes a retry, which the drain makes once that
+        // Step is gone (git-bug 4f40f09).
         for r in &rows {
             if r.take < take && !r.status.is_terminal() {
-                if let Some(h) = &r.handle {
-                    self.executor
-                        .teardown_service(&ExecHandle(h.clone()))
-                        .await?;
+                if let Some(h) = self.service_unit(run, r) {
+                    if !self.executor.teardown_service(&h).await? {
+                        self.db
+                            .enqueue_outbox(&service_unit_teardown_intent(
+                                run, r.take, &r.name, now,
+                            ))
+                            .await?;
+                    }
                 }
                 self.db
                     .set_run_service(
@@ -423,6 +546,20 @@ impl<'a> Scheduler<'a> {
         Ok(())
     }
 
+    /// The unit of the shared-service row `svc` of `run`: its recorded
+    /// handle or, when none is recorded, the one the backend derives for
+    /// `{run, take, name}` ([`Executor::service_unit_handle`]). A crash
+    /// between a launch and its handle write leaves a unit with no handle
+    /// recorded, which the teardown of an ended Take still reaches this way
+    /// (git-bug 7f46a1a); tearing down a unit never launched costs one
+    /// idempotent call.
+    pub(super) fn service_unit(&self, run: &RunId, svc: &crate::RunService) -> Option<ExecHandle> {
+        svc.handle
+            .clone()
+            .map(ExecHandle)
+            .or_else(|| self.executor.service_unit_handle(run, svc.take, &svc.name))
+    }
+
     /// Tear down the unit of every shared service of `run` of a Take up to
     /// `through` (ADR-0058), whatever its row says: a Run's ending marks
     /// the rows `TornDown` in its own commit, before the units are gone.
@@ -437,10 +574,8 @@ impl<'a> Scheduler<'a> {
             if r.take > through {
                 continue;
             }
-            if let Some(h) = &r.handle {
-                self.executor
-                    .teardown_service(&ExecHandle(h.clone()))
-                    .await?;
+            if let Some(h) = self.service_unit(run, &r) {
+                self.executor.teardown_service(&h).await?;
             }
         }
         Ok(())

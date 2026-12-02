@@ -115,6 +115,30 @@ pub(crate) fn apply_placement(
     Ok(pod)
 }
 
+/// Why a step Pod that `uses:` shared services may not start: its spec,
+/// with every placement layer applied, sets `hostNetwork: true`. The
+/// kubelet ignores `hostAliases` on such a Pod, so the Step would resolve
+/// each service's name through the node's DNS, where no Service has it, or
+/// where an older binary's Service of that name may belong to another Run
+/// (git-bug 4f065ab). A Step author's `k8s_overlay` cannot set the field;
+/// an operator's placement baseline or profile can. `None` when the Step
+/// uses no service or the Pod keeps the Pod network.
+pub(crate) fn host_network_refusal(pod: &Pod, uses: &[String]) -> Option<String> {
+    let host_network = pod.spec.as_ref().and_then(|s| s.host_network) == Some(true);
+    (host_network && !uses.is_empty()).then(|| {
+        format!(
+            "the Step uses the shared services {} and its placement sets `hostNetwork: true`; \
+             on the host network the kubelet ignores the hosts entries that map those names \
+             to this Run's services, so remove `hostNetwork` from the placement baseline or \
+             profile, or the `uses:` from the Step",
+            uses.iter()
+                .map(|u| format!("`{u}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
 /// Why [`apply_placement`] did not build the step Pod.
 #[derive(Debug)]
 pub(crate) struct PlacementError {
@@ -1626,5 +1650,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(before, after);
+    }
+
+    /// A Step that `uses:` a shared service is refused when an operator's
+    /// placement puts its Pod on the host network, where the kubelet
+    /// ignores the hosts entries; a Step that uses no service, or keeps the
+    /// Pod network, is not.
+    /// Kills: a Step on the host network that resolved `db` through the
+    /// node's DNS, to no Service or to another Run's (git-bug 4f065ab).
+    #[test]
+    fn a_step_that_uses_a_service_is_refused_on_the_host_network() {
+        let host_network = PlacementConfig {
+            baseline: Some(serde_json::json!({"spec": {"hostNetwork": true}})),
+            ..Default::default()
+        };
+        let placed = |uses: &[&str], placement: &PlacementConfig| {
+            let mut spec = busybox();
+            spec.uses = uses.iter().map(|u| u.to_string()).collect();
+            let pod = apply_placement(pod_for(&spec), "s", &spec, placement).unwrap();
+            super::host_network_refusal(&pod, &spec.uses)
+        };
+        let why = placed(&["db", "cache"], &host_network).expect("refused");
+        assert!(
+            why.contains("`db`, `cache`") && why.contains("hostNetwork"),
+            "{why}"
+        );
+        assert_eq!(placed(&[], &host_network), None);
+        assert_eq!(placed(&["db"], &PlacementConfig::default()), None);
     }
 }

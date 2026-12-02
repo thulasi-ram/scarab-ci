@@ -207,6 +207,28 @@ pub trait RunStore: Send + Sync {
         handle: Option<&str>,
     ) -> Result<(), DbError>;
 
+    /// Record `handle`, the executor handle of the unit just launched for
+    /// shared service `{run, take, name}`; `true` when its row is not
+    /// terminal (`Starting`, `Ready` or `Running`) and neither is its Run.
+    /// Otherwise the Run's ending (or a failure) came between the launch
+    /// and this write, and the ending's teardown read no handle (or no row:
+    /// one born after the ending is `Starting`) and passed over it: the
+    /// handle is still recorded, and `teardown`, the unit's teardown
+    /// intent, is enqueued in the same transaction, so the drain retries it
+    /// until the unit is gone (git-bug 7f46a1a). `false` then, and when
+    /// there is no such row.
+    ///
+    /// With `leader`, fenced on it in this transaction (see [`LeaderTerm`]).
+    async fn record_service_handle(
+        &self,
+        leader: Option<&LeaderTerm>,
+        run: &RunId,
+        take: i64,
+        name: &str,
+        handle: &str,
+        teardown: &OutboxMessage,
+    ) -> Result<bool, DbError>;
+
     /// All shared-service instances of a run, across every Take, name-ordered
     /// then take-ordered. The scheduler folds these to find the current Take
     /// (`max(take)`), gate opt-in steps on readiness, and drive teardown.
