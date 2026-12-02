@@ -672,13 +672,22 @@ pub(crate) async fn trigger_runs_from_files(
         .await;
         // Each file this try found broken, with its errors (git-bug
         // 2233e9c); a file an earlier try found broken was logged then.
-        for (path, _, text, _) in &broken {
+        for (path, _, text, _) in broken.iter().take(LOGGED_BROKEN_FILES_MAX) {
             tracing::warn!(
                 org = %repo.owner,
                 project = %repo.name,
                 pipeline = %path,
                 errors = %compile_error_summary(text),
                 "no pipeline run: a pipeline file does not compile"
+            );
+        }
+        if broken.len() > LOGGED_BROKEN_FILES_MAX {
+            tracing::warn!(
+                org = %repo.owner,
+                project = %repo.name,
+                "no pipeline run: {} more pipeline files do not compile; the refused Runs \
+                 list them",
+                broken.len() - LOGGED_BROKEN_FILES_MAX
             );
         }
         if broken.is_empty() {
@@ -1106,7 +1115,18 @@ fn may_trigger_on(yaml: &str, kind: &str) -> bool {
     }
 }
 
-/// Every diagnostic of a compile error's text, on one line, for the log.
+/// The most bytes of one file's compile errors the server log carries. A
+/// pusher writes the file, so they choose how many errors it has and how
+/// long each is.
+const LOGGED_COMPILE_ERRORS_MAX_BYTES: usize = 2048;
+
+/// The most broken files a delivery logs one line each for; the rest are
+/// counted in one more line. A pusher chooses how many files there are.
+const LOGGED_BROKEN_FILES_MAX: usize = 10;
+
+/// Every diagnostic of a compile error's text, on one line, for the log,
+/// cut on a char boundary to [`LOGGED_COMPILE_ERRORS_MAX_BYTES`] with a note
+/// of how much was cut. The refused Run keeps every error.
 fn compile_error_summary(text: &str) -> String {
     let messages: Vec<String> = compile_errors(text)
         .into_iter()
@@ -1117,7 +1137,17 @@ fn compile_error_summary(text: &str) -> String {
     } else {
         messages.join("; ")
     };
-    joined.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut line = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.len() > LOGGED_COMPILE_ERRORS_MAX_BYTES {
+        let mut end = LOGGED_COMPILE_ERRORS_MAX_BYTES;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        let cut = line.len() - end;
+        line.truncate(end);
+        line.push_str(&format!(" [truncated: {cut} more bytes]"));
+    }
+    line
 }
 
 /// The first diagnostic of a compile error's text, on one line.
@@ -1379,4 +1409,57 @@ async fn refuse_undecided_when(
             messages: Vec::new(),
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compile_error_summary, LOGGED_COMPILE_ERRORS_MAX_BYTES};
+
+    /// The log line carries every diagnostic of a validation failure on one
+    /// line, and a single error whole.
+    /// Kills: a line that named the file and not its errors (git-bug
+    /// 2233e9c).
+    #[test]
+    fn a_compile_errors_summary_carries_each_diagnostic_on_one_line() {
+        let text = "pipeline: pipeline validation failed:\n  - step `build`: unknown field \
+                    `envv`\n  - step `test`: needs unknown step `bulid`";
+        assert_eq!(
+            compile_error_summary(text),
+            "step `build`: unknown field `envv`; step `test`: needs unknown step `bulid`"
+        );
+        assert_eq!(
+            compile_error_summary(
+                "pipeline: steps[0].env: invalid type: map,\n   expected a sequence at line 9"
+            ),
+            "steps[0].env: invalid type: map, expected a sequence at line 9"
+        );
+    }
+
+    /// A pusher's file sets how long its errors are: the line is cut on a
+    /// char boundary, near the cap, and says it was cut.
+    /// Kills: a log line as long as the errors a pusher wrote.
+    #[test]
+    fn a_long_compile_errors_summary_is_cut_on_a_char_boundary() {
+        let many: Vec<String> = (0..400)
+            .map(|i| format!("step `s{i}`: ünknown é"))
+            .collect();
+        let text = format!("pipeline validation failed:\n  - {}", many.join("\n  - "));
+        let line = compile_error_summary(&text);
+        let (kept, note) = line.split_once(" [truncated: ").expect("a truncation note");
+        assert!(
+            kept.len() <= LOGGED_COMPILE_ERRORS_MAX_BYTES,
+            "{}",
+            kept.len()
+        );
+        assert!(
+            kept.len() > LOGGED_COMPILE_ERRORS_MAX_BYTES - 4,
+            "{}",
+            kept.len()
+        );
+        assert!(note.ends_with(" more bytes]"), "{note}");
+        assert!(
+            kept.starts_with("step `s0`: ünknown é; step `s1`"),
+            "{kept}"
+        );
+    }
 }

@@ -1779,12 +1779,14 @@ fn classify_tail_error(
     }
 }
 
-/// True when the API server answered 500 because its TLS connection to the
-/// node's kubelet failed (`remote error: tls: internal error`): on a node
-/// Karpenter created seconds before, the kubelet's serving certificate is not
-/// issued yet, and a retry reads the log once it is (git-bug 0f1ebb2).
+/// True when the API server answered 500 (`code: 500` in kube's error)
+/// because its TLS connection to the node's kubelet failed with
+/// `remote error: tls: internal error`: on a node Karpenter created seconds
+/// before, the kubelet's serving certificate is not issued yet, and a retry
+/// reads the log once it is (git-bug 0f1ebb2). Another TLS error, or that
+/// text with another status, is a failed read.
 fn is_kubelet_not_serving(err: &str) -> bool {
-    err.contains("500") && err.contains("tls:")
+    err.contains("code: 500") && err.contains("remote error: tls: internal error")
 }
 
 /// The kubelet address (`host:port`) in a log read's error, which names the
@@ -1895,6 +1897,21 @@ mod tests {
             ),
             TailErrorClass::Failed
         );
+        // A 500 with another TLS error, and the kubelet's TLS text with
+        // another status, are failed reads.
+        for other in [
+            "ApiError: Get \"https://10.0.12.7:10250/containerLogs/x\": remote error: tls: \
+             bad certificate: InternalError (ErrorResponse { code: 500 })",
+            "ApiError: Get \"https://10.0.12.7:10250/containerLogs/x\": remote error: tls: \
+             internal error: Forbidden (ErrorResponse { code: 403 })",
+            "ApiError: proxy error 500: tls: internal error",
+        ] {
+            assert_eq!(
+                classify_tail_error(other, Duration::ZERO, None),
+                TailErrorClass::Failed,
+                "{other}"
+            );
+        }
         assert_eq!(kubelet_address("ApiError: no url"), None);
     }
 
