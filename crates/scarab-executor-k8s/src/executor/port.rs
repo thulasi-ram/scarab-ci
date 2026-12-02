@@ -81,12 +81,16 @@ impl K8sExecutor {
     /// the Step's services are ready before it launches, so the Service is
     /// there unless something removed it, and a Step without the entry would
     /// resolve the bare name through cluster DNS.
+    ///
+    /// With each entry, the unit (the Take's own Service and service Pod,
+    /// one name) when the entry names the Take's own Service; `None` when it
+    /// names a Service an older binary made.
     async fn service_host_aliases(
         &self,
         run: &RunId,
         uses: &[String],
         take: Option<i64>,
-    ) -> Result<Vec<HostAlias>, ExecError> {
+    ) -> Result<Vec<(HostAlias, Option<String>)>, ExecError> {
         if uses.is_empty() {
             return Ok(Vec::new());
         }
@@ -105,6 +109,11 @@ impl K8sExecutor {
                 );
             }
             let found: Vec<Option<&Service>> = found.iter().map(Option::as_ref).collect();
+            // The Take's own Service comes first; when it is there, the
+            // entry names it.
+            let unit = take
+                .filter(|_| found.first().copied().flatten().is_some())
+                .map(|t| service_resource_name(&run.0, name, t));
             let own = self.own_container_urls();
             let alias = match step_host_alias(&run.0, &self.namespace, name, take, &found, &own) {
                 Ok(alias) => alias,
@@ -127,40 +136,33 @@ impl K8sExecutor {
                     )))
                 }
             };
-            aliases.push(alias);
+            aliases.push((alias, unit));
         }
         Ok(aliases)
     }
 
-    /// Whether the service Pod of each of `uses` of Take `take` of `run` is
-    /// there and not being deleted (`unit_pod_live`), where the Take's own
-    /// Service is: a teardown deletes the Pod before it asks for the Run's
-    /// Steps, so a Step created after that question sees it here (git-bug
-    /// 4f40f09). A service whose Take has no Service of its own (an older
-    /// binary's unit) is not checked.
-    async fn service_units_live(
+    /// The first of `units` (a used service's name and its unit) that no
+    /// longer serves (`unit_serves`): its Take's Service or its service Pod
+    /// is gone, or the Pod is being deleted. A teardown deletes the Pod
+    /// before it asks for the Run's Steps and the Service after, so a Step
+    /// created after that question finds the unit not serving here, read
+    /// before its hosts entries are (git-bug 4f40f09).
+    async fn unit_not_serving<'u>(
         &self,
-        run: &RunId,
-        uses: &[String],
-        take: Option<i64>,
-    ) -> Result<bool, ExecError> {
-        let Some(take) = take else {
-            return Ok(true);
-        };
+        units: &'u [(String, String)],
+    ) -> Result<Option<&'u str>, ExecError> {
         let client = self.client.clone().ok_or(ExecError::Unavailable)?;
         let services: Api<Service> = Api::namespaced(client.clone(), &self.namespace);
         let pods: Api<Pod> = Api::namespaced(client, &self.namespace);
         let err = |e: kube::Error| ExecError::Launch(e.to_string());
-        for name in uses {
-            let unit = service_resource_name(&run.0, name, take);
-            if services.get_opt(&unit).await.map_err(err)?.is_none() {
-                continue;
-            }
-            if !unit_pod_live(pods.get_opt(&unit).await.map_err(err)?.as_ref()) {
-                return Ok(false);
+        for (name, unit) in units {
+            let pod = pods.get_opt(unit).await.map_err(err)?;
+            let service = services.get_opt(unit).await.map_err(err)?;
+            if !unit_serves(service.as_ref(), pod.as_ref()) {
+                return Ok(Some(name.as_str()));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// The addresses Scarab's own containers in a step Pod reach: the
@@ -228,9 +230,16 @@ impl Executor for K8sExecutor {
         );
         // The Run's shared services by their declared names (git-bug 4f065ab),
         // set before the overlay so the Pod tried without it keeps them.
-        let aliases = self
+        let entries = self
             .service_host_aliases(&step.run, &spec.uses, spec.service_take)
             .await?;
+        let units: Vec<(String, String)> = spec
+            .uses
+            .iter()
+            .zip(&entries)
+            .filter_map(|(name, (_, unit))| Some((name.clone(), unit.clone()?)))
+            .collect();
+        let aliases: Vec<HostAlias> = entries.into_iter().map(|(alias, _)| alias).collect();
         pod.spec.get_or_insert_with(Default::default).host_aliases =
             (!aliases.is_empty()).then(|| aliases.clone());
         // ADR-0055: stamp the baseline, merge the named PlacementProfiles + the
@@ -260,22 +269,32 @@ impl Executor for K8sExecutor {
                 // (git-bug 4f065ab). Read them again; a Pod whose entries no
                 // longer hold is deleted, and the launch fails.
                 if !aliases.is_empty() {
+                    // The units first, then the entries: a teardown deletes
+                    // the service Pod before it asks for the Run's Steps,
+                    // so a unit still serving here was asked about after
+                    // this Pod existed, and its teardown keeps the Service.
+                    let serving = self.unit_not_serving(&units).await;
                     let now = self
                         .service_host_aliases(&step.run, &spec.uses, spec.service_take)
-                        .await;
-                    let units = self
-                        .service_units_live(&step.run, &spec.uses, spec.service_take)
-                        .await;
-                    if !host_aliases_hold(&aliases, now.as_deref().ok())
-                        || !matches!(units, Ok(true))
-                    {
-                        ignore_missing(pods.delete(&name, &DeleteParams::default()).await)?;
-                        return Err(ExecError::Launch(format!(
-                            "a shared service this Step uses ({}) lost its Service or its \
-                             Pod, or its address changed, while the Step's Pod was created; \
-                             the Pod was deleted",
+                        .await
+                        .map(|entries| {
+                            entries
+                                .into_iter()
+                                .map(|(alias, _)| alias)
+                                .collect::<Vec<_>>()
+                        });
+                    let refusal = match serving {
+                        Ok(None) if host_aliases_hold(&aliases, now.as_deref().ok()) => None,
+                        _ => Some(ExecError::Launch(format!(
+                            "a shared service this Step uses ({}) lost its Service, or its \
+                             address changed, while the Step's Pod was created; the Pod was \
+                             deleted",
                             spec.uses.join(", ")
-                        )));
+                        ))),
+                    };
+                    if let Some(refusal) = refusal {
+                        ignore_missing(pods.delete(&name, &DeleteParams::default()).await)?;
+                        return Err(refusal);
                     }
                 }
                 self.ensure_step_secrets(&name, &created, step, spec)
@@ -1037,10 +1056,11 @@ impl Executor for K8sExecutor {
     }
 }
 
-/// Whether a service Pod (`None`: gone) still serves: it is there and no
-/// deletion of it was requested.
-fn unit_pod_live(pod: Option<&Pod>) -> bool {
-    pod.is_some_and(|p| p.metadata.deletion_timestamp.is_none())
+/// Whether a Take's service unit still serves, given its Service and its
+/// service Pod (`None`: gone): both are there and no deletion of the Pod
+/// was requested.
+fn unit_serves(service: Option<&Service>, pod: Option<&Pod>) -> bool {
+    service.is_some() && pod.is_some_and(|p| p.metadata.deletion_timestamp.is_none())
 }
 
 /// Whether the hosts entries a step Pod was created with (`launched`)
@@ -1146,7 +1166,7 @@ async fn delete_service_of_take(
 
 #[cfg(test)]
 mod tests {
-    use super::{host_aliases_hold, unit_pod_live, K8sExecutor};
+    use super::{host_aliases_hold, unit_serves, K8sExecutor};
     use crate::cache_home::CacheHome;
     use crate::pod::services::{build_service, step_host_alias, StepAliasRefusal};
     use crate::pod::{ResultsEgress, WorkspaceFetch};
@@ -1214,22 +1234,29 @@ mod tests {
         assert!(entry("scarab", "x").is_ok());
     }
 
-    /// A Step created while its service Pod is gone, or being deleted,
-    /// does not keep its Pod.
-    /// Kills: a Step created between a teardown's question for the Run's
-    /// Steps and its delete of the Service, which kept an address the
-    /// cluster could give to another Run's Service (git-bug 4f40f09).
+    /// A Take's unit serves only while both its Service and its service
+    /// Pod are there and the Pod is not being deleted. The interleaving
+    /// this closes: a teardown deletes the Pod, finds no Step, deletes the
+    /// Service; a Step created in between reads its unit first and finds it
+    /// not serving, whether the Service is still there or not.
+    /// Kills: a re-check that skipped the Pod when the Take's Service was
+    /// already gone, so the Step ran with a hosts entry for a freed
+    /// ClusterIP (git-bug 4f40f09).
     #[test]
-    fn a_step_needs_its_service_pod_live() {
+    fn a_unit_serves_only_with_its_service_and_a_live_pod() {
+        use k8s_openapi::api::core::v1::{Pod, Service};
         use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
-        let pod = k8s_openapi::api::core::v1::Pod::default();
-        assert!(unit_pod_live(Some(&pod)));
-        assert!(!unit_pod_live(None));
+        let (svc, pod) = (Service::default(), Pod::default());
         let mut deleting = pod.clone();
         deleting.metadata.deletion_timestamp = Some(Time(
             k8s_openapi::jiff::Timestamp::from_second(1_000).unwrap(),
         ));
-        assert!(!unit_pod_live(Some(&deleting)));
+        assert!(unit_serves(Some(&svc), Some(&pod)));
+        assert!(!unit_serves(Some(&svc), Some(&deleting)));
+        assert!(!unit_serves(Some(&svc), None));
+        assert!(!unit_serves(None, Some(&deleting)));
+        assert!(!unit_serves(None, Some(&pod)));
+        assert!(!unit_serves(None, None));
     }
 
     /// A step Pod keeps its hosts entries only when its Services, read
