@@ -59,16 +59,20 @@ release.yml uses that version's section as the GitHub Release text. See
 - **A step whose shared service failed says why.** The step failed with "shared service(s)
   `db` never became ready" whatever the cause. It now names the cause, as the Run page's
   Activity shows it: not ready within the deadline (with what the cluster reports, such as
-  `Unschedulable` and the scheduler's message), a launch that kept failing or was refused, or a
-  service that stopped being ready.
+  `Unschedulable` and the scheduler's message), a launch that was refused (with the reason) or
+  kept failing (the error itself is in the server log only), or a service that stopped being
+  ready.
 - **A shared service that fails, and the teardown of a Run's services, are logged.** A service
   whose Pod stayed Pending failed at its readiness deadline and its Pod, Service and NetworkPolicy
   were deleted with no line in the server log (0f1ebb2). The server now logs at WARN, with the
-  Run, the Take and the service, when a service fails and why. It logs one INFO line when a Run's
-  services are torn down (the Run ended, with its status, or a Rerun started a new Take), naming
-  the services whose Service is kept while a Step that uses it may still run, and WARN when a
-  teardown fails or is abandoned. A launch the cluster refuses (an admission policy) now fails
-  the service at once instead of at the readiness deadline.
+  Run, the Take and the service, when a service fails and why. When a Run ends it logs one INFO
+  line for its services' teardown, with the Run's status, naming the services whose Service is
+  kept while a Step that uses it may still run. When a Rerun starts a new Take it logs one INFO
+  line per service of the earlier Take. It logs WARN when a teardown fails or is abandoned. A
+  launch refused by Scarab's own checks (the `scarab-step-pods` admission policy, or placement
+  layers a service Pod may not take) now fails the service at once instead of at the readiness
+  deadline. A denial by any other admission policy is retried until the readiness deadline, as
+  before.
 - **The server log names why a pushed pipeline file does not compile.** The line read only
   `no pipeline run: a pipeline file does not compile` (2233e9c). It now carries the file's
   compile errors, one line per file, each cut to 2 KB, for at most 10 files and one more line

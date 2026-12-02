@@ -206,6 +206,10 @@ impl<'a> Scheduler<'a> {
             .filter(|r| r.take == svc_take)
             .map(|r| (r.name.as_str(), r.status))
             .collect();
+        // Why each failed service of this Take failed, read from the journal
+        // the first time a Step fails on one, and at most once per pass.
+        let mut service_failures: Option<BTreeMap<String, String>> = None;
+        let no_failures = BTreeMap::new();
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -257,9 +261,14 @@ impl<'a> Scheduler<'a> {
                         let mut why = Vec::new();
                         if !failed.is_empty() {
                             // Each failed service with the reason its failure
-                            // journalled, read on this failing move only.
-                            let reasons =
-                                shared_service_failures(&self.db.events(run).await?, svc_take);
+                            // journalled, read on a failing move only.
+                            if service_failures.is_none() {
+                                service_failures = Some(shared_service_failures(
+                                    &self.db.events(run).await?,
+                                    svc_take,
+                                ));
+                            }
+                            let reasons = service_failures.as_ref().unwrap_or(&no_failures);
                             let mut unknown = Vec::new();
                             for n in uses.iter().filter(|n| {
                                 service_status.get(n.as_str())

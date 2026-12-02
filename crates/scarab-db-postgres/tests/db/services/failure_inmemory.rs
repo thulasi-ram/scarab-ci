@@ -434,7 +434,22 @@ async fn poison_launch_bounded_reaches_terminal_not_infinite_loop() {
         StepStatus::Failed,
         "opt-in step fails fail-closed"
     );
-    assert!(has_unready_diag(&db.events(&run).await.unwrap(), "migrate"));
+    let events = db.events(&run).await.unwrap();
+    assert!(has_unready_diag(&events, "migrate"));
+    // The Step's reason says the launch kept failing, and not the
+    // backend's error text, which the server log keeps.
+    let reason = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            scarab_engine::EventPayload::StepServicesUnready { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .expect("the Step's unbound-dependency diagnostic");
+    assert_eq!(
+        reason,
+        "unbound dependency: shared service `db` failed: its launch kept failing for 1 s; \
+         the server log has the error"
+    );
     assert_eq!(
         db.run_status(&run).await.unwrap(),
         Some(RunStatus::Failed),
