@@ -54,8 +54,12 @@
 #              an unmasked /proc; Scarab sets
 #              SCARAB_BUILDKIT_PROCESS_SANDBOX=true) and the container shows
 #              both: each Dockerfile RUN then gets its own PID namespace and
-#              /proc. A Step Scarab made the Pod for that is in the node's
-#              user namespace fails (exit 2). Otherwise (an operator turned
+#              /proc. A Step Scarab made the Pod for that is in the initial
+#              user namespace (the host's), or that cannot tell which user
+#              namespace it is in, fails (exit 2). A node that is itself in
+#              a user namespace (rootless kind, userns-remap) has another
+#              map and is not caught here: Scarab's checks before it makes
+#              the Pod are the main defence. Otherwise (an operator turned
 #              it off on a cluster without user namespaces for Pods, or an
 #              older Scarab) it runs with --oci-worker-no-process-sandbox,
 #              and a RUN shares buildkitd's PID namespace. They hold no registry credential:
@@ -523,29 +527,38 @@ steps:
         # masked (procMount: Unmasked). Scarab sets
         # SCARAB_BUILDKIT_PROCESS_SANDBOX=true when it made such a Pod, and
         # then mounts /etc/subuid with ids that are the Pod's own. In the
-        # node's user namespace those would be node ids, so the Step stops
-        # there. Otherwise the flag is dropped only when this container shows
-        # no mount under /proc; anything else keeps BUILDKITD_FLAGS as the env
-        # above sets it, so this file still builds where Scarab does not set
-        # the variable.
+        # initial user namespace (the host's, which holds every id) those
+        # would be the node's ids, so the Step stops there, and also when it
+        # cannot read its uid map. A node that is itself in a user namespace
+        # (rootless kind or podman, userns-remap, sysbox) has another map,
+        # which this check does not catch: Scarab's checks on the server
+        # before it makes the Pod are the main defence, and this one is the
+        # last. With the variable set and the user namespace the Pod's own,
+        # the flag is dropped only when this container shows no mount under
+        # /proc; anything else keeps BUILDKITD_FLAGS as the env above sets
+        # it, so this file still builds where Scarab does not set the
+        # variable.
         uid_map=/proc/self/uid_map
         mountinfo=/proc/self/mountinfo
         if [ "${SCARAB_BUILDKIT_PROCESS_SANDBOX-}" = true ]; then
           why=
-          # The node's user namespace maps all of its ids: one line, 0 to 0
+          # The initial user namespace maps all of its ids: one line, 0 to 0
           # for 4294967295 ids, its fields padded with spaces or tabs. awk
           # exits 0 for that map, 1 for any other, and above 1 when it could
-          # not tell: 2 for a map with no line, 127 when awk is missing.
+          # not tell: 2 for a map with no line, 127 when awk is missing. A
+          # Step that cannot tell stops as one in that namespace does.
+          sandbox="Scarab made this Step's Pod for BuildKit's process sandbox"
+          off="/etc/subuid would map the node's ids into BuildKit; set the Scarab chart value scarab.build.processSandbox: false on a cluster without user namespaces for Pods"
           node_ns=0
           if [ -r "$uid_map" ]; then
             awk 'NF { n++; if (n == 1 && NF == 3 && $1 == 0 && $2 == 0 && $3 == 4294967295) h = 1 } END { if (!n) exit 2; exit !(h && n == 1) }' "$uid_map" || node_ns=$?
           fi
           if [ ! -r "$uid_map" ]; then
-            why="it cannot read $uid_map"
+            fail "$sandbox, but the container cannot read $uid_map, so it cannot tell whether it is in the initial user namespace, where $off"
           elif [ "$node_ns" -gt 1 ]; then
-            why="it cannot tell its user namespace from $uid_map (awk exit $node_ns)"
+            fail "$sandbox, but the container cannot tell its user namespace from $uid_map (awk exit $node_ns), so it may be in the initial user namespace, where $off"
           elif [ "$node_ns" -eq 0 ]; then
-            fail "Scarab made this Step's Pod for BuildKit's process sandbox, but the container is in the node's user namespace (the cluster dropped the Pod's hostUsers: false), so /etc/subuid would map node ids into BuildKit; set the Scarab chart value scarab.build.processSandbox: false on a cluster without user namespaces for Pods"
+            fail "$sandbox, but the container is in the initial user namespace (the cluster dropped the Pod's hostUsers: false), where $off"
           elif [ ! -r "$mountinfo" ]; then
             why="it cannot read $mountinfo"
           else
@@ -569,7 +582,7 @@ steps:
             export BUILDKITD_FLAGS="$flags"
             echo "scarab: BuildKit runs with its process sandbox: --oci-worker-no-process-sandbox was dropped, as this container has its own user namespace and nothing mounted under /proc"
           else
-            echo "scarab: warning: Scarab made this Step's Pod for BuildKit's process sandbox, but $why; BuildKit runs without it" >&2
+            echo "scarab: warning: $sandbox, but $why; BuildKit runs without it" >&2
           fi
         fi
         # The build runs as a child, not with exec, so this script can add to
