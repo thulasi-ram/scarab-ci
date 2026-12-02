@@ -654,7 +654,8 @@ mod tests {
         consumers_of_service_selector, labelled_take, may_reach_service,
         service_deleted_by_teardown, service_host_alias, service_object_name, service_object_names,
         service_resource_name, service_taken_over, service_unit_adoptable,
-        services_of_pod_selector, take_of_resource_name, ServiceClaim, SERVICE_TAKE_LABEL,
+        services_of_pod_selector, take_of_resource_name, teardown_labels, ServiceClaim,
+        SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
