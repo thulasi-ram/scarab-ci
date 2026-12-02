@@ -18,6 +18,24 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **A Dockerfile `RUN` in the build library can run without seeing BuildKit's processes.** Off by
+  default; set the chart value `scarab.build.processSandbox: true`
+  (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true` on the server) to turn it on, after you move each org's
+  installed build library to a commit that reads the variable; see
+  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
+  By default a `RUN` shares buildkitd's PID namespace and can list buildkitd, rootlesskit and
+  buildctl (dfa1b5f). With the setting on, each build step's Pod runs in its own user namespace
+  (`hostUsers: false`) with an unmasked `/proc` on the build container, so BuildKit gives each
+  `RUN` its own PID namespace and `/proc`.
+
+  It needs user namespaces for Pods on the nodes that run build steps (Kubernetes 1.33, containerd
+  2.0 with runc 1.2, Linux 6.3, or later). On a cluster without them, or with a placement that
+  sets a host namespace, a build step fails; in the cases the docs page lists it fails at once,
+  without a retry, and names the chart value that turns the sandbox off. With it on, ids inside BuildKit run 0 to 64535, so a base image with files
+  owned by 65532 or 65534 is expected to fail to unpack; we have not measured this yet.
+
 ## [0.11.1] - 2026-12-03
 
 ### Breaking changes
@@ -41,24 +59,6 @@ release.yml uses that version's section as the GitHub Release text. See
   profile now applies to a shared service that sets neither `run_as_user` nor `run_as_root`, in
   place of the user its image names, so an image that must start as its own user may fail to
   start. Check both before you upgrade.
-
-### Features
-
-- **A Dockerfile `RUN` in the build library can run without seeing BuildKit's processes.** Off by
-  default; set the chart value `scarab.build.processSandbox: true`
-  (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true` on the server) to turn it on, after you move each org's
-  installed build library to a commit that reads the variable; see
-  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
-  By default a `RUN` shares buildkitd's PID namespace and can list buildkitd, rootlesskit and
-  buildctl (dfa1b5f). With the setting on, each build step's Pod runs in its own user namespace
-  (`hostUsers: false`) with an unmasked `/proc` on the build container, so BuildKit gives each
-  `RUN` its own PID namespace and `/proc`.
-
-  It needs user namespaces for Pods on the nodes that run build steps (Kubernetes 1.33, containerd
-  2.0 with runc 1.2, Linux 6.3, or later). On a cluster without them, or with a placement that
-  sets a host namespace, a build step fails; in the cases the docs page lists it fails at once,
-  without a retry, and names the chart value that turns the sandbox off. With it on, ids inside BuildKit run 0 to 64535, so a base image with files
-  owned by 65532 or 65534 is expected to fail to unpack; we have not measured this yet.
 
 ### Bug Fixes
 
