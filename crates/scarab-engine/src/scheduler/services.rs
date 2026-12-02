@@ -23,6 +23,20 @@ struct ForkApprovalHold {
 /// binary that predates it reads the log as before.
 pub(super) const SHARED_SERVICE_FAILED: &str = "SharedServiceFailed";
 
+/// The most bytes of a shared service's failure reason the journal keeps,
+/// as a step's refusal is cut: the reason quotes the backend (a launch
+/// error, the scheduler's message), and the Run's author reads it.
+const JOURNALLED_REASON_MAX_BYTES: usize = 1024;
+
+/// `why` cut on a char boundary to [`JOURNALLED_REASON_MAX_BYTES`].
+fn journalled_reason(why: &str) -> &str {
+    let mut end = why.len().min(JOURNALLED_REASON_MAX_BYTES);
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    &why[..end]
+}
+
 /// Why each shared service of `take` failed, by name, from the
 /// [`SHARED_SERVICE_FAILED`] entries of `events`; the latest wins.
 pub(super) fn shared_service_failures(events: &[EventKind], take: i64) -> BTreeMap<String, String> {
@@ -347,9 +361,11 @@ impl<'a> Scheduler<'a> {
                 }
                 Ok(Some(handle))
             }
-            // A refusal (a policy denied the service's Pod) is permanent
-            // until someone acts, as for a Step: the service fails now,
-            // with the reason, rather than at the readiness deadline.
+            // A refusal (a policy denied the service's Pod, or the
+            // operator's placement layers are ones a service Pod may not
+            // take) is permanent until someone acts, as for a Step: the
+            // service fails now, with the reason, rather than at the
+            // readiness deadline.
             Err(ExecError::Refused(why)) => {
                 self.fail_service(
                     run,
@@ -415,20 +431,6 @@ impl<'a> Scheduler<'a> {
                 None,
             )
             .await?;
-        // Best effort: a crash between the two writes leaves the Steps'
-        // failure without the reason ("never became ready"), as before.
-        let now = self.clock.now().await;
-        self.append(
-            run,
-            EventPayload::Raw(serde_json::json!({
-                "event": SHARED_SERVICE_FAILED,
-                "take": take,
-                "service": name,
-                "reason": why,
-            })),
-            now,
-        )
-        .await?;
         tracing::warn!(
             run = %run.0,
             take,
@@ -436,6 +438,32 @@ impl<'a> Scheduler<'a> {
             reason = %why,
             "shared service failed; the Steps that use it fail"
         );
+        // Best effort: the row is `Failed` already, and no later tick comes
+        // back here. Without the entry (an append error, a crash between the
+        // writes) the Steps fail with "never became ready", as before.
+        let now = self.clock.now().await;
+        let journalled = self
+            .append(
+                run,
+                EventPayload::Raw(serde_json::json!({
+                    "event": SHARED_SERVICE_FAILED,
+                    "take": take,
+                    "service": name,
+                    "reason": journalled_reason(why),
+                })),
+                now,
+            )
+            .await;
+        if let Err(e) = journalled {
+            tracing::warn!(
+                run = %run.0,
+                take,
+                service = %name,
+                error = %e,
+                "shared service failure not journalled; the Steps that use it fail without \
+                 its reason"
+            );
+        }
         Ok(())
     }
 
@@ -687,20 +715,23 @@ impl<'a> Scheduler<'a> {
     /// `through` (ADR-0058), whatever its row says: a Run's ending marks
     /// the rows `TornDown` in its own commit, before the units are gone.
     /// Idempotent (teardown_service is). A later Take, a Rerun's, is never
-    /// touched. Returns the services whose Service a Step may still reach
-    /// was kept (`teardown_service` answered `false`), which the Run's
+    /// touched. Returns `None` when the Run has no service of those Takes
+    /// (a cancel writes `through` whether or not any was born), else the
+    /// services whose Service a Step may still reach was kept
+    /// (`teardown_service` answered `false`), which the Run's
     /// [`CANCEL_SERVICES`] intent removes later. Logs nothing: the caller
     /// that ended the Run logs once.
     pub(super) async fn teardown_service_units(
         &self,
         run: &RunId,
         through: i64,
-    ) -> Result<Vec<String>, SchedulerError> {
-        let mut held = Vec::new();
+    ) -> Result<Option<Vec<String>>, SchedulerError> {
+        let mut held = None;
         for r in self.db.run_services(run).await? {
             if r.take > through {
                 continue;
             }
+            let held = held.get_or_insert_with(Vec::new);
             if let Some(h) = self.service_unit(run, &r) {
                 if !self.executor.teardown_service(&h).await? {
                     held.push(format!("`{}` (Take {})", r.name, r.take));
@@ -727,11 +758,12 @@ impl<'a> Scheduler<'a> {
         // kept and at WARN when a try fails.
         if let Some(through) = services_through {
             match self.teardown_service_units(run, through).await {
-                Ok(held) if held.is_empty() => tracing::info!(
+                Ok(None) => {}
+                Ok(Some(held)) if held.is_empty() => tracing::info!(
                     run = %run.0,
                     "shared services torn down: the Run ended {ended:?}"
                 ),
-                Ok(held) => tracing::info!(
+                Ok(Some(held)) => tracing::info!(
                     run = %run.0,
                     held = %held.join(", "),
                     "shared services torn down: the Run ended {ended:?}; the Services of the \

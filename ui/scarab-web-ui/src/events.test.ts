@@ -272,6 +272,14 @@ describe("Raw note", () => {
     expect(describeEvent(trigger)).toBe("Raw");
     expect(eventCategory(trigger)).toBe("info");
   });
+
+  it("renders a shared service's failure with its reason as an error", () => {
+    const failed = ev(13, {
+      Raw: { event: "SharedServiceFailed", take: 1, service: "db", reason: "its launch was refused: no" },
+    });
+    expect(describeEvent(failed)).toBe("shared service `db` failed: its launch was refused: no");
+    expect(eventCategory(failed)).toBe("err");
+  });
 });
 
 describe("RunCreationFailed", () => {

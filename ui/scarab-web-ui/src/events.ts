@@ -66,9 +66,11 @@ export function describeEvent(e: RunEvent): string {
     case "RunCreationFailed":
       return `Run creation failed — ${s(v.reason)}`;
     // A plain line the server wrote when it created the run, such as why a
-    // path filter in `when:` was not applied. Other Raw payloads (the trigger,
-    // the follow-up list) keep their tag.
+    // path filter in `when:` was not applied, or a shared service that failed
+    // and why. Other Raw payloads (the trigger, the follow-up list) keep their
+    // tag.
     case "Raw":
+      if (v.event === "SharedServiceFailed") return `shared service \`${s(v.service)}\` failed: ${s(v.reason)}`;
       return typeof v.note === "string" ? v.note : tag;
     default:
       return tag;
@@ -203,8 +205,10 @@ export function eventCategory(e: RunEvent): EventCat {
     case "RunCreationFailed":
       return "err";
     // A note says something did not happen as written (a path filter that
-    // could not be applied): a warning, since nothing failed.
+    // could not be applied): a warning, since nothing failed. A shared
+    // service that failed fails the steps that use it: an error.
     case "Raw":
+      if (v.event === "SharedServiceFailed") return "err";
       return typeof v.note === "string" ? "warning" : "info";
     // Everything else — including the snapshot pin/unpin — is `info`.
     // Those two used to have their own arms returning `info`, which was dead code
