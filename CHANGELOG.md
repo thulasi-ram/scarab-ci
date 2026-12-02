@@ -57,8 +57,9 @@ release.yml uses that version's section as the GitHub Release text. See
   can be predicted) shared one Pod: the second Run's Steps reached the first Run's service, and
   the second Run's teardown deleted it (ac663bd). The name now hashes the Run, the service name
   and the Take with SHA-256 (`scarab-svc-<name>-<hash>-t<take>`), and a launch that finds an
-  object at the name uses it only when its `scarab.io/run`, `scarab.io/service` and
-  `scarab.io/take` labels are its own; otherwise the launch fails. Pods and NetworkPolicies
+  object at the name uses it only when its `scarab.io/run`, service (`scarab.io/shared-service`
+  on a service Pod, `scarab.io/service` on a NetworkPolicy or Service) and `scarab.io/take`
+  labels are its own; otherwise the launch fails. Pods and NetworkPolicies
   named by an earlier release are torn down by the handle their Run recorded, as before.
 - **A Run's shared-service Service is kept while a Step that uses it may still run.** When a Run
   ended, its teardown deleted the k8s Service at once, while a cancelled Step could stay in its

@@ -80,7 +80,7 @@ read every Step as terminal before the Rerun re-armed them.
   `strategy: Recreate` stops every old replica before a new one starts, so the default install
   has no such window; an install on `RollingUpdate` scales to one replica first. The changelog
   says so and gives the label selector (`app.kubernetes.io/managed-by=scarab`,
-  `scarab.io/run=<run id>`, `scarab.io/service`) that finds what such a window left behind.
+  `scarab.io/run=<run id>`) that finds what such a window left behind.
 - Each Take of a shared service has its own k8s Service, named like its Pod, whose selector
   and NetworkPolicy match only that Take; a Step resolves the declared name to its own Take's
   Service. A Take's teardown deletes only its own Take's objects, never another Take's or
