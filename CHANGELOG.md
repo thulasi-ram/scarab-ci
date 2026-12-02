@@ -18,6 +18,24 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-02
+
+### Breaking changes
+
+- **Do not run old and new server replicas side by side for this upgrade.** A Rerun, a Retry and
+  a cancel are now one database write, and a Run's shared service has a Service of its own (both
+  below); an old replica does neither. The chart's default `strategy: Recreate` stops every old
+  replica first; with `RollingUpdate`, scale to one replica before you upgrade. Let running Runs
+  that use shared services finish first. Migrations 0115 to 0118 run on start.
+- **A GitHub App needs the Organization permission Members: read** for an org's Members page to
+  list members who hold no role. Until an installer approves the permission update, the forge
+  connection's preflight reports it as a recommended gap, those members are not listed, and
+  sign-in works as before. No OAuth scope is added. See
+  [The chart](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#the-chart).
+- **Inside a Step, cluster DNS no longer has a shared service's name.** Steps reach it at
+  `<name>:<port>` through their Pod's hosts file; see the Security entry below for what no longer
+  resolves it.
+
 ### Security
 
 - **Each library install asks for its own passkey confirmation.** Installing a library, upgrading
@@ -96,6 +114,22 @@ release.yml uses that version's section as the GitHub Release text. See
   whose Pod is gone (evicted, its node lost) now fails with "shared service `<name>` is not
   running" instead of a launch error retried until the Run dead-lettered.
 
+### Features
+
+- **The Members page lists people who signed in and hold no role.** When someone signs in, Scarab
+  asks the forge which of the server's orgs they belong to: GitHub through each org connection's
+  App installation token, Forgejo through the person's own token. Members then lists them with
+  "no org role", when their membership was last checked, and a **Grant role** button on their row.
+  `GET /v1/orgs/{org}/members` returns the same list to org admins. See
+  [Settings](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#settings).
+- **The dashboard shows the gates waiting on you, and the gates rejected or expired this week.**
+  "Waiting on you" lists one row per Run with each gate you may approve under it: manual gates,
+  Environment approval gates you are an approver of, and Fork Run approval gates. A line at the
+  foot of the card counts the gates rejected or expired in the last 7 days, names the newest
+  one an API token or a plugin rejected for a person, and opens the rows in place.
+  `GET /v1/gates/waiting` and `GET /v1/gates/failed` return the same lists. See
+  [Through the API](https://thulasi-ram.github.io/scarab-ci/usage/runs/#through-the-api).
+
 ### Bug Fixes
 
 - **A dead-lettered Run's services are torn down after a Retry.** A Run dead-lettered while its
@@ -149,6 +183,37 @@ release.yml uses that version's section as the GitHub Release text. See
   behind, once nothing reruns it:
   `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>'`
   (this also deletes the Run's step Pods, which the sweep would delete later).
+
+- **Four scheduler bugs found by a model of the gate and rerun state machine.** A Retry of a Step
+  that uses a shared service, after the Run ended, waited forever on the torn-down service; it is
+  now refused with a 409 that says to rerun instead (ee1ac2c). A Rerun that put a Fork Run
+  approval gate back to waiting and was then rejected left a Step on another branch Pending
+  forever (9f602b4). A Rerun that re-armed no gate started the next Take's services on the
+  earlier approval (04ff087). A Step excluded by `when:` ran after a Rerun or Retry when its
+  needs had not succeeded (21006b9). A Run whose Steps wait behind a re-armed gate now
+  suspends, so its wait no longer counts against `budget:` (438c98c).
+- **A Run's number is allocated once.** The number and the repository's counter were two writes;
+  a crash between them left a Run without a number. They are one transaction now, and asking
+  again returns the same number (7225678).
+- **Libraries and Runs pages.** A library source that holds grants is no longer marked
+  "untrusted source"; an install names its installer by handle, not the raw id; the Runs tabs
+  read `50+` when the list came back full instead of counting only the loaded page; a guessed
+  repository address such as `/<org>/<repo>/settings` opens that tab, and any other unknown
+  address shows a Not found page instead of a blank one (bb78b79).
+
+### Tests
+
+- `experiments/gate-model/`: a Stateright model of gates, Reruns, Retries and shared services,
+  outside the workspace and CI. It finds each of the bugs above when it is seeded back in
+  (6460a7d).
+- `just test buildkit-sandbox`: probes whether rootless BuildKit runs with its process sandbox
+  in a user-namespaced Pod (dfa1b5f). A kind node cannot run such a Pod; the probe is for other
+  clusters.
+
+### Misc
+
+- Callers that use one or two of the Db port's traits take only those (7565d94), and the
+  in-memory store keeps each group's logic beside its state (f1baa85).
 
 ## [0.10.0] - 2026-12-01
 
@@ -3260,7 +3325,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/thulasi-ram/scarab-ci/compare/v0.8.3...v0.8.4
