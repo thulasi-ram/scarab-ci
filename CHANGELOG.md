@@ -42,6 +42,31 @@ release.yml uses that version's section as the GitHub Release text. See
   place of the user its image names, so an image that must start as its own user may fail to
   start. Check both before you upgrade.
 
+### Security
+
+- **A Dockerfile `RUN` in the build library no longer sees BuildKit's processes.** A `RUN` shared
+  buildkitd's PID namespace and listed buildkitd, rootlesskit and buildctl with their command
+  lines; only the kernel's capability rule kept it from reading them (dfa1b5f). Each build step's
+  Pod now runs in its own user namespace (`hostUsers: false`) and the build container gets an
+  unmasked `/proc` (`procMount: Unmasked`), so BuildKit runs with its process sandbox: each `RUN`
+  gets its own PID namespace and `/proc`. The build container's `/etc/subuid` and `/etc/subgid`
+  are `user:1001:64535`, inside the Pod's 65536 ids, read from a Pod annotation through a downward
+  API volume. Scarab tells the build step which Pod it is in with
+  `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or `false`, which no Pipeline or library may set. The
+  build library (github.com/scarab-ci/image) drops `--oci-worker-no-process-sandbox` only when it
+  reads `true` and sees a user namespace and an unmasked `/proc`; an earlier commit of it keeps the
+  flag and still builds. Measured on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7):
+  a `RUN` that lists `/proc` sees only itself.
+
+  Before you upgrade: this needs user namespaces for Pods on the nodes that run build steps:
+  Kubernetes 1.33 or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType`
+  feature gates on), containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. On a
+  cluster without them a build step's Pod does not start. Set the chart value
+  `scarab.build.processSandbox: false` (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) to
+  keep the build Pod of 0.11.1. The step namespace's Pod Security level does not change: build
+  steps already needed `privileged`, as seccomp and AppArmor are unconfined. See
+  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
+
 ### Bug Fixes
 
 - **A shared service's Pod gets the operator's placement and default resources.** The service

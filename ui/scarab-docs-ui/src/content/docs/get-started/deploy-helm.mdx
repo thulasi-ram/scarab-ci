@@ -382,6 +382,7 @@ Every key in this table exists in `values.yaml`:
 | `rbac.create` | `true` | Role/RoleBinding for Pod execution; with `false`, an empty `scarab.namespace` means the release namespace |
 | `ingress.enabled` | `false` | expose the HTTP API. Scarab's clients name a Step by its key; an API caller that sends a Step id with `/` needs a proxy that keeps `%2F` (see [A proxy in front of Scarab](#a-proxy-in-front-of-scarab)) |
 | `scarab.resultsApiUrl` | the in-cluster Service | where step Pods post results; leave it empty, or point it at the in-cluster Service |
+| `scarab.build.processSandbox` | `true` | run the build library's build steps in a user-namespaced Pod so BuildKit uses its process sandbox; `false` on a cluster without user namespaces for Pods (see [Build steps and user namespaces](#build-steps-and-user-namespaces)) |
 
 See `deploy/helm/scarab/README.md` and `values.yaml` for every value.
 
@@ -516,6 +517,49 @@ With the policy on, the render fails when:
 | `scarab.admissionPolicy.allowSecrets` | `[]` | Secrets a step Pod may name besides its own and the placement config's |
 | `scarab.admissionPolicy.allowServiceAccounts` | `[]` | ServiceAccounts a step Pod may run as besides `default` and the placement config's |
 
+### Build steps and user namespaces
+
+The build library's build steps run rootless BuildKit. Each one runs in a Pod with its own user
+namespace (`hostUsers: false`), and the build container gets an unmasked `/proc`
+(`procMount: Unmasked`). BuildKit then runs with its process sandbox: each Dockerfile `RUN` gets
+its own PID namespace and `/proc`, and cannot see buildkitd, rootlesskit or buildctl. Measured on
+2026-12-03 on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7): a `RUN` that lists
+`/proc` sees only itself.
+
+This needs user namespaces for Pods on the nodes that run build steps:
+
+- Kubernetes 1.33 or later. From 1.30 to 1.32 it needs the `UserNamespacesSupport` and
+  `ProcMountType` feature gates on, on the API server and the kubelet.
+- containerd 2.0 or later with runc 1.2 or later (or CRI-O 1.25 or later).
+- Linux 6.3 or later, for ID-mapped mounts on every volume type the Pod uses.
+
+On a cluster without them a build step's Pod does not start (it stays in `ContainerCreating`, or
+the API server refuses it), and the step fails. A kind cluster is one: its node cannot mount
+`sysfs` in a Pod's user namespace. There, set `scarab.build.processSandbox: false`. Build steps
+then get the Pod of Scarab 0.11.1 and earlier, and BuildKit runs with
+`--oci-worker-no-process-sandbox`: a `RUN` shares buildkitd's PID namespace and can list its
+processes, and the kernel's capability rule keeps it from reading their memory, environment and
+files (see [Hardening the nodes that run step Pods](#hardening-the-nodes-that-run-step-pods)). A
+build step holds no registry credential in either mode.
+
+Scarab tells each build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or
+`false`. The build library drops `--oci-worker-no-process-sandbox` only when it reads `true`, its
+uid map shows a user namespace and no mount is masking part of `/proc`. Otherwise it keeps the
+flag and, when it read `true`, logs a warning that names why. So a build library commit from
+before this change keeps the flag and still builds, and so does a build on an API server that
+drops the two fields.
+
+Inside a Pod with its own user namespace the kubelet maps 65536 ids, 0 to 65535, and the image's
+`/etc/subuid` (`user:100000:65536`) lies outside them. So Scarab mounts `user:1001:64535` over
+the build container's `/etc/subuid` and `/etc/subgid`, read from a Pod annotation
+(`scarab.io/buildkit-subid`) through a downward API volume. It creates no other object for this
+and needs no more RBAC.
+
+Pod Security: the step namespace needs the `privileged` level for build steps, as before.
+`restricted` refuses `procMount: Unmasked`, and `baseline` admits it only with the default
+seccomp profile and no AppArmor override, under which rootlesskit cannot start. Build steps
+already ran with seccomp and AppArmor unconfined, which only `privileged` admits.
+
 ### Hardening the nodes that run step Pods
 
 We recommend `kernel.yama.ptrace_scope` set to 1 or more on the nodes that run step Pods. Scarab
@@ -523,9 +567,11 @@ does not check it, and runs at any value.
 
 At 1, a process can attach to (`ptrace`, `/proc/<pid>/mem`) only its own descendants unless it
 holds `CAP_SYS_PTRACE`. It is hardening, not a boundary Scarab relies on: Yama checks attach-mode
-access only, not reads of `/proc/<pid>/root` or `/proc/<pid>/environ`. What keeps a Dockerfile
-`RUN` in the build library away from buildkitd and buildctl is the kernel's capability rule, which
-holds at any `ptrace_scope` (measured on 2026-11-12 in Docker with the executor's settings).
+access only, not reads of `/proc/<pid>/root` or `/proc/<pid>/environ`. With BuildKit's process
+sandbox a Dockerfile `RUN` in the build library cannot see buildkitd and buildctl at all. With
+`scarab.build.processSandbox: false` it can see them, and what keeps it from reading them is the
+kernel's capability rule, which holds at any `ptrace_scope` (measured on 2026-11-12 in Docker with
+the executor's settings).
 Amazon Linux 2023, the EKS default, ships with 0; Ubuntu ships with 1.
 
 The cost at 1: `strace -p`, `gdb -p` and `py-spy --pid` against a process that is not a child need
