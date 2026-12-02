@@ -972,8 +972,8 @@ fn a_stuck_pod_stops_counting_once_its_bounds_pass() {
 /// sandbox off. Any other Pod, `hostUsers: false` or not, is not read.
 mod user_namespace_sandbox {
     use super::super::{
-        may_have_user_namespace_sandbox_failure, pod_state, user_namespace_sandbox_failure,
-        PROCESS_SANDBOX_HINT,
+        may_have_user_namespace_sandbox_failure, pod_state, PROCESS_SANDBOX_HINT,
+        SANDBOX_EVENT_MAX_AGE_SECS,
     };
     use crate::names::ANNOTATION_BUILDKIT_SUBID;
     use k8s_openapi::api::core::v1::{
@@ -1043,8 +1043,19 @@ mod user_namespace_sandbox {
         creating_pod(Some(false), true)
     }
 
+    /// The unix second the test Events' times count from.
+    const EPOCH: i64 = 1_800_000_000;
+
     fn at(secs: i64) -> Time {
-        Time(k8s_openapi::jiff::Timestamp::from_second(1_800_000_000 + secs).unwrap())
+        Time(k8s_openapi::jiff::Timestamp::from_second(EPOCH + secs).unwrap())
+    }
+
+    /// The poll time of most cases: two minutes after the first Event.
+    const NOW: i64 = EPOCH + 120;
+
+    /// The verdict for `pod` and `events` polled at [`NOW`].
+    fn user_namespace_sandbox_failure(pod: &Pod, events: &[Event]) -> Option<ExecState> {
+        super::super::user_namespace_sandbox_failure(pod, events, NOW)
     }
 
     /// A kubelet `Warning` Event about the Pod of uid `uid`, seen once at
@@ -1282,6 +1293,108 @@ mod user_namespace_sandbox {
         forged.source = None;
         forged.reporting_component = Some("my-controller".into());
         assert_eq!(user_namespace_sandbox_failure(&pod, &[forged]), None);
+    }
+
+    /// After the kubelet creates the sandbox, the Pod stays `Pending` with
+    /// no `containerID` while its first image is pulled. Its
+    /// `PodReadyToStartContainers` condition says the sandbox exists, so an
+    /// earlier sandbox failure, recent or not, decides nothing.
+    #[test]
+    fn a_pod_whose_sandbox_is_ready_gets_no_verdict_from_an_earlier_failure() {
+        let mut pod = creating();
+        pod.status
+            .as_mut()
+            .unwrap()
+            .conditions
+            .as_mut()
+            .unwrap()
+            .push(PodCondition {
+                type_: "PodReadyToStartContainers".into(),
+                status: "True".into(),
+                ..Default::default()
+            });
+        assert!(!may_have_user_namespace_sandbox_failure(&pod));
+        let mut twice = sysfs();
+        twice.count = Some(5);
+        let recent = event_at("FailedCreatePodSandBox", SYSFS, "uid-1", 120);
+        for events in [vec![sysfs()], vec![twice], vec![recent]] {
+            assert_eq!(user_namespace_sandbox_failure(&pod, &events), None);
+        }
+        // `False` is a sandbox not made yet: the Event decides.
+        let status = pod.status.as_mut().unwrap();
+        status
+            .conditions
+            .as_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .status = "False".into();
+        assert!(may_have_user_namespace_sandbox_failure(&pod));
+        assert!(user_namespace_sandbox_failure(&pod, &[sysfs()]).is_some());
+    }
+
+    /// An Event the kubelet last saw more than five minutes before the poll
+    /// is about an attempt it has since got past (on a cluster that does not
+    /// report `PodReadyToStartContainers`): no verdict, however often it was
+    /// seen. One with no time at all decides nothing either.
+    #[test]
+    fn a_sandbox_event_older_than_five_minutes_decides_nothing() {
+        let pod = creating();
+        let verdict = |event: &Event, now: i64| {
+            super::super::user_namespace_sandbox_failure(&pod, std::slice::from_ref(event), now)
+        };
+        let mut old = sysfs();
+        old.count = Some(9);
+        assert!(verdict(&old, EPOCH + SANDBOX_EVENT_MAX_AGE_SECS).is_some());
+        assert_eq!(verdict(&old, EPOCH + SANDBOX_EVENT_MAX_AGE_SECS + 1), None);
+        assert_eq!(verdict(&old, EPOCH + 3600), None);
+        // A clock behind the kubelet's: the Event is recent.
+        assert!(verdict(&old, EPOCH - 30).is_some());
+
+        // With no `lastTimestamp`, `series.lastObservedTime` is read (an
+        // Event written through events.k8s.io/v1).
+        let mut series = sysfs();
+        series.last_timestamp = None;
+        series.series = Some(EventSeries {
+            count: Some(9),
+            last_observed_time: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime(
+                at(3600).0,
+            )),
+            ..Default::default()
+        });
+        assert!(verdict(&series, EPOCH + 3600).is_some());
+        assert_eq!(
+            verdict(&series, EPOCH + 3600 + SANDBOX_EVENT_MAX_AGE_SECS + 1),
+            None
+        );
+
+        let mut untimed = sysfs();
+        untimed.last_timestamp = None;
+        assert_eq!(verdict(&untimed, EPOCH), None);
+    }
+
+    /// The kubelet that writes a Pod's sandbox Event is the one on the
+    /// Pod's node: an Event whose `source.host` names another node decides
+    /// nothing. This keeps out noise; it is not a defence, as anyone who may
+    /// create Events in the namespace can set the host too.
+    #[test]
+    fn a_sandbox_event_from_another_nodes_kubelet_decides_nothing() {
+        let mut pod = creating();
+        pod.spec.as_mut().unwrap().node_name = Some("node-1".into());
+        let from = |host: Option<&str>| {
+            let mut e = sysfs();
+            e.source.as_mut().unwrap().host = host.map(str::to_string);
+            e
+        };
+        assert!(user_namespace_sandbox_failure(&pod, &[from(Some("node-1"))]).is_some());
+        assert_eq!(
+            user_namespace_sandbox_failure(&pod, &[from(Some("node-2"))]),
+            None
+        );
+        // Either side unset: not compared.
+        assert!(user_namespace_sandbox_failure(&pod, &[from(None)]).is_some());
+        pod.spec.as_mut().unwrap().node_name = None;
+        assert!(user_namespace_sandbox_failure(&pod, &[from(Some("node-2"))]).is_some());
     }
 
     /// A container the runtime cannot create or start in the Pod's user

@@ -554,18 +554,21 @@ const SYSFS: &str = "Failed to create pod sandbox: rpc error: code = Unknown des
     failed: unable to start container process: error during container init: error mounting \
     \"sysfs\" to rootfs at \"/sys\": operation not permitted";
 
-/// The kubelet's Event that it could not create the sandbox of the Pod of
-/// uid `pod-uid-1`.
+/// The Event the kubelet of `node-1` wrote a moment ago, that it could not
+/// create the sandbox of the Pod of uid `pod-uid-1`. A verdict reads only
+/// an Event the kubelet saw in the last five minutes.
 fn sysfs_event() -> Value {
+    let now = k8s_openapi::jiff::Timestamp::now().as_second();
+    let now = k8s_openapi::jiff::Timestamp::from_second(now).unwrap();
     json!({
         "metadata": { "name": "scarab-image.1", "namespace": NS },
         "involvedObject": { "kind": "Pod", "name": "x", "uid": "pod-uid-1" },
         "reason": "FailedCreatePodSandBox",
         "message": SYSFS,
         "type": "Warning",
-        "source": { "component": "kubelet" },
+        "source": { "component": "kubelet", "host": "node-1" },
         "count": 1,
-        "lastTimestamp": "2026-12-01T00:00:00Z",
+        "lastTimestamp": now.to_string(),
     })
 }
 
@@ -633,10 +636,11 @@ async fn poll_fails_a_pod_the_node_cannot_start_in_a_user_namespace() {
     assert_eq!(lists.len(), 1);
     let query = urlencoding_decode(&lists[0]);
     for want in [
-        "involvedObject.uid=pod-uid-1",
-        "reason=FailedCreatePodSandBox",
+        format!("involvedObject.name={}", handle.0),
+        "involvedObject.uid=pod-uid-1".to_string(),
+        "reason=FailedCreatePodSandBox".to_string(),
     ] {
-        assert!(query.contains(want), "{query}");
+        assert!(query.contains(&want), "{query}");
     }
 }
 

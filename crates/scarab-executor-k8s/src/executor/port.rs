@@ -101,7 +101,7 @@ impl K8sExecutor {
             ))
             .limit(64);
         match events.list(&params).await {
-            Ok(list) => user_namespace_sandbox_failure(pod, &list.items),
+            Ok(list) => user_namespace_sandbox_failure(pod, &list.items, unix_now_secs()),
             Err(e) => {
                 tracing::debug!(
                     pod = %name, error = %e,

@@ -805,13 +805,21 @@ pub(crate) const FAILED_CREATE_POD_SANDBOX: &str = "FailedCreatePodSandBox";
 ///
 /// An Event decides a verdict here, so it must be about this Pod's sandbox
 /// now, not a failure the kubelet has since got past:
-/// - the Pod is still in phase `Pending` and no container of it, init
-///   containers included, has been created ([`no_container_created`]);
+/// - the Pod is still waiting for its sandbox ([`waiting_for_its_sandbox`]):
+///   in phase `Pending`, no container of it created, and the kubelet has not
+///   reported the sandbox ready;
 /// - the Event is about this Pod by its uid (not an earlier Pod of the same
-///   name) and is a `Warning` the kubelet wrote ([`from_kubelet`]);
+///   name) and is a `Warning` that names the kubelet of the Pod's node as
+///   its writer ([`names_the_pods_kubelet`]);
 /// - it is the newest `FailedCreatePodSandBox` Event about the Pod, or the
 ///   kubelet has seen it at least twice (`count`, or `series.count`, 2 or
-///   more), so a later attempt with another cause does not hide behind it.
+///   more), so a later attempt with another cause does not hide behind it;
+/// - the kubelet last saw it at most [`SANDBOX_EVENT_MAX_AGE_SECS`] before
+///   `now` (unix seconds): an older one is likely about an attempt the
+///   kubelet has since got past. On a cluster that does not report
+///   `PodReadyToStartContainers` (before Kubernetes 1.29), this is what keeps
+///   an Event from before the sandbox was made deciding the state of a Pod
+///   still pulling its first image.
 ///
 /// `None` for any other Pod, an ordinary step's with `hostUsers: false`
 /// included. The failure is [`FailureClass::Config`]: not retried, and its
@@ -819,8 +827,9 @@ pub(crate) const FAILED_CREATE_POD_SANDBOX: &str = "FailedCreatePodSandBox";
 pub(crate) fn user_namespace_sandbox_failure(
     pod: &Pod,
     events: &[k8s_openapi::api::core::v1::Event],
+    now: i64,
 ) -> Option<ExecState> {
-    if !is_process_sandbox_pod(pod) || !pending_with_no_container(pod) {
+    if !is_process_sandbox_pod(pod) || !waiting_for_its_sandbox(pod) {
         return None;
     }
     let uid = pod.metadata.uid.as_deref()?;
@@ -837,8 +846,12 @@ pub(crate) fn user_namespace_sandbox_failure(
     let message = sandbox_events
         .iter()
         .filter(|e| e.type_.as_deref() == Some("Warning"))
-        .filter(|e| from_kubelet(e))
+        .filter(|e| names_the_pods_kubelet(e, pod))
         .filter(|e| event_count(e) >= 2 || event_last_seen(e) >= newest)
+        .filter(|e| {
+            event_last_seen(e)
+                .is_some_and(|seen| seen.as_second() >= now - SANDBOX_EVENT_MAX_AGE_SECS)
+        })
         .filter_map(|e| e.message.as_deref())
         .find(|m| names_user_namespace_support(m))?;
     Some(ExecState::Failed {
@@ -851,6 +864,15 @@ pub(crate) fn user_namespace_sandbox_failure(
     })
 }
 
+/// How long after the kubelet last saw a `FailedCreatePodSandBox` Event it
+/// may still decide a verdict ([`user_namespace_sandbox_failure`]): 5
+/// minutes. The kubelet retries a sandbox it cannot create every few seconds
+/// and updates the Event each time, so the first poll after the failure sees
+/// it well inside that. Later the kubelet's Event rate limit can hold an
+/// update back for up to 5 minutes, so a poll then may give no verdict; the
+/// engine's provisioning deadline still bounds such a Pod.
+const SANDBOX_EVENT_MAX_AGE_SECS: i64 = 5 * 60;
+
 /// How many times the kubelet saw an Event: its `count`, or its
 /// `series.count` (an Event written through `events.k8s.io/v1`). An Event
 /// with neither was seen once.
@@ -862,23 +884,40 @@ fn event_count(e: &k8s_openapi::api::core::v1::Event) -> i32 {
         .unwrap_or(1)
 }
 
-/// Whether the kubelet wrote `e`: its `source.component` or its
-/// `reportingComponent` is `kubelet`. Any client that may create Events in
-/// the namespace could write one with the same reason and message.
-fn from_kubelet(e: &k8s_openapi::api::core::v1::Event) -> bool {
-    e.source.as_ref().and_then(|s| s.component.as_deref()) == Some("kubelet")
-        || e.reporting_component.as_deref() == Some("kubelet")
+/// Whether `e` names the kubelet of `pod`'s node as its writer: its
+/// `source.component` or its `reportingComponent` is `kubelet`, and its
+/// `source.host` is the Pod's `spec.nodeName` when both are set.
+///
+/// This keeps out Events other controllers write about the Pod. It is not a
+/// defence: anyone who may create Events in the step namespace can write
+/// one with any source, reason and message.
+fn names_the_pods_kubelet(e: &k8s_openapi::api::core::v1::Event, pod: &Pod) -> bool {
+    let source = e.source.as_ref();
+    let kubelet = source.and_then(|s| s.component.as_deref()) == Some("kubelet")
+        || e.reporting_component.as_deref() == Some("kubelet");
+    let host = source.and_then(|s| s.host.as_deref());
+    let node = pod.spec.as_ref().and_then(|s| s.node_name.as_deref());
+    kubelet && host.zip(node).is_none_or(|(host, node)| host == node)
 }
 
-/// Whether `pod` is in phase `Pending` and no container of it has been
-/// created: none started ([`any_container_started`]) and none has a
-/// `containerID`. A Pod whose sandbox the kubelet once failed to create and
-/// then created is past the failure.
-fn pending_with_no_container(pod: &Pod) -> bool {
+/// Whether `pod` is still waiting for the kubelet to create its sandbox: in
+/// phase `Pending`, no container of it created (none started
+/// ([`any_container_started`]) and none has a `containerID`), and its
+/// `PodReadyToStartContainers` condition is not `True`. A Pod whose sandbox
+/// the kubelet once failed to create and then created is past the failure,
+/// though it may stay `Pending` with no `containerID` while its first image
+/// is pulled; the condition (Kubernetes 1.29 and later) says so.
+fn waiting_for_its_sandbox(pod: &Pod) -> bool {
     let Some(status) = pod.status.as_ref() else {
         return false;
     };
+    let sandbox_ready = status
+        .conditions
+        .iter()
+        .flatten()
+        .any(|c| c.type_ == "PodReadyToStartContainers" && c.status == "True");
     status.phase.as_deref() == Some("Pending")
+        && !sandbox_ready
         && !any_container_started(pod)
         && status
             .container_statuses
@@ -890,13 +929,14 @@ fn pending_with_no_container(pod: &Pod) -> bool {
 
 /// Whether [`user_namespace_sandbox_failure`] is worth an Event read for
 /// `pod`: Scarab made it for BuildKit's process sandbox, it is bound to a
-/// node (the kubelet creates the sandbox only then), it is `Pending` with no
-/// container created, and nothing else decided its state yet. Any other Pod,
-/// an ordinary step's with `hostUsers: false` included, costs no Event read.
+/// node (the kubelet creates the sandbox only then), it is still waiting for
+/// its sandbox ([`waiting_for_its_sandbox`]), and nothing else decided its
+/// state yet. Any other Pod, an ordinary step's with `hostUsers: false`
+/// included, costs no Event read.
 pub(crate) fn may_have_user_namespace_sandbox_failure(pod: &Pod) -> bool {
     is_process_sandbox_pod(pod)
         && is_bound(pod)
-        && pending_with_no_container(pod)
+        && waiting_for_its_sandbox(pod)
         && pod_state(pod) == ExecState::Pending
 }
 
