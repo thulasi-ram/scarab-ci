@@ -404,7 +404,9 @@ pub trait Executor: Send + Sync {
     /// `{run, take, name}` (ADR-0058): a service Pod + a cluster-DNS Service +
     /// a NetworkPolicy scoping reachability to opt-in Pods. Returns a handle the
     /// orchestrator records for readiness polling and teardown. Idempotent on
-    /// `{run, take, name}` (like `launch`). The default **rejects** — a backend
+    /// `{run, take, name}` (like `launch`). What every Take of a `{run, name}`
+    /// shares (the DNS name Steps resolve, `<name>:<port>`) the launch takes
+    /// over from an older Take, never from a newer one. The default **rejects** — a backend
     /// without cross-Pod networking (the host-process local executor) cannot run
     /// a shared service, mirroring how it rejects `clone`/`build`.
     async fn launch_service(
@@ -431,6 +433,11 @@ pub trait Executor: Send + Sync {
     /// Tear down the shared-service unit behind `handle` (ADR-0058), riding the
     /// Run/Take-terminal teardown. Idempotent; a missing unit is success. Default
     /// no-op for backends that never launched one.
+    ///
+    /// It never removes what a newer Take of the same `{run, name}` owns, the
+    /// shared DNS name included: a teardown intent is retried until the unit
+    /// is gone, so it can run after a Rerun launched the next Take, whose
+    /// Steps resolve that name.
     async fn teardown_service(&self, _handle: &ExecHandle) -> Result<(), ExecError> {
         Ok(())
     }

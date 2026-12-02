@@ -259,14 +259,18 @@ impl<'a> Scheduler<'a> {
         if services.is_empty() {
             return Ok(());
         }
-        let status = self
+        let guard = self
             .db
-            .run_status(run)
+            .run_guard(run)
             .await?
             .ok_or_else(|| SchedulerError::RunNotFound(run.clone()))?;
-        // Terminal run → ride namespace-per-run teardown (not a refcount).
-        if status.is_terminal() {
-            self.teardown_services(run).await?;
+        // Terminal run → ride namespace-per-run teardown (not a refcount),
+        // only while the Run is still as this read it: the Takes retired are
+        // the ones it had then, never one a Rerun births after (9e01721).
+        if guard.status.is_terminal() {
+            if let Some(through) = self.db.retire_run_services(run, &guard).await? {
+                self.teardown_service_units(run, through).await?;
+            }
             return Ok(());
         }
 
@@ -419,27 +423,45 @@ impl<'a> Scheduler<'a> {
         Ok(())
     }
 
-    /// Tear down every non-terminal shared-service instance of a run (ADR-0058),
-    /// riding the Run/Take-terminal teardown. Idempotent (teardown_service is).
-    pub(super) async fn teardown_services(&self, run: &RunId) -> Result<(), SchedulerError> {
+    /// Tear down the unit of every shared service of `run` of a Take up to
+    /// `through` (ADR-0058), whatever its row says: a Run's ending marks
+    /// the rows `TornDown` in its own commit, before the units are gone.
+    /// Idempotent (teardown_service is). A later Take, a Rerun's, is never
+    /// touched.
+    pub(super) async fn teardown_service_units(
+        &self,
+        run: &RunId,
+        through: i64,
+    ) -> Result<(), SchedulerError> {
         for r in self.db.run_services(run).await? {
-            if !r.status.is_terminal() {
-                if let Some(h) = &r.handle {
-                    self.executor
-                        .teardown_service(&ExecHandle(h.clone()))
-                        .await?;
-                }
-                self.db
-                    .set_run_service(
-                        self.leader.as_ref(),
-                        run,
-                        r.take,
-                        &r.name,
-                        crate::ServiceStatus::TornDown,
-                        None,
-                    )
+            if r.take > through {
+                continue;
+            }
+            if let Some(h) = &r.handle {
+                self.executor
+                    .teardown_service(&ExecHandle(h.clone()))
                     .await?;
             }
+        }
+        Ok(())
+    }
+
+    /// What follows a won commit that ended `run`: tear down its services'
+    /// units of Takes up to `services_through` and free its concurrency
+    /// slot. The teardown is a first try: the commit's [`CANCEL_SERVICES`]
+    /// intent retries it until each unit is gone, so an executor error here
+    /// is left to it (the Run has already left the active set, and no tick
+    /// would retry it otherwise).
+    pub(super) async fn after_run_ended(
+        &self,
+        run: &RunId,
+        services_through: Option<i64>,
+    ) -> Result<(), SchedulerError> {
+        if let Some(through) = services_through {
+            let _ = self.teardown_service_units(run, through).await;
+        }
+        if let Some((group, _)) = self.db.run_concurrency(run).await? {
+            self.db.release_slot(&group, run).await?;
         }
         Ok(())
     }

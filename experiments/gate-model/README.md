@@ -17,6 +17,12 @@ property for each; they are fixed and seeded the same way. A recheck of the
 G5 fix found a seventh (G7), which the model reached once given the
 `RerunStale` action. The verdict is at the end.
 
+On 2026-12-02 the model was given a Run status and a two-step settle
+(`SettleRead`, `SettleCommit`), and its Rerun became one commit, as the
+scheduler's did for 05a9dc5 and 9e01721. The Rerun of several commits and
+the settle without the intervention count are seeded flags G8 and G9, each
+found through a property added for it (P10, P11). See "G8 and G9" below.
+
 ## Run it
 
 ```sh
@@ -40,7 +46,9 @@ A Run of fork code, its Steps and their `needs`, the Fork Run approval gate,
 an Environment approval gate, `when:`-excluded Steps, shared services and
 their readiness deadline, Takes, Reruns and Retries.
 
-**State.** Per Step: its status (`Pending`, `Running`, `Succeeded`, `Failed`,
+**State.** The Run's own status (settled or not), its intervention count
+(`runs.rearm_seq`) and a settle that has read it and not yet committed. Per
+Step: its status (`Pending`, `Running`, `Succeeded`, `Failed`,
 `Skipped`) and, for a gate, whether `settle_unneeded_gates` skipped it. Per
 shared service of the current Take: `Unborn`, `Born` (a `Starting` row with no
 handle), `Launched` (`Starting` with a handle), `Ready`, `Failed`, `TornDown`,
@@ -62,8 +70,11 @@ could have been starting, and a bit for each violation seen on a transition.
 | `ServiceReady(svc)` | Pod | a launched service becomes ready |
 | `Release(gate)` | human | approve a waiting gate |
 | `Reject(gate)`, `Expire(gate)` | human, clock | fail a waiting gate |
-| `Rerun(step)` | human | `rerun_step_widened` |
-| `RerunPartial(step)` | human + crash | a Rerun that stops after re-arming the gate |
+| `Rerun(step)` | human | `rerun_step_widened`: one commit, which reopens a settled Run and adds one to its intervention count |
+| `RerunPartial(step)` | human + crash | G9's flag only: a Rerun that stops after re-arming the gate |
+| `RerunRest` | the same Rerun | G9's flag only: the later commit that re-arms the rest of the plan |
+| `SettleRead` | scheduler | `advance` reads the Run: every Step terminal, and the intervention count |
+| `SettleCommit` | scheduler | `advance` commits the verdict against the count it read, and marks the services torn down |
 | `RerunStale(step)` | human, twice | a Rerun that read a fork gate `Pending` and commits after a pass skipped it as no longer needed: it names the gate and writes nothing for it |
 | `Retry(step)` | human | `retry_step_widened` |
 
@@ -106,6 +117,8 @@ for the seeded bugs, P8 and P9 for the review of the G1 to G4 fixes.
 | P7 | A launched service does not stay `Starting` past its deadline |
 | P8 | No Step is Skipped only because a gate was Skipped as no longer needed: nobody refused that gate |
 | P9 | A Run that is not settled, in which the scheduler has nothing to do and only a gate's approver can move it, meets the suspend predicate (`only_waits_outstanding`) |
+| P10 | No settled Run holds a Step a Rerun re-armed |
+| P11 | After a fork gate's re-arm and a services pass, no service of an earlier Take is live |
 
 Until the G1 to G4 fixes, P4 exempted a Run whose latest Rerun stopped
 partway. The fixed model passes without that exemption.
@@ -119,10 +132,13 @@ every flag off:
 | R1 a Step runs in a later Take after a new release | every scenario |
 | R2 a Retry runs a Step again | S1, S2, S5, S6, S7 |
 | R3 a service fails its readiness deadline | S1, S2, S5, S7 (the scenarios with services) |
-| R4 a gate is skipped as unneeded | S1, S2, S5, S6, S7 |
-| R5 a gate skipped as unneeded goes back to Pending | S1, S2, S5, S6, S7 |
+| R4 a gate is skipped as unneeded | none since the one-commit Rerun; S1, S2, S5, S6, S7 with G9's flag |
+| R5 a gate skipped as unneeded goes back to Pending | as R4 |
 
 S3 and S4 have no Step that can fail, so R2, R4 and R5 cannot happen there.
+A fork gate skipped as unneeded needs the gate re-armed while what is behind
+it is not, which only a pass between a Rerun's commits saw: with the Rerun
+one commit, R4 and R5 are reached only with G9's flag.
 
 P1 and P2 read the ticket's "before a release" per Take, as the scheduler's
 own comments do ("A release covers the Take it was given in, not the next
@@ -133,7 +149,8 @@ one", `rerun.rs`). A per-Run reading would not catch bug 3.
 - Workspace snapshots, input signatures and skip-if-unchanged: a re-armed Step
   always runs again. The Rerun plan's widening for expired snapshots is gone.
 - Leases, terms, replicas and crash recovery (ADR-0077), except the one crash
-  modelled as `RerunPartial`.
+  modelled as `RerunPartial` (G9's flag). A Rerun that fails or stops before
+  its commit writes nothing, so the fixed model has no crash to model.
 - The event log, Attempts, wait timers and the run budget. With a run budget
   set, the hangs below end as a failed Run when the budget runs out.
 - Who may approve: `Release` is any approval, and P3 checks only which rule
@@ -145,12 +162,14 @@ one", `rerun.rs`). A per-Run reading would not catch bug 3.
   the service launch errors, plugin and timer gates.
 - One fork gate per Run, as Run creation writes it (S2 included).
 - `Admit` and a Rerun are each one move. In the scheduler a pass reads the
-  Steps more than once, and a Rerun commits each re-arm on its own, so a
-  Rerun's re-arm can land between a pass's `settle_unneeded_gates` and its
-  admission. The model cannot reach that order; the engine test
+  Steps more than once, so a Rerun's commit can land between a pass's
+  `settle_unneeded_gates` and its admission. The model cannot reach that
+  order; the engine test
   `a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it` builds
-  it. `RerunPartial` covers a pass after the gate's re-arm and before the
-  rest.
+  it. The settle is two moves, so a Rerun can land between its read and its
+  commit.
+- Retries, cancels, budget failures and dead-letters as Run endings: the
+  only ending is the settle. The scheduler guards each the same way.
 - Time is a tick count with a deadline of 1 tick, and the scheduler polls
   before more time passes.
 
@@ -178,7 +197,10 @@ Line numbers are at commit `b8b07349`. Paths are under
 | `RerunPartial` | `rerun_step_widened` stopping after the early gate re-arm | `rerun.rs:649` |
 | `RerunStale` | a second `rerun_step_widened` whose snapshot saw the gate `Pending` with no wait: `rearm_invalidation_set` writes nothing for it | `rerun.rs` |
 | `retry` | `retry_step_widened` (no gate re-arm, no new services) | `rerun.rs:711`, `:760` |
-| `run_terminal` | `advance` (a Run settles when every Step is terminal) | `advance.rs:23` |
+| `run_terminal` | the Run's own status is terminal | `advance.rs` |
+| `SettleRead`, `SettleCommit` | `advance`: `run_guard` first, then the Steps; `settle_run` commits against the guard (`commit_run_transition`, which marks the services torn down) | `advance.rs` |
+| `rerun` (one commit), `rearm_seq` | `Intervention::plan_rerun`, `RunStore::commit_intervention`, `runs.rearm_seq` (migration 0118) | `rerun.rs`, `ports.rs` |
+| P11's services pass | the earlier-Take teardown in `reconcile_services_as_leader` | `services.rs` |
 
 Added with the G1 to G4 fixes (by function name, on `batch/2026-12-01`):
 
@@ -218,28 +240,28 @@ Each flag in `Flags` puts back the pre-fix branch, read from the fix's diff:
 | G4 admission ignores an upstream gate (9f602b4) | 270eb82e | admission reads only a Step's direct `needs`; the service hold alone holds it |
 | G5 unneeded gate skips a Step behind it (9f602b4) | f55fec95 | `settle_unneeded_gates` reads a gate's direct dependents only, and admission Skips a Step behind a gate skipped as unneeded |
 | G6 suspend check ignores an upstream gate (438c98c) | f55fec95 | `only_waits_outstanding` reads only a Step's direct `needs` |
-| G7 a stale Rerun naming an unneeded gate refuses it (9f602b4) | this change | `skipped_as_unneeded` ends the skip at a `RunRerunRequested` that names the gate |
+| G7 a stale Rerun naming an unneeded gate refuses it (9f602b4) | 93bf7652 | `skipped_as_unneeded` ends the skip at a `RunRerunRequested` that names the gate |
+| G8 a settle lands over a Rerun it did not read (05a9dc5) | this change | the settle commits without checking the intervention count |
+| G9 a Rerun is several commits (05a9dc5, 9e01721) | this change | the gate re-arm, the birth and the reopen are separate commits from the rest of the re-arm, the Rerun can stop after the gate's, and it adds nothing to the count |
 
 ## Results
 
 With every flag off, the model passes in every scenario (whole state space,
-one thread, breadth-first):
+one thread, breadth-first; `cargo run --release` on 2026-12-02):
 
 | Scenario | States | Max depth | Time |
 |---|---|---|---|
-| S1 | 4,545 | 24 | 68 ms |
-| S2 | 5,494 | 22 | 39 ms |
-| S3 | 82 | 12 | 0.4 ms |
-| S4 | 164 | 10 | 0.9 ms |
-| S5 | 5,501 | 26 | 53 ms |
-| S6 | 278 | 17 | 1.7 ms |
-| S7 | 7,559 | 26 | 72 ms |
+| S1 | 3,240 | 23 | 70 ms |
+| S2 | 7,043 | 25 | 58 ms |
+| S3 | 132 | 14 | 0.7 ms |
+| S4 | 205 | 14 | 1.3 ms |
+| S5 | 5,728 | 28 | 68 ms |
+| S6 | 203 | 17 | 1.3 ms |
+| S7 | 6,368 | 26 | 72 ms |
 
-The state spaces grew from 1,124 (S1), 366 (S2) and 948 (S5) states, because
-the human moves the gap switches used to withhold are now explored. S1 and
-S6 grew again with the G5 fix: a gate that used to be skipped as unneeded,
-with a Step behind it skipped too, now waits, and what follows is explored.
-Every scenario with a gate skipped as unneeded grew with `RerunStale`.
+S1, S6 and S7 shrank with the one-commit Rerun: the states a pass reached
+between a Rerun's commits are gone. S2, S3 and S5 grew with the two-step
+settle.
 
 One flag at a time, stopping at the first failed property. "States" is the
 number of states visited when the violation was reached; the checker is
@@ -249,21 +271,23 @@ finds it.
 
 | Bug | Found? | Scenario | Caught by | States | Time | Trace length |
 |---|---|---|---|---|---|---|
-| 1 | yes | S1 | P2 (ticket) | 3 | 0.04 ms | 1 |
-| 2a | yes | S4 | P1 (ticket) and P5 | 83 | 0.6 ms | 5 |
-| 2b | yes | S4 | P5 | 82 | 0.5 ms | 6 |
+| 1 | yes | S1 | P2 (ticket) | 3 | 0.03 ms | 1 |
+| 2a | yes | S4 | P1 (ticket) and P5 | 48 | 0.3 ms | 5 |
+| 2b | yes | S4 | P5 | 31 | 0.2 ms | 6 |
 | 3 | no, since the G5 fix | | | | | |
-| 4a | yes | S5 | P6 | 356 | 4.4 ms | 9 |
-| 4b | yes | S2 | P7 | 39 | 0.5 ms | 5 |
+| 4a | yes | S5 | P6 | 239 | 1.7 ms | 9 |
+| 4b | yes | S2 | P7 | 39 | 0.2 ms | 5 |
 | 5 | yes | S2 | P9, then P4 (ticket) | 1 | 0.02 ms | 0 |
-| 6 (extra) | by construction | S3 | P3 (ticket) | 2 | 0.05 ms | 1 |
-| G1 | yes | S1 | P2 (ticket) | 37 | 0.3 ms | 4 |
-| G2 | yes | S4 | P5 | 98 | 0.7 ms | 6 |
-| G3 | yes | S1 | P4 (ticket) | 1,057 | 13 ms | 9 |
-| G4 | yes | S5 | P4 (ticket) | 59 | 0.8 ms | 6 |
-| G5 | yes | S6 | P8 | 116 | 0.5 ms | 9 |
-| G6 | yes | S6 | P9 | 11 | 0.06 ms | 4 |
-| G7 | yes | S6 | P8 | 117 | 0.6 ms | 9 |
+| 6 (extra) | by construction | S3 | P3 (ticket) | 2 | 0.02 ms | 1 |
+| G1 | yes | S1 | P2 (ticket) | 28 | 0.2 ms | 4 |
+| G2 | yes | S4 | P5 | 38 | 0.2 ms | 6 |
+| G3 | yes | S7 | P4 (ticket) | 571 | 4.6 ms | 11 |
+| G4 | yes | S5 | P4 (ticket) | 207 | 1.5 ms | 9 |
+| G5 | no, since the one-commit Rerun; yes with G9's flag (P8) | | | | | |
+| G6 | yes | S5 | P9 | 95 | 0.7 ms | 7 |
+| G7 | no, since the one-commit Rerun; yes with G9's flag (P8) | | | | | |
+| G8 | yes | S6 | P10 | 22 | 0.1 ms | 5 |
+| G9 | yes | S5 | P10, and P11 | 66 | 0.4 ms | 5 |
 
 Two of the counterexamples, as the checker prints them:
 
@@ -450,6 +474,41 @@ that re-arms a gate journals its transition to `Pending`, so the fix drops
 that arm. Test:
 `a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target`.
 
+## G8 and G9: a Rerun is one commit (05a9dc5, 9e01721)
+
+**G9 (05a9dc5, 9e01721): a Rerun was several commits.** With its flag the
+model puts back the old order: the Take boundary, the fork gate's re-arm,
+the next Take's services and the reopen, then the rest of the re-arm in a
+later commit, with nothing added to the intervention count.
+
+```text
+Reject(fork-run-approval) -> Admit -> SettleRead -> Rerun(test) -> SettleCommit
+  # S6: the Run settled, `test` Pending, nothing to pick it up (P10)
+Release(fork-run-approval) -> Admit -> ReconcileServices -> Finish(build, ok)
+  -> RerunPartial(build) -> ReconcileServices
+  # S1: the gate waits again, take 1 of `db` still live (P11)
+```
+
+**G8 (05a9dc5): the settle committed without checking the count.** Even
+with the one-commit Rerun, a settle that read the Run before the Rerun
+landed after it.
+
+```text
+Reject(fork-run-approval) -> Admit -> SettleRead -> Rerun(test) -> SettleCommit   # S6 (P10)
+```
+
+Fix: a Rerun, a Retry and a cancel are each one store commit, which adds
+one to `runs.rearm_seq`, and every writer that ends a Run reads the guard
+before its decision reads and commits only while the count is the one it
+read. Tests: `crates/scarab-db-postgres/tests/db/gates/rerun_one_commit_inmemory.rs`
+and `crates/scarab-db-postgres/tests/db/scheduler/rerun_one_commit_pg.rs`.
+
+The fixed model also shows what the one commit removed: G5 and G7 are no
+longer reachable, because each needs a fork gate re-armed while what is
+behind it is not. `g5_and_g7_show_with_a_rerun_of_several_commits` checks
+that P8 still finds each with G9's flag, and that G9's flag alone does not
+break P8.
+
 ## Effort
 
 About 1,060 lines of Rust that are not comments or blank lines: 760 for the
@@ -489,12 +548,11 @@ The limits:
   the engine, which this experiment avoided.
 - Five of the nine properties (P5 to P9) were written with the bugs in view,
   and bug 6 is found by construction.
-- `Admit` and a Rerun are each one move, so a pass that interleaves with a
-  Rerun's separate commits is reached only through `RerunPartial` and
-  `RerunStale`. `RerunStale` is offered whenever a fork gate of the plan is
-  skipped as unneeded, a superset of the states a stale snapshot reaches.
-  A pass between a Rerun's reopen of a settled Run and its re-arm of the
-  rest is not modelled (the model has no Run status).
+- `Admit` and a Rerun are each one move. `RerunStale` is offered whenever
+  a fork gate of the plan is skipped as unneeded, a superset of the states
+  a stale snapshot reaches; since the one-commit Rerun such a Rerun's commit
+  misses its precondition and it plans again, and the fixed model never
+  reaches a gate skipped as unneeded.
 
 Next, if this is kept: decide whether the model runs in CI, and, per the
 ticket, try the same approach on lease and term fencing (ADR-0077).

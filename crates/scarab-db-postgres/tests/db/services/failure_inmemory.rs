@@ -295,8 +295,15 @@ async fn mid_run_death_fails_opt_in_step_and_cascades_no_rerun() {
         vec![db_handle.0.clone()],
         "the service is launched once and never auto-restarted"
     );
-    assert!(
-        exec.torn_down_services().is_empty(),
+    // A `Failed` service may still have its unit, and the settle's teardown
+    // goes by the Take, not the row.
+    // Torn down only after the Run settled: by the settle, and again by its
+    // teardown intent's drain (teardown is idempotent).
+    let mut torn = exec.torn_down_services();
+    torn.dedup();
+    assert_eq!(
+        torn,
+        vec![db_handle.0.clone()],
         "no mid-run teardown/relaunch churn before the run settles"
     );
 }

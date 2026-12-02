@@ -167,6 +167,38 @@ impl StepStore for PostgresDb {
         tx.commit().await.map_err(db_err)
     }
 
+    async fn skip_unchanged_step(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError> {
+        let mut tx = self.begin_fenced(leader).await?;
+        let skipped = sqlx::query(
+            "UPDATE step_runs
+             SET status = 'succeeded',
+                 updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE run_id = $1 AND step_id = $2 AND status = 'pending'
+               AND input_signature = $3",
+        )
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(signature)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if skipped == 0 {
+            return Err(DbError::Conflict);
+        }
+        for event in events {
+            insert_event(&mut *tx, event).await?;
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
         let rows = sqlx::query(
             "SELECT step_id, status, needs, gate_kind, step_key FROM step_runs
@@ -314,17 +346,7 @@ impl StepStore for PostgresDb {
         // statement (READ COMMITTED: a fresh snapshot) or minted after this
         // commit, under the status it writes.
         if let scarab_engine::AttemptFrontier::Is(expected) = frontier {
-            let latest: Option<String> = sqlx::query_scalar(
-                "SELECT attempt_id FROM attempts
-                 WHERE run_id = $1 AND step_id = $2
-                 ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER) DESC
-                 LIMIT 1",
-            )
-            .bind(&run.0)
-            .bind(&step.0)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
+            let latest = latest_attempt_on(&mut tx, run, step).await?;
             if latest.as_deref() != expected.map(|a| a.0.as_str()) {
                 tx.rollback().await.map_err(db_err)?;
                 return Err(DbError::Conflict);

@@ -6,7 +6,7 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, EventKind, EventPayload,
     RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepSpec, StepStatus, Timestamp,
-    EVENT_VERSION,
+    EVENT_VERSION, MAX_DELIVERY_ATTEMPTS,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 use serde_json::json;
@@ -468,9 +468,12 @@ async fn operator_cancel_tears_down_shared_services() {
 }
 
 /// A service teardown that genuinely fails (a transient backend error) must NOT
-/// retire the cancel message nor mark the row `torn-down`: marking it optimistically
-/// would lose the Pod permanently — the same leak, just moved. The row stays
-/// non-terminal so the retried message re-attempts it.
+/// retire the cancel message: that would lose the Pod permanently. The cancel's
+/// own commit marked the row `torn-down` (git-bug 9e01721), so the row says
+/// nothing about the unit; the retried message, which goes by the Take, is what
+/// re-attempts it. A teardown that never succeeds is given up after
+/// [`MAX_DELIVERY_ATTEMPTS`] tries, and then the `TeardownAbandoned` event on
+/// the Run's event log is the only record that the unit may still run.
 #[tokio::test]
 async fn failed_service_teardown_is_retried_not_recorded() {
     let db = InMemoryDb::new();
@@ -485,14 +488,9 @@ async fn failed_service_teardown_is_retried_not_recorded() {
         .await
         .unwrap();
 
-    // First pass: teardown attempted and failed — the row is untouched.
+    // First pass: teardown attempted and failed; the message is not retired.
     sched.reconcile_cancellations().await.unwrap();
     assert_eq!(exec.torn_down_services(), vec![svc_handle.clone()]);
-    assert_eq!(
-        service(&db.run_services(&run).await.unwrap(), 1, "db").status,
-        ServiceStatus::Ready,
-        "a failed teardown must not be recorded as torn down"
-    );
 
     // Second pass: retried, succeeds, and now the row settles.
     sched.reconcile_cancellations().await.unwrap();
@@ -505,6 +503,49 @@ async fn failed_service_teardown_is_retried_not_recorded() {
         service(&db.run_services(&run).await.unwrap(), 1, "db").status,
         ServiceStatus::TornDown
     );
+    assert!(
+        teardown_abandoned(&db, &run).await.is_empty(),
+        "a teardown that succeeded on retry is not abandoned"
+    );
+
+    // A teardown that never succeeds: the row says torn down all along, so
+    // only the abandonment on the event log says the unit may still run.
+    let (stuck, _) = seed_running_run_with_service(&db, "run-cancel-stuck").await;
+    exec.fail_service_teardowns(u32::MAX);
+    cancel_run_request(&db, &clock, &stuck, Some("operator".into()), None)
+        .await
+        .unwrap();
+    for _ in 0..MAX_DELIVERY_ATTEMPTS {
+        assert!(teardown_abandoned(&db, &stuck).await.is_empty());
+        sched.reconcile_cancellations().await.unwrap();
+    }
+    assert_eq!(
+        service(&db.run_services(&stuck).await.unwrap(), 1, "db").status,
+        ServiceStatus::TornDown,
+        "the row says torn down whether or not the unit is gone"
+    );
+    let abandoned = teardown_abandoned(&db, &stuck).await;
+    assert_eq!(abandoned.len(), 1, "{abandoned:?}");
+    assert!(
+        abandoned[0].contains("may be orphaned"),
+        "the diagnostic says the unit may still run: {}",
+        abandoned[0]
+    );
+}
+
+/// The reasons of the `TeardownAbandoned` events on `run`'s event log.
+async fn teardown_abandoned(db: &InMemoryDb, run: &RunId) -> Vec<String> {
+    db.events(run)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventPayload::Raw(v) if v["event"] == "TeardownAbandoned" => {
+                Some(v["reason"].as_str().unwrap_or_default().to_string())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The ADR-0059 tick bound is the THIRD way a run reaches a terminal state, and
@@ -559,8 +600,13 @@ async fn a_dead_lettered_run_tears_down_its_shared_services() {
         Some(RunStatus::DeadLettered),
         "the tick bound dead-letters the run"
     );
+    // Torn down after the dead-letter's commit and again by its teardown
+    // intent's drain, which goes by the Take, not the row (teardown is
+    // idempotent).
+    let mut torn = exec.torn_down_services();
+    torn.dedup();
     assert_eq!(
-        exec.torn_down_services(),
+        torn,
         vec![handle.0.clone()],
         "the dead-lettered run's service Pod was torn down — nothing visits \
          this run again, so this was the last chance"
@@ -569,6 +615,109 @@ async fn a_dead_lettered_run_tears_down_its_shared_services() {
         service(&db.run_services(&run).await.unwrap(), 1, "db").status,
         ServiceStatus::TornDown
     );
+}
+
+/// A Running Run `name` whose Step `test` uses service `db`, launched and
+/// Ready in Take 1, with its handle.
+async fn seed_run_with_ready_service(db: &InMemoryDb, name: &str) -> (RunId, String) {
+    let run = RunId(name.into());
+    db.create_run(&run, 2, 1, Timestamp(0)).await.unwrap();
+    db.store_run_ir(
+        &run,
+        &ir_with_db_service(json!([{ "id": "test", "image": "busybox", "uses": ["db"] }])),
+    )
+    .await
+    .unwrap();
+    db.create_step_run(
+        &run,
+        &StepId("test".into()),
+        Some(&spec(&["db"])),
+        &[],
+        Timestamp(0),
+    )
+    .await
+    .unwrap();
+    db.seed_run(&run, RunStatus::Running);
+    db.create_run_service(None, &run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    let handle = FakeExecutor::service_handle(name, 1, "db").0;
+    db.set_run_service(None, &run, 1, "db", ServiceStatus::Ready, Some(&handle))
+        .await
+        .unwrap();
+    (run, handle)
+}
+
+/// A Run dead-lettered while its shared services cannot be read still
+/// writes their teardown intent, and its reason says the services were not
+/// read. Once they can be read the drain tears down the Takes the Run had
+/// when it ended — and, when a Rerun has started a later Take since, not
+/// that one.
+/// Kills: a dead-letter that writes no services intent when the read fails
+/// (the units then run on with rows that say torn down), and a run-wide
+/// drain that also tears down the Rerun's Take.
+#[tokio::test]
+async fn a_dead_letter_that_cannot_read_its_services_still_tears_them_down() {
+    for rerun_first in [false, true] {
+        let db = InMemoryDb::new();
+        let name = format!("run-dl-unread-{rerun_first}");
+        let (run, take1) = seed_run_with_ready_service(&db, &name).await;
+        let clock = FakeClock::new(1_000);
+        let exec = FakeExecutor::new();
+        let sched = Scheduler::new(&db, &clock, &exec, "drv")
+            .with_tick_failure_deadline_ms(0)
+            .with_outbox_visibility_ms(0);
+
+        // The services read fails on every leg, so the tick bound
+        // dead-letters the Run, and the dead-letter cannot read them either.
+        db.fail_run_services_reads(&run);
+        sched.tick_all().await.expect("tick");
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::DeadLettered)
+        );
+        let reasons: Vec<String> = db
+            .events(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventPayload::RunDeadLettered { reason } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].contains("shared services could not be read"),
+            "{}",
+            reasons[0]
+        );
+        assert!(
+            exec.torn_down_services().is_empty(),
+            "nothing read, nothing torn down"
+        );
+
+        db.heal_run(&run);
+        let take2 = FakeExecutor::service_handle(&name, 2, "db").0;
+        if rerun_first {
+            // A Rerun lands before the drain and starts Take 2.
+            rerun_step(&db, &clock, &run, &StepId("test".into()), None)
+                .await
+                .unwrap();
+            sched.tick_all().await.expect("tick");
+            assert!(
+                exec.launched_services().contains(&take2),
+                "{:?}",
+                exec.launched_services()
+            );
+        } else {
+            sched.reconcile_cancellations().await.unwrap();
+        }
+        let mut torn = exec.torn_down_services();
+        torn.dedup();
+        assert_eq!(torn, vec![take1], "rerun_first={rerun_first}");
+        assert!(!torn.contains(&take2));
+    }
 }
 
 /// A gate Step of `kind` (an `origin` link of that kind) with `needs`.

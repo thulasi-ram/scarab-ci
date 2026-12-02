@@ -31,7 +31,7 @@ use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Db, DbError, FailureKind, LogAppendError, LogBody,
     LogLease, LogRowKind, LogStreamId, LogStreamState, LogWriter, NewLogRow, NotStoredReason,
-    OutboxId, OutboxMessage, RunId, RunStatus, StepId, StepStatus, Timestamp,
+    OutboxId, OutboxMessage, RunGuard, RunId, RunStatus, StepId, StepStatus, Timestamp,
 };
 use scarab_testkit::InMemoryDb;
 
@@ -64,6 +64,7 @@ macro_rules! contract_test {
 }
 
 mod gate_lists;
+mod intervention;
 mod logs;
 
 fn attempt(id: &str, started_at: i64) -> Attempt {
@@ -793,8 +794,16 @@ async fn transitions_are_guarded_by_frontier_and_generation(db: &dyn Db) {
     );
 
     // Run grain: the generation the caller read.
-    let run_to =
-        |from, to, generation| db.commit_run_transition(None, &run, from, to, generation, &[], &[]);
+    let run = &run;
+    let run_to = |status, to, generation| async move {
+        let guard = RunGuard {
+            status,
+            generation,
+            rearm_seq: 0,
+        };
+        db.commit_run_transition(None, run, &guard, to, &[], &[])
+            .await
+    };
     run_to(RunStatus::Pending, RunStatus::Running, 0)
         .await
         .unwrap();
@@ -805,7 +814,7 @@ async fn transitions_are_guarded_by_frontier_and_generation(db: &dyn Db) {
     run_to(RunStatus::Cancelled, RunStatus::Running, 0)
         .await
         .unwrap();
-    assert_eq!(db.run_reopen_generation(&run).await.unwrap(), 1);
+    assert_eq!(db.run_reopen_generation(run).await.unwrap(), 1);
     // …so a writer that read generation 0 conflicts, though the status
     // matches again (ABA), and nothing changes.
     assert!(matches!(

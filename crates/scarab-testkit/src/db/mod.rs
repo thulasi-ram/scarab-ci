@@ -184,6 +184,11 @@ struct InMemoryState {
     ///
     /// [`RunStore::run_reopen_generation`]: scarab_engine::stores::RunStore::run_reopen_generation
     run_reopen_generations: HashMap<RunId, u64>,
+    /// Per-run intervention count (`runs.rearm_seq`, [`RunStore::run_guard`]);
+    /// absent = 0.
+    ///
+    /// [`RunStore::run_guard`]: scarab_engine::stores::RunStore::run_guard
+    run_rearm_seqs: HashMap<RunId, u64>,
     /// Compiled IR stored per run (self-describing runs, ADR-0022).
     run_ir: HashMap<RunId, serde_json::Value>,
     /// Resolved launch parameters per run (ADR-0043).
@@ -331,6 +336,11 @@ struct InMemoryState {
     /// reads fail with a backend error, modelling a "poison run" — one whose
     /// tick work cannot complete. See [`InMemoryDb::poison_run`].
     poisoned_runs: std::collections::HashSet<RunId>,
+    /// Test-only fault injector: runs whose [`run_services`] reads fail with
+    /// a backend error. See [`InMemoryDb::fail_run_services_reads`].
+    ///
+    /// [`run_services`]: scarab_engine::stores::RunStore::run_services
+    unreadable_services: std::collections::HashSet<RunId>,
     /// Test-only one-shot crash injector (git-bug 586187a): the next event
     /// write whose payload matches fails with a backend error. A standalone
     /// [`append_event`] fails alone; inside an atomic unit
@@ -456,7 +466,10 @@ impl InMemoryDb {
     /// another — that commits between two of a caller's separate writes.
     /// Constructs the interleaving instead of scheduling it. Supported
     /// methods: `set_run_params`, `set_run_concurrency`,
-    /// `commit_step_transition`, `append_event`, `begin_delivery_try`,
+    /// `commit_step_transition`, `append_event`, `commit_intervention`,
+    /// `commit_run_transition`, `run_services`, `create_run_service`,
+    /// `skip_unchanged_step`,
+    /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
     /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.
     pub fn interleave_before_next(&self, method: &'static str, hook: DbHook) {
@@ -529,6 +542,15 @@ impl InMemoryDb {
         self.state().poison_run(run);
     }
 
+    /// Make every [`run_services`] read of `run` fail with a backend error
+    /// until [`heal_run`](Self::heal_run) clears it: a Run whose shared
+    /// services cannot be read, while its other reads work.
+    ///
+    /// [`run_services`]: scarab_engine::stores::RunStore::run_services
+    pub fn fail_run_services_reads(&self, run: &RunId) {
+        self.state().fail_run_services_reads(run);
+    }
+
     /// Arm a one-shot crash between a step's CAS and its journal (test seam
     /// for git-bug 586187a): the next event write whose payload satisfies
     /// `matches` fails. A store that writes the CAS and its events as one
@@ -544,7 +566,8 @@ impl InMemoryDb {
         self.state().event_append_failure_armed()
     }
 
-    /// Clear a [`poison_run`](Self::poison_run) injection — the transient case,
+    /// Clear a [`poison_run`](Self::poison_run) or
+    /// [`fail_run_services_reads`](Self::fail_run_services_reads) injection — the transient case,
     /// where a later tick simply succeeds.
     pub fn heal_run(&self, run: &RunId) {
         self.state().heal_run(run);
@@ -703,6 +726,25 @@ impl InMemoryState {
 
     fn heal_run(&mut self, run: &RunId) {
         self.poisoned_runs.remove(run);
+        self.unreadable_services.remove(run);
+    }
+
+    fn fail_run_services_reads(&mut self, run: &RunId) {
+        self.unreadable_services.insert(run.clone());
+    }
+
+    /// `Err` while [`InMemoryDb::fail_run_services_reads`] holds for `run`:
+    /// what [`RunStore::run_services`] answers then.
+    ///
+    /// [`RunStore::run_services`]: scarab_engine::stores::RunStore::run_services
+    pub(super) fn services_readable(&self, run: &RunId) -> Result<(), scarab_engine::DbError> {
+        if self.unreadable_services.contains(run) {
+            return Err(scarab_engine::DbError::Other(format!(
+                "injected: run {}'s services cannot be read",
+                run.0
+            )));
+        }
+        Ok(())
     }
 
     fn arm_gate_resolve_race(&mut self, step: &StepId, at: Timestamp) {

@@ -1,0 +1,348 @@
+//! `RunStore::commit_intervention` and the Run guard (git-bug 05a9dc5,
+//! 9e01721): a Rerun's writes land whole or not at all, and a writer that
+//! read the Run before an intervention loses. Each contract runs against
+//! both stores.
+
+use super::*;
+use scarab_engine::{
+    AttemptStamp, EventKind, EventPayload, InterventionWrite, RunIntervention, ServiceStatus,
+    StepChange, EVENT_VERSION,
+};
+
+fn sid(s: &str) -> StepId {
+    StepId(s.into())
+}
+
+fn ev(run: &RunId, kind: EventPayload) -> EventKind {
+    EventKind {
+        version: EVENT_VERSION,
+        run: run.clone(),
+        kind,
+        at: Timestamp(5),
+    }
+}
+
+/// A settled Run: `a` Failed on `a1`, `b` Succeeded, `c` Running on `a1`,
+/// take 1 of the service `db` Ready, `a`'s input signature `sig-a`.
+async fn seed_settled(db: &dyn Db, run: &RunId) {
+    db.create_run(run, 1, 1, Timestamp(0)).await.unwrap();
+    for s in ["a", "b", "c"] {
+        db.create_step_run(run, &sid(s), None, &[], Timestamp(0))
+            .await
+            .unwrap();
+    }
+    for (s, to) in [
+        ("a", StepStatus::Failed),
+        ("b", StepStatus::Succeeded),
+        ("c", StepStatus::Running),
+    ] {
+        db.record_step_transition(run, &sid(s), StepStatus::Pending, to)
+            .await
+            .unwrap();
+    }
+    db.record_attempt(run, &sid("a"), &attempt("a1", 1))
+        .await
+        .unwrap();
+    db.record_attempt(run, &sid("c"), &attempt("a1", 1))
+        .await
+        .unwrap();
+    db.set_step_input(run, &sid("a"), Some("sig-a"))
+        .await
+        .unwrap();
+    db.create_run_service(None, run, 1, "db", Timestamp(0))
+        .await
+        .unwrap();
+    db.set_run_service(None, run, 1, "db", ServiceStatus::Ready, Some("h1"))
+        .await
+        .unwrap();
+    db.record_transition(run, RunStatus::Pending, RunStatus::Running)
+        .await
+        .unwrap();
+    db.record_transition(run, RunStatus::Running, RunStatus::Failed)
+        .await
+        .unwrap();
+}
+
+fn rearm(run: &RunId, step: &str, from: StepStatus, frontier: Option<&str>) -> InterventionWrite {
+    InterventionWrite::Step(StepChange {
+        step: sid(step),
+        from,
+        to: StepStatus::Pending,
+        frontier: frontier.map(|a| AttemptId(a.into())),
+        stamp: None,
+        events: vec![ev(
+            run,
+            EventPayload::StepTransitioned {
+                step: sid(step),
+                from,
+                to: StepStatus::Pending,
+            },
+        )],
+        outbox: Vec::new(),
+    })
+}
+
+/// A Rerun of `a` and `b` that also supersedes `c`, whose last write names
+/// `c` in `c_from`.
+fn rerun(run: &RunId, guard: RunGuard, c_from: StepStatus) -> RunIntervention {
+    let superseded = AttemptStamp::Outcome(AttemptOutcome::Superseded);
+    RunIntervention {
+        run: run.clone(),
+        guard,
+        at: Timestamp(5),
+        writes: vec![
+            InterventionWrite::Journal(ev(
+                run,
+                EventPayload::RunRerunRequested {
+                    target: sid("a"),
+                    invalidated: vec![sid("a"), sid("b"), sid("c")],
+                    by: None,
+                    widened: Vec::new(),
+                    via: None,
+                },
+            )),
+            InterventionWrite::Run {
+                to: RunStatus::Running,
+                events: vec![ev(
+                    run,
+                    EventPayload::RunTransitioned {
+                        from: RunStatus::Failed,
+                        to: RunStatus::Running,
+                    },
+                )],
+                outbox: vec![msg(run, "run_status_changed", "status:g1")],
+            },
+            rearm(run, "a", StepStatus::Failed, Some("a1")),
+            rearm(run, "b", StepStatus::Succeeded, None),
+            InterventionWrite::ClearInput(sid("a")),
+            InterventionWrite::BirthService {
+                take: 2,
+                name: "db".into(),
+            },
+            InterventionWrite::Step(StepChange {
+                stamp: Some((AttemptId("a1".into()), superseded)),
+                ..match rearm(run, "c", c_from, Some("a1")) {
+                    InterventionWrite::Step(c) => c,
+                    _ => unreachable!(),
+                }
+            }),
+        ],
+    }
+}
+
+async fn guard_of(db: &dyn Db, run: &RunId) -> RunGuard {
+    db.run_guard(run).await.unwrap().expect("the run exists")
+}
+
+async fn status_of(db: &dyn Db, run: &RunId, step: &str) -> StepStatus {
+    db.steps_of_run(run)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step == sid(step))
+        .unwrap()
+        .status
+}
+
+/// A miss on the LAST write (the Step `c` is not where the plan read it)
+/// rolls back every earlier write: the request, the reopen, the re-arms,
+/// the cleared input and the service birth. The same intervention against
+/// the Step's real status then lands whole and counts once. This is also
+/// the crash of 9e01721, a Rerun that stops after some of its writes: none
+/// of them lands, so no gate waits again with an earlier Take's services
+/// running behind it.
+async fn an_intervention_lands_whole_or_not_at_all(db: &dyn Db) {
+    let run = RunId("iv-run".into());
+    seed_settled(db, &run).await;
+    let guard = guard_of(db, &run).await;
+    assert_eq!(
+        guard,
+        RunGuard {
+            status: RunStatus::Failed,
+            generation: 0,
+            rearm_seq: 0,
+        }
+    );
+    let events = db.events(&run).await.unwrap().len();
+
+    assert!(matches!(
+        db.commit_intervention(None, &rerun(&run, guard, StepStatus::Ready))
+            .await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(guard_of(db, &run).await, guard, "nothing of it landed");
+    assert_eq!(db.events(&run).await.unwrap().len(), events);
+    assert_eq!(status_of(db, &run, "a").await, StepStatus::Failed);
+    assert_eq!(status_of(db, &run, "b").await, StepStatus::Succeeded);
+    assert_eq!(
+        db.step_input(&run, &sid("a")).await.unwrap().as_deref(),
+        Some("sig-a")
+    );
+    assert_eq!(db.run_services(&run).await.unwrap().len(), 1);
+
+    db.commit_intervention(None, &rerun(&run, guard, StepStatus::Running))
+        .await
+        .unwrap();
+    assert_eq!(
+        guard_of(db, &run).await,
+        RunGuard {
+            status: RunStatus::Running,
+            generation: 1,
+            rearm_seq: 1,
+        }
+    );
+    for s in ["a", "b", "c"] {
+        assert_eq!(status_of(db, &run, s).await, StepStatus::Pending, "{s}");
+    }
+    assert_eq!(db.step_input(&run, &sid("a")).await.unwrap(), None);
+    let c = db.attempts_of_step(&run, &sid("c")).await.unwrap();
+    assert_eq!(c[0].outcome, AttemptOutcome::Superseded);
+    let born: Vec<(i64, ServiceStatus)> = db
+        .run_services(&run)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.take, s.status))
+        .collect();
+    assert_eq!(
+        born,
+        vec![(1, ServiceStatus::Ready), (2, ServiceStatus::Starting)]
+    );
+    let journal: Vec<&'static str> = db.events(&run).await.unwrap()[events..]
+        .iter()
+        .map(|e| match e.kind {
+            EventPayload::RunRerunRequested { .. } => "rerun",
+            EventPayload::RunTransitioned { .. } => "run",
+            EventPayload::StepTransitioned { .. } => "step",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(journal, vec!["rerun", "run", "step", "step", "step"]);
+}
+
+contract_test!(
+    intervention_lands_whole_or_not_at_all,
+    an_intervention_lands_whole_or_not_at_all
+);
+
+/// A writer that read the Run before an intervention loses, though the
+/// status and generation it read still match: a settle CAS against the old
+/// count, and a second intervention planned on it. A service birth that
+/// exists already, a wait that is no longer open and a frontier that moved
+/// each miss too.
+async fn a_stale_guard_or_a_missed_precondition_conflicts(db: &dyn Db) {
+    let run = RunId("iv-stale".into());
+    seed_settled(db, &run).await;
+    db.record_transition(&run, RunStatus::Failed, RunStatus::Running)
+        .await
+        .unwrap();
+    let read = guard_of(db, &run).await;
+    let only_journal = |guard| RunIntervention {
+        run: run.clone(),
+        guard,
+        at: Timestamp(5),
+        writes: vec![InterventionWrite::Journal(ev(
+            &run,
+            EventPayload::RunCancelRequested {
+                by: None,
+                via: None,
+            },
+        ))],
+    };
+    db.commit_intervention(None, &only_journal(read))
+        .await
+        .unwrap();
+    let now = guard_of(db, &run).await;
+    assert_eq!((now.status, now.generation), (read.status, read.generation));
+    assert_eq!(now.rearm_seq, read.rearm_seq + 1);
+
+    assert!(matches!(
+        db.commit_run_transition(None, &run, &read, RunStatus::Failed, &[], &[])
+            .await,
+        Err(DbError::Conflict)
+    ));
+    assert!(matches!(
+        db.commit_intervention(None, &only_journal(read)).await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Running));
+
+    let with = |write: InterventionWrite| RunIntervention {
+        run: run.clone(),
+        guard: now,
+        at: Timestamp(5),
+        writes: vec![write],
+    };
+    let misses = [
+        InterventionWrite::BirthService {
+            take: 1,
+            name: "db".into(),
+        },
+        InterventionWrite::CloseWait {
+            step: sid("b"),
+            attempt: AttemptId("a1".into()),
+            outcome: AttemptOutcome::Superseded,
+            event: None,
+        },
+        rearm(&run, "c", StepStatus::Running, Some("a2")),
+        rearm(&run, "c", StepStatus::Running, None),
+    ];
+    for write in misses {
+        assert!(
+            matches!(
+                db.commit_intervention(None, &with(write.clone())).await,
+                Err(DbError::Conflict)
+            ),
+            "{write:?}"
+        );
+    }
+    assert_eq!(guard_of(db, &run).await, now);
+    db.commit_run_transition(None, &run, &now, RunStatus::Failed, &[], &[])
+        .await
+        .unwrap();
+}
+
+contract_test!(
+    stale_guard_or_missed_precondition_conflicts,
+    a_stale_guard_or_a_missed_precondition_conflicts
+);
+
+/// A Run's move into a terminal status marks its services `TornDown` in the
+/// same commit, and a launch or readiness verdict that lands after it does
+/// not bring a row back (its handle is still recorded, for the teardown).
+async fn a_terminal_transition_retires_the_services(db: &dyn Db) {
+    let run = RunId("iv-retire".into());
+    seed_settled(db, &run).await;
+    db.record_transition(&run, RunStatus::Failed, RunStatus::Running)
+        .await
+        .unwrap();
+    db.create_run_service(None, &run, 1, "cache", Timestamp(0))
+        .await
+        .unwrap();
+    let guard = guard_of(db, &run).await;
+    db.commit_run_transition(None, &run, &guard, RunStatus::Succeeded, &[], &[])
+        .await
+        .unwrap();
+    db.set_run_service(None, &run, 1, "cache", ServiceStatus::Ready, Some("h2"))
+        .await
+        .unwrap();
+    let rows: Vec<(String, ServiceStatus, Option<String>)> = db
+        .run_services(&run)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.name, s.status, s.handle))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("cache".into(), ServiceStatus::TornDown, Some("h2".into())),
+            ("db".into(), ServiceStatus::TornDown, Some("h1".into())),
+        ]
+    );
+}
+
+contract_test!(
+    terminal_transition_retires_services,
+    a_terminal_transition_retires_the_services
+);

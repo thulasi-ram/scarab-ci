@@ -22,8 +22,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
     Attempt, AttemptId, AttemptOutcome, Clock, Db, DbError, EventKind, EventPayload, LeaderTerm,
-    RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepLaunch, StepRun, StepSpec, StepStatus,
-    Timestamp, EVENT_VERSION, SCHEDULER_LEASE,
+    RunGuard, RunId, RunStatus, Scheduler, ServiceStatus, StepId, StepLaunch, StepRun, StepSpec,
+    StepStatus, Timestamp, EVENT_VERSION, SCHEDULER_LEASE,
 };
 use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -94,12 +94,16 @@ fn launch(s: &StepRun) -> Result<StepLaunch, DbError> {
 
 /// `leader`'s admission of the seeded run: `Pending → Running`, fenced.
 async fn admit_run(db: &dyn Db, leader: &LeaderTerm) -> Result<(), DbError> {
+    let guard = RunGuard {
+        status: RunStatus::Pending,
+        generation: 0,
+        rearm_seq: 0,
+    };
     db.commit_run_transition(
         Some(leader),
         &run_id(),
-        RunStatus::Pending,
+        &guard,
         RunStatus::Running,
-        0,
         &[],
         &[],
     )

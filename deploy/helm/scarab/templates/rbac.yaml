@@ -61,8 +61,10 @@ rules:
     # shared-service instance so opt-in step Pods can reach it, and deletes it on
     # Run/Take teardown. (The service *Pod* itself is covered by the pods rule.)
     # `list`: the step Pod sweep finds a finished Run's leftover Services.
+    # `update`: a Rerun's next Take takes the Run's Service over from the
+    # earlier Take (a conditional replace at the resourceVersion it read).
     resources: ["services"]
-    verbs: ["get", "list", "create", "delete"]
+    verbs: ["get", "list", "create", "update", "delete"]
   - apiGroups: ["networking.k8s.io"]
     # Shared services (ADR-0058): a NetworkPolicy scopes reachability of each
     # shared service to the Pods that opted in via `uses:`; created with the

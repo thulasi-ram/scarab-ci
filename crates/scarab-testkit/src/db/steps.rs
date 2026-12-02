@@ -131,6 +131,33 @@ impl InMemoryState {
         Ok(())
     }
 
+    fn skip_unchanged_step(
+        &mut self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError> {
+        // One lock = the postgres fenced transaction.
+        self.holds_leader_term(leader)?;
+        self.check_step_transition(run, step, StepStatus::Pending)?;
+        let rec = self
+            .steps
+            .get_mut(&(run.clone(), step.clone()))
+            .expect("checked above");
+        if rec.input.as_deref() != Some(signature) {
+            return Err(DbError::Conflict);
+        }
+        self.take_event_append_failure(events)?;
+        self.steps
+            .get_mut(&(run.clone(), step.clone()))
+            .expect("checked above")
+            .set_status(StepStatus::Succeeded);
+        self.events.extend(events.iter().cloned());
+        Ok(())
+    }
+
     fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
         if self.poisoned_runs.contains(run) {
             return Err(DbError::Other(format!(
@@ -372,18 +399,7 @@ impl InMemoryState {
     ) -> Result<bool, DbError> {
         if matches!(&self.gate_resolve_race, Some((s, _)) if s == step) {
             let (_, at) = self.gate_resolve_race.take().unwrap();
-            let release = scarab_engine::GateResolution {
-                passed: true,
-                reason: "released".to_string(),
-                expired: false,
-                by: None,
-                via: None,
-                fence: None,
-                legacy_started_at: at,
-                at,
-                outputs: None,
-            };
-            self.resolve_gate_wait(run, step, &release);
+            self.resolve_gate_wait(run, step, &super::runs::released_at(at));
         }
         let Some(a) = self
             .steps
@@ -433,6 +449,19 @@ impl StepStore for InMemoryDb {
     ) -> Result<(), DbError> {
         self.state()
             .promote_step(leader, run, step, signature, events)
+    }
+
+    async fn skip_unchanged_step(
+        &self,
+        leader: &LeaderTerm,
+        run: &RunId,
+        step: &StepId,
+        signature: &str,
+        events: &[EventKind],
+    ) -> Result<(), DbError> {
+        self.interleave_point("skip_unchanged_step").await;
+        self.state()
+            .skip_unchanged_step(leader, run, step, signature, events)
     }
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {

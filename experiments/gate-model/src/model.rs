@@ -118,6 +118,16 @@ pub struct Flags {
     /// re-arming it ([`Action::RerunStale`]) reads as refused: admission
     /// Skips what is behind it, and settle does not put it back to Pending.
     pub g7_rerun_naming_gate_refuses_it: bool,
+    /// G8 (05a9dc5): the settle commits without checking the Run's
+    /// intervention count, so a settle that read the Run before a Rerun
+    /// committed lands after it.
+    pub g8_settle_without_count: bool,
+    /// G9 (05a9dc5, 9e01721): a Rerun is several commits and adds nothing
+    /// to the intervention count. It re-arms the fork gate, births the next
+    /// Take's services and reopens the Run, then re-arms the rest in a later
+    /// commit ([`Action::RerunRest`]), and it can stop after the gate's
+    /// re-arm ([`Action::RerunPartial`]).
+    pub g9_rerun_several_commits: bool,
 }
 
 impl Flags {
@@ -139,6 +149,8 @@ impl Flags {
             ("G5 unneeded gate skips a Step behind it", Flags { g5_unneeded_reads_direct_dependents: true, ..f() }),
             ("G6 suspend check ignores an upstream gate", Flags { g6_suspend_reads_direct_needs: true, ..f() }),
             ("G7 a stale rerun naming an unneeded gate refuses it", Flags { g7_rerun_naming_gate_refuses_it: true, ..f() }),
+            ("G8 a settle lands over a Rerun it did not read", Flags { g8_settle_without_count: true, ..f() }),
+            ("G9 a Rerun is several commits", Flags { g9_rerun_several_commits: true, ..f() }),
         ]
     }
 }
@@ -215,6 +227,9 @@ pub mod ghost {
     pub const EXCLUDED_RAN: u16 = 1 << 2;
     pub const STAND_IN: u16 = 1 << 3;
     pub const FAILED_EARLY: u16 = 1 << 4;
+    /// After a fork gate's re-arm and a services pass, a service of an
+    /// earlier Take is live.
+    pub const OLD_TAKE_LIVE: u16 = 1 << 7;
     /// Not a violation: a gate skipped as unneeded went back to Pending.
     pub const UNNEEDED_REARMED: u16 = 1 << 5;
     /// A Step was Skipped for a gate skipped as no longer needed: nobody
@@ -231,6 +246,15 @@ pub struct State {
     pub reruns: u8,
     pub retries: u8,
     pub ghost: u16,
+    /// The Run's own status is terminal (`advance` settled it).
+    pub settled: bool,
+    /// `runs.rearm_seq`: each Rerun and Retry commit adds one.
+    pub rearm_seq: u8,
+    /// A settle that has read the Run (all Steps terminal) and not yet
+    /// committed: the count it read.
+    pub settle_read: Option<u8>,
+    /// G9: the Steps a Rerun still has to re-arm in its next commit.
+    pub pending_rearm: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -261,6 +285,14 @@ pub enum Action {
     RerunStale(usize),
     /// A human Retry of a Failed Step (`retry_step_widened`).
     Retry(usize),
+    /// `advance` reads the Run: every Step terminal, and the intervention
+    /// count.
+    SettleRead,
+    /// `advance` commits the Run's verdict, guarded on the count it read,
+    /// and marks the services torn down.
+    SettleCommit,
+    /// G9: the later commit of a Rerun, re-arming the rest of its plan.
+    RerunRest,
 }
 
 impl Action {
@@ -481,6 +513,9 @@ impl GateModel {
     /// (gates.rs). Promotion and launch are one move here (Pending to
     /// Running).
     fn admit(&self, st: &mut State) {
+        if st.settled {
+            return; // a settled Run leaves the active set
+        }
         let n = self.n();
         // settle_unneeded_gates
         let run_has_failure = st.steps.iter().any(|r| r.status == Status::Failed);
@@ -660,12 +695,8 @@ impl GateModel {
     /// Run, then birth, launch and the readiness deadline of the current
     /// Take's services.
     fn reconcile_services(&self, st: &mut State) {
-        if st.steps.iter().all(|r| r.status.terminal()) {
-            for s in st.svcs.iter_mut() {
-                if !matches!(s.phase, Phase::Failed | Phase::TornDown | Phase::Unborn) {
-                    s.phase = Phase::TornDown;
-                }
-            }
+        if st.settled {
+            Self::tear_down(st);
             return;
         }
         let held = self.fork_approval_hold(st);
@@ -694,6 +725,44 @@ impl GateModel {
                 st.svcs[s].phase = Phase::Failed;
             }
         }
+        // A fork gate re-armed in this Take waits for a new release: no
+        // service of an earlier Take may still be live behind it. A Take's
+        // own rows replace the earlier Take's, which this pass tears down.
+        let rearmed = members(self.fork_gates())
+            .any(|g| st.steps[g].status == Status::Pending && st.steps[g].armed_take == st.take);
+        let old_live = st.svcs.iter().any(|v| {
+            matches!(v.phase, Phase::Launched | Phase::Ready) && v.armed_take < st.take
+        });
+        if st.take >= 2 && rearmed && old_live {
+            st.ghost |= ghost::OLD_TAKE_LIVE;
+        }
+    }
+
+    /// Mark every service that is not terminal torn down.
+    fn tear_down(st: &mut State) {
+        for s in st.svcs.iter_mut() {
+            if !matches!(s.phase, Phase::Failed | Phase::TornDown | Phase::Unborn) {
+                s.phase = Phase::TornDown;
+            }
+        }
+    }
+
+    /// `advance`'s read: every Step terminal, and the count it decides on.
+    fn settle_read(&self, st: &mut State) {
+        st.settle_read = Some(st.rearm_seq);
+    }
+
+    /// `advance`'s commit (`commit_run_transition` against the guard read
+    /// first): it lands only while the Run is not settled and its count is
+    /// the one read. G8's flag drops the count check. The commit marks the
+    /// services torn down.
+    fn settle_commit(&self, st: &mut State) {
+        let read = st.settle_read.take();
+        let holds = self.flags.g8_settle_without_count || read == Some(st.rearm_seq);
+        if !st.settled && holds {
+            st.settled = true;
+            Self::tear_down(st);
+        }
     }
 
     /// One tick of time for every `Starting` service. The fixed scheduler's
@@ -701,6 +770,9 @@ impl GateModel {
     /// the release that let it start (`service_clock_start`): a held service's
     /// clock does not move. Bug 4a moves it from birth.
     fn time_passes(&self, st: &mut State) {
+        if st.settled {
+            return;
+        }
         let held = self.fork_approval_hold(st);
         let cap = self.deadline + 2;
         for s in 0..self.services.len() {
@@ -835,7 +907,11 @@ impl GateModel {
     /// Whether a Rerun of `t` is accepted (`rerun_step_widened`'s checks).
     /// The model only reruns a terminal Step.
     fn rerun_allowed(&self, st: &State, t: usize) -> bool {
-        if self.is_gate(t) || !st.steps[t].status.terminal() || st.reruns >= self.max_reruns {
+        if self.is_gate(t)
+            || !st.steps[t].status.terminal()
+            || st.reruns >= self.max_reruns
+            || st.pending_rearm != 0
+        {
             return false;
         }
         if !self.needs_settled(st, t) {
@@ -857,6 +933,7 @@ impl GateModel {
         if self.is_gate(t)
             || st.steps[t].status != Status::Failed
             || st.retries >= self.max_retries
+            || st.pending_rearm != 0
             || !self.needs_settled(st, t)
         {
             return false;
@@ -871,6 +948,15 @@ impl GateModel {
     /// gates in the plan, the next Take's services, then the rest of the set.
     /// `partial` stops after the early re-arm.
     fn rerun(&self, st: &mut State, t: usize, partial: bool, stale: bool) {
+        // One commit (05a9dc5): the reopen and the count ride the re-arm.
+        // G9's flag splits it and adds nothing to the count.
+        let split = self.flags.g9_rerun_several_commits;
+        if !partial {
+            st.settled = false;
+            if !split {
+                st.rearm_seq += 1;
+            }
+        }
         // The plan, as journalled: what decides the births below.
         let planned = self.plan_rerun_over(st, t, true);
         let mut invalid = planned;
@@ -915,28 +1001,36 @@ impl GateModel {
             || planned & gates != 0
             || serves_outside
             || self.flags.g1_rerun_births_without_gate;
-        if !births {
-            for i in members(invalid) {
-                st.steps[i].status = Status::Pending;
-                st.steps[i].unneeded = false;
-                st.steps[i].rerun_named = false;
-                st.steps[i].armed_take = st.take;
+        if births {
+            // A new generation only when the current one has rows.
+            // (With none, the unborn rows still belong to the new Take.)
+            let born = st.svcs.iter().any(|s| s.phase != Phase::Unborn);
+            for s in st.svcs.iter_mut() {
+                let phase = if born { Phase::Born } else { Phase::Unborn };
+                *s = SvcRow { phase, clock: 0, startable: 0, armed_take: st.take };
             }
+        }
+        if split {
+            st.pending_rearm = invalid & !early;
             return;
         }
-        // A new generation only when the current one has rows.
-        // (With none, the unborn rows still belong to the new Take.)
-        let born = st.svcs.iter().any(|s| s.phase != Phase::Unborn);
-        for s in st.svcs.iter_mut() {
-            let phase = if born { Phase::Born } else { Phase::Unborn };
-            *s = SvcRow { phase, clock: 0, startable: 0, armed_take: st.take };
-        }
-        for i in members(invalid) {
+        Self::rearm(st, invalid);
+    }
+
+    /// Re-arm each Step of `set` to `Pending` in the current Take.
+    fn rearm(st: &mut State, set: u16) {
+        for i in members(set) {
             st.steps[i].status = Status::Pending;
             st.steps[i].unneeded = false;
             st.steps[i].rerun_named = false;
             st.steps[i].armed_take = st.take;
         }
+    }
+
+    /// G9: a Rerun's later commit, re-arming the rest of its plan.
+    fn rerun_rest(&self, st: &mut State) {
+        let rest = std::mem::take(&mut st.pending_rearm);
+        Self::rearm(st, rest);
     }
 
     /// The fork gates Skipped as no longer needed: a Rerun that read one of
@@ -951,6 +1045,10 @@ impl GateModel {
     fn retry(&self, st: &mut State, t: usize) {
         let invalid = self.plan_rerun_over(st, t, false);
         st.retries += 1;
+        st.settled = false;
+        if !self.flags.g9_rerun_several_commits {
+            st.rearm_seq += 1;
+        }
         for i in members(invalid) {
             st.steps[i].status = Status::Pending;
             st.steps[i].unneeded = false;
@@ -958,8 +1056,9 @@ impl GateModel {
         }
     }
 
+    /// The Run's status is terminal: `advance` settled it.
     fn run_terminal(st: &State) -> bool {
-        st.steps.iter().all(|r| r.status.terminal())
+        st.settled
     }
 
     /// Whether the Run can still move without a human Rerun or Retry.
@@ -991,7 +1090,18 @@ impl Model for GateModel {
             .iter()
             .map(|_| SvcRow { phase: Phase::Unborn, clock: 0, startable: 0, armed_take: 1 })
             .collect();
-        vec![State { steps, svcs, take: 1, reruns: 0, retries: 0, ghost: 0 }]
+        vec![State {
+            steps,
+            svcs,
+            take: 1,
+            reruns: 0,
+            retries: 0,
+            ghost: 0,
+            settled: false,
+            rearm_seq: 0,
+            settle_read: None,
+            pending_rearm: 0,
+        }]
     }
 
     fn actions(&self, st: &State, out: &mut Vec<Action>) {
@@ -1022,7 +1132,7 @@ impl Model for GateModel {
             }
             if self.rerun_allowed(st, i) {
                 out.push(Action::Rerun(i));
-                if self.fork_gates() != 0 {
+                if self.fork_gates() != 0 && self.flags.g9_rerun_several_commits {
                     out.push(Action::RerunPartial(i));
                 }
                 if self.plan_rerun_over(st, i, true) & self.stale_gates(st) != 0 {
@@ -1037,6 +1147,15 @@ impl Model for GateModel {
             if st.svcs[s].phase == Phase::Launched {
                 out.push(Action::ServiceReady(s));
             }
+        }
+        if !st.settled && st.settle_read.is_none() && st.steps.iter().all(|r| r.status.terminal()) {
+            out.push(Action::SettleRead);
+        }
+        if st.settle_read.is_some() {
+            out.push(Action::SettleCommit);
+        }
+        if st.pending_rearm != 0 {
+            out.push(Action::RerunRest);
         }
     }
 
@@ -1056,6 +1175,9 @@ impl Model for GateModel {
             Action::RerunPartial(t) => self.rerun(&mut st, t, true, false),
             Action::RerunStale(t) => self.rerun(&mut st, t, false, true),
             Action::Retry(t) => self.retry(&mut st, t),
+            Action::SettleRead => self.settle_read(&mut st),
+            Action::SettleCommit => self.settle_commit(&mut st),
+            Action::RerunRest => self.rerun_rest(&mut st),
         }
         Some(st)
     }
@@ -1109,6 +1231,13 @@ impl Model for GateModel {
             }),
             Property::always("P9 a Run left with only gate waits suspends", |m: &GateModel, s: &State| {
                 !m.only_gate_actions(s) || m.only_waits_outstanding(s)
+            }),
+            // Added with the one-commit Rerun (05a9dc5, 9e01721).
+            Property::always("P10 no settled Run holds a Step re-armed by a Rerun", |_: &GateModel, s: &State| {
+                !s.settled || s.steps.iter().all(|r| r.status.terminal())
+            }),
+            Property::always("P11 after a gate re-arm and a services pass, no service of an earlier Take is live", |_: &GateModel, s: &State| {
+                s.ghost & ghost::OLD_TAKE_LIVE == 0
             }),
             // Reachability: states the switches and exemptions must leave
             // reachable, so that a pass is not a pass over a pruned space.

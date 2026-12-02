@@ -25,8 +25,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::{ExecHandle, ExecState, Executor, FailureClass};
 use scarab_engine::ExecError;
 use scarab_engine::{
-    cancel_run_request, release_gate, rerun_step, AttemptOutcome, Clock, Db, DeployContext,
-    EventKind, EventPayload, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus,
+    cancel_run_request, release_gate, rerun_step, AttemptOutcome, Clock, Db, EventKind,
+    EventPayload, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec, StepStatus,
     EVENT_VERSION, RUN_STATUS_CHANGED,
 };
 use scarab_forge::StatusState;
@@ -45,7 +45,6 @@ use crate::step_up_harness::*;
 
 const ORG: &str = "acme";
 const ENV: &str = "prod";
-const PROJECT: &str = "web";
 const T0: i64 = 1_000;
 
 fn id(s: &str) -> StepId {
@@ -236,48 +235,6 @@ impl World {
         }
     }
 
-    /// A Deploy Run whose deploy step is `deploy_step`, plus `others`
-    /// independent plain steps.
-    async fn seed_deploy_with(&self, run: &str, deploy_step: &str, others: &[&str]) {
-        let run = rid(run);
-        let db = &self.db;
-        let now = self.clock.now().await;
-        db.create_run(&run, 2, 1, now).await.unwrap();
-        let mut ir_steps = Vec::new();
-        for o in others {
-            db.create_step_run(&run, &id(o), Some(&spec()), &[], now)
-                .await
-                .unwrap();
-            ir_steps.push(json!({ "id": o, "image": "busybox" }));
-        }
-        db.create_step_run(&run, &id(deploy_step), Some(&spec()), &[], now)
-            .await
-            .unwrap();
-        ir_steps.push(json!({ "id": deploy_step, "image": "busybox", "results": ["version"] }));
-        db.store_run_ir(
-            &run,
-            &json!({ "ir_version": 2, "environment": ENV, "steps": ir_steps }),
-        )
-        .await
-        .unwrap();
-        db.set_run_deploy_context(
-            &run,
-            &DeployContext {
-                org: ORG.into(),
-                project: PROJECT.into(),
-                environment: ENV.into(),
-                git_ref: "refs/heads/main".into(),
-                locked_out: false,
-            },
-        )
-        .await
-        .unwrap();
-    }
-
-    async fn seed_deploy(&self, run: &str) {
-        self.seed_deploy_with(run, "bump", &[]).await
-    }
-
     /// A plain Run of `steps` (`(id, needs)`).
     async fn seed_plain_steps(&self, run: &str, steps: &[(&str, &[&str])]) {
         let run = rid(run);
@@ -453,26 +410,27 @@ both!(a_stale_cancel_intent_spares_the_reruns_attempt);
 // launched in between is then cancelled by the same intent key — which is
 // already dispatched, so the insert is a no-op: its Pod is never torn down.
 //
-// Constructed: `c_bump` waits behind a manual gate (it once waited on a
-// per-DeploymentTarget hold, removed by ADR-0074) while ra's plain steps
-// start; the gate is released and admission claims `c_bump` without
-// draining its launch. The auto-cancel (`Scheduler::cancel_run`) awaits an
-// inline `executor.cancel` per running step; the hook runs inside the second
-// one, after `a_build`'s commit wrote `cancel:ra:g0`. In it, "replica B"
-// drains every CANCEL_RUN and then the launch intents, launching `c_bump`.
+// Since git-bug 05a9dc5 a cancel is one commit, so nothing can be drained or
+// launched between its Steps' transitions. What is left of the attack is a
+// launch already in flight when that commit lands: `c_bump` waits behind a
+// manual gate while ra's plain steps start; the gate is released and
+// admission claims `c_bump` without draining its launch. "Replica B" drains
+// the launch intents, and inside `c_bump`'s `Executor::launch` (the unit
+// being created, no handle recorded yet) the auto-cancel
+// (`Scheduler::cancel_run`) commits. The launch then returns, and the unit
+// it created must still be torn down.
 // ---------------------------------------------------------------------------
-async fn a_cancel_drained_mid_cancel_still_tears_down_a_step_launched_in_between(w: World) {
-    mid_cancel_drain(w, false).await
+async fn a_launch_in_flight_at_a_cancel_is_torn_down(w: World) {
+    launch_in_flight_at_a_cancel(w, false).await
 }
 
-/// R2-E2b — the same, but the auto-cancel's inline best-effort cancel of
-/// c_bump hits one transient backend error (a k8s API blip). The intent
-/// that would have retried it was already retired mid-cancel.
-async fn a_mid_cancel_drain_survives_a_transient_inline_cancel_error(w: World) {
-    mid_cancel_drain(w, true).await
+/// R2-E2b — the same, but the first teardown of `c_bump`'s unit hits one
+/// transient backend error (a k8s API blip): the teardown intent retries it.
+async fn a_launch_in_flight_at_a_cancel_is_torn_down_through_a_transient_error(w: World) {
+    launch_in_flight_at_a_cancel(w, true).await
 }
 
-async fn mid_cancel_drain(w: World, blip: bool) {
+async fn launch_in_flight_at_a_cancel(w: World, blip: bool) {
     // A manual gate holds c_bump while ra's plain steps start.
     w.seed_plain_steps(
         "ra",
@@ -506,70 +464,55 @@ async fn mid_cancel_drain(w: World, blip: bool) {
     let cb_h = handle("ra", "c_bump", "a1");
     assert!(!w.launched(&cb_h));
 
-    // The auto-cancel: inside its inline cancel of b_mid (a_build's commit
-    // has already written `cancel:ra:g0`), replica B drains every
-    // CANCEL_RUN (c_bump has no handle: retired "gone") and then drains the
-    // launch intents — c_bump is still Running in a Running Run, so it
-    // launches and passes the post-launch check.
-    let hook_exec = HookExec::new(w.exec.clone());
+    // Inside c_bump's launch, replica A's auto-cancel commits: the Run and
+    // every Step Cancelled, with c_bump's teardown intent, while its unit
+    // is being created and has no handle.
     {
         let db = w.db.clone();
         let exec = w.exec.clone();
-        hook_exec.during_cancel_of(
-            handle("ra", "b_mid", "a1"),
-            Box::new(move || {
-                Box::pin(async move {
-                    let clock = FakeClock::new(T0);
-                    let b = Scheduler::new(&*db, &clock, &*exec, "replica-b")
-                        .with_outbox_visibility_ms(0);
-                    b.reconcile_cancellations().await.unwrap();
-                    b.reconcile().await.unwrap();
-                    if blip {
-                        // b_mid's own inline cancel (resuming after this
-                        // hook) and c_bump's next one fail transiently.
-                        exec.fail_cancels(2);
-                    }
-                })
-            }),
-        );
+        let unit = cb_h.clone();
+        w.exec.during_next_launch(Box::new(move || {
+            Box::pin(async move {
+                let clock = FakeClock::new(T0);
+                let a =
+                    Scheduler::new(&*db, &clock, &*exec, "replica-a").with_outbox_visibility_ms(0);
+                assert!(a.cancel_run(&rid("ra")).await.unwrap());
+                assert!(!exec.cancelled_handles().contains(&unit), "no handle yet");
+                if blip {
+                    // The next teardown of c_bump's unit fails once.
+                    exec.fail_cancels(1);
+                }
+            })
+        }));
     }
-    Scheduler::new(&*w.db, &w.clock, &hook_exec, "replica-a")
+    let clock = FakeClock::new(T0);
+    Scheduler::new(&*w.db, &clock, &*w.exec, "replica-b")
         .with_outbox_visibility_ms(0)
-        .cancel_run(&rid("ra"))
+        .reconcile()
         .await
         .unwrap();
     assert!(
         w.launched(&cb_h),
-        "precondition: c_bump launched mid-cancel"
+        "c_bump's launch was in flight at the cancel"
     );
     assert_eq!(w.run_status("ra").await, RunStatus::Cancelled);
     assert_eq!(w.step("ra", "c_bump").await.status, StepStatus::Cancelled);
-    // A fresh Run on the same target.
-    w.seed_deploy("rb").await;
+
     w.ticks(3).await;
-    let rb = w.step("rb", "bump").await;
     // `cancelled_handles` records attempts, failed or not: the scripted
     // failure consumed one, so a real teardown needs a SECOND.
     let needed = if blip { 2 } else { 1 };
     assert!(
         w.teardowns_of(&cb_h) >= needed,
-        "c_bump's Pod, launched while ra was being cancelled, was never torn down: the \
-         one `cancel:ra:g0` intent was drained after a_build's commit and c_bump's own \
-         commit re-inserted the dispatched key as a no-op (cancelled: {:?}); meanwhile \
-         rb's bump on the same target is {:?} with attempts {:?}",
-        w.exec.cancelled_handles(),
-        rb.status,
-        rb.attempts
-            .iter()
-            .map(|a| a.id.0.clone())
-            .collect::<Vec<_>>()
+        "c_bump's unit, created by a launch in flight when the cancel committed, was not \
+         torn down (cancelled: {:?})",
+        w.exec.cancelled_handles()
     );
     w.finish().await;
 }
-both!(a_cancel_drained_mid_cancel_still_tears_down_a_step_launched_in_between);
-// Fixed round 3: each step's cancel commit carries its own attempt-keyed
-// intent, so c_bump's is never a no-op behind a key retired mid-cancel.
-both!(a_mid_cancel_drain_survives_a_transient_inline_cancel_error);
+
+both!(a_launch_in_flight_at_a_cancel_is_torn_down);
+both!(a_launch_in_flight_at_a_cancel_is_torn_down_through_a_transient_error);
 
 // ---------------------------------------------------------------------------
 // R2-E3 — the generation is read BEFORE the transitions it keys (ABA). A
@@ -578,8 +521,14 @@ both!(a_mid_cancel_drain_survives_a_transient_inline_cancel_error);
 // launched) — all inside A's inline `executor.cancel(a1)`. A then CASes
 // build `Running → Cancelled` (the status matches: ABA), stamping the STALE
 // a1, with the dispatched `cancel:rp:g0` key: a2 is orphaned.
+//
+// Since git-bug 05a9dc5 A's cancel is one commit made before its inline
+// `executor.cancel(a1)`, so no read of A's can be stale at a commit: the
+// race is gone. What is left: the operator cancel (now a no-op), the drain
+// and the Rerun all land while A is still in its inline teardown, after
+// its commit, and nothing A does after the commit touches a2.
 // ---------------------------------------------------------------------------
-async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
+async fn a_rerun_during_a_cancels_inline_teardown_spares_the_reruns_attempt(w: World) {
     w.seed_plain("rp").await;
     w.running_on("rp", "build", "a1").await;
     let hook_exec = HookExec::new(w.exec.clone());
@@ -591,7 +540,9 @@ async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
             Box::new(move || {
                 Box::pin(async move {
                     let clock = FakeClock::new(T0);
-                    assert!(cancel_run_request(&*db, &clock, &rid("rp"), None, None)
+                    // A's cancel is one commit, made before its inline
+                    // cancel of a1 (git-bug 05a9dc5): the Run is Cancelled.
+                    assert!(!cancel_run_request(&*db, &clock, &rid("rp"), None, None)
                         .await
                         .unwrap());
                     // The leader (lease owner "sched") — only it admits.
@@ -620,8 +571,8 @@ async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
     let build = w.step("rp", "build").await;
     let a2_row = build.attempts.iter().find(|a| a.id.0 == "a2").cloned();
     assert!(
-        w.torn_down(&a2),
-        "the rerun's a2 was never torn down after A's stale-generation cancel \
+        !w.torn_down(&a2) && w.run_status("rp").await == RunStatus::Running,
+        "A's cancel, committed before the rerun, touched the rerun's a2 \
          (run {:?}, build {:?}, a2 outcome {:?}, cancelled: {:?})",
         w.run_status("rp").await,
         build.status,
@@ -632,7 +583,10 @@ async fn a_stale_generation_read_cannot_orphan_the_reruns_attempt(w: World) {
 }
 // Fixed round 3: the cancel's CAS names the attempt it read
 // (`AttemptFrontier`), so the ABA conflicts, re-reads, and cancels a2.
-both!(a_stale_generation_read_cannot_orphan_the_reruns_attempt);
+// Since git-bug 05a9dc5 a cancel is one commit made before its inline
+// executor cancels, so no stale read can commit after the rerun: the rerun
+// answers the cancel and a2 runs on.
+both!(a_rerun_during_a_cancels_inline_teardown_spares_the_reruns_attempt);
 
 // ---------------------------------------------------------------------------
 // R2-E4 — cancel → rerun → cancel, three times. Each cancel must write its

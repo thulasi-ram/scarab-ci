@@ -2,6 +2,7 @@
 //! shared services.
 
 use scarab_engine::stores::RunStore;
+use scarab_engine::{AttemptStamp, InterventionWrite, RunGuard, RunIntervention, StepChange};
 
 use crate::*;
 
@@ -42,11 +43,13 @@ impl RunStore for PostgresDb {
         status: ServiceStatus,
         handle: Option<&str>,
     ) -> Result<(), DbError> {
-        // COALESCE keeps a previously-recorded handle when this update omits one.
+        // COALESCE keeps a previously-recorded handle when this update omits
+        // one. A torn-down row stays torn down (see the port).
         let mut tx = self.begin_maybe_fenced(leader).await?;
         sqlx::query(
             "UPDATE run_services
-                SET status = $4, handle = COALESCE($5, handle),
+                SET status = CASE WHEN status = 'torn-down' THEN status ELSE $4 END,
+                    handle = COALESCE($5, handle),
                     updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE run_id = $1 AND take = $2 AND name = $3",
         )
@@ -214,13 +217,22 @@ impl RunStore for PostgresDb {
         Ok(())
     }
 
+    async fn run_guard(&self, run: &RunId) -> Result<Option<RunGuard>, DbError> {
+        let row =
+            sqlx::query("SELECT status, reopen_generation, rearm_seq FROM runs WHERE id = $1")
+                .bind(&run.0)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(db_err)?;
+        row.map(|r| run_guard_from_row(&r)).transpose()
+    }
+
     async fn commit_run_transition(
         &self,
         leader: Option<&LeaderTerm>,
         run: &RunId,
-        from: RunStatus,
+        guard: &RunGuard,
         to: RunStatus,
-        generation: u64,
         events: &[EventKind],
         outbox: &[OutboxMessage],
     ) -> Result<(), DbError> {
@@ -229,9 +241,12 @@ impl RunStore for PostgresDb {
         // An early return drops `tx`, which rolls everything back. A leader's
         // transition is fenced on its term in this same transaction.
         let mut tx = self.begin_maybe_fenced(leader).await?;
-        if !cas_run_status(&mut *tx, run, from, to, Some(generation)).await? {
+        if !cas_run_status(&mut *tx, run, guard.status, to, Some(guard)).await? {
             tx.rollback().await.map_err(db_err)?;
             return Err(DbError::Conflict);
+        }
+        if to.is_terminal() {
+            retire_run_services(&mut *tx, run).await?;
         }
         for event in events {
             insert_event(&mut *tx, event).await?;
@@ -240,6 +255,56 @@ impl RunStore for PostgresDb {
             insert_outbox(&mut *tx, msg).await?;
         }
         tx.commit().await.map_err(db_err)
+    }
+
+    async fn commit_intervention(
+        &self,
+        leader: Option<&LeaderTerm>,
+        intervention: &RunIntervention,
+    ) -> Result<(), DbError> {
+        let mut tx = self.begin_maybe_fenced(leader).await?;
+        // An early return drops `tx`, which rolls every write back.
+        match apply_intervention(&mut tx, intervention).await {
+            Ok(true) => tx.commit().await.map_err(db_err),
+            Ok(false) => {
+                tx.rollback().await.map_err(db_err)?;
+                Err(DbError::Conflict)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn retire_run_services(
+        &self,
+        run: &RunId,
+        guard: &RunGuard,
+    ) -> Result<Option<i64>, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        // FOR SHARE: an intervention's FOR NO KEY UPDATE waits for this
+        // check and the marks, or this waits for it and sees its count.
+        let row = sqlx::query(
+            "SELECT status, reopen_generation, rearm_seq FROM runs WHERE id = $1 FOR SHARE",
+        )
+        .bind(&run.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let holds = match row {
+            Some(r) => run_guard_from_row(&r)? == *guard && guard.status.is_terminal(),
+            None => false,
+        };
+        if !holds {
+            return Ok(None);
+        }
+        retire_run_services(&mut *tx, run).await?;
+        let through: Option<i64> =
+            sqlx::query_scalar("SELECT max(take) FROM run_services WHERE run_id = $1")
+                .bind(&run.0)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(through.unwrap_or(1)))
     }
 
     async fn run_status_counts(&self) -> Result<Vec<(String, u64)>, DbError> {
@@ -252,4 +317,171 @@ impl RunStore for PostgresDb {
             .map(|r| (r.get::<String, _>("status"), r.get::<i64, _>("n") as u64))
             .collect())
     }
+}
+
+/// A [`RunGuard`] from a `runs` row with `status`, `reopen_generation` and
+/// `rearm_seq`.
+fn run_guard_from_row(r: &sqlx::postgres::PgRow) -> Result<RunGuard, DbError> {
+    Ok(RunGuard {
+        status: run_status_from_str(r.get::<String, _>("status"))?,
+        generation: r.get::<i64, _>("reopen_generation") as u64,
+        rearm_seq: r.get::<i64, _>("rearm_seq") as u64,
+    })
+}
+
+/// Every write of `iv` in `tx`, in the lock order the port names: the run
+/// row, then the named Steps' rows by step id, then their Attempts. `false`
+/// on the first precondition that misses: the caller rolls back.
+async fn apply_intervention(
+    tx: &mut sqlx::PgConnection,
+    iv: &RunIntervention,
+) -> Result<bool, DbError> {
+    let run = &iv.run;
+    // FOR NO KEY UPDATE, not FOR UPDATE: the foreign keys of `step_runs`,
+    // `run_services`, `concurrency_slots` and `deployment_requests` take
+    // KEY SHARE on this row, which FOR UPDATE would block.
+    let row = sqlx::query(
+        "SELECT status, reopen_generation, rearm_seq FROM runs WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(&run.0)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    if run_guard_from_row(&row)? != iv.guard {
+        return Ok(false);
+    }
+    let steps: Vec<&str> = iv.steps().into_iter().map(|s| s.0.as_str()).collect();
+    if !steps.is_empty() {
+        // FOR NO KEY UPDATE for the same reason as the run row: an Attempt
+        // insert takes KEY SHARE on its Step's row through the foreign key.
+        sqlx::query(
+            "SELECT step_id FROM step_runs WHERE run_id = $1 AND step_id = ANY($2)
+             ORDER BY step_id FOR NO KEY UPDATE",
+        )
+        .bind(&run.0)
+        .bind(&steps)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    for write in &iv.writes {
+        match write {
+            InterventionWrite::Journal(event) => insert_event(&mut *tx, event).await?,
+            InterventionWrite::Step(change) => {
+                if !apply_step_change(tx, run, change).await? {
+                    return Ok(false);
+                }
+            }
+            InterventionWrite::CloseWait {
+                step,
+                attempt,
+                outcome,
+                event,
+            } => {
+                if !close_attempt_on(tx, run, step, attempt, *outcome, None, None).await? {
+                    return Ok(false);
+                }
+                if let Some(e) = event {
+                    insert_event(&mut *tx, e).await?;
+                }
+            }
+            InterventionWrite::ClearInput(step) => {
+                sqlx::query(
+                    "UPDATE step_runs SET input_signature = NULL
+                     WHERE run_id = $1 AND step_id = $2",
+                )
+                .bind(&run.0)
+                .bind(&step.0)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            }
+            InterventionWrite::BirthService { take, name } => {
+                let born = sqlx::query(
+                    "INSERT INTO run_services (run_id, take, name, status, created_at, updated_at)
+                     VALUES ($1, $2, $3, 'starting', $4, $4)
+                     ON CONFLICT (run_id, take, name) DO NOTHING",
+                )
+                .bind(&run.0)
+                .bind(take)
+                .bind(name)
+                .bind(iv.at.0)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?
+                .rows_affected();
+                if born == 0 {
+                    return Ok(false);
+                }
+            }
+            InterventionWrite::Run { to, events, outbox } => {
+                if !cas_run_status(&mut *tx, run, iv.guard.status, *to, Some(&iv.guard)).await? {
+                    return Ok(false);
+                }
+                if to.is_terminal() {
+                    retire_run_services(&mut *tx, run).await?;
+                }
+                for e in events {
+                    insert_event(&mut *tx, e).await?;
+                }
+                for m in outbox {
+                    insert_outbox(&mut *tx, m).await?;
+                }
+            }
+        }
+    }
+    sqlx::query("UPDATE runs SET rearm_seq = rearm_seq + 1 WHERE id = $1")
+        .bind(&run.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    Ok(true)
+}
+
+/// One [`StepChange`] in `tx`, its row already locked. `false` when the
+/// Step is not in `from` or its latest Attempt is not `frontier`.
+async fn apply_step_change(
+    tx: &mut sqlx::PgConnection,
+    run: &RunId,
+    c: &StepChange,
+) -> Result<bool, DbError> {
+    let moved = if c.from != c.to {
+        cas_step_status(&mut *tx, run, &c.step, c.from, c.to).await?
+    } else {
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM step_runs WHERE run_id = $1 AND step_id = $2")
+                .bind(&run.0)
+                .bind(&c.step.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        status.as_deref() == Some(step_status_str(c.from))
+    };
+    if !moved {
+        return Ok(false);
+    }
+    let latest = latest_attempt_on(tx, run, &c.step).await?;
+    if latest.as_deref() != c.frontier.as_ref().map(|a| a.0.as_str()) {
+        return Ok(false);
+    }
+    match &c.stamp {
+        Some((attempt, AttemptStamp::Outcome(outcome))) => {
+            update_attempt_outcome(&mut *tx, run, &c.step, attempt, *outcome).await?;
+        }
+        Some((attempt, AttemptStamp::Failure { kind, detail })) => {
+            update_attempt_failure(&mut *tx, run, &c.step, attempt, *kind, detail.as_deref())
+                .await?;
+        }
+        None => {}
+    }
+    for e in &c.events {
+        insert_event(&mut *tx, e).await?;
+    }
+    for m in &c.outbox {
+        insert_outbox(&mut *tx, m).await?;
+    }
+    Ok(true)
 }

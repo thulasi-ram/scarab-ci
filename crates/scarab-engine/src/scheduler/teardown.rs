@@ -42,6 +42,29 @@ impl TeardownPass {
     }
 }
 
+/// The newest Take an ending that could not read its Run's services
+/// stopped, from `rows` read BEFORE `guard` and the intervention count its
+/// commit left (`ended_rearm_seq`).
+///
+/// With the count unchanged no intervention has landed since the ending,
+/// so no Take in `rows` is newer than it: every Take is the ending's. A
+/// Take born after the guard read is newer than all of `rows` and stays
+/// out. With the count changed a Rerun may have born the newest Take, so it
+/// is left alone; when the intervention was a Retry instead, that newest
+/// Take is the ending's own, and the Run's next ending, which reads its
+/// services, tears it down.
+pub(super) fn unread_ending_through(
+    rows: &[crate::RunService],
+    guard: Option<RunGuard>,
+    ended_rearm_seq: u64,
+) -> i64 {
+    let newest = super::services::current_service_take(rows);
+    match guard {
+        Some(g) if g.rearm_seq != ended_rearm_seq => newest - 1,
+        _ => newest,
+    }
+}
+
 impl<'a> Scheduler<'a> {
     /// Drain cancel-teardown intents (ADR-0054): every [`CANCEL_ATTEMPT`]
     /// tears down exactly the attempts it names
@@ -121,59 +144,69 @@ impl<'a> Scheduler<'a> {
                 // down every step Pod and left the run's services running
                 // forever: `reconcile_services`' terminal-teardown arm only
                 // visits runs in the ACTIVE set, and a cancelled run has
-                // already left it, so no later tick would collect them. The
-                // concurrency auto-cancel (`cancel_run`) also tries
-                // `teardown_services` inline, once, and writes this same
-                // intent so a failed try is retried here.
+                // already left it, so no later tick would collect them. Every
+                // ending of a Run with services (a settle, a cancel, a budget
+                // failure, a dead-letter) writes this intent in its own
+                // commit, and tries the teardown inline once after it.
                 //
-                // Deliberately not that helper: it `?`s on an executor error,
-                // which would abort the message body and fall through to
-                // `abandon_poison_message`, bypassing `settle_teardown` — the
-                // accounting that retries a genuinely failed teardown. Folding
-                // the error into `outcome` keeps the promise in this function's
-                // doc comment.
+                // Deliberately not `teardown_service_units`: it `?`s on an
+                // executor error, which would abort the message body and fall
+                // through to `abandon_poison_message`, bypassing
+                // `settle_teardown` — the accounting that retries a genuinely
+                // failed teardown. Folding the error into `outcome` keeps the
+                // promise in this function's doc comment.
                 //
-                // Take-scoped (git-bug 8335544): once the Run is live again
-                // (rerun), only the Takes this cancel stopped are torn down;
-                // a later Take is the rerun's own. A Run still terminal keeps
-                // nothing alive, so every Take goes — which also covers a
-                // rerun that birthed a Take between the cancel's read and its
-                // commit. A payload without `through_take` (an older binary)
-                // keeps the old run-wide drain.
-                let through_take = msg.payload.get("through_take").and_then(|t| t.as_i64());
-                let reopened = self
-                    .db
-                    .run_status(&msg.run)
-                    .await?
-                    .is_some_and(|s| !s.is_terminal());
-                for svc in self.db.run_services(&msg.run).await? {
-                    if svc.status.is_terminal() {
-                        continue;
+                // Take-bounded (git-bug 8335544, 9e01721): only the Takes the
+                // ending stopped, up to `through_take`, are torn down, whatever
+                // their rows say. The ending's commit marked them `TornDown`
+                // before their units were gone, so the row status says nothing
+                // about the unit. A later Take is a Rerun's own and is never
+                // touched. A dead-letter that could not read the services
+                // names its ending by `ended_rearm_seq` instead, resolved here
+                // against rows read before the guard. A payload with neither
+                // (written by an older binary) keeps the old drain: every row
+                // not terminal.
+                let rows = self.db.run_services(&msg.run).await?;
+                let through_take = match (
+                    msg.payload.get("through_take").and_then(|t| t.as_i64()),
+                    msg.payload.get("ended_rearm_seq").and_then(|t| t.as_u64()),
+                ) {
+                    (Some(t), _) => Some(t),
+                    (None, Some(ended)) => {
+                        let now = self.db.run_guard(&msg.run).await?;
+                        Some(unread_ending_through(&rows, now, ended))
                     }
-                    if reopened && through_take.is_some_and(|t| svc.take > t) {
+                    (None, None) => None,
+                };
+                for svc in rows {
+                    let mine = match through_take {
+                        Some(t) => svc.take <= t,
+                        None => !svc.status.is_terminal(),
+                    };
+                    if !mine {
                         continue;
                     }
                     if let Some(h) = &svc.handle {
                         if let Err(e) = self.executor.teardown_service(&ExecHandle(h.clone())).await
                         {
-                            // Leave the row non-terminal so the retried message
-                            // re-attempts it. Marking `TornDown` optimistically
-                            // would lose the Pod permanently — the very bug this
-                            // closes, just moved.
+                            // Leave the row as it is so the retried message
+                            // re-attempts it.
                             outcome.absorb(Err(e), &ExecHandle(h.clone()));
                             continue;
                         }
                     }
-                    self.db
-                        .set_run_service(
-                            None,
-                            &msg.run,
-                            svc.take,
-                            &svc.name,
-                            crate::ServiceStatus::TornDown,
-                            None,
-                        )
-                        .await?;
+                    if !svc.status.is_terminal() {
+                        self.db
+                            .set_run_service(
+                                None,
+                                &msg.run,
+                                svc.take,
+                                &svc.name,
+                                crate::ServiceStatus::TornDown,
+                                None,
+                            )
+                            .await?;
+                    }
                 }
                 self.settle_teardown(&msg, outcome).await
             }
@@ -362,6 +395,11 @@ impl<'a> Scheduler<'a> {
         };
         let failures = self.db.record_outbox_failure(msg.id).await?;
         if failures >= MAX_DELIVERY_ATTEMPTS {
+            // Giving up. A service row the Run's ending marked `TornDown`
+            // keeps saying so, and a step's Attempt keeps its outcome, so
+            // this event is the only record that the unit may still run: an
+            // operator sees it on the Run's event log (`GET
+            // /v1/runs/{id}/events`) and deletes the unit by hand.
             self.db.dead_letter_outbox(msg.id).await?;
             let now = self.clock.now().await;
             self.append(

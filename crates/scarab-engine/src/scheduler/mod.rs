@@ -52,8 +52,9 @@ use crate::ports::{ExecHandle, ExecState, FailureClass, StepLaunch, SCHEDULER_LE
 use crate::{
     ports::WorkspaceSnapshots, Attempt, AttemptFrontier, AttemptId, AttemptOutcome, AttemptStamp,
     Clock, ConcurrencyPolicy, Db, DbError, DelegationTrail, EventKind, EventPayload, ExecError,
-    Executor, FailureKind, GateResolution, OutboxMessage, RunId, RunStatus, StepId, StepRun,
-    StepSpec, StepStatus, Timestamp, TransitionError, EVENT_VERSION,
+    Executor, FailureKind, GateResolution, InterventionWrite, OutboxMessage, RunGuard, RunId,
+    RunIntervention, RunStatus, StepChange, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    TransitionError, EVENT_VERSION,
 };
 
 /// The bounded auto-retry budget for **never-started infra** failures
@@ -189,7 +190,17 @@ pub enum SchedulerError {
     MissingSpec(StepId),
     #[error("malformed outbox payload: {0}")]
     BadPayload(String),
+    /// A cancel planned again [`REPLAN_LIMIT`] times and every commit found
+    /// the Run changed since its reads. Nothing was written. Mapped to 409.
+    #[error("the Run changed while it was being cancelled; try again")]
+    Contended(RunId),
 }
+
+/// How many times a Rerun, a Retry, a cancel or a Run ending with its Steps
+/// plans again after its commit found the Run changed since its reads
+/// (git-bug 05a9dc5). Each conflict is another writer's commit landing in
+/// between, so a bound of 8 is reached only under a storm of them.
+const REPLAN_LIMIT: usize = 8;
 
 /// Errors from a restart/retry request.
 #[derive(Debug, thiserror::Error)]
@@ -265,6 +276,11 @@ pub enum RerunError {
          down when the Run ended; rerun the step instead"
     )]
     ServicesTornDown { step: StepId, services: Vec<String> },
+    /// Rerun or Retry refused: it planned again [`REPLAN_LIMIT`] times and
+    /// every commit found the Run changed since its reads (another Rerun, a
+    /// cancel, a settle). Nothing was written. Mapped to 409.
+    #[error("the Run changed while rerunning; try again")]
+    Contended,
 }
 
 /// Configuration knobs (sane slice-1 defaults via [`Scheduler::new`]).
@@ -763,21 +779,23 @@ impl<'a> Scheduler<'a> {
         }
     }
 
+    /// Move `run` `from → to` when nothing but `from` decides the move
+    /// (admission, a suspend, a reopen of a suspended Run). `true` when this
+    /// call moved it; `false` when a peer moved it first, nothing written.
+    /// A writer that ends a Run uses [`settle_run`](Self::settle_run).
     async fn transition_run(
         &self,
         run: &RunId,
         from: RunStatus,
         to: RunStatus,
-    ) -> Result<(), SchedulerError> {
+    ) -> Result<bool, SchedulerError> {
         // The CAS, its journal entry and the exactly-once notification of
         // external observers (forge commit statuses) are one commit.
         let now = self.clock.now().await;
-        match commit_run_transition(self.db, self.leader.as_ref(), run, from, to, now, true, &[])
-            .await
-        {
-            Ok(()) | Err(DbError::Conflict) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        won(
+            commit_run_transition(self.db, self.leader.as_ref(), run, from, to, now, true, &[])
+                .await,
+        )
     }
 
     /// A guarded step transition and its `StepTransitioned` as one commit
@@ -902,6 +920,16 @@ async fn first_of<L, R>(
         Poll::Pending
     })
     .await
+}
+
+/// Whether a guarded commit won: `Ok(false)` for a lost CAS, nothing
+/// written.
+fn won(r: Result<(), DbError>) -> Result<bool, SchedulerError> {
+    match r {
+        Ok(()) => Ok(true),
+        Err(DbError::Conflict) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// An [`EventKind`] of this build's schema version.
