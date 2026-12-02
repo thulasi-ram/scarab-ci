@@ -74,22 +74,25 @@ read every Step as terminal before the Rerun re-armed them.
   retires the message, so every operator cancel in that window leaves its service Pods running:
   an operator cancel tears nothing down inline. A settle, a budget failure, a scheduler cancel
   and a dead-letter that read the services, on a new replica, tear down inline after their
-  commit, so they are not affected. An old replica's launch does not record its Take on the k8s Service, so a new
-  replica's late teardown of an earlier Take can delete it. The chart's default
+  commit, so they are not affected. An old replica's launch makes the older kind of k8s Service
+  (one per Run, or one per service name); a new replica's Steps of that Run fall back to it, and
+  a new replica's teardown removes it once no Step that uses it can still run. The chart's default
   `strategy: Recreate` stops every old replica before a new one starts, so the default install
   has no such window; an install on `RollingUpdate` scales to one replica first. The changelog
   says so and gives the label selector (`app.kubernetes.io/managed-by=scarab`,
   `scarab.io/run=<run id>`, `scarab.io/service`) that finds what such a window left behind.
-- A Take's teardown never removes what a newer Take owns. The k8s Service that gives a shared
-  service its stable name is shared by every Take of the `{run, name}`; it carries the Take
-  that owns it (`scarab.io/take`), a launch takes it over from an older Take, and a teardown
-  deletes it only while no newer Take owns it, each write conditional on the object it read.
-  A teardown intent is retried until the unit is gone, so without this a drain that ran after a
-  Rerun launched the next Take deleted the name that Take's Steps resolve.
+- Each Take of a shared service has its own k8s Service, named like its Pod, whose selector
+  and NetworkPolicy match only that Take; a Step resolves the declared name to its own Take's
+  Service. A Take's teardown deletes only its own Take's objects, never another Take's or
+  another Run's, and keeps the Service and NetworkPolicy while a Step Pod of that Take that
+  uses the service may still run; the teardown intent is retried until that Step grace has
+  passed. So a Step superseded by a Rerun never reaches the next Take's fresh instance, and a
+  late teardown of an earlier Take never removes the name a later Take's Steps resolve.
+- A service unit launched after its Run ended still records its handle, and the same commit
+  queues that unit's teardown, so the drain retries it.
 - A dead-letter lands whatever else fails (ADR-0059), so when it cannot read the services its
-  `CANCEL_SERVICES` names the intervention count its commit left (`ended_rearm_seq`) instead of
-  a Take. The drain reads the services and then the count: unchanged, every Take is the
-  ending's; changed, the newest Take may be a Rerun's and is left to the Run's next ending.
+  commit names in `CANCEL_SERVICES` the newest Take the Run had at that commit, and the drain
+  tears down every Take up to it. A later Rerun's Take is never in that range.
 - A Rerun that loses a race with another Rerun re-plans against the Take the other one
   started, so two concurrent Reruns start two Takes in order, or one gets 409.
 - `experiments/gate-model` models the Rerun as one atomic action, matching the code.
