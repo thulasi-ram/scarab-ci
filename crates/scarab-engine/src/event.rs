@@ -270,8 +270,10 @@ pub enum EventPayload {
         budget_ms: i64,
     },
     /// An opt-in step (ADR-0058 `uses:`) was failed **fail-closed** because a
-    /// shared service it depends on never became ready (a ready-timeout). The
-    /// unbound-dependency diagnostic — `reason` names the service(s).
+    /// shared service it depends on failed (a ready-timeout, a refused
+    /// launch, a death after it was ready) or was torn down. The
+    /// unbound-dependency diagnostic: `reason` names the service(s) and,
+    /// where the service's failure journalled one, why it failed.
     StepServicesUnready {
         step: StepId,
         reason: String,

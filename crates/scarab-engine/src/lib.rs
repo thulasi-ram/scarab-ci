@@ -1,9 +1,12 @@
 //! # scarab-engine — the durable execution core
 //!
 //! This crate is a **pure domain crate**: it has ZERO infrastructure
-//! dependencies. Its only dependencies are `serde`, `serde_json`,
-//! `thiserror` and `async-trait`. There is no database driver, no HTTP
-//! client, no Kubernetes client and no async runtime linked in here.
+//! dependencies. Its dependencies are `serde`, `serde_json`, `thiserror`
+//! and `async-trait`, the pure `scarab-pipeline`, and the I/O-free
+//! libraries ADR-0031 admits: `sha2`, `base64` and `tracing` (a no-op
+//! facade until the server installs a subscriber). Cargo.toml argues each.
+//! There is no database driver, no HTTP client, no Kubernetes client and
+//! no async runtime linked in here.
 //!
 //! That purity is deliberate and is the whole point of the architecture:
 //!

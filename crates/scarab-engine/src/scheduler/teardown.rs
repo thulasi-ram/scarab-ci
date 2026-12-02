@@ -233,8 +233,10 @@ impl<'a> Scheduler<'a> {
                             // message stays pending, and a later pass
                             // removes what is left once that Step is gone.
                             Ok(done) => {
+                                // Debug: each pass while the Step runs. The
+                                // hold was logged once, where it started.
                                 if !done {
-                                    tracing::info!(
+                                    tracing::debug!(
                                         run = %msg.run.0,
                                         take = svc.take,
                                         service = %svc.name,

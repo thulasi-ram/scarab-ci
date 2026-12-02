@@ -2,7 +2,7 @@
 //! claiming ready steps with a launch intent.
 
 use super::gates::{only_gate_waits, ForkGates, ForkHold, GateHolds};
-use super::services::current_service_take;
+use super::services::{current_service_take, shared_service_failures};
 use super::*;
 
 impl<'a> Scheduler<'a> {
@@ -256,7 +256,28 @@ impl<'a> Scheduler<'a> {
                     if !failed.is_empty() || !torn_down.is_empty() {
                         let mut why = Vec::new();
                         if !failed.is_empty() {
-                            why.push(format!("shared service(s) {failed} never became ready"));
+                            // Each failed service with the reason its failure
+                            // journalled, read on this failing move only.
+                            let reasons =
+                                shared_service_failures(&self.db.events(run).await?, svc_take);
+                            let mut unknown = Vec::new();
+                            for n in uses.iter().filter(|n| {
+                                service_status.get(n.as_str())
+                                    == Some(&crate::ServiceStatus::Failed)
+                            }) {
+                                match reasons.get(n) {
+                                    Some(r) => {
+                                        why.push(format!("shared service `{n}` failed: {r}"))
+                                    }
+                                    None => unknown.push(format!("`{n}`")),
+                                }
+                            }
+                            if !unknown.is_empty() {
+                                why.push(format!(
+                                    "shared service(s) {} never became ready",
+                                    unknown.join(", ")
+                                ));
+                            }
                         }
                         if !torn_down.is_empty() {
                             why.push(format!(

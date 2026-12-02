@@ -18,6 +18,30 @@ struct ForkApprovalHold {
     released_by: BTreeMap<String, Vec<Vec<StepId>>>,
 }
 
+/// The `event` of the [`EventPayload::Raw`] entry a shared service's
+/// failure journals: `{event, take, service, reason}`. A Raw entry, so a
+/// binary that predates it reads the log as before.
+pub(super) const SHARED_SERVICE_FAILED: &str = "SharedServiceFailed";
+
+/// Why each shared service of `take` failed, by name, from the
+/// [`SHARED_SERVICE_FAILED`] entries of `events`; the latest wins.
+pub(super) fn shared_service_failures(events: &[EventKind], take: i64) -> BTreeMap<String, String> {
+    events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventPayload::Raw(v)
+                if v["event"] == SHARED_SERVICE_FAILED && v["take"].as_i64() == Some(take) =>
+            {
+                Some((
+                    v["service"].as_str()?.to_string(),
+                    v["reason"].as_str()?.to_string(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The engine's "current Take" for a run's shared services: the max stored
 /// generation, or `1` when none have been born yet (ADR-0058). A Rerun
 /// advances it by birthing rows at `max + 1` in [`rerun_step`].
@@ -369,10 +393,11 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    /// Mark the shared service `{run, take, name}` `Failed` and log why at
-    /// WARN (git-bug 0f1ebb2). The service row has no reason of its own,
-    /// and the Steps that use it fail with "never became ready", so this
-    /// line is where an operator reads the cause.
+    /// Mark the shared service `{run, take, name}` `Failed`, journal why,
+    /// and log it at WARN (git-bug 0f1ebb2). The service row has no reason
+    /// of its own: the journalled [`SHARED_SERVICE_FAILED`] event is where
+    /// `admit` reads it for the failure of each Step that uses the service,
+    /// which the author reads, and the log line is where an operator does.
     async fn fail_service(
         &self,
         run: &RunId,
@@ -390,6 +415,20 @@ impl<'a> Scheduler<'a> {
                 None,
             )
             .await?;
+        // Best effort: a crash between the two writes leaves the Steps'
+        // failure without the reason ("never became ready"), as before.
+        let now = self.clock.now().await;
+        self.append(
+            run,
+            EventPayload::Raw(serde_json::json!({
+                "event": SHARED_SERVICE_FAILED,
+                "take": take,
+                "service": name,
+                "reason": why,
+            })),
+            now,
+        )
+        .await?;
         tracing::warn!(
             run = %run.0,
             take,
@@ -452,9 +491,10 @@ impl<'a> Scheduler<'a> {
         // only while the Run is still as this read it: the Takes retired are
         // the ones it had then, never one a Rerun births after (9e01721).
         if guard.status.is_terminal() {
+            // A retry of the ending's teardown, which `after_run_ended`
+            // logged: no second line.
             if let Some(through) = self.db.retire_run_services(run, &guard).await? {
-                self.teardown_service_units(run, through, guard.status)
-                    .await?;
+                self.teardown_service_units(run, through).await?;
             }
             return Ok(());
         }
@@ -470,15 +510,10 @@ impl<'a> Scheduler<'a> {
         // Step is gone (git-bug 4f40f09).
         for r in &rows {
             if r.take < take && !r.status.is_terminal() {
+                let mut held = false;
                 if let Some(h) = self.service_unit(run, r) {
                     if !self.executor.teardown_service(&h).await? {
-                        tracing::info!(
-                            run = %run.0,
-                            take = r.take,
-                            service = %r.name,
-                            "shared service teardown held: its Service is kept while a Step \
-                             that uses it may still run, and retried"
-                        );
+                        held = true;
                         self.db
                             .enqueue_outbox(&service_unit_teardown_intent(
                                 run, r.take, &r.name, now,
@@ -496,12 +531,24 @@ impl<'a> Scheduler<'a> {
                         None,
                     )
                     .await?;
-                tracing::info!(
-                    run = %run.0,
-                    take = r.take,
-                    service = %r.name,
-                    "shared service torn down: a Rerun started Take {take}"
-                );
+                // One line per unit, with what this pass did to it.
+                if held {
+                    tracing::info!(
+                        run = %run.0,
+                        take = r.take,
+                        service = %r.name,
+                        "shared service retired: a Rerun started Take {take}; its Pod is \
+                         deleted and its Service kept while a Step that uses it may still \
+                         run, and removed after"
+                    );
+                } else {
+                    tracing::info!(
+                        run = %run.0,
+                        take = r.take,
+                        service = %r.name,
+                        "shared service torn down: a Rerun started Take {take}"
+                    );
+                }
             }
         }
 
@@ -640,34 +687,27 @@ impl<'a> Scheduler<'a> {
     /// `through` (ADR-0058), whatever its row says: a Run's ending marks
     /// the rows `TornDown` in its own commit, before the units are gone.
     /// Idempotent (teardown_service is). A later Take, a Rerun's, is never
-    /// touched.
+    /// touched. Returns the services whose Service a Step may still reach
+    /// was kept (`teardown_service` answered `false`), which the Run's
+    /// [`CANCEL_SERVICES`] intent removes later. Logs nothing: the caller
+    /// that ended the Run logs once.
     pub(super) async fn teardown_service_units(
         &self,
         run: &RunId,
         through: i64,
-        ended: RunStatus,
-    ) -> Result<(), SchedulerError> {
-        let rows: Vec<crate::RunService> = self
-            .db
-            .run_services(run)
-            .await?
-            .into_iter()
-            .filter(|r| r.take <= through)
-            .collect();
-        if !rows.is_empty() {
-            let takes: std::collections::BTreeSet<i64> = rows.iter().map(|r| r.take).collect();
-            tracing::info!(
-                run = %run.0,
-                takes = ?takes,
-                "shared services torn down: the Run ended {ended:?}"
-            );
-        }
-        for r in rows {
+    ) -> Result<Vec<String>, SchedulerError> {
+        let mut held = Vec::new();
+        for r in self.db.run_services(run).await? {
+            if r.take > through {
+                continue;
+            }
             if let Some(h) = self.service_unit(run, &r) {
-                self.executor.teardown_service(&h).await?;
+                if !self.executor.teardown_service(&h).await? {
+                    held.push(format!("`{}` (Take {})", r.name, r.take));
+                }
             }
         }
-        Ok(())
+        Ok(held)
     }
 
     /// What follows a won commit that ended `run`: tear down its services'
@@ -682,8 +722,28 @@ impl<'a> Scheduler<'a> {
         ended: RunStatus,
         services_through: Option<i64>,
     ) -> Result<(), SchedulerError> {
+        // The one line for the ending's teardown, after it was tried: the
+        // drain retries what is left, and logs at debug while a Service is
+        // kept and at WARN when a try fails.
         if let Some(through) = services_through {
-            let _ = self.teardown_service_units(run, through, ended).await;
+            match self.teardown_service_units(run, through).await {
+                Ok(held) if held.is_empty() => tracing::info!(
+                    run = %run.0,
+                    "shared services torn down: the Run ended {ended:?}"
+                ),
+                Ok(held) => tracing::info!(
+                    run = %run.0,
+                    held = %held.join(", "),
+                    "shared services torn down: the Run ended {ended:?}; the Services of the \
+                     held ones are kept while a Step that uses them may still run, and removed \
+                     after"
+                ),
+                Err(e) => tracing::warn!(
+                    run = %run.0,
+                    error = %e,
+                    "shared services teardown failed after the Run ended {ended:?}; retried"
+                ),
+            }
         }
         if let Some((group, _)) = self.db.run_concurrency(run).await? {
             self.db.release_slot(&group, run).await?;

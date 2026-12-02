@@ -450,10 +450,10 @@ async fn poison_launch_bounded_reaches_terminal_not_infinite_loop() {
 /// A launch the backend refuses (a policy denies the service's Pod) fails
 /// the service on the tick it is refused, inside the readiness budget, as
 /// a refused Step launch fails the Step: no retry changes a refusal. The
-/// opt-in Step fails and the Run fails.
+/// opt-in Step fails with the refusal's reason, and the Run fails.
 /// Kills: a refused launch retried until the readiness deadline, which
 /// held the Run for the whole budget with the reason dropped (git-bug
-/// 0f1ebb2).
+/// 0f1ebb2); and a Step whose failure said only "never became ready".
 #[tokio::test]
 async fn a_refused_launch_fails_the_service_at_once() {
     let db = InMemoryDb::new();
@@ -492,7 +492,19 @@ async fn a_refused_launch_fails_the_service_at_once() {
         status_of(&db.steps_of_run(&run).await.unwrap(), "migrate"),
         StepStatus::Failed
     );
-    assert!(has_unready_diag(&db.events(&run).await.unwrap(), "migrate"));
+    let events = db.events(&run).await.unwrap();
+    let reason = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            scarab_engine::EventPayload::StepServicesUnready { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .expect("the Step's unbound-dependency diagnostic");
+    assert_eq!(
+        reason,
+        "unbound dependency: shared service `db` failed: its launch was refused: \
+         Scarab step Pod policy: no"
+    );
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
 

@@ -221,6 +221,13 @@ describe("step status changes in words", () => {
         transitioned(5, "test", "Pending", "Failed"),
       ]),
     ).toBe("failed: a shared service it uses never became ready");
+    const refused = "shared service `db` failed: its launch was refused: the placement baseline sets `hostNetwork: true`";
+    expect(
+      text([
+        ev(5, { StepServicesUnready: { step: "test", reason: `unbound dependency: ${refused}` } }),
+        transitioned(5, "test", "Pending", "Failed"),
+      ]),
+    ).toBe(`failed: ${refused}`);
     // A skip event for another step, or at another time, is not this move's reason.
     expect(text([skip(5, "other", reason), transitioned(5, "approve", "Pending", "Skipped")], { approve: [] })).toBe(
       "skipped by its when: condition",

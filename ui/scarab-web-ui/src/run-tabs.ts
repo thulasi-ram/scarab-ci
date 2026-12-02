@@ -137,7 +137,7 @@ const DEAD_NEED: Record<string, string> = { failed: "failed", cancelled: "was ca
  * - pending → skipped: the skip event before it gives the reason, else a need
  *   that failed, was cancelled or was skipped, else its `when:` excluded it;
  * - pending → succeeded with "inputs unchanged" before it: passed without a try;
- * - pending → failed after a shared service never became ready.
+ * - pending → failed after a shared service failed, with the engine's reason.
  * `needs` maps a step to the steps it needs; a step missing from it reads
  * "skipped" with no reason. Anything else reads "now <status>".
  */
@@ -163,8 +163,12 @@ function transitionWords(log: RunEvent[], needs: Record<string, string[]>): Map<
           return from === "skipped" ? "needed again" : "reset to run again";
         case "succeeded":
           return before?.tag === "StepSkipped" ? `passed without a try: ${String(before.v.reason ?? "")}` : "passed";
-        case "failed":
-          return before?.tag === "StepServicesUnready" ? "failed: a shared service it uses never became ready" : "failed";
+        case "failed": {
+          if (before?.tag !== "StepServicesUnready") return "failed";
+          // The engine's reason names each service and why it failed, when it knows.
+          const why = String(before.v.reason ?? "").replace(/^unbound dependency:?\s*/, "");
+          return why ? `failed: ${why}` : "failed: a shared service it uses never became ready";
+        }
         case "cancelled":
           return "cancelled";
         case "skipped": {
