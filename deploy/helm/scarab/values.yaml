@@ -103,8 +103,11 @@ scarab:
     # value. With it on, ids inside BuildKit run 0 to 64535, so a layer with
     # files owned by a higher id (65532 in distroless images, 65534 nobody) is
     # expected to fail to unpack (not measured yet). See docs: Build steps and
-    # user namespaces. Either way the step namespace needs Pod Security
-    # `privileged` for build Steps: seccomp and AppArmor are unconfined.
+    # user namespaces. Before you set true, move each org's installed build
+    # library to a commit that reads SCARAB_BUILDKIT_PROCESS_SANDBOX: an older
+    # one keeps --oci-worker-no-process-sandbox. Either way the step namespace
+    # needs Pod Security `privileged` for build Steps: seccomp and AppArmor are
+    # unconfined.
     processSandbox: false
   # Scheduler loop limits. A pass of the loop that makes no progress for
   # driverStallCutoffSecs is stopped with a warning naming the part it was

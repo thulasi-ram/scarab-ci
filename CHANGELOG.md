@@ -46,45 +46,19 @@ release.yml uses that version's section as the GitHub Release text. See
 
 - **A Dockerfile `RUN` in the build library can run without seeing BuildKit's processes.** Off by
   default; set the chart value `scarab.build.processSandbox: true`
-  (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true` on the server) to turn it on; see
-  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces)
-  for what it needs and its user id limit. By default a `RUN` shares
-  buildkitd's PID namespace and lists buildkitd, rootlesskit and buildctl with their command lines,
-  and only the kernel's capability rule keeps it from reading them (dfa1b5f). With the setting on,
-  each build step's Pod runs in its own user namespace (`hostUsers: false`) and the build
-  container gets an unmasked `/proc` (`procMount: Unmasked`), so BuildKit runs with its process
-  sandbox: each `RUN` gets its own PID namespace and `/proc`. The build container's `/etc/subuid`
-  and `/etc/subgid` are then `user:1001:64535`, inside the Pod's 65536 ids, read from a Pod
-  annotation through a downward API volume. Scarab tells each build step which Pod it is in with
-  `SCARAB_BUILDKIT_PROCESS_SANDBOX=true` or `false`, which no Pipeline or library may set. The
-  build library (github.com/scarab-ci/image) drops `--oci-worker-no-process-sandbox` only when it
-  reads `true` and sees a user namespace of its own and an unmasked `/proc`, and fails the build
-  step when it reads `true` in the node's user namespace. The sandbox takes effect only once an
-  org's installed build library moves to a commit that reads the variable; an earlier commit
-  keeps the flag. Measured on EKS 1.35 (Amazon Linux 2023, kernel 6.12, containerd 2.3.7) with a
-  Pod running only rootless BuildKit, its subordinate ids from a ConfigMap, without the build
-  step Pod's workspace fetch container, drain helper, results sidecar or Secret volumes: a `RUN`
-  that lists `/proc` sees only itself.
+  (`SCARAB_BUILDKIT_PROCESS_SANDBOX=true` on the server) to turn it on, after you move each org's
+  installed build library to a commit that reads the variable; see
+  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
+  By default a `RUN` shares buildkitd's PID namespace and can list buildkitd, rootlesskit and
+  buildctl (dfa1b5f). With the setting on, each build step's Pod runs in its own user namespace
+  (`hostUsers: false`) with an unmasked `/proc` on the build container, so BuildKit gives each
+  `RUN` its own PID namespace and `/proc`.
 
-  With the sandbox on, ids inside BuildKit run 0 to 64535. A base image with files owned by a
-  higher id, such as 65532 (`nonroot` in distroless and Chainguard images) or 65534 (`nobody`),
-  is expected to fail to unpack, and a `COPY --chown` or `RUN chown` to such an id is expected to
-  fail. We have not measured this yet; an EKS probe is pending, and a later release turns the
-  sandbox on by default once it has run.
-
-  The sandbox needs user namespaces for Pods on the nodes that run build steps: Kubernetes 1.33
-  or later (1.30 to 1.32 with the `UserNamespacesSupport` and `ProcMountType` feature gates on),
-  containerd 2.0 or later with runc 1.2 or later, and Linux 6.3 or later. With it on, on a
-  cluster without them a build step fails. Where the API server drops the two fields, Scarab
-  deletes the stored Pod and refuses the step at once, without a retry. Where the node cannot run
-  the Pod (containerd 1.x, an older kernel, kind, a volume without ID-mapped mounts), the step
-  fails without a retry as soon as the kubelet reports an error about user namespaces or
-  ID-mapped mounts; an error Scarab does not recognize still waits 30 minutes and is retried as
-  any Pod that never starts. Either failure names the chart value `scarab.build.processSandbox: false`,
-  which keeps the build Pod of 0.11.1. A placement baseline or profile that sets
-  `hostNetwork: true` also keeps sandboxed build steps from launching. The step namespace's Pod
-  Security level does not change: build steps already needed `privileged`, as seccomp and
-  AppArmor are unconfined.
+  It needs user namespaces for Pods on the nodes that run build steps (Kubernetes 1.33, containerd
+  2.0 with runc 1.2, Linux 6.3, or later). On a cluster without them, or with a placement that
+  sets a host namespace, a build step fails; in the cases the docs page lists it fails at once,
+  without a retry, and names the chart value that turns the sandbox off. With it on, ids inside BuildKit run 0 to 64535, so a base image with files
+  owned by 65532 or 65534 is expected to fail to unpack; we have not measured this yet.
 
 ### Bug Fixes
 
