@@ -266,19 +266,41 @@ mod tests {
         assert_ne!(st.ghost & ghost::SVC_BEFORE_RELEASE, 0);
     }
 
-    /// Every seeded bug is found, except bug 3: since the G5 fix a gate is
-    /// needed while anything behind it can run, and a Step behind a gate
-    /// skipped as no longer needed waits for it, so a partial Rerun that
-    /// leaves the gate Pending no longer hangs the Run. Its flag alone
-    /// breaks no property; the test fails if that changes.
+    /// Every seeded bug is found, except bug 3, G5 and G7. Bug 3: since the
+    /// G5 fix a gate is needed while anything behind it can run, and a Step
+    /// behind a gate skipped as no longer needed waits for it, so a partial
+    /// Rerun that leaves the gate Pending no longer hangs the Run. G5 and
+    /// G7: each needs a fork gate re-armed while what is behind it is not,
+    /// which only a pass between a Rerun's writes saw, and since 05a9dc5 a
+    /// Rerun is one commit. Each flag alone breaks no property; the test
+    /// fails if that changes.
     #[test]
     fn each_seeded_bug_is_found() {
         for (bug, flags) in Flags::all() {
             let found = scenarios()
                 .iter()
                 .any(|sc| !check(model(sc, flags), true).failures.is_empty());
-            let masked = bug.starts_with("3 ");
+            let masked = ["3 ", "G5 ", "G7 "].iter().any(|m| bug.starts_with(m));
             assert_eq!(found, !masked, "{bug}: found {found}");
         }
+    }
+
+    /// G5 and G7 still show on the Rerun of several commits they were found
+    /// in (G9's flag), and P8 is what finds each: with G9's flag alone P8
+    /// holds.
+    #[test]
+    fn g5_and_g7_show_with_a_rerun_of_several_commits() {
+        let p8 = |flags: Flags| {
+            scenarios().iter().any(|sc| {
+                check(model(sc, flags), false)
+                    .failures
+                    .iter()
+                    .any(|f| f.property.starts_with("P8 "))
+            })
+        };
+        let g9 = Flags { g9_rerun_several_commits: true, ..Flags::default() };
+        assert!(!p8(g9));
+        assert!(p8(Flags { g5_unneeded_reads_direct_dependents: true, ..g9 }));
+        assert!(p8(Flags { g7_rerun_naming_gate_refuses_it: true, ..g9 }));
     }
 }
