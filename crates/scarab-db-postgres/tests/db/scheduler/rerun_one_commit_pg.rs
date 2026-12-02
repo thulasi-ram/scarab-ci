@@ -8,8 +8,8 @@ use crate::common::{blocked_count, fresh_db};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::stores::*;
 use scarab_engine::{
-    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, Db, DbError, RunGuard,
-    RunId, RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp, SCHEDULER_LEASE,
+    cancel_run_request, rerun_step, Attempt, AttemptId, AttemptOutcome, DbError, RunGuard, RunId,
+    RunStatus, StepId, StepLaunch, StepRun, StepStatus, Timestamp, SCHEDULER_LEASE,
 };
 use scarab_testkit::FakeClock;
 use sqlx::PgPool;

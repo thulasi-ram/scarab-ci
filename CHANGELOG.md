@@ -39,7 +39,9 @@ release.yml uses that version's section as the GitHub Release text. See
   refused with a 409 ("the Run changed while rerunning; try again"). A Run's shared services are
   torn down only for the Takes it had when it ended, never a Take a later Rerun started.
   Migration 0118 adds `runs.rearm_seq`; `rollback/0118_revert.sql` removes it. While old and new
-  replicas run side by side, old replicas settle without the check; upgrade every replica.
+  replicas run side by side, old replicas settle without the check, their Reruns do not count,
+  and an old replica that drains a new replica's service teardown skips the services the new one
+  already marked torn down, which can leave their Pods running; upgrade every replica.
 
 ## [0.10.0] - 2026-12-01
 

@@ -540,8 +540,9 @@ async fn mid_cancel_drain(w: World, blip: bool) {
         .unwrap();
     // Since git-bug 05a9dc5 the cancel is one commit and its inline cancels
     // run after it, so replica B's drain finds c_bump Cancelled and never
-    // launches it. Had it launched, its Pod must be torn down below.
+    // launches it: no Pod is left to orphan.
     let launched = w.launched(&cb_h);
+    assert!(!launched, "c_bump launched after the cancel's commit");
     assert_eq!(w.run_status("ra").await, RunStatus::Cancelled);
     assert_eq!(w.step("ra", "c_bump").await.status, StepStatus::Cancelled);
     // A fresh Run on the same target.

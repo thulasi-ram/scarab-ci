@@ -257,7 +257,14 @@ impl<'a> Scheduler<'a> {
         journal: Vec<EventKind>,
         now: Timestamp,
     ) -> Result<bool, SchedulerError> {
-        let services = self.db.run_services(run).await?;
+        // A dead-letter is best-effort about everything but its verdict
+        // (ADR-0059): with the services unread it writes no intent, and its
+        // commit still marks them torn down.
+        let services = match self.db.run_services(run).await {
+            Ok(rows) => rows,
+            Err(_) if to == RunStatus::DeadLettered => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
         // A cancel always writes its services intent, as it always has; an
         // ending of a Run with no services writes none.
         let through = (to == RunStatus::Cancelled || !services.is_empty())

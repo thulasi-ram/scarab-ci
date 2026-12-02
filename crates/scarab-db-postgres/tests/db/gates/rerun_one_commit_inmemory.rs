@@ -692,3 +692,40 @@ async fn a_rerun_that_stops_partway_never_leaves_an_old_take_behind_a_waiting_ga
     }
     assert_eq!(w.step("approve").await.status, Succeeded, "nothing landed");
 }
+
+/// Every commit of a Rerun finds the Run changed since its reads (a
+/// status toggled by another writer each time): after its bound of re-plans
+/// it is refused, and nothing of it landed.
+/// Kills: a Rerun that commits against a Run it did not read, and one that
+/// re-plans without a bound.
+#[tokio::test]
+async fn a_rerun_that_keeps_conflicting_is_refused() {
+    fn keep_changing(db: Arc<InMemoryDb>) {
+        let d = db.clone();
+        db.interleave_before_next(
+            "commit_intervention",
+            Box::new(move || {
+                Box::pin(async move {
+                    let run = run_id();
+                    let (from, to) = match d.run_status(&run).await.unwrap().unwrap() {
+                        RunStatus::Running => (RunStatus::Running, RunStatus::Suspended),
+                        _ => (RunStatus::Suspended, RunStatus::Running),
+                    };
+                    d.record_transition(&run, from, to).await.unwrap();
+                    keep_changing(d);
+                })
+            }),
+        );
+    }
+    let w = World::new();
+    w.about_to_settle().await;
+    keep_changing(w.db.clone());
+    let res = w.rerun("test").await;
+    assert!(matches!(res, Err(RerunError::Contended)), "{res:?}");
+    assert_eq!(
+        w.events_where(|k| matches!(k, EventPayload::RunRerunRequested { .. }))
+            .await,
+        0
+    );
+    assert_eq!(w.step("test").await.status, Failed);
+}

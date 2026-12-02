@@ -447,3 +447,18 @@ pub(crate) async fn cancel_run(
         Err(e) => Err(ApiError::BadRequest(e.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Rerun or Retry that kept conflicting is a 409 the caller can try
+    /// again, never a 500 (git-bug 05a9dc5).
+    #[test]
+    fn a_contended_rerun_is_a_conflict() {
+        assert!(matches!(
+            rerun_outcome::<()>(Err(RerunError::Contended)),
+            Err(ApiError::Conflict(_))
+        ));
+    }
+}
