@@ -328,7 +328,7 @@ pub(crate) fn services_of_pod_selector(
 ) -> Option<String> {
     let labels = pod_labels?;
     let run = labels.get("scarab.io/run")?;
-    let service = labels.get("scarab.io/service")?;
+    let service = labelled_service(labels)?;
     Some(format!("scarab.io/run={run},scarab.io/service={service}"))
 }
 
@@ -341,7 +341,7 @@ pub(crate) fn consumers_of_service_selector(
 ) -> Option<String> {
     let labels = labels?;
     let run = labels.get("scarab.io/run")?;
-    let service = labels.get("scarab.io/service")?;
+    let service = labelled_service(labels)?;
     Some(format!(
         "scarab.io/run={run},{}=true",
         service_uses_label(service)
@@ -427,9 +427,12 @@ pub(crate) fn service_unit_adoptable(
     let (Some(existing), Some(created)) = (existing, created) else {
         return false;
     };
-    ["scarab.io/run", "scarab.io/service", SERVICE_TAKE_LABEL]
+    let run = |l: &std::collections::BTreeMap<String, String>| l.get("scarab.io/run").cloned();
+    let take = |l: &std::collections::BTreeMap<String, String>| l.get(SERVICE_TAKE_LABEL).cloned();
+    let service = |l: &std::collections::BTreeMap<String, String>| labelled_service(l).cloned();
+    [run, take, service]
         .into_iter()
-        .all(|key| created.get(key).is_some() && existing.get(key) == created.get(key))
+        .all(|key| key(created).is_some() && key(existing) == key(created))
 }
 
 /// Whether the teardown of the service unit `unit_name` (whose Run and
@@ -479,10 +482,37 @@ pub(crate) fn teardown_labels(
         .or_else(|| service.and_then(|s| s.metadata.labels.clone()))
 }
 
-/// The labels a Take's Service and NetworkPolicy select its service Pod by:
-/// its Run, service, Take and unit, so each selects exactly the one Pod.
+/// The label a Take's service Pod names its shared service by, in place of
+/// `scarab.io/service`. A Service or NetworkPolicy an older binary made
+/// selects `{run, service}` with no Take; were a later Take's Pod labelled
+/// `scarab.io/service`, that older Service (kept while a Step of the
+/// earlier Take may still run) would send that Step to the later Take's
+/// fresh instance, and the older NetworkPolicy would admit it (git-bug
+/// 4f40f09). Without the label no such selector matches the Pod: the Step
+/// of the earlier Take finds no endpoint, and fails.
+const SHARED_SERVICE_LABEL: &str = "scarab.io/shared-service";
+
+/// The shared service `labels` name: `scarab.io/service` on a Service, a
+/// NetworkPolicy or an older binary's Pod, [`SHARED_SERVICE_LABEL`] on a
+/// service Pod this binary made.
+fn labelled_service(labels: &std::collections::BTreeMap<String, String>) -> Option<&String> {
+    labels
+        .get("scarab.io/service")
+        .or_else(|| labels.get(SHARED_SERVICE_LABEL))
+}
+
+/// The labels a Take's Service and NetworkPolicy select its service Pod by,
+/// which the Pod carries: its Run, service ([`SHARED_SERVICE_LABEL`]), Take
+/// and unit, so each selects exactly the one Pod.
 fn unit_selector(run: &str, name: &str, take: i64) -> std::collections::BTreeMap<String, String> {
-    let mut labels = service_labels(run, name);
+    let mut labels = std::collections::BTreeMap::from([
+        (
+            "app.kubernetes.io/managed-by".to_string(),
+            "scarab".to_string(),
+        ),
+        ("scarab.io/run".to_string(), sanitize_label(run)),
+        (SHARED_SERVICE_LABEL.to_string(), sanitize_label(name)),
+    ]);
     labels.insert(SERVICE_TAKE_LABEL.to_string(), take.to_string());
     labels.insert(
         SERVICE_UNIT_LABEL.to_string(),
@@ -543,9 +573,8 @@ pub fn build_service_pod(
             name: Some(service_resource_name(run, name, take)),
             namespace: Some(namespace.to_string()),
             labels: Some({
-                let mut labels = service_labels(run, name);
+                let mut labels = unit_selector(run, name, take);
                 labels.insert(VALUE_LEDGER_LABEL.to_string(), "1".to_string());
-                labels.append(&mut unit_selector(run, name, take));
                 labels
             }),
             ..Default::default()
@@ -686,8 +715,9 @@ mod tests {
     use super::{
         alias_shadowing, build_network_policy, build_service, build_service_pod,
         consumers_of_service_selector, labelled_take, service_deleted_by_teardown, service_held,
-        service_host_alias, service_object_names, service_resource_name, service_unit_adoptable,
-        services_of_pod_selector, take_of_resource_name, teardown_labels, SERVICE_TAKE_LABEL,
+        service_host_alias, service_labels, service_object_names, service_resource_name,
+        service_unit_adoptable, services_of_pod_selector, take_of_resource_name, teardown_labels,
+        SERVICE_TAKE_LABEL,
     };
     use crate::names::{SERVICE_CONTAINER_PREFIX, STEP_CONTAINER};
     use crate::test_support::{busybox, pod_for};
@@ -923,7 +953,7 @@ mod tests {
             Some("run-1")
         );
         assert_eq!(
-            labels.get("scarab.io/service").map(String::as_str),
+            labels.get("scarab.io/shared-service").map(String::as_str),
             Some("db")
         );
 
@@ -1007,6 +1037,48 @@ mod tests {
         assert_eq!(peer.get(SERVICE_TAKE_LABEL).map(String::as_str), Some("1"));
     }
 
+    /// A Service or NetworkPolicy an older binary made for a Run selects
+    /// `{run, service}` with no Take. No service Pod this binary makes, of
+    /// any Take, matches it, while the Pod's own Take's Service and
+    /// NetworkPolicy still do, and a launch still adopts the Pod it made.
+    /// Kills: after an upgrade and a Rerun, the older Service, kept for a
+    /// Step of the earlier Take still in its grace, selecting the Rerun's
+    /// fresh Pod, and the older NetworkPolicy admitting that Step to it
+    /// (git-bug 4f40f09).
+    #[test]
+    fn an_older_binarys_selectors_never_match_a_takes_pod() {
+        let older = service_labels("run-1", "db");
+        for take in [1, 2] {
+            let pod = build_service_pod("run-1", "db", take, "ns", &Default::default());
+            let labels = pod.metadata.labels.clone().unwrap();
+            let matches = |selector: &std::collections::BTreeMap<String, String>| {
+                selector.iter().all(|(k, v)| labels.get(k) == Some(v))
+            };
+            assert!(!matches(&older), "take {take}: {labels:?}");
+            let svc = build_service("run-1", "db", take, "ns", &[5432]);
+            assert!(matches(
+                svc.spec.as_ref().unwrap().selector.as_ref().unwrap()
+            ));
+            let np = build_network_policy("run-1", "db", take, "ns", &[5432]);
+            assert!(matches(
+                np.spec
+                    .as_ref()
+                    .unwrap()
+                    .pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap()
+            ));
+            assert!(service_unit_adoptable(Some(&labels), Some(&labels)));
+            assert_eq!(
+                services_of_pod_selector(Some(&labels)).as_deref(),
+                Some("scarab.io/run=run-1,scarab.io/service=db")
+            );
+        }
+    }
+
     /// A Take's teardown deletes its own Take's Service and one an older
     /// binary made for the Run without a Take, or for this Take; never a
     /// Service of another Take or of another Run. The Take torn down comes
@@ -1085,7 +1157,7 @@ mod tests {
         // Target = the service Pod.
         let target = spec.pod_selector.unwrap().match_labels.unwrap();
         assert_eq!(
-            target.get("scarab.io/service").map(String::as_str),
+            target.get("scarab.io/shared-service").map(String::as_str),
             Some("db")
         );
         assert_eq!(

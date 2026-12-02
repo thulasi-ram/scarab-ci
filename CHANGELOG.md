@@ -77,7 +77,10 @@ release.yml uses that version's section as the GitHub Release text. See
   which selects only that Take's service Pod and whose NetworkPolicy admits only that Take's
   Steps: before, every Take shared one Service and a Rerun's launch took it over in place, so a
   Step of the earlier Take still in its grace reached the Rerun's fresh instance. A Run started
-  before the upgrade keeps resolving the Service it has, and its teardown removes it.
+  before the upgrade keeps resolving the Service it has, and its teardown removes it. A service
+  Pod now names its service with the label `scarab.io/shared-service` instead of
+  `scarab.io/service`, so a Service or NetworkPolicy an earlier release made, which selects by
+  `scarab.io/service` with no Take, never selects a later Take's Pod.
 - **A Step that `uses:` a shared service no longer starts on the host network.** An operator's
   placement baseline or profile can set `hostNetwork: true`, and the kubelet ignores the hosts
   entries of such a Pod, so the Step resolved the service's name through the node's DNS, where
@@ -137,7 +140,8 @@ release.yml uses that version's section as the GitHub Release text. See
   services, made by a new replica, tears them down itself, so those are not affected. An old replica's launch also does
   not record its Take on the k8s Service. To remove what a Run that ended in a mixed window left
   behind, once nothing reruns it:
-  `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>,scarab.io/service'`.
+  `kubectl -n <step namespace> delete pod,service,networkpolicy -l 'app.kubernetes.io/managed-by=scarab,scarab.io/run=<run id>'`
+  (this also deletes the Run's step Pods, which the sweep would delete later).
 
 ## [0.10.0] - 2026-12-01
 
