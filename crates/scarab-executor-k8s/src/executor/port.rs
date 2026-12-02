@@ -5,6 +5,7 @@ use crate::admission::{
     admission_policy_refusal, dry_run_create, overlay_may_be_refused, overlay_refusal, DryRun,
 };
 use crate::drain::DriveErr;
+use crate::executor::launch::delete_dropped_sandbox_pod;
 use crate::executor::logs::container_log_state;
 use crate::names::{
     pod_name, unit_secret_names, ANNOTATION_ARTIFACTS, ANNOTATION_CACHE_KEY,
@@ -23,7 +24,7 @@ use crate::pod::services::{
 use crate::pod::workspace::{
     egress_done_marker, sandbox_is_launchable, workspace_feed_is_satisfiable,
 };
-use crate::pod::{build_pod, with_buildkit_process_sandbox};
+use crate::pod::{build_pod, process_sandbox_dropped, with_buildkit_process_sandbox};
 use crate::status::settle::{
     pod_results_delivery_failure, results_settled_state, settled_state, workspace_leg, WorkspaceLeg,
 };
@@ -276,6 +277,15 @@ impl Executor for K8sExecutor {
         let pod = with_unschedulable_grace(pod, self.unschedulable_grace_secs);
         match pods.create(&PostParams::default(), &pod).await {
             Ok(created) => {
+                // The API server stores a Pod whose fields it does not
+                // support without them: a Pod made for BuildKit's process
+                // sandbox may come back without `hostUsers: false` or
+                // `procMount: Unmasked` (git-bug dfa1b5f). Checked first, so
+                // no Secret is written for it.
+                if let Some(why) = process_sandbox_dropped(&created) {
+                    delete_dropped_sandbox_pod(&pods, &name, &created).await?;
+                    return Err(ExecError::Refused(why));
+                }
                 // The Services were read before the Pod existed: a teardown
                 // that checked for this Run's Steps in between found none and
                 // may have deleted one, its address free for another Service

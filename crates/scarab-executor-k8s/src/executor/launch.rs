@@ -11,7 +11,7 @@ use crate::names::{
 use crate::overlay::apply_placement;
 use crate::pod::secrets::{forge_token_secret, oidc_secret, registry_secret, step_secrets_secret};
 use crate::pod::workspace::step_token_claims;
-use crate::pod::{pod_deadline_secs, WorkspaceFetch};
+use crate::pod::{pod_deadline_secs, process_sandbox_dropped, WorkspaceFetch};
 use crate::status::with_unschedulable_grace;
 use crate::workspace_token;
 use k8s_openapi::api::core::v1::Pod;
@@ -203,6 +203,12 @@ impl K8sExecutor {
     /// waits on Secrets that never come), it is deleted and the launch fails
     /// to be retried, and the retry creates a labelled Pod. One that started
     /// is left as it is; its log gets a `not_stored` marker.
+    ///
+    /// First of all, a Pod made for BuildKit's process sandbox that Kubernetes
+    /// stored without its fields ([`process_sandbox_dropped`]) is deleted and
+    /// the step is refused (git-bug dfa1b5f): a launcher that stopped between
+    /// the create and its own check left it, or a concurrent launcher won the
+    /// create.
     pub(crate) async fn adopt(
         &self,
         pods: &Api<Pod>,
@@ -211,6 +217,10 @@ impl K8sExecutor {
         spec: &StepSpec,
     ) -> Result<ExecHandle, ExecError> {
         let name = pod.metadata.name.clone().unwrap_or_else(|| pod_name(step));
+        if let Some(why) = process_sandbox_dropped(&pod) {
+            delete_dropped_sandbox_pod(pods, &name, &pod).await?;
+            return Err(ExecError::Refused(why));
+        }
         if has_value_ledger_label(&pod) {
             self.ensure_step_secrets(&name, &pod, step, spec).await?;
             return Ok(ExecHandle(name));
@@ -397,5 +407,37 @@ impl K8sExecutor {
                 .map_err(|e| ExecError::Launch(format!("oidc secret: {e}"))),
             Err(e) => Err(ExecError::Launch(format!("oidc secret: {e}"))),
         }
+    }
+}
+
+/// Delete a step Pod that [`process_sandbox_dropped`] refused (git-bug
+/// dfa1b5f), at once (grace 0: its build container may already run in the
+/// node's user namespace) and only this Pod (its uid as a precondition, so
+/// a Pod created since under the same name is kept). A Pod already gone, or
+/// replaced, is not an error.
+pub(crate) async fn delete_dropped_sandbox_pod(
+    pods: &Api<Pod>,
+    name: &str,
+    pod: &Pod,
+) -> Result<(), ExecError> {
+    let dp = DeleteParams {
+        grace_period_seconds: Some(0),
+        preconditions: pod
+            .metadata
+            .uid
+            .clone()
+            .map(|uid| kube::api::Preconditions {
+                uid: Some(uid),
+                resource_version: None,
+            }),
+        ..DeleteParams::default()
+    };
+    match pods.delete(name, &dp).await {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(ae)) if ae.code == 404 || ae.code == 409 => Ok(()),
+        Err(e) => Err(ExecError::Launch(format!(
+            "deleting pod {name}, made for BuildKit's process sandbox and stored without its \
+             fields: {e}"
+        ))),
     }
 }

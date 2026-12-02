@@ -896,7 +896,15 @@ const BUILDKIT_SUBID_FILE: &str = "subid";
 /// `user:100000:65536` lies outside the Pod's ids, and newuidmap refuses it
 /// ("write to uid_map failed: Operation not permitted", measured on EKS 1.35,
 /// git-bug dfa1b5f).
-const BUILDKIT_SUBID: &str = "user:1001:64535";
+///
+/// Not final: an EKS probe decides the value. Two changes are open. Ids
+/// 64536 to 65535 inside BuildKit are unmapped with this one line, which an
+/// image owning files as 65532 or 65534 may need (candidate: two lines,
+/// `user:1:999` and `user:1001:64535`). And the line names the user `user`,
+/// which an image whose uid 1000 has another name does not match (candidate:
+/// the numeric `1000:1001:64535`). The file is this one string: change it
+/// here, and the tests that read it follow.
+pub(crate) const BUILDKIT_SUBID: &str = "user:1001:64535";
 
 /// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`,
 /// or as before it when the operator turned it off
@@ -927,9 +935,19 @@ const BUILDKIT_SUBID: &str = "user:1001:64535";
 /// [`scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV`], `true` or `false`, so
 /// the build library knows which Pod it is in; a stored entry of that name is
 /// replaced.
+///
+/// An author's `k8s_overlay` may still add an emptyDir mounted at `/etc`,
+/// as it could before this change. The subid mounts are at deeper paths,
+/// and the runtime mounts a deeper path after its parent, so they stay on
+/// top. The emptyDir hides the image's own `/etc` (its `/etc/passwd`
+/// included), which breaks the author's build and gains them nothing.
+/// Left as it was.
 pub(crate) fn with_buildkit_process_sandbox(mut pod: Pod, spec: &StepSpec, on: bool) -> Pod {
-    if spec.sandbox.is_none() {
-        return pod;
+    // Each sandbox decides for itself: a second one must say whether its
+    // Pod gets this.
+    match spec.sandbox.as_ref().map(|s| s.sandbox) {
+        Some(scarab_pipeline::Sandbox::RootlessBuildkit) => {}
+        None => return pod,
     }
     if on {
         pod.metadata
@@ -986,6 +1004,54 @@ pub(crate) fn with_buildkit_process_sandbox(mut pod: Pod, spec: &StepSpec, on: b
         }
     }
     pod
+}
+
+/// Why `pod` may not run, when it tells its build container it has
+/// BuildKit's process sandbox ([`scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV`]
+/// `=true`) but lacks what that needs: `hostUsers: false` on the Pod and
+/// `procMount: Unmasked` on the step container (git-bug dfa1b5f). `None` for
+/// any other Pod, a 0.11.1 build Pod (no such env) included.
+///
+/// Read off the Pod the API server stored, not the one Scarab sent. With
+/// `UserNamespacesSupport` or `ProcMountType` off, the API server drops
+/// those fields and stores the Pod anyway. It would then start in the
+/// node's user namespace with [`BUILDKIT_SUBID`] over `/etc/subuid`, and
+/// the setuid newuidmap would map node uids 1001 to 65535 into BuildKit.
+/// An operator's placement baseline that sets `hostUsers: true` is caught
+/// the same way.
+pub(crate) fn process_sandbox_dropped(pod: &Pod) -> Option<String> {
+    let spec = pod.spec.as_ref()?;
+    let step = spec.containers.iter().find(|c| c.name == STEP_CONTAINER)?;
+    let claimed = step.env.iter().flatten().any(|e| {
+        e.name == scarab_pipeline::BUILDKIT_PROCESS_SANDBOX_ENV
+            && e.value.as_deref() == Some("true")
+    });
+    if !claimed {
+        return None;
+    }
+    let mut missing = Vec::new();
+    if spec.host_users != Some(false) {
+        missing.push("`hostUsers: false` on the Pod");
+    }
+    let proc_mount = step
+        .security_context
+        .as_ref()
+        .and_then(|sc| sc.proc_mount.as_deref());
+    if proc_mount != Some("Unmasked") {
+        missing.push("`procMount: Unmasked` on the build container");
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the build step's Pod was made for BuildKit's process sandbox, but the Pod Kubernetes \
+         stored has no {}: the cluster does not support user namespaces for Pods (the \
+         `UserNamespacesSupport` or `ProcMountType` feature gate is off), or a placement \
+         layer changed the field. The Pod was deleted, as it would run BuildKit in the node's \
+         user namespace. Set the chart value `scarab.build.processSandbox: false` \
+         (`SCARAB_BUILDKIT_PROCESS_SANDBOX=false` on the server) on such a cluster",
+        missing.join(" and no ")
+    ))
 }
 
 /// The Pod's `activeDeadlineSeconds` for a step timeout of `timeout_secs`:
