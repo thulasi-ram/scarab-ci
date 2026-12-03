@@ -1,7 +1,8 @@
 //! Reads of step results and statuses, and per-compile bounds.
 
 use super::{
-    compile, compile_with, errors, errors_with, launch, launch_with_statuses, libs, step_by_id,
+    compile, compile_with, compile_yaml_with_libs, errors, errors_with, launch,
+    launch_with_statuses, libs, step_by_id, PipelineError,
 };
 use crate::compile::limits::{MAX_INVOKE_EXPANSIONS, MAX_SOURCE_BYTES};
 use crate::compile::{compile_yaml, MAX_LIBRARY_SOURCE_BYTES};
@@ -509,6 +510,73 @@ fn a_status_reaches_a_step_only_through_env() {
         "steps:\n  - { id: a, image: busybox }\n  - { id: b, image: busybox, needs: [a], command: [notify, \"${{ run.steps.a.status }}\"] }\n",
     );
     assert!(e.iter().any(|d| d.contains("`command[1]`")), "{e:?}");
+}
+
+/// `run.steps.<id>.status` follows the rules of `outputs.<id>.<name>` in
+/// every place a template is written: allowed in `image:`, refused in
+/// `command:`, and through a library input by that input's type.
+#[test]
+fn a_status_is_placed_as_a_result_is() {
+    let typed = |ty: &str| {
+        libs(&[(
+            ".scarab/lib/c.yaml",
+            &format!(
+                "interface:\n  inputs: [{{ name: v, type: {ty} }}]\nsteps:\n  - {{ id: say, image: busybox, command: [echo, \"${{{{ inputs.v }}}}\"] }}\n"
+            ),
+        )])
+    };
+    let choice = libs(&[(
+        ".scarab/lib/c.yaml",
+        "interface:\n  inputs: [{ name: v, type: choice, options: [succeeded, failed, skipped] }]\nsteps:\n  - { id: say, image: busybox, command: [echo, \"${{ inputs.v }}\"] }\n",
+    )]);
+    let cases = [
+        (
+            "image",
+            "  - { id: b, image: \"busybox:${{ X }}\", needs: [a] }\n",
+            libs(&[]),
+        ),
+        (
+            "command",
+            "  - { id: b, image: busybox, needs: [a], command: [echo, \"${{ X }}\"] }\n",
+            libs(&[]),
+        ),
+        (
+            "choice input",
+            "  - { id: app, needs: [a], invoke: file:.scarab/lib/c.yaml, with: { v: \"${{ X }}\" } }\n",
+            choice,
+        ),
+        (
+            "string input",
+            "  - { id: app, needs: [a], invoke: file:.scarab/lib/c.yaml, with: { v: \"${{ X }}\" } }\n",
+            typed("string"),
+        ),
+    ];
+    let diagnostics = |yaml: &str, l: &BTreeMap<String, String>| -> Vec<String> {
+        match compile_yaml_with_libs(yaml, l) {
+            Ok(_) => Vec::new(),
+            Err(PipelineError::Validation(d)) => d,
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    for (place, step, l) in &cases {
+        let with = |expr: &str| {
+            let yaml = format!(
+                "steps:\n  - {{ id: a, image: busybox }}\n{}",
+                step.replace('X', expr)
+            );
+            diagnostics(&yaml, l)
+                .into_iter()
+                .map(|d| d.replace(expr, "X"))
+                .collect::<Vec<_>>()
+        };
+        let (result, status) = (with("outputs.a.x"), with("run.steps.a.status"));
+        assert_eq!(result, status, "{place}");
+        match *place {
+            "image" | "choice input" => assert!(status.is_empty(), "{place}: {status:?}"),
+            "command" => assert!(!status.is_empty(), "{place}"),
+            _ => {}
+        }
+    }
 }
 
 #[test]
