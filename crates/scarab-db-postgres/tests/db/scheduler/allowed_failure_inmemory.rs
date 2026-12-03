@@ -181,7 +181,10 @@ async fn a_timeout_is_never_allowed() {
     ticks(&db, &clock, &exec, &run, 6).await;
 
     let lint = step(&db, &run, "lint").await;
-    assert_eq!(lint.attempts[0].failure, Some(FailureKind::Timeout));
+    assert_eq!(
+        lint.attempts.last().and_then(|a| a.failure),
+        Some(FailureKind::Timeout)
+    );
     assert!(!lint.allowed_failure);
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
@@ -378,8 +381,10 @@ async fn run_steps_status_renders_failed_for_an_allowed_failure() {
     );
 }
 
-/// An allowed failure publishes no results: a step reading
-/// `${{ outputs.lint.x }}` fails at launch as `Config`, and the Run fails.
+/// An allowed failure publishes no results, and the results of its earlier
+/// success are not handed on: after a Rerun in which `lint` fails with an
+/// allowed code, a step reading `${{ outputs.lint.x }}` fails at launch as
+/// `Config`, and the Run fails.
 #[tokio::test]
 async fn reading_an_allowed_failures_output_fails_the_reader() {
     let db = InMemoryDb::new();
@@ -404,11 +409,35 @@ async fn reading_an_allowed_failures_output_fails_the_reader() {
         "lint",
         std::collections::BTreeMap::from([("x".to_string(), serde_json::json!("v"))]),
     );
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Succeeded);
+    ticks(&db, &clock, &exec, &run, 10).await;
+    let first = exec
+        .launched_spec(&ExecHandle("fake://r-outputs/report/a1".into()))
+        .expect("report launched");
+    assert_eq!(first.env, [("X".to_string(), "v".to_string())]);
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+
+    scarab_engine::rerun_step(&db, &clock, &run, &id("lint"), None)
+        .await
+        .expect("rerun");
     exec.script_outcome(exit(1));
     ticks(&db, &clock, &exec, &run, 10).await;
 
+    assert!(step(&db, &run, "lint").await.allowed_failure);
     let report = step(&db, &run, "report").await;
     assert_eq!(report.status, StepStatus::Failed);
-    assert_eq!(report.attempts[0].failure, Some(FailureKind::Config));
+    assert_eq!(
+        report.attempts.last().and_then(|a| a.failure),
+        Some(FailureKind::Config)
+    );
+    assert!(
+        exec.launched_spec(&ExecHandle("fake://r-outputs/report/a2".into()))
+            .is_none(),
+        "never launched with the stale value"
+    );
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
