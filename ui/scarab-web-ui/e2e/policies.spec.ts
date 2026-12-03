@@ -270,6 +270,21 @@ test("a policy saved from YAML keeps its comments, and Save is off until somethi
   expect(errors).toEqual([]);
 });
 
+test("a comment added to a policy saved from the form can be saved from the YAML view", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/policies/pol-1");
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  const save = page.getByRole("button", { name: "Save" });
+  await expect(save).toBeDisabled();
+  const yaml = page.getByRole("textbox", { name: "Policy YAML" });
+  const rendered = await yaml.inputValue();
+  await yaml.fill(`# Forks never deploy.\n${rendered}`);
+  await expect(save).toBeEnabled();
+  await yaml.fill(rendered);
+  await expect(save).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
 test("a policy's history diffs each version against the one before", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies/pol-1?tab=history");

@@ -9,8 +9,9 @@
 // in audit mode, so it records what it would deny before it denies anything;
 // a plugin list starts enforced, since only an enforced org list lets a
 // plugin's gates run.
-// Adding a list needs no step-up; changing or deleting an enforced one asks
-// for a passkey (the client's step-up middleware handles that).
+// Adding a list needs no step-up, except an enforced plugin list, which lets
+// the gates it names run; changing or deleting an enforced list asks for a
+// passkey (the client's step-up middleware handles that).
 //
 // Under the library lists, a read-only list of the sources the org trusts
 // with the forge token, each with links to the installed libraries that come
@@ -352,7 +353,9 @@ function ListDialog(props: {
       after={
         props.record && props.record.body.mode !== "audit"
           ? { label: "Step-up", value: "Changing an enforced list asks for a passkey." }
-          : undefined
+          : plugins() && form().mode === "enforce"
+            ? { label: "Step-up", value: "Saving an enforced plugin list asks for a passkey." }
+            : undefined
       }
       footer={
         <>

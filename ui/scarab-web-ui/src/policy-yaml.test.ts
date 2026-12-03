@@ -58,17 +58,16 @@ describe("unchanged drafts", () => {
 
   it("finds YAML unchanged only as the stored text, a comment edit included", () => {
     const saved = { policy: stored, yaml: commented };
-    expect(yamlUnchanged(commented, saved, stored)).toBe(true);
-    expect(yamlUnchanged(commented.replace("Forks never", "Forks may not"), saved, stored)).toBe(false);
+    expect(yamlUnchanged(commented, saved)).toBe(true);
+    expect(yamlUnchanged(commented.replace("Forks never", "Forks may not"), saved)).toBe(false);
   });
 
-  it("finds YAML unchanged for a Policy saved as JSON when it parses to the stored body", () => {
+  it("finds YAML for a Policy saved as JSON unchanged only as the text the view rendered for it", () => {
     const saved = { policy: stored };
-    expect(yamlUnchanged(policyYaml(stored), saved, stored)).toBe(true);
-    expect(yamlUnchanged(commented, saved, stored)).toBe(true);
-    expect(yamlUnchanged(commented, saved, { ...stored, mode: "audit" })).toBe(false);
-    // Not parsed yet: not known to be unchanged.
-    expect(yamlUnchanged(commented, saved, null)).toBe(false);
+    expect(yamlUnchanged(policyYaml(stored), saved)).toBe(true);
+    // The same body with a comment is a change the server keeps.
+    expect(yamlUnchanged(`# why\n${policyYaml(stored)}`, saved)).toBe(false);
+    expect(yamlUnchanged(commented, saved)).toBe(false);
   });
 });
 

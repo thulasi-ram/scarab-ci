@@ -31,18 +31,16 @@ export const sameBody = (a: unknown, b: unknown) => canonicalJson(a) === canonic
 export const formUnchanged = (form: PolicyForm, stored: PolicyBody) =>
   sameBody(policyBodyOf(form), policyBodyOf(policyFormOf(stored)));
 
-/** Whether saving `text` from the YAML view changes nothing. A Policy saved
- *  from YAML is unchanged while the text is the stored text, character for
- *  character (a comment is a change). One saved as JSON has no text to
- *  compare: it is unchanged while the text parses to its body (`parsed`,
- *  `null` while the text has not parsed). */
-export function yamlUnchanged(
-  text: string,
-  stored: { policy: PolicyBody; yaml?: string | null },
-  parsed: PolicyBody | null,
-): boolean {
+/** Whether saving `text` from the YAML view changes nothing. The server
+ *  keeps the text a Policy was saved from, so the text is compared, not
+ *  what it parses to: a comment is a change. A Policy saved from YAML is
+ *  unchanged while the text is its stored text, character for character.
+ *  One saved as JSON has no stored text: it is unchanged while the text is
+ *  the one the YAML view renders for it, so adding a comment to it can be
+ *  saved. */
+export function yamlUnchanged(text: string, stored: { policy: PolicyBody; yaml?: string | null }): boolean {
   if (stored.yaml != null) return text === stored.yaml;
-  return parsed !== null && sameBody(parsed, stored.policy);
+  return text === policyYaml(policyBodyOf(policyFormOf(stored.policy)));
 }
 
 /** Whether `yaml` holds a comment line: one whose first non-space

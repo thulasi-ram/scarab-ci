@@ -313,7 +313,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
     const b = storedBody();
     if (!stored || !b) return false;
     return view() === "yaml"
-      ? yamlUnchanged(yamlText(), { policy: b, yaml: stored.yaml }, parsedYaml())
+      ? yamlUnchanged(yamlText(), { policy: b, yaml: stored.yaml })
       : formUnchanged(form(), b);
   };
 
@@ -636,8 +636,8 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
           </Show>
           <Show when={view() === "form" && hasYamlComments(props.stored?.yaml)}>
             <p class="subtle">
-              This policy was saved from YAML with comments. Saving from the form drops them; save
-              from YAML to keep them.
+              This policy was saved from YAML with comments. Saving from the form drops them; to keep
+              them, make the change in the YAML view.
             </p>
           </Show>
           <Show when={props.stored && enforced()}>
