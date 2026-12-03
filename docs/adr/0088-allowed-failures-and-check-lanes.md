@@ -79,11 +79,16 @@ not know the mark does not clear it; see Consequences.
    `failed`, on each entry, so an allowed-failed leg can be told from one that
    published no Results.
 5. **Where it is refused.** On a Gate (it has no exit code, and a failed Gate
-   fails the Run) and on a `deploy: true` step (a failed deploy must not post
-   green). It is allowed on steps that use Environment authority, since the
-   most common case is a notify step that reads a secret. A library's
-   `allow_failure` is honoured as written: the library already controls the
-   step's command and could exit 0.
+   fails the Run), on a `deploy: true` step (a failed deploy must not post
+   green), and on an `invoke:` step: applied to every inlined step, it would
+   allow failures the caller cannot see, including steps a later version of
+   the library adds. In a Pipeline marked `deploy: true` as a whole, only the
+   steps marked `deploy: true` are refused: the others, a notify step most
+   often, may allow failure, and an org that wants more refused writes a
+   `step.admit` Policy. It is allowed on steps that use Environment authority,
+   since the most common case is a notify step that reads a secret. A
+   library's `allow_failure` is honoured as written: the library already
+   controls the step's command and could exit 0.
 6. **Policy.** `step.admit` receives the step's `allow_failure`, with
    `exit_codes` listing every allowed code (1 to 125 for `any`), so an org can
    refuse it, for example on Runs of `main`.
@@ -122,7 +127,15 @@ statuses on top without new rules for dependents.
   other way: code that misses it still treats the step as failed, so the Run
   goes red. Chosen: the mark.
 - **Allowing any non-zero exit, or a timeout.** Covers crashes and induced
-  hangs. Rejected.
+  hangs. Rejected. `any` stops at 125: with 126 and 127 in it, a mistyped
+  command or a broken image would post green.
+- **`allow_failure` on an `invoke:` step, applied to every inlined step.**
+  Rejected for now. A caller-side option that names the inlined steps can be
+  added later without breaking a pipeline.
+- **Refusing it on every step of a Pipeline marked `deploy: true`.** The step
+  that changes what is live is already refused, and a failed notify step
+  would turn a finished deploy red. Rejected; a `step.admit` Policy can
+  refuse it.
 - **A library's `allow_failure` inert unless the caller opts in.** Protects
   nothing, since the library controls the command. Rejected.
 - **Reading `allow_failure` from the base branch for fork pull requests.** A
@@ -134,7 +147,10 @@ statuses on top without new rules for dependents.
   follower of `succeeded` would stop firing. Rejected for the event field.
 - **Names:** `tolerate`, `continue_on_error` (errors are what we never allow),
   `suppress_error` (the failure is not hidden). `allow_failure` matches GitLab
-  and reads well next to `retry: { on: failure }`. For lanes, `lane`, `verdict`
+  and reads well next to `retry: { on: failure }`. For the matrix predicate,
+  `allow_failure.when` over `only_if` and `legs`: it is CEL, like a step's
+  `when:`, and inside `allow_failure:` it reads as "allow the failure when".
+  For lanes, `lane`, `verdict`
   (a step's verdict is its exit), `check` (also "the lint check") and
   `status`; `check_lane` won.
 - **Expiring or budgeted tolerance, auto-quarantine by flake rate, verdicts
