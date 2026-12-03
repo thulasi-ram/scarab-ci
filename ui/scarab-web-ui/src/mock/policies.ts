@@ -504,7 +504,8 @@ function importPlan(file: string): unknown {
         ? "error"
         : !live
           ? "new"
-          : canonical(live.policy) === canonical(body) && live.yaml === text
+          : canonical(live.policy) === canonical(body) &&
+              (live.yaml != null ? live.yaml === text : !text.split("\n").some((l) => l.trimStart().startsWith("#")))
             ? "unchanged"
             : "changed";
       return {
