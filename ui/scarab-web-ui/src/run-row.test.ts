@@ -4,6 +4,7 @@ import {
   cutName,
   dayGroups,
   dayLabel,
+  refusalDetail,
   daySummary,
   phraseText,
   placeReplaced,
@@ -287,5 +288,13 @@ describe("arrived Runs", () => {
     expect(arrivedView(0, 2)).toEqual({ showNow: true, pill: 0 });
     expect(arrivedView(0, 0)).toEqual({ showNow: false, pill: 0 });
     expect(arrivedView(5, 0)).toEqual({ showNow: false, pill: 0 });
+  });
+});
+
+describe("refusalDetail", () => {
+  it("puts the reason, each fix and the other errors on their own lines", () => {
+    const d = refusalDetail("lint command[0] reads secrets.TOKEN", ["pass it through env:"], ["test command[1] reads secrets.KEY"]);
+    expect(d.tone).toBe("failed");
+    expect(d.text).toBe("lint command[0] reads secrets.TOKEN\npass it through env:\ntest command[1] reads secrets.KEY");
   });
 });

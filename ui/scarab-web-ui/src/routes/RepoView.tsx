@@ -79,6 +79,7 @@ import {
   kindFirst,
   placeReplaced,
   pullNumber,
+  refusalDetail,
   replacedBy,
   rowStatus,
   runBranch,
@@ -1567,17 +1568,21 @@ function FilterPanel(props: {
   );
 }
 
-/** A trigger that did not become a Run: where a Run would be, with the
- *  reason and its fix on one line under it. */
+/** A trigger that did not become a Run: where a Run would be. Why it was
+ *  refused, its fix and any other errors are in the status word's card. */
 function RefusedRow(props: { r: RefusedRun; repoUrl?: string | null }) {
   const r = () => props.r;
-  const sum = () => refusalSummary(r().errors, r().message);
-  const [all, setAll] = createSignal(false);
   const pr = () => pullNumber(r().git_ref);
-  const fixes = () =>
-    [sum().fix, r().reason_kind === "yanked" ? "an org admin upgrades the installation, then push again" : null].filter(
+  const card = () => {
+    const sum = refusalSummary(r().errors, r().message);
+    const fixes = [sum.fix, r().reason_kind === "yanked" ? "an org admin upgrades the installation, then push again" : null].filter(
       (f): f is string => !!f,
     );
+    const others = r()
+      .errors.slice(1)
+      .map((e) => refusalSummary([e], e.message).what);
+    return refusalDetail(sum.what, fixes, others);
+  };
   return (
     <div class="runrow refused">
       <StatusMark status="refused" />
@@ -1600,33 +1605,10 @@ function RefusedRow(props: { r: RefusedRun; repoUrl?: string | null }) {
       <RowStatus
         word={statusWord("refused")}
         tone="refused"
+        detail={card()}
         clock={clockTime(r().created_at)}
         when={`${relTime(r().created_at)} · ${absTime(r().created_at)}`}
       />
-      <div class="rr-reason">
-        <Icon icon={r().reason_kind === "compile" ? "circle-x" : "ban"} size={13} />
-        <span>
-          {/* A message may hold a YAML snippet to paste: keep its lines. */}
-          <span class="what">{sum().what}</span>
-          <For each={fixes()}>{(fix) => <span class="fix"> · {fix}</span>}</For>
-          <Show when={sum().more > 0}>
-            <span class="fix"> · </span>
-            <button class="xs-link" onClick={() => setAll((v) => !v)}>
-              {all() ? "hide the other errors" : `${sum().more} more ${sum().more === 1 ? "error" : "errors"}`}
-            </button>
-          </Show>
-        </span>
-      </div>
-      <Show when={all()}>
-        <For each={r().errors.slice(1)}>
-          {(e) => (
-            <div class="rr-reason">
-              <Icon icon="circle-x" size={13} />
-              <span class="what">{refusalSummary([e], e.message).what}</span>
-            </div>
-          )}
-        </For>
-      </Show>
     </div>
   );
 }
