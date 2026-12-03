@@ -99,6 +99,7 @@ fn launch_full(
             params,
             declared,
             results,
+            statuses: &Default::default(),
             event: &serde_json::Map::new(),
         },
     )
@@ -175,6 +176,7 @@ fn launch_compiled(
             params: &params,
             declared: &declared,
             results: &results,
+            statuses: &Default::default(),
             event: &serde_json::Map::new(),
         },
     )
@@ -728,6 +730,7 @@ fn a_raw_scope_binding_without_a_type_or_caller_is_free_text() {
         outputs: BTreeMap::new(),
         matrix: BTreeMap::new(),
         caller: Some(Box::new(Scope::run())),
+        run_steps: BTreeMap::new(),
     };
     let r = launch(
         &declared(),
@@ -747,6 +750,7 @@ fn a_raw_scope_binding_without_a_type_or_caller_is_free_text() {
         outputs: BTreeMap::new(),
         matrix: BTreeMap::new(),
         caller: None,
+        run_steps: BTreeMap::new(),
     };
     let r = launch(
         &declared(),

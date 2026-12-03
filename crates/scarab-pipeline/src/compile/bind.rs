@@ -6,12 +6,13 @@ use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarge
 use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_SOURCE_BYTES};
 use crate::ir::PipelineIr;
 use crate::params::ParamSpec;
-use crate::scope::{Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
+use crate::scope::{status_read, Binding, BoundValue, Guard, OutputSource, Scope, ScopeInputs};
 use crate::step::{
     CoordinatePlacement, MatrixDimension, OriginEntry, OriginKind, PlacementProfiles,
     PluginGateDef, PluginGateSpec, StepSpec, When,
 };
 use crate::validate::interface::{check_with, interpolatable_strings};
+use crate::validate::status_reads::{invoke_status_read, matrix_status_read};
 use crate::{cel, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,12 +144,14 @@ pub(super) fn plugin_gate_nodes(
             // coordinate.
             let mut caller = level.scope.clone();
             caller.outputs = bound.caller_view.clone();
+            caller.run_steps = bound.caller_run_steps.clone();
             caller.matrix = inv.matrix_values.clone();
             node.scope = Some(Scope {
                 inputs: ScopeInputs::Bound(bound.bindings.clone()),
                 outputs: BTreeMap::new(),
                 matrix: BTreeMap::new(),
                 caller: Some(Box::new(caller)),
+                run_steps: BTreeMap::new(),
             });
             node.origin = vec![link.clone()];
             if let Some(When(w)) = &inv.when {
@@ -166,10 +169,12 @@ pub(super) fn plugin_gate_nodes(
 /// (ADR-0076): see [`bind_with`].
 pub(crate) struct BoundWith {
     pub(crate) bindings: BTreeMap<String, Binding>,
-    /// The inputs bound to a template that reads `outputs`.
+    /// The inputs bound to a template that reads `outputs` or `run`.
     pub(crate) late: BTreeSet<String>,
     /// The `outputs` view of the caller scope the templates render in.
     pub(crate) caller_view: BTreeMap<String, OutputSource>,
+    /// The `run.steps` view of that scope ([`status_view`]).
+    pub(crate) caller_run_steps: BTreeMap<String, String>,
     /// The Steps the templates read, which every inlined node needs.
     pub(crate) with_needs: Vec<String>,
 }
@@ -200,6 +205,7 @@ pub(crate) fn bind_with(
     let mut bindings: BTreeMap<String, Binding> = BTreeMap::new();
     let mut late: BTreeSet<String> = BTreeSet::new();
     let mut with_reads: OutputNames = Vec::new();
+    let mut with_templates: Vec<&str> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     for p in inputs {
         let value = match step.with.get(&p.name) {
@@ -219,10 +225,13 @@ pub(crate) fn bind_with(
                     &mut errors,
                 );
                 diagnostics.extend(errors.into_iter().map(|e| format!("{at} {e}")));
-                if !reads.is_empty() || reads_late_inputs(raw, level.late) {
+                // A Step's status, like its outputs, has a value only when a
+                // Step launches.
+                if !reads.is_empty() || reads_late_inputs(raw, level.late) || reads_run(raw) {
                     late.insert(p.name.clone());
                 }
                 with_reads.extend(reads);
+                with_templates.push(raw.as_str());
                 BoundValue::Template(raw.clone())
             }
             Some(raw) => match params::resolve_one(p, &serde_json::Value::String(raw.clone())) {
@@ -274,10 +283,12 @@ pub(crate) fn bind_with(
         diagnostics,
         &mut with_needs,
     );
+    let caller_run_steps = status_view(&with_templates, siblings, &who, level, diagnostics);
     BoundWith {
         bindings,
         late,
         caller_view,
+        caller_run_steps,
         with_needs,
     }
 }
@@ -362,8 +373,8 @@ pub(crate) fn check_reads(
                         if let Some(name) = late {
                             errors.push(format!(
                                 "`{field}` reads `inputs.{name}`, which the caller binds to a \
-                                 template that reads `outputs`; a `when:` is decided when the \
-                                 Run is created, before any Step has run"
+                                 template that reads `outputs` or `run`; a `when:` is decided \
+                                 when the Run is created, before any Step has run"
                             ));
                         }
                     }
@@ -404,6 +415,74 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
             })
         })
     })
+}
+
+/// Whether a template reads the root `run` (ADR-0088).
+fn reads_run(template: &str) -> bool {
+    cel::scan_interpolations(template).0.iter().any(|i| {
+        cel::reads(template[i.inner.clone()].trim())
+            .is_ok_and(|reads| reads.iter().any(|r| r.var == "run"))
+    })
+}
+
+/// The `run.steps` view of templates written at a library level (ADR-0088):
+/// each Step id read as `run.steps.<id>.status`, mapped to itself as the
+/// library names it, and namespaced with the library's other ids as it is
+/// inlined ([`namespace_view`]). A library reads only its own Steps, so a
+/// name that is not one is refused, and so are an invoke Step, which has no
+/// status of its own, and a matrix Step by its own id, which names several
+/// instances. Whether the Step is upstream of the reader is checked once the
+/// Pipeline is compiled. Empty at the Pipeline file's level, whose templates
+/// read Step ids as compiled. `who` begins each message.
+fn status_view(
+    texts: &[&str],
+    siblings: &[StepSpec],
+    who: &str,
+    level: &Level<'_>,
+    diagnostics: &mut Vec<String>,
+) -> BTreeMap<String, String> {
+    let mut view = BTreeMap::new();
+    let Some((label, _)) = level.library else {
+        return view;
+    };
+    for text in texts {
+        for i in cel::scan_interpolations(text).0 {
+            let Ok(reads) = cel::reads(text[i.inner].trim()) else {
+                continue;
+            };
+            // A read of another form is reported with the compiled Pipeline.
+            for name in reads.iter().filter_map(status_read).filter_map(Result::ok) {
+                if view.contains_key(name) {
+                    continue;
+                }
+                let read = format!("{who} reads `run.steps.{name}.status`");
+                let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
+                if let Some(s) = siblings.iter().find(|s| s.id == name) {
+                    if !own(&s) {
+                        diagnostics.push(invoke_status_read(&read, name));
+                        continue;
+                    }
+                    if s.matrix.is_some() {
+                        diagnostics.push(matrix_status_read(&read, name));
+                        continue;
+                    }
+                } else if !siblings.iter().filter(own).any(|s| {
+                    s.matrix.is_some()
+                        && name
+                            .strip_prefix(s.id.as_str())
+                            .is_some_and(|r| r.starts_with('['))
+                }) {
+                    diagnostics.push(format!(
+                        "{read}, which is not a Step of library `{label}`; a library reads the \
+                         status of its own Steps only"
+                    ));
+                    continue;
+                }
+                view.insert(name.to_string(), name.to_string());
+            }
+        }
+    }
+    view
 }
 
 /// What each invoke Step in `steps` exposes: its id → its exposed output
@@ -534,6 +613,7 @@ pub(crate) fn library_step_scope(
     let mut reads = Vec::new();
     let mut errors = Vec::new();
     let mut fields: Vec<(String, &str)> = vec![("image".to_string(), step.image.as_str())];
+    let mut texts: Vec<&str> = Vec::new();
     fields.extend(
         step.command
             .iter()
@@ -555,7 +635,9 @@ pub(crate) fn library_step_scope(
             &mut reads,
             &mut errors,
         );
+        texts.push(text);
     }
+    let run_steps = status_view(&texts, siblings, &format!("{prefix}:"), level, diagnostics);
     if let Some(When(w)) = &step.when {
         check_reads(
             w,
@@ -591,6 +673,7 @@ pub(crate) fn library_step_scope(
     }
     let mut scope = level.scope.clone();
     scope.outputs = view;
+    scope.run_steps = run_steps;
     step.scope = Some(scope);
 }
 
@@ -661,9 +744,12 @@ pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
     out
 }
 
-/// Namespace the Step ids a scope's `outputs` view names: they were ids in
-/// a library, and are `<invoke>/<id>` in its caller.
+/// Namespace the Step ids a scope's `outputs` and `run.steps` views name:
+/// they were ids in a library, and are `<invoke>/<id>` in its caller.
 pub(crate) fn namespace_view(scope: &mut Scope, ns: &impl Fn(&str) -> String) {
+    for id in scope.run_steps.values_mut() {
+        *id = ns(id);
+    }
     for source in scope.outputs.values_mut() {
         match source {
             OutputSource::Step(id) => *id = ns(id),

@@ -2,6 +2,8 @@
 //! the topic modules share are here.
 
 #[cfg(test)]
+mod allow_failure;
+#[cfg(test)]
 mod build_library;
 #[cfg(test)]
 mod clone_and_events;
@@ -21,6 +23,8 @@ mod matrix_inputs;
 mod results;
 #[cfg(test)]
 mod retired;
+#[cfg(test)]
+mod run_status;
 #[cfg(test)]
 mod schema;
 #[cfg(test)]
@@ -133,8 +137,19 @@ fn launch(
     params: serde_json::Value,
     results: serde_json::Value,
 ) -> Result<Rendered, String> {
+    launch_with_statuses(step, params, results, serde_json::json!({}))
+}
+
+/// [`launch`], with the statuses of the Steps upstream of `step`.
+fn launch_with_statuses(
+    step: &StepSpec,
+    params: serde_json::Value,
+    results: serde_json::Value,
+    statuses: serde_json::Value,
+) -> Result<Rendered, String> {
     let params: BTreeMap<String, serde_json::Value> = serde_json::from_value(params).unwrap();
     let results: Results = serde_json::from_value(results).unwrap();
+    let statuses: crate::render::StepStatuses = serde_json::from_value(statuses).unwrap();
     render(
         Templates {
             image: &step.image,
@@ -147,6 +162,7 @@ fn launch(
             params: &params,
             declared: &[],
             results: &results,
+            statuses: &statuses,
             event: &serde_json::Map::new(),
         },
     )

@@ -94,6 +94,7 @@ pub async fn render_launch_spec(
             params: &params,
             declared: &declared,
             results: &results,
+            statuses: &Default::default(),
             event: &event,
         },
     );
@@ -173,7 +174,7 @@ pub async fn render_gate_inputs(
         }
     }
     Ok(
-        scarab_pipeline::render_inputs(&scope, &params, &results, &event)
+        scarab_pipeline::render_inputs(&scope, &params, &results, &Default::default(), &event)
             .map(|inputs| serde_json::Value::Object(inputs.into_iter().collect())),
     )
 }

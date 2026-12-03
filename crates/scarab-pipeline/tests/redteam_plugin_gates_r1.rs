@@ -232,7 +232,13 @@ steps:
             .as_object()
             .unwrap()
             .clone();
-        let rendered = render_inputs(live.scope.as_ref().unwrap(), &params, &results, &event);
+        let rendered = render_inputs(
+            live.scope.as_ref().unwrap(),
+            &params,
+            &results,
+            &Default::default(),
+            &event,
+        );
         if rendered.is_ok() {
             leaked.push(format!("{with} -> {rendered:?}"));
         }
@@ -322,6 +328,7 @@ fn a_gate_output_never_reaches_argv() {
                 params: &params,
                 declared: &[],
                 results: &results,
+                statuses: &Default::default(),
                 event: &event,
             },
         )

@@ -20,25 +20,33 @@ use crate::{cel, params, ParamSpec};
 /// The results of a launching Step's `needs`, by Step id, then result name.
 pub type Results = BTreeMap<String, BTreeMap<String, Value>>;
 
+/// The statuses a launching Step may read as `${{ run.steps.<id>.status }}`
+/// (ADR-0088), by compiled Step id: `succeeded` or `failed`, for each Step
+/// upstream of it through `needs`. A Step that is not here does not render.
+pub type StepStatuses = BTreeMap<String, String>;
+
 /// What is known when a Step's templates render.
 #[derive(Debug, Clone, Copy)]
 pub enum Facts<'a> {
     /// The Step is launching: the Run's launch parameters, the results of
-    /// the Step's `needs` (a Step that is not a need is absent), and the
-    /// `event` values stored with the Run (ADR-0076 §9, [`crate::event`]).
+    /// the Step's `needs` (a Step that is not a need is absent), the
+    /// statuses of the Steps upstream of it, and the `event` values stored
+    /// with the Run (ADR-0076 §9, [`crate::event`]).
     Launch {
         params: &'a BTreeMap<String, Value>,
         /// The Run's declared inputs (`interface.inputs`): their types decide
         /// which launch parameters may reach a `command` (see [`arguments`]).
         declared: &'a [ParamSpec],
         results: &'a Results,
+        statuses: &'a StepStatuses,
         event: &'a Map<String, Value>,
     },
     /// The Run is being created and no Step has run. Only values known then
     /// render: the Run's launch parameters, literal `with:` values and
     /// defaults, `matrix`, and an input bound to a caller's template that
-    /// reads only these. A `${{ … }}` that reads anything else (an output,
-    /// an input bound to a template that reads one) is left as its template
+    /// reads only these. A `${{ … }}` that reads anything else (an output, a
+    /// Step's status, an input bound to a template that reads one) is left
+    /// as its template
     /// text, so a leftover `${{` means "not known yet". The Run's `event`
     /// values are known then.
     Preview {
@@ -87,6 +95,7 @@ pub fn render(
             params,
             declared,
             results,
+            statuses,
             event,
         } => {
             let bound = bind(
@@ -94,7 +103,7 @@ pub fn render(
                 matrix_values,
                 params,
                 event,
-                Some(results),
+                Some((results, statuses)),
                 Mode::Launch,
             )?;
             let ctx = Value::Object(bound.ctx);
@@ -358,7 +367,8 @@ pub fn preview_image(
 /// is reached, by the same renderer a Step's launch uses: each literal as
 /// bound at compile time, each caller's template in the caller's scope with
 /// the Run's stored facts (`params`, the `results` of the gate's `needs`,
-/// `event`), converted to the input's type and checked against its
+/// the `statuses` of the Steps upstream of it, `event`), converted to the
+/// input's type and checked against its
 /// `validate:`. An `Err` is the reason the gate fails. The values are data:
 /// they are stored on the wait's Attempt and handed to the plugin as JSON,
 /// never rendered again.
@@ -366,6 +376,7 @@ pub fn render_inputs(
     scope: &Scope,
     params: &BTreeMap<String, Value>,
     results: &Results,
+    statuses: &StepStatuses,
     event: &Map<String, Value>,
 ) -> Result<BTreeMap<String, Value>, String> {
     let bound = bind(
@@ -373,7 +384,7 @@ pub fn render_inputs(
         &BTreeMap::new(),
         params,
         event,
-        Some(results),
+        Some((results, statuses)),
         Mode::Launch,
     )?;
     Ok(bound.inputs)
@@ -421,7 +432,7 @@ enum Mode {
 struct Known {
     /// The input names with a value; `None` when every input has one.
     inputs: Option<BTreeSet<String>>,
-    /// Whether `outputs` has its values (only at launch).
+    /// Whether `outputs` and `run` have their values (only at launch).
     outputs: bool,
 }
 
@@ -434,7 +445,7 @@ impl Known {
         };
         reads.iter().all(|r| match r.var.as_str() {
             "matrix" | "event" => true,
-            "outputs" => self.outputs,
+            "outputs" | "run" => self.outputs,
             "inputs" => match (&self.inputs, &r.first) {
                 (None, _) => true,
                 (Some(have), Some(name)) => have.contains(name),
@@ -456,7 +467,7 @@ impl Known {
 
 /// A scope's values: the CEL context its templates render in.
 struct Bound {
-    /// `inputs`, `outputs` (at launch) and `matrix`.
+    /// `inputs`, `outputs` and `run` (at launch), and `matrix`.
     ctx: Map<String, Value>,
     known: Known,
     /// The scope's inputs that have a value, for `SCARAB_PARAM_*`.
@@ -465,15 +476,17 @@ struct Bound {
 
 /// Build `scope`'s values. A caller's template renders in the caller's scope,
 /// built once per scope, so the work grows with the depth of the invoke
-/// chain, not with its fan-out.
+/// chain, not with its fan-out. `launched` is the results and statuses a
+/// launch has; `None` before the Run's Steps run.
 fn bind(
     scope: Option<&Scope>,
     matrix_values: &BTreeMap<String, String>,
     params: &BTreeMap<String, Value>,
     event: &Map<String, Value>,
-    results: Option<&Results>,
+    launched: Option<(&Results, &StepStatuses)>,
     mode: Mode,
 ) -> Result<Bound, String> {
+    let results = launched.map(|(r, _)| r);
     let coordinate = |m: &BTreeMap<String, String>| {
         Value::Object(
             m.iter()
@@ -494,6 +507,12 @@ fn bind(
             }
         }
         ctx.insert("outputs".into(), Value::Object(outputs));
+        if let Some((_, statuses)) = launched {
+            ctx.insert(
+                "run".into(),
+                run_value(statuses.keys().map(|id| (id, id)), statuses),
+            );
+        }
         ctx.insert(
             "inputs".into(),
             Value::Object(params.clone().into_iter().collect()),
@@ -520,7 +539,7 @@ fn bind(
             } else if mode == Mode::Preview {
                 // A preview renders what it can and leaves the rest.
                 scope.caller.as_deref().and_then(|c| {
-                    bind(Some(c), &BTreeMap::new(), params, event, results, mode).ok()
+                    bind(Some(c), &BTreeMap::new(), params, event, launched, mode).ok()
                 })
             } else {
                 let caller = scope.caller.as_deref().ok_or_else(|| {
@@ -531,7 +550,7 @@ fn bind(
                     &BTreeMap::new(),
                     params,
                     event,
-                    results,
+                    launched,
                     mode,
                 )?)
             };
@@ -617,6 +636,15 @@ fn bind(
         }
         ctx.insert("outputs".into(), Value::Object(outputs));
     }
+    if let Some((_, statuses)) = launched {
+        // A scope whose `inputs` are the Run's reads Step ids as compiled; a
+        // library scope reads the names the compiler mapped.
+        let run = match &scope.inputs {
+            ScopeInputs::Run => run_value(statuses.keys().map(|id| (id, id)), statuses),
+            ScopeInputs::Bound(_) => run_value(scope.run_steps.iter(), statuses),
+        };
+        ctx.insert("run".into(), run);
+    }
     ctx.insert(
         "inputs".into(),
         Value::Object(inputs.clone().into_iter().collect()),
@@ -630,6 +658,26 @@ fn bind(
         },
         inputs,
     })
+}
+
+/// The value of `run`: `{"steps": {<name>: {"status": <status>}}}` for each
+/// `(name, compiled id)` whose Step has a status. A name without one is
+/// absent, so a template that reads it does not render.
+fn run_value<'a>(
+    names: impl Iterator<Item = (&'a String, &'a String)>,
+    statuses: &StepStatuses,
+) -> Value {
+    let steps: Map<String, Value> = names
+        .filter_map(|(name, id)| {
+            let status = statuses.get(id)?;
+            let mut entry = Map::new();
+            entry.insert("status".into(), Value::String(status.clone()));
+            Some((name.clone(), Value::Object(entry)))
+        })
+        .collect();
+    let mut run = Map::new();
+    run.insert("steps".into(), Value::Object(steps));
+    Value::Object(run)
 }
 
 /// The expression of a template that is exactly one `${{ e }}`, which
@@ -729,6 +777,7 @@ mod tests {
                 params,
                 declared,
                 results,
+                statuses: &Default::default(),
                 event: &serde_json::Map::new(),
             },
         )
@@ -760,6 +809,7 @@ mod tests {
                 params,
                 declared: &[],
                 results,
+                statuses: &Default::default(),
                 event: &serde_json::Map::new(),
             },
         )?;
@@ -791,6 +841,7 @@ mod tests {
             outputs: BTreeMap::new(),
             matrix: BTreeMap::new(),
             caller: Some(Box::new(Scope::run())),
+            run_steps: BTreeMap::new(),
         }
     }
 
@@ -1424,6 +1475,7 @@ mod tests {
             )]),
             matrix: BTreeMap::new(),
             caller: Some(Box::new(Scope::run())),
+            run_steps: BTreeMap::new(),
         };
         let res = results(json!({
             "x/build[arch=a]": { "image": { "digest": "d" } },

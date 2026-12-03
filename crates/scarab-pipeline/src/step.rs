@@ -173,6 +173,13 @@ pub struct StepSpec {
     /// is possible when the process never ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
+    /// Opt-in allowed failure: the exit codes with which this Step's failure
+    /// does not fail its Run ([`AllowFailure`]). Decided after the `retry:`
+    /// budget is spent. Not allowed on a gate, a `deploy: true` Step or an
+    /// invoke step. A matrix Step's `allow_failure.when` is decided when the
+    /// matrix expands, so a compiled Step never holds a `when`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failure: Option<AllowFailure>,
     /// Authoring-only fan-out modifier; `None` on every compiled step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<Matrix>,
@@ -1037,6 +1044,95 @@ pub enum RetryOn {
     /// Any post-start failure: post-start infra, step verdict, or timeout.
     #[default]
     Failure,
+}
+
+/// A Step's allowed failure (ADR-0088): a failure with one of these exit
+/// codes is still `Failed` on record, and does not fail the Run. Only the
+/// Step's own exit counts: a timeout, an infra, config or missing-input
+/// failure and a cancellation always fail the Run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowFailure {
+    /// The exit codes allowed: a list, or `any` for 1 to 127. Required.
+    pub exit_codes: ExitCodes,
+    /// On a matrix Step only: a CEL predicate over the dimensions, decided
+    /// when the matrix expands, as `exclude:` is. An instance where it holds
+    /// keeps `allow_failure` (without `when`); any other gets none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+impl AllowFailure {
+    /// Whether a Step that exited with `code` failed in a way its author
+    /// allowed.
+    pub fn allows(&self, code: i32) -> bool {
+        self.exit_codes.allows(code)
+    }
+}
+
+/// The highest exit code an [`AllowFailure`] may name. A process killed by a
+/// signal exits with 128 plus the signal's number (a SIGKILL is 137), so a
+/// code above this is a crash, never a verdict.
+pub const MAX_ALLOWED_EXIT_CODE: i32 = 127;
+
+/// The exit codes of an [`AllowFailure`]: written `any` (1 to
+/// [`MAX_ALLOWED_EXIT_CODE`]) or as a list of codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitCodes {
+    /// Every code from 1 to [`MAX_ALLOWED_EXIT_CODE`].
+    Any,
+    /// These codes. Signed, so that a `0` or a negative code reaches the
+    /// compiler's message instead of a parse error.
+    Codes(Vec<i32>),
+}
+
+impl ExitCodes {
+    /// Whether `code` is allowed. A code outside 1 to
+    /// [`MAX_ALLOWED_EXIT_CODE`] never is, even when listed: the compiler
+    /// refuses such a list, and a stored one must not allow a signal death.
+    pub fn allows(&self, code: i32) -> bool {
+        (1..=MAX_ALLOWED_EXIT_CODE).contains(&code)
+            && match self {
+                ExitCodes::Any => true,
+                ExitCodes::Codes(codes) => codes.contains(&code),
+            }
+    }
+}
+
+impl Serialize for ExitCodes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ExitCodes::Any => serializer.serialize_str("any"),
+            ExitCodes::Codes(codes) => codes.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ExitCodes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CodesVisitor;
+        impl<'de> serde::de::Visitor<'de> for CodesVisitor {
+            type Value = ExitCodes;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("`any`, or a list of exit codes such as `[1, 2]`")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<ExitCodes, A::Error> {
+                Vec::<i32>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(ExitCodes::Codes)
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ExitCodes, E> {
+                if v == "any" {
+                    Ok(ExitCodes::Any)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(v), &self))
+                }
+            }
+        }
+        deserializer.deserialize_any(CodesVisitor)
+    }
 }
 
 /// The upstream steps this step depends on (its DAG edges).

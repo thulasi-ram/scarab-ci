@@ -5,7 +5,8 @@ use crate::cel;
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, ScopeInputs};
 use crate::step::{
-    is_env_var_name, is_secret_file_name, CacheSpec, StepSpec, RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes, StepSpec, MAX_ALLOWED_EXIT_CODE,
+    RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 use crate::validate::interface::interpolatable_strings;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +26,62 @@ pub(crate) fn split_invoke_prefix(id: &str) -> Option<(&str, &str)> {
         }
     }
     at.map(|i| (&id[..i], &id[i + 1..]))
+}
+
+/// Check a Step's `allow_failure` (ADR-0088): at least one exit code, each
+/// from 1 to [`MAX_ALLOWED_EXIT_CODE`]; not on a gate, which has no exit
+/// code, nor on a `deploy: true` Step, whose failure must not post green;
+/// and `when` only on a matrix Step. Run before the matrix expands (an
+/// instance keeps no `when`, and may keep no `allow_failure` at all) and
+/// again on the compiled Step.
+pub(crate) fn validate_allow_failure(step: &StepSpec, diagnostics: &mut Vec<String>) {
+    let Some(allow) = &step.allow_failure else {
+        return;
+    };
+    let at = format!("step `{}`: `allow_failure`", step.id);
+    if let ExitCodes::Codes(codes) = &allow.exit_codes {
+        if codes.is_empty() {
+            diagnostics.push(format!(
+                "{at}: `exit_codes` lists no code; list the codes to allow, or write `any` for \
+                 1 to {MAX_ALLOWED_EXIT_CODE}"
+            ));
+        }
+        for &code in codes {
+            if code == 0 {
+                diagnostics.push(format!(
+                    "{at}: exit code 0 cannot be listed; a Step that exits 0 succeeded"
+                ));
+            } else if code < 0 {
+                diagnostics.push(format!(
+                    "{at}: exit code {code} cannot be listed; an exit code is 1 to 255"
+                ));
+            } else if code > MAX_ALLOWED_EXIT_CODE {
+                diagnostics.push(format!(
+                    "{at}: exit code {code} cannot be listed; a code of 128 or more means a \
+                     signal killed the process (137 is a SIGKILL, 139 a segfault), which is a \
+                     crash, not the Step's verdict"
+                ));
+            }
+        }
+    }
+    if step.is_gate() {
+        diagnostics.push(format!(
+            "{at}: a gate cannot allow its failure; it has no exit code, and a failed gate \
+             fails the Run"
+        ));
+    }
+    if step.deploy {
+        diagnostics.push(format!(
+            "{at}: a `deploy: true` Step cannot allow its failure; a failed deploy must not \
+             leave the Run green"
+        ));
+    }
+    if allow.when.is_some() && step.matrix.is_none() {
+        diagnostics.push(format!(
+            "{at}: `when` chooses which instances of a matrix Step allow their failure, and \
+             this Step has no `matrix`"
+        ));
+    }
 }
 
 /// Validate one step's [`CacheSpec`] (ADR-0065 s1). All diagnostics are

@@ -194,6 +194,7 @@ fn library_spec_with(
             params: &Default::default(),
             declared: &[],
             results,
+            statuses: &Default::default(),
             event: &Default::default(),
         },
     )

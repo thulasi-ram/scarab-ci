@@ -231,6 +231,7 @@ fn a_library_step_renders_the_runs_event_values() {
             params: &BTreeMap::new(),
             declared: &[],
             results: &Results::new(),
+            statuses: &Default::default(),
             event: event.as_object().unwrap(),
         },
     )
@@ -258,6 +259,7 @@ fn launch_with_event(command: &[&str], event: serde_json::Value) -> Result<Vec<S
             params: &BTreeMap::new(),
             declared: &[],
             results: &Results::new(),
+            statuses: &Default::default(),
             event: event.as_object().unwrap(),
         },
     )

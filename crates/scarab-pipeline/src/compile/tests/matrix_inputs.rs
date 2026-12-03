@@ -777,6 +777,7 @@ fn nested_instance_lists_are_namespaced() {
             params: &BTreeMap::new(),
             declared: &[],
             results: &results,
+            statuses: &Default::default(),
             event: &serde_json::Map::new(),
         },
     )

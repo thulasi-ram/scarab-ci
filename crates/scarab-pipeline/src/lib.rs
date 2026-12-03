@@ -43,7 +43,9 @@ mod step;
 mod validate;
 mod when;
 
-pub use render::{preview_image, render, render_inputs, Facts, Rendered, Results, Templates};
+pub use render::{
+    preview_image, render, render_inputs, Facts, Rendered, Results, StepStatuses, Templates,
+};
 pub use scope::{Binding, BoundValue, Guard, InstanceSource, OutputSource, Scope, ScopeInputs};
 
 pub use compile::limits::{
@@ -70,13 +72,13 @@ pub use params::{Interface, OutputSpec, ParamSpec, ParamType};
 pub use scope::ValueSource;
 pub use step::{
     check_gate_outputs, default_profile, is_env_var_name, is_secret_file_name, profile_named,
-    validate_gate_interface, validate_profile_registry, CacheSpec, ForgeToken, HttpReady, Matrix,
-    MatrixDimension, NamedProfile, Needs, OriginEntry, OriginKind, PlacementProfile,
-    PlacementProfiles, PluginGateDef, PluginGateSpec, ReadyProbe, Resources, RetentionProfile,
-    Retry, RetryOn, Sandbox, SecretRef, ServiceSpec, SharedServiceSpec, StepSecurity, StepSpec,
-    When, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE, FORK_RUN_APPROVAL_GATE_KIND,
-    MAX_GATE_OUTPUT_BYTES, MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS, MAX_STEP_TIMEOUT_SECS,
-    RESERVED_SECRET_FILES, SECRETS_DIR,
+    validate_gate_interface, validate_profile_registry, AllowFailure, CacheSpec, ExitCodes,
+    ForgeToken, HttpReady, Matrix, MatrixDimension, NamedProfile, Needs, OriginEntry, OriginKind,
+    PlacementProfile, PlacementProfiles, PluginGateDef, PluginGateSpec, ReadyProbe, Resources,
+    RetentionProfile, Retry, RetryOn, Sandbox, SecretRef, ServiceSpec, SharedServiceSpec,
+    StepSecurity, StepSpec, When, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
+    FORK_RUN_APPROVAL_GATE_KIND, MAX_ALLOWED_EXIT_CODE, MAX_GATE_OUTPUT_BYTES,
+    MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS, MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use validate::checks::secret_env_warnings;
 pub use validate::lint::{lint, script_template_severity, Severity};
