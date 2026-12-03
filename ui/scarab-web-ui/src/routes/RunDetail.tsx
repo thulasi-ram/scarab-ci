@@ -99,6 +99,8 @@ import {
   type RunUrlState,
   statusWord,
   allowedFailuresText,
+  allowedTryOf,
+  failedSteps,
   isAllowedFailure,
   versionStatus,
 } from "../run-page";
@@ -307,6 +309,16 @@ export default function RunDetail() {
   };
 
   const selectedStep = () => stepList().find((s) => s.id === sel()) ?? null;
+  // The selected step's try that its allowed mark is about, in the version in
+  // view: an older version reads the mark from its own replay.
+  const selectedAllowedTry = (): string | null => {
+    const s = selectedStep();
+    if (!s) return null;
+    const tv = takeView();
+    return tv
+      ? allowedTryOf({ status: tv.status[s.id] ?? "pending", allowed_failure: tv.allowed[s.id], lastTry: tv.asOf[s.id] })
+      : allowedTryOf({ ...s, lastTry: s.attempt_list?.[s.attempt_list.length - 1]?.id });
+  };
   const selectedStatus = () => {
     const tv = takeView();
     const s = sel();
@@ -1546,7 +1558,7 @@ export default function RunDetail() {
                           aria-pressed={listFilter() === "failed"}
                           onClick={() => setListFilter("failed")}
                         >
-                          Failed <span class="pv-n">{dagSteps().filter((s) => s.status === "failed").length}</span>
+                          Failed <span class="pv-n">{failedSteps(dagSteps()).length}</span>
                         </button>
                       </span>
                     }
@@ -1622,6 +1634,7 @@ export default function RunDetail() {
                   <StepPane
                     runId={id()}
                     step={selectedStep()}
+                    allowedTry={selectedAllowedTry()}
                     events={visibleEvents()}
                     attempt={selAttempt()}
                     tries={stripTries()}

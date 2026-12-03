@@ -209,6 +209,8 @@ describe("replayTake", () => {
     const ts = deriveTakes(evs);
     const view = replayTake(evs, ts, ts[0]);
     expect(view.allowed).toEqual({ lint: true });
+    // The header marks this version's last try of lint, not the live one.
+    expect(view.asOf.lint).toBe("a1");
     // The latest take's new try of lint has no verdict yet: no mark.
     expect(replayTake(evs, ts, ts[1]).allowed).toEqual({});
     const rows = versionRows(evs, ts, [{ status: "running" }, { status: "failed" }], null, 1000);

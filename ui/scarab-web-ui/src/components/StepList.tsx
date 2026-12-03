@@ -12,6 +12,7 @@ import { createMemo, For, Show } from "solid-js";
 import type { DagService, DagStep } from "./Dag";
 import {
   compactDuration,
+  failedSteps,
   matrixHeading,
   segmentByMatrix,
   statusGlyph,
@@ -54,7 +55,7 @@ export default function StepList(props: {
   carriedFrom?: (id: string) => number | null;
 }) {
   const filter = () => props.filter ?? "all";
-  const shown = () => (filter() === "failed" ? props.steps.filter((s) => s.status === "failed") : props.steps);
+  const shown = () => (filter() === "failed" ? failedSteps(props.steps) : props.steps);
   // Rows are keyed by id, never by object: the page rebuilds every step object
   // each second (the clock tick), and a row keyed by object would be re-created
   // and lose focus. A segment that did not change keeps its identity.
@@ -111,7 +112,7 @@ export default function StepList(props: {
       </Show>
       <For
         each={segments()}
-        fallback={<p class="empty slist-empty">No step failed in this version.</p>}
+        fallback={<p class="empty slist-empty">No step failed the Run in this version.</p>}
       >
         {(seg) => (
           <>

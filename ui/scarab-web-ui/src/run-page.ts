@@ -227,6 +227,20 @@ function failsRun(s: StepLike): boolean {
   return s.status === "failed" && !isAllowedFailure(s);
 }
 
+/** The steps the List view's "Failed" filter shows and counts: those that
+ * fail the Run, as the summary line counts them. An allowed failure is left
+ * out; the All view shows it as "Failed (allowed)". */
+export function failedSteps<T extends { status: string; allowedFailure?: boolean }>(steps: T[]): T[] {
+  return steps.filter((s) => failsRun({ id: "", status: s.status, allowed_failure: s.allowedFailure }));
+}
+
+/** The try a step's allowed mark is about, in the version in view: its last
+ * try there, when the step is an allowed failure in that version; else null.
+ * The step header says "Failed (allowed)" for this try only. */
+export function allowedTryOf(s: { status: string; allowed_failure?: boolean | null; lastTry?: string | null }): string | null {
+  return isAllowedFailure(s) ? (s.lastTry ?? null) : null;
+}
+
 /**
  * The failed steps whose prerequisites all passed: where a failure started,
  * as opposed to a step that failed because something before it did. An

@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import {
   aboutDuration,
   allowedFailuresText,
+  allowedTryOf,
+  failedSteps,
   clampRunUrl,
   columnNodeWidth,
   compactDuration,
@@ -557,5 +559,31 @@ describe("versionStatus", () => {
     expect(versionStatus([st("succeeded"), st("superseded")], "x")).toBe("superseded");
     expect(versionStatus([st("succeeded"), st("running")], "x")).toBe("x");
     expect(versionStatus([], "x")).toBe("x");
+  });
+});
+
+// Regression: the List view's "Failed N" counted allowed failures on a green
+// Run.
+describe("failedSteps", () => {
+  it("keeps only the failures that fail the Run", () => {
+    const steps = [
+      { id: "lint", status: "failed", allowedFailure: true },
+      { id: "test", status: "failed", allowedFailure: false },
+      { id: "build", status: "failed" },
+      { id: "clone", status: "succeeded" },
+    ];
+    expect(failedSteps(steps).map((s) => s.id)).toEqual(["test", "build"]);
+    expect(failedSteps([{ id: "lint", status: "failed", allowedFailure: true }])).toEqual([]);
+  });
+});
+
+// Regression: the step header read the mark from the live step, so an older
+// version whose step ran again later lost "(allowed)".
+describe("allowedTryOf", () => {
+  it("is the last try in the version in view, only for an allowed failure there", () => {
+    expect(allowedTryOf({ status: "failed", allowed_failure: true, lastTry: "a1" })).toBe("a1");
+    expect(allowedTryOf({ status: "running", allowed_failure: true, lastTry: "a2" })).toBeNull();
+    expect(allowedTryOf({ status: "failed", allowed_failure: false, lastTry: "a1" })).toBeNull();
+    expect(allowedTryOf({ status: "failed", allowed_failure: true })).toBeNull();
   });
 });

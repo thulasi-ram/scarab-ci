@@ -50,7 +50,7 @@ import {
   causeText,
 } from "../attempts";
 import { heldBeforeStart } from "../events";
-import { isAllowedFailure, notLatestNote, tryLine, statusWord, stepName, tryStatusWords } from "../run-page";
+import { notLatestNote, tryLine, statusWord, stepName, tryStatusWords } from "../run-page";
 import { levelOf, logBodyState } from "../logs";
 import {
   addMarker,
@@ -156,6 +156,9 @@ function ResultRow(props: { name: string; expr: string; type: string; value: unk
 export default function StepPane(props: {
   runId: string;
   step: StepStatus | null;
+  /** The try the step's allowed mark is about in the version in view
+   * (run-page `allowedTryOf`); its header says "Failed (allowed)". */
+  allowedTry?: string | null;
   /** Full event log — the attempt-cause and re-adoption source. */
   events: RunEvent[];
   /** The try scoping every tab — chosen in the header filmstrip; null = latest. */
@@ -378,18 +381,11 @@ export default function StepPane(props: {
   };
   // The held condition applies only while it holds the selected try.
   const heldHere = () => (props.held && props.held.attempt === selTry()?.id ? props.held : null);
-  // The step's failure was allowed, and `id` is its last try: the one the
-  // mark is about.
-  const allowedTry = (id: string): boolean => {
-    const s = props.step;
-    if (!s || !isAllowedFailure(s)) return false;
-    return s.attempt_list?.[s.attempt_list.length - 1]?.id === id;
-  };
   // What the selected try did; with no try in this version, the step's own
   // status (pending, waiting) or that it was reused from an earlier version.
   const status = () => {
     const t = selTry();
-    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null, allowedTry(t.id));
+    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null, props.allowedTry === t.id);
     if (carried()) return { text: "○ Not run in this version", tone: "muted" };
     return { text: `○ ${statusWord(props.step?.status ?? "")}`, tone: "muted" };
   };
