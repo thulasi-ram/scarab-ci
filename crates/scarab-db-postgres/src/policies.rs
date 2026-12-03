@@ -57,6 +57,11 @@ const POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_has
      CASE WHEN source_hash = content_hash THEN source END AS source, deleted, created_at, \
      updated_at";
 
+/// [`POLICY_COLUMNS`] without the YAML source, for the Policies an
+/// evaluation reads: it never shows the text, which can be 64 KiB each.
+const EVALUATED_POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_hash, \
+     NULL::text AS source, deleted, created_at, updated_at";
+
 /// A `policies` row back into the domain. A body this binary cannot read is
 /// reported, never defaulted.
 fn policy_from_row(r: &PgRow) -> Result<StoredPolicy, PolicyStoreError> {
@@ -397,7 +402,7 @@ impl PolicyStore for PostgresDb {
         checkpoint: Checkpoint,
     ) -> Result<Vec<StoredPolicy>, PolicyStoreError> {
         let rows = sqlx::query(&format!(
-            "SELECT {POLICY_COLUMNS} FROM policies \
+            "SELECT {EVALUATED_POLICY_COLUMNS} FROM policies \
              WHERE org = $1 AND checkpoint = $2 AND NOT deleted \
                AND (project IS NULL OR project = $3) \
              ORDER BY project IS NOT NULL, name COLLATE \"C\""

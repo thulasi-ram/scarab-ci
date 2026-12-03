@@ -302,7 +302,8 @@ pub trait PolicyStore: Send + Sync {
     /// The live Policies at `checkpoint` that a consultation in `project` of
     /// `org` evaluates: the org's own, and `project`'s when given. Org
     /// Policies first, then by name, compared bytewise (not by a database
-    /// collation).
+    /// collation). A store may leave out each Policy's `source`, which an
+    /// evaluation does not read.
     async fn effective(
         &self,
         org: &str,
