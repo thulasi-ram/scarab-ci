@@ -1304,17 +1304,19 @@ stored. The library’s check is the last one.</p>
 <div class="sl-heading-wrapper level-h4"><h4 id="the-user-id-limit">The user id limit</h4><a class="sl-anchor-link" href="#the-user-id-limit"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “The user id limit”</span></a></div>
 <p>Inside a Pod with its own user namespace the kubelet maps 65536 ids, 0 to 65535: the kubelet’s
 default, which its <code dir="auto">userNamespaces.idsPerPod</code> setting can raise. The image’s <code dir="auto">/etc/subuid</code>
-(<code dir="auto">user:100000:65536</code>) lies outside them. So Scarab mounts <code dir="auto">user:1001:64535</code> over the build
-container’s <code dir="auto">/etc/subuid</code> and <code dir="auto">/etc/subgid</code>, read from a Pod annotation
-(<code dir="auto">scarab.io/buildkit-subid</code>) through a downward API volume. It creates no other object for this
-and needs no more RBAC. The line is the same with a larger <code dir="auto">idsPerPod</code>.</p>
-<p>That range limits the ids a build can use, whichever build library commit the org runs, as
-Scarab mounts the file. Inside BuildKit, uids and gids run from 0 to 64535. A base image with
-files owned by a higher id, such as 65532 (<code dir="auto">nonroot</code> in distroless and Chainguard images) or
-65534 (<code dir="auto">nobody</code>), is expected to fail to unpack, and a <code dir="auto">COPY --chown</code> or a <code dir="auto">RUN chown</code> to such an
-id is expected to fail. We have not measured this yet: an EKS probe of these cases is pending, and
-the default stays <code dir="auto">false</code> until it has run. With the sandbox off, BuildKit uses the image’s own
-<code dir="auto">/etc/subuid</code>, as in 0.11.1.</p>
+(<code dir="auto">user:100000:65536</code>) lies outside them. So Scarab mounts two ranges, <code dir="auto">1000:1:999</code> and
+<code dir="auto">1000:1001:64535</code>, over the build container’s <code dir="auto">/etc/subuid</code> and <code dir="auto">/etc/subgid</code>, read from a Pod
+annotation (<code dir="auto">scarab.io/buildkit-subid</code>) through a downward API volume. It creates no other
+object for this and needs no more RBAC. The ranges are the same with a larger <code dir="auto">idsPerPod</code>.</p>
+<p>The ranges limit the ids a build can use, whichever build library commit the org runs, as
+Scarab mounts the file. Inside BuildKit, uids and gids run from 0 to 65534: Pod ids 1 to 999
+become BuildKit’s 1 to 999, and Pod ids 1001 to 65535 become BuildKit’s 1000 to 65534. So
+65532 (<code dir="auto">nonroot</code> in distroless and Chainguard images) and 65534 (<code dir="auto">nobody</code>) have a mapping, and a
+file owned by 65535 is expected to fail to unpack. Measured on EKS 1.35: with the single range
+<code dir="auto">user:1001:64535</code> of 0.11.2, a <code dir="auto">COPY --chown=65534:65534</code> failed with <code dir="auto">lchown: invalid argument</code>;
+with the two ranges it built, and a <code dir="auto">RUN chown</code> to 65532 and 65534 worked. Unpacking a base image
+whose files are owned by those ids was not part of the measurement. With
+the sandbox off, BuildKit uses the image’s own <code dir="auto">/etc/subuid</code>, as in 0.11.1.</p>
 <p>Pod Security: the step namespace needs the <code dir="auto">privileged</code> level for build steps, as before.
 <code dir="auto">restricted</code> refuses <code dir="auto">procMount: Unmasked</code>, and <code dir="auto">baseline</code> admits it only with the default
 seccomp profile and no AppArmor override, under which rootlesskit cannot start. Build steps

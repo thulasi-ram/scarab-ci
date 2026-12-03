@@ -964,9 +964,8 @@ Pods can turn on BuildKit’s process sandbox (off by default,
 <a href="/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces">Build steps and user namespaces</a>).
 The build step’s Pod then runs in its own user namespace and the build container gets an
 unmasked <code dir="auto">/proc</code>, so BuildKit runs each <code dir="auto">RUN</code> in its own PID namespace and <code dir="auto">/proc</code>, where it
-cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 64535, so a base image
-with files owned by a higher id (65532, 65534) is expected to fail to unpack (not measured
-yet). Scarab tells the
+cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 65534, so only a base
+image with files owned by 65535 is expected to fail to unpack. Scarab tells the
 build step which Pod it is in with <code dir="auto">SCARAB_BUILDKIT_PROCESS_SANDBOX</code>, which no Pipeline,
 library or <code dir="auto">k8s_overlay</code> may set. The build library uses the sandbox from the commit that reads that variable
 on; an earlier commit keeps BuildKit’s process sandbox off. Only a step from an installed library whose source
