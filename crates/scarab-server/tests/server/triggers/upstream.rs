@@ -534,3 +534,60 @@ steps:
     );
     assert_eq!(w.runs_of("noisy").await.len(), 1);
 }
+
+#[tokio::test]
+async fn a_follow_up_event_lists_the_allowed_failures_of_the_generation_it_follows() {
+    // `lint` fails with an allowed exit code, and before the follow-ups are
+    // drained a Rerun of `lint` succeeds. The first ending is old news; the
+    // second one's event lists no allowed failure, since `lint` passed.
+    const CI_LINT: &str = r#"
+on:
+  push: {}
+steps:
+  - id: lint
+    image: busybox
+    command: ["true"]
+    allow_failure: { exit_codes: [1] }
+"#;
+    const CLEAN: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "size(event.allowed_failures) == 0" }
+steps:
+  - { id: ship, image: busybox, command: ["true"] }
+"#;
+    const NOISY: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "'lint' in event.allowed_failures" }
+steps:
+  - { id: report, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", CI_LINT),
+        (".scarab/clean.yaml", CLEAN),
+        (".scarab/noisy.yaml", NOISY),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], failed()).await;
+    scarab_engine::rerun_step(
+        &w.db,
+        &w.clock,
+        &runs[0],
+        &scarab_engine::StepId("lint".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    w.finish(&runs[0], ExecState::Succeeded).await;
+    assert_eq!(
+        w.db.run_status(&runs[0]).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+
+    w.drain().await;
+    assert!(
+        w.runs_of("noisy").await.is_empty(),
+        "the allowed failure belongs to the reopened generation"
+    );
+    assert_eq!(w.runs_of("clean").await.len(), 1);
+}
