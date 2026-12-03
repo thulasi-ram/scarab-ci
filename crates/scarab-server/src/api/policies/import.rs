@@ -1,0 +1,240 @@
+//! Planning an import of org Policies from one YAML file: each document is
+//! parsed and checked, and matched by name against the org's live
+//! Policies, so the editor can show what saving each would do. Nothing is
+//! saved: the editor applies the plan through create and update.
+
+use std::collections::BTreeMap;
+
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::Json;
+use scarab_identity::Action;
+use scarab_policy::ir::{check_policy, Level};
+use scarab_policy::policy::{Mode, Policy};
+use scarab_policy::store::StoredPolicy;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+
+use crate::auth::authorize_scoped;
+use crate::base::error::ApiError;
+use crate::base::orgs::rbac_scope;
+use crate::state::AppState;
+
+use super::check::{diagnostic_dto, PolicyDiagnosticDto};
+use super::yaml::{
+    parse_policy_yaml, split_documents, Document, MAX_IMPORT_DOCUMENTS, MAX_IMPORT_YAML,
+};
+use super::{blocking, org_scope, store, store_api_error};
+
+/// `POST …/policies/import/plan`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyImportPlanRequest {
+    /// The file: one or more Policies, each its own YAML document, cut at
+    /// lines that start with `---`. At most 256 KiB and 256 documents.
+    pub yaml: String,
+}
+
+/// What importing the file would do, one row per document, in file order.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PolicyImportPlanDto {
+    pub documents: Vec<PolicyImportRowDto>,
+}
+
+/// One document of the file.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PolicyImportRowDto {
+    /// 0-based position among the file's documents.
+    pub index: usize,
+    /// 1-based line of the file where the document's text starts.
+    pub line: usize,
+    /// `new` (no live org Policy has its name), `unchanged` (one has, with
+    /// the same Policy and the same YAML), `changed` (one has, and differs),
+    /// or `error` (it cannot be saved as it is: see `diagnostics`).
+    pub status: String,
+    /// The Policy's `name`, when the document is a Policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `enforce` or `audit`; a document with no `mode` is `enforce`.
+    /// Absent when the document is not a Policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Errors first, then warnings, as `…/policies/check` answers them.
+    pub diagnostics: Vec<PolicyDiagnosticDto>,
+    /// The live org Policy with this name, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<PolicyImportExistingDto>,
+    /// The document as `POST …/policies` takes it as JSON, when it is a
+    /// Policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub policy: Option<Value>,
+    /// The document's own text, comments included, without the `---`
+    /// lines: what to send as `yaml` to create or update it.
+    pub yaml: String,
+}
+
+/// The live org Policy an imported document has the name of.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PolicyImportExistingDto {
+    pub id: String,
+    /// Send as `expected_version` to update it.
+    pub version: u64,
+    /// `enforce` or `audit`. Changing an enforced Policy needs a step-up.
+    pub mode: String,
+}
+
+fn mode_str(m: Mode) -> String {
+    match m {
+        Mode::Enforce => "enforce",
+        Mode::Audit => "audit",
+    }
+    .to_string()
+}
+
+/// Read a YAML file of org Policies and say, for each document, whether
+/// saving it would add a Policy, change one, change nothing, or fail, with
+/// the same diagnostics `…/policies/check` gives. Documents are matched to
+/// the org's live Policies by name; two documents with one name are both
+/// errors. Saves nothing. Needs Administer on the org.
+#[utoipa::path(
+    post,
+    path = "/v1/orgs/{org}/policies/import/plan",
+    params(("org" = String, Path, description = "org")),
+    request_body = PolicyImportPlanRequest,
+    summary = "Plan an import of org Policies from YAML",
+    responses(
+        (status = 200, body = PolicyImportPlanDto),
+        (status = 400, description = "`yaml` over 256 KiB, or more than 256 documents"),
+        (status = 403, description = "not an org admin"),
+        (status = 404, description = "policies not configured")
+    )
+)]
+pub(crate) async fn plan_org_policy_import(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(body): Json<PolicyImportPlanRequest>,
+) -> Result<Json<PolicyImportPlanDto>, ApiError> {
+    authorize_scoped(
+        &st,
+        &headers,
+        Action::Administer,
+        Some(&rbac_scope(&org, None)),
+    )
+    .await?;
+    if body.yaml.len() > MAX_IMPORT_YAML {
+        return Err(ApiError::BadRequest(format!(
+            "`yaml` is at most {MAX_IMPORT_YAML} bytes; this one is {}",
+            body.yaml.len()
+        )));
+    }
+    let live = store(&st)?
+        .list(&org_scope(&org))
+        .await
+        .map_err(store_api_error)?;
+    let rows = blocking(move || plan(&body.yaml, &live)).await??;
+    Ok(Json(PolicyImportPlanDto { documents: rows }))
+}
+
+/// The plan for `file` against the org's `live` Policies.
+fn plan(file: &str, live: &[StoredPolicy]) -> Result<Vec<PolicyImportRowDto>, ApiError> {
+    let documents = split_documents(file);
+    if documents.len() > MAX_IMPORT_DOCUMENTS {
+        return Err(ApiError::BadRequest(format!(
+            "the file holds {} documents; an import reads at most {MAX_IMPORT_DOCUMENTS}",
+            documents.len()
+        )));
+    }
+    let by_name: BTreeMap<&str, &StoredPolicy> =
+        live.iter().map(|p| (p.name.as_str(), p)).collect();
+    let mut rows: Vec<PolicyImportRowDto> = documents
+        .into_iter()
+        .enumerate()
+        .map(|(index, doc)| row(index, doc, &by_name))
+        .collect();
+
+    // A name two documents share: saving both would make the second
+    // overwrite the first, so neither is saved.
+    let mut seen: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for r in &rows {
+        if let Some(n) = &r.name {
+            seen.entry(n.clone()).or_default().push(r.index);
+        }
+    }
+    for (name, at) in seen.into_iter().filter(|(_, at)| at.len() > 1) {
+        let shown: Vec<String> = at.iter().map(|i| (i + 1).to_string()).collect();
+        for &i in &at {
+            let r = &mut rows[i];
+            r.status = "error".into();
+            r.diagnostics.insert(
+                0,
+                PolicyDiagnosticDto {
+                    at: "name".into(),
+                    ..PolicyDiagnosticDto::not_a_policy(format!(
+                        "documents {} of this file are all named `{name}`; give each its own \
+                         name",
+                        shown.join(", ")
+                    ))
+                },
+            );
+        }
+    }
+    Ok(rows)
+}
+
+/// One document's row, before names are compared across the file.
+fn row(index: usize, doc: Document, live: &BTreeMap<&str, &StoredPolicy>) -> PolicyImportRowDto {
+    let mut out = PolicyImportRowDto {
+        index,
+        line: doc.line,
+        status: "error".into(),
+        name: None,
+        mode: None,
+        diagnostics: Vec::new(),
+        existing: None,
+        policy: None,
+        yaml: String::new(),
+    };
+    let parsed = parse_policy_yaml(&doc.text)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| Policy::from_json(raw).map_err(|e| format!("invalid Policy: {e}")));
+    out.yaml = doc.text;
+    let policy = match parsed {
+        Ok(p) => p,
+        Err(message) => {
+            out.diagnostics
+                .push(PolicyDiagnosticDto::not_a_policy(message));
+            return out;
+        }
+    };
+    out.name = Some(policy.name.clone());
+    out.mode = Some(mode_str(policy.mode));
+    out.policy = serde_json::to_value(&policy).ok();
+    let existing = live.get(policy.name.as_str()).copied();
+    out.existing = existing.map(|p| PolicyImportExistingDto {
+        id: p.id.clone(),
+        version: p.version,
+        mode: mode_str(p.body.mode),
+    });
+
+    let checked = check_policy(&policy, Level::Org);
+    out.diagnostics
+        .extend(checked.errors.iter().map(|d| diagnostic_dto("error", d)));
+    out.diagnostics
+        .extend(checked.warnings().map(|d| diagnostic_dto("warning", d)));
+    out.status = if !checked.errors.is_empty() {
+        "error"
+    } else {
+        match existing {
+            None => "new",
+            Some(p) if p.body == policy && p.source.as_deref() == Some(out.yaml.as_str()) => {
+                "unchanged"
+            }
+            Some(_) => "changed",
+        }
+    }
+    .to_string();
+    out
+}

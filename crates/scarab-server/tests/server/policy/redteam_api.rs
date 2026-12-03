@@ -194,6 +194,8 @@ async fn redteam_api_creates_racing_at_the_cap() {
                 author: "amy".into(),
                 reason: String::new(),
                 at: 1,
+                source: None,
+                step_up_ref: None,
             })
             .await
             .unwrap();
@@ -244,6 +246,8 @@ async fn redteam_api_postgres_compare_and_set_under_a_race() {
             author: "a".into(),
             reason: "r".into(),
             at: 1,
+            source: None,
+            step_up_ref: None,
         })
         .await
         .unwrap();
@@ -252,12 +256,12 @@ async fn redteam_api_postgres_compare_and_set_under_a_race() {
             let (p1, p2) = (pg.clone(), pg.clone());
             let (i1, i2) = (id.clone(), id.clone());
             let (b1, c1, c2) = (body.clone(), change.clone(), change.clone());
-            let t1 = tokio::spawn(async move { p1.update(&i1, 1, &b1, &c1).await });
+            let t1 = tokio::spawn(async move { p1.update(&i1, 1, &b1, None, &c1).await });
             let t2 = tokio::spawn(async move {
                 if round % 2 == 0 {
                     p2.delete(&i2, 1, &c2).await
                 } else {
-                    p2.update(&i2, 1, &body, &c2).await
+                    p2.update(&i2, 1, &body, None, &c2).await
                 }
             });
             (t1.await.unwrap(), t2.await.unwrap())
@@ -293,9 +297,10 @@ impl PolicyStore for NoRecord {
         a: &str,
         b: u64,
         c: &Policy,
+        s: Option<&str>,
         d: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
-        self.0.update(a, b, c, d).await
+        self.0.update(a, b, c, s, d).await
     }
     async fn delete(
         &self,
@@ -358,6 +363,8 @@ async fn redteam_api_a_failed_decision_write_after_an_allow_creates_no_run() {
             author: "a".into(),
             reason: "r".into(),
             at: 1,
+            source: None,
+            step_up_ref: None,
         })
         .await
         .unwrap();
@@ -388,6 +395,8 @@ async fn redteam_api_the_same_push_twice_records_one_decision_per_run() {
             author: "a".into(),
             reason: "r".into(),
             at: 1,
+            source: None,
+            step_up_ref: None,
         })
         .await
         .unwrap();
@@ -495,6 +504,8 @@ async fn a_linked_webhook_actor_is_the_run_create_principal() {
             author: "a".into(),
             reason: "r".into(),
             at: 1,
+            source: None,
+            step_up_ref: None,
         })
         .await
         .unwrap();
@@ -566,10 +577,10 @@ async fn a_linked_webhook_actor_is_the_run_create_principal() {
     assert_eq!(d[0].decision.input["trigger"]["principal"], json!(null));
 }
 
-/// Saving an enforced Policy unchanged needs no step-up; saving an earlier
-/// version's body back ("restore") does.
+/// Saving an enforced Policy unchanged is a 409 that asks for no step-up;
+/// saving an earlier version's body back ("restore") needs one.
 #[tokio::test]
-async fn redteam_api_resave_identical_is_exempt_and_restore_is_not() {
+async fn redteam_api_resave_identical_is_refused_and_restore_needs_a_step_up() {
     let (h, policies) = with_policies();
     let (s, mut soft) = admin(&h).await;
     let created = create(&h, &s, "/v1/orgs/acme/policies", enforced_policy("e", "a")).await;
@@ -580,12 +591,13 @@ async fn redteam_api_resave_identical_is_exempt_and_restore_is_not() {
     let (st, b) = h
         .cookie("PUT", &uri, put(enforced_policy("e", "a"), 1), &s)
         .await;
-    assert_eq!(st, StatusCode::OK, "{b}");
-    let v = b["version"].as_u64().unwrap();
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert!(b.to_string().contains("nothing changed"), "{b}");
+    assert!(h.events_of("step_up.refused").is_empty());
 
     h.open_window(&s, &mut soft).await;
     let (st, b) = h
-        .cookie("PUT", &uri, put(enforced_policy("e", "b"), v), &s)
+        .cookie("PUT", &uri, put(enforced_policy("e", "b"), 1), &s)
         .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     let v = b["version"].as_u64().unwrap();
@@ -631,6 +643,8 @@ async fn redteam_api_cross_org_ids_and_role_boundaries() {
             author: "x".into(),
             reason: String::new(),
             at: 1,
+            source: None,
+            step_up_ref: None,
         })
         .await
         .unwrap();

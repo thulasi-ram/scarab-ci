@@ -18,6 +18,7 @@ use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
 use crate::api::policies::blocking;
+use crate::api::policies::yaml::{parse_policy_yaml, YamlRefusal, MAX_POLICY_YAML};
 
 /// `POST …/policies/check`: name exactly one of `policy` and `yaml`.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -28,13 +29,11 @@ pub struct PolicyCheckRequest {
     #[schema(value_type = Option<Object>)]
     pub policy: Option<Value>,
     /// The draft as YAML, such as a `kind: policy` file pasted into the
-    /// editor. At most 64 KiB.
+    /// editor. At most 64 KiB, one document, with no anchors, aliases,
+    /// duplicate keys or tags.
     #[serde(default)]
     pub yaml: Option<String>,
 }
-
-/// The longest `yaml` a check reads, in bytes.
-pub const MAX_POLICY_YAML: usize = 64 * 1024;
 
 /// What checking a draft found. Nothing is saved.
 #[derive(Debug, Serialize, ToSchema)]
@@ -69,7 +68,24 @@ pub struct PolicyDiagnosticDto {
     pub message: String,
 }
 
-fn diagnostic_dto(severity: &str, d: &scarab_policy::check::Diagnostic) -> PolicyDiagnosticDto {
+impl PolicyDiagnosticDto {
+    /// The one error about a body that is not a Policy: not at any path.
+    pub(super) fn not_a_policy(message: String) -> Self {
+        PolicyDiagnosticDto {
+            severity: "error".into(),
+            at: String::new(),
+            line: 0,
+            column: 0,
+            expr: String::new(),
+            message,
+        }
+    }
+}
+
+pub(super) fn diagnostic_dto(
+    severity: &str,
+    d: &scarab_policy::check::Diagnostic,
+) -> PolicyDiagnosticDto {
     PolicyDiagnosticDto {
         severity: severity.to_string(),
         at: d.at.clone(),
@@ -143,14 +159,7 @@ pub(crate) async fn check_org_policy(
         Json(PolicyCheckResponse {
             ok: false,
             policy: None,
-            diagnostics: vec![PolicyDiagnosticDto {
-                severity: "error".into(),
-                at: String::new(),
-                line: 0,
-                column: 0,
-                expr: String::new(),
-                message,
-            }],
+            diagnostics: vec![PolicyDiagnosticDto::not_a_policy(message)],
             rules: Vec::new(),
         })
     };
@@ -162,9 +171,10 @@ pub(crate) async fn check_org_policy(
                 y.len()
             )))
         }
-        (None, Some(y)) => match serde_yaml::from_str::<Value>(&y) {
+        (None, Some(y)) => match blocking(move || parse_policy_yaml(&y)).await? {
             Ok(v) => v,
-            Err(e) => return Ok(not_a_policy(format!("the YAML does not parse: {e}"))),
+            Err(e @ YamlRefusal::TooLarge(_)) => return Err(ApiError::BadRequest(e.to_string())),
+            Err(YamlRefusal::Invalid(m)) => return Ok(not_a_policy(m)),
         },
         _ => {
             return Err(ApiError::BadRequest(

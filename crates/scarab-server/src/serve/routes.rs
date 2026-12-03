@@ -761,6 +761,11 @@ fn route_list(routes: Routes) -> Routes {
             pol::check::check_org_policy,
         )
         .post(
+            "/v1/orgs/{org}/policies/import/plan",
+            &ops::POLICY_IMPORT_PLAN,
+            pol::import::plan_org_policy_import,
+        )
+        .post(
             "/v1/orgs/{org}/policy-test",
             &ops::POLICY_TEST,
             pol::dry_run::policy_test,
