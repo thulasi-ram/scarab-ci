@@ -3749,9 +3749,11 @@ export interface components {
             /** @description Why, recorded on the PolicyVersion. At most 2,000 bytes. */
             reason?: string | null;
             /**
-             * @description The authored Policy as YAML, stored as sent so its comments come
-             *     back. At most 64 KiB, one document, with no anchors, aliases,
-             *     duplicate keys or tags.
+             * @description The authored Policy as YAML, stored as sent (less a leading byte
+             *     order mark) so its comments come back. At most 64 KiB and one
+             *     document. Refused: anchors, aliases, tags, directives, duplicate
+             *     keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029 and
+             *     U+0085 (line breaks to YAML that editors do not show).
              */
             yaml?: string | null;
         };
@@ -5634,8 +5636,10 @@ export interface components {
             policy?: Record<string, never> | null;
             /**
              * @description The draft as YAML, such as a `kind: policy` file pasted into the
-             *     editor. At most 64 KiB, one document, with no anchors, aliases,
-             *     duplicate keys or tags.
+             *     editor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and
+             *     one document; anchors, aliases, tags, directives, duplicate keys,
+             *     nesting deeper than 64 levels, NUL, U+2028, U+2029 and U+0085 are
+             *     refused.
              */
             yaml?: string | null;
         };
@@ -5784,8 +5788,8 @@ export interface components {
              */
             version: number;
             /**
-             * @description The YAML the Policy was saved from, comments included, exactly as
-             *     sent. Absent when it was saved as JSON.
+             * @description The YAML the Policy was saved from, comments included, as sent less
+             *     a leading byte order mark. Absent when it was saved as JSON.
              */
             yaml?: string | null;
         };
@@ -5843,7 +5847,10 @@ export interface components {
         PolicyImportPlanRequest: {
             /**
              * @description The file: one or more Policies, each its own YAML document, cut at
-             *     lines that start with `---`. At most 256 KiB and 256 documents.
+             *     lines that start with `---`. At most 256 KiB and 256 documents, and
+             *     none of U+2028, U+2029 and U+0085 (line breaks to YAML that editors
+             *     do not show, so a line read as a comment could hold a key). One
+             *     leading byte order mark is dropped.
              */
             yaml: string;
         };
@@ -11989,7 +11996,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyImportPlanDto"];
                 };
             };
-            /** @description `yaml` over 256 KiB, or more than 256 documents */
+            /** @description `yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029 or U+0085 */
             400: {
                 headers: {
                     [name: string]: unknown;

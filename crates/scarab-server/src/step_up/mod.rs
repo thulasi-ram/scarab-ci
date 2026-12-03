@@ -942,7 +942,7 @@ pub(crate) async fn require(
             // …unless it could never execute the operation: then a plain
             // refusal, and no request for its human.
             if let Err(why) = requests::requestable(op, p) {
-                return refuse_unrequestable(op, p, mode, why).await;
+                return refuse_unrequestable(op, p, &summary.target, mode, why).await;
             }
             let r = refusal(MSG_MACHINE, mode.as_str());
             return requests::raise(op, p, summary, requester, r).await;
@@ -1052,15 +1052,17 @@ pub(crate) async fn refuse_with<T>(
 
 /// A machine caller's operation it could never execute (ADR-0073 §6): no
 /// request is raised; the refusal is recorded (best-effort) and answered as
-/// a plain 403 naming why.
+/// a plain 403 naming why. `target` is the summary's, with what the
+/// handler named ([`GuardCtx::name_target`]).
 async fn refuse_unrequestable<T>(
     op: &'static Op,
     p: &Prepared,
+    target: &str,
     mode: Mode,
     why: requests::Unrequestable,
 ) -> Result<T, ApiError> {
     let now = p.clock.now().await.0;
-    let ev = p.refused_event(op, &p.summary.target, mode.as_str(), why.code(), now);
+    let ev = p.refused_event(op, target, mode.as_str(), why.code(), now);
     p.svc.record_refusal(ev).await;
     Err(ApiError::Ceremony {
         status: axum::http::StatusCode::FORBIDDEN,

@@ -130,8 +130,8 @@ pub struct PolicyDto {
     pub policy: Policy,
     /// SHA-256 of the Policy's canonical JSON.
     pub content_hash: String,
-    /// The YAML the Policy was saved from, comments included, exactly as
-    /// sent. Absent when it was saved as JSON.
+    /// The YAML the Policy was saved from, comments included, as sent less
+    /// a leading byte order mark. Absent when it was saved as JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yaml: Option<String>,
     pub created_at: i64,
@@ -209,9 +209,11 @@ pub struct CreatePolicyRequest {
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub policy: Option<Value>,
-    /// The authored Policy as YAML, stored as sent so its comments come
-    /// back. At most 64 KiB, one document, with no anchors, aliases,
-    /// duplicate keys or tags.
+    /// The authored Policy as YAML, stored as sent (less a leading byte
+    /// order mark) so its comments come back. At most 64 KiB and one
+    /// document. Refused: anchors, aliases, tags, directives, duplicate
+    /// keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029 and
+    /// U+0085 (line breaks to YAML that editors do not show).
     #[serde(default)]
     pub yaml: Option<String>,
     /// Why, recorded on the PolicyVersion. At most 2,000 bytes.

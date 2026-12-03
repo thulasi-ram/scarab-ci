@@ -730,6 +730,16 @@ async fn a_grant_from_yaml_needs_a_step_up_that_names_the_policy_and_its_plugins
         targets.contains(&Some("acme/web/allow".into())),
         "{targets:?}"
     );
+    let completed: Vec<Option<String>> = h
+        .events("op.completed")
+        .await
+        .into_iter()
+        .map(|e| e.target)
+        .collect();
+    assert!(
+        completed.contains(&Some("acme/web/allow".into())),
+        "{completed:?}"
+    );
 
     // Adding a plugin to the enforced list: what is confirmed names the
     // list it leaves, not only that an enforced Policy changed.

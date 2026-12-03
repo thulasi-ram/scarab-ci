@@ -5589,7 +5589,7 @@
             }
           },
           "400": {
-            "description": "`yaml` over 256 KiB, or more than 256 documents"
+            "description": "`yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029 or U+0085"
           },
           "403": {
             "description": "not an org admin"
@@ -11715,7 +11715,7 @@
               "string",
               "null"
             ],
-            "description": "The authored Policy as YAML, stored as sent so its comments come\nback. At most 64 KiB, one document, with no anchors, aliases,\nduplicate keys or tags."
+            "description": "The authored Policy as YAML, stored as sent (less a leading byte\norder mark) so its comments come back. At most 64 KiB and one\ndocument. Refused: anchors, aliases, tags, directives, duplicate\nkeys, nesting deeper than 64 levels, NUL, and U+2028, U+2029 and\nU+0085 (line breaks to YAML that editors do not show)."
           }
         },
         "additionalProperties": false
@@ -15361,7 +15361,7 @@
               "string",
               "null"
             ],
-            "description": "The draft as YAML, such as a `kind: policy` file pasted into the\neditor. At most 64 KiB, one document, with no anchors, aliases,\nduplicate keys or tags."
+            "description": "The draft as YAML, such as a `kind: policy` file pasted into the\neditor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and\none document; anchors, aliases, tags, directives, duplicate keys,\nnesting deeper than 64 levels, NUL, U+2028, U+2029 and U+0085 are\nrefused."
           }
         },
         "additionalProperties": false
@@ -15685,7 +15685,7 @@
               "string",
               "null"
             ],
-            "description": "The YAML the Policy was saved from, comments included, exactly as\nsent. Absent when it was saved as JSON."
+            "description": "The YAML the Policy was saved from, comments included, as sent less\na leading byte order mark. Absent when it was saved as JSON."
           }
         }
       },
@@ -15807,7 +15807,7 @@
         "properties": {
           "yaml": {
             "type": "string",
-            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents."
+            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents, and\nnone of U+2028, U+2029 and U+0085 (line breaks to YAML that editors\ndo not show, so a line read as a comment could hold a key). One\nleading byte order mark is dropped."
           }
         },
         "additionalProperties": false

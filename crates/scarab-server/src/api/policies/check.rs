@@ -29,8 +29,10 @@ pub struct PolicyCheckRequest {
     #[schema(value_type = Option<Object>)]
     pub policy: Option<Value>,
     /// The draft as YAML, such as a `kind: policy` file pasted into the
-    /// editor. At most 64 KiB, one document, with no anchors, aliases,
-    /// duplicate keys or tags.
+    /// editor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and
+    /// one document; anchors, aliases, tags, directives, duplicate keys,
+    /// nesting deeper than 64 levels, NUL, U+2028, U+2029 and U+0085 are
+    /// refused.
     #[serde(default)]
     pub yaml: Option<String>,
 }

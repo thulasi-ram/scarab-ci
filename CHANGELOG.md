@@ -53,7 +53,8 @@ release.yml uses that version's section as the GitHub Release text. See
   changed, unchanged or an error per document) and saves the new ones and the changes to
   audit-mode Policies; a change to an enforced Policy opens in its editor, and a change to an
   enforced library or plugin list asks for a passkey. **Export YAML** downloads every org Policy
-  as one file, which imports back as unchanged. Save stays off while nothing has changed, and the
+  as one file, which imports back as unchanged (except, once, a Policy saved from the form whose
+  YAML holds a `#`). Save stays off while nothing has changed, and the
   server refuses such a save with a `409`. The YAML may not use anchors, aliases, tags or
   directives. See
   [Edit as YAML](https://thulasi-ram.github.io/scarab-ci/usage/policies/#edit-as-yaml) and

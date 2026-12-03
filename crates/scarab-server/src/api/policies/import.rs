@@ -33,7 +33,10 @@ use super::{authored_policy, blocking, org_scope, store, store_api_error};
 #[serde(deny_unknown_fields)]
 pub struct PolicyImportPlanRequest {
     /// The file: one or more Policies, each its own YAML document, cut at
-    /// lines that start with `---`. At most 256 KiB and 256 documents.
+    /// lines that start with `---`. At most 256 KiB and 256 documents, and
+    /// none of U+2028, U+2029 and U+0085 (line breaks to YAML that editors
+    /// do not show, so a line read as a comment could hold a key). One
+    /// leading byte order mark is dropped.
     pub yaml: String,
 }
 
@@ -109,7 +112,7 @@ fn mode_str(m: Mode) -> String {
     summary = "Plan an import of org Policies from YAML",
     responses(
         (status = 200, body = PolicyImportPlanDto),
-        (status = 400, description = "`yaml` over 256 KiB, or more than 256 documents"),
+        (status = 400, description = "`yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029 or U+0085"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "policies not configured")
     )
