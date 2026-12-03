@@ -698,6 +698,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .pill-solid { color: var(--badge-ink); background: var(--pill-fill); }
 .pill-solid.pill-motion { border-color: var(--warn); }
 .pill-solid.pill-muted { color: var(--muted-sage); border-color: var(--border); }
+/* Succeeded with allowed failures: a dashed copper edge, the gaps showing
+   the page, so it does not read as the running hairline. */
+.pill-solid.pill-allowed { border-style: dashed; border-color: var(--warn); background-clip: padding-box; }
 
 /* ---- Cards & forms ---------------------------------------------------- */
 
@@ -3631,10 +3634,12 @@ a.lgtog { text-decoration: none; }
   border-bottom: 1px dotted var(--muted-sage); cursor: help;
 }
 .rh-time { font: var(--t-body); color: var(--sage); flex: none; white-space: nowrap; }
-/* Beside the status badge: "● 2 allowed failures", the dot in the caution
-   ink. The runs list row has the compact form. */
-.rh-allowed { font: var(--t-body); color: var(--sage); flex: none; white-space: nowrap; }
+/* The runs list row's "● 2 allowed": the dot in the caution ink. */
 .af-dot { color: var(--warn); }
+/* The status badge of a Run that succeeded with allowed failures, as a
+   button to the first of them. */
+.rh-status-btn { all: unset; flex: none; cursor: pointer; line-height: 0; }
+.rh-status-btn:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 4px; }
 .rh-time .mono { font: var(--t-mono); }
 .rh-time.live .mono { color: var(--running-ink); }
 
@@ -3668,6 +3673,9 @@ a.lgtog { text-decoration: none; }
 .rd-attn-part { font: var(--t-label); white-space: nowrap; }
 .rd-attn-part.failed { color: var(--danger); }
 .rd-attn-part.warning { color: var(--warn); }
+.rd-attn-part.allowed { all: unset; font: var(--t-label); white-space: nowrap; color: var(--warn); cursor: pointer; }
+.rd-attn-part.allowed:hover { text-decoration: underline; }
+.rd-attn-part.allowed:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
 
 /* A matrix in the graph: its cells under one heading naming the step and its
    keys. Canvas tokens only. */

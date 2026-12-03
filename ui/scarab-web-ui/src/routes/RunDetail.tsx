@@ -115,7 +115,7 @@ import {
 import { relTime, absTime, duration } from "../fmt";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
 import { triggerText } from "../trigger";
-import { AllowedFailures, OriginLine } from "../components/RunRow";
+import { OriginLine } from "../components/RunRow";
 import { authorSlot, deployTag, kindFirst } from "../run-row";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
@@ -1035,6 +1035,14 @@ export default function RunDetail() {
     );
   };
 
+  // The first allowed failure in the version in view, and opening a step from
+  // the header or the tab row: select it and show the Pipeline tab.
+  const firstAllowedFailure = (): string | null => dagSteps().find((s) => s.allowedFailure)?.id ?? null;
+  const openStep = (sid: string) => {
+    selectNode(sid);
+    setRunTab("pipeline");
+  };
+
   // The summary line's counts, over the version in view.
   const summary = () => {
     const held: Record<string, string> = {};
@@ -1179,9 +1187,23 @@ export default function RunDetail() {
                     {r().trigger_title ?? (r().run_number != null ? `Run #${r().run_number}` : "Run")}
                   </span>
                 </h1>
-                <StatusBadge status={shownStatus()} />
-                <Show when={allowedFailuresText(summary().allowed)}>
-                  {(text) => <AllowedFailures class="rh-allowed" text={text()} />}
+                {/* A Run that succeeded with allowed failures: the green
+                    badge with a dashed copper edge, a button to the first
+                    of them. The count is in the tab row. */}
+                <Show
+                  when={shownStatus() === "succeeded" && firstAllowedFailure()}
+                  fallback={<StatusBadge status={shownStatus()} />}
+                >
+                  {(sid) => (
+                    <button
+                      type="button"
+                      class="rh-status-btn"
+                      title={`${allowedFailuresText(summary().allowed)}: show`}
+                      onClick={() => openStep(sid())}
+                    >
+                      <StatusBadge status={shownStatus()} allowedFailures />
+                    </button>
+                  )}
                 </Show>
                 <span class="grow1" />
                 {/* A kept or expired workspace mark, then Live. */}
@@ -1481,12 +1503,24 @@ export default function RunDetail() {
                 Manifest
               </button>
             </div>
-            <Show when={summary().failed > 0 || summary().held.length > 0}>
+            <Show when={summary().failed > 0 || summary().allowed > 0 || summary().held.length > 0}>
               <span class="rd-attn" role="status" aria-label="Needs attention">
                 <Show when={summary().failed > 0}>
                   <span class="rd-attn-part failed">
                     ✕ {summary().failed} {summary().failed === 1 ? "step" : "steps"} failed
                   </span>
+                </Show>
+                <Show when={firstAllowedFailure()}>
+                  {(sid) => (
+                    <button
+                      type="button"
+                      class="rd-attn-part allowed"
+                      title="These steps failed, and their failures were allowed: they do not fail the Run"
+                      onClick={() => openStep(sid())}
+                    >
+                      ✕ {allowedFailuresText(summary().allowed)}
+                    </button>
+                  )}
                 </Show>
                 <For each={summary().held}>
                   {(h) => (
@@ -1840,10 +1874,7 @@ export default function RunDetail() {
                 gitRef={triggerInfo()?.ref ?? null}
                 repoUrl={repoUrl() ?? null}
                 live={!isTerminal(r().status) && !timeTraveling()}
-                onOpenStep={(sid) => {
-                  selectNode(sid);
-                  setRunTab("pipeline");
-                }}
+                onOpenStep={openStep}
                 onShowPipeline={() => setRunTab("pipeline")}
               />
             </Show>

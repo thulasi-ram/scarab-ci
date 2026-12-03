@@ -156,9 +156,8 @@ export function isAllowedFailure(s: { status: string; allowed_failure?: boolean 
   return s.status === "failed" && !!s.allowed_failure;
 }
 
-/** A Run's allowed failures in words, shown after its status with a dot:
- * "1 allowed failure", "3 allowed failures", or, `compact` for the runs
- * list, "3 allowed". "" for none. */
+/** A Run's allowed failures in words: "1 allowed failure", "3 allowed
+ * failures", or, `compact` for the runs list, "3 allowed". "" for none. */
 export function allowedFailuresText(count: number, compact = false): string {
   if (count <= 0) return "";
   if (compact) return `${count} allowed`;
