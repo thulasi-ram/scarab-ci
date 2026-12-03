@@ -20,9 +20,11 @@
 //!   them (`1:` and `"1":` would become one key).
 //! - **nesting deeper than [`MAX_DEPTH`]**, refused while scanning, before
 //!   serde_yaml walks it.
-//! - **U+2028, U+2029 and U+0085**, which YAML reads as line breaks and
-//!   editors (and [`split_documents`]) do not: a comment line could carry a
-//!   key.
+//! - **U+2028, U+2029, U+0085 and a carriage return not followed by a line
+//!   feed**, which YAML reads as line breaks and editors (and
+//!   [`split_documents`]) do not: a comment line could carry a key.
+//! - **text libyaml cannot read.** The scan stops at the first syntax error
+//!   and the text is refused there, with serde_yaml's account of where.
 //!
 //! One byte order mark at the start of the text is dropped.
 //!
@@ -69,16 +71,29 @@ pub(crate) fn without_bom(text: &str) -> &str {
 }
 
 /// Why `text` is refused for holding a character YAML reads as a line
-/// break and a text editor does not; `None` when it holds none.
+/// break and a text editor or [`split_documents`] does not: U+2028, U+2029,
+/// U+0085, or a carriage return (CR) not followed by a line feed. `None`
+/// when it holds none. CRLF line ends are line ends, not refused.
 pub(crate) fn hidden_line_break(text: &str) -> Option<String> {
-    let at = text.find(['\u{2028}', '\u{2029}', '\u{85}'])?;
-    let c = text[at..].chars().next().unwrap_or_default();
+    let bytes = text.as_bytes();
+    let (at, c) = text.char_indices().find(|&(i, c)| {
+        matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}')
+            || (c == '\r' && bytes.get(i + 1) != Some(&b'\n'))
+    })?;
     let line = text[..at].matches('\n').count() + 1;
-    Some(format!(
-        "line {line}: the YAML holds the character U+{:04X}, which YAML reads as a line \
-         break and most editors do not show as one; use a plain line break",
-        u32::from(c)
-    ))
+    Some(if c == '\r' {
+        format!(
+            "line {line}: the YAML holds a carriage return (CR) not followed by a line feed, \
+             which YAML reads as a line break; use LF or CRLF line ends, and write `\\r` \
+             inside a quoted string"
+        )
+    } else {
+        format!(
+            "line {line}: the YAML holds the character U+{:04X}, which YAML reads as a line \
+             break and most editors do not show as one; use a plain line break",
+            u32::from(c)
+        )
+    })
 }
 
 /// Parses one Policy written as YAML into the JSON a Policy is read from.
@@ -104,9 +119,16 @@ pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
             ))
         }
         Scan::Refused { line, what } => return Err(invalid(format!("line {line}: {what}"))),
-        // libyaml found a syntax error; serde_yaml, on the same parser,
-        // says where.
-        Scan::Unreadable => {}
+        // libyaml found a syntax error: refused here, whatever serde_yaml
+        // would make of it, which is asked only for its account of where.
+        Scan::Unreadable => {
+            return Err(invalid(
+                match serde_yaml::from_str::<serde_yaml::Value>(text) {
+                    Err(e) => format!("the YAML does not parse: {e}"),
+                    Ok(_) => "the YAML does not parse".into(),
+                },
+            ))
+        }
         Scan::NoParser => {
             return Err(invalid(
                 "the YAML parser could not start; nothing was read, try again".into(),
@@ -378,19 +400,21 @@ pub(crate) struct Document {
 /// after it on its line (`--- # web`, `--- {name: a}`) starts the next
 /// document. Text before the first `---` that holds only comments and blank
 /// lines belongs to the first document; any other document that holds only
-/// those is left out. One byte order mark at the start of the file is
-/// dropped. The caller refuses a file with a [`hidden_line_break`] first: a
-/// line this reads as a comment could hold a key after one.
+/// those is left out. One byte order mark where a document starts (the
+/// file's start, or the first line after a `---`) is dropped, as saving the
+/// text drops it. Blanks are spaces and tabs, as in YAML. The caller
+/// refuses a file with a [`hidden_line_break`] first: a line this reads as
+/// a comment could hold a key after one.
 pub(crate) fn split_documents(file: &str) -> Vec<Document> {
     let mut segments: Vec<Document> = Vec::new();
     let mut current = Document {
         line: 1,
         text: String::new(),
     };
-    for (i, line) in without_bom(file).split_inclusive('\n').enumerate() {
+    for (i, line) in file.split_inclusive('\n').enumerate() {
         match document_start(line) {
             Some(rest) => {
-                let next = if rest.trim().is_empty() {
+                let next = if is_blank(rest) {
                     Document {
                         line: i + 2,
                         text: String::new(),
@@ -403,6 +427,8 @@ pub(crate) fn split_documents(file: &str) -> Vec<Document> {
                 };
                 segments.push(std::mem::replace(&mut current, next));
             }
+            // The first line of a document: one byte order mark dropped.
+            None if current.text.is_empty() => current.text.push_str(without_bom(line)),
             None => current.text.push_str(line),
         }
     }
@@ -429,17 +455,29 @@ pub(crate) fn split_documents(file: &str) -> Vec<Document> {
 }
 
 /// What follows `---` on a line that starts a document, without the
-/// blanks between; `None` for any other line.
+/// blanks between and one byte order mark; `None` for any other line.
 fn document_start(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("---")?;
     (rest.is_empty() || rest.starts_with([' ', '\t', '\r', '\n']))
-        .then(|| rest.trim_start_matches([' ', '\t']))
+        .then(|| without_bom(rest.trim_start_matches(BLANKS)))
+}
+
+/// What YAML counts as blanks within a line. Other Unicode white space
+/// (U+00A0, U+FEFF, …) is text to YAML, so it is text here too.
+const BLANKS: [char; 2] = [' ', '\t'];
+
+/// A line end or nothing, after blanks.
+fn is_blank(rest: &str) -> bool {
+    rest.trim_matches(BLANKS)
+        .trim_end_matches('\n')
+        .trim_end_matches('\r')
+        .is_empty()
 }
 
 /// A document of only blank lines and comments.
 fn is_empty_document(text: &str) -> bool {
-    text.lines().all(|l| {
-        let l = l.trim_start();
+    text.split('\n').all(|l| {
+        let l = l.strip_suffix('\r').unwrap_or(l).trim_start_matches(BLANKS);
         l.is_empty() || l.starts_with('#')
     })
 }
@@ -547,6 +585,73 @@ mod tests {
         assert_eq!(v["mode"], "audit");
         let docs = split_documents("\u{feff}name: a\n---\nname: b\n");
         assert_eq!(docs[0].text, "name: a\n");
+    }
+
+    #[test]
+    fn a_carriage_return_without_a_line_feed_is_refused_and_crlf_is_not() {
+        let why = invalid("name: a\n# note\rmode: audit\n");
+        assert!(
+            why.starts_with("line 2:") && why.contains("carriage return"),
+            "{why}"
+        );
+        assert!(invalid("name: a\r").contains("carriage return"));
+        let v = parse_policy_yaml("name: a\r\nmode: audit\r\n").unwrap();
+        assert_eq!(v["mode"], "audit");
+    }
+
+    #[test]
+    fn text_libyaml_cannot_read_is_refused_by_the_scan() {
+        assert_eq!(scan("name: [unclosed\n"), Scan::Unreadable);
+        assert!(invalid("name: [unclosed\n").starts_with("the YAML does not parse"));
+    }
+
+    #[test]
+    fn noncharacters_and_a_mid_text_byte_order_mark() {
+        // U+FFFE and U+FFFF are not characters libyaml reads.
+        for c in ['\u{fffe}', '\u{ffff}'] {
+            assert!(
+                invalid(&format!("name: a\nmessage: \"x{c}y\"\n")).contains("does not parse"),
+                "{c:?}"
+            );
+        }
+        // U+FEFF inside a value is text, kept as it is.
+        let v = parse_policy_yaml("name: a\nmessage: \"x\u{feff}y\"\n").unwrap();
+        assert_eq!(v["message"], "x\u{feff}y");
+    }
+
+    #[test]
+    fn a_byte_order_mark_where_a_later_document_starts_is_dropped() {
+        let docs = split_documents("name: a\n---\n\u{feff}name: b\n--- \u{feff}name: c\n");
+        let texts: Vec<&str> = docs.iter().map(|d| d.text.as_str()).collect();
+        assert_eq!(texts, ["name: a\n", "name: b\n", "name: c\n"]);
+        // After a head comment: the head is merged, the mark still dropped.
+        let docs = split_documents("# head\n---\n\u{feff}name: b\n");
+        assert_eq!(docs[0].text, "# head\nname: b\n");
+        // A mark before `---` is not a document start: that line is text.
+        let docs = split_documents("name: a\n\u{feff}---\nname: b\n");
+        assert_eq!(docs.len(), 1);
+    }
+
+    /// The same cases as `splitDocuments` in the web UI's tests: only spaces
+    /// and tabs are blanks, as in YAML.
+    #[test]
+    fn blanks_are_spaces_and_tabs_only() {
+        // A line of U+00A0 then `#` is text, not a comment: the document
+        // is kept (and is not a Policy), not left out.
+        let docs = split_documents("name: a\n---\n\u{a0}# x\n");
+        assert_eq!(docs.len(), 2);
+        // A mark after `---` and blanks is dropped; the next document
+        // starts on the next line.
+        let docs = split_documents("name: a\n--- \u{feff}\nname: b\n");
+        assert_eq!(
+            docs[1],
+            Document {
+                line: 3,
+                text: "name: b\n".into()
+            }
+        );
+        // A line of a mark then `#` starting a document is a comment.
+        assert_eq!(split_documents("name: a\n---\n\u{feff}# x\n").len(), 1);
     }
 
     #[test]
