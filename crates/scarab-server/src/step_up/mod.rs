@@ -744,8 +744,10 @@ impl GuardCtx {
 
     /// Name the last part of the operation's target when the request holds
     /// it in a form the catalog cannot read: a Policy sent as YAML names
-    /// itself only once parsed. It is added to the summary's target
-    /// (`acme` → `acme/no-forks`) in the step-up and in `op.completed`.
+    /// itself only once parsed (`acme` → `acme/no-forks`), and a Policy
+    /// updated or deleted by id is named by its stored name after the id
+    /// (`acme/<id>` → `acme/<id>/no-forks`). It is added to the summary's
+    /// target in the step-up and in `op.completed`.
     pub(crate) fn name_target(&self, last: &str) {
         *self.named.lock().unwrap() = Some(ops::escape_invisible(last));
     }

@@ -276,6 +276,33 @@ test("CEL rules over an enforced list are not imported: they open in that Policy
   expect(errors).toEqual([]);
 });
 
+test("a list over an enforced CEL policy is not imported: it opens in that Policy's editor", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/policies");
+  await page.getByRole("button", { name: "Import YAML" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("textbox", { name: "Policy YAML" })
+    .fill(
+      [
+        "kind: policy",
+        "name: no-fork-deploys",
+        "checkpoint: run.create",
+        "setting:",
+        "  libraries_blocked:",
+        '    sources: ["github.com/evil/*"]',
+      ].join("\n"),
+    );
+  await dialog.getByRole("button", { name: "Preview" }).click();
+  await expect(dialog).toContainText("changes an enforced policy: review it in the editor");
+  await expect(dialog.getByRole("button", { name: "Import 0 policies" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Open in editor" }).click();
+  await expect(page).toHaveURL(/\/orgs\/acme\/settings\/policies\/pol-1$/);
+  await expect(page.getByRole("textbox", { name: "Policy YAML" })).toHaveValue(/libraries_blocked:/);
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
 test("a single new policy from Import YAML opens in the editor", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies");

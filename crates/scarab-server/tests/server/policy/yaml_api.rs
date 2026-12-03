@@ -957,6 +957,7 @@ async fn a_nul_in_reason_is_refused_and_update_and_delete_targets_name_the_polic
             )
             .await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        assert!(b.to_string().contains("NUL"), "{b}");
         let (st, b) = h
             .cookie(
                 "DELETE",
@@ -966,6 +967,7 @@ async fn a_nul_in_reason_is_refused_and_update_and_delete_targets_name_the_polic
             )
             .await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        assert!(b.to_string().contains("NUL"), "{b}");
         assert_eq!(policies.versions(&id).await.unwrap().len(), 1);
 
         // Enforced: the update and the delete ask for a step-up naming
