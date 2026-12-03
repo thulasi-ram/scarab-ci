@@ -317,13 +317,30 @@ export function RowStatus(props: {
   when: string;
   duration?: string | null;
   live?: boolean;
+  /** The Run's allowed failures, compact ("2 allowed"); "" for none. */
+  allowed?: string;
 }) {
+  const allowed = (cls: string) => (
+    <span class={cls}>
+      <span class="af-dot" aria-hidden="true">
+        ●
+      </span>{" "}
+      {props.allowed}
+    </span>
+  );
   return (
     <div class="rr-right">
       <Show when={!props.quiet}>
         <StatusWord word={props.word} tone={props.tone} detail={props.detail ?? null} />
       </Show>
+      {/* Where the word would be when it is hidden; otherwise on the time
+          line under it. */}
+      <Show when={props.allowed && props.quiet}>{allowed("rr-allowed")}</Show>
       <span class="rr-time" classList={{ live: props.live }} title={props.when}>
+        <Show when={props.allowed && !props.quiet}>
+          {allowed("rr-allowed-inline")}
+          {" · "}
+        </Show>
         <span class="mono">{props.clock}</span>
         <Show when={props.duration}>
           {(d) => (

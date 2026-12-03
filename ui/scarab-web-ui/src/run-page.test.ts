@@ -4,6 +4,8 @@
 import { describe, expect, it } from "vitest";
 import {
   aboutDuration,
+  allowedFailureCount,
+  allowedFailuresText,
   clampRunUrl,
   columnNodeWidth,
   compactDuration,
@@ -23,6 +25,7 @@ import {
   statusGlyph,
   stepDisplayName,
   stepName,
+  statusWord,
   tryStatusWords,
 } from "./run-page";
 
@@ -469,5 +472,43 @@ describe("aboutDuration", () => {
     expect(aboutDuration(40_000)).toBe("about 40s");
     expect(aboutDuration(65_000)).toBe("about 1m");
     expect(aboutDuration(2 * 3_600_000)).toBe("about 2h");
+  });
+});
+
+describe("allowed failures", () => {
+  const now = 1_000_000;
+  it("says a failure was allowed in the row, the node and the step header", () => {
+    expect(statusWord("failed", true)).toBe("Failed (allowed)");
+    expect(statusWord("failed")).toBe("Failed");
+    expect(statusWord("succeeded", true)).toBe("Passed");
+    expect(nodeMeta({ status: "failed", tries: 1, durationMs: 126_000, allowedFailure: true }, now)).toEqual({
+      text: "failed (allowed) · 2m06s",
+      tone: "failed",
+    });
+    expect(
+      nodeMeta({ status: "failed", tries: 2, failedTries: 2, durationMs: 121_000, allowedFailure: true }, now).text,
+    ).toBe("failed (allowed) 2 of 2 tries · 2m01s");
+    expect(
+      tryStatusWords({ outcome: "failed", failure: "step", startedAt: 0, finishedAt: 126_000 }, now, null, true),
+    ).toEqual({ text: "✕ Failed (allowed) after 2m06s: step error", tone: "failed" });
+  });
+  it("counts only failed steps with the mark", () => {
+    const steps = [
+      { status: "failed", allowed_failure: true },
+      { status: "failed", allowed_failure: false },
+      { status: "succeeded", allowed_failure: true },
+      { status: "failed" },
+      { status: "failed", allowed_failure: true },
+    ];
+    expect(allowedFailureCount(steps)).toBe(2);
+    expect(allowedFailureCount([])).toBe(0);
+  });
+  it("words the count, and says nothing for none", () => {
+    expect(allowedFailuresText(0)).toBe("");
+    expect(allowedFailuresText(1)).toBe("1 allowed failure");
+    expect(allowedFailuresText(3)).toBe("3 allowed failures");
+    expect(allowedFailuresText(0, true)).toBe("");
+    expect(allowedFailuresText(1, true)).toBe("1 allowed");
+    expect(allowedFailuresText(3, true)).toBe("3 allowed");
   });
 });

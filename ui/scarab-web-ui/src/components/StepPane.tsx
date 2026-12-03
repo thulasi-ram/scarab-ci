@@ -380,9 +380,16 @@ export default function StepPane(props: {
   const heldHere = () => (props.held && props.held.attempt === selTry()?.id ? props.held : null);
   // What the selected try did; with no try in this version, the step's own
   // status (pending, waiting) or that it was reused from an earlier version.
+  // The step's failure was allowed, and `id` is its last try: the one the
+  // mark is about.
+  const allowedTry = (id: string): boolean => {
+    const s = props.step;
+    if (!s?.allowed_failure || s.status !== "failed") return false;
+    return s.attempt_list?.[s.attempt_list.length - 1]?.id === id;
+  };
   const status = () => {
     const t = selTry();
-    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null);
+    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null, allowedTry(t.id));
     if (carried()) return { text: "○ Not run in this version", tone: "muted" };
     return { text: `○ ${statusWord(props.step?.status ?? "")}`, tone: "muted" };
   };

@@ -6,6 +6,7 @@
 import { For } from "solid-js";
 import type { RunSummary } from "../api/client";
 import { duration } from "../fmt";
+import { allowedFailuresText } from "../run-page";
 
 function tone(status: string): string {
   if (status === "succeeded") return "ok";
@@ -32,7 +33,9 @@ export default function RunBars(props: { runs: RunSummary[]; max?: number }) {
           <span
             class={`runbar ${tone(r.status)}`}
             style={{ height: `${height(r.duration_ms ?? 0)}%` }}
-            title={`${r.status} · ${duration(0, r.duration_ms ?? 0)}`}
+            title={[r.status, duration(0, r.duration_ms ?? 0), allowedFailuresText(r.allowed_failures ?? 0)]
+              .filter(Boolean)
+              .join(" · ")}
           />
         )}
       </For>

@@ -24,7 +24,7 @@ import { causeText, type FilmstripTry } from "../attempts";
 /** The words for a row: "Passed · 2 tries", "Waiting for a node". */
 function rowWords(s: DagStep): string {
   if (s.note?.tone === "warning") return s.note.text.charAt(0).toUpperCase() + s.note.text.slice(1);
-  const w = statusWord(s.status);
+  const w = statusWord(s.status, s.allowedFailure);
   return s.attempts > 1 ? `${w} · ${s.attempts} tries` : w;
 }
 

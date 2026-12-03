@@ -134,12 +134,12 @@ export function statusGlyph(status: string): string {
 }
 
 /** A step status in words: "Passed", "Failed", "Not run". */
-export function statusWord(status: string): string {
+export function statusWord(status: string, allowedFailure = false): string {
   switch (status) {
     case "succeeded":
       return "Passed";
     case "failed":
-      return "Failed";
+      return allowedFailure ? "Failed (allowed)" : "Failed";
     case "running":
       return "Running";
     case "not_run":
@@ -148,6 +148,20 @@ export function statusWord(status: string): string {
       return "Pending";
   }
   return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ");
+}
+
+/** How many of `steps` are allowed failures: failed, with the mark. */
+export function allowedFailureCount(steps: { status: string; allowed_failure?: boolean }[]): number {
+  return steps.filter((s) => s.status === "failed" && !!s.allowed_failure).length;
+}
+
+/** A Run's allowed failures in words, shown after its status with a dot:
+ * "1 allowed failure", "3 allowed failures", or, `compact` for the runs
+ * list, "3 allowed". "" for none. */
+export function allowedFailuresText(count: number, compact = false): string {
+  if (count <= 0) return "";
+  if (compact) return `${count} allowed`;
+  return count === 1 ? "1 allowed failure" : `${count} allowed failures`;
 }
 
 /** A failure class (`AttemptDto.failure`) in words. */
@@ -407,6 +421,8 @@ export type NodeMetaInput = {
   note?: { tone: MetaTone; text: string; since?: number | null } | null;
   gate?: string | null;
   approvalGate?: boolean;
+  /** A failed step whose failure its author allowed: the Run does not fail. */
+  allowedFailure?: boolean;
 };
 
 /** The line under a graph node's name. */
@@ -428,8 +444,9 @@ export function nodeMeta(s: NodeMetaInput, now: number): { text: string; tone: M
       return { text: s.tries > 1 ? `passed on try ${s.tries}${d}` : `passed${d}`, tone: null };
     }
     const failed = s.failedTries ?? s.tries;
+    const allowed = s.allowedFailure ? " (allowed)" : "";
     return {
-      text: s.tries > 1 ? `failed ${failed} of ${s.tries} tries${d}` : `failed${d}`,
+      text: s.tries > 1 ? `failed${allowed} ${failed} of ${s.tries} tries${d}` : `failed${allowed}${d}`,
       tone: "failed",
     };
   }
@@ -497,11 +514,14 @@ export type TryLike = {
 
 /** The step header's status words for the selected try: "✓ Passed in 2m11s",
  * "✕ Failed after 2m06s: step error", "● Running for 1m12s", or, while an
- * infra condition holds the try back, "◷ Waiting for a node". */
+ * infra condition holds the try back, "◷ Waiting for a node". `allowed`: the
+ * try is the last of a step whose failure was allowed ("✕ Failed (allowed)
+ * after 2m06s: step error"). */
 export function tryStatusWords(
   t: TryLike | null,
   now: number,
   held?: string | null,
+  allowed = false,
 ): { text: string; tone: "passed" | "failed" | "running" | "warning" | "muted" } {
   if (!t) return { text: "○ Not run in this version", tone: "muted" };
   if (held) return { text: `◷ ${held.charAt(0).toUpperCase()}${held.slice(1)}`, tone: "warning" };
@@ -516,7 +536,7 @@ export function tryStatusWords(
       return { text: took ? `✓ Passed in ${took}` : "✓ Passed", tone: "passed" };
     case "failed":
       return {
-        text: `✕ Failed${took ? ` after ${took}` : ""}: ${failureWords(t.failure)}`,
+        text: `✕ Failed${allowed ? " (allowed)" : ""}${took ? ` after ${took}` : ""}: ${failureWords(t.failure)}`,
         tone: "failed",
       };
     case "superseded":

@@ -98,6 +98,8 @@ import {
   type RunTabParam,
   type RunUrlState,
   statusWord,
+  allowedFailureCount,
+  allowedFailuresText,
 } from "../run-page";
 import {
   activityView,
@@ -397,6 +399,8 @@ export default function RunDetail() {
         needs: s.needs ?? [],
         gate: s.gate,
         deploy: s.deploy,
+        // The mark is the step's now, so an older version does not show it.
+        allowedFailure: !tv && status === "failed" && !!s.allowed_failure,
         // The gate verdict line describes the run NOW, so it is dropped while
         // viewing an older version.
         note: tv
@@ -1166,6 +1170,16 @@ export default function RunDetail() {
                   </span>
                 </h1>
                 <StatusBadge status={shownStatus()} />
+                <Show when={!timeTraveling() && allowedFailuresText(allowedFailureCount(stepList()))}>
+                  {(text) => (
+                    <span class="rh-allowed">
+                      <span class="af-dot" aria-hidden="true">
+                        ●
+                      </span>{" "}
+                      {text()}
+                    </span>
+                  )}
+                </Show>
                 <span class="grow1" />
                 {/* A kept or expired workspace mark, then Live. */}
                 <Show when={retention()} keyed>
