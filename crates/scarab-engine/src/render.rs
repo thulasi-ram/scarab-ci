@@ -10,8 +10,13 @@ use crate::{DbError, RunId, StepId, StepRun, StepSpec, StepStatus};
 
 /// `run.steps.<id>.status` for every Step upstream of `step` through
 /// `needs` (ADR-0088): `succeeded`, `failed` for an allowed failure, or
-/// `skipped`. Only those can be upstream of a launching Step; any other is
-/// left out, so reading it fails the render.
+/// `skipped`. Any other status is left out, so reading it fails the render.
+///
+/// `skipped` cannot be reached today. Admission starts a Step only when every
+/// direct need is `Succeeded` or an allowed failure, each of those started
+/// under the same rule, and a Rerun that re-arms a Step upstream re-arms
+/// the Steps behind it too. The arm stays so that a later join rule that
+/// starts a Step behind a Skipped one renders it instead of failing.
 fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepStatuses {
     let by_id: std::collections::HashMap<&StepId, &StepRun> =
         steps.iter().map(|s| (&s.step, s)).collect();
@@ -39,8 +44,8 @@ fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepS
 }
 
 /// The results of `needs` a template may read: none of an allowed failure,
-/// which publishes none, so `${{ outputs.<it>.x }}` fails the
-/// render instead of reading what an earlier Attempt left.
+/// which publishes none, so `${{ outputs.<id>.<name> }}` of an allowed
+/// failure fails the render instead of reading what an earlier Attempt left.
 async fn needs_results(
     db: &dyn Db,
     run: &RunId,
