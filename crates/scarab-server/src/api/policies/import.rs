@@ -10,7 +10,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
 use scarab_policy::ir::{check_policy, Level};
-use scarab_policy::policy::{Mode, Policy};
+use scarab_policy::policy::Mode;
 use scarab_policy::store::StoredPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,9 +23,10 @@ use crate::state::AppState;
 
 use super::check::{diagnostic_dto, PolicyDiagnosticDto};
 use super::yaml::{
-    parse_policy_yaml, split_documents, Document, MAX_IMPORT_DOCUMENTS, MAX_IMPORT_YAML,
+    hidden_line_break, parse_policy_yaml, split_documents, Document, MAX_IMPORT_DOCUMENTS,
+    MAX_IMPORT_YAML,
 };
-use super::{blocking, org_scope, store, store_api_error};
+use super::{authored_policy, blocking, org_scope, store, store_api_error};
 
 /// `POST …/policies/import/plan`.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -39,21 +40,21 @@ pub struct PolicyImportPlanRequest {
 /// What importing the file would do, one row per document, in file order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PolicyImportPlanDto {
-    pub documents: Vec<PolicyImportRowDto>,
+    pub documents: Vec<PolicyImportDocumentDto>,
 }
 
 /// One document of the file.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct PolicyImportRowDto {
+pub struct PolicyImportDocumentDto {
     /// 0-based position among the file's documents.
     pub index: usize,
     /// 1-based line of the file where the document's text starts.
     pub line: usize,
     /// `new` (no live org Policy has its name), `unchanged` (one has, with
-    /// the same Policy and the same YAML; for one saved as JSON, the same
-    /// Policy and no comment lines in the document), `changed` (one has, and
-    /// differs),
-    /// or `error` (it cannot be saved as it is: see `diagnostics`).
+    /// the same Policy and the same YAML, line endings and trailing line
+    /// breaks aside; for one saved as JSON, the same Policy and no `#`
+    /// anywhere in the document), `changed` (one has, and differs), or
+    /// `error` (it cannot be saved as it is: see `diagnostics`).
     pub status: String,
     /// The Policy's `name`, when the document is a Policy.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,12 +137,15 @@ pub(crate) async fn plan_org_policy_import(
         .list(&org_scope(&org))
         .await
         .map_err(store_api_error)?;
+    if let Some(why) = hidden_line_break(&body.yaml) {
+        return Err(ApiError::BadRequest(format!("`yaml`: {why}")));
+    }
     let rows = blocking(move || plan(&body.yaml, &live)).await??;
     Ok(Json(PolicyImportPlanDto { documents: rows }))
 }
 
 /// The plan for `file` against the org's `live` Policies.
-fn plan(file: &str, live: &[StoredPolicy]) -> Result<Vec<PolicyImportRowDto>, ApiError> {
+fn plan(file: &str, live: &[StoredPolicy]) -> Result<Vec<PolicyImportDocumentDto>, ApiError> {
     let documents = split_documents(file);
     if documents.len() > MAX_IMPORT_DOCUMENTS {
         return Err(ApiError::BadRequest(format!(
@@ -151,7 +155,7 @@ fn plan(file: &str, live: &[StoredPolicy]) -> Result<Vec<PolicyImportRowDto>, Ap
     }
     let by_name: BTreeMap<&str, &StoredPolicy> =
         live.iter().map(|p| (p.name.as_str(), p)).collect();
-    let mut rows: Vec<PolicyImportRowDto> = documents
+    let mut rows: Vec<PolicyImportDocumentDto> = documents
         .into_iter()
         .enumerate()
         .map(|(index, doc)| row(index, doc, &by_name))
@@ -187,8 +191,12 @@ fn plan(file: &str, live: &[StoredPolicy]) -> Result<Vec<PolicyImportRowDto>, Ap
 }
 
 /// One document's row, before names are compared across the file.
-fn row(index: usize, doc: Document, live: &BTreeMap<&str, &StoredPolicy>) -> PolicyImportRowDto {
-    let mut out = PolicyImportRowDto {
+fn row(
+    index: usize,
+    doc: Document,
+    live: &BTreeMap<&str, &StoredPolicy>,
+) -> PolicyImportDocumentDto {
+    let mut out = PolicyImportDocumentDto {
         index,
         line: doc.line,
         status: "error".into(),
@@ -201,7 +209,7 @@ fn row(index: usize, doc: Document, live: &BTreeMap<&str, &StoredPolicy>) -> Pol
     };
     let parsed = parse_policy_yaml(&doc.text)
         .map_err(|e| e.to_string())
-        .and_then(|raw| Policy::from_json(raw).map_err(|e| format!("invalid Policy: {e}")));
+        .and_then(|raw| authored_policy(raw).map_err(|e| format!("invalid Policy: {e}")));
     out.yaml = doc.text;
     let policy = match parsed {
         Ok(p) => p,
@@ -239,13 +247,32 @@ fn row(index: usize, doc: Document, live: &BTreeMap<&str, &StoredPolicy>) -> Pol
     out
 }
 
-/// Whether a document's text is what the live Policy already holds. A Policy
-/// saved as JSON has no text: an exported rendering of it (no comment lines)
-/// is the same, so re-importing an export saves nothing; a document that
-/// adds comment lines is a change, so the comments are kept.
+/// Whether a document's text is what the live Policy already holds, so
+/// that importing an exported file saves nothing.
+///
+/// - A Policy saved from YAML: the stored text, as it would come back from a
+///   file (split as one, which drops a `---` line of its own), equals the
+///   document once both have `\n` line ends and no trailing line breaks.
+/// - A Policy saved as JSON has no text: its export is a rendering with no
+///   comments, so the document is the same while it holds no `#` at all.
+///   Any `#` may start a comment, which is kept by saving the text; a `#`
+///   inside a quoted string costs one extra version.
 fn same_text(stored: Option<&str>, doc: &str) -> bool {
     match stored {
-        Some(text) => text == doc,
-        None => !doc.lines().any(|l| l.trim_start().starts_with('#')),
+        Some(text) => {
+            let as_read = match split_documents(text).as_slice() {
+                [one] => one.text.clone(),
+                _ => text.to_string(),
+            };
+            comparable(&as_read) == comparable(doc)
+        }
+        None => !doc.contains('#'),
     }
+}
+
+/// `text` with `\n` line ends and no trailing line breaks.
+fn comparable(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .trim_end_matches('\n')
+        .to_string()
 }

@@ -6,7 +6,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
 use scarab_policy::ir::{check_policy, Level, Predicate, RuleIr};
-use scarab_policy::policy::{Checkpoint, Policy};
+use scarab_policy::policy::Checkpoint;
 use scarab_policy::schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,8 +17,8 @@ use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
-use crate::api::policies::blocking;
 use crate::api::policies::yaml::{parse_policy_yaml, YamlRefusal, MAX_POLICY_YAML};
+use crate::api::policies::{authored_policy, blocking};
 
 /// `POST …/policies/check`: name exactly one of `policy` and `yaml`.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -182,7 +182,7 @@ pub(crate) async fn check_org_policy(
             ))
         }
     };
-    let policy = match Policy::from_json(raw) {
+    let policy = match authored_policy(raw) {
         Ok(p) => p,
         Err(e) => return Ok(not_a_policy(format!("invalid Policy: {e}"))),
     };

@@ -8,10 +8,13 @@
 //!   step-up;
 //! - creating an enforced plugins_allowed setting needs a step-up, at the
 //!   org and at a Project, and so does moving an audit-mode one to enforce;
-//! - the parser refuses anchors, aliases and duplicate keys, and not CEL's
-//!   `&&` and `*`;
+//! - the parser refuses anchors, aliases, tags, directives, duplicate keys,
+//!   line breaks an editor does not show and NUL, and not CEL's `&&` and
+//!   `*`; it drops a leading byte order mark;
 //! - `…/policies/import/plan` sorts a file's documents into new, unchanged,
-//!   changed and error.
+//!   changed and error, and an exported file plans as unchanged;
+//! - on Postgres, YAML an older server left stale is neither shown nor
+//!   counted as the stored text.
 
 use std::sync::Arc;
 
@@ -22,6 +25,7 @@ use scarab_identity::{Role, Scope};
 use scarab_policy::store::{PolicyScope, PolicyStore};
 use scarab_testkit::InMemoryPolicies;
 
+use crate::common::fresh_pg;
 use crate::step_up_harness::*;
 
 fn with_policies() -> (Harness, Arc<InMemoryPolicies>) {
@@ -424,4 +428,276 @@ async fn an_import_plan_sorts_each_document_into_new_unchanged_changed_and_error
         .cookie("POST", &plan_uri, Some(json!({ "yaml": fresh })), &mia)
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+/// An enforced plugins_allowed setting as YAML, with no `mode:` line.
+fn plugins_yaml(name: &str, installations: &str) -> String {
+    format!(
+        "# who may run gates\nname: {name}\ncheckpoint: run.create\nsetting:\n  plugins_allowed:\n    installations: [{installations}]\n"
+    )
+}
+
+#[tokio::test]
+async fn tags_directives_hidden_line_breaks_and_nul_are_refused_on_every_yaml_path() {
+    let (h, policies) = with_policies();
+    let (s, _) = admin(&h).await;
+    let plan_uri = format!("{ORG}/import/plan");
+    let refused = [
+        (
+            "name: a\ncheckpoint: run.create\nsetting:\n  plugins_allowed:\n    installations: [!!binary YXJnb2Nk]\n".to_string(),
+            "YAML tags",
+        ),
+        (
+            "%YAML 1.2\n---\nname: a\ncheckpoint: run.create\nsetting:\n  libraries_blocked:\n    sources: [x]\n".to_string(),
+            "directives",
+        ),
+        (
+            "# a note\u{2028}mode: audit\nname: a\ncheckpoint: run.create\nsetting:\n  libraries_blocked:\n    sources: [x]\n".to_string(),
+            "U+2028",
+        ),
+        (
+            "name: a\ncheckpoint: run.create\nrules:\n  - when: \"true\"\n    effect: deny\n    message: \"a\\0b\"\n".to_string(),
+            "NUL",
+        ),
+    ];
+    for (yaml, why) in &refused {
+        let (st, b) = h
+            .cookie("POST", ORG, Some(json!({ "yaml": yaml })), &s)
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{yaml}: {b}");
+        assert!(b.to_string().contains(why), "{yaml}: {b}");
+        let (st, b) = h
+            .cookie(
+                "POST",
+                &format!("{ORG}/check"),
+                Some(json!({ "yaml": yaml })),
+                &s,
+            )
+            .await;
+        assert_eq!((st, &b["ok"]), (StatusCode::OK, &json!(false)), "{b}");
+        assert!(
+            b["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(why),
+            "{b}"
+        );
+    }
+    // A document an editor shows as a comment is not dropped from an
+    // import: the file is refused.
+    let hidden = "name: a\ncheckpoint: run.create\nsetting:\n  libraries_blocked:\n    sources: [x]\n---\n# note\u{85}name: b\n";
+    let (st, b) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": hidden })), &s)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("U+0085"), "{b}");
+    // The other refusals are rows of their own.
+    let file = refused
+        .iter()
+        .filter(|(_, why)| *why != "U+2028")
+        .map(|(y, _)| y.trim_start_matches("%YAML 1.2\n---\n").to_string())
+        .collect::<Vec<_>>()
+        .join("---\n");
+    let (st, plan) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    let statuses: Vec<&Value> = plan["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["status"])
+        .collect();
+    assert_eq!(
+        statuses,
+        [&json!("error"), &json!("new"), &json!("error")],
+        "{plan}"
+    );
+    assert!(plan["documents"][2]["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("NUL"));
+    // NUL in a JSON body is a 400 too, not a store error.
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(json!({ "policy": { "name": "a", "checkpoint": "run.create",
+                "rules": [{ "when": "true", "effect": "deny", "message": "a\u{0}b" }] } })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("NUL"), "{b}");
+    let org = PolicyScope::Org { org: "acme".into() };
+    assert!(policies.list(&org).await.unwrap().is_empty());
+
+    // A leading byte order mark is dropped, from what is parsed and from
+    // what is stored.
+    let text = no_forks("audit", "saved with a BOM");
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(json!({ "yaml": format!("\u{feff}{text}") })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(b["yaml"], text);
+}
+
+#[tokio::test]
+async fn an_exported_yaml_file_plans_as_unchanged_and_a_partial_import_can_be_rerun() {
+    let (h, policies) = with_policies();
+    let (s, _) = admin(&h).await;
+    let plan_uri = format!("{ORG}/import/plan");
+    let setting = |name: &str, source: &str| {
+        format!("name: {name}\ncheckpoint: run.create\nmode: audit\nsetting:\n  libraries_blocked:\n    sources: [{source}]")
+    };
+    // Saved from a text area: no final line break. Saved with its own `---`.
+    let bare = format!("# bare\n{}", setting("bare", "a"));
+    let marked = format!("---\n# marked\n{}\n", setting("marked", "b"));
+    for yaml in [&bare, &marked] {
+        let (st, b) = h
+            .cookie("POST", ORG, Some(json!({ "yaml": yaml })), &s)
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+    }
+    // Saved as JSON.
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(
+                json!({ "policy": { "name": "as-json", "checkpoint": "run.create", "mode": "audit",
+                "setting": { "libraries_blocked": { "sources": ["j"] } } } }),
+            ),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let rendered = format!("{}\n", setting("as-json", "j"));
+
+    // What Export YAML writes: each text ending in a line break, joined by
+    // `---` lines; and the same file with CRLF line ends.
+    let exported = format!("{bare}\n---\n{marked}---\n{rendered}");
+    for file in [exported.clone(), exported.replace('\n', "\r\n")] {
+        let (st, plan) = h
+            .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{plan}");
+        let statuses: Vec<(&Value, &Value)> = plan["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (&r["name"], &r["status"]))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                (&json!("bare"), &json!("unchanged")),
+                (&json!("marked"), &json!("unchanged")),
+                (&json!("as-json"), &json!("unchanged")),
+            ],
+            "{plan}"
+        );
+    }
+    // A Policy saved as JSON: an end-of-line comment is a change, so the
+    // comment is kept.
+    let doc = rendered.replace("mode: audit", "mode: audit  # until Q1");
+    let (_, plan) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": doc })), &s)
+        .await;
+    assert_eq!(plan["documents"][0]["status"], "changed", "{plan}");
+
+    // Run once, then stopped after the first row: the rows that landed are
+    // unchanged on the next plan, the rest are still new, and a row edited
+    // since is a change.
+    let first = format!("{}\n", setting("first", "f"));
+    let second = format!("{}\n", setting("second", "g"));
+    let file = format!("{first}---\n{second}");
+    let (_, plan) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+        .await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(json!({ "yaml": plan["documents"][0]["yaml"] })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let edited = format!("# reviewed\n{first}---\n{second}");
+    for (file, first_status) in [(&file, "unchanged"), (&edited, "changed")] {
+        let (_, plan) = h
+            .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+            .await;
+        assert_eq!(plan["documents"][0]["status"], first_status, "{plan}");
+        assert_eq!(plan["documents"][1]["status"], "new", "{plan}");
+    }
+    let org = PolicyScope::Org { org: "acme".into() };
+    assert_eq!(policies.list(&org).await.unwrap().len(), 4);
+}
+
+/// A server from before the YAML columns updates a Policy and leaves its
+/// YAML: the API shows none, and the import plan does not compare against
+/// it.
+#[tokio::test]
+async fn a_yaml_source_left_stale_by_an_older_server_is_not_shown_through_the_api() {
+    let Some((tdb, pg)) = fresh_pg().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let store = pg.clone();
+    let h = harness_on(Backend::Pg(pg.clone()), move |st| st.with_policies(store));
+    let (s, _) = admin(&h).await;
+    let v1 = "# why: x is retired\nname: libs\ncheckpoint: run.create\nmode: audit\nsetting:\n  libraries_blocked:\n    sources: [x]\n";
+    let (st, b) = h.cookie("POST", ORG, Some(json!({ "yaml": v1 })), &s).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(b["yaml"], v1);
+    let id = b["id"].as_str().unwrap().to_string();
+
+    // What an older server's update writes: body and hash, not the YAML.
+    let rendered =
+        "name: libs\ncheckpoint: run.create\nmode: audit\nsetting:\n  libraries_blocked:\n    sources: [y]\n";
+    let v2 = scarab_policy::policy::Policy::from_json(json!({
+        "name": "libs", "checkpoint": "run.create", "mode": "audit",
+        "setting": { "libraries_blocked": { "sources": ["y"] } }
+    }))
+    .unwrap();
+    sqlx::query("UPDATE policies SET body = $2, content_hash = $3, version = 2 WHERE id = $1")
+        .bind(&id)
+        .bind(serde_json::to_value(&v2).unwrap())
+        .bind(v2.content_hash())
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let (_, got) = h.cookie("GET", &format!("{ORG}/{id}"), None, &s).await;
+    assert_eq!(got["version"], 2, "{got}");
+    assert!(got.get("yaml").is_none(), "{got}");
+    // With no stored text, the Policy's rendering is unchanged: the stale
+    // text is not what it is compared with.
+    let (_, plan) = h
+        .cookie(
+            "POST",
+            &format!("{ORG}/import/plan"),
+            Some(json!({ "yaml": rendered })),
+            &s,
+        )
+        .await;
+    assert_eq!(plan["documents"][0]["status"], "unchanged", "{plan}");
+    // Saving the rendering as YAML stores it.
+    let (st, b) = h
+        .cookie(
+            "PUT",
+            &format!("{ORG}/{id}"),
+            Some(json!({ "yaml": rendered, "expected_version": 2 })),
+            &s,
+        )
+        .await;
+    assert_eq!((st, &b["yaml"]), (StatusCode::OK, &json!(rendered)), "{b}");
+    tdb.cleanup().await;
 }

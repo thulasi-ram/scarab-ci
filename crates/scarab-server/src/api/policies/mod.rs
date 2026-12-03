@@ -13,8 +13,9 @@
 //!
 //! **YAML.** A create or update takes the Policy as JSON (`policy`) or as
 //! YAML (`yaml`), never both. YAML is read by one parser
-//! ([`yaml::parse_policy_yaml`]), which refuses anchors, aliases, duplicate
-//! keys and a second document, and its exact text is stored beside the body
+//! ([`yaml::parse_policy_yaml`]), which refuses anchors, aliases, tags,
+//! directives, duplicate keys and a second document, and its exact text
+//! (less a leading byte order mark) is stored beside the body
 //! so its comments come back: every read returns it as `yaml`. A save as
 //! JSON stores no YAML. `…/policies/import/plan` reads a file of many
 //! documents and says what saving each would do, without saving.
@@ -75,7 +76,7 @@ pub use dry_run::{
     PolicyTestResponse, PolicyTestTrigger,
 };
 pub use import::{
-    PolicyImportExistingDto, PolicyImportPlanDto, PolicyImportPlanRequest, PolicyImportRowDto,
+    PolicyImportDocumentDto, PolicyImportExistingDto, PolicyImportPlanDto, PolicyImportPlanRequest,
 };
 pub use replay::{PolicyReplayRequest, PolicyReplayResponse, ReplayChangeDto, MAX_REPLAY};
 pub use yaml::{MAX_IMPORT_DOCUMENTS, MAX_IMPORT_YAML, MAX_POLICY_YAML};
@@ -423,6 +424,9 @@ async fn authored(
     let (raw, source) = match (policy, yaml) {
         (Some(raw), None) => (raw, None),
         (None, Some(text)) => {
+            // The text stored is the text parsed: a byte order mark is
+            // dropped from both, or an export would carry it mid-file.
+            let text = yaml::without_bom(&text).to_string();
             let (parsed, text) = blocking(move || (yaml::parse_policy_yaml(&text), text)).await?;
             let raw = parsed.map_err(|e| ApiError::BadRequest(format!("`yaml`: {e}")))?;
             (raw, Some(text))
@@ -439,11 +443,30 @@ async fn authored(
     })
 }
 
+/// Reads an authored Policy from JSON, as create, update, check and the
+/// import plan do; the message is serde's, or why it is refused. A NUL
+/// character in any string or key is refused: Postgres cannot store it in
+/// `jsonb`, and no Policy needs one.
+fn authored_policy(raw: Value) -> Result<Policy, String> {
+    fn holds_nul(v: &Value) -> bool {
+        match v {
+            Value::String(s) => s.contains('\0'),
+            Value::Array(items) => items.iter().any(holds_nul),
+            Value::Object(m) => m.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    if holds_nul(&raw) {
+        return Err("a Policy's text may not hold the NUL character (`\\u0000`)".into());
+    }
+    Policy::from_json(raw)
+}
+
 /// Parses an authored Policy and compiles it for `level`, every finding in
 /// the 400.
 async fn compiled_body(raw: Value, level: Level) -> Result<Policy, ApiError> {
     let policy =
-        Policy::from_json(raw).map_err(|e| ApiError::BadRequest(format!("invalid Policy: {e}")))?;
+        authored_policy(raw).map_err(|e| ApiError::BadRequest(format!("invalid Policy: {e}")))?;
     let checked = policy.clone();
     blocking(move || compile(&checked, level))
         .await?

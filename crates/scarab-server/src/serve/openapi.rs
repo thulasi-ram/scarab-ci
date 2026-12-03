@@ -760,7 +760,7 @@ impl utoipa::Modify for StepUpResponses {
         policies::PolicyCheckpointDto,
         policies::PolicyImportPlanRequest,
         policies::PolicyImportPlanDto,
-        policies::PolicyImportRowDto,
+        policies::PolicyImportDocumentDto,
         policies::PolicyImportExistingDto,
         policies::PolicyReplayRequest,
         policies::PolicyReplayResponse,

@@ -8,12 +8,23 @@
 //!   for them. They are found in libyaml's event stream (the parser
 //!   `serde_yaml` runs on), not in the text: CEL writes `&&` and `*` inside
 //!   strings, where they are not YAML.
+//! - **tags and directives** (`!!str`, `!custom`, `!<…>`, `%YAML`, `%TAG`).
+//!   A tag tells a reader to take a value as another type (`!!binary`
+//!   decodes base64); serde_yaml keeps the text and drops the tag, so the
+//!   Policy stored would not be the one another reader sees.
 //! - **duplicate keys.** Read straight into JSON, the last of two `when:`
 //!   keys would win without a word. Read into `serde_yaml`'s own mapping
 //!   first, a duplicate is an error.
 //! - **more than one document** where one Policy is expected.
-//! - **keys that are not strings, and tags**, which JSON cannot hold
-//!   without changing them (`1:` and `"1":` would become one key).
+//! - **keys that are not strings**, which JSON cannot hold without changing
+//!   them (`1:` and `"1":` would become one key).
+//! - **nesting deeper than [`MAX_DEPTH`]**, refused while scanning, before
+//!   serde_yaml walks it.
+//! - **U+2028, U+2029 and U+0085**, which YAML reads as line breaks and
+//!   editors (and [`split_documents`]) do not: a comment line could carry a
+//!   key.
+//!
+//! One byte order mark at the start of the text is dropped.
 //!
 //! Parsing is CPU work on text up to [`MAX_POLICY_YAML`]; callers run it
 //! off the async workers.
@@ -26,6 +37,10 @@ use unsafe_libyaml as sys;
 
 /// The longest YAML one Policy may be, in bytes.
 pub const MAX_POLICY_YAML: usize = 64 * 1024;
+
+/// The deepest a Policy's YAML may nest mappings and sequences. A Policy
+/// needs about five levels.
+const MAX_DEPTH: usize = 64;
 
 /// Why a Policy's YAML was refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,14 +63,38 @@ impl fmt::Display for YamlRefusal {
     }
 }
 
+/// `text` without one byte order mark at its start.
+pub(crate) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Why `text` is refused for holding a character YAML reads as a line
+/// break and a text editor does not; `None` when it holds none.
+pub(crate) fn hidden_line_break(text: &str) -> Option<String> {
+    let at = text.find(['\u{2028}', '\u{2029}', '\u{85}'])?;
+    let c = text[at..].chars().next().unwrap_or_default();
+    let line = text[..at].matches('\n').count() + 1;
+    Some(format!(
+        "line {line}: the YAML holds the character U+{:04X}, which YAML reads as a line \
+         break and most editors do not show as one; use a plain line break",
+        u32::from(c)
+    ))
+}
+
 /// Parses one Policy written as YAML into the JSON a Policy is read from.
-/// Refuses text over [`MAX_POLICY_YAML`], anchors, aliases, duplicate keys,
-/// a second document, keys that are not strings, and tags.
+/// Refuses text over [`MAX_POLICY_YAML`], anchors, aliases, tags,
+/// directives, duplicate keys, a second document, keys that are not
+/// strings, nesting deeper than [`MAX_DEPTH`], and the line breaks of
+/// [`hidden_line_break`]. One leading byte order mark is dropped.
 pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
     if text.len() > MAX_POLICY_YAML {
         return Err(YamlRefusal::TooLarge(text.len()));
     }
+    let text = without_bom(text);
     let invalid = YamlRefusal::Invalid;
+    if let Some(why) = hidden_line_break(text) {
+        return Err(invalid(why));
+    }
     match scan(text) {
         Scan::Clean { documents: 0 } => return Err(invalid("the YAML holds no document".into())),
         Scan::Clean { documents: 1 } => {}
@@ -64,15 +103,15 @@ pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
                 "the YAML holds more than one document; give one Policy".into(),
             ))
         }
-        Scan::Anchor { line } => {
-            return Err(invalid(format!(
-                "line {line}: YAML anchors and aliases (`&name`, `*name`) are not accepted \
-                 in a Policy"
-            )))
-        }
+        Scan::Refused { line, what } => return Err(invalid(format!("line {line}: {what}"))),
         // libyaml found a syntax error; serde_yaml, on the same parser,
         // says where.
         Scan::Unreadable => {}
+        Scan::NoParser => {
+            return Err(invalid(
+                "the YAML parser could not start; nothing was read, try again".into(),
+            ))
+        }
     }
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| invalid(format!("the YAML does not parse: {e}")))?;
@@ -82,29 +121,78 @@ pub(crate) fn parse_policy_yaml(text: &str) -> Result<Value, YamlRefusal> {
 /// What libyaml's event stream showed.
 #[derive(Debug, PartialEq, Eq)]
 enum Scan {
-    /// No anchor or alias; this many documents.
+    /// Nothing refused; this many documents.
     Clean { documents: usize },
-    /// An anchor or alias, at this 1-based line.
-    Anchor { line: u64 },
+    /// Something the parser refuses, at this 1-based line.
+    Refused { line: u64, what: Refused },
     /// A syntax error stopped the stream.
     Unreadable,
+    /// libyaml could not set up a parser (it could not allocate).
+    NoParser,
+}
+
+/// What [`scan`] refuses.
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    Anchor,
+    Tag,
+    Directive,
+    TooDeep,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Anchor => f.write_str(
+                "YAML anchors and aliases (`&name`, `*name`) are not accepted in a Policy",
+            ),
+            Refused::Tag => {
+                f.write_str("YAML tags (`!!str`, `!name`, `!<…>`) are not accepted in a Policy")
+            }
+            Refused::Directive => {
+                f.write_str("YAML directives (`%YAML`, `%TAG`) are not accepted in a Policy")
+            }
+            Refused::TooDeep => write!(
+                f,
+                "the YAML nests mappings and sequences more than {MAX_DEPTH} levels deep"
+            ),
+        }
+    }
 }
 
 /// Walks the YAML's events to the end of the stream, stopping at the first
-/// anchor or alias.
+/// thing it refuses.
 fn scan(text: &str) -> Scan {
     let Some(mut parser) = Parser::new(text) else {
-        return Scan::Unreadable;
+        return Scan::NoParser;
     };
     let mut documents = 0;
+    let mut depth = 0usize;
     loop {
-        match parser.next() {
-            None => return Scan::Unreadable,
-            Some(Event::End) => return Scan::Clean { documents },
-            Some(Event::DocumentStart) => documents += 1,
-            Some(Event::Anchor { line }) => return Scan::Anchor { line },
-            Some(Event::Other) => {}
-        }
+        let Some((line, event)) = parser.next() else {
+            return Scan::Unreadable;
+        };
+        let what = match event {
+            Event::End => return Scan::Clean { documents },
+            Event::DocumentStart => {
+                documents += 1;
+                continue;
+            }
+            Event::Open => {
+                depth += 1;
+                if depth <= MAX_DEPTH {
+                    continue;
+                }
+                Refused::TooDeep
+            }
+            Event::Close => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Event::Other => continue,
+            Event::Refused(what) => what,
+        };
+        return Scan::Refused { line, what };
     }
 }
 
@@ -112,10 +200,13 @@ fn scan(text: &str) -> Scan {
 enum Event {
     End,
     DocumentStart,
-    /// An alias, or a node that defines an anchor.
-    Anchor {
-        line: u64,
-    },
+    /// A mapping or sequence starts.
+    Open,
+    /// A mapping or sequence ends.
+    Close,
+    /// An alias, a node with an anchor or a tag, or a document with a
+    /// directive.
+    Refused(Refused),
     Other,
 }
 
@@ -148,8 +239,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The next event; `None` on a syntax error.
-    fn next(&mut self) -> Option<Event> {
+    /// The next event and its 1-based line; `None` on a syntax error.
+    fn next(&mut self) -> Option<(u64, Event)> {
         let p = self.sys.as_mut_ptr();
         let mut event = MaybeUninit::<sys::yaml_event_t>::uninit();
         let e = event.as_mut_ptr();
@@ -162,24 +253,48 @@ impl<'a> Parser<'a> {
                 return None;
             }
             let line = (*e).start_mark.line + 1;
-            let anchored = |anchor: *const u8| !anchor.is_null();
+            // A node with an anchor is refused first, then one with a tag.
+            let node = |anchor: *const u8, tag: *const u8, open: bool| {
+                if !anchor.is_null() {
+                    Event::Refused(Refused::Anchor)
+                } else if !tag.is_null() {
+                    Event::Refused(Refused::Tag)
+                } else if open {
+                    Event::Open
+                } else {
+                    Event::Other
+                }
+            };
             let out = match (*e).type_ {
                 sys::YAML_STREAM_END_EVENT | sys::YAML_NO_EVENT => Event::End,
-                sys::YAML_DOCUMENT_START_EVENT => Event::DocumentStart,
-                sys::YAML_ALIAS_EVENT => Event::Anchor { line },
-                sys::YAML_SCALAR_EVENT if anchored((*e).data.scalar.anchor) => {
-                    Event::Anchor { line }
+                sys::YAML_DOCUMENT_START_EVENT => {
+                    let d = (*e).data.document_start;
+                    if d.version_directive.is_null()
+                        && d.tag_directives.start == d.tag_directives.end
+                    {
+                        Event::DocumentStart
+                    } else {
+                        Event::Refused(Refused::Directive)
+                    }
                 }
-                sys::YAML_SEQUENCE_START_EVENT if anchored((*e).data.sequence_start.anchor) => {
-                    Event::Anchor { line }
+                sys::YAML_ALIAS_EVENT => Event::Refused(Refused::Anchor),
+                sys::YAML_SCALAR_EVENT => {
+                    let s = (*e).data.scalar;
+                    node(s.anchor, s.tag, false)
                 }
-                sys::YAML_MAPPING_START_EVENT if anchored((*e).data.mapping_start.anchor) => {
-                    Event::Anchor { line }
+                sys::YAML_SEQUENCE_START_EVENT => {
+                    let s = (*e).data.sequence_start;
+                    node(s.anchor, s.tag, true)
                 }
+                sys::YAML_MAPPING_START_EVENT => {
+                    let m = (*e).data.mapping_start;
+                    node(m.anchor, m.tag, true)
+                }
+                sys::YAML_SEQUENCE_END_EVENT | sys::YAML_MAPPING_END_EVENT => Event::Close,
                 _ => Event::Other,
             };
             sys::yaml_event_delete(e);
-            Some(out)
+            Some((line, out))
         }
     }
 }
@@ -263,14 +378,16 @@ pub(crate) struct Document {
 /// after it on its line (`--- # web`, `--- {name: a}`) starts the next
 /// document. Text before the first `---` that holds only comments and blank
 /// lines belongs to the first document; any other document that holds only
-/// those is left out.
+/// those is left out. One byte order mark at the start of the file is
+/// dropped. The caller refuses a file with a [`hidden_line_break`] first: a
+/// line this reads as a comment could hold a key after one.
 pub(crate) fn split_documents(file: &str) -> Vec<Document> {
     let mut segments: Vec<Document> = Vec::new();
     let mut current = Document {
         line: 1,
         text: String::new(),
     };
-    for (i, line) in file.split_inclusive('\n').enumerate() {
+    for (i, line) in without_bom(file).split_inclusive('\n').enumerate() {
         match document_start(line) {
             Some(rest) => {
                 let next = if rest.trim().is_empty() {
@@ -380,11 +497,67 @@ mod tests {
         assert!(invalid("name: a\n---\nname: b\n").contains("more than one document"));
         assert!(invalid("# only a comment\n").contains("no document"));
         assert!(invalid("1: a\n\"1\": b\n").contains("key in a Policy is a string"));
-        assert!(invalid("name: !custom a\n").contains("tags"));
         assert_eq!(
             parse_policy_yaml(&"#".repeat(MAX_POLICY_YAML + 1)),
             Err(YamlRefusal::TooLarge(MAX_POLICY_YAML + 1))
         );
+    }
+
+    #[test]
+    fn tags_and_directives_are_refused_on_any_node() {
+        for text in [
+            "name: !!str a\n",
+            "name: a\nsetting:\n  plugins_allowed:\n    installations: [!!binary YXJnb2Nk]\n",
+            "name: !<tag:yaml.org,2002:str> a\n",
+            "!!str name: a\n",
+            "--- !!map\nname: a\n",
+            "name: a\nmatch: !!map\n  projects: [web]\n",
+            "name: a\nrules: !!seq\n  - when: \"true\"\n",
+            "name: !custom a\n",
+            "name: ! a\n",
+        ] {
+            assert!(invalid(text).contains("YAML tags"), "{text}");
+        }
+        for text in [
+            "%YAML 1.2\n---\nname: a\n",
+            "%TAG !e! tag:example.com,2000:\n---\nname: a\n",
+        ] {
+            assert!(invalid(text).contains("directives"), "{text}");
+        }
+    }
+
+    #[test]
+    fn line_breaks_an_editor_does_not_show_are_refused() {
+        for (text, c) in [
+            ("# note\u{2028}mode: audit\nname: a\n", "U+2028"),
+            ("name: a\nmessage: \"x\u{2029}y\"\n", "U+2029"),
+            ("name: a # c\u{85}mode: audit\n", "U+0085"),
+        ] {
+            let why = invalid(text);
+            assert!(why.contains(c) && why.contains("line break"), "{why}");
+        }
+        assert!(invalid("name: a\n# c\u{2028}x: y\n").starts_with("line 2:"));
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_dropped() {
+        let v = parse_policy_yaml(&format!("\u{feff}{POLICY}")).unwrap();
+        assert_eq!(v["name"], "no-forks");
+        let v = parse_policy_yaml("\u{feff}---\nname: a\nmode: audit\n").unwrap();
+        assert_eq!(v["mode"], "audit");
+        let docs = split_documents("\u{feff}name: a\n---\nname: b\n");
+        assert_eq!(docs[0].text, "name: a\n");
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_while_scanning() {
+        let deep = |n: usize| format!("name: {}a{}\n", "[".repeat(n), "]".repeat(n));
+        assert!(parse_policy_yaml(&deep(MAX_DEPTH - 1)).is_ok());
+        assert!(invalid(&deep(MAX_DEPTH)).contains("levels deep"));
+        // 64 KiB of open flow mappings stops at the first level too many,
+        // before serde_yaml walks it (whose own refusal names its recursion
+        // limit).
+        assert!(invalid(&"{a: ".repeat(MAX_POLICY_YAML / 4)).contains("levels deep"));
     }
 
     #[test]
