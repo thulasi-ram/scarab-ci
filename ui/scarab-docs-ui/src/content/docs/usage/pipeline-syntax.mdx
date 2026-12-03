@@ -1078,12 +1078,13 @@ its caller writes nothing.
 
 The sidecar drains **`*.json` files only**. Writing a bare `/scarab/results/tag`, the obvious
 guess, publishes **nothing**: the glob matches no file, the sidecar logs only
-`no results to drain`, and the step still **exits 0**. The run goes green while
-`${{ outputs.version.tag }}` silently resolves to empty downstream. Nothing tells the author
-they produced no result.
+`no results to drain`, and the step still **exits 0**. A step that reads
+`${{ outputs.version.tag }}` then fails before it starts, as a config failure with the reason,
+and the Run fails. The step that wrote the file stays green, so the fix is there: write
+`/scarab/results/tag.json`.
 
-So make the consumer check that its interpolation resolved. That turns the silent no-op into a
-failure where the value is used. The value goes in through `env:`, not into the script (see
+A result that is published can still be empty. To fail where the value is used, check it in the
+consumer. The value goes in through `env:`, not into the script (see
 [Values in commands and scripts](#values-in-commands-and-scripts)):
 
 ```yaml
@@ -1096,7 +1097,7 @@ failure where the value is used. The value goes in through `env:`, not into the 
     - sh
     - -c
     - |
-      test -n "$TAG"    # a producer-side typo fails HERE instead of shipping ""
+      test -n "$TAG"    # an empty tag fails here instead of shipping ""
       echo "release $TAG"
 ```
 
