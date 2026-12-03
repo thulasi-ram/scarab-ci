@@ -747,6 +747,17 @@ mod failure_classification {
             FailureClass::Step,
             "it exited on its own before the delete"
         );
+        assert_eq!(
+            class_of(&deleted(Some(1000))),
+            post_start,
+            "a finish in the same second as the request counts as after it"
+        );
+        assert_eq!(class_of(&deleted(Some(999))), FailureClass::Step);
+
+        // A graceful node shutdown with no DisruptionTarget condition is not
+        // seen: the exit code decides.
+        let shutdown = failed_pod(Some("Terminated"), Some(exited(Some(1005))));
+        assert_eq!(class_of(&shutdown), FailureClass::Step);
 
         let mut disrupted = failed_pod(None, Some(exited(Some(2005))));
         disrupted.status.as_mut().unwrap().conditions = Some(vec![PodCondition {

@@ -407,7 +407,19 @@ fn classify_failed_pod(pod: &Pod, exit_code: Option<i32>) -> (FailureClass, Opti
 /// has a `deletionTimestamp` (the request was that less its grace period) or
 /// a `DisruptionTarget` condition that is `True`, and the step container had
 /// not finished before that. A step container with no finish time counts as
-/// not finished; a finish in the same second as the request counts as after.
+/// not finished.
+///
+/// A finish in the same second as the request counts as after it. These
+/// times have one-second resolution, so the two cannot be ordered, and the
+/// SIGTERM may have produced the exit code. Counting it as after means a step
+/// that did end on its own in that second fails as infra and fails the Run;
+/// counting it as before would let a code the signal produced pass as an
+/// allowed failure.
+///
+/// Not detected: a graceful node shutdown on a cluster that does not set
+/// `DisruptionTarget` (Pod reason `Terminated`, no `deletionTimestamp`). The
+/// failure is classed by its exit code, so a step that traps SIGTERM and
+/// exits with an allowed code is an allowed failure.
 fn stopped_from_outside(pod: &Pod) -> bool {
     let deleted_at = pod.metadata.deletion_timestamp.as_ref().map(|t| {
         t.0.as_second()
