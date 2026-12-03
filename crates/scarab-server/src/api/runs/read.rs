@@ -378,6 +378,10 @@ pub struct StepStatusDto {
     /// needs a `%2F` that a proxy may rewrite.
     pub key: String,
     pub status: String,
+    /// A `failed` step whose failure its author allowed: its last attempt
+    /// exited with a code its `allow_failure` lists, so the step does not
+    /// fail the Run. `false` for every other step.
+    pub allowed_failure: bool,
     pub attempts: usize,
     /// Per-attempt detail — the rerun/retry history in append order.
     /// `attempts` is the count; this is the list, so the UI can show retries (a
@@ -500,6 +504,12 @@ pub struct AttemptDto {
     /// while it was still running and its Pod was torn down) from a genuine
     /// success — so the UI never renders an abandoned attempt green.
     pub outcome: String,
+    /// The exit code of a failed attempt, when the executor reported one.
+    /// `null` for an attempt that did not fail, for a failure with no exit
+    /// code (a timeout, a lost Pod), and on attempts recorded before it was
+    /// stored.
+    #[schema(required = true)]
+    pub exit_code: Option<i32>,
 }
 
 /// When each attempt of one run ended, read from the run's event log. The
@@ -593,6 +603,7 @@ fn attempt_dto(a: &scarab_engine::Attempt, finished_at: Option<i64>) -> AttemptD
         // The durable read (storage boundary) already resolved back-compat, so
         // `a.outcome` is authoritative here.
         outcome: a.outcome.as_str().to_string(),
+        exit_code: a.exit_code,
     }
 }
 
@@ -801,6 +812,7 @@ pub(crate) async fn get_run(
             key: s.key.unwrap_or_else(|| s.step.0.clone()),
             id: s.step.0,
             status: step_status_name(s.status).to_string(),
+            allowed_failure: s.allowed_failure,
             attempts: s.attempts.len(),
             attempt_list,
             needs: s.needs.into_iter().map(|n| n.0).collect(),

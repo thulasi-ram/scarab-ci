@@ -10837,9 +10837,18 @@
           "started_at",
           "finished_at",
           "failed",
-          "outcome"
+          "outcome",
+          "exit_code"
         ],
         "properties": {
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The exit code of a failed attempt, when the executor reported one.\n`null` for an attempt that did not fail, for a failure with no exit\ncode (a timeout, a lost Pod), and on attempts recorded before it was\nstored."
+          },
           "failed": {
             "type": "boolean",
             "description": "`true` if this attempt ended in a classified failure. A later attempt may\nstill have succeeded — that divergence is exactly the retry story worth\nshowing. Retained for back-compat; prefer `outcome` for the full picture\n(a `superseded`/`cancelled` attempt is `failed:false` but NOT green)."
@@ -17881,9 +17890,14 @@
           "id",
           "key",
           "status",
+          "allowed_failure",
           "attempts"
         ],
         "properties": {
+          "allowed_failure": {
+            "type": "boolean",
+            "description": "A `failed` step whose failure its author allowed: its last attempt\nexited with a code its `allow_failure` lists, so the step does not\nfail the Run. `false` for every other step."
+          },
           "approval_release_at": {
             "type": [
               "integer",

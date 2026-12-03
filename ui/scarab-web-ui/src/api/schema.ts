@@ -3231,6 +3231,14 @@ export interface components {
          */
         AttemptDto: {
             /**
+             * Format: int32
+             * @description The exit code of a failed attempt, when the executor reported one.
+             *     `null` for an attempt that did not fail, for a failure with no exit
+             *     code (a timeout, a lost Pod), and on attempts recorded before it was
+             *     stored.
+             */
+            exit_code: number | null;
+            /**
              * @description `true` if this attempt ended in a classified failure. A later attempt may
              *     still have succeeded — that divergence is exactly the retry story worth
              *     showing. Retained for back-compat; prefer `outcome` for the full picture
@@ -7014,6 +7022,12 @@ export interface components {
             ports?: number[];
         };
         StepStatusDto: {
+            /**
+             * @description A `failed` step whose failure its author allowed: its last attempt
+             *     exited with a code its `allow_failure` lists, so the step does not
+             *     fail the Run. `false` for every other step.
+             */
+            allowed_failure: boolean;
             /**
              * Format: int64
              * @description A waiting Environment approval gate whose approvals are in: when the
