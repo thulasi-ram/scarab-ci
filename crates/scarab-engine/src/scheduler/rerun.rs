@@ -874,6 +874,16 @@ impl Intervention<'_> {
                     now,
                 ));
                 change.events.push(superseded(s, a));
+            } else if let Some(a) = in_flight_attempt(s)
+                .filter(|a| s.status == StepStatus::Succeeded && a.failure.is_none())
+            {
+                // An Attempt stored before Attempts had an outcome reads as
+                // Running. On a Succeeded step it is the one that succeeded:
+                // record that, so skip-if-unchanged can still skip the step.
+                change.stamp = Some((
+                    a.id.clone(),
+                    AttemptStamp::Outcome(AttemptOutcome::Succeeded),
+                ));
             }
             writes.push(InterventionWrite::Step(change));
             if let Some(a) = wait {

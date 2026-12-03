@@ -212,8 +212,8 @@ mod allowed_failures {
     use scarab_engine::ports::{ExecHandle, ExecState, FailureClass};
     use scarab_engine::stores::*;
     use scarab_engine::{
-        EventPayload, FailureKind, RunId, RunStatus, Scheduler, StepId, StepRun, StepSpec,
-        StepStatus, Timestamp,
+        AttemptOutcome, EventPayload, FailureKind, RunId, RunStatus, Scheduler, StepId, StepRun,
+        StepSpec, StepStatus, Timestamp,
     };
     use scarab_testkit::{FakeClock, FakeExecutor, InMemoryDb};
 
@@ -728,6 +728,51 @@ mod allowed_failures {
         let lint = step(&db, &run, "lint").await;
         assert_eq!(lint.attempts.len(), 3, "lint ran again: {:?}", lint.status);
         assert!(lint.is_allowed_failure());
+        assert_eq!(
+            db.run_status(&run).await.unwrap(),
+            Some(RunStatus::Succeeded)
+        );
+    }
+
+    /// A step whose Attempt was stored before Attempts had an outcome reads
+    /// that Attempt as Running (Postgres derives it from a NULL outcome). If
+    /// the step Succeeded, a Rerun upstream that makes the same tree still
+    /// skips it: the re-arm records the Attempt as Succeeded.
+    #[tokio::test]
+    async fn an_attempt_from_before_the_outcome_column_still_skips() {
+        let db = InMemoryDb::new();
+        let run = RunId("r-legacy-skip".into());
+        seed(
+            &db,
+            &run,
+            vec![
+                ("clone", vec![], spec(None)),
+                ("build", vec!["clone"], spec(None)),
+            ],
+        )
+        .await;
+        let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+        exec.set_output("clone", "root-clone");
+        exec.set_output("build", "root-build");
+        for _ in 0..2 {
+            exec.script_outcome(ExecState::Succeeded);
+        }
+        ticks(&db, &clock, &exec, &run, 12).await;
+        assert_eq!(step(&db, &run, "build").await.status, StepStatus::Succeeded);
+        let a1 = scarab_engine::AttemptId("a1".into());
+        db.set_attempt_outcome(&run, &id("build"), &a1, AttemptOutcome::Running)
+            .await
+            .unwrap();
+
+        scarab_engine::rerun_step(&db, &clock, &run, &id("clone"), None)
+            .await
+            .expect("rerun clone");
+        exec.script_outcome(ExecState::Succeeded);
+        ticks(&db, &clock, &exec, &run, 12).await;
+        let build = step(&db, &run, "build").await;
+        assert_eq!(build.status, StepStatus::Succeeded);
+        assert_eq!(build.attempts.len(), 1, "build was skipped");
+        assert_eq!(build.attempts[0].outcome, AttemptOutcome::Succeeded);
         assert_eq!(
             db.run_status(&run).await.unwrap(),
             Some(RunStatus::Succeeded)
