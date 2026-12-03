@@ -14,8 +14,12 @@ export const ev = (at: number, kind: RunEvent["kind"]): RunEvent => ({
 export const started = (at: number, step: string, attempt: string): RunEvent =>
   ev(at, { AttemptStarted: { step, attempt } });
 
-export const finished = (at: number, step: string, attempt: string, failure?: string): RunEvent =>
-  ev(at, { AttemptFinished: { step, attempt, ...(failure ? { failure } : {}) } });
+/** `allowed`: the attempt ended a failure its author allowed; the server
+ * omits the field otherwise. */
+export const finished = (at: number, step: string, attempt: string, failure?: string, allowed?: boolean): RunEvent =>
+  ev(at, {
+    AttemptFinished: { step, attempt, ...(failure ? { failure } : {}), ...(allowed ? { allowed_failure: true } : {}) },
+  });
 
 export const transitioned = (at: number, step: string, from: string, to: string): RunEvent =>
   ev(at, { StepTransitioned: { step, from, to } });

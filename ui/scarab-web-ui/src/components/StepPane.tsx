@@ -50,7 +50,7 @@ import {
   causeText,
 } from "../attempts";
 import { heldBeforeStart } from "../events";
-import { notLatestNote, tryLine, statusWord, stepName, tryStatusWords } from "../run-page";
+import { isAllowedFailure, notLatestNote, tryLine, statusWord, stepName, tryStatusWords } from "../run-page";
 import { levelOf, logBodyState } from "../logs";
 import {
   addMarker,
@@ -378,15 +378,15 @@ export default function StepPane(props: {
   };
   // The held condition applies only while it holds the selected try.
   const heldHere = () => (props.held && props.held.attempt === selTry()?.id ? props.held : null);
-  // What the selected try did; with no try in this version, the step's own
-  // status (pending, waiting) or that it was reused from an earlier version.
   // The step's failure was allowed, and `id` is its last try: the one the
   // mark is about.
   const allowedTry = (id: string): boolean => {
     const s = props.step;
-    if (!s?.allowed_failure || s.status !== "failed") return false;
+    if (!s || !isAllowedFailure(s)) return false;
     return s.attempt_list?.[s.attempt_list.length - 1]?.id === id;
   };
+  // What the selected try did; with no try in this version, the step's own
+  // status (pending, waiting) or that it was reused from an earlier version.
   const status = () => {
     const t = selTry();
     if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null, allowedTry(t.id));

@@ -98,8 +98,9 @@ import {
   type RunTabParam,
   type RunUrlState,
   statusWord,
-  allowedFailureCount,
   allowedFailuresText,
+  isAllowedFailure,
+  versionStatus,
 } from "../run-page";
 import {
   activityView,
@@ -112,7 +113,7 @@ import {
 import { relTime, absTime, duration } from "../fmt";
 import { forgeCommitUrl, forgePrUrl } from "../forge";
 import { triggerText } from "../trigger";
-import { OriginLine } from "../components/RunRow";
+import { AllowedFailures, OriginLine } from "../components/RunRow";
 import { authorSlot, deployTag, kindFirst } from "../run-row";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
@@ -399,8 +400,8 @@ export default function RunDetail() {
         needs: s.needs ?? [],
         gate: s.gate,
         deploy: s.deploy,
-        // The mark is the step's now, so an older version does not show it.
-        allowedFailure: !tv && status === "failed" && !!s.allowed_failure,
+        // An older version reads the mark from its own last try's verdict.
+        allowedFailure: isAllowedFailure({ status, allowed_failure: tv ? tv.allowed[s.id] : s.allowed_failure }),
         // The gate verdict line describes the run NOW, so it is dropped while
         // viewing an older version.
         note: tv
@@ -998,7 +999,7 @@ export default function RunDetail() {
     versionRows(
       events(),
       takes(),
-      stepList().map((s) => s.status),
+      stepList(),
       viewTake(),
       startedAt(),
       triggerWords(),
@@ -1012,17 +1013,14 @@ export default function RunDetail() {
     );
 
   // The header badge: the run's status, or how the older version in view
-  // ended (a failed step makes it failed, a cancelled one cancelled, a step a
-  // rerun replaced superseded).
+  // ended (see `versionStatus`).
   const shownStatus = (): string => {
     const now = run()?.status ?? "";
     if (!timeTraveling()) return now;
-    const st = dagSteps().map((s) => s.status);
-    if (st.some((x) => x === "failed" || x === "dead_lettered")) return "failed";
-    if (st.some((x) => x === "cancelled")) return "cancelled";
-    if (st.some((x) => x === "superseded")) return "superseded";
-    if (st.length > 0 && st.every((x) => x === "succeeded" || x === "skipped")) return "succeeded";
-    return now;
+    return versionStatus(
+      dagSteps().map((s) => ({ id: s.id, status: s.status, allowed_failure: s.allowedFailure })),
+      now,
+    );
   };
 
   // The summary line's counts, over the version in view.
@@ -1030,7 +1028,7 @@ export default function RunDetail() {
     const held: Record<string, string> = {};
     for (const [sid, h] of Object.entries(heldNow())) held[sid] = infraReasonText(h.reason);
     return runSummary(
-      dagSteps().map((s) => ({ id: s.id, status: s.status, needs: s.needs })),
+      dagSteps().map((s) => ({ id: s.id, status: s.status, needs: s.needs, allowed_failure: s.allowedFailure })),
       held,
     );
   };
@@ -1170,15 +1168,8 @@ export default function RunDetail() {
                   </span>
                 </h1>
                 <StatusBadge status={shownStatus()} />
-                <Show when={!timeTraveling() && allowedFailuresText(allowedFailureCount(stepList()))}>
-                  {(text) => (
-                    <span class="rh-allowed">
-                      <span class="af-dot" aria-hidden="true">
-                        ●
-                      </span>{" "}
-                      {text()}
-                    </span>
-                  )}
+                <Show when={allowedFailuresText(summary().allowed)}>
+                  {(text) => <AllowedFailures class="rh-allowed" text={text()} />}
                 </Show>
                 <span class="grow1" />
                 {/* A kept or expired workspace mark, then Live. */}

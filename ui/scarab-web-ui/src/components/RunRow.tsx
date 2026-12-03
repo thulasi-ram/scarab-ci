@@ -302,6 +302,19 @@ function WhereParts(props: { parts: PhrasePart[]; prUrl?: string | null }) {
   );
 }
 
+/** A Run's allowed failures after its status: "● 2 allowed failures", the dot
+ *  in the caution ink. `class` places it; none inherits the line it sits in. */
+export function AllowedFailures(props: { text: string; class?: string }) {
+  return (
+    <span class={props.class}>
+      <span class="af-dot" aria-hidden="true">
+        ●
+      </span>{" "}
+      {props.text}
+    </span>
+  );
+}
+
 /** The right column: one status word over `HH:MM · duration`. A passed Run
  *  shows no word (its check mark says it). A word with a detail opens it in
  *  a hover card. */
@@ -320,14 +333,6 @@ export function RowStatus(props: {
   /** The Run's allowed failures, compact ("2 allowed"); "" for none. */
   allowed?: string;
 }) {
-  const allowed = (cls: string) => (
-    <span class={cls}>
-      <span class="af-dot" aria-hidden="true">
-        ●
-      </span>{" "}
-      {props.allowed}
-    </span>
-  );
   return (
     <div class="rr-right">
       <Show when={!props.quiet}>
@@ -335,11 +340,15 @@ export function RowStatus(props: {
       </Show>
       {/* Where the word would be when it is hidden; otherwise on the time
           line under it. */}
-      <Show when={props.allowed && props.quiet}>{allowed("rr-allowed")}</Show>
+      <Show when={props.quiet && props.allowed}>{(text) => <AllowedFailures class="rr-allowed" text={text()} />}</Show>
       <span class="rr-time" classList={{ live: props.live }} title={props.when}>
-        <Show when={props.allowed && !props.quiet}>
-          {allowed("rr-allowed-inline")}
-          {" · "}
+        <Show when={!props.quiet && props.allowed}>
+          {(text) => (
+            <>
+              <AllowedFailures text={text()} />
+              {" · "}
+            </>
+          )}
         </Show>
         <span class="mono">{props.clock}</span>
         <Show when={props.duration}>
