@@ -5461,7 +5461,7 @@
             }
           },
           "400": {
-            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes or holds NUL"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -5589,7 +5589,7 @@
             }
           },
           "400": {
-            "description": "`yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029 or U+0085"
+            "description": "`yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029, U+0085 or a carriage return not followed by a line feed"
           },
           "403": {
             "description": "not an org admin"
@@ -5710,7 +5710,7 @@
             }
           },
           "400": {
-            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -5798,7 +5798,7 @@
             }
           },
           "400": {
-            "description": "`reason` is over 2,000 bytes"
+            "description": "`reason` is over 2,000 bytes or holds NUL"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -6310,7 +6310,7 @@
             }
           },
           "400": {
-            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"
           },
           "403": {
             "description": "not a Project admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -6462,7 +6462,7 @@
             }
           },
           "400": {
-            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"
           },
           "403": {
             "description": "not a Project admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -6559,7 +6559,7 @@
             }
           },
           "400": {
-            "description": "`reason` is over 2,000 bytes"
+            "description": "`reason` is over 2,000 bytes or holds NUL"
           },
           "403": {
             "description": "not a Project admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -11708,14 +11708,14 @@
               "string",
               "null"
             ],
-            "description": "Why, recorded on the PolicyVersion. At most 2,000 bytes."
+            "description": "Why, recorded on the PolicyVersion. At most 2,000 bytes, no NUL."
           },
           "yaml": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The authored Policy as YAML, stored as sent (less a leading byte\norder mark) so its comments come back. At most 64 KiB and one\ndocument. Refused: anchors, aliases, tags, directives, duplicate\nkeys, nesting deeper than 64 levels, NUL, and U+2028, U+2029 and\nU+0085 (line breaks to YAML that editors do not show)."
+            "description": "The authored Policy as YAML, stored as sent (less a leading byte\norder mark) so its comments come back. At most 64 KiB and one\ndocument. Refused: anchors, aliases, tags, directives, duplicate\nkeys, nesting deeper than 64 levels, NUL, and U+2028, U+2029, U+0085\nand a carriage return not followed by a line feed (line breaks to\nYAML that editors do not show)."
           }
         },
         "additionalProperties": false
@@ -15361,7 +15361,7 @@
               "string",
               "null"
             ],
-            "description": "The draft as YAML, such as a `kind: policy` file pasted into the\neditor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and\none document; anchors, aliases, tags, directives, duplicate keys,\nnesting deeper than 64 levels, NUL, U+2028, U+2029 and U+0085 are\nrefused."
+            "description": "The draft as YAML, such as a `kind: policy` file pasted into the\neditor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and\none document; anchors, aliases, tags, directives, duplicate keys,\nnesting deeper than 64 levels, NUL, U+2028, U+2029, U+0085 and a\ncarriage return not followed by a line feed are refused."
           }
         },
         "additionalProperties": false
@@ -15765,11 +15765,26 @@
         "required": [
           "id",
           "version",
-          "mode"
+          "mode",
+          "kind"
         ],
         "properties": {
+          "entries": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The live list's entries (its `sources`, or for `plugins_allowed` the\ninstallations whose gates it lets run), when it is a typed setting."
+          },
           "id": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What the live Policy is: `rules` (CEL rules), or the name of its\ntyped setting (`libraries_allowed`, `libraries_blocked`,\n`plugins_allowed`). Read from the live Policy, not the document."
           },
           "mode": {
             "type": "string",
@@ -15807,7 +15822,7 @@
         "properties": {
           "yaml": {
             "type": "string",
-            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents, and\nnone of U+2028, U+2029 and U+0085 (line breaks to YAML that editors\ndo not show, so a line read as a comment could hold a key). One\nleading byte order mark is dropped."
+            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents, and\nnone of U+2028, U+2029, U+0085 and a carriage return not followed by\na line feed (line breaks to YAML that editors do not show, so a line\nread as a comment could hold a key). One byte order mark where a\ndocument starts is dropped."
           }
         },
         "additionalProperties": false

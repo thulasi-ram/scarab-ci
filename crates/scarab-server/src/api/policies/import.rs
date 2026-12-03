@@ -10,7 +10,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use scarab_identity::Action;
 use scarab_policy::ir::{check_policy, Level};
-use scarab_policy::policy::Mode;
+use scarab_policy::policy::{Body, Mode, TypedSetting};
 use scarab_policy::store::StoredPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,9 +34,10 @@ use super::{authored_policy, blocking, org_scope, store, store_api_error};
 pub struct PolicyImportPlanRequest {
     /// The file: one or more Policies, each its own YAML document, cut at
     /// lines that start with `---`. At most 256 KiB and 256 documents, and
-    /// none of U+2028, U+2029 and U+0085 (line breaks to YAML that editors
-    /// do not show, so a line read as a comment could hold a key). One
-    /// leading byte order mark is dropped.
+    /// none of U+2028, U+2029, U+0085 and a carriage return not followed by
+    /// a line feed (line breaks to YAML that editors do not show, so a line
+    /// read as a comment could hold a key). One byte order mark where a
+    /// document starts is dropped.
     pub yaml: String,
 }
 
@@ -89,6 +90,37 @@ pub struct PolicyImportExistingDto {
     pub version: u64,
     /// `enforce` or `audit`. Changing an enforced Policy needs a step-up.
     pub mode: String,
+    /// What the live Policy is: `rules` (CEL rules), or the name of its
+    /// typed setting (`libraries_allowed`, `libraries_blocked`,
+    /// `plugins_allowed`). Read from the live Policy, not the document.
+    pub kind: String,
+    /// The live list's entries (its `sources`, or for `plugins_allowed` the
+    /// installations whose gates it lets run), when it is a typed setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<String>>,
+}
+
+impl From<&StoredPolicy> for PolicyImportExistingDto {
+    fn from(p: &StoredPolicy) -> Self {
+        let (kind, entries) = match &p.body.body {
+            Body::Rules { .. } => ("rules".to_string(), None),
+            Body::Setting(s) => {
+                let entries = match s {
+                    TypedSetting::LibrariesAllowed { sources }
+                    | TypedSetting::LibrariesBlocked { sources } => sources,
+                    TypedSetting::PluginsAllowed { installations } => installations,
+                };
+                (s.name().to_string(), Some(entries.clone()))
+            }
+        };
+        PolicyImportExistingDto {
+            id: p.id.clone(),
+            version: p.version,
+            mode: mode_str(p.body.mode),
+            kind,
+            entries,
+        }
+    }
 }
 
 fn mode_str(m: Mode) -> String {
@@ -112,7 +144,7 @@ fn mode_str(m: Mode) -> String {
     summary = "Plan an import of org Policies from YAML",
     responses(
         (status = 200, body = PolicyImportPlanDto),
-        (status = 400, description = "`yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029 or U+0085"),
+        (status = 400, description = "`yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029, U+0085 or a carriage return not followed by a line feed"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "policies not configured")
     )
@@ -226,11 +258,7 @@ fn row(
     out.mode = Some(mode_str(policy.mode));
     out.policy = serde_json::to_value(&policy).ok();
     let existing = live.get(policy.name.as_str()).copied();
-    out.existing = existing.map(|p| PolicyImportExistingDto {
-        id: p.id.clone(),
-        version: p.version,
-        mode: mode_str(p.body.mode),
-    });
+    out.existing = existing.map(PolicyImportExistingDto::from);
 
     let checked = check_policy(&policy, Level::Org);
     out.diagnostics

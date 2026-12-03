@@ -3746,14 +3746,15 @@ export interface components {
              *     typed `setting`. No YAML is stored.
              */
             policy?: Record<string, never> | null;
-            /** @description Why, recorded on the PolicyVersion. At most 2,000 bytes. */
+            /** @description Why, recorded on the PolicyVersion. At most 2,000 bytes, no NUL. */
             reason?: string | null;
             /**
              * @description The authored Policy as YAML, stored as sent (less a leading byte
              *     order mark) so its comments come back. At most 64 KiB and one
              *     document. Refused: anchors, aliases, tags, directives, duplicate
-             *     keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029 and
-             *     U+0085 (line breaks to YAML that editors do not show).
+             *     keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029, U+0085
+             *     and a carriage return not followed by a line feed (line breaks to
+             *     YAML that editors do not show).
              */
             yaml?: string | null;
         };
@@ -5638,8 +5639,8 @@ export interface components {
              * @description The draft as YAML, such as a `kind: policy` file pasted into the
              *     editor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and
              *     one document; anchors, aliases, tags, directives, duplicate keys,
-             *     nesting deeper than 64 levels, NUL, U+2028, U+2029 and U+0085 are
-             *     refused.
+             *     nesting deeper than 64 levels, NUL, U+2028, U+2029, U+0085 and a
+             *     carriage return not followed by a line feed are refused.
              */
             yaml?: string | null;
         };
@@ -5830,7 +5831,18 @@ export interface components {
         };
         /** @description The live org Policy an imported document has the name of. */
         PolicyImportExistingDto: {
+            /**
+             * @description The live list's entries (its `sources`, or for `plugins_allowed` the
+             *     installations whose gates it lets run), when it is a typed setting.
+             */
+            entries?: string[] | null;
             id: string;
+            /**
+             * @description What the live Policy is: `rules` (CEL rules), or the name of its
+             *     typed setting (`libraries_allowed`, `libraries_blocked`,
+             *     `plugins_allowed`). Read from the live Policy, not the document.
+             */
+            kind: string;
             /** @description `enforce` or `audit`. Changing an enforced Policy needs a step-up. */
             mode: string;
             /**
@@ -5848,9 +5860,10 @@ export interface components {
             /**
              * @description The file: one or more Policies, each its own YAML document, cut at
              *     lines that start with `---`. At most 256 KiB and 256 documents, and
-             *     none of U+2028, U+2029 and U+0085 (line breaks to YAML that editors
-             *     do not show, so a line read as a comment could hold a key). One
-             *     leading byte order mark is dropped.
+             *     none of U+2028, U+2029, U+0085 and a carriage return not followed by
+             *     a line feed (line breaks to YAML that editors do not show, so a line
+             *     read as a comment could hold a key). One byte order mark where a
+             *     document starts is dropped.
              */
             yaml: string;
         };
@@ -11893,7 +11906,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11996,7 +12009,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyImportPlanDto"];
                 };
             };
-            /** @description `yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029 or U+0085 */
+            /** @description `yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029, U+0085 or a carriage return not followed by a line feed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12083,7 +12096,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12151,7 +12164,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description `reason` is over 2,000 bytes */
+            /** @description `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12511,7 +12524,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12618,7 +12631,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12688,7 +12701,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description `reason` is over 2,000 bytes */
+            /** @description `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;

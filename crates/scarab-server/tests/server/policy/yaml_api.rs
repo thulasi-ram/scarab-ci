@@ -352,7 +352,8 @@ async fn an_import_plan_sorts_each_document_into_new_unchanged_changed_and_error
     assert_eq!(rows[1]["yaml"], kept);
     assert_eq!(
         rows[1]["existing"],
-        json!({ "id": ids[0], "version": 1, "mode": "audit" })
+        json!({ "id": ids[0], "version": 1, "mode": "audit",
+            "kind": "libraries_blocked", "entries": ["x"] })
     );
     assert_eq!(rows[2]["existing"]["id"], json!(ids[1]));
     // No `mode:` is enforce.
@@ -756,7 +757,7 @@ async fn a_grant_from_yaml_needs_a_step_up_that_names_the_policy_and_its_plugins
         .events("op.authorised")
         .await
         .into_iter()
-        .find(|e| e.target.as_deref() == Some(&format!("acme/web/{id}")))
+        .find(|e| e.target.as_deref() == Some(&format!("acme/web/{id}/allow")))
         .expect("the update's op.authorised");
     let changes = update.detail["summary"]["changes"].to_string();
     assert!(
@@ -828,4 +829,166 @@ async fn a_yaml_source_left_stale_by_an_older_server_is_not_shown_through_the_ap
         .await;
     assert_eq!((st, &b["yaml"]), (StatusCode::OK, &json!(rendered)), "{b}");
     tdb.cleanup().await;
+}
+
+/// The import plan describes the live Policy a document has the name of, so
+/// the editor decides from it, not from the document: its kind, and a
+/// list's entries.
+#[tokio::test]
+async fn an_import_plan_names_the_live_policys_kind_and_list_entries() {
+    let (h, _) = with_policies();
+    let (s, mut soft) = admin(&h).await;
+    h.open_window(&s, &mut soft).await;
+    let plan_uri = format!("{ORG}/import/plan");
+    for yaml in [no_forks("enforce", "x"), plugins_yaml("allow", "argocd")] {
+        let (st, b) = h
+            .cookie("POST", ORG, Some(json!({ "yaml": yaml })), &s)
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+    }
+    // `no-forks` as a list, `allow` as CEL rules: each row names the live
+    // kind, whatever the document is.
+    let file = format!(
+        "{}---\n{}",
+        plugins_yaml("no-forks", "argocd"),
+        no_forks("enforce", "y").replace("no-forks", "allow")
+    );
+    let (st, plan) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    let rows = plan["documents"].as_array().unwrap();
+    assert_eq!(rows[0]["existing"]["kind"], "rules", "{plan}");
+    assert!(rows[0]["existing"].get("entries").is_none(), "{plan}");
+    assert!(rows[0]["policy"]["setting"].is_object(), "{plan}");
+    assert_eq!(rows[1]["existing"]["kind"], "plugins_allowed", "{plan}");
+    assert_eq!(rows[1]["existing"]["entries"], json!(["argocd"]), "{plan}");
+    assert!(rows[1]["policy"]["rules"].is_array(), "{plan}");
+}
+
+/// A byte order mark where a later document of a file starts is dropped by
+/// the split, as a save drops it, so a saved row plans as unchanged after.
+/// A carriage return without a line feed refuses the file.
+#[tokio::test]
+async fn a_byte_order_mark_on_a_later_document_plans_unchanged_once_saved() {
+    let (h, _) = with_policies();
+    let (s, _) = admin(&h).await;
+    let plan_uri = format!("{ORG}/import/plan");
+    let doc = |name: &str| {
+        format!("name: {name}\ncheckpoint: run.create\nmode: audit\nsetting:\n  libraries_blocked:\n    sources: [x]\n")
+    };
+    let file = format!("{}---\n\u{feff}{}", doc("a"), doc("b"));
+    let (_, plan) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+        .await;
+    assert_eq!(plan["documents"][1]["yaml"], doc("b"), "{plan}");
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(json!({ "yaml": plan["documents"][1]["yaml"] })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let (_, again) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": file })), &s)
+        .await;
+    assert_eq!(again["documents"][1]["status"], "unchanged", "{again}");
+
+    // `# note<CR>name: c` is a comment to an editor and a key to YAML.
+    let hidden = format!("{}---\n# note\rname: c\n", doc("a"));
+    let (st, b) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": hidden })), &s)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.to_string().contains("carriage return"), "{b}");
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(json!({ "yaml": doc("c").replace('\n', "\r") })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+}
+
+/// A NUL in `reason` is a 400 on every write, at the org and at a Project,
+/// before the store (Postgres cannot hold it in `text`). An update and a
+/// delete name the Policy in their step-up target.
+#[tokio::test]
+async fn a_nul_in_reason_is_refused_and_update_and_delete_targets_name_the_policy() {
+    let (h, policies) = with_policies();
+    let (s, _) = admin(&h).await;
+    let web = "/v1/orgs/acme/projects/web/policies";
+    let setting = |mode: &str| {
+        json!({ "name": "blocked", "checkpoint": "run.create", "mode": mode,
+            "setting": { "libraries_blocked": { "sources": ["x"] } } })
+    };
+    for uri in [ORG, web] {
+        let (st, b) = h
+            .cookie(
+                "POST",
+                uri,
+                Some(json!({ "policy": setting("audit"), "reason": "a\u{0}b" })),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        assert!(b.to_string().contains("NUL"), "{b}");
+        let (st, b) = h
+            .cookie(
+                "POST",
+                uri,
+                Some(json!({ "policy": setting("enforce") })),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+        let id = b["id"].as_str().unwrap().to_string();
+        let one = format!("{uri}/{id}");
+        let (st, b) = h
+            .cookie(
+                "PUT",
+                &one,
+                Some(json!({ "policy": setting("audit"), "expected_version": 1, "reason": "a\u{0}b" })),
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        let (st, b) = h
+            .cookie(
+                "DELETE",
+                &format!("{one}?expected_version=1&reason=a%00b"),
+                None,
+                &s,
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        assert_eq!(policies.versions(&id).await.unwrap().len(), 1);
+
+        // Enforced: the update and the delete ask for a step-up naming
+        // the Policy after its id.
+        let base = if uri == ORG {
+            format!("acme/{id}/blocked")
+        } else {
+            format!("acme/web/{id}/blocked")
+        };
+        let (st, b) = h
+            .cookie(
+                "PUT",
+                &one,
+                Some(json!({ "policy": setting("audit"), "expected_version": 1 })),
+                &s,
+            )
+            .await;
+        assert_step_up(st, &b, "window");
+        assert_eq!(b["summary"]["target"], base, "{b}");
+        let (st, b) = h
+            .cookie("DELETE", &format!("{one}?expected_version=1"), None, &s)
+            .await;
+        assert_step_up(st, &b, "window");
+        assert_eq!(b["summary"]["target"], base, "{b}");
+    }
 }

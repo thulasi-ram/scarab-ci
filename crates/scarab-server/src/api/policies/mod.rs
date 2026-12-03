@@ -212,11 +212,12 @@ pub struct CreatePolicyRequest {
     /// The authored Policy as YAML, stored as sent (less a leading byte
     /// order mark) so its comments come back. At most 64 KiB and one
     /// document. Refused: anchors, aliases, tags, directives, duplicate
-    /// keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029 and
-    /// U+0085 (line breaks to YAML that editors do not show).
+    /// keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029, U+0085
+    /// and a carriage return not followed by a line feed (line breaks to
+    /// YAML that editors do not show).
     #[serde(default)]
     pub yaml: Option<String>,
-    /// Why, recorded on the PolicyVersion. At most 2,000 bytes.
+    /// Why, recorded on the PolicyVersion. At most 2,000 bytes, no NUL.
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -345,7 +346,8 @@ pub const MAX_REASON_BYTES: usize = 2_000;
 /// is compiled again at every Run admission it applies to.
 pub const MAX_POLICIES_PER_SCOPE: usize = 256;
 
-/// A change's `reason`, refused over [`MAX_REASON_BYTES`].
+/// A change's `reason`, refused over [`MAX_REASON_BYTES`] or holding a NUL
+/// character, which Postgres cannot store in `text`.
 fn reason_of(reason: Option<String>) -> Result<String, ApiError> {
     let reason = reason.unwrap_or_default();
     if reason.len() > MAX_REASON_BYTES {
@@ -353,6 +355,11 @@ fn reason_of(reason: Option<String>) -> Result<String, ApiError> {
             "`reason` is at most {MAX_REASON_BYTES} bytes; this one is {}",
             reason.len()
         )));
+    }
+    if reason.contains('\0') {
+        return Err(ApiError::BadRequest(
+            "`reason` may not hold the NUL character (`\\u0000`)".into(),
+        ));
     }
     Ok(reason)
 }
@@ -710,6 +717,9 @@ async fn update_at(
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
     let stored = live_at_version(store, &scope, id, body.expected_version).await?;
+    // The catalog names the Policy by its id; the step-up and
+    // `op.completed` name it by its name too (`acme/<id>/no-forks`).
+    guard.name_target(&stored.name);
     let Authored { policy, source } = authored(body.policy, body.yaml, scope.level()).await?;
     if stored.body == policy && stored.source == source {
         return Err(ApiError::Conflict(
@@ -754,6 +764,7 @@ async fn delete_at(
     let store = store(st)?;
     let reason = reason_of(q.reason)?;
     let stored = live_at_version(store, &scope, id, q.expected_version).await?;
+    guard.name_target(&stored.name);
     // ADR-0075 §10: deleting an enforced Policy loosens; an audit-mode one
     // enforces nothing.
     let judged = if stored.body.mode == Mode::Audit {
@@ -818,7 +829,7 @@ pub(crate) async fn list_org_policies(
     summary = "Add an org Policy",
     responses(
         (status = 201, body = PolicyDto),
-        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "policies not configured"),
         (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
@@ -872,7 +883,7 @@ pub(crate) async fn get_org_policy(
     summary = "Replace an org Policy",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such live Policy in this org, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)")
@@ -901,7 +912,7 @@ pub(crate) async fn update_org_policy(
     summary = "Delete an org Policy",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "`reason` is over 2,000 bytes"),
+        (status = 400, description = "`reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such live Policy in this org, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version")
@@ -982,7 +993,7 @@ pub(crate) async fn list_project_policies(
     summary = "Add a Project typed setting",
     responses(
         (status = 201, body = PolicyDto),
-        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "policies not configured"),
         (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
@@ -1036,7 +1047,7 @@ pub(crate) async fn get_project_policy(
     summary = "Replace a Project typed setting",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "no such live Policy in this Project, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)")
@@ -1073,7 +1084,7 @@ pub(crate) async fn update_project_policy(
     summary = "Delete a Project typed setting",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "`reason` is over 2,000 bytes"),
+        (status = 400, description = "`reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "no such live Policy in this Project, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version")
