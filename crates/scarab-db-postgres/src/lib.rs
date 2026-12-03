@@ -1065,11 +1065,14 @@ async fn lock_pending_step(
     Ok(row.is_some_and(|r| r.get::<String, _>("status") == step_status_str(StepStatus::Pending)))
 }
 
-/// The next attempt number: one past the highest `a{n}` minted so far.
+/// The next attempt number: one past the highest `a{n}` minted so far, `n`
+/// read as `attempts_latest_first!` reads it (1 to 18 digits).
 fn next_attempt_number(attempts: &[Attempt]) -> u64 {
     attempts
         .iter()
-        .filter_map(|a| a.id.0.strip_prefix('a').and_then(|n| n.parse::<u64>().ok()))
+        .filter_map(|a| a.id.0.strip_prefix('a'))
+        .filter(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|n| n.parse::<u64>().ok())
         .max()
         .unwrap_or(0)
         + 1
