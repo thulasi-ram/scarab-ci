@@ -933,9 +933,9 @@ environment variable, and Scarab replaces it with <code dir="auto">***</code> in
 <code dir="auto">REGISTRY_AUTH</code> secret, the step gets the credential the forge derives for its own registry
 (GHCR, the Forgejo package registry), and only when the org also trusts the library’s source
 with forge credentials. With neither, the build still runs and pulls public base images, and
-the push fails at the registry. A build step never receives a credential: BuildKit runs
-without its process sandbox, so a <code dir="auto">RUN</code> in your Dockerfile could read anything the build step
-holds. For the same reason Scarab gives the build steps no login to pull private base images;
+the push fails at the registry. A build step never receives a credential: it runs the code in
+your Dockerfile, and unless the operator turned BuildKit’s process sandbox on, a <code dir="auto">RUN</code> shares
+buildkitd’s PID namespace and could reach what the build step holds. For the same reason Scarab gives the build steps no login to pull private base images;
 for ECR, a placement profile can
 (<a href="/scarab-ci/v0.11/usage/pushing-to-ecr/#private-base-images-in-ecr">Private base images in ECR</a>).</p>
 </li>
@@ -959,7 +959,17 @@ symlink committed in the repository for example.</p>
 </li>
 <li>
 <p><strong>The sandbox.</strong> A build step runs as uid 1000, not privileged, with seccomp and AppArmor
-unconfined, which rootless BuildKit needs. Only a step from an installed library whose source
+unconfined, which rootless BuildKit needs. An operator whose cluster has user namespaces for
+Pods can turn on BuildKit’s process sandbox (off by default,
+<a href="/scarab-ci/v0.11/get-started/deploy-helm/#build-steps-and-user-namespaces">Build steps and user namespaces</a>).
+The build step’s Pod then runs in its own user namespace and the build container gets an
+unmasked <code dir="auto">/proc</code>, so BuildKit runs each <code dir="auto">RUN</code> in its own PID namespace and <code dir="auto">/proc</code>, where it
+cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 64535, so a base image
+with files owned by a higher id (65532, 65534) is expected to fail to unpack (not measured
+yet). Scarab tells the
+build step which Pod it is in with <code dir="auto">SCARAB_BUILDKIT_PROCESS_SANDBOX</code>, which no Pipeline,
+library or <code dir="auto">k8s_overlay</code> may set. The build library uses the sandbox from the commit that reads that variable
+on; an earlier commit keeps BuildKit’s process sandbox off. Only a step from an installed library whose source
 the org trusts for the build sandbox gets it; a step written in your Pipeline file never does.
 A sandboxed step may not have <code dir="auto">secrets:</code>. The push step runs in the default restricted Pod
 shape as uid 1000, so an org Policy that denies run-as-root does not refuse it.</p>
@@ -1597,7 +1607,7 @@ support dry run.</p>
 </tr>
 <tr>
 <td><code dir="auto">spec.containers[]</code> entry <code dir="auto">step</code>: <code dir="auto">env[]</code> with <code dir="auto">name</code> and <code dir="auto">value</code></td>
-<td>A literal value. <code dir="auto">valueFrom</code> and <code dir="auto">envFrom</code> can read a Secret.</td>
+<td>A literal value. <code dir="auto">valueFrom</code> and <code dir="auto">envFrom</code> can read a Secret. Not <code dir="auto">SCARAB_BUILDKIT_PROCESS_SANDBOX</code>, which Scarab sets on a build step.</td>
 </tr>
 <tr>
 <td><code dir="auto">spec.containers[]</code> entry <code dir="auto">step</code>: <code dir="auto">volumeMounts[]</code> with <code dir="auto">name</code>, <code dir="auto">mountPath</code>, <code dir="auto">readOnly</code></td>
