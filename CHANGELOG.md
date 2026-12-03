@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-03
+
 ### Features
 
 - **A Dockerfile `RUN` in the build library can run without seeing BuildKit's processes.** Off by
@@ -3419,7 +3421,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.9.0...v0.10.0
