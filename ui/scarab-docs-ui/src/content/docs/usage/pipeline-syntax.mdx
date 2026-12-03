@@ -1,6 +1,6 @@
 ---
 title: Pipeline Syntax
-description: 'How to write a Scarab pipeline: triggers, inputs, steps, CEL expressions, matrix, invoke, results, gates, deploys, and retries.'
+description: 'How to write a Scarab pipeline: triggers, inputs, steps, CEL expressions, matrix, invoke, results, gates, deploys, retries, and allowed failures.'
 ---
 
 import Doodle from '../../../components/Doodle.astro';
@@ -284,7 +284,8 @@ The follow-up Run:
   has the ref `refs/pull/<n>/head`; the `when:` above keeps `deploy` to the `main` branch.
 - has the upstream Run's actor, and the Headline `<pipeline> <status>`, such as `ci succeeded`.
 - sees `event.pipeline`, `event.status`, `event.run`, `event.ref`, `event.branch`, `event.sha`
-  and `event.chain` (the pipeline names that led to it) in `when:`. A template may read
+  `event.chain` (the pipeline names that led to it) and `event.allowed_failures` (the ids of the
+  upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure)) in `when:`. A template may read
   `event.run`, `event.ref`, `event.branch` and `event.sha` ([Trigger values](#trigger-values-event)).
 - is cancelled by newest-wins as a push is: a newer follow-up of the same pipeline on the same
   branch or pull request cancels an older one still running, unless it is a Deploy Run or names
@@ -843,8 +844,8 @@ endpoint, and an `lfs.url` in `.lfsconfig` is ignored.
 
 ## Ordering: `needs`
 
-`needs:` declares the DAG edges. A step runs once all of its needs succeed and inherits their
-workspaces:
+`needs:` declares the DAG edges. A step runs once each of its needs has succeeded or ended as an
+[allowed failure](#allowing-a-step-to-fail-allow_failure), and inherits their workspaces:
 
 ```yaml
 - id: deploy
@@ -1602,6 +1603,126 @@ the top, a *retry* resumes from a failed step, and an earlier attempt becomes *s
 *shadowed* by the newer one. The UI shows these in a run's history. You don't write anything
 for them.
 
+## Allowing a step to fail: `allow_failure`
+
+A step can fail without failing the Run: a lint you are still cleaning up, a test suite you know
+is flaky, a chat notification. List the exit codes you accept, and a later step can read whether
+it passed:
+
+```yaml
+steps:
+  - id: lint
+    image: golangci/golangci-lint
+    needs: [checkout]
+    command: ["golangci-lint", "run"]
+    allow_failure:
+      exit_codes: [1]
+
+  - id: notify
+    image: busybox
+    needs: [lint]
+    env:
+      - [LINT_STATUS, "${{ run.steps.lint.status }}"]
+    command: ["sh", "-c", 'echo "lint $LINT_STATUS"']
+```
+
+If `lint` exits 1 after its [`retry:`](#retries-timeouts--reruns) budget is spent, it shows
+Failed, with a mark that says the failure was allowed, and it does not fail the Run. A Run whose
+only failures are allowed succeeds. `cmd || true` would also keep the Run green, but the step would
+show Succeeded and nobody would see the failure.
+
+`exit_codes` is required. It is a list of codes from 1 to 127, or `any` for all of them:
+
+```yaml
+allow_failure:
+  exit_codes: any
+```
+
+Listing 0, a negative code, or a code of 128 or more is a compile error. A process killed by a
+signal exits with 128 plus the signal's number (137 for a SIGKILL, 139 for a segfault), so a step
+that crashed is never an allowed failure.
+
+Only the step's own exit can be allowed. These always fail the Run:
+
+- a timeout;
+- an infrastructure failure: an image that cannot be pulled, a Pod that cannot be scheduled, a
+  Pod that is lost;
+- a configuration or missing-input failure;
+- a cancellation;
+- a Policy refusal.
+
+### The steps after it
+
+The steps that need an allowed failure run. They get the workspace the allowed failure was given
+(its own inputs), never anything it wrote. It publishes no [results](#results--interpolation), so
+a later step that reads `${{ outputs.<it>.<name> }}` fails before it starts. Allow failure only on
+a step whose files and results no later step needs.
+
+### Where it is refused
+
+`allow_failure` is a compile error on:
+
+- a gate, a [plugin gate](#plugin-gates) included: a gate has no exit code, and a failed gate
+  fails the Run;
+- a [`deploy: true`](#deploys-deploy-true) step, so that a failed deploy never posts green;
+- an `invoke:` step.
+
+A library's own steps may set it, and it is kept when the library is inlined into your pipeline.
+
+### Matrix legs
+
+On a [matrix](#fan-out-matrix) step, `allow_failure.when` is a CEL predicate over the matrix
+dimensions. Only the legs where it holds may fail without failing the Run:
+
+```yaml
+- id: test
+  image: rust:1-bookworm
+  matrix:
+    dimensions:
+      toolchain: [stable, nightly]
+  allow_failure:
+    exit_codes: any
+    when: "toolchain == 'nightly'"
+```
+
+It is decided when the matrix expands, as `exclude:` is. `when` on a step without a matrix is a
+compile error.
+
+### Reading a step's status: `run.steps`
+
+`${{ run.steps.<id>.status }}` renders `succeeded` or `failed`.
+
+- A step reads only the steps upstream of it, through `needs` directly or through other steps:
+  those are the steps that have ended when it launches. Reading any other step is a compile
+  error.
+- Use it in `env:` values. It is not allowed in `command`.
+- It is not allowed in `when:`, because a step's `when:` is decided when the Run is created,
+  before any step has run.
+- In a library, a step reads only that library's own steps, as with `outputs`.
+- The id of a matrix step (`test` above) cannot be read.
+
+### Outside the Run
+
+- **Commit status.** The Run's [commit status](#commit-statuses) is `success`, with the
+  description `Succeeded, N allowed failures`. The forge's commit-status API has no state between
+  success and failure.
+- **Follow-up pipelines.** The [`on: upstream`](#after-another-pipeline-on-upstream) event
+  carries `allowed_failures`, the ids of the allowed failures, so a follower can start only when
+  there were none:
+
+  ```yaml
+  on:
+    upstream:
+      pipeline: ci
+      when: "size(event.allowed_failures) == 0"
+  ```
+
+- **Retry and Rerun** work on an allowed failure as on any failed step. A Retry of an allowed
+  failure reopens the Run, which had succeeded.
+- **Policies.** At `step.admit` a Policy sees the step's `allow_failure` (null when the step has
+  none), so an org can refuse it, for example on Runs of `main`. See
+  [Policies](/scarab-ci/usage/policies/#where-a-policy-is-checked).
+
 ## References
 
 - [ADR-0006: Pipeline model: flat recursive DAG](/scarab-ci/tech/adr/0006-pipeline-ontology/)
@@ -1626,4 +1747,5 @@ for them.
 - [ADR-0074: Deployments leave core](/scarab-ci/tech/adr/0074-deployments-leave-core/)
 - [ADR-0076: Libraries and plugins through `invoke`](/scarab-ci/tech/adr/0076-libraries-and-plugins-through-invoke/)
 - [ADR-0084: One credentialed Step makes every registry write for a multi-arch image](/scarab-ci/tech/adr/0084-one-credentialed-step-makes-every-registry-write-for-a-multi-arch-image/)
+- [ADR-0088: Allowed failures and Check lanes](/scarab-ci/tech/adr/0088-allowed-failures-and-check-lanes/)
 ```

@@ -18,6 +18,21 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Features
+
+- **A step can fail without failing the Run.** Set `allow_failure: { exit_codes: [1] }` (or
+  `exit_codes: any`, which means 1 to 127) on a step. When it fails with a listed code after its
+  `retry:` budget is spent, it shows Failed with a mark that says the failure was allowed, and a
+  Run whose only failures are allowed succeeds; the forge commit status is `success`, described
+  "Succeeded, N allowed failures". The steps after it run on the workspace it was given, and a
+  later step can read `${{ run.steps.<id>.status }}` (`succeeded` or `failed`) through `env:`. A
+  timeout, an infrastructure, config or missing-input failure, a cancellation and a Policy refusal
+  still fail the Run, and a code of 128 or more (a process killed by a signal) cannot be listed.
+  Gates, `deploy: true` steps and `invoke:` steps refuse it; on a matrix step,
+  `allow_failure.when` picks the legs. See
+  [Allowing a step to fail](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure)
+  (ADR-0088).
+
 ## [0.11.3] - 2026-12-03
 
 ### Bug Fixes
