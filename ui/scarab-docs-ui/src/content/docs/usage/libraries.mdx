@@ -468,11 +468,13 @@ and reads `outputs.<step>` gets a list, one entry per instance, in expansion ord
 sorted by name, the last changing fastest, `exclude` applied):
 
 ```
-[ { "matrix": { "arch": "linux/amd64" }, "results": { "image": { … } } },
-  { "matrix": { "arch": "linux/arm64" }, "results": {} } ]
+[ { "matrix": { "arch": "linux/amd64" }, "status": "succeeded", "results": { "image": { … } } },
+  { "matrix": { "arch": "linux/arm64" }, "status": "failed", "results": {} } ]
 ```
 
-`results` is `{}` for an instance that published nothing. Read fields with
+`results` is `{}` for an instance that published nothing. `status` is `succeeded` or `failed`; a
+`failed` instance is an [allowed failure](/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure),
+since any other failure fails the Run before this step starts. Read fields with
 `outputs.build.map(b, …)`; `outputs.build.image` is a compile error that shows the `map` form.
 One instance stays readable by its id, `outputs["build[arch=linux/amd64]"]`. A Pipeline file's
 own steps see no change. Results are text a step wrote, so they
