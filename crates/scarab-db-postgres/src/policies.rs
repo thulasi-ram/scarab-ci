@@ -7,6 +7,10 @@
 //! [`PolicyStoreError::NameTaken`]. A `step.admit` decision is held to one
 //! per Attempt by another partial unique index; a violation there is
 //! [`PolicyStoreError::Conflict`].
+//!
+//! `policies.source` is read back only while `source_hash` equals the row's
+//! `content_hash` (migration 0120): a server from before that migration
+//! updates the body and leaves the source, which is then stale.
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -49,8 +53,14 @@ fn to_u64(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }
 
-const POLICY_COLUMNS: &str =
-    "id, org, project, name, version, body, content_hash, deleted, created_at, updated_at";
+const POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_hash, \
+     CASE WHEN source_hash = content_hash THEN source END AS source, deleted, created_at, \
+     updated_at";
+
+/// [`POLICY_COLUMNS`] without the YAML source, for the Policies an
+/// evaluation reads: it never shows the text, which can be 64 KiB each.
+const EVALUATED_POLICY_COLUMNS: &str = "id, org, project, name, version, body, content_hash, \
+     NULL::text AS source, deleted, created_at, updated_at";
 
 /// A `policies` row back into the domain. A body this binary cannot read is
 /// reported, never defaulted.
@@ -69,6 +79,7 @@ fn policy_from_row(r: &PgRow) -> Result<StoredPolicy, PolicyStoreError> {
         version: to_u64(r.get("version")),
         body,
         content_hash: r.get("content_hash"),
+        source: r.get("source"),
         deleted: r.get("deleted"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
@@ -89,6 +100,7 @@ fn version_from_row(r: &PgRow) -> Result<PolicyVersion, PolicyStoreError> {
         version,
         body,
         content_hash: r.get("content_hash"),
+        source: r.get("source"),
         author: r.get("author"),
         reason: r.get("reason"),
         step_up_ref: r.get("step_up_ref"),
@@ -144,13 +156,14 @@ fn body_json(body: &Policy) -> Result<Value, PolicyStoreError> {
 }
 
 impl PostgresDb {
-    /// Locks a live Policy, checks its version, and writes `body` as the next
-    /// version (`deleted` for a delete).
+    /// Locks a live Policy, checks its version, and writes `body` and its
+    /// `source` as the next version; `None` deletes, keeping the last body
+    /// and source.
     async fn write_version(
         &self,
         id: &str,
         expected_version: u64,
-        body: Option<&Policy>,
+        body: Option<(&Policy, Option<&str>)>,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
         let mut tx = self.pool().begin().await.map_err(store_err)?;
@@ -172,13 +185,14 @@ impl PostgresDb {
             return Err(PolicyStoreError::Conflict);
         }
         let deleted = body.is_none();
-        let body = body.unwrap_or(&current.body);
+        let (body, source) = body.unwrap_or((&current.body, current.source.as_deref()));
         let json = body_json(body)?;
         let hash = body.content_hash();
         let version = current.version + 1;
         let updated = sqlx::query(&format!(
             "UPDATE policies SET name = $2, checkpoint = $3, version = $4, body = $5, \
-             content_hash = $6, deleted = $7, updated_at = $8 WHERE id = $1 \
+             content_hash = $6, deleted = $7, updated_at = $8, source = $9, \
+             source_hash = $6 WHERE id = $1 \
              RETURNING {POLICY_COLUMNS}"
         ))
         .bind(id)
@@ -189,41 +203,56 @@ impl PostgresDb {
         .bind(&hash)
         .bind(deleted)
         .bind(change.at)
+        .bind(source)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| match violated_index(&e) {
             Some(ix) if ix == NAME_INDEX => PolicyStoreError::NameTaken(body.name.clone()),
             _ => store_err(e),
         })?;
-        insert_version(&mut tx, id, version, &json, &hash, change, deleted).await?;
+        let content = VersionContent {
+            body: &json,
+            hash: &hash,
+            source,
+        };
+        insert_version(&mut tx, id, version, &content, change, deleted).await?;
         tx.commit().await.map_err(store_err)?;
         policy_from_row(&updated)
     }
+}
+
+/// What a version row stores of the Policy: its body as JSON, the body's
+/// content hash, and the YAML it was saved from.
+struct VersionContent<'a> {
+    body: &'a Value,
+    hash: &'a str,
+    source: Option<&'a str>,
 }
 
 async fn insert_version(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
     version: u64,
-    body: &Value,
-    hash: &str,
+    content: &VersionContent<'_>,
     change: &PolicyChange,
     deleted: bool,
 ) -> Result<(), PolicyStoreError> {
     sqlx::query(
         "INSERT INTO policy_versions \
-         (policy_id, version, body, content_hash, author, reason, step_up_ref, deleted, at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         (policy_id, version, body, content_hash, author, reason, step_up_ref, deleted, at, \
+          source) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(to_i64(version))
-    .bind(body)
-    .bind(hash)
+    .bind(content.body)
+    .bind(content.hash)
     .bind(&change.author)
     .bind(&change.reason)
     .bind(&change.step_up_ref)
     .bind(deleted)
     .bind(change.at)
+    .bind(content.source)
     .execute(&mut **tx)
     .await
     .map_err(store_err)?;
@@ -240,8 +269,8 @@ impl PolicyStore for PostgresDb {
         let row = sqlx::query(&format!(
             "INSERT INTO policies \
              (id, org, project, name, checkpoint, version, body, content_hash, deleted, \
-              created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, 1, $6, $7, false, $8, $8) \
+              created_at, updated_at, source, source_hash) \
+             VALUES ($1, $2, $3, $4, $5, 1, $6, $7, false, $8, $8, $9, $7) \
              RETURNING {POLICY_COLUMNS}"
         ))
         .bind(&new.id)
@@ -252,6 +281,7 @@ impl PolicyStore for PostgresDb {
         .bind(&json)
         .bind(&hash)
         .bind(new.at)
+        .bind(&new.source)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| match violated_index(&e) {
@@ -262,10 +292,15 @@ impl PolicyStore for PostgresDb {
         let change = PolicyChange {
             author: new.author.clone(),
             reason: new.reason.clone(),
-            step_up_ref: None,
+            step_up_ref: new.step_up_ref.clone(),
             at: new.at,
         };
-        insert_version(&mut tx, &new.id, 1, &json, &hash, &change, false).await?;
+        let content = VersionContent {
+            body: &json,
+            hash: &hash,
+            source: new.source.as_deref(),
+        };
+        insert_version(&mut tx, &new.id, 1, &content, &change, false).await?;
         tx.commit().await.map_err(store_err)?;
         policy_from_row(&row)
     }
@@ -275,9 +310,10 @@ impl PolicyStore for PostgresDb {
         id: &str,
         expected_version: u64,
         body: &Policy,
+        source: Option<&str>,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
-        self.write_version(id, expected_version, Some(body), change)
+        self.write_version(id, expected_version, Some((body, source)), change)
             .await
     }
 
@@ -330,8 +366,9 @@ impl PolicyStore for PostgresDb {
 
     async fn versions(&self, id: &str) -> Result<Vec<PolicyVersion>, PolicyStoreError> {
         let rows = sqlx::query(
-            "SELECT policy_id, version, body, content_hash, author, reason, step_up_ref, \
-             deleted, at FROM policy_versions WHERE policy_id = $1 ORDER BY version",
+            "SELECT policy_id, version, body, content_hash, source, author, reason, \
+             step_up_ref, deleted, at FROM policy_versions WHERE policy_id = $1 \
+             ORDER BY version",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -346,8 +383,9 @@ impl PolicyStore for PostgresDb {
         version: u64,
     ) -> Result<Option<PolicyVersion>, PolicyStoreError> {
         let row = sqlx::query(
-            "SELECT policy_id, version, body, content_hash, author, reason, step_up_ref, \
-             deleted, at FROM policy_versions WHERE policy_id = $1 AND version = $2",
+            "SELECT policy_id, version, body, content_hash, source, author, reason, \
+             step_up_ref, deleted, at FROM policy_versions WHERE policy_id = $1 \
+             AND version = $2",
         )
         .bind(id)
         .bind(to_i64(version))
@@ -364,7 +402,7 @@ impl PolicyStore for PostgresDb {
         checkpoint: Checkpoint,
     ) -> Result<Vec<StoredPolicy>, PolicyStoreError> {
         let rows = sqlx::query(&format!(
-            "SELECT {POLICY_COLUMNS} FROM policies \
+            "SELECT {EVALUATED_POLICY_COLUMNS} FROM policies \
              WHERE org = $1 AND checkpoint = $2 AND NOT deleted \
                AND (project IS NULL OR project = $3) \
              ORDER BY project IS NOT NULL, name COLLATE \"C\""

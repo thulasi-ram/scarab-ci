@@ -271,6 +271,25 @@ impl Policy {
     pub fn is_typed_setting(&self) -> bool {
         matches!(self.body, Body::Setting(_))
     }
+
+    /// The plugin installations this Policy lets run when saved: those of an
+    /// enforced `plugins_allowed` setting, which the closed plugin default
+    /// reads as the list of plugins whose gates may run
+    /// ([`plugins_closed_default`](crate::evaluate::plugins_closed_default)).
+    /// `None` for every other Policy, which can only deny. The engine reads
+    /// the setting at the org level only; at a Project it narrows, and this
+    /// answers the same, so a caller asking "does saving this grant?" errs
+    /// toward yes.
+    pub fn grants(&self) -> Option<&[String]> {
+        match &self.body {
+            Body::Setting(TypedSetting::PluginsAllowed { installations })
+                if self.mode == Mode::Enforce =>
+            {
+                Some(installations)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// JSON with object keys sorted at every level, independent of whether

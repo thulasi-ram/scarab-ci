@@ -6,7 +6,8 @@
 //   `when` (with its line and column), or the Policy as a whole.
 // - Field-name completion in a rule's `when`, from the checkpoint's input
 //   schema as the server serves it.
-// - The Policy as YAML, for Copy YAML and the history diff.
+// - The Policy rendered as YAML, for the YAML view, Copy YAML, Export YAML
+//   and the history diff of a version saved as JSON.
 // - The counts and replay results in words.
 import type { PolicyBody } from "./policies";
 import { splitEntries } from "./policies";
@@ -44,7 +45,8 @@ export function newPolicyForm(): PolicyForm {
 }
 
 /** The form for a stored or pasted Policy. A rule's effect is not part of
- *  the form: only `deny` is evaluated. */
+ *  the form: only `deny` is evaluated. A body with no `mode` is enforced,
+ *  as the server reads it. */
 export function policyFormOf(body: PolicyBody): PolicyForm {
   return {
     name: body.name ?? "",
@@ -53,7 +55,7 @@ export function policyFormOf(body: PolicyBody): PolicyForm {
     exceptProjects: (body.match?.except_projects ?? []).join(", "),
     environments: (body.match?.environments ?? []).join(", "),
     triggerKinds: [...(body.match?.trigger_kinds ?? [])],
-    mode: body.mode === "enforce" ? "enforce" : "audit",
+    mode: body.mode === "audit" ? "audit" : "enforce",
     rules: (body.rules ?? []).map((r) => ({ when: r.when ?? "", message: r.message ?? "" })),
   };
 }
@@ -330,14 +332,27 @@ export function applyCompletion(text: string, from: number, cursor: number, labe
 
 // ── YAML ─────────────────────────────────────────────────────────────────────
 
+/** Characters JSON leaves raw that YAML reads as a line break (NEL, LS,
+ *  PS), refuses (DEL, the C1 controls, U+FFFE and U+FFFF), or may drop
+ *  where a document starts (U+FEFF, the byte order mark). */
+const RAW_IN_JSON = /[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g;
+
 /** A scalar as YAML: a string double-quoted (JSON's quoting is YAML's),
- *  anything else as JSON, which is YAML's flow style. */
-const scalar = (v: unknown) => JSON.stringify(v);
+ *  anything else as JSON, which is YAML's flow style. JSON escapes the C0
+ *  controls (CR included); the characters it leaves raw that YAML would
+ *  read otherwise are written as `\u` escapes, which both read alike. */
+const scalar = (v: unknown) =>
+  JSON.stringify(v).replace(RAW_IN_JSON, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** Characters a literal block cannot hold as written: controls other than
+ *  tab and newline (CR included, which YAML reads as a line end), and the
+ *  ones `RAW_IN_JSON` escapes. */
+const NOT_IN_BLOCK = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/;
 
 /** A string over several lines as a literal block at `indent`, when it can
  *  be one; else quoted. */
 function text(v: string, indent: string): string {
-  if (v.includes("\n") && !/^\s/.test(v) && !v.endsWith("\n")) {
+  if (v.includes("\n") && !/^\s/.test(v) && !v.endsWith("\n") && !NOT_IN_BLOCK.test(v)) {
     return `|-\n${v
       .split("\n")
       .map((l) => (l === "" ? "" : `${indent}${l}`))
@@ -346,8 +361,8 @@ function text(v: string, indent: string): string {
   return scalar(v);
 }
 
-/** The Policy as a `kind: policy` YAML file, the form the editor's Paste
- *  YAML reads back. Empty `match` lists are left out. */
+/** The Policy as a `kind: policy` YAML file, which the editor's YAML view
+ *  and Import read back. Empty `match` lists are left out. */
 export function policyYaml(body: PolicyBody): string {
   const lines = ["kind: policy", `name: ${scalar(body.name)}`, `checkpoint: ${scalar(body.checkpoint)}`];
   if (body.mode) lines.push(`mode: ${body.mode}`);

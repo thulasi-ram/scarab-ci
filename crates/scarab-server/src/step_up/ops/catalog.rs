@@ -1108,30 +1108,41 @@ pub static STEP_UP_REQUEST_CONFIRM: Op = op(
 // Op ids say `policy.*`, never a checkpoint name: `run.create` is already the
 // id of POST /v1/runs.
 
+// A Policy may be sent as YAML of up to 64 KiB, which grows when the request
+// body escapes it as a JSON string.
+const POLICY_BODY: usize = 256 * 1024;
+
 pub static POLICY_CREATE: Op = op(
     "policy.create",
     "Add an org Policy",
-    Class::Exempt("adding a Policy tightens"),
+    Class::Conditional {
+        mode: W,
+        rule: "an enforced Policy that grants (a plugins_allowed setting); none for any \
+               other, since adding a Policy tightens",
+    },
     "ADR-0075 §10",
     ADMIN,
     OrgOf::Path("org"),
     &[],
     &["path:org", "body:/policy/name"],
-);
+)
+.max_request_body(POLICY_BODY);
 
 pub static POLICY_UPDATE: Op = op(
     "policy.update",
     "Change an org Policy",
     Class::Conditional {
         mode: W,
-        rule: "ADR-0075 §10: any change to an enforced Policy; none to an audit-mode one",
+        rule: "ADR-0075 §10: any change to an enforced Policy, its YAML alone included; \
+               none to an audit-mode one unless the change makes it grant",
     },
     "ADR-0075 §10",
     ADMIN,
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:id"],
-);
+)
+.max_request_body(POLICY_BODY);
 
 pub static POLICY_DELETE: Op = op(
     "policy.delete",
@@ -1150,21 +1161,27 @@ pub static POLICY_DELETE: Op = op(
 pub static PROJECT_POLICY_CREATE: Op = op(
     "project_policy.create",
     "Add a Project typed setting",
-    Class::Exempt("adding a Policy tightens"),
+    Class::Conditional {
+        mode: W,
+        rule: "an enforced plugins_allowed setting, as at the org; none for any other, \
+               since adding a Policy tightens",
+    },
     "ADR-0075 §10",
     ADMIN,
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:project", "body:/policy/name"],
 )
-.in_project(ProjectOf::Path("project"));
+.in_project(ProjectOf::Path("project"))
+.max_request_body(POLICY_BODY);
 
 pub static PROJECT_POLICY_UPDATE: Op = op(
     "project_policy.update",
     "Change a Project typed setting",
     Class::Conditional {
         mode: W,
-        rule: "ADR-0075 §10: any change to an enforced Policy; none to an audit-mode one",
+        rule: "ADR-0075 §10: any change to an enforced Policy, its YAML alone included; \
+               none to an audit-mode one unless the change makes it grant",
     },
     "ADR-0075 §10",
     ADMIN,
@@ -1172,7 +1189,8 @@ pub static PROJECT_POLICY_UPDATE: Op = op(
     &[],
     &["path:org", "path:project", "path:id"],
 )
-.in_project(ProjectOf::Path("project"));
+.in_project(ProjectOf::Path("project"))
+.max_request_body(POLICY_BODY);
 
 pub static PROJECT_POLICY_DELETE: Op = op(
     "project_policy.delete",
@@ -1204,6 +1222,17 @@ pub static POLICY_CHECK: Op = op(
     "policy.check",
     "Check a draft org Policy",
     Class::NotGoverned("compiles a draft; saves nothing"),
+    "ADR-0075 §6",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org"],
+);
+
+pub static POLICY_IMPORT_PLAN: Op = op(
+    "policy.import_plan",
+    "Plan an import of org Policies",
+    Class::NotGoverned("reads a file and saves nothing"),
     "ADR-0075 §6",
     ADMIN,
     OrgOf::Path("org"),
@@ -1313,7 +1342,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 105] = [
+pub static ALL: [&Op; 106] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1411,6 +1440,7 @@ pub static ALL: [&Op; 105] = [
     &PROJECT_POLICY_DELETE,
     &POLICY_TEST,
     &POLICY_CHECK,
+    &POLICY_IMPORT_PLAN,
     &POLICY_REPLAY,
     &LIBRARY_FETCH,
     &LIBRARY_INSTALL,

@@ -9,6 +9,12 @@
 //! writes a version marked `deleted`, and the Policy stops being effective but
 //! keeps its history. A deleted Policy's name can be used again.
 //!
+//! **Source.** A Policy saved from YAML keeps that text, comments included,
+//! beside its body: `source` on the Policy and on each version. The body is
+//! what the engine evaluates; the source is what an author edits. A Policy
+//! saved as JSON has none. A delete keeps the last source, as it keeps the
+//! last body.
+//!
 //! **Optimistic concurrency (ADR-0073 §3).** `update` and `delete` take the
 //! version the caller read before judging whether the change loosens. If the
 //! stored version is another, nothing is written and the answer is
@@ -64,6 +70,10 @@ pub struct StoredPolicy {
     pub version: u64,
     pub body: Policy,
     pub content_hash: String,
+    /// The YAML this version was saved from, exactly as sent; `None` when it
+    /// was saved as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted: bool,
@@ -84,6 +94,10 @@ pub struct PolicyVersion {
     pub version: u64,
     pub body: Policy,
     pub content_hash: String,
+    /// The YAML this version was saved from; `None` when it was saved as
+    /// JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The Principal who saved it.
     pub author: String,
     pub reason: String,
@@ -100,8 +114,12 @@ pub struct NewPolicy {
     pub id: String,
     pub scope: PolicyScope,
     pub body: Policy,
+    /// The YAML `body` was parsed from, kept as sent; `None` for JSON.
+    pub source: Option<String>,
     pub author: String,
     pub reason: String,
+    /// The StepUpConfirmation that approved the create, when one was needed.
+    pub step_up_ref: Option<String>,
     pub at: i64,
 }
 
@@ -241,12 +259,15 @@ pub trait PolicyStore: Send + Sync {
     /// live Policy in the scope has `body.name`.
     async fn create(&self, new: &NewPolicy) -> Result<StoredPolicy, PolicyStoreError>;
 
-    /// Replaces a live Policy's body, if its version is `expected_version`.
+    /// Replaces a live Policy's body and source, if its version is
+    /// `expected_version`. `source` is the YAML `body` was parsed from, or
+    /// `None` for JSON (which drops any stored source).
     async fn update(
         &self,
         id: &str,
         expected_version: u64,
         body: &Policy,
+        source: Option<&str>,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError>;
 
@@ -281,7 +302,8 @@ pub trait PolicyStore: Send + Sync {
     /// The live Policies at `checkpoint` that a consultation in `project` of
     /// `org` evaluates: the org's own, and `project`'s when given. Org
     /// Policies first, then by name, compared bytewise (not by a database
-    /// collation).
+    /// collation). A store may leave out each Policy's `source`, which an
+    /// evaluation does not read.
     async fn effective(
         &self,
         org: &str,

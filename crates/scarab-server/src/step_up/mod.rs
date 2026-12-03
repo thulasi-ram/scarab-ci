@@ -726,6 +726,9 @@ pub struct GuardCtx {
     /// What the handler adds to the operation's `op.completed` event: what
     /// it did, beyond the status (what a cascade delete deleted).
     pub(crate) completed_detail: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
+    /// The last part of the target the handler named
+    /// ([`name_target`](GuardCtx::name_target)).
+    pub(crate) named: Arc<Mutex<Option<String>>>,
 }
 
 impl GuardCtx {
@@ -735,6 +738,26 @@ impl GuardCtx {
             prepared: None,
             ticket: Arc::new(Mutex::new(Ticket::Unresolved)),
             completed_detail: Arc::default(),
+            named: Arc::default(),
+        }
+    }
+
+    /// Name the last part of the operation's target when the request holds
+    /// it in a form the catalog cannot read: a Policy sent as YAML names
+    /// itself only once parsed (`acme` → `acme/no-forks`), and a Policy
+    /// updated or deleted by id is named by its stored name after the id
+    /// (`acme/<id>` → `acme/<id>/no-forks`). It is added to the summary's
+    /// target in the step-up and in `op.completed`.
+    pub(crate) fn name_target(&self, last: &str) {
+        *self.named.lock().unwrap() = Some(ops::escape_invisible(last));
+    }
+
+    /// `base`, the target the catalog read from the request, with what the
+    /// handler named after it.
+    pub(crate) fn target(&self, base: &str) -> String {
+        match &*self.named.lock().unwrap() {
+            Some(last) => format!("{base}/{last}"),
+            None => base.to_string(),
         }
     }
 
@@ -770,6 +793,7 @@ impl GuardCtx {
             return Ok(());
         };
         let mut summary = p.summary.clone();
+        summary.target = self.target(&summary.target);
         if !loosenings.is_empty() {
             summary.changes = loosenings;
         }
@@ -789,6 +813,7 @@ impl GuardCtx {
             return Ok(());
         };
         let mut summary = p.summary.clone();
+        summary.target = self.target(&summary.target);
         let at = summary.changes.len().min(1);
         summary
             .changes
@@ -919,7 +944,7 @@ pub(crate) async fn require(
             // …unless it could never execute the operation: then a plain
             // refusal, and no request for its human.
             if let Err(why) = requests::requestable(op, p) {
-                return refuse_unrequestable(op, p, mode, why).await;
+                return refuse_unrequestable(op, p, &summary.target, mode, why).await;
             }
             let r = refusal(MSG_MACHINE, mode.as_str());
             return requests::raise(op, p, summary, requester, r).await;
@@ -1029,15 +1054,17 @@ pub(crate) async fn refuse_with<T>(
 
 /// A machine caller's operation it could never execute (ADR-0073 §6): no
 /// request is raised; the refusal is recorded (best-effort) and answered as
-/// a plain 403 naming why.
+/// a plain 403 naming why. `target` is the summary's, with what the
+/// handler named ([`GuardCtx::name_target`]).
 async fn refuse_unrequestable<T>(
     op: &'static Op,
     p: &Prepared,
+    target: &str,
     mode: Mode,
     why: requests::Unrequestable,
 ) -> Result<T, ApiError> {
     let now = p.clock.now().await.0;
-    let ev = p.refused_event(op, &p.summary.target, mode.as_str(), why.code(), now);
+    let ev = p.refused_event(op, target, mode.as_str(), why.code(), now);
     p.svc.record_refusal(ev).await;
     Err(ApiError::Ceremony {
         status: axum::http::StatusCode::FORBIDDEN,

@@ -11,14 +11,29 @@
 //! - Every body is compiled before it is saved, for its level: a Policy whose
 //!   checkpoint the engine does not consult yet is refused there (400).
 //!
-//! **Step-up (§10).** Adding a Policy tightens (`policy.create` is Exempt). An
+//! **YAML.** A create or update takes the Policy as JSON (`policy`) or as
+//! YAML (`yaml`), never both. YAML is read by one parser
+//! ([`yaml::parse_policy_yaml`]), which refuses anchors, aliases, tags,
+//! directives, duplicate keys and a second document, and its exact text
+//! (less a leading byte order mark) is stored beside the body
+//! so its comments come back: every read returns it as `yaml`. A save as
+//! JSON stores no YAML. `…/policies/import/plan` reads a file of many
+//! documents and says what saving each would do, without saving.
+//!
+//! **Nothing changed.** An update whose Policy and YAML both equal the
+//! stored ones is a 409 that starts `nothing changed`. A change to the YAML
+//! alone (a comment) is a change.
+//!
+//! **Step-up (§10).** Adding a Policy tightens, except one that grants: an
+//! enforced `plugins_allowed` setting lets the listed plugins' gates run, so
+//! creating one is Conditional and needs a step-up ([`Policy::grants`]). An
 //! edit or delete is Conditional on the Policy as stored: when it is in
 //! `audit` mode it enforces nothing, so changing it needs no step-up (this
-//! covers moving it from `audit` to `enforce`); otherwise any change to an
-//! enforced Policy counts as loosening, since whether an edited rule is
-//! looser cannot be decided in general (fail closed). A save that changes
-//! nothing is exempt. The confirmation that approved a save is recorded on
-//! its PolicyVersion (`step_up_ref`).
+//! covers moving it from `audit` to `enforce`) unless the edit makes it
+//! grant; otherwise any change to an enforced Policy counts as loosening,
+//! its comments included, since whether an edited rule is looser cannot be
+//! decided in general (fail closed). The confirmation that approved a save
+//! is recorded on its PolicyVersion (`step_up_ref`).
 //!
 //! **Optimistic concurrency (ADR-0073 §3).** A write names the version it
 //! was judged against: `expected_version` in the body of a PUT, and the
@@ -49,17 +64,22 @@
 
 pub(crate) mod check;
 pub(crate) mod dry_run;
+pub(crate) mod import;
 pub(crate) mod replay;
+pub(crate) mod yaml;
 
 pub use check::{
-    PolicyCheckRequest, PolicyCheckResponse, PolicyCheckpointDto, PolicyDiagnosticDto,
-    RuleReadsDto, MAX_POLICY_YAML,
+    PolicyCheckRequest, PolicyCheckResponse, PolicyCheckpointDto, PolicyDiagnosticDto, RuleReadsDto,
 };
 pub use dry_run::{
     PolicyReadsDto, PolicyTestCompiledDto, PolicyTestPipeline, PolicyTestRequest,
     PolicyTestResponse, PolicyTestTrigger,
 };
+pub use import::{
+    PolicyImportDocumentDto, PolicyImportExistingDto, PolicyImportPlanDto, PolicyImportPlanRequest,
+};
 pub use replay::{PolicyReplayRequest, PolicyReplayResponse, ReplayChangeDto, MAX_REPLAY};
+pub use yaml::{MAX_IMPORT_DOCUMENTS, MAX_IMPORT_YAML, MAX_POLICY_YAML};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -110,6 +130,10 @@ pub struct PolicyDto {
     pub policy: Policy,
     /// SHA-256 of the Policy's canonical JSON.
     pub content_hash: String,
+    /// The YAML the Policy was saved from, comments included, as sent less
+    /// a leading byte order mark. Absent when it was saved as JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaml: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Deleted Policies keep their history and are not consulted.
@@ -131,6 +155,7 @@ impl From<StoredPolicy> for PolicyDto {
             version: p.version,
             policy: p.body,
             content_hash: p.content_hash,
+            yaml: p.source,
             created_at: p.created_at,
             updated_at: p.updated_at,
             deleted: p.deleted,
@@ -145,6 +170,10 @@ pub struct PolicyVersionDto {
     #[schema(value_type = Object)]
     pub policy: Policy,
     pub content_hash: String,
+    /// The YAML this version was saved from; absent when it was saved as
+    /// JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaml: Option<String>,
     /// The handle of the Principal who saved it.
     pub author: String,
     pub reason: String,
@@ -161,6 +190,7 @@ impl From<PolicyVersion> for PolicyVersionDto {
             version: v.version,
             policy: v.body,
             content_hash: v.content_hash,
+            yaml: v.source,
             author: v.author,
             reason: v.reason,
             step_up_ref: v.step_up_ref,
@@ -170,25 +200,39 @@ impl From<PolicyVersion> for PolicyVersionDto {
     }
 }
 
-/// `POST …/policies`.
+/// `POST …/policies`: name exactly one of `policy` and `yaml`.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePolicyRequest {
-    /// The authored Policy. At the Project level it must be a
-    /// typed `setting`.
-    #[schema(value_type = Object)]
-    pub policy: Value,
-    /// Why, recorded on the PolicyVersion. At most 2,000 bytes.
+    /// The authored Policy as JSON. At the Project level it must be a
+    /// typed `setting`. No YAML is stored.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub policy: Option<Value>,
+    /// The authored Policy as YAML, stored as sent (less a leading byte
+    /// order mark) so its comments come back. At most 64 KiB and one
+    /// document. Refused: anchors, aliases, tags, directives, duplicate
+    /// keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029, U+0085
+    /// and a carriage return not followed by a line feed (line breaks to
+    /// YAML that editors do not show).
+    #[serde(default)]
+    pub yaml: Option<String>,
+    /// Why, recorded on the PolicyVersion. At most 2,000 bytes, no NUL.
     #[serde(default)]
     pub reason: Option<String>,
 }
 
-/// `PUT …/policies/{id}`: the whole Policy, replaced.
+/// `PUT …/policies/{id}`: the whole Policy, replaced. Name exactly one of
+/// `policy` and `yaml`; a `policy` save drops the stored YAML.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePolicyRequest {
-    #[schema(value_type = Object)]
-    pub policy: Value,
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub policy: Option<Value>,
+    /// As in `POST …/policies`.
+    #[serde(default)]
+    pub yaml: Option<String>,
     /// The version this edit was made against; another stored version is a
     /// 409.
     pub expected_version: u64,
@@ -302,7 +346,8 @@ pub const MAX_REASON_BYTES: usize = 2_000;
 /// is compiled again at every Run admission it applies to.
 pub const MAX_POLICIES_PER_SCOPE: usize = 256;
 
-/// A change's `reason`, refused over [`MAX_REASON_BYTES`].
+/// A change's `reason`, refused over [`MAX_REASON_BYTES`] or holding a NUL
+/// character, which Postgres cannot store in `text`.
 fn reason_of(reason: Option<String>) -> Result<String, ApiError> {
     let reason = reason.unwrap_or_default();
     if reason.len() > MAX_REASON_BYTES {
@@ -310,6 +355,11 @@ fn reason_of(reason: Option<String>) -> Result<String, ApiError> {
             "`reason` is at most {MAX_REASON_BYTES} bytes; this one is {}",
             reason.len()
         )));
+    }
+    if reason.contains('\0') {
+        return Err(ApiError::BadRequest(
+            "`reason` may not hold the NUL character (`\\u0000`)".into(),
+        ));
     }
     Ok(reason)
 }
@@ -366,16 +416,93 @@ fn diagnostics_text(ds: &[scarab_policy::check::Diagnostic]) -> String {
     format!("the Policy does not compile:\n{}", lines.join("\n"))
 }
 
+/// What a create or update saves: the Policy, and the YAML it was parsed
+/// from when it came as YAML.
+struct Authored {
+    policy: Policy,
+    source: Option<String>,
+}
+
+/// Reads exactly one of `policy` (JSON) and `yaml`, and compiles the Policy
+/// for `level`, every finding in the 400.
+async fn authored(
+    policy: Option<Value>,
+    yaml: Option<String>,
+    level: Level,
+) -> Result<Authored, ApiError> {
+    let (raw, source) = match (policy, yaml) {
+        (Some(raw), None) => (raw, None),
+        (None, Some(text)) => {
+            // The text stored is the text parsed: a byte order mark is
+            // dropped from both, or an export would carry it mid-file.
+            let text = yaml::without_bom(&text).to_string();
+            let (parsed, text) = blocking(move || (yaml::parse_policy_yaml(&text), text)).await?;
+            let raw = parsed.map_err(|e| ApiError::BadRequest(format!("`yaml`: {e}")))?;
+            (raw, Some(text))
+        }
+        _ => {
+            return Err(ApiError::BadRequest(
+                "name exactly one of `policy` and `yaml`".into(),
+            ))
+        }
+    };
+    Ok(Authored {
+        policy: compiled_body(raw, level).await?,
+        source,
+    })
+}
+
+/// Reads an authored Policy from JSON, as create, update, check and the
+/// import plan do; the message is serde's, or why it is refused. A NUL
+/// character in any string or key is refused: Postgres cannot store it in
+/// `jsonb`, and no Policy needs one.
+fn authored_policy(raw: Value) -> Result<Policy, String> {
+    fn holds_nul(v: &Value) -> bool {
+        match v {
+            Value::String(s) => s.contains('\0'),
+            Value::Array(items) => items.iter().any(holds_nul),
+            Value::Object(m) => m.iter().any(|(k, v)| k.contains('\0') || holds_nul(v)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    if holds_nul(&raw) {
+        return Err("a Policy's text may not hold the NUL character (`\\u0000`)".into());
+    }
+    Policy::from_json(raw)
+}
+
 /// Parses an authored Policy and compiles it for `level`, every finding in
 /// the 400.
 async fn compiled_body(raw: Value, level: Level) -> Result<Policy, ApiError> {
     let policy =
-        Policy::from_json(raw).map_err(|e| ApiError::BadRequest(format!("invalid Policy: {e}")))?;
+        authored_policy(raw).map_err(|e| ApiError::BadRequest(format!("invalid Policy: {e}")))?;
     let checked = policy.clone();
     blocking(move || compile(&checked, level))
         .await?
         .map_err(|ds| ApiError::BadRequest(diagnostics_text(&ds)))?;
     Ok(policy)
+}
+
+/// The step-up sentence for saving a Policy that grants.
+fn grant_sentence(policy: &Policy) -> Option<String> {
+    let installations = policy.grants()?;
+    Some(format!(
+        "the enforced plugins_allowed setting `{}` lets the gates of these plugins run: {}",
+        policy.name,
+        if installations.is_empty() {
+            "(none listed)".to_string()
+        } else {
+            installations.join(", ")
+        }
+    ))
+}
+
+/// What creating `policy` loosens: nothing, unless it grants.
+fn create_loosenings(policy: &Policy) -> Result<&'static str, Vec<String>> {
+    match grant_sentence(policy) {
+        None => Ok("adding a Policy that grants nothing tightens"),
+        Some(sentence) => Err(vec![sentence]),
+    }
 }
 
 /// The Policy `id` at exactly `scope`; 404 for another scope's.
@@ -418,15 +545,28 @@ async fn live_at_version(
 
 /// What an edit of `stored` into `new` loosens (ADR-0075 §10). A Policy in
 /// `audit` mode enforces nothing, so no edit of it loosens, moving it to
-/// `enforce` included. An enforced Policy: any change counts (fail closed).
+/// `enforce` included, unless the edit makes it grant. An enforced Policy:
+/// any change counts (fail closed), a change to its YAML alone included.
+/// Whenever the saved Policy grants, the last line names what it lets run,
+/// so the person confirming sees the list they approve. The handler
+/// refuses a save that changes nothing before asking this.
 fn update_loosenings(stored: &StoredPolicy, new: &Policy) -> Result<&'static str, Vec<String>> {
+    let grant = grant_sentence(new);
     if stored.body.mode == Mode::Audit {
-        return Ok("the stored Policy is in audit mode and enforces nothing");
-    }
-    if &stored.body == new {
-        return Ok("the save changes nothing");
+        return match grant {
+            None => Ok("the stored Policy is in audit mode and enforces nothing"),
+            Some(sentence) => Err(vec![sentence]),
+        };
     }
     let mut out = Vec::new();
+    if &stored.body == new {
+        out.push(format!(
+            "changes the YAML of the enforced policy `{}` (its comments or layout)",
+            stored.name
+        ));
+        out.extend(grant);
+        return Err(out);
+    }
     if new.mode == Mode::Audit {
         out.push(format!(
             "moves the enforced policy `{}` to audit mode",
@@ -444,6 +584,7 @@ fn update_loosenings(stored: &StoredPolicy, new: &Policy) -> Result<&'static str
             stored.name
         ));
     }
+    out.extend(grant);
     Err(out)
 }
 
@@ -476,6 +617,7 @@ async fn list_at(
 
 async fn create_at(
     st: &AppState,
+    guard: &GuardCtx,
     headers: &HeaderMap,
     scope: PolicyScope,
     body: CreatePolicyRequest,
@@ -489,7 +631,12 @@ async fn create_at(
     .await?;
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
-    let policy = compiled_body(body.policy, scope.level()).await?;
+    let Authored { policy, source } = authored(body.policy, body.yaml, scope.level()).await?;
+    if source.is_some() {
+        // The catalog reads the name from `policy.name`, which a YAML body
+        // does not have.
+        guard.name_target(&policy.name);
+    }
     // A soft cap: two creates racing at the limit can both pass.
     let live = store.list(&scope).await.map_err(store_api_error)?.len();
     if live >= MAX_POLICIES_PER_SCOPE {
@@ -498,6 +645,7 @@ async fn create_at(
              ({MAX_POLICIES_PER_SCOPE}); delete one first"
         )));
     }
+    judge(guard, create_loosenings(&policy)).await?;
     crate::base::orgs::note_org(st.connections.as_deref(), scope.org()).await?;
     let now = st.clock.now().await.0;
     let stored = store
@@ -505,8 +653,10 @@ async fn create_at(
             id: uuid::Uuid::now_v7().to_string(),
             scope,
             body: policy,
+            source,
             author: principal.subject,
             reason,
+            step_up_ref: guard.confirmation_id(),
             at: now,
         })
         .await
@@ -567,7 +717,15 @@ async fn update_at(
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
     let stored = live_at_version(store, &scope, id, body.expected_version).await?;
-    let policy = compiled_body(body.policy, scope.level()).await?;
+    // The catalog names the Policy by its id; the step-up and
+    // `op.completed` name it by its name too (`acme/<id>/no-forks`).
+    guard.name_target(&stored.name);
+    let Authored { policy, source } = authored(body.policy, body.yaml, scope.level()).await?;
+    if stored.body == policy && stored.source == source {
+        return Err(ApiError::Conflict(
+            "nothing changed: the Policy and its YAML are the stored ones".into(),
+        ));
+    }
     judge(guard, update_loosenings(&stored, &policy)).await?;
     let now = st.clock.now().await.0;
     let saved = store
@@ -575,6 +733,7 @@ async fn update_at(
             id,
             stored.version,
             &policy,
+            source.as_deref(),
             &PolicyChange {
                 author: principal.subject,
                 reason,
@@ -605,6 +764,7 @@ async fn delete_at(
     let store = store(st)?;
     let reason = reason_of(q.reason)?;
     let stored = live_at_version(store, &scope, id, q.expected_version).await?;
+    guard.name_target(&stored.name);
     // ADR-0075 §10: deleting an enforced Policy loosens; an audit-mode one
     // enforces nothing.
     let judged = if stored.body.mode == Mode::Audit {
@@ -657,8 +817,10 @@ pub(crate) async fn list_org_policies(
     list_at(&st, &headers, org_scope(&org)).await
 }
 
-/// Add an org Policy: CEL rules or a typed setting, compiled before it is
-/// saved. Adding a Policy tightens, so it never needs a step-up (§10).
+/// Add an org Policy: CEL rules or a typed setting, as JSON or YAML,
+/// compiled before it is saved. Adding a Policy tightens, so it needs no
+/// step-up, except an enforced `plugins_allowed` setting, which grants
+/// (§10).
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/policies",
@@ -667,7 +829,7 @@ pub(crate) async fn list_org_policies(
     summary = "Add an org Policy",
     responses(
         (status = 201, body = PolicyDto),
-        (status = 400, description = "not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "policies not configured"),
         (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
@@ -675,11 +837,12 @@ pub(crate) async fn list_org_policies(
 )]
 pub(crate) async fn create_org_policy(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
-    create_at(&st, &headers, org_scope(&org), body).await
+    create_at(&st, &guard, &headers, org_scope(&org), body).await
 }
 
 /// One org Policy, deleted or not.
@@ -705,9 +868,10 @@ pub(crate) async fn get_org_policy(
     get_at(&st, &headers, org_scope(&org), &id).await
 }
 
-/// Replace an org Policy. A step-up is needed unless the stored version is
-/// in `audit` mode (or the save changes nothing): any edit of an enforced
-/// Policy counts as loosening (§10).
+/// Replace an org Policy, from JSON or YAML. A step-up is needed unless the
+/// stored version is in `audit` mode and the edit does not make it grant:
+/// any edit of an enforced Policy counts as loosening, a comment included
+/// (§10). A save that changes neither the Policy nor its YAML is a 409.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/policies/{id}",
@@ -719,10 +883,10 @@ pub(crate) async fn get_org_policy(
     summary = "Replace an org Policy",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "not a Policy, or it does not compile, or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such live Policy in this org, or not configured"),
-        (status = 409, description = "`expected_version` is not the stored version, or the name is taken")
+        (status = 409, description = "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)")
     )
 )]
 pub(crate) async fn update_org_policy(
@@ -748,7 +912,7 @@ pub(crate) async fn update_org_policy(
     summary = "Delete an org Policy",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "`reason` is over 2,000 bytes"),
+        (status = 400, description = "`reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such live Policy in this org, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version")
@@ -814,8 +978,10 @@ pub(crate) async fn list_project_policies(
     list_at(&st, &headers, project_scope(&org, &project)).await
 }
 
-/// Add a Project typed setting. Project admins write typed settings only:
-/// a `rules` body is a 400 (ADR-0075 §7). Adding one tightens (§10).
+/// Add a Project typed setting, as JSON or YAML. Project admins write typed
+/// settings only: a `rules` body is a 400 (ADR-0075 §7). Adding one
+/// tightens, except an enforced `plugins_allowed` setting, which needs a
+/// step-up as at the org (§10).
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/projects/{project}/policies",
@@ -827,7 +993,7 @@ pub(crate) async fn list_project_policies(
     summary = "Add a Project typed setting",
     responses(
         (status = 201, body = PolicyDto),
-        (status = 400, description = "not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "policies not configured"),
         (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
@@ -835,11 +1001,12 @@ pub(crate) async fn list_project_policies(
 )]
 pub(crate) async fn create_project_policy(
     State(st): State<AppState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, project)): Path<(String, String)>,
     Json(body): Json<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
-    create_at(&st, &headers, project_scope(&org, &project), body).await
+    create_at(&st, &guard, &headers, project_scope(&org, &project), body).await
 }
 
 /// One Project typed setting, deleted or not.
@@ -866,7 +1033,8 @@ pub(crate) async fn get_project_policy(
     get_at(&st, &headers, project_scope(&org, &project), &id).await
 }
 
-/// Replace a Project typed setting; step-up as for an org Policy (§10).
+/// Replace a Project typed setting, from JSON or YAML; step-up and the
+/// nothing-changed 409 as for an org Policy (§10).
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/projects/{project}/policies/{id}",
@@ -879,10 +1047,10 @@ pub(crate) async fn get_project_policy(
     summary = "Replace a Project typed setting",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"),
+        (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "no such live Policy in this Project, or not configured"),
-        (status = 409, description = "`expected_version` is not the stored version, or the name is taken")
+        (status = 409, description = "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)")
     )
 )]
 pub(crate) async fn update_project_policy(
@@ -916,7 +1084,7 @@ pub(crate) async fn update_project_policy(
     summary = "Delete a Project typed setting",
     responses(
         (status = 200, body = PolicyDto),
-        (status = 400, description = "`reason` is over 2,000 bytes"),
+        (status = 400, description = "`reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "no such live Policy in this Project, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version")

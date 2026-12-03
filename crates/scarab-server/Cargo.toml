@@ -26,6 +26,7 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+unsafe-libyaml = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
 futures = { workspace = true }

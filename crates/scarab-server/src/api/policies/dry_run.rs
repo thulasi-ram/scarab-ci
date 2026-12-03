@@ -603,6 +603,7 @@ pub(super) fn draft_row(org: &str, id: String, policy: Policy) -> StoredPolicy {
         version: 0,
         content_hash: policy.content_hash(),
         body: policy,
+        source: None,
         created_at: 0,
         updated_at: 0,
         deleted: false,

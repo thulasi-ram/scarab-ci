@@ -113,6 +113,8 @@ async fn add(policies: &dyn PolicyStore, id: &str, scope: PolicyScope, body: Val
             author: "admin".into(),
             reason: "test".into(),
             at: 1,
+            source: None,
+            step_up_ref: None,
         })
         .await
         .expect("saved");
@@ -532,6 +534,7 @@ impl PolicyStore for FailingPolicies {
         _: &str,
         _: u64,
         _: &Policy,
+        _: Option<&str>,
         _: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
         unreachable!()
@@ -680,6 +683,7 @@ async fn postgres_records_the_refusal_in_the_org_log_and_the_audit_with_its_run(
         "pol-1",
         stored.version,
         &Policy::from_json(deny_local_library("audit")).unwrap(),
+        None,
         &PolicyChange {
             author: "admin".into(),
             reason: "audit first".into(),

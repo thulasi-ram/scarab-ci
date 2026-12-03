@@ -26,8 +26,17 @@ release.yml uses that version's section as the GitHub Release text. See
   the Run, with one exception: a retried step that was an allowed failure, and that the old
   replica fails without starting (a shared service it `uses:` was not ready), keeps the earlier
   mark and reads as allowed. The chart's default `strategy: Recreate` stops every old replica
-  first; with `RollingUpdate`, scale to one replica before you upgrade. Migration 0119 runs on
-  start.
+  first; with `RollingUpdate`, scale to one replica before you upgrade. Migrations 0119 and 0120
+  run on start. 0120 adds nullable columns for a Policy's YAML; during a rolling upgrade an old
+  replica's save of a Policy leaves its YAML behind, and that YAML is then not shown.
+
+### Security
+
+- **Adding an enforced plugin list asks for a passkey.** An enforced `plugins_allowed` Policy lets
+  the gates it names run, so adding one, at the org or a project, now needs a step-up, as
+  changing an enforced Policy already did. So does changing an audit-mode Policy into one. Before,
+  an org or project admin could add one without a passkey. The passkey prompt for a change to an
+  enforced plugin list now names the plugins the list lets run, as the prompt for adding one does.
 
 ### Features
 
@@ -38,6 +47,27 @@ release.yml uses that version's section as the GitHub Release text. See
   Run. See
   [Allowing a step to fail](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure)
   (ADR-0088).
+- **Edit Policies as YAML, and import and export them.** The policy editor has a YAML view next to
+  the form; a Policy saved from YAML, or imported, keeps its text and its comments, and saving
+  from the form drops them. **Import YAML** on the Policies list previews a file of Policies (new,
+  changed, unchanged or an error per document) and saves the new ones and the changes to
+  audit-mode Policies. What it does with a change to an enforced Policy is read from the live
+  Policy: an enforced library or plugin list changed into the same kind of list is saved after
+  the row lists the entries it adds and removes, and needs a passkey unless a step-up window is
+  open; any other change to an enforced Policy opens in its editor. **Export YAML** downloads every org Policy as one file,
+  which imports back as unchanged (except, once, a Policy saved from the form whose YAML holds a
+  `#`); an import reads at most 256 KiB, so a larger export is imported in parts. Save stays off
+  while nothing has changed, and the server refuses such a save with a `409`. The YAML may not
+  use anchors, aliases, tags or directives, nest more than 64 levels, or hold NUL, U+2028,
+  U+2029, U+0085 or a carriage return not followed by a line feed; a byte order mark at the start
+  of a document is dropped. See
+  [Edit as YAML](https://thulasi-ram.github.io/scarab-ci/usage/policies/#edit-as-yaml) and
+  [Import and export](https://thulasi-ram.github.io/scarab-ci/usage/policies/#import-and-export).
+
+### Bug Fixes
+
+- **A NUL character in a Policy or in a Policy change's `reason` is a `400`.** On Postgres it
+  failed the save with a `500`; the in-memory store accepted it.
 
 ## [0.11.3] - 2026-12-03
 

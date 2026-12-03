@@ -501,6 +501,8 @@ async fn reasons_and_policies_per_scope_are_capped() {
                 author: "amy".into(),
                 reason: String::new(),
                 at: 1,
+                source: None,
+                step_up_ref: None,
             })
             .await
             .unwrap();

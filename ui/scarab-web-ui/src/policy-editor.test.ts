@@ -170,6 +170,34 @@ describe("policyYaml", () => {
     expect(yaml).toContain('setting:\n  libraries_allowed:\n    sources: ["github.com/acme/*"]\n');
     expect(yaml).not.toContain("match:");
   });
+
+  it("escapes what YAML reads as a line break or refuses, and keeps such text out of a block", () => {
+    // NEL, LS, PS and DEL are left raw by JSON; YAML reads the first three
+    // as line ends and refuses DEL. CR in a block would read as a line end.
+    const odd = "a\u0085b\u2028c\u2029d\u007fe";
+    const yaml = policyYaml({
+      name: "odd",
+      checkpoint: "run.create",
+      rules: [{ when: "x &&\r\ny", effect: "deny", message: odd }],
+    });
+    expect(yaml).toContain('    message: "a\\u0085b\\u2028c\\u2029d\\u007fe"\n');
+    expect(yaml).toContain('  - when: "x &&\\r\\ny"\n');
+    expect(yaml).not.toMatch(/[\u007f-\u009f\u2028\u2029\r]/);
+    // The escapes read back as the same string.
+    expect(JSON.parse(/message: (.*)\n/.exec(yaml)![1]!)).toBe(odd);
+  });
+
+  it("escapes the byte order mark and the noncharacters U+FFFE and U+FFFF", () => {
+    const odd = "a\ufeffb\ufffec\uffffd";
+    const yaml = policyYaml({
+      name: "odd",
+      checkpoint: "run.create",
+      rules: [{ when: "x", effect: "deny", message: `${odd}\nsecond line` }],
+    });
+    expect(yaml).toContain('    message: "a\\ufeffb\\ufffec\\uffffd\\nsecond line"\n');
+    expect(yaml).not.toMatch(/[\ufeff\ufffe\uffff]/);
+    expect(JSON.parse(/message: (.*)\n/.exec(yaml)![1]!)).toBe(`${odd}\nsecond line`);
+  });
 });
 
 describe("counts and replay in words", () => {

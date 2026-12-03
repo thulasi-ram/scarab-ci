@@ -346,9 +346,19 @@ export async function listPolicies(scope: PolicyScope): Promise<PolicyRecord[] |
   return data;
 }
 
-/** Add a Policy at `scope`. Adding one tightens, so it needs no step-up. */
-export async function createPolicy(scope: PolicyScope, policy: unknown, reason?: string): Promise<PolicyRecord> {
-  const body = { policy: policy as OpaquePolicy, reason: reason || null };
+/** A Policy to save: its body as JSON, or YAML text, which the server
+ *  parses and keeps (comments included). A `policy` save drops the YAML a
+ *  Policy was saved from. */
+export type PolicyDraft = { policy: unknown } | { yaml: string };
+
+const draftBody = (draft: PolicyDraft) =>
+  "yaml" in draft ? { yaml: draft.yaml } : { policy: draft.policy as OpaquePolicy };
+
+/** Add a Policy at `scope`. Adding an enforced plugin list asks for a
+ *  step-up, which the client's middleware handles; any other add tightens
+ *  and needs none. */
+export async function createPolicy(scope: PolicyScope, draft: PolicyDraft, reason?: string): Promise<PolicyRecord> {
+  const body = { ...draftBody(draft), reason: reason || null };
   const { data, error, response } =
     scope.project === undefined
       ? await api.POST("/v1/orgs/{org}/policies", { params: { path: { org: scope.org } }, body })
@@ -361,15 +371,17 @@ export async function createPolicy(scope: PolicyScope, policy: unknown, reason?:
 }
 
 /** Replace a Policy, judged against `expectedVersion`. Changing an enforced
- *  Policy asks for a step-up, which the client's middleware handles. */
+ *  Policy asks for a step-up, which the client's middleware handles. The
+ *  server refuses a save that changes nothing with a 409 whose text starts
+ *  "nothing changed". */
 export async function updatePolicy(
   scope: PolicyScope,
   id: string,
-  policy: unknown,
+  draft: PolicyDraft,
   expectedVersion: number,
   reason?: string,
 ): Promise<PolicyRecord> {
-  const body = { policy: policy as OpaquePolicy, expected_version: expectedVersion, reason: reason || null };
+  const body = { ...draftBody(draft), expected_version: expectedVersion, reason: reason || null };
   const { data, error, response } =
     scope.project === undefined
       ? await api.PUT("/v1/orgs/{org}/policies/{id}", { params: { path: { org: scope.org, id } }, body })
@@ -429,17 +441,28 @@ export async function listOrgPolicyVersions(org: string, id: string): Promise<Po
 }
 
 /** Check a draft org Policy without saving it: a body, or YAML as pasted. */
-export async function checkPolicy(
-  org: string,
-  draft: { policy: unknown } | { yaml: string },
-): Promise<PolicyCheckResult> {
-  const body =
-    "yaml" in draft ? { yaml: draft.yaml } : { policy: draft.policy as Record<string, never> };
+export async function checkPolicy(org: string, draft: PolicyDraft): Promise<PolicyCheckResult> {
   const { data, error, response } = await api.POST("/v1/orgs/{org}/policies/check", {
     params: { path: { org } },
-    body,
+    body: draftBody(draft),
   });
   if (error || !data) throw new Error(errorText(error) || `could not check the policy (${response.status})`);
+  return data;
+}
+
+/** What importing a file of Policies would do (`PolicyImportPlanDto`). */
+export type PolicyImportPlan = components["schemas"]["PolicyImportPlanDto"];
+/** One document of an import plan. */
+export type PolicyImportRow = PolicyImportPlan["documents"][number];
+
+/** Plan an import: each `---`-separated document of `yaml` parsed, checked
+ *  and matched by name against the org's live Policies. Nothing is saved. */
+export async function planPolicyImport(org: string, yaml: string): Promise<PolicyImportPlan> {
+  const { data, error, response } = await api.POST("/v1/orgs/{org}/policies/import/plan", {
+    params: { path: { org } },
+    body: { yaml },
+  });
+  if (error || !data) throw new Error(errorText(error) || `could not read the file (${response.status})`);
   return data;
 }
 

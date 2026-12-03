@@ -455,10 +455,11 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "environment.privilege_grant.delete",
         "EX",
     ),
-    // ADR-0075 §10: adding tightens; an edit or delete of an enforced Policy
+    // ADR-0075 §10: adding tightens unless the Policy grants (an enforced
+    // plugins_allowed setting); an edit or delete of an enforced Policy
     // loosens (the handler decides from the stored mode).
     ("GET", "/v1/orgs/{org}/policies", "settings.read", "READ"),
-    ("POST", "/v1/orgs/{org}/policies", "policy.create", "EX"),
+    ("POST", "/v1/orgs/{org}/policies", "policy.create", "COND-W"),
     (
         "GET",
         "/v1/orgs/{org}/policies/{id}",
@@ -493,7 +494,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/projects/{project}/policies",
         "project_policy.create",
-        "EX",
+        "COND-W",
     ),
     (
         "GET",
@@ -523,6 +524,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/policies/check",
         "policy.check",
+        "NG",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/policies/import/plan",
+        "policy.import_plan",
         "NG",
     ),
     ("POST", "/v1/orgs/{org}/policy-test", "policy.test", "NG"),

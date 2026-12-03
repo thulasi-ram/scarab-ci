@@ -49,6 +49,36 @@ contract_test!(effective_is_org_then_project, effective_policies);
 contract_test!(decisions_round_trip_and_page, decisions);
 contract_test!(names_order_bytewise_in_both_stores, bytewise_name_order);
 contract_test!(decision_log_filters_and_counts, filters_and_counts);
+contract_test!(yaml_sources_are_kept_per_version, yaml_sources);
+
+/// A server from before migration 0120 updates a Policy's body and leaves
+/// its stored YAML: that YAML no longer describes the Policy and is not
+/// read back.
+#[tokio::test]
+async fn a_source_left_stale_by_an_older_server_is_not_read_back() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let v1 = body("libs", "run.create", "pipeline.deploy");
+    let mut first = new("p1", org("acme"), v1);
+    first.source = Some("# why\nname: libs\n".into());
+    db.create(&first).await.unwrap();
+    // What an older server's update writes: body and hash, not the source.
+    let v2 = body("libs", "run.create", "!pipeline.deploy");
+    sqlx::query("UPDATE policies SET body = $2, content_hash = $3, version = 2 WHERE id = $1")
+        .bind("p1")
+        .bind(serde_json::to_value(&v2).unwrap())
+        .bind(v2.content_hash())
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    let got = db.get("p1").await.unwrap().unwrap();
+    assert_eq!((got.body, got.source), (v2, None));
+    tdb.cleanup().await;
+}
 
 fn body(name: &str, checkpoint: &str, when: &str) -> Policy {
     Policy::from_json(json!({
@@ -78,6 +108,8 @@ fn new(id: &str, scope: PolicyScope, body: Policy) -> NewPolicy {
         author: "user:amy".into(),
         reason: "first".into(),
         at: 1_000,
+        source: None,
+        step_up_ref: None,
     }
 }
 
@@ -100,7 +132,10 @@ async fn versions_and_occ(s: &dyn PolicyStore) {
     assert_eq!(s.get("p1").await.unwrap(), Some(created.clone()));
 
     let v2 = body("libs", "run.create", "!pipeline.deploy");
-    let updated = s.update("p1", 1, &v2, &change(2_000, None)).await.unwrap();
+    let updated = s
+        .update("p1", 1, &v2, None, &change(2_000, None))
+        .await
+        .unwrap();
     assert_eq!(updated.version, 2);
     assert_eq!(updated.body, v2);
     assert_eq!(updated.created_at, 1_000);
@@ -108,7 +143,7 @@ async fn versions_and_occ(s: &dyn PolicyStore) {
 
     // A writer that read version 1 lost the race.
     assert_eq!(
-        s.update("p1", 1, &v1, &change(3_000, None)).await,
+        s.update("p1", 1, &v1, None, &change(3_000, None)).await,
         Err(PolicyStoreError::Conflict)
     );
     assert_eq!(
@@ -127,11 +162,11 @@ async fn versions_and_occ(s: &dyn PolicyStore) {
     assert_eq!(s.get("p1").await.unwrap(), Some(deleted));
     assert!(s.list(&org("acme")).await.unwrap().is_empty());
     assert_eq!(
-        s.update("p1", 3, &v1, &change(5_000, None)).await,
+        s.update("p1", 3, &v1, None, &change(5_000, None)).await,
         Err(PolicyStoreError::NotFound)
     );
     assert_eq!(
-        s.update("nope", 1, &v1, &change(5_000, None)).await,
+        s.update("nope", 1, &v1, None, &change(5_000, None)).await,
         Err(PolicyStoreError::NotFound)
     );
     assert_eq!(s.get("nope").await.unwrap(), None);
@@ -164,6 +199,66 @@ async fn versions_and_occ(s: &dyn PolicyStore) {
     assert!(s.versions("nope").await.unwrap().is_empty());
 }
 
+async fn yaml_sources(s: &dyn PolicyStore) {
+    let v1 = body("libs", "run.create", "pipeline.deploy");
+    let yaml1 = "# who may deploy\nname: libs\n";
+    let mut first = new("p1", org("acme"), v1.clone());
+    first.source = Some(yaml1.into());
+    first.step_up_ref = Some("su-0".into());
+    let created = s.create(&first).await.unwrap();
+    assert_eq!(created.source.as_deref(), Some(yaml1));
+    assert_eq!(s.get("p1").await.unwrap(), Some(created));
+    assert_eq!(
+        s.list(&org("acme")).await.unwrap()[0].source.as_deref(),
+        Some(yaml1)
+    );
+
+    // A comment-only change: same body, other source.
+    let yaml2 = "# who may deploy, and why\nname: libs\n";
+    let updated = s
+        .update("p1", 1, &v1, Some(yaml2), &change(2_000, None))
+        .await
+        .unwrap();
+    assert_eq!(updated.source.as_deref(), Some(yaml2));
+    // A JSON save stores none.
+    let v3 = body("libs", "run.create", "!pipeline.deploy");
+    let updated = s
+        .update("p1", 2, &v3, None, &change(3_000, None))
+        .await
+        .unwrap();
+    assert_eq!(updated.source, None);
+    let updated = s
+        .update("p1", 3, &v1, Some(yaml1), &change(4_000, None))
+        .await
+        .unwrap();
+    assert_eq!(updated.source.as_deref(), Some(yaml1));
+    // A delete keeps the last source, as it keeps the last body.
+    let deleted = s.delete("p1", 4, &change(5_000, None)).await.unwrap();
+    assert_eq!(deleted.source.as_deref(), Some(yaml1));
+
+    let history: Vec<_> = s
+        .versions("p1")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|v| (v.version, v.source, v.step_up_ref))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            (1, Some(yaml1.to_string()), Some("su-0".to_string())),
+            (2, Some(yaml2.to_string()), None),
+            (3, None, None),
+            (4, Some(yaml1.to_string()), None),
+            (5, Some(yaml1.to_string()), None),
+        ]
+    );
+    assert_eq!(
+        s.version("p1", 2).await.unwrap().unwrap().source.as_deref(),
+        Some(yaml2)
+    );
+}
+
 async fn unique_names(s: &dyn PolicyStore) {
     let a = body("a", "run.create", "true");
     s.create(&new("p1", org("acme"), a.clone())).await.unwrap();
@@ -186,7 +281,7 @@ async fn unique_names(s: &dyn PolicyStore) {
     let b = body("b", "run.create", "true");
     s.create(&new("p6", org("acme"), b.clone())).await.unwrap();
     assert_eq!(
-        s.update("p6", 1, &a, &change(2_000, None)).await,
+        s.update("p6", 1, &a, None, &change(2_000, None)).await,
         Err(PolicyStoreError::NameTaken("a".into()))
     );
     assert_eq!(s.get("p6").await.unwrap().unwrap().body, b);

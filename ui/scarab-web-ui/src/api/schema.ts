@@ -1630,6 +1630,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/policies/import/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plan an import of org Policies from YAML */
+        post: operations["plan_org_policy_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/policies/{id}": {
         parameters: {
             query?: never;
@@ -3722,15 +3739,24 @@ export interface components {
              */
             org: string;
         };
-        /** @description `POST …/policies`. */
+        /** @description `POST …/policies`: name exactly one of `policy` and `yaml`. */
         CreatePolicyRequest: {
             /**
-             * @description The authored Policy. At the Project level it must be a
-             *     typed `setting`.
+             * @description The authored Policy as JSON. At the Project level it must be a
+             *     typed `setting`. No YAML is stored.
              */
-            policy: Record<string, never>;
-            /** @description Why, recorded on the PolicyVersion. At most 2,000 bytes. */
+            policy?: Record<string, never> | null;
+            /** @description Why, recorded on the PolicyVersion. At most 2,000 bytes, no NUL. */
             reason?: string | null;
+            /**
+             * @description The authored Policy as YAML, stored as sent (less a leading byte
+             *     order mark) so its comments come back. At most 64 KiB and one
+             *     document. Refused: anchors, aliases, tags, directives, duplicate
+             *     keys, nesting deeper than 64 levels, NUL, and U+2028, U+2029, U+0085
+             *     and a carriage return not followed by a line feed (line breaks to
+             *     YAML that editors do not show).
+             */
+            yaml?: string | null;
         };
         /**
          * @description `POST /v1/runs` body: an inline pipeline to run immediately, plus any launch
@@ -5611,7 +5637,10 @@ export interface components {
             policy?: Record<string, never> | null;
             /**
              * @description The draft as YAML, such as a `kind: policy` file pasted into the
-             *     editor. At most 64 KiB.
+             *     editor. Read as `POST …/policies` reads `yaml`: at most 64 KiB and
+             *     one document; anchors, aliases, tags, directives, duplicate keys,
+             *     nesting deeper than 64 levels, NUL, U+2028, U+2029, U+0085 and a
+             *     carriage return not followed by a line feed are refused.
              */
             yaml?: string | null;
         };
@@ -5759,6 +5788,84 @@ export interface components {
              *     DELETE names it as `expected_version`.
              */
             version: number;
+            /**
+             * @description The YAML the Policy was saved from, comments included, as sent less
+             *     a leading byte order mark. Absent when it was saved as JSON.
+             */
+            yaml?: string | null;
+        };
+        /** @description One document of the file. */
+        PolicyImportDocumentDto: {
+            /** @description Errors first, then warnings, as `…/policies/check` answers them. */
+            diagnostics: components["schemas"]["PolicyDiagnosticDto"][];
+            existing?: null | components["schemas"]["PolicyImportExistingDto"];
+            /** @description 0-based position among the file's documents. */
+            index: number;
+            /** @description 1-based line of the file where the document's text starts. */
+            line: number;
+            /**
+             * @description `enforce` or `audit`; a document with no `mode` is `enforce`.
+             *     Absent when the document is not a Policy.
+             */
+            mode?: string | null;
+            /** @description The Policy's `name`, when the document is a Policy. */
+            name?: string | null;
+            /**
+             * @description The document as `POST …/policies` takes it as JSON, when it is a
+             *     Policy.
+             */
+            policy?: Record<string, never> | null;
+            /**
+             * @description `new` (no live org Policy has its name), `unchanged` (one has, with
+             *     the same Policy and the same YAML, line endings and trailing line
+             *     breaks aside; for one saved as JSON, the same Policy and no `#`
+             *     anywhere in the document), `changed` (one has, and differs), or
+             *     `error` (it cannot be saved as it is: see `diagnostics`).
+             */
+            status: string;
+            /**
+             * @description The document's own text, comments included, without the `---`
+             *     lines: what to send as `yaml` to create or update it.
+             */
+            yaml: string;
+        };
+        /** @description The live org Policy an imported document has the name of. */
+        PolicyImportExistingDto: {
+            /**
+             * @description The live list's entries (its `sources`, or for `plugins_allowed` the
+             *     installations whose gates it lets run), when it is a typed setting.
+             */
+            entries?: string[] | null;
+            id: string;
+            /**
+             * @description What the live Policy is: `rules` (CEL rules), or the name of its
+             *     typed setting (`libraries_allowed`, `libraries_blocked`,
+             *     `plugins_allowed`). Read from the live Policy, not the document.
+             */
+            kind: string;
+            /** @description `enforce` or `audit`. Changing an enforced Policy needs a step-up. */
+            mode: string;
+            /**
+             * Format: int64
+             * @description Send as `expected_version` to update it.
+             */
+            version: number;
+        };
+        /** @description What importing the file would do, one row per document, in file order. */
+        PolicyImportPlanDto: {
+            documents: components["schemas"]["PolicyImportDocumentDto"][];
+        };
+        /** @description `POST …/policies/import/plan`. */
+        PolicyImportPlanRequest: {
+            /**
+             * @description The file: one or more Policies, each its own YAML document, cut at
+             *     lines that start with `---`. At most 256 KiB and 256 documents, and
+             *     none of U+2028, U+2029, U+0085 and a carriage return not followed by
+             *     a line feed (line breaks to YAML that editors do not show, so a line
+             *     read as a comment could hold a key). One byte order mark where a
+             *     document starts is dropped.
+             */
+            yaml: string;
         };
         PolicyReadsDto: {
             name: string;
@@ -5936,6 +6043,11 @@ export interface components {
             step_up_ref?: string | null;
             /** Format: int64 */
             version: number;
+            /**
+             * @description The YAML this version was saved from; absent when it was saved as
+             *     JSON.
+             */
+            yaml?: string | null;
         };
         /** @description A Principal, as the grant/approver typeahead offers it. */
         PrincipalDto: {
@@ -7265,7 +7377,10 @@ export interface components {
             connection_id: string;
             reason: string;
         };
-        /** @description `PUT …/policies/{id}`: the whole Policy, replaced. */
+        /**
+         * @description `PUT …/policies/{id}`: the whole Policy, replaced. Name exactly one of
+         *     `policy` and `yaml`; a `policy` save drops the stored YAML.
+         */
         UpdatePolicyRequest: {
             /**
              * Format: int64
@@ -7273,8 +7388,10 @@ export interface components {
              *     409.
              */
             expected_version: number;
-            policy: Record<string, never>;
+            policy?: Record<string, never> | null;
             reason?: string | null;
+            /** @description As in `POST …/policies`. */
+            yaml?: string | null;
         };
         /** @description `POST /v1/orgs/{org}/plugins/{name}/upgrade`. */
         UpgradePluginRequest: {
@@ -11789,19 +11906,21 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description not an org admin */
+            /** @description not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
             };
             /** @description policies not configured */
             404: {
@@ -11812,6 +11931,13 @@ export interface operations {
             };
             /** @description a live Policy here has that name, or the scope holds its 256 Policies */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11852,6 +11978,53 @@ export interface operations {
             };
             /** @description not an org admin */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plan_org_policy_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyImportPlanRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyImportPlanDto"];
+                };
+            };
+            /** @description `yaml` over 256 KiB, more than 256 documents, or holding U+2028, U+2029, U+0085 or a carriage return not followed by a line feed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description policies not configured */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11923,7 +12096,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not a Policy, or it does not compile, or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11946,7 +12119,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `expected_version` is not the stored version, or the name is taken */
+            /** @description `expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11991,7 +12164,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description `reason` is over 2,000 bytes */
+            /** @description `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12351,19 +12524,21 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not a typed setting, or it does not compile, or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description not a Project admin */
+            /** @description not a Project admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
             };
             /** @description policies not configured */
             404: {
@@ -12374,6 +12549,13 @@ export interface operations {
             };
             /** @description a live Policy here has that name, or the scope holds its 256 Policies */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12449,7 +12631,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description not a typed setting, or it does not compile, or `reason` is over 2,000 bytes */
+            /** @description not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12472,7 +12654,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `expected_version` is not the stored version, or the name is taken */
+            /** @description `expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12519,7 +12701,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyDto"];
                 };
             };
-            /** @description `reason` is over 2,000 bytes */
+            /** @description `reason` is over 2,000 bytes or holds NUL */
             400: {
                 headers: {
                     [name: string]: unknown;

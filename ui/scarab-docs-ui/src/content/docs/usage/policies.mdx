@@ -96,8 +96,8 @@ a Run with more is refused.
 checkpoint, **audit** for one in audit mode, the projects and Environments it applies to, its
 counts for the last 7 days and its version, with **Enforce** on an audit-mode row and **Manage**,
 which opens the Policy's page (`/orgs/<org>/settings/policies/<id>`). The page has three tabs:
-**Edit**, **History** and **Decisions**. **Paste YAML** and **New policy** sit at the right of the
-list's header.
+**Edit**, **History** and **Decisions**. **Export YAML**, **Import YAML** and **New policy** sit at
+the right of the list's header.
 
 Library and plugin policies are not on this list: each is edited on Libraries or Plugins (below).
 
@@ -148,20 +148,81 @@ Environment's built-in rules and other Policies are not part of it.
 
 Adding a Policy needs no passkey: it can only refuse more. Changing a Policy that is in audit
 mode needs none either, and that includes moving it to enforce, which the list offers as
-**Enforce** on each audit-mode row. Any change to an enforced Policy, and deleting one, asks you
-to confirm with your passkey: whether an edited rule is looser cannot be decided, so every edit
-counts as loosening. Delete asks you to type the Policy's name.
+**Enforce** on each audit-mode row. The exception to both is an enforced **Plugins whose gates may
+run** list: it lets the gates it names run, so adding one, or changing an audit-mode Policy into
+one, asks for your passkey. Any change to an enforced Policy, and deleting one, asks you to
+confirm with your passkey: whether an edited rule is looser cannot be decided, so every edit
+counts as loosening, and a change to its comments alone counts too. Delete asks you to type the
+Policy's name.
 
-### Copy YAML and Paste YAML
+**Save** stays off while the draft is the saved version, including after you undo an edit, and so
+does **Save** in a library or plugin list's form. In the YAML view, line ends (CRLF or LF) and
+newlines at the end of the text are not a change. The server refuses a save that changes neither
+the Policy nor its YAML, with a `409` whose text starts `nothing changed`.
 
-**Copy YAML** copies the draft as a `kind: policy` file. **Paste YAML** on the list reads one into
-the editor, unsaved, so you can keep a Policy next to your code and paste it in. Policies are not
-synced from files: the copy in Scarab is the one that applies, and its history is Scarab's.
+### Edit as YAML
+
+**Form** and **YAML** at the top of the Edit tab switch between the form and the whole Policy as a
+`kind: policy` file. The YAML view starts from the text the Policy was saved from, comments
+included, or from the Policy written out as YAML when it was saved from the form. The server
+checks the text as you type and lists each finding with where it is (`rules[0].when`, `name`).
+Switching to the form shows what the text says.
+
+Saving from the YAML view stores the text as you wrote it, so its comments come back the next
+time anyone opens it. Saving from the form stores the Policy without any YAML, so comments are
+dropped. The form says so when the saved YAML, or the YAML you were editing, holds a `#`: any `#`
+may start a comment, so a `#` inside a quoted value shows the note too. A library or plugin
+list's form says the same for a list saved from YAML. **Copy YAML** copies the text the Policy
+was saved from while the draft is unchanged, and the draft written out as YAML after an edit.
+
+### Import and export
+
+**Export YAML** on the list downloads every org Policy as one file, `policies.yaml`: each Policy's
+saved YAML when it has one, otherwise the Policy written out with its `mode`, with a `---` line
+between them.
+
+**Import YAML** reads such a file back. Paste it or choose a `.yaml` or `.yml` file of at most
+256 KiB (a larger file is refused before it is read). An export can be larger than that, since each
+Policy may be 64 KiB: split it into files under 256 KiB and import each. **Preview** lists each
+document with
+its name, its mode, what importing it would do
+(`POST /v1/orgs/{org}/policies/import/plan`), and the checker's errors and warnings:
+
+| Status | What **Import** does |
+|--------|----------------------|
+| new | adds it |
+| changed, the Policy of that name is in audit mode | saves it over that Policy |
+| changed, the Policy of that name is an enforced list, and the document is the same kind of list | lists the entries it adds and removes (for a plugin list, the plugins whose gates it lets run), then saves it over that list; saving needs your passkey unless a step-up window is open |
+| changed, any other change to an enforced Policy: its CEL rules, a list over CEL rules, or rules or another kind of list over a list | nothing: **Open in editor** opens that Policy with the document as an unsaved draft in the YAML view, where saving asks for your passkey |
+| unchanged | skips it |
+| an error (it does not parse or check, or two documents share a name) | nothing; its problems are listed |
+
+A document without `mode` is enforced. Each document is saved from its own text, so its comments
+are kept, and the one **Reason** is recorded with each. The documents are saved one at a time,
+and each row shows its result; an import is not all or nothing. **Preview again** plans the same
+text once more, so a row that failed (a passkey prompt you closed, a Policy changed meanwhile) can
+be imported again, and the documents that were saved show as unchanged. A new document can also
+be opened in the editor from its row.
+
+What a change to an enforced Policy may do is decided from the Policy that is live in Scarab, not
+from the document, so a document cannot turn an enforced CEL Policy into a list without the
+editor.
+
+A document is unchanged when it reads as the same Policy and adds no text to it. For a Policy
+saved from YAML, the document is its text, line ends and trailing newlines aside, so an exported
+file imports as unchanged. For a Policy saved from the form, which has no text, the document has
+no `#` anywhere: a document that adds a comment is a change, and importing it keeps the comment.
+
+Policies are not synced from files: the copy in Scarab is the one that applies, and its history
+is Scarab's.
 
 ## History
 
 Each save is a version. **History** lists them newest first: who saved it, when, the reason they
-gave, whether a passkey confirmed it, and a line diff against the version before.
+gave, whether a passkey confirmed it, and a line diff against the version before. A version saved
+from YAML is diffed as its text, so a change to a comment shows. The diff compares the lines from
+the first one that differs to the last one that differs. When those two line counts multiplied are
+over four million (for example 2,001 on each side), the newer version is shown whole instead.
 
 ## Decisions
 
@@ -209,10 +270,11 @@ CEL.
 
 | Call | What it does |
 |------|--------------|
-| `GET`, `POST /v1/orgs/{org}/policies` | list the org's Policies; add one |
-| `GET`, `PUT`, `DELETE /v1/orgs/{org}/policies/{id}` | read, replace (with `expected_version`), delete |
+| `GET`, `POST /v1/orgs/{org}/policies` | list the org's Policies; add one from `policy` (JSON) or `yaml` (text, kept with its comments) |
+| `GET`, `PUT`, `DELETE /v1/orgs/{org}/policies/{id}` | read, replace (with `expected_version`, and `policy` or `yaml`), delete |
 | `GET /v1/orgs/{org}/policies/{id}/versions` | every version, oldest first |
 | `POST /v1/orgs/{org}/policies/check` | check a draft (`policy`, or `yaml`): findings and what each rule reads |
+| `POST /v1/orgs/{org}/policies/import/plan` | what importing a file of Policies would do, per document; saves nothing |
 | `GET /v1/policy-checkpoints` | each checkpoint's input schema, effects and `match` keys |
 | `POST /v1/orgs/{org}/policy-test` | evaluate a draft, a stored Policy or a project's Policies against one input, at any checkpoint |
 | `POST /v1/orgs/{org}/policy-test/replay` | a draft over recent decisions: the ones whose outcome changes |
@@ -221,7 +283,23 @@ CEL.
 | `GET /v1/runs/{id}/policy-decisions` | one Run's decisions |
 | `…/projects/{project}/policies` | a project's library and plugin policies, the same calls |
 
-Checking, testing and replaying a draft need the org admin role, as saving one does.
+A Policy saved from `yaml` returns that text as `yaml` on every read, and its versions do too. A
+`yaml` is at most 64 KiB and one document. The server refuses:
+
+- anchors and aliases (`&name`, `*name`), tags (`!!str`, `!name`) and `%YAML` or `%TAG` directives;
+- duplicate keys, and keys that are not strings;
+- mappings and sequences nested more than 64 levels deep;
+- the NUL character, in YAML or in a JSON `policy`;
+- U+2028, U+2029, U+0085 and a carriage return not followed by a line feed, which YAML reads as
+  line breaks and most editors do not show as one. CRLF line ends are fine.
+
+One byte order mark at the start of the text is dropped, from what is read and from what is
+stored. An import file is at most 256 KiB and 256 documents, cut at lines that start with `---`;
+a byte order mark at the start of each document is dropped. A `reason` is at most 2,000 bytes,
+with no NUL.
+
+Checking, testing, replaying a draft and planning an import need the org admin role, as saving one
+does.
 
 ## Limits
 
