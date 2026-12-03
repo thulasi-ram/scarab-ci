@@ -610,6 +610,7 @@ fn stored(scope: PolicyScope, body: Value) -> StoredPolicy {
         version: 1,
         content_hash: body.content_hash(),
         body,
+        source: None,
         created_at: 0,
         updated_at: 0,
         deleted: false,

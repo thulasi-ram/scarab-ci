@@ -39,11 +39,13 @@ impl InMemoryPolicies {
         Self::default()
     }
 
+    /// `body` and its source as the next version; `None` deletes, keeping
+    /// the last body and source.
     fn write_version(
         &self,
         id: &str,
         expected_version: u64,
-        body: Option<&Policy>,
+        body: Option<(&Policy, Option<&str>)>,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
         let mut st = self.state.lock().unwrap();
@@ -55,7 +57,10 @@ impl InMemoryPolicies {
             return Err(PolicyStoreError::Conflict);
         }
         let deleted = body.is_none();
-        let body = body.cloned().unwrap_or_else(|| current.body.clone());
+        let (body, source) = match body {
+            Some((b, s)) => (b.clone(), s.map(str::to_string)),
+            None => (current.body.clone(), current.source.clone()),
+        };
         if !deleted && st.name_taken(&current.scope, &body.name, Some(id)) {
             return Err(PolicyStoreError::NameTaken(body.name.clone()));
         }
@@ -66,6 +71,7 @@ impl InMemoryPolicies {
             version,
             body: body.clone(),
             content_hash: content_hash.clone(),
+            source: source.clone(),
             updated_at: change.at,
             deleted,
             ..current
@@ -79,6 +85,7 @@ impl InMemoryPolicies {
                 version,
                 body,
                 content_hash,
+                source,
                 author: change.author.clone(),
                 reason: change.reason.clone(),
                 step_up_ref: change.step_up_ref.clone(),
@@ -107,6 +114,7 @@ impl PolicyStore for InMemoryPolicies {
             version: 1,
             body: new.body.clone(),
             content_hash: content_hash.clone(),
+            source: new.source.clone(),
             created_at: new.at,
             updated_at: new.at,
             deleted: false,
@@ -119,9 +127,10 @@ impl PolicyStore for InMemoryPolicies {
                 version: 1,
                 body: new.body.clone(),
                 content_hash,
+                source: new.source.clone(),
                 author: new.author.clone(),
                 reason: new.reason.clone(),
-                step_up_ref: None,
+                step_up_ref: new.step_up_ref.clone(),
                 deleted: false,
                 at: new.at,
             }],
@@ -134,9 +143,10 @@ impl PolicyStore for InMemoryPolicies {
         id: &str,
         expected_version: u64,
         body: &Policy,
+        source: Option<&str>,
         change: &PolicyChange,
     ) -> Result<StoredPolicy, PolicyStoreError> {
-        self.write_version(id, expected_version, Some(body), change)
+        self.write_version(id, expected_version, Some((body, source)), change)
     }
 
     async fn delete(

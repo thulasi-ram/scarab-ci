@@ -1478,6 +1478,8 @@ steps:
                 author: "admin".into(),
                 reason: "test".into(),
                 at: 1,
+                source: None,
+                step_up_ref: None,
             })
             .await
             .expect("saved");

@@ -297,6 +297,8 @@ async fn fixture(
                 author: "seed".into(),
                 reason: "seed".into(),
                 at: 0,
+                source: None,
+                step_up_ref: None,
             })
             .await
             .unwrap();

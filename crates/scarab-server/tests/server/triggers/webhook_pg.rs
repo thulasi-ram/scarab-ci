@@ -135,6 +135,8 @@ async fn a_partial_delivery_under_a_run_create_policy_is_repaired_on_postgres() 
         author: "admin".into(),
         reason: "test".into(),
         at: 1,
+        source: None,
+        step_up_ref: None,
     })
     .await
     .unwrap();

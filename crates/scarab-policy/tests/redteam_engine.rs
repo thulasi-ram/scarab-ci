@@ -717,6 +717,7 @@ fn redteam_the_plugin_default_still_denies_a_run_over_the_caps() {
             "setting": { "plugins_allowed": { "installations": ["argocd"] } }
         }))
         .unwrap(),
+        source: None,
         created_at: 0,
         updated_at: 0,
         deleted: false,
