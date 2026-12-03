@@ -139,12 +139,12 @@ impl<'a> Scheduler<'a> {
         // deadlock (default all-success join, ADR-0023). Richer join policies
         // (all-complete / any-success) and gate/skip nuances are Slice 4.
         let steps = self.db.steps_of_run(run).await?;
-        let status_by_id: HashMap<&StepId, StepStatus> =
-            steps.iter().map(|s| (&s.step, s.status)).collect();
+        // A need is met when it Succeeded or is an allowed failure.
+        let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
         let deps_satisfied = |step: &StepRun| {
             step.needs
                 .iter()
-                .all(|d| status_by_id.get(d).copied() == Some(StepStatus::Succeeded))
+                .all(|d| by_id.get(d).is_some_and(|s| s.meets_needs()))
         };
         // What the gates hold in this snapshot: the same rule the suspend
         // check and `settle_unneeded_gates` read. A need that is a gate
@@ -210,6 +210,10 @@ impl<'a> Scheduler<'a> {
         // the first time a Step fails on one, and at most once per pass.
         let mut service_failures: Option<BTreeMap<String, String>> = None;
         let no_failures = BTreeMap::new();
+        // The allowed failures' pass-through, read on the first
+        // promotion only.
+        let mut through: Option<crate::PassThrough> = None;
+        let no_pass_through = crate::PassThrough::default();
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -329,8 +333,15 @@ impl<'a> Scheduler<'a> {
                 // `inputs:` if declared, else all its needs (implicit default) —
                 // resolved inside `input_signature`.
                 let explicit_inputs = self.db.step_inputs(run, &step.step).await?;
-                let cur =
-                    crate::input_signature(&step.needs, explicit_inputs.as_deref(), &signature_of);
+                if through.is_none() {
+                    through = Some(super::pass_through(self.db, run, &steps).await?);
+                }
+                let cur = crate::input_signature(
+                    &step.needs,
+                    explicit_inputs.as_deref(),
+                    &signature_of,
+                    through.as_ref().unwrap_or(&no_pass_through),
+                );
                 let prev = self.db.step_input(run, &step.step).await?;
                 let unchanged =
                     signature_of.contains_key(&step.step) && prev.as_deref() == Some(cur.as_str());
@@ -388,6 +399,7 @@ impl<'a> Scheduler<'a> {
                     failure: None,
                     failure_detail: None,
                     outcome: AttemptOutcome::Running,
+                    exit_code: None,
                 },
                 events: vec![event(
                     &claimed.run,

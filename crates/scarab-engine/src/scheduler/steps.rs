@@ -3,6 +3,31 @@
 
 use super::*;
 
+/// A failed attempt's verdict as the scheduler records it: on the attempt
+/// row, on `AttemptFinished`, and on the step when it is an allowed failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AttemptFailure {
+    pub(super) kind: FailureKind,
+    /// The executor's human-readable cause (ticket 4cf03d7).
+    pub(super) cause: Option<String>,
+    /// The process's non-zero exit code, when the backend reported one.
+    pub(super) exit_code: Option<i32>,
+    /// The step's author allowed this failure.
+    pub(super) allowed: bool,
+}
+
+impl AttemptFailure {
+    /// A failure with no exit code, never allowed.
+    pub(super) fn new(kind: FailureKind, cause: Option<String>) -> Self {
+        AttemptFailure {
+            kind,
+            cause,
+            exit_code: None,
+            allowed: false,
+        }
+    }
+}
+
 impl<'a> Scheduler<'a> {
     /// Skip a re-armed step whose inputs are unchanged (ADR-0027): mark it
     /// `Succeeded` (its prior output stays recorded and flows to dependents) and
@@ -55,15 +80,16 @@ impl<'a> Scheduler<'a> {
     /// `cause` is the executor's human-readable diagnosis when it reported one
     /// (ticket 4cf03d7); it rides the attempt row (`failure_detail`) and the
     /// `AttemptFinished` event, never the retry decision — `kind` alone owns
-    /// policy.
+    /// policy. The exit code is recorded on the attempt, and decides only
+    /// whether a spent budget ends in an allowed failure.
     pub(super) async fn settle_failed_attempt(
         &self,
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
-        kind: FailureKind,
-        cause: Option<String>,
+        mut failure: AttemptFailure,
     ) -> Result<(), SchedulerError> {
+        let kind = failure.kind;
         // Stale-/self-inflicted-observation guard — evaluated BEFORE any write so
         // a doomed observation never touches the attempt row. Two conditions
         // disqualify it, and either one skips the write entirely (no attempt-row
@@ -93,7 +119,14 @@ impl<'a> Scheduler<'a> {
 
         // Record the classified failure on the (frontier) attempt row (idempotent).
         self.db
-            .set_attempt_failure(run, step, attempt, kind, cause.as_deref())
+            .set_attempt_failure(
+                run,
+                step,
+                attempt,
+                kind,
+                failure.cause.as_deref(),
+                failure.exit_code,
+            )
             .await?;
 
         // The author `retry:` budget is per-Take (ADR-0056): a Rerun opens a new
@@ -140,9 +173,21 @@ impl<'a> Scheduler<'a> {
         };
 
         if used < allowed {
-            self.rearm_step(run, step, attempt, kind, cause).await
+            self.rearm_step(run, step, attempt, failure).await
         } else {
-            self.finalize_step(run, step, attempt, StepStatus::Failed, Some(kind), cause)
+            // ADR-0088: only once the budget is spent, and only the step's
+            // own non-zero exit with a code its author listed. A timeout,
+            // infra, config or missing-input failure is never allowed.
+            failure.allowed = match (kind, failure.exit_code) {
+                (FailureKind::Step, Some(code)) => self
+                    .db
+                    .step_spec(run, step)
+                    .await?
+                    .and_then(|s| s.allow_failure)
+                    .is_some_and(|a| a.allows(code)),
+                _ => false,
+            };
+            self.finalize_step(run, step, attempt, StepStatus::Failed, Some(failure))
                 .await
         }
     }
@@ -158,8 +203,7 @@ impl<'a> Scheduler<'a> {
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
-        kind: FailureKind,
-        cause: Option<String>,
+        failure: AttemptFailure,
     ) -> Result<(), SchedulerError> {
         // The CAS and its events are one commit (git-bug 586187a).
         let now = self.clock.now().await;
@@ -167,8 +211,10 @@ impl<'a> Scheduler<'a> {
             EventPayload::AttemptFinished {
                 step: step.clone(),
                 attempt: attempt.clone(),
-                failure: Some(kind),
-                cause,
+                failure: Some(failure.kind),
+                cause: failure.cause,
+                exit_code: failure.exit_code,
+                allowed_failure: false,
             },
             EventPayload::StepTransitioned {
                 step: step.clone(),
@@ -273,7 +319,7 @@ impl<'a> Scheduler<'a> {
         if !is_frontier || torn_down {
             return Ok(());
         }
-        self.finalize_step(run, step, attempt, StepStatus::Succeeded, None, None)
+        self.finalize_step(run, step, attempt, StepStatus::Succeeded, None)
             .await
     }
 
@@ -283,8 +329,7 @@ impl<'a> Scheduler<'a> {
         step: &StepId,
         attempt: &AttemptId,
         to: StepStatus,
-        failure: Option<FailureKind>,
-        cause: Option<String>,
+        failure: Option<AttemptFailure>,
     ) -> Result<(), SchedulerError> {
         // Optimistic guard: if a peer already finalized this step, our UPDATE
         // matches zero rows (Conflict) — we write no duplicate events but still
@@ -301,18 +346,20 @@ impl<'a> Scheduler<'a> {
         // `Failed` — covering the direct-finalize paths (e.g. a launch-time
         // interpolation failure) that never routed through
         // `settle_failed_attempt`. Idempotent when they did.
-        let stamp = match (to, failure) {
+        // An allowed failure is marked on the step by this same
+        // stamp, so the Run never sees it `Failed` without its mark.
+        let stamp = match (to, &failure) {
             (StepStatus::Succeeded, _) => Some(AttemptStamp::Outcome(AttemptOutcome::Succeeded)),
-            (StepStatus::Failed, Some(kind)) => Some(AttemptStamp::Failure {
-                kind,
-                detail: cause.clone(),
+            (StepStatus::Failed, Some(f)) => Some(AttemptStamp::Failure {
+                kind: f.kind,
+                detail: f.cause.clone(),
+                exit_code: f.exit_code,
+                allowed: f.allowed,
             }),
             (StepStatus::Failed, None) => Some(AttemptStamp::Outcome(AttemptOutcome::Failed)),
             _ => None,
         };
-        let events = self
-            .finalize_events(run, step, attempt, to, failure, cause)
-            .await;
+        let events = self.finalize_events(run, step, attempt, to, failure).await;
         match self
             .db
             .commit_step_transition(
@@ -348,16 +395,21 @@ impl<'a> Scheduler<'a> {
         step: &StepId,
         attempt: &AttemptId,
         to: StepStatus,
-        failure: Option<FailureKind>,
-        cause: Option<String>,
+        failure: Option<AttemptFailure>,
     ) -> Vec<EventKind> {
         let at = self.clock.now().await;
+        let (kind, cause, exit_code, allowed_failure) = match failure {
+            Some(f) => (Some(f.kind), f.cause, f.exit_code, f.allowed),
+            None => (None, None, None, false),
+        };
         [
             EventPayload::AttemptFinished {
                 step: step.clone(),
                 attempt: attempt.clone(),
-                failure,
+                failure: kind,
                 cause,
+                exit_code,
+                allowed_failure,
             },
             EventPayload::StepTransitioned {
                 step: step.clone(),

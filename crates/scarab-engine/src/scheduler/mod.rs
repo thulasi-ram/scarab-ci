@@ -58,6 +58,21 @@ use crate::{
     TransitionError, EVENT_VERSION,
 };
 
+/// The allowed failures among `steps` with what each consumed,
+/// for [`crate::consumed_steps`] and the input functions built on it.
+pub(crate) async fn pass_through(
+    db: &dyn Db,
+    run: &RunId,
+    steps: &[StepRun],
+) -> Result<crate::PassThrough, DbError> {
+    let mut through = crate::PassThrough::default();
+    for s in steps.iter().filter(|s| s.allowed_failure) {
+        let inputs = db.step_inputs(run, &s.step).await?;
+        through.insert(s.step.clone(), &s.needs, inputs.as_deref());
+    }
+    Ok(through)
+}
+
 /// The bounded auto-retry budget for **never-started infra** failures
 /// (ADR-0047): the step's main process never ran, so no side effect is
 /// possible and retrying needs no author assertion. An author's `retry:` can

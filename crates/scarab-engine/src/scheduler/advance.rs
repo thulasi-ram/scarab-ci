@@ -37,15 +37,16 @@ impl<'a> Scheduler<'a> {
         }
         // A run fails only if a step actually failed or was cancelled; a Skipped
         // step (a `when:`-guarded-off step or a transitively-skipped descendant,
-        // ADR-0033) is not a failure — the run still succeeds.
-        let failed = steps
-            .iter()
-            .any(|s| matches!(s.status, StepStatus::Failed | StepStatus::Cancelled));
+        // ADR-0033) is not a failure — the run still succeeds. Nor is an
+        // allowed failure.
+        let failed = steps.iter().any(StepRun::fails_run);
         // Verdict-less failures (ADR-0047): a failed step whose last attempt
         // ended in infra (never/post-start) or Lost — no code verdict exists.
+        // An allowed failure is a `Step` verdict, so it is never one; the
+        // filter says so rather than relying on it.
         let dead: Vec<String> = steps
             .iter()
-            .filter(|s| s.status == StepStatus::Failed)
+            .filter(|s| s.status == StepStatus::Failed && !s.allowed_failure)
             .filter_map(|s| {
                 let last = s.attempts.last()?;
                 let failure = last.failure?;

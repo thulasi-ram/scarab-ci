@@ -106,6 +106,7 @@ impl StepRun {
             needs: Vec::new(),
             gate_kind: None,
             key: None,
+            allowed_failure: false,
         }
     }
 
@@ -155,6 +156,7 @@ impl StepRun {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         });
         Ok(vec![
             self.step_transition(from, StepStatus::Running, at),
@@ -243,6 +245,8 @@ impl StepRun {
                     // The pure state machine has no executor to ask; the
                     // scheduler's settle path is where causes are known.
                     cause: None,
+                    exit_code: None,
+                    allowed_failure: false,
                 },
                 at,
             ),

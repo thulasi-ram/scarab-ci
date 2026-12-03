@@ -325,13 +325,12 @@ async fn reopen_if_runnable(db: &dyn Db, clock: &dyn Clock, run: &RunId) -> Resu
     Ok(())
 }
 
-/// Is gate `gate` **reached** — has every one of its needs Succeeded?
+/// Is gate `gate` **reached** — has every one of its needs Succeeded, or
+/// ended an allowed failure?
 fn gate_reached(gate: &StepRun, steps: &[StepRun]) -> bool {
-    gate.needs.iter().all(|n| {
-        steps
-            .iter()
-            .any(|s| &s.step == n && s.status == StepStatus::Succeeded)
-    })
+    gate.needs
+        .iter()
+        .all(|n| steps.iter().any(|s| &s.step == n && s.meets_needs()))
 }
 
 /// How one gate wait resolved (slice b, criterion 3).
@@ -514,6 +513,9 @@ pub(super) enum ForkHold {
 pub(super) struct GateHolds<'a> {
     steps: &'a [StepRun],
     status: HashMap<&'a StepId, StepStatus>,
+    /// The allowed failures: `Failed`, and meeting their
+    /// dependents' need.
+    allowed: std::collections::HashSet<&'a StepId>,
     graph: NeedsGraph<'a>,
     fork_gates: Vec<StepId>,
     /// The gates Skipped as no longer needed ([`GATE_NO_LONGER_NEEDED`]);
@@ -527,6 +529,11 @@ impl<'a> GateHolds<'a> {
         GateHolds {
             steps,
             status: steps.iter().map(|s| (&s.step, s.status)).collect(),
+            allowed: steps
+                .iter()
+                .filter(|s| s.allowed_failure)
+                .map(|s| &s.step)
+                .collect(),
             graph: NeedsGraph::of_rows(steps),
             fork_gates,
             unneeded: std::collections::HashSet::new(),
@@ -578,11 +585,17 @@ impl<'a> GateHolds<'a> {
         self.status.get(id).copied().unwrap_or(StepStatus::Pending)
     }
 
-    /// Whether `id` ended without succeeding and was not merely Skipped as
-    /// no longer needed: what needs it will never run.
+    /// Whether `id` ended without meeting its dependents' need and was not
+    /// merely Skipped as no longer needed: what needs it will never run. An
+    /// allowed failure meets it.
     fn refused(&self, id: &StepId) -> bool {
         let s = self.status(id);
-        s.is_terminal() && s != StepStatus::Succeeded && !self.unneeded.contains(id)
+        s.is_terminal() && !self.met(id) && !self.unneeded.contains(id)
+    }
+
+    /// Whether `id` Succeeded or is an allowed failure.
+    fn met(&self, id: &StepId) -> bool {
+        self.allowed.contains(id) || self.status(id) == StepStatus::Succeeded
     }
 
     /// Whether a need of `step` was refused, so `step` is Skipped.
@@ -631,12 +644,10 @@ impl<'a> GateHolds<'a> {
     pub(super) fn only_waits_outstanding(&self) -> bool {
         let steps = self.steps;
         let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
-        let succeeded = |id: &StepId| self.status(id) == StepStatus::Succeeded;
+        let met = |id: &StepId| self.met(id);
         let waiting: std::collections::HashSet<&StepId> = steps
             .iter()
-            .filter(|s| {
-                s.status == StepStatus::Pending && s.needs.iter().all(succeeded) && s.is_gate()
-            })
+            .filter(|s| s.status == StepStatus::Pending && s.needs.iter().all(met) && s.is_gate())
             .map(|s| &s.step)
             .collect();
         if waiting.is_empty() {
@@ -1103,8 +1114,7 @@ impl<'a> Scheduler<'a> {
         {
             return Ok(());
         }
-        let status_by_id: HashMap<&StepId, StepStatus> =
-            steps.iter().map(|s| (&s.step, s.status)).collect();
+        let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
         // The event log is read at most once per pass, and only to mint; the
         // IR at most once, and only once a reached gate needs its settings.
         let mut events: Option<Vec<EventKind>> = None;
@@ -1116,7 +1126,7 @@ impl<'a> Scheduler<'a> {
             let reached = gate
                 .needs
                 .iter()
-                .all(|d| status_by_id.get(d).copied() == Some(StepStatus::Succeeded));
+                .all(|d| by_id.get(d).is_some_and(|s| s.meets_needs()));
             if !reached {
                 if let Some(a) = open_gate_attempt(gate) {
                     supersede_gate_attempt(self.db, self.clock, run, &gate.step, &a.id, None, None)
@@ -1279,9 +1289,8 @@ impl<'a> Scheduler<'a> {
         {
             return Ok(());
         }
-        let run_has_failure = steps
-            .iter()
-            .any(|s| matches!(s.status, StepStatus::Failed | StepStatus::Cancelled));
+        // An allowed failure is not one.
+        let run_has_failure = steps.iter().any(StepRun::fails_run);
         let mut events: Option<Vec<EventKind>> = None;
         // Built, and the IR read, only for a gate whose dependents have all
         // finished: one not terminal already says the gate is needed.

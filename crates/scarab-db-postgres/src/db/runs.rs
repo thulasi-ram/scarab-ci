@@ -3,7 +3,7 @@
 
 use scarab_engine::stores::RunStore;
 use scarab_engine::{
-    ending_outbox_message, AttemptStamp, InterventionWrite, RunGuard, RunIntervention, StepChange,
+    ending_outbox_message, InterventionWrite, RunGuard, RunIntervention, StepChange,
 };
 
 use crate::*;
@@ -536,15 +536,8 @@ async fn apply_step_change(
     if latest.as_deref() != c.frontier.as_ref().map(|a| a.0.as_str()) {
         return Ok(false);
     }
-    match &c.stamp {
-        Some((attempt, AttemptStamp::Outcome(outcome))) => {
-            update_attempt_outcome(&mut *tx, run, &c.step, attempt, *outcome).await?;
-        }
-        Some((attempt, AttemptStamp::Failure { kind, detail })) => {
-            update_attempt_failure(&mut *tx, run, &c.step, attempt, *kind, detail.as_deref())
-                .await?;
-        }
-        None => {}
+    if let Some((attempt, stamp)) = &c.stamp {
+        apply_attempt_stamp(tx, run, &c.step, attempt, stamp).await?;
     }
     for e in &c.events {
         insert_event(&mut *tx, e).await?;

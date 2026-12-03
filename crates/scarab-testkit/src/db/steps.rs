@@ -50,6 +50,7 @@ impl InMemoryState {
                 needs: rec.needs.clone(),
                 gate_kind: rec.gate_kind.clone(),
                 key: Some(rec.key.clone()),
+                allowed_failure: false,
             };
             launches.push(mint(&step)?);
             claimed.push(step);
@@ -104,6 +105,7 @@ impl InMemoryState {
                 evidence_attempt: None,
                 gate_releaser: None,
                 status_changed: next_status_change(),
+                allowed_failure: false,
             },
         );
         Ok(())
@@ -181,6 +183,7 @@ impl InMemoryState {
                         needs: rec.needs.clone(),
                         gate_kind: rec.gate_kind.clone(),
                         key: Some(rec.key.clone()),
+                        allowed_failure: rec.allowed_failure,
                     }
                 })
             })
@@ -355,6 +358,7 @@ impl InMemoryState {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError> {
         // A self-inflicted teardown `Lost` must not clobber a terminal-by-
         // intent outcome — the guard lives in `InMemoryState::stamp_attempt`.
@@ -365,6 +369,8 @@ impl InMemoryState {
             &scarab_engine::AttemptStamp::Failure {
                 kind: failure,
                 detail: detail.map(str::to_string),
+                exit_code,
+                allowed: false,
             },
         );
         Ok(())
@@ -576,9 +582,10 @@ impl StepStore for InMemoryDb {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError> {
         self.state()
-            .set_attempt_failure(run, step, attempt, failure, detail)
+            .set_attempt_failure(run, step, attempt, failure, detail, exit_code)
     }
 
     async fn set_attempt_outcome(

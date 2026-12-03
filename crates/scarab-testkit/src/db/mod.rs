@@ -121,12 +121,17 @@ struct StepRec {
     /// `step_runs.updated_at`): the runs list names a failed run's failed
     /// step by the time it moved to `Failed`.
     status_changed: u64,
+    /// The allowed-failure mark (mirrors `step_runs.allowed_failure`).
+    allowed_failure: bool,
 }
 
 impl StepRec {
+    /// Every status change clears the allowed-failure mark, as the Postgres
+    /// CAS does; only an allowed `Failure` stamp sets it again.
     fn set_status(&mut self, to: StepStatus) {
         self.status = Some(to);
         self.status_changed = next_status_change();
+        self.allowed_failure = false;
     }
 }
 
@@ -675,6 +680,7 @@ impl InMemoryState {
                 evidence_attempt: None,
                 gate_releaser: None,
                 status_changed: next_status_change(),
+                allowed_failure: false,
             },
         );
     }
@@ -704,6 +710,7 @@ impl InMemoryState {
                     evidence_attempt: None,
                     gate_releaser: None,
                     status_changed: next_status_change(),
+                    allowed_failure: false,
                 },
             );
         }
@@ -848,6 +855,10 @@ impl InMemoryState {
         let Some(rec) = self.steps.get_mut(&(run.clone(), step.clone())) else {
             return;
         };
+        if let scarab_engine::AttemptStamp::Failure { allowed: true, .. } = stamp {
+            // Mirrors the Postgres write: only while the step is `Failed`.
+            rec.allowed_failure = rec.status == Some(StepStatus::Failed);
+        }
         let Some(a) = rec.attempts.iter_mut().find(|a| &a.id == attempt) else {
             return;
         };
@@ -862,12 +873,20 @@ impl InMemoryState {
         }
         match stamp {
             scarab_engine::AttemptStamp::Outcome(outcome) => a.outcome = *outcome,
-            scarab_engine::AttemptStamp::Failure { kind, detail } => {
+            scarab_engine::AttemptStamp::Failure {
+                kind,
+                detail,
+                exit_code,
+                ..
+            } => {
                 // Failure, cause and outcome move together (ADR-0056
                 // amendment; 4cf03d7) — mirrors the single postgres UPDATE.
                 a.failure = Some(*kind);
                 a.failure_detail = detail.clone();
                 a.outcome = AttemptOutcome::Failed;
+                if exit_code.is_some() {
+                    a.exit_code = *exit_code;
+                }
             }
         }
     }
@@ -896,6 +915,7 @@ impl InMemoryState {
                     failure: None,
                     failure_detail: None,
                     outcome: AttemptOutcome::Running,
+                    exit_code: None,
                 });
             }
             return Err(DbError::Conflict);
@@ -963,6 +983,7 @@ impl InMemoryState {
                         failure,
                         failure_detail: detail.clone(),
                         outcome,
+                        exit_code: None,
                     });
                     (id, true)
                 }

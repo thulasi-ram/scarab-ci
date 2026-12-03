@@ -21,9 +21,9 @@ use sqlx::{PgPool, Row};
 use scarab_engine::lease::{LeaderTerm, Lease};
 use scarab_engine::ports::MintLaunch;
 use scarab_engine::{
-    Attempt, AttemptId, AttemptOutcome, ConcurrencyPolicy, DbError, EventKind, EventPayload,
-    FailureKind, LogChunkMeta, OutboxId, OutboxMessage, RunId, RunService, RunStatus, RunSummary,
-    ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
+    Attempt, AttemptId, AttemptOutcome, AttemptStamp, ConcurrencyPolicy, DbError, EventKind,
+    EventPayload, FailureKind, LogChunkMeta, OutboxId, OutboxMessage, RunId, RunService, RunStatus,
+    RunSummary, ServiceStatus, StepId, StepRun, StepSpec, StepStatus, Timestamp,
 };
 use scarab_forge::RegistryError;
 use scarab_project::ProjectError;
@@ -517,8 +517,8 @@ fn run_status_str(s: RunStatus) -> &'static str {
 ///   it ([`AdmissionStore::set_run_superseded_by`]); null for any other run. Not the Run
 ///   a redelivery created in its place (`replaced_by`, ADR-0083 §4).
 /// - `failed_step`, `failed_steps`: for a `failed` or `dead_lettered` run,
-///   its `failed` steps, the first by the time its row last changed (its
-///   move to `failed`), then by id.
+///   its `failed` steps that are not allowed failures, the first by the
+///   time its row last changed (its move to `failed`), then by id.
 /// - `environment_approval_gates`: for a `suspended` run an Environment
 ///   governs, the `manual` gates of its stored IR not marked `false` and not
 ///   Fork Run approval gates (an `origin` link of that kind, ADR-0086 §9), as
@@ -553,7 +553,7 @@ fn run_summaries_sql(page: &str) -> String {
                     count(*) AS failed_steps
              FROM step_runs s
              WHERE r.status IN ('failed', 'dead_lettered')
-               AND s.run_id = r.id AND s.status = 'failed'
+               AND s.run_id = r.id AND s.status = 'failed' AND NOT s.allowed_failure
          ) f ON true
          ORDER BY r.created_at DESC, r.id DESC"
     )
@@ -706,7 +706,7 @@ async fn attempts_on<'e, E: sqlx::PgExecutor<'e>>(
     step: &StepId,
 ) -> Result<Vec<Attempt>, DbError> {
     let rows = sqlx::query(
-        "SELECT attempt_id, started_at, failure, failure_detail, outcome
+        "SELECT attempt_id, started_at, failure, failure_detail, outcome, exit_code
          FROM attempts
          WHERE run_id = $1 AND step_id = $2
          ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER)",
@@ -720,7 +720,7 @@ async fn attempts_on<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// One `attempts` row (`attempt_id, started_at, failure, failure_detail,
-/// outcome`) as an [`Attempt`].
+/// outcome, exit_code`) as an [`Attempt`].
 fn attempt_from_row(r: &sqlx::postgres::PgRow) -> Result<Attempt, DbError> {
     let failure = r
         .get::<Option<String>, _>("failure")
@@ -743,6 +743,7 @@ fn attempt_from_row(r: &sqlx::postgres::PgRow) -> Result<Attempt, DbError> {
         failure,
         failure_detail: r.get::<Option<String>, _>("failure_detail"),
         outcome,
+        exit_code: r.get::<Option<i32>, _>("exit_code"),
     })
 }
 
@@ -848,7 +849,8 @@ async fn insert_outbox<'e, E: sqlx::PgExecutor<'e>>(
 
 /// Append one event on any executor (the pool, or an open transaction).
 /// The guarded step-status CAS on any executor: `true` iff the row was in
-/// `from` and is now `to`.
+/// `from` and is now `to`. It clears the allowed-failure mark: only
+/// [`apply_attempt_stamp`], in the same commit, sets it again.
 async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,
@@ -858,7 +860,8 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
 ) -> Result<bool, DbError> {
     let affected = sqlx::query(
         "UPDATE step_runs
-         SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
+         SET status = $4, allowed_failure = false,
+             updated_at = (extract(epoch from now()) * 1000)::bigint
          WHERE run_id = $1 AND step_id = $2 AND status = $3",
     )
     .bind(&run.0)
@@ -910,9 +913,11 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     attempt: &AttemptId,
     failure: FailureKind,
     detail: Option<&str>,
+    exit_code: Option<i32>,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "UPDATE attempts SET failure = $4, failure_detail = $5, outcome = $6
+        "UPDATE attempts SET failure = $4, failure_detail = $5, outcome = $6,
+                             exit_code = COALESCE($7, exit_code)
          WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3
            AND outcome IS DISTINCT FROM 'superseded'
            AND outcome IS DISTINCT FROM 'cancelled'",
@@ -923,10 +928,57 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     .bind(failure_str(failure))
     .bind(detail)
     .bind(AttemptOutcome::Failed.as_str())
+    .bind(exit_code)
     .execute(exec)
     .await
     .map_err(db_err)?;
     Ok(())
+}
+
+/// A won step transition's [`AttemptStamp`] on `attempt`, in `conn`'s
+/// transaction. A `Failure` stamp that is `allowed` also marks the step an
+/// allowed failure, while it is `failed`.
+async fn apply_attempt_stamp(
+    conn: &mut sqlx::PgConnection,
+    run: &RunId,
+    step: &StepId,
+    attempt: &AttemptId,
+    stamp: &AttemptStamp,
+) -> Result<(), DbError> {
+    match stamp {
+        AttemptStamp::Outcome(outcome) => {
+            update_attempt_outcome(&mut *conn, run, step, attempt, *outcome).await
+        }
+        AttemptStamp::Failure {
+            kind,
+            detail,
+            exit_code,
+            allowed,
+        } => {
+            update_attempt_failure(
+                &mut *conn,
+                run,
+                step,
+                attempt,
+                *kind,
+                detail.as_deref(),
+                *exit_code,
+            )
+            .await?;
+            if *allowed {
+                sqlx::query(
+                    "UPDATE step_runs SET allowed_failure = true
+                     WHERE run_id = $1 AND step_id = $2 AND status = 'failed'",
+                )
+                .bind(&run.0)
+                .bind(&step.0)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 async fn insert_event<'e, E: sqlx::PgExecutor<'e>>(
@@ -982,8 +1034,9 @@ async fn insert_attempt(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO attempts
-             (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome,
+              exit_code)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(&run.0)
     .bind(&step.0)
@@ -992,6 +1045,7 @@ async fn insert_attempt(
     .bind(attempt.failure.map(failure_str))
     .bind(attempt.failure_detail.as_deref())
     .bind(attempt.outcome.as_str())
+    .bind(attempt.exit_code)
     .execute(&mut *conn)
     .await
     .map_err(db_err)?;

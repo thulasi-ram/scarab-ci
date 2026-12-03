@@ -729,6 +729,13 @@ pub trait StepStore: Send + Sync {
     /// the scheduler folds to decide admission and completion.
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
 
+    /// The allowed failures of `run`, by step id: its steps that
+    /// are `Failed` with the mark. Their count is what the forge status
+    /// reports.
+    async fn allowed_failures_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError> {
+        Ok(crate::allowed_failures(&self.steps_of_run(run).await?))
+    }
+
     /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
     /// unknown step.
     async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;
@@ -859,7 +866,9 @@ pub trait StepStore: Send + Sync {
     /// `outcome` never diverge. `detail` is the executor's human-readable cause
     /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
     /// an operator sees WHY, not just which retry policy applied; `None` writes
-    /// NULL (the class alone is the whole story).
+    /// NULL (the class alone is the whole story). `exit_code` is the
+    /// process's non-zero exit, when the backend reported it; `None` keeps
+    /// the one already recorded.
     ///
     /// [`AttemptOutcome::Failed`]: crate::AttemptOutcome::Failed
     async fn set_attempt_failure(
@@ -869,6 +878,7 @@ pub trait StepStore: Send + Sync {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError>;
 
     /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt
