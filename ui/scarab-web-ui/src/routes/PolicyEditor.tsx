@@ -7,11 +7,16 @@
 // condition is a CEL expression over the checkpoint's input, and its message
 // is fixed text. While you type, the server checks the draft and the page
 // shows each finding where it belongs, a rule's at its line and column.
-// Field names complete from the checkpoint's input schema. "Try it" runs the
-// draft over the newest recorded decisions at its checkpoint and lists the
-// ones whose outcome would change, each linking to its Run. Saving a new
-// Policy, or a change to one in audit mode, needs no step-up; a change to an
-// enforced one asks for a passkey. Delete asks for the name to be typed.
+// Field names complete from the checkpoint's input schema. The YAML view
+// edits the same Policy as a `kind: policy` file: it starts from the text
+// the Policy was saved from, and a save from it keeps the text, comments
+// included; a save from the form keeps none. Save is off while the draft is
+// the saved version. "Try it" runs the draft over the newest recorded
+// decisions at its checkpoint and lists the ones whose outcome would
+// change, each linking to its Run. Saving a new Policy, or a change to one
+// in audit mode, needs no step-up, except a new enforced plugin list; a
+// change to an enforced one asks for a passkey. Delete asks for the name to
+// be typed.
 //
 // History lists every saved version, newest first, with who saved it, why,
 // whether a passkey confirmed it, and a line diff against the version

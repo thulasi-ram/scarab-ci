@@ -29,6 +29,13 @@ release.yml uses that version's section as the GitHub Release text. See
   first; with `RollingUpdate`, scale to one replica before you upgrade. Migration 0119 runs on
   start.
 
+### Security
+
+- **Adding an enforced plugin list asks for a passkey.** An enforced `plugins_allowed` Policy lets
+  the gates it names run, so adding one, at the org or a project, now needs a step-up, as
+  changing an enforced Policy already did. So does changing an audit-mode Policy into one. Before,
+  an org or project admin could add one without a passkey.
+
 ### Features
 
 - **A step can fail without failing the Run.** Set `allow_failure: { exit_codes: [1] }`, or
@@ -38,6 +45,15 @@ release.yml uses that version's section as the GitHub Release text. See
   Run. See
   [Allowing a step to fail](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure)
   (ADR-0088).
+- **Edit Policies as YAML, and import and export them.** The policy editor has a YAML view next to
+  the form; a Policy saved from YAML, or imported, keeps its text and its comments, and saving
+  from the form drops them. **Import YAML** on the Policies list previews a file of Policies (new,
+  changed, unchanged or an error per document) and saves the new ones and the changes to
+  audit-mode Policies; a change to an enforced Policy opens in its editor. **Export YAML**
+  downloads every org Policy as one file. Save stays off while nothing has changed, and the
+  server refuses such a save with a `409`. See
+  [Edit as YAML](https://thulasi-ram.github.io/scarab-ci/usage/policies/#edit-as-yaml) and
+  [Import and export](https://thulasi-ram.github.io/scarab-ci/usage/policies/#import-and-export).
 
 ## [0.11.3] - 2026-12-03
 
