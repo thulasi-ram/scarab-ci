@@ -283,7 +283,7 @@ The follow-up Run:
   `allowed_refs` applies to it as it applied to the upstream. A follow-up of a pull request Run
   has the ref `refs/pull/<n>/head`; the `when:` above keeps `deploy` to the `main` branch.
 - has the upstream Run's actor, and the Headline `<pipeline> <status>`, such as `ci succeeded`.
-- sees `event.pipeline`, `event.status`, `event.run`, `event.ref`, `event.branch`, `event.sha`
+- sees `event.pipeline`, `event.status`, `event.run`, `event.ref`, `event.branch`, `event.sha`,
   `event.chain` (the pipeline names that led to it) and `event.allowed_failures` (the ids of the
   upstream Run's [allowed failures](#allowing-a-step-to-fail-allow_failure)) in `when:`. A template may read
   `event.run`, `event.ref`, `event.branch` and `event.sha` ([Trigger values](#trigger-values-event)).
@@ -1109,8 +1109,9 @@ trigger kind; every other outside value reaches the step only as the value of an
 variable the pipeline named, passed byte for byte.
 
 A value is **from outside the pipeline** when it comes from a launch parameter (`inputs` in a
-pipeline file), a step's results (`outputs`), a trigger event's fields, or a library input whose
-caller's `with:` reads one of these, through any number of callers. Literals, `matrix` values, a
+pipeline file), a step's results (`outputs`), a step's status
+([`run.steps`](#reading-a-steps-status-runsteps)), a trigger event's fields, or a library input
+whose caller's `with:` reads one of these, through any number of callers. Literals, `matrix` values, a
 literal `with:` value and an input's `default` are the pipeline's own, and may go anywhere.
 
 To use a free-text value (a branch, a ref, a URL, a result) in a command, name an environment
@@ -1632,12 +1633,16 @@ Failed, with a mark that says the failure was allowed, and it does not fail the 
 only failures are allowed succeeds. `cmd || true` would also keep the Run green, but the step would
 show Succeeded and nobody would see the failure.
 
-`exit_codes` is required. It is a list of codes from 1 to 127, or `any` for all of them:
+`exit_codes` is required. It is a list of codes from 1 to 127, or `any` for 1 to 125:
 
 ```yaml
 allow_failure:
   exit_codes: any
 ```
+
+`any` leaves out 126 and 127 because a shell exits with them when the command cannot run: 126
+when it is not executable, 127 when it is not found (`sh: golangci-lint: not found`). The check
+never ran, so the step fails the Run unless you list the code by number.
 
 Listing 0, a negative code, or a code of 128 or more is a compile error. A process killed by a
 signal exits with 128 plus the signal's number (137 for a SIGKILL, 139 for a segfault), so a step
@@ -1656,7 +1661,7 @@ Only the step's own exit can be allowed. These always fail the Run:
 
 The steps that need an allowed failure run. They get the workspace the allowed failure was given
 (its own inputs), never anything it wrote. It publishes no [results](#results--interpolation), so
-a later step that reads `${{ outputs.<it>.<name> }}` fails before it starts. Allow failure only on
+a later step that reads `${{ outputs.<id>.<name> }}` fails before it starts. Allow failure only on
 a step whose files and results no later step needs.
 
 ### Where it is refused
@@ -1689,14 +1694,24 @@ dimensions. Only the legs where it holds may fail without failing the Run:
 It is decided when the matrix expands, as `exclude:` is. `when` on a step without a matrix is a
 compile error.
 
+In a library, a step that reads every instance of a matrix step
+([`outputs.<step>` as a list](/scarab-ci/usage/libraries/#a-matrix-from-an-input)) finds a
+`status` key on each entry, `succeeded` or `failed`. An allowed-failed leg has
+`"status": "failed"` and `"results": {}`, so you can tell it from a leg that succeeded and
+published nothing.
+
 ### Reading a step's status: `run.steps`
 
-`${{ run.steps.<id>.status }}` renders `succeeded` or `failed`.
+`${{ run.steps.<id>.status }}` renders `succeeded`, `failed` or `skipped` (the step did not run).
 
 - A step reads only the steps upstream of it, through `needs` directly or through other steps:
   those are the steps that have ended when it launches. Reading any other step is a compile
   error.
-- Use it in `env:` values. It is not allowed in `command`.
+- `run` may appear wherever `outputs` may, under the same rules. It is a value from outside the
+  pipeline, so it reaches a command only through an `env:` value (see
+  [Values in commands and scripts](#values-in-commands-and-scripts)), and a library input of
+  type `choice`, `boolean` or `number` bound to it is checked as that type when the step
+  launches.
 - It is not allowed in `when:`, because a step's `when:` is decided when the Run is created,
   before any step has run.
 - In a library, a step reads only that library's own steps, as with `outputs`.
@@ -1721,7 +1736,7 @@ compile error.
 - **Retry and Rerun** work on an allowed failure as on any failed step. A Retry of an allowed
   failure reopens the Run, which had succeeded.
 - **Policies.** At `step.admit` a Policy sees the step's `allow_failure` as `{any, exit_codes}`,
-  where `exit_codes` lists every allowed code (1 to 127 for `any`), and absent when the step has
+  where `exit_codes` lists every allowed code (1 to 125 for `any`), and absent when the step has
   none: `has(step.allow_failure) && 1 in step.allow_failure.exit_codes`. An org can refuse it,
   for example on Runs of `main`. See
   [Policies](/scarab-ci/usage/policies/#where-a-policy-is-checked).
