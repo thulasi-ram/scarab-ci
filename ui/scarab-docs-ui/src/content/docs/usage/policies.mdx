@@ -182,7 +182,9 @@ saved YAML when it has one, otherwise the Policy written out with its `mode`, wi
 between them.
 
 **Import YAML** reads such a file back. Paste it or choose a `.yaml` or `.yml` file of at most
-256 KiB (a larger file is refused before it is read), and **Preview** lists each document with
+256 KiB (a larger file is refused before it is read). An export can be larger than that, since each
+Policy may be 64 KiB: split it into files under 256 KiB and import each. **Preview** lists each
+document with
 its name, its mode, what importing it would do
 (`POST /v1/orgs/{org}/policies/import/plan`), and the checker's errors and warnings:
 
@@ -190,8 +192,8 @@ its name, its mode, what importing it would do
 |--------|----------------------|
 | new | adds it |
 | changed, the Policy of that name is in audit mode | saves it over that Policy |
-| changed, the Policy of that name is enforced | nothing: **Open in editor** opens that Policy with the document as an unsaved draft, where saving asks for your passkey |
-| changed, the library or plugin list of that name is enforced | saves it over that list, after asking for your passkey (a list has no editor to open) |
+| changed, the Policy of that name is an enforced list, and the document is the same kind of list | lists the entries it adds and removes (for a plugin list, the plugins whose gates it lets run), then saves it over that list; saving needs your passkey unless a step-up window is open |
+| changed, any other change to an enforced Policy: its CEL rules, a list over CEL rules, or rules or another kind of list over a list | nothing: **Open in editor** opens that Policy with the document as an unsaved draft in the YAML view, where saving asks for your passkey |
 | unchanged | skips it |
 | an error (it does not parse or check, or two documents share a name) | nothing; its problems are listed |
 
@@ -201,6 +203,10 @@ and each row shows its result; an import is not all or nothing. **Preview again*
 text once more, so a row that failed (a passkey prompt you closed, a Policy changed meanwhile) can
 be imported again, and the documents that were saved show as unchanged. A new document can also
 be opened in the editor from its row.
+
+What a change to an enforced Policy may do is decided from the Policy that is live in Scarab, not
+from the document, so a document cannot turn an enforced CEL Policy into a list without the
+editor.
 
 A document is unchanged when it reads as the same Policy and adds no text to it. For a Policy
 saved from YAML, the document is its text, line ends and trailing newlines aside, so an exported
@@ -214,9 +220,9 @@ is Scarab's.
 
 Each save is a version. **History** lists them newest first: who saved it, when, the reason they
 gave, whether a passkey confirmed it, and a line diff against the version before. A version saved
-from YAML is diffed as its text, so a change to a comment shows. When the lines that differ
-between two versions are too many to compare (their counts multiplied are over four million, such
-as 2,000 on each side), the newer version is shown whole instead.
+from YAML is diffed as its text, so a change to a comment shows. The diff compares the lines from
+the first one that differs to the last one that differs. When those two line counts multiplied are
+over four million (for example 2,001 on each side), the newer version is shown whole instead.
 
 ## Decisions
 
@@ -278,10 +284,19 @@ CEL.
 | `…/projects/{project}/policies` | a project's library and plugin policies, the same calls |
 
 A Policy saved from `yaml` returns that text as `yaml` on every read, and its versions do too. A
-`yaml` is at most 64 KiB and one document, with no anchors, aliases, duplicate keys, tags or `%`
-directives, and none of U+2028, U+2029 and U+0085, which YAML reads as line breaks and most
-editors do not show as one; a byte order mark at the start is dropped. An import file is at most
-256 KiB and 256 documents, cut at lines that start with `---`.
+`yaml` is at most 64 KiB and one document. The server refuses:
+
+- anchors and aliases (`&name`, `*name`), tags (`!!str`, `!name`) and `%YAML` or `%TAG` directives;
+- duplicate keys, and keys that are not strings;
+- mappings and sequences nested more than 64 levels deep;
+- the NUL character, in YAML or in a JSON `policy`;
+- U+2028, U+2029, U+0085 and a carriage return not followed by a line feed, which YAML reads as
+  line breaks and most editors do not show as one. CRLF line ends are fine.
+
+One byte order mark at the start of the text is dropped, from what is read and from what is
+stored. An import file is at most 256 KiB and 256 documents, cut at lines that start with `---`;
+a byte order mark at the start of each document is dropped. A `reason` is at most 2,000 bytes,
+with no NUL.
 
 Checking, testing, replaying a draft and planning an import need the org admin role, as saving one
 does.
