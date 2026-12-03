@@ -351,11 +351,9 @@ pub(crate) struct Template<'a> {
     pub(crate) scope: Option<&'a Scope>,
 }
 
-/// The templates `t` renders when it launches: its image, command, env and
-/// `with:` values, in its own scope, and each caller's `with:` template bound
-/// in its scope chain, in the caller's scope, named by the invoke Step that
-/// wrote it.
-pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
+/// The templates written on `t` itself: its image, command, env and
+/// `with:` values, in its own scope.
+pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
     let own = |field: String, text| Template {
         by: t.id.as_str(),
         field,
@@ -380,6 +378,14 @@ pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
             .iter()
             .map(|(k, v)| own(format!("with.{k}"), v.as_str())),
     );
+    out
+}
+
+/// The templates `t` renders when it launches: its own ([`own_templates`]),
+/// and each caller's `with:` template bound in its scope chain, in the
+/// caller's scope, named by the invoke Step that wrote it.
+pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
+    let mut out = own_templates(t);
     // Scope `hop` is that of the Steps the invoke `hop` levels out inlines;
     // its bindings were written on that invoke Step, in scope `hop + 1`. A
     // plugin gate is its own invoke Step.

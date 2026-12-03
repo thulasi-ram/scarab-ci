@@ -11,7 +11,8 @@ use crate::step::{
     CoordinatePlacement, MatrixDimension, OriginEntry, OriginKind, PlacementProfiles,
     PluginGateDef, PluginGateSpec, StepSpec, When,
 };
-use crate::validate::interface::{check_with, interpolatable_strings};
+use crate::validate::checks::own_templates;
+use crate::validate::interface::check_with;
 use crate::validate::status_reads::{invoke_status_read, matrix_status_read, reads_run};
 use crate::{cel, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -781,7 +782,7 @@ pub(crate) fn invoke_output_scope(
 ) {
     let mut view = BTreeMap::new();
     let mut backing = Vec::new();
-    for text in interpolatable_strings(step) {
+    for text in own_templates(step).into_iter().map(|w| w.text) {
         for i in cel::scan_interpolations(text).0 {
             let Ok(reads) = cel::reads(text[i.inner].trim()) else {
                 continue;
