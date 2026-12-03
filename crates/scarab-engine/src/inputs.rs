@@ -208,6 +208,37 @@ pub fn input_signature(
     format!("v2:{}", parts.join(";"))
 }
 
+/// `signature` ([`input_signature`]) with the allowed failures upstream of
+/// `step` through `needs`, at any depth, appended when there are any. A
+/// Step can read their status (`run.steps.<id>.status`, ADR-0088) while its
+/// workspace stays the same, so a status that changes must change what
+/// "unchanged" means. With none, the signature is as before.
+pub(crate) fn with_upstream_allowed_failures(
+    signature: String,
+    step: &StepRun,
+    steps: &[StepRun],
+) -> String {
+    let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<&StepId> = step.needs.iter().collect();
+    let mut allowed = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(up) = by_id.get(id) else { continue };
+        if up.is_allowed_failure() {
+            allowed.push(id.0.as_str());
+        }
+        stack.extend(up.needs.iter());
+    }
+    if allowed.is_empty() {
+        return signature;
+    }
+    allowed.sort_unstable();
+    format!("{signature}|allowed-failures={}", allowed.join(","))
+}
+
 /// The set of steps invalidated by restarting `target`: `target` itself plus
 /// every step that (transitively) `needs` it. Computed by reverse reachability
 /// over the DAG edges — so smart restart re-runs the target and its descendants,

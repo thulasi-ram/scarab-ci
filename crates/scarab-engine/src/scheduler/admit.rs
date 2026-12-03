@@ -337,11 +337,15 @@ impl<'a> Scheduler<'a> {
                 if through.is_none() {
                     through = Some(super::pass_through(self.db, run, &steps).await?);
                 }
-                let cur = crate::input_signature(
-                    &step.needs,
-                    explicit_inputs.as_deref(),
-                    &signature_of,
-                    through.as_ref().unwrap_or(&no_pass_through),
+                let cur = crate::inputs::with_upstream_allowed_failures(
+                    crate::input_signature(
+                        &step.needs,
+                        explicit_inputs.as_deref(),
+                        &signature_of,
+                        through.as_ref().unwrap_or(&no_pass_through),
+                    ),
+                    step,
+                    &steps,
                 );
                 let prev = self.db.step_input(run, &step.step).await?;
                 // Only a step whose latest Attempt succeeded: a step whose

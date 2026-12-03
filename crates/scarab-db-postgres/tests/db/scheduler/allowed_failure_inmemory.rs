@@ -498,3 +498,60 @@ async fn an_unchanged_input_does_not_skip_a_step_whose_last_attempt_failed() {
         Some(RunStatus::Succeeded)
     );
 }
+
+/// A step that reads `${{ run.steps.lint.status }}` of a step two needs up
+/// runs again when that status changes, though its own workspace does not:
+/// `lint` (an allowed failure) -> `test` -> `notify`. A Retry in which
+/// `lint` succeeds makes `test` the same tree, and `notify` still runs
+/// again and reads `succeeded`.
+#[tokio::test]
+async fn a_changed_upstream_status_runs_its_reader_again() {
+    let db = InMemoryDb::new();
+    let run = RunId("r-status-sig".into());
+    let mut notify = spec(None);
+    notify.env = vec![("LINT".into(), "${{ run.steps.lint.status }}".into())];
+    seed(
+        &db,
+        &run,
+        vec![
+            (
+                "lint",
+                vec![],
+                spec(Some(serde_json::json!({ "exit_codes": [1] }))),
+            ),
+            ("test", vec!["lint"], spec(None)),
+            ("notify", vec!["test"], notify),
+        ],
+    )
+    .await;
+    let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+    exec.set_output("lint", "root-lint");
+    exec.set_output("test", "root-test");
+    exec.set_output("notify", "root-notify");
+    exec.script_outcome(exit(1));
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(ExecState::Succeeded);
+    ticks(&db, &clock, &exec, &run, 12).await;
+    let env = |attempt: &str| {
+        exec.launched_spec(&ExecHandle(format!("fake://r-status-sig/notify/{attempt}")))
+            .map(|s| s.env)
+    };
+    assert_eq!(
+        env("a1"),
+        Some(vec![("LINT".to_string(), "failed".to_string())])
+    );
+
+    scarab_engine::retry_step(&db, &clock, &run, &id("lint"), None)
+        .await
+        .expect("retry lint");
+    for _ in 0..3 {
+        exec.script_outcome(ExecState::Succeeded);
+    }
+    ticks(&db, &clock, &exec, &run, 12).await;
+    assert_eq!(step(&db, &run, "lint").await.status, StepStatus::Succeeded);
+    assert_eq!(
+        env("a2"),
+        Some(vec![("LINT".to_string(), "succeeded".to_string())]),
+        "notify ran again and read the new status"
+    );
+}
