@@ -11,7 +11,9 @@
 // plugin's gates run.
 // Adding a list needs no step-up, except an enforced plugin list, which lets
 // the gates it names run; changing or deleting an enforced list asks for a
-// passkey (the client's step-up middleware handles that).
+// passkey (the client's step-up middleware handles that). Save is off while
+// the form is the saved list; a list saved from YAML keeps no YAML when the
+// form saves it, which the dialog says when that YAML may hold comments.
 //
 // Under the library lists, a read-only list of the sources the org trusts
 // with the forge token, each with links to the installed libraries that come
@@ -43,6 +45,7 @@ import {
   type SettingKind,
 } from "../policies";
 import { libraryId, libraryManageHref, trustedSourceRows } from "../libraries";
+import { hasYamlComments, isNothingChanged, NOTHING_TO_SAVE, sameBody } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Icon from "./Icon";
@@ -322,6 +325,11 @@ function ListDialog(props: {
   const set = <K extends keyof SettingForm>(k: K, v: SettingForm[K]) => setForm({ ...form(), [k]: v });
   const errors = () => (tried() ? settingFormErrors(form()) : {});
   const plugins = () => form().kind === "plugins_allowed";
+  // Both sides read through the form, so a key the form leaves out (a
+  // project list's `match`) is no change.
+  const unchanged = () =>
+    !!props.record &&
+    sameBody(settingBody(form(), props.level), settingBody(settingFormOf(props.record.body), props.level));
 
   const save = async () => {
     setTried(true);
@@ -338,7 +346,8 @@ function ListDialog(props: {
         props.onSaved(`${body.name} is added${body.mode === "audit" ? " in audit mode" : ""}.`);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The server refused it.");
+      const message = e instanceof Error ? e.message : "The server refused it.";
+      setError(isNothingChanged(message) ? NOTHING_TO_SAVE : message);
       setBusy(false);
     }
   };
@@ -365,7 +374,7 @@ function ListDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" onClick={save} disabled={busy()}>
+          <button class="btn btn-primary" type="button" onClick={save} disabled={busy() || unchanged()}>
             {busy() ? "Saving…" : props.record ? "Save" : "Add list"}
           </button>
         </>
@@ -409,6 +418,15 @@ function ListDialog(props: {
           </Select>
         </Field>
       </ModalSection>
+      <Show when={unchanged()}>
+        <p class="subtle">{NOTHING_TO_SAVE}</p>
+      </Show>
+      <Show when={hasYamlComments(props.record?.yaml)}>
+        <p class="subtle">
+          This list was saved from YAML with comments. Saving from this form keeps no YAML, so the
+          comments are dropped.
+        </p>
+      </Show>
     </Modal>
   );
 }

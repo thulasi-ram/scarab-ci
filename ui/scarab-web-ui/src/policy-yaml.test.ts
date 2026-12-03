@@ -8,6 +8,11 @@ import {
   formUnchanged,
   hasYamlComments,
   importAction,
+  importStatusLabel,
+  isNothingChanged,
+  sameStoredText,
+  sameText,
+  splitDocuments,
   withMode,
   yamlUnchanged,
 } from "./policy-yaml";
@@ -58,24 +63,68 @@ describe("unchanged drafts", () => {
 
   it("finds YAML unchanged only as the stored text, a comment edit included", () => {
     const saved = { policy: stored, yaml: commented };
-    expect(yamlUnchanged(commented, saved)).toBe(true);
-    expect(yamlUnchanged(commented.replace("Forks never", "Forks may not"), saved)).toBe(false);
+    expect(yamlUnchanged(commented, null, saved)).toBe(true);
+    expect(yamlUnchanged(commented, stored, saved)).toBe(true);
+    expect(yamlUnchanged(commented.replace("Forks never", "Forks may not"), stored, saved)).toBe(false);
+    // Line ends and trailing newlines are not a change; a trailing space is.
+    expect(yamlUnchanged(`${commented.replace(/\n/g, "\r\n")}\r\n`, stored, saved)).toBe(true);
+    expect(yamlUnchanged(commented.trimEnd(), stored, saved)).toBe(true);
+    expect(yamlUnchanged(`${commented.trimEnd()} \n`, stored, saved)).toBe(false);
   });
 
-  it("finds YAML for a Policy saved as JSON unchanged only as the text the view rendered for it", () => {
+  it("finds YAML for a Policy saved as JSON unchanged as its rendering, or as the same Policy with no #", () => {
     const saved = { policy: stored };
-    expect(yamlUnchanged(policyYaml(stored), saved)).toBe(true);
-    // The same body with a comment is a change the server keeps.
-    expect(yamlUnchanged(`# why\n${policyYaml(stored)}`, saved)).toBe(false);
-    expect(yamlUnchanged(commented, saved)).toBe(false);
+    expect(yamlUnchanged(policyYaml(stored), null, saved)).toBe(true);
+    // The same body with a comment is a change the server keeps, a
+    // trailing comment as much as a comment line.
+    expect(yamlUnchanged(`# why\n${policyYaml(stored)}`, stored, saved)).toBe(false);
+    expect(yamlUnchanged(policyYaml(stored).replace("mode: enforce", "mode: enforce  # why"), stored, saved)).toBe(false);
+    expect(yamlUnchanged(commented, stored, saved)).toBe(false);
+    // Laid out another way, with no comment, it is the same Policy.
+    const plain = commented.replace(/ *#.*\n/g, "\n");
+    expect(hasYamlComments(plain)).toBe(false);
+    expect(yamlUnchanged(plain, stored, saved)).toBe(true);
+    // Until the server has read it, it counts as a change only once checked.
+    expect(yamlUnchanged(plain, null, saved)).toBe(false);
+    // A rendering with a # in a value is still the saved version.
+    const hashed = { ...stored, rules: [{ ...stored.rules![0]!, message: "No #forks." }] };
+    expect(yamlUnchanged(policyYaml(hashed), hashed, { policy: hashed })).toBe(true);
+  });
+
+  it("knows the server's refusal of a save that changes nothing", () => {
+    expect(isNothingChanged("nothing changed: the Policy and its YAML are the stored ones")).toBe(true);
+    expect(isNothingChanged("the policy is at version 3, not 2")).toBe(false);
+  });
+});
+
+describe("the server's same-text rules", () => {
+  it("compares texts with LF line ends and no trailing newlines", () => {
+    expect(sameText("a\r\nb\r\n\r\n", "a\nb")).toBe(true);
+    expect(sameText("a\nb ", "a\nb")).toBe(false);
+    expect(sameText("\na", "a")).toBe(false);
+  });
+
+  it("reads a document as a Policy saved from YAML gives it back from a file", () => {
+    expect(sameStoredText("name: a", "name: a\n")).toBe(true);
+    // A stored text with its own `---` comes back from a file without it.
+    expect(sameStoredText("---\nname: a\n", "name: a\n")).toBe(true);
+    expect(sameStoredText("# note\nname: a\n", "name: a\n")).toBe(false);
+  });
+
+  it("reads a document as a Policy saved as JSON only while it has no # at all", () => {
+    expect(sameStoredText(null, "name: a\n")).toBe(true);
+    expect(sameStoredText(undefined, "name: a  # trailing\n")).toBe(false);
+    expect(sameStoredText(null, 'message: "no #forks"\n')).toBe(false);
   });
 });
 
 describe("comments", () => {
-  it("counts a line whose first non-space character is #", () => {
+  it("counts any # as a comment it may be", () => {
     expect(hasYamlComments(commented)).toBe(true);
     expect(hasYamlComments("name: x\n  # indented\n")).toBe(true);
-    expect(hasYamlComments("name: x  # trailing only\n")).toBe(false);
+    expect(hasYamlComments("name: x  # trailing only\n")).toBe(true);
+    expect(hasYamlComments('message: "#1"\n')).toBe(true);
+    expect(hasYamlComments("name: x\n")).toBe(false);
     expect(hasYamlComments(null)).toBe(false);
   });
 
@@ -95,6 +144,23 @@ describe("comments", () => {
     // A mode inside a rule's text or nested is not the Policy's.
     expect(withMode("name: x\nrules:\n  - mode: audit\n", "enforce")).toBeNull();
     expect(withMode("mode: audit\nmode: audit\n", "enforce")).toBeNull();
+    expect(withMode("mode: audit\r\nname: x\r\n", "enforce")).toBe("mode: enforce\r\nname: x\r\n");
+  });
+
+  it("leaves a mode: line inside a quoted or block scalar alone", () => {
+    // The key written quoted, and a line of a quoted message that reads
+    // like the key: YAML continues the string on it.
+    const decoy = ['"mode": audit', 'message: "a', 'mode: audit"', "name: x", ""].join("\n");
+    expect(withMode(decoy, "enforce")).toBeNull();
+    const single = ["name: x", "note: 'it''s", "mode: audit'", "mode: audit", ""].join("\n");
+    expect(withMode(single, "enforce")).toBe(["name: x", "note: 'it''s", "mode: audit'", "mode: enforce", ""].join("\n"));
+    const flow = ["match: {projects: [a,", "mode: audit]}", "mode: audit", ""].join("\n");
+    expect(withMode(flow, "enforce")).toBe(["match: {projects: [a,", "mode: audit]}", "mode: enforce", ""].join("\n"));
+    // A block scalar's quote does not open a string.
+    const block = ["rules:", "  - when: |", '      x == "a', "    message: m", "mode: audit", ""].join("\n");
+    expect(withMode(block, "enforce")).toContain("\nmode: enforce\n");
+    // A quote inside a plain value opens nothing.
+    expect(withMode("name: it's\nmode: audit\n", "enforce")).toBe("name: it's\nmode: enforce\n");
   });
 });
 
@@ -119,6 +185,42 @@ describe("exportYaml", () => {
   });
 });
 
+describe("splitDocuments", () => {
+  // The server's own cases (`split_documents` in the server's yaml.rs).
+  it("cuts at column-0 document starts, keeps a comment head with the first, and drops empty ones", () => {
+    const file =
+      "# shared header\n---\nname: a\n---   # second\n\n---\n# b's note\nname: b\n  --- not a start\n---x: still b\n";
+    const docs = splitDocuments(file);
+    expect(docs).toEqual([
+      { line: 1, text: "# shared header\nname: a\n" },
+      { line: 7, text: "# b's note\nname: b\n  --- not a start\n---x: still b\n" },
+    ]);
+    expect(splitDocuments("name: a")).toEqual([{ line: 1, text: "name: a" }]);
+    // What follows `---` on its line starts the next document.
+    expect(splitDocuments("--- name: a\nmode: audit\n")).toEqual([{ line: 1, text: "name: a\nmode: audit\n" }]);
+    // A document's text splits back to itself.
+    const again = splitDocuments(`---\n${docs[0]!.text}---\n${docs[1]!.text}`);
+    expect(again.map((d) => d.text)).toEqual(docs.map((d) => d.text));
+  });
+
+  it("drops a byte order mark and reads CRLF document starts", () => {
+    expect(splitDocuments("\uFEFFname: a\r\n---\r\nname: b\r\n")).toEqual([
+      { line: 1, text: "name: a\r\n" },
+      { line: 3, text: "name: b\r\n" },
+    ]);
+  });
+
+  it("splits an export back into each Policy's text", () => {
+    const out = exportYaml([
+      { name: "b", policy: stored, yaml: "# b\nname: b" },
+      { name: "a", policy: stored, yaml: "name: a\n" },
+    ]);
+    const docs = splitDocuments(out);
+    expect(sameStoredText("name: a\n", docs[0]!.text)).toBe(true);
+    expect(sameStoredText("# b\nname: b", docs[1]!.text)).toBe(true);
+  });
+});
+
 describe("importAction", () => {
   const existing = (mode: string) => ({ id: "pol-1", version: 3, mode });
 
@@ -133,8 +235,16 @@ describe("importAction", () => {
       kind: "update",
       id: "pol-1",
       version: 3,
+      enforced: false,
     });
     expect(importAction({ status: "changed", existing: existing("enforce") })).toEqual({ kind: "open", id: "pol-1" });
     expect(importAction({ status: "changed" })).toEqual({ kind: "error" });
+  });
+
+  it("saves a change to an enforced list from the import, with a passkey, since it has no editor", () => {
+    const list = { setting: { plugins_allowed: { installations: ["argocd"] } } };
+    const action = importAction({ status: "changed", policy: list, existing: existing("enforce") });
+    expect(action).toEqual({ kind: "update", id: "pol-1", version: 3, enforced: true });
+    expect(importStatusLabel(action)).toBe("changes an enforced list: importing it asks for a passkey");
   });
 });

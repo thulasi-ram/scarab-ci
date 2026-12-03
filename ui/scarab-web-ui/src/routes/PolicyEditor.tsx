@@ -69,6 +69,8 @@ import {
   draftYaml,
   formUnchanged,
   hasYamlComments,
+  isNothingChanged,
+  NOTHING_TO_SAVE,
   yamlUnchanged,
   type YamlSource,
 } from "../policy-yaml";
@@ -79,7 +81,7 @@ import {
   type DecisionRecordLike,
   type PolicyBody,
 } from "../policies";
-import { diffStat, lineDiff } from "../line-diff";
+import { diffStat, lineDiff, type DiffLine } from "../line-diff";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
@@ -227,6 +229,8 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   const [reason, setReason] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // The server found nothing to save in a draft the page took for a change.
+  const [refusedUnchanged, setRefusedUnchanged] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(arrived?.notice ?? null);
   const [deleting, setDeleting] = createSignal(false);
   const [check, setCheck] = createSignal<PolicyCheckResult | null>(null);
@@ -243,11 +247,13 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
     setTouched(true);
     // A result for another draft would mislead.
     setReplay(null);
+    setRefusedUnchanged(false);
   };
   const editYaml = (text: string) => {
     setYamlText(text);
     setTouched(true);
     setReplay(null);
+    setRefusedUnchanged(false);
   };
   const setRule = (i: number, patch: Partial<PolicyForm["rules"][number]>) =>
     edit({ rules: form().rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
@@ -313,9 +319,13 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
     const b = storedBody();
     if (!stored || !b) return false;
     return view() === "yaml"
-      ? yamlUnchanged(yamlText(), { policy: b, yaml: stored.yaml })
+      ? yamlUnchanged(yamlText(), parsedYaml(), { policy: b, yaml: stored.yaml })
       : formUnchanged(form(), b);
   };
+  // A form save keeps no YAML: the note says so while the YAML being
+  // edited, or the YAML the Policy was saved from, may hold a comment.
+  const formDropsComments = () =>
+    view() === "form" && (hasYamlComments(source()?.text) || hasYamlComments(props.stored?.yaml));
 
   const save = async () => {
     if (saving()) return;
@@ -340,17 +350,24 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
         });
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The server refused it.");
+      const message = e instanceof Error ? e.message : "The server refused it.";
+      if (isNothingChanged(message)) setRefusedUnchanged(true);
+      else setError(message);
     } finally {
       setSaving(false);
     }
   };
 
+  // The draft "Try it" runs: in the YAML view the body its text parsed to,
+  // which a list's setting never reaches the form with.
+  const tryBody = () => (view() === "yaml" ? parsedYaml() : body());
   const tryIt = async () => {
+    const draft = tryBody();
+    if (!draft) return;
     setReplaying(true);
     setReplayError(null);
     try {
-      setReplay(await replayPolicy(props.org, body(), props.stored?.id));
+      setReplay(await replayPolicy(props.org, draft, props.stored?.id));
     } catch (e) {
       setReplayError(e instanceof Error ? e.message : "Could not try the policy.");
       setReplay(null);
@@ -369,7 +386,8 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   };
 
   const checked = () => !!check() && (view() === "form" || checkedText() === yamlText());
-  const canSave = () => touched() && !saving() && !unchanged() && checked() && !hasErrors(diagnostics());
+  const canSave = () =>
+    touched() && !saving() && !unchanged() && !refusedUnchanged() && checked() && !hasErrors(diagnostics());
   // Section numbers: the YAML view puts the whole Policy in one section.
   const n = (formN: number) => (view() === "yaml" ? formN - 3 : formN);
 
@@ -606,7 +624,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
               <button
                 class="btn btn-ghost btn-sm"
                 type="button"
-                disabled={replaying() || !check() || hasErrors(diagnostics())}
+                disabled={replaying() || !checked() || !tryBody() || hasErrors(diagnostics())}
                 onClick={tryIt}
               >
                 <Icon icon="play" size={13} /> {replaying() ? "Trying…" : "Try it on recent decisions"}
@@ -631,13 +649,13 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
           <Show when={touched() && hasErrors(diagnostics())}>
             <p class="subtle">Fix the problems above to save.</p>
           </Show>
-          <Show when={unchanged()}>
-            <p class="subtle">Nothing to save: this is the saved version.</p>
+          <Show when={unchanged() || refusedUnchanged()}>
+            <p class="subtle">{NOTHING_TO_SAVE}</p>
           </Show>
-          <Show when={view() === "form" && hasYamlComments(props.stored?.yaml)}>
+          <Show when={formDropsComments()}>
             <p class="subtle">
-              This policy was saved from YAML with comments. Saving from the form drops them; to keep
-              them, make the change in the YAML view.
+              Its YAML has comments, which saving from the form drops. To keep them, make the change
+              in the YAML view.
             </p>
           </Show>
           <Show when={props.stored && enforced()}>
@@ -888,7 +906,12 @@ function History(props: { org: string; id: string }) {
             <ul class="tok-list" aria-label="Versions">
               <For each={rows()}>
                 {({ v, prev }, i) => {
-                  const diff = () => lineDiff(prev ? yamlOf(prev) : "", v.deleted ? "" : yamlOf(v));
+                  // `null` when the two texts are too long to compare line
+                  // by line: the version is shown whole.
+                  const diff = createMemo(() => lineDiff(prev ? yamlOf(prev) : "", v.deleted ? "" : yamlOf(v)));
+                  const shown = (): DiffLine[] =>
+                    diff() ??
+                    (v.deleted ? "" : yamlOf(v)).split("\n").map((text) => ({ kind: "same" as const, text }));
                   return (
                     <li class="tok">
                       <div class="tok-head">
@@ -912,10 +935,19 @@ function History(props: { org: string; id: string }) {
                       <details class="pol-diff" open={i() === 0}>
                         <summary>
                           {prev ? `Changes from version ${prev.version}` : "The first version"}
-                          {" · "}+{diffStat(diff()).added} −{diffStat(diff()).removed}
+                          <Show
+                            when={diff()}
+                            fallback={" · too long to compare line by line, shown whole"}
+                          >
+                            {(d) => (
+                              <>
+                                {" · "}+{diffStat(d()).added} −{diffStat(d()).removed}
+                              </>
+                            )}
+                          </Show>
                         </summary>
                         <pre class="mono">
-                          <For each={diff()}>
+                          <For each={shown()}>
                             {(l) => (
                               <span class={`pol-diff-${l.kind}`}>
                                 {l.kind === "add" ? "+ " : l.kind === "del" ? "- " : "  "}

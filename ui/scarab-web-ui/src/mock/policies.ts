@@ -13,8 +13,11 @@
 // unknown fields and unguarded optional ones by pattern, and "Try it" marks
 // the newest decisions at the draft's checkpoint as changed. A Policy saved
 // from YAML keeps its text (release-from-main was), and an import is planned
-// by name against these Policies. Writes are kept for the page load.
+// by name against these Policies, with the file cut and each document's text
+// compared by the rules the server uses (`splitDocuments`, `sameStoredText`).
+// Writes are kept for the page load.
 import checkpoints from "./policy-checkpoints.json";
+import { canonicalJson, sameStoredText, splitDocuments } from "../policy-yaml";
 
 const now = Date.now();
 const min = 60_000;
@@ -435,18 +438,6 @@ function normalize(body: Body): Body {
   return { ...rest, match: { ...EMPTY_MATCH, ...(body.match ?? {}) }, mode: body.mode ?? "enforce" };
 }
 
-/** Key-order-free JSON, to compare two bodies. */
-function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (v && typeof v === "object") {
-    return `{${Object.keys(v)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(v ?? null);
-}
-
 /** `line` without a trailing `# comment` outside quotes. */
 function stripComment(line: string): string {
   let quote: string | null = null;
@@ -475,23 +466,11 @@ function authored(b: Record<string, unknown>): { body: Body; yaml?: string } | R
   return new Response("name exactly one of `policy` and `yaml`", { status: 400 });
 }
 
-/** The import plan: the file cut at column-0 `---` lines, each document
- *  read, checked, and matched by name against the org's live Policies. */
+/** The import plan: the file cut into its documents as the server cuts it,
+ *  each document read, checked, and matched by name against the org's live
+ *  Policies. */
 function importPlan(file: string): unknown {
-  const docs: { line: number; text: string }[] = [];
-  let current = { line: 1, text: "" };
-  // Each line with its newline, as the server cuts the file.
-  (file.match(/[^\n]*\n|[^\n]+$/g) ?? []).forEach((line, i) => {
-    if (/^---(\s|$)/.test(line)) {
-      docs.push(current);
-      current = { line: i + 2, text: "" };
-    } else {
-      current.text += line;
-    }
-  });
-  docs.push(current);
-  const rows = docs
-    .filter((d) => d.text.split("\n").some((l) => l.trim() !== "" && !l.trim().startsWith("#")))
+  const rows = splitDocuments(file)
     .map((d, index) => {
       const text = d.text;
       const parsed = readYaml(text);
@@ -504,8 +483,7 @@ function importPlan(file: string): unknown {
         ? "error"
         : !live
           ? "new"
-          : canonical(live.policy) === canonical(body) &&
-              (live.yaml != null ? live.yaml === text : !text.split("\n").some((l) => l.trimStart().startsWith("#")))
+          : canonicalJson(live.policy) === canonicalJson(body) && sameStoredText(live.yaml, text)
             ? "unchanged"
             : "changed";
       return {
@@ -804,7 +782,7 @@ function crud(
     }
     const a = authored(b);
     if (a instanceof Response) return a;
-    if (canonical(a.body) === canonical(p.policy) && a.yaml === p.yaml) {
+    if (canonicalJson(a.body) === canonicalJson(p.policy) && a.yaml === p.yaml) {
       return new Response("nothing changed: the Policy and its YAML are the stored ones", { status: 409 });
     }
     save(p, a.body, a.yaml, String(b.reason ?? ""));

@@ -180,6 +180,7 @@ export default function OrgPolicies(props: { org: string }) {
             policy={p()}
             counts={countOf(p().id)}
             onClose={() => setEnforcing(null)}
+            onSaved={() => setEpoch((n) => n + 1)}
             onDone={() => {
               // Read before the dialog closes: the accessor is gone after.
               const name = p().name;
@@ -203,16 +204,22 @@ export default function OrgPolicies(props: { org: string }) {
 
 /** Enforce an audit-mode Policy. Moving to enforce tightens, so it needs no
  *  passkey. A Policy saved from YAML is saved from its YAML with the mode
- *  line changed, so its comments stay. */
+ *  line changed, so its comments stay. The server parses that text: when
+ *  the saved Policy is not enforced, the dialog says so and stays open. */
 function EnforceDialog(props: {
   org: string;
   policy: StoredPolicyLike;
   counts: WindowCounts | undefined;
   onClose: () => void;
+  /** A version was saved, enforced or not: the list reads it again. */
+  onSaved: () => void;
   onDone: () => void;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // A version was saved that is not enforced: this dialog's version is
+  // stale, so it cannot save again.
+  const [stale, setStale] = createSignal(false);
   const yaml = () => (props.policy.yaml ? withMode(props.policy.yaml, "enforce") : null);
   // YAML whose mode line cannot be found is saved as JSON, which drops it.
   const dropsComments = () => yaml() === null && hasYamlComments(props.policy.yaml);
@@ -221,13 +228,22 @@ function EnforceDialog(props: {
     setError(null);
     const text = yaml();
     try {
-      await updatePolicy(
+      const saved = await updatePolicy(
         { org: props.org },
         props.policy.id,
         text !== null ? { yaml: text } : { policy: { ...props.policy.policy, mode: "enforce" } },
         props.policy.version,
         "enforce",
       );
+      if ((saved.policy as unknown as { mode?: string }).mode !== "enforce") {
+        props.onSaved();
+        setStale(true);
+        setError(
+          `Saved as version ${saved.version}, but its YAML still reads as audit mode. Set its mode in the policy's YAML view.`,
+        );
+        setBusy(false);
+        return;
+      }
       props.onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The server refused it.");
@@ -250,7 +266,7 @@ function EnforceDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" onClick={go} disabled={busy()}>
+          <button class="btn btn-primary" type="button" onClick={go} disabled={busy() || stale()}>
             {busy() ? "Enforcing…" : "Enforce"}
           </button>
         </>
