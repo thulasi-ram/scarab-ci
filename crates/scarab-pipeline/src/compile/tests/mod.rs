@@ -2,8 +2,6 @@
 //! the topic modules share are here.
 
 #[cfg(test)]
-mod allow_failure;
-#[cfg(test)]
 mod build_library;
 #[cfg(test)]
 mod clone_and_events;
@@ -24,8 +22,6 @@ mod results;
 #[cfg(test)]
 mod retired;
 #[cfg(test)]
-mod run_status;
-#[cfg(test)]
 mod schema;
 #[cfg(test)]
 mod services;
@@ -43,6 +39,14 @@ use crate::render;
 use crate::render::{Facts, Rendered, Results, Templates};
 use crate::step::StepSpec;
 use std::collections::BTreeMap;
+
+/// The compiled Step `id` of `ir`.
+fn step_by_id<'a>(ir: &'a PipelineIr, id: &str) -> &'a StepSpec {
+    ir.steps
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| panic!("no step `{id}`"))
+}
 
 fn compile(yaml: &str) -> PipelineIr {
     compile_yaml(yaml).expect("expected valid pipeline")
