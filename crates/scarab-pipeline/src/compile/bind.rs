@@ -12,7 +12,7 @@ use crate::step::{
     PluginGateDef, PluginGateSpec, StepSpec, When,
 };
 use crate::validate::interface::{check_with, interpolatable_strings};
-use crate::validate::status_reads::{invoke_status_read, matrix_status_read};
+use crate::validate::status_reads::{invoke_status_read, matrix_status_read, reads_run};
 use crate::{cel, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -227,7 +227,13 @@ pub(crate) fn bind_with(
                 diagnostics.extend(errors.into_iter().map(|e| format!("{at} {e}")));
                 // A Step's status, like its outputs, has a value only when a
                 // Step launches.
-                if !reads.is_empty() || reads_late_inputs(raw, level.late) || reads_run(raw) {
+                if !reads.is_empty()
+                    || reads_late_inputs(raw, level.late)
+                    || cel::scan_interpolations(raw)
+                        .0
+                        .iter()
+                        .any(|i| reads_run(raw[i.inner.clone()].trim()))
+                {
                     late.insert(p.name.clone());
                 }
                 with_reads.extend(reads);
@@ -414,14 +420,6 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
                 r.var == "inputs" && r.first.as_ref().is_none_or(|name| late.contains(name))
             })
         })
-    })
-}
-
-/// Whether a template reads the root `run`.
-fn reads_run(template: &str) -> bool {
-    cel::scan_interpolations(template).0.iter().any(|i| {
-        cel::reads(template[i.inner.clone()].trim())
-            .is_ok_and(|reads| reads.iter().any(|r| r.var == "run"))
     })
 }
 

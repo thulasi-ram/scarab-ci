@@ -5,9 +5,9 @@
 
 use crate::cel;
 use crate::ir::PipelineIr;
-use crate::scope::{status_read, BoundValue, Scope, ScopeInputs};
+use crate::scope::status_read;
 use crate::step::StepSpec;
-use crate::validate::checks::split_invoke_prefix;
+use crate::validate::checks::{split_invoke_prefix, templates_of};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why `run.steps.<name>.status` is refused when `name` is a matrix Step's
@@ -38,113 +38,24 @@ pub(crate) fn invoke_status_read(read: &str, name: &str, in_library: bool) -> St
     }
 }
 
-/// One template a compiled Step renders, for [`validate_status_reads`].
-struct Written<'a> {
-    /// How a message names where it was written: `step `…`: `field``.
-    at: String,
-    text: &'a str,
-    /// The scope its `run.steps` names resolve in; `None` for a Step
-    /// written in the Pipeline file with no scope.
-    scope: Option<&'a Scope>,
+/// Whether a CEL expression reads the root `run`.
+pub(crate) fn reads_run(expr: &str) -> bool {
+    expr.contains("run") && cel::reads(expr).is_ok_and(|r| r.iter().any(|r| r.var == "run"))
 }
 
-/// The templates `t` renders when it launches: its image, command and env
-/// values, in its own scope, and each caller's `with:` template bound in its
-/// scope chain, in the caller's scope. A `with:` template is named by the
-/// invoke Step that wrote it.
-fn written(t: &StepSpec) -> Vec<Written<'_>> {
-    let own = |field: String, text| Written {
-        at: format!("step `{}`: `{field}`", t.id),
-        text,
-        scope: t.scope.as_ref(),
-    };
-    let mut out = vec![own("image".to_string(), t.image.as_str())];
-    out.extend(
-        t.command
-            .iter()
-            .enumerate()
-            .map(|(i, c)| own(format!("command[{i}]"), c.as_str())),
-    );
-    out.extend(
-        t.env
-            .iter()
-            .enumerate()
-            .map(|(i, (_, v))| own(format!("env[{i}][1]"), v.as_str())),
-    );
-    // Scope `hop` is that of the Steps the invoke `hop` levels out inlines;
-    // its bindings were written on that invoke Step, in scope `hop + 1`.
-    let mut invoke = match &t.plugin_gate {
-        Some(_) => Some(t.id.as_str()),
-        None => split_invoke_prefix(&t.id).map(|(p, _)| p),
-    };
-    for s in t.scope.iter().flat_map(Scope::chain) {
-        let (ScopeInputs::Bound(bindings), Some(caller)) = (&s.inputs, s.caller.as_deref()) else {
-            continue;
-        };
-        let by = invoke.unwrap_or(t.id.as_str());
-        for (name, b) in bindings {
-            if let BoundValue::Template(text) = &b.value {
-                out.push(Written {
-                    at: format!("step `{by}`: `with.{name}`"),
-                    text,
-                    scope: Some(caller),
-                });
-            }
-        }
-        invoke = invoke.and_then(|i| split_invoke_prefix(i).map(|(p, _)| p));
-    }
-    out
-}
-
-/// Each Step's ancestors through `needs`, as one bit per Step index; `None`
-/// when `needs` has a cycle (reported by the cycle check). A need that names
-/// no Step is left out (reported as dangling).
-fn ancestors(steps: &[StepSpec], index: &BTreeMap<&str, usize>) -> Option<Vec<Vec<u64>>> {
-    let n = steps.len();
-    let words = n.div_ceil(64);
-    let needs: Vec<Vec<usize>> = steps
-        .iter()
-        .map(|s| {
-            s.needs
-                .0
-                .iter()
-                .filter_map(|id| index.get(id.as_str()).copied())
-                .collect()
-        })
-        .collect();
-    let mut indegree: Vec<usize> = needs.iter().map(Vec::len).collect();
-    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, ns) in needs.iter().enumerate() {
-        for &j in ns {
-            dependents[j].push(i);
-        }
-    }
-    let mut order = Vec::with_capacity(n);
-    let mut queue: Vec<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
-    while let Some(i) = queue.pop() {
-        order.push(i);
-        for &d in &dependents[i] {
-            indegree[d] -= 1;
-            if indegree[d] == 0 {
-                queue.push(d);
+/// The Steps upstream of `t` through `needs`, directly or through other
+/// Steps. A need that names no Step is left out (reported as dangling).
+fn upstream_of<'a>(t: &'a StepSpec, by_id: &BTreeMap<&str, &'a StepSpec>) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut next: Vec<&str> = t.needs.0.iter().map(String::as_str).collect();
+    while let Some(id) = next.pop() {
+        if let Some(s) = by_id.get(id) {
+            if seen.insert(s.id.as_str()) {
+                next.extend(s.needs.0.iter().map(String::as_str));
             }
         }
     }
-    if order.len() < n {
-        return None;
-    }
-    let mut anc = vec![vec![0u64; words]; n];
-    for i in order {
-        let mut set = vec![0u64; words];
-        for &j in &needs[i] {
-            set[j / 64] |= 1 << (j % 64);
-            for (w, a) in set.iter_mut().zip(&anc[j]) {
-                *w |= a;
-            }
-        }
-        anc[i] = set;
-    }
-    Some(anc)
+    seen
 }
 
 /// Every `${{ run.steps.<id>.status }}` a compiled Step renders names one
@@ -159,17 +70,18 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
             diagnostics.push(d);
         }
     };
-    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, s) in ir.steps.iter().enumerate() {
-        index.entry(s.id.as_str()).or_insert(i);
+    let mut by_id: BTreeMap<&str, &StepSpec> = BTreeMap::new();
+    for s in &ir.steps {
+        by_id.entry(s.id.as_str()).or_insert(s);
     }
-    // Built when the first read needs it.
-    let mut anc: Option<Option<Vec<Vec<u64>>>> = None;
-    for (ti, t) in ir.steps.iter().enumerate() {
-        for w in written(t) {
+    for t in &ir.steps {
+        // Built when the first read needs it.
+        let mut upstream: Option<BTreeSet<&str>> = None;
+        for w in templates_of(t) {
             if !w.text.contains("run") {
                 continue;
             }
+            let at = format!("step `{}`: `{}`", w.by, w.field);
             for i in cel::scan_interpolations(w.text).0 {
                 let Ok(reads) = cel::reads(w.text[i.inner].trim()) else {
                     continue;
@@ -178,11 +90,11 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                     let name = match r {
                         Ok(name) => name,
                         Err(e) => {
-                            push(format!("{} {e}", w.at), diagnostics);
+                            push(format!("{at} {e}"), diagnostics);
                             continue;
                         }
                     };
-                    let read = format!("{} reads `run.steps.{name}.status`", w.at);
+                    let read = format!("{at} reads `run.steps.{name}.status`");
                     let Some(id) = w.scope.map_or(Some(name), |s| s.status_step(name)) else {
                         push(
                             format!("{read}, which names no Step in this Step's scope"),
@@ -190,7 +102,7 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                         );
                         continue;
                     };
-                    let Some(&si) = index.get(id) else {
+                    if !by_id.contains_key(id) {
                         let under = |sep: char| {
                             ir.steps.iter().any(|s| {
                                 s.id.strip_prefix(id)
@@ -208,12 +120,9 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                             diagnostics,
                         );
                         continue;
-                    };
-                    let anc = anc.get_or_insert_with(|| ancestors(&ir.steps, &index));
-                    // With a cycle in `needs`, upstream has no meaning; the
-                    // cycle is reported instead.
-                    let Some(anc) = anc else { continue };
-                    if anc[ti][si / 64] & (1 << (si % 64)) == 0 {
+                    }
+                    let upstream = upstream.get_or_insert_with(|| upstream_of(t, &by_id));
+                    if !upstream.contains(id) {
                         push(
                             format!(
                                 "{read}, but `{name}` is not upstream of step `{}`; a Step reads \
@@ -234,9 +143,6 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
 /// invoke Step it was inlined through, and a trigger's `when` are decided
 /// before any Step has run.
 pub(crate) fn refuse_status_in_guards(ir: &PipelineIr, diagnostics: &mut Vec<String>) {
-    let reads_run = |expr: &str| {
-        expr.contains("run") && cel::reads(expr).is_ok_and(|r| r.iter().any(|r| r.var == "run"))
-    };
     let why = "a `when:` is decided when the Run is created, before any Step has run, so it \
                cannot read a Step's status";
     let mut seen: BTreeSet<String> = BTreeSet::new();
