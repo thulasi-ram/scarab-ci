@@ -155,8 +155,10 @@ confirm with your passkey: whether an edited rule is looser cannot be decided, s
 counts as loosening, and a change to its comments alone counts too. Delete asks you to type the
 Policy's name.
 
-**Save** stays off while the draft is the saved version, including after you undo an edit. The
-server refuses such a save too, with a `409` whose text starts `nothing changed`.
+**Save** stays off while the draft is the saved version, including after you undo an edit, and so
+does **Save** in a library or plugin list's form. In the YAML view, line ends (CRLF or LF) and
+newlines at the end of the text are not a change. The server refuses a save that changes neither
+the Policy nor its YAML, with a `409` whose text starts `nothing changed`.
 
 ### Edit as YAML
 
@@ -168,9 +170,10 @@ Switching to the form shows what the text says.
 
 Saving from the YAML view stores the text as you wrote it, so its comments come back the next
 time anyone opens it. Saving from the form stores the Policy without any YAML, so comments are
-dropped; the form says so when the saved Policy has them. **Copy YAML** copies the text the
-Policy was saved from while the draft is unchanged, and the draft written out as YAML after an
-edit.
+dropped. The form says so when the saved YAML, or the YAML you were editing, holds a `#`: any `#`
+may start a comment, so a `#` inside a quoted value shows the note too. A library or plugin
+list's form says the same for a list saved from YAML. **Copy YAML** copies the text the Policy
+was saved from while the draft is unchanged, and the draft written out as YAML after an edit.
 
 ### Import and export
 
@@ -178,23 +181,31 @@ edit.
 saved YAML when it has one, otherwise the Policy written out with its `mode`, with a `---` line
 between them.
 
-**Import YAML** reads such a file back. Paste it or choose a `.yaml` or `.yml` file, and
-**Preview** lists each document with its name, its mode and what importing it would do
-(`POST /v1/orgs/{org}/policies/import/plan`):
+**Import YAML** reads such a file back. Paste it or choose a `.yaml` or `.yml` file of at most
+256 KiB (a larger file is refused before it is read), and **Preview** lists each document with
+its name, its mode, what importing it would do
+(`POST /v1/orgs/{org}/policies/import/plan`), and the checker's errors and warnings:
 
 | Status | What **Import** does |
 |--------|----------------------|
 | new | adds it |
 | changed, the Policy of that name is in audit mode | saves it over that Policy |
 | changed, the Policy of that name is enforced | nothing: **Open in editor** opens that Policy with the document as an unsaved draft, where saving asks for your passkey |
+| changed, the library or plugin list of that name is enforced | saves it over that list, after asking for your passkey (a list has no editor to open) |
 | unchanged | skips it |
 | an error (it does not parse or check, or two documents share a name) | nothing; its problems are listed |
 
 A document without `mode` is enforced. Each document is saved from its own text, so its comments
 are kept, and the one **Reason** is recorded with each. The documents are saved one at a time,
-and each row shows its result; an import is not all or nothing. Importing the same file again
-skips the documents that were saved. A new document can also be opened in the editor from its
-row.
+and each row shows its result; an import is not all or nothing. **Preview again** plans the same
+text once more, so a row that failed (a passkey prompt you closed, a Policy changed meanwhile) can
+be imported again, and the documents that were saved show as unchanged. A new document can also
+be opened in the editor from its row.
+
+A document is unchanged when it reads as the same Policy and adds no text to it. For a Policy
+saved from YAML, the document is its text, line ends and trailing newlines aside, so an exported
+file imports as unchanged. For a Policy saved from the form, which has no text, the document has
+no `#` anywhere: a document that adds a comment is a change, and importing it keeps the comment.
 
 Policies are not synced from files: the copy in Scarab is the one that applies, and its history
 is Scarab's.
@@ -203,7 +214,9 @@ is Scarab's.
 
 Each save is a version. **History** lists them newest first: who saved it, when, the reason they
 gave, whether a passkey confirmed it, and a line diff against the version before. A version saved
-from YAML is diffed as its text, so a change to a comment shows.
+from YAML is diffed as its text, so a change to a comment shows. When the lines that differ
+between two versions are too many to compare (their counts multiplied are over four million, such
+as 2,000 on each side), the newer version is shown whole instead.
 
 ## Decisions
 

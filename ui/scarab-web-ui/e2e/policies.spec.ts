@@ -176,32 +176,63 @@ test("Import YAML previews each document and imports the ones it can", async ({ 
       '    message: "No forks."',
       "---",
       "kind: policy",
+      "name: approved-libraries",
+      "checkpoint: run.create",
+      "setting:",
+      '  libraries_allowed:',
+      '    sources: ["github.com/acme/*"]',
+      "---",
+      "kind: policy",
       "name: broken",
       "checkpoint: run.create",
       "rules:",
       "  - when: pipeline.nope",
       "    effect: deny",
       '    message: "x"',
+      "---",
+      "kind: policy",
+      "name: unguarded",
+      "checkpoint: run.create",
+      "mode: audit",
+      "rules:",
+      "  - when: trigger.ref == 'refs/heads/dev'",
+      "    effect: deny",
+      '    message: "No dev."',
     ].join("\n"),
   );
   await dialog.getByRole("button", { name: "Preview" }).click();
   const docs = dialog.getByRole("list", { name: "Documents in the file" });
   // One row each; a row's problems are a list of their own.
   const rows = docs.locator(":scope > li");
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(6);
   const row = (name: string) => rows.filter({ hasText: name });
   await expect(row("pasted-rule")).toContainText("new");
   await expect(row("release-from-main")).toContainText("changes an audit-mode policy");
   // No mode is enforce.
   await expect(row("no-fork-deploys")).toContainText("enforce");
   await expect(row("no-fork-deploys")).toContainText("changes an enforced policy");
+  // An enforced list has no editor here: the import saves it, with a passkey.
+  await expect(row("approved-libraries")).toContainText("changes an enforced list: importing it asks for a passkey");
+  await expect(row("approved-libraries").getByRole("button", { name: "Open in editor" })).toHaveCount(0);
   await expect(row("broken")).toContainText("has no field `nope`");
+  // A warning is listed too, and does not stop the import.
+  await expect(row("unguarded")).toContainText("new");
+  await expect(row("unguarded").getByRole("list")).toContainText("has(trigger.ref)");
 
   await dialog.getByRole("textbox", { name: "Reason" }).fill("from the repo");
-  await dialog.getByRole("button", { name: "Import 2 policies" }).click();
+  await dialog.getByRole("button", { name: "Import 4 policies" }).click();
   await expect(row("pasted-rule")).toContainText("added");
   await expect(row("release-from-main")).toContainText("saved as version 2");
-  await expect(dialog.getByRole("button", { name: /^Import/ })).toBeDisabled();
+  await expect(row("approved-libraries")).toContainText("saved as version 2");
+  await expect(row("unguarded")).toContainText("added");
+  await expect(dialog.getByRole("button", { name: /^Import/ })).toHaveCount(0);
+
+  // Preview again plans the same text: what landed is unchanged now.
+  await dialog.getByRole("button", { name: "Preview again" }).click();
+  await expect(row("pasted-rule")).toContainText("unchanged");
+  await expect(row("release-from-main")).toContainText("unchanged");
+  await expect(row("approved-libraries")).toContainText("unchanged");
+  await expect(dialog.getByRole("button", { name: "Import 0 policies" })).toBeDisabled();
 
   // The change to an enforced policy opens in its editor, unsaved.
   await row("no-fork-deploys").getByRole("button", { name: "Open in editor" }).click();
@@ -244,7 +275,7 @@ test("a policy saved from YAML keeps its comments, and Save is off until somethi
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/policies/pol-2");
   const save = page.getByRole("button", { name: "Save" });
-  await expect(page.getByText("Saving from the form drops them")).toBeVisible();
+  await expect(page.getByText("Its YAML has comments, which saving from the form drops.")).toBeVisible();
   await expect(save).toBeDisabled();
   // An edit undone is no change.
   const message = page.getByRole("textbox", { name: "Message" });
@@ -299,5 +330,39 @@ test("a policy's history diffs each version against the one before", async ({ pa
   await page.getByRole("button", { name: "Edit" }).click();
   await expect(page.getByRole("textbox", { name: "Condition" })).toHaveValue("trigger.fork && pipeline.deploy");
   await expect(page.getByText("This policy is enforced: saving a change asks for a passkey.")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a policy saved as JSON shows no comments note until its YAML has one", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/policies/pol-1");
+  const note = page.getByText("Its YAML has comments, which saving from the form drops.");
+  await expect(note).toHaveCount(0);
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  const yaml = page.getByRole("textbox", { name: "Policy YAML" });
+  await yaml.fill((await yaml.inputValue()).replace("mode: enforce", "mode: enforce  # since the audit week"));
+  // The form opens once the text is read, and says the comment would go.
+  const form = page.getByRole("button", { name: "Form", exact: true });
+  await expect(form).toBeEnabled();
+  await form.click();
+  await expect(note).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a library list's Save is off until the list changes", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/libraries#library-policies");
+  const list = page.getByRole("list", { name: "Library policies" });
+  await list.getByRole("listitem").filter({ hasText: "approved-libraries" }).getByRole("button", { name: "Edit" }).click();
+  const dialog = page.getByRole("dialog");
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(save).toBeDisabled();
+  await expect(dialog).toContainText("Nothing to save: this is the saved version.");
+  const sources = dialog.getByRole("textbox", { name: "Sources" });
+  const saved = await sources.inputValue();
+  await sources.fill(`${saved}\ngithub.com/more/*`);
+  await expect(save).toBeEnabled();
+  await sources.fill(saved);
+  await expect(save).toBeDisabled();
   expect(errors).toEqual([]);
 });

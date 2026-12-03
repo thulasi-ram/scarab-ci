@@ -453,7 +453,7 @@ export async function checkPolicy(org: string, draft: PolicyDraft): Promise<Poli
 /** What importing a file of Policies would do (`PolicyImportPlanDto`). */
 export type PolicyImportPlan = components["schemas"]["PolicyImportPlanDto"];
 /** One document of an import plan. */
-export type PolicyImportRow = components["schemas"]["PolicyImportRowDto"];
+export type PolicyImportRow = PolicyImportPlan["documents"][number];
 
 /** Plan an import: each `---`-separated document of `yaml` parsed, checked
  *  and matched by name against the org's live Policies. Nothing is saved. */

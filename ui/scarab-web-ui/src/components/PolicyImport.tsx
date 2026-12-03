@@ -3,25 +3,33 @@
 //
 // Preview asks the server what importing would do with each document (new,
 // unchanged, changed, or an error) and lists it with its name and mode.
+// Each row lists the checker's findings, warnings included.
 // Import then saves the documents one at a time, each from its own YAML so
 // its comments are kept: a new Policy is added, a change to an audit-mode
 // Policy is saved over it, an unchanged one is skipped, and one that cannot
-// be saved is left out. A change to an enforced Policy is not applied here:
-// its row opens that Policy's editor with the document as an unsaved draft,
-// where the passkey a change to it needs is asked for. Adding an enforced
-// plugin list asks for a passkey during the import. Nothing is all or
-// nothing: each row shows its own result, and importing the same file again
-// skips what landed.
+// be saved is left out. A change to an enforced CEL Policy is not applied
+// here: its row opens that Policy's editor with the document as an unsaved
+// draft, where the passkey a change to it needs is asked for. A change to an
+// enforced library or plugin list, which has no editor here, is saved by
+// the import and asks for a passkey, as adding an enforced plugin list does.
+// Nothing is all or nothing: each row shows its own result, and Preview
+// again plans the same text anew, so a row that failed can be imported
+// again while what landed shows as unchanged. A chosen file is read only up
+// to the server's 256 KiB cap.
 import { For, Show, createSignal } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import { createPolicy, planPolicyImport, updatePolicy, type PolicyImportRow } from "../api/client";
 import { policyEditHref } from "../policy-editor";
-import { diagnosticWithPath, importAction, importStatusLabel } from "../policy-yaml";
+import { diagnosticWithPath, importAction, importStatusLabel, isListRow, isNothingChanged } from "../policy-yaml";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input, Textarea } from "./Field";
+import Icon from "./Icon";
 import Pill from "./Pill";
 
 type RowResult = { ok: boolean; text: string };
+
+/** The largest file the server plans (its cap), checked before reading. */
+const MAX_IMPORT_BYTES = 256 * 1024;
 
 export default function PolicyImportDialog(props: { org: string; onClose: () => void; onImported: () => void }) {
   const nav = useNavigate();
@@ -41,8 +49,15 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
     setApplied(false);
     setError(null);
   };
-  const choose = async (file: File | undefined) => {
+  const choose = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    // Cleared now, so choosing the same file again reads it again.
+    input.value = "";
     if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setError(`${file.name} is over 256 KiB, the most an import reads.`);
+      return;
+    }
     try {
       setText(await file.text());
     } catch {
@@ -50,9 +65,13 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
     }
   };
 
+  // Plans the text, again after an import: what landed shows as unchanged,
+  // and a row that failed can be imported once more.
   const preview = async () => {
     setBusy(true);
     setError(null);
+    setResults({});
+    setApplied(false);
     try {
       setPlan((await planPolicyImport(props.org, yaml())).documents);
     } catch (e) {
@@ -82,7 +101,8 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
         }
       } catch (e) {
         const text = e instanceof Error ? e.message : "The server refused it.";
-        setResults((r) => ({ ...r, [row.index]: { ok: false, text } }));
+        const result = isNothingChanged(text) ? { ok: true, text: "unchanged" } : { ok: false, text };
+        setResults((r) => ({ ...r, [row.index]: result }));
       }
     }
     setApplied(true);
@@ -112,10 +132,10 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
             {applied() ? "Close" : "Cancel"}
           </button>
           <Show
-            when={plan()}
+            when={plan() && !applied()}
             fallback={
               <button class="btn btn-primary" type="button" onClick={preview} disabled={busy() || yaml().trim() === ""}>
-                {busy() ? "Reading…" : "Preview"}
+                {busy() ? "Reading…" : applied() ? "Preview again" : "Preview"}
               </button>
             }
           >
@@ -123,7 +143,7 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
               class="btn btn-primary"
               type="button"
               onClick={apply}
-              disabled={busy() || applied() || toApply().length === 0}
+              disabled={busy() || toApply().length === 0}
             >
               {busy() ? "Importing…" : `Import ${toApply().length} ${toApply().length === 1 ? "policy" : "policies"}`}
             </button>
@@ -150,7 +170,7 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
             accept=".yaml,.yml"
             hidden
             disabled={busy()}
-            onChange={(e) => void choose(e.currentTarget.files?.[0])}
+            onChange={(e) => void choose(e.currentTarget)}
           />
         </label>
       </div>
@@ -164,11 +184,8 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                   const result = () => results()[row.index];
                   // A library or plugin list has a form of its own, which
                   // the policy editor does not open.
-                  const isList = !!(row.policy as { setting?: unknown } | null | undefined)?.setting;
-                  const status =
-                    action.kind === "open" && isList
-                      ? "changes an enforced list: change it under Libraries or Plugins"
-                      : importStatusLabel(action);
+                  const isList = isListRow(row);
+                  const status = importStatusLabel(action);
                   return (
                     <li class="tok">
                       <div class="tok-head">
@@ -202,10 +219,15 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                           </span>
                         </Show>
                       </div>
-                      <Show when={action.kind === "error" && row.diagnostics.length > 0}>
+                      <Show when={row.diagnostics.length > 0}>
                         <ul class="pol-diags" aria-label={`Problems with ${row.name ?? `document ${row.index + 1}`}`}>
-                          <For each={row.diagnostics.filter((d) => d.severity === "error")}>
-                            {(d) => <li class="pol-diag-error">{diagnosticWithPath(d)}</li>}
+                          <For each={row.diagnostics}>
+                            {(d) => (
+                              <li class={d.severity === "error" ? "pol-diag-error" : "pol-diag-warn"}>
+                                <Icon icon={d.severity === "error" ? "alert-triangle" : "circle-dot"} size={12} />
+                                <span>{diagnosticWithPath(d)}</span>
+                              </li>
+                            )}
                           </For>
                         </ul>
                       </Show>
