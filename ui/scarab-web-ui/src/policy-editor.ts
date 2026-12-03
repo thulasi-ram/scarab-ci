@@ -332,14 +332,26 @@ export function applyCompletion(text: string, from: number, cursor: number, labe
 
 // ── YAML ─────────────────────────────────────────────────────────────────────
 
+/** Characters JSON leaves raw that YAML reads as a line break (NEL, LS,
+ *  PS) or refuses (DEL and the C1 controls). */
+const RAW_IN_JSON = /[\u007f-\u009f\u2028\u2029]/g;
+
 /** A scalar as YAML: a string double-quoted (JSON's quoting is YAML's),
- *  anything else as JSON, which is YAML's flow style. */
-const scalar = (v: unknown) => JSON.stringify(v);
+ *  anything else as JSON, which is YAML's flow style. JSON escapes the C0
+ *  controls (CR included); the characters it leaves raw that YAML would
+ *  read otherwise are written as `\u` escapes, which both read alike. */
+const scalar = (v: unknown) =>
+  JSON.stringify(v).replace(RAW_IN_JSON, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** Characters a literal block cannot hold as written: controls other than
+ *  tab and newline (CR included, which YAML reads as a line end), and the
+ *  ones `RAW_IN_JSON` escapes. */
+const NOT_IN_BLOCK = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
 
 /** A string over several lines as a literal block at `indent`, when it can
  *  be one; else quoted. */
 function text(v: string, indent: string): string {
-  if (v.includes("\n") && !/^\s/.test(v) && !v.endsWith("\n")) {
+  if (v.includes("\n") && !/^\s/.test(v) && !v.endsWith("\n") && !NOT_IN_BLOCK.test(v)) {
     return `|-\n${v
       .split("\n")
       .map((l) => (l === "" ? "" : `${indent}${l}`))
