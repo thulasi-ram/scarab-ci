@@ -531,6 +531,11 @@ fn step_admit_input(
             registry_auth: Some(s.registry_auth),
             uses_environment_authority: rc::uses_environment_authority(ir, s),
             origin: rc::origin_of(&s.origin, &what).map_err(|e| e.to_string())?,
+            allow_failure: s
+                .allow_failure
+                .as_ref()
+                .map(admitted_allow_failure)
+                .transpose()?,
         },
         attempt: u64::from(attempt_number(step)),
         run: sa::AdmittedRun {
@@ -554,6 +559,22 @@ fn step_admit_input(
         )
     })?;
     Ok(value)
+}
+
+/// A Step's `allow_failure` as a step.admit Policy reads it: the codes it
+/// allows, listed in full for `any`.
+fn admitted_allow_failure(
+    a: &scarab_pipeline::AllowFailure,
+) -> Result<scarab_policy::step_admit::AllowFailure, String> {
+    let codes: Vec<i64> = (1..=scarab_pipeline::MAX_ALLOWED_EXIT_CODE)
+        .filter(|&c| a.allows(c))
+        .map(i64::from)
+        .collect();
+    Ok(scarab_policy::step_admit::AllowFailure {
+        any: matches!(a.exit_codes, scarab_pipeline::ExitCodes::Any),
+        exit_codes: scarab_policy::schema::Capped::new(codes)
+            .ok_or("`allow_failure` lists more exit codes than a Policy can check")?,
+    })
 }
 
 /// How long a Step's token lives: its timeout, capped at `max_secs`, and
