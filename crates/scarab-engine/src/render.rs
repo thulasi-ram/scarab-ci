@@ -13,9 +13,11 @@ use crate::{DbError, RunId, StepId, StepRun, StepSpec, StepStatus};
 /// `skipped`. Any other status is left out, so reading it fails the render.
 ///
 /// `skipped` cannot be reached today. Admission starts a Step only when every
-/// direct need is `Succeeded` or an allowed failure, each of those started
-/// under the same rule, and a Rerun that re-arms a Step upstream re-arms
-/// the Steps behind it too. The arm stays so that a later join rule that
+/// direct need is `Succeeded` or an allowed failure, and each of those
+/// started under the same rule. A Rerun re-arms the Steps behind the Step it
+/// reruns; the one Step it re-arms without the Steps behind it, a Fork Run
+/// approval gate, holds every Step behind it until it Succeeds again
+/// (`GateHolds::fork_hold`). The arm stays so that a later join rule that
 /// starts a Step behind a Skipped one renders it instead of failing.
 fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepStatuses {
     let by_id: std::collections::HashMap<&StepId, &StepRun> =
