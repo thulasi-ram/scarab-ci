@@ -531,11 +531,7 @@ fn step_admit_input(
             registry_auth: Some(s.registry_auth),
             uses_environment_authority: rc::uses_environment_authority(ir, s),
             origin: rc::origin_of(&s.origin, &what).map_err(|e| e.to_string())?,
-            allow_failure: s
-                .allow_failure
-                .as_ref()
-                .map(admitted_allow_failure)
-                .transpose()?,
+            allow_failure: s.allow_failure.as_ref().map(admitted_allow_failure),
         },
         attempt: u64::from(attempt_number(step)),
         run: sa::AdmittedRun {
@@ -565,16 +561,17 @@ fn step_admit_input(
 /// allows, listed in full for `any`.
 fn admitted_allow_failure(
     a: &scarab_pipeline::AllowFailure,
-) -> Result<scarab_policy::step_admit::AllowFailure, String> {
+) -> scarab_policy::step_admit::AllowFailure {
     let codes: Vec<i64> = (1..=scarab_pipeline::MAX_ALLOWED_EXIT_CODE)
         .filter(|&c| a.allows(c))
         .map(i64::from)
         .collect();
-    Ok(scarab_policy::step_admit::AllowFailure {
+    scarab_policy::step_admit::AllowFailure {
         any: matches!(a.exit_codes, scarab_pipeline::ExitCodes::Any),
+        // The codes come from 1 to MAX_ALLOWED_EXIT_CODE, which is the cap.
         exit_codes: scarab_policy::schema::Capped::new(codes)
-            .ok_or("`allow_failure` lists more exit codes than a Policy can check")?,
-    })
+            .expect("at most MAX_ALLOWED_EXIT_CODE codes"),
+    }
 }
 
 /// How long a Step's token lives: its timeout, capped at `max_secs`, and
@@ -1293,4 +1290,28 @@ pub async fn resolve_step_secrets(
         env.push((key.clone(), secret.value));
     }
     Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use scarab_pipeline::{AllowFailure, ExitCodes};
+    use scarab_policy::schema::Capped;
+
+    /// A Policy sees `any` as 1 to 125, and a list as its own codes, which
+    /// may name 126 and 127.
+    #[test]
+    fn a_policy_reads_any_as_1_to_125() {
+        let any = super::admitted_allow_failure(&AllowFailure {
+            exit_codes: ExitCodes::Any,
+            when: None,
+        });
+        assert!(any.any);
+        assert_eq!(any.exit_codes, Capped::new((1..=125).collect()).unwrap());
+        let listed = super::admitted_allow_failure(&AllowFailure {
+            exit_codes: ExitCodes::Codes(vec![127, 2]),
+            when: None,
+        });
+        assert!(!listed.any);
+        assert_eq!(listed.exit_codes, Capped::new(vec![2, 127]).unwrap());
+    }
 }

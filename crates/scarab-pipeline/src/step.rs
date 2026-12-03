@@ -1053,7 +1053,8 @@ pub enum RetryOn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AllowFailure {
-    /// The exit codes allowed: a list, or `any` for 1 to 127. Required.
+    /// The exit codes allowed: a list of codes from 1 to 127, or `any` for
+    /// 1 to 125. Required.
     pub exit_codes: ExitCodes,
     /// On a matrix Step only: a CEL predicate over the dimensions, decided
     /// when the matrix expands, as `exclude:` is. An instance where it holds
@@ -1075,11 +1076,17 @@ impl AllowFailure {
 /// code above this is a crash, never a verdict.
 pub const MAX_ALLOWED_EXIT_CODE: i32 = 127;
 
+/// The highest exit code `any` allows. A shell exits 126 when the command
+/// cannot be run and 127 when it is not found: the Step never ran, so `any`
+/// leaves them out. A list may still name them.
+pub const MAX_ANY_EXIT_CODE: i32 = 125;
+
 /// The exit codes of an [`AllowFailure`]: written `any` (1 to
-/// [`MAX_ALLOWED_EXIT_CODE`]) or as a list of codes.
+/// [`MAX_ANY_EXIT_CODE`]) or as a list of codes (1 to
+/// [`MAX_ALLOWED_EXIT_CODE`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitCodes {
-    /// Every code from 1 to [`MAX_ALLOWED_EXIT_CODE`].
+    /// Every code from 1 to [`MAX_ANY_EXIT_CODE`].
     Any,
     /// These codes. Signed, so that a `0` or a negative code reaches the
     /// compiler's message instead of a parse error.
@@ -1091,11 +1098,12 @@ impl ExitCodes {
     /// [`MAX_ALLOWED_EXIT_CODE`] never is, even when listed: the compiler
     /// refuses such a list, and a stored one must not allow a signal death.
     pub fn allows(&self, code: i32) -> bool {
-        (1..=MAX_ALLOWED_EXIT_CODE).contains(&code)
-            && match self {
-                ExitCodes::Any => true,
-                ExitCodes::Codes(codes) => codes.contains(&code),
+        match self {
+            ExitCodes::Any => (1..=MAX_ANY_EXIT_CODE).contains(&code),
+            ExitCodes::Codes(codes) => {
+                (1..=MAX_ALLOWED_EXIT_CODE).contains(&code) && codes.contains(&code)
             }
+        }
     }
 }
 

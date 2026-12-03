@@ -53,8 +53,9 @@ policy_struct! {
     }
 }
 
-/// The most exit codes an [`AllowFailure`] lists: every code from 1 to 127.
-pub const MAX_ALLOWED_EXIT_CODES: usize = 127;
+/// The most exit codes an [`AllowFailure`] lists: every code a Step may
+/// allow.
+pub const MAX_ALLOWED_EXIT_CODES: usize = scarab_pipeline::MAX_ALLOWED_EXIT_CODE as usize;
 
 policy_struct! {
     /// A Step's `allow_failure`.
@@ -62,7 +63,7 @@ policy_struct! {
         /// The Step wrote `exit_codes: any`.
         pub any: bool,
         /// The exit codes that are allowed, in ascending order: every code
-        /// from 1 to 127 when `any` is true. A rule asks
+        /// from 1 to 125 when `any` is true. A rule asks
         /// `1 in step.allow_failure.exit_codes`.
         pub exit_codes: Capped<i64, MAX_ALLOWED_EXIT_CODES>,
     }

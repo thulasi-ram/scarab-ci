@@ -133,7 +133,7 @@ async fn an_unlisted_exit_code_fails_the_run() {
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
 
-/// `any` is 1 to 127: a SIGKILL (137) is a crash, never an allowed verdict.
+/// `any` is 1 to 125: a SIGKILL (137) is a crash, never an allowed verdict.
 #[tokio::test]
 async fn a_signal_death_is_not_allowed_by_any() {
     let db = InMemoryDb::new();
@@ -150,6 +150,30 @@ async fn a_signal_death_is_not_allowed_by_any() {
     .await;
     let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
     exec.script_outcome(exit(137));
+    ticks(&db, &clock, &exec, &run, 6).await;
+
+    assert!(!step(&db, &run, "scan").await.is_allowed_failure());
+    assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
+}
+
+/// `any` leaves out 127, the shell's "command not found": the Step never
+/// ran, so the Run fails.
+#[tokio::test]
+async fn a_command_not_found_is_not_allowed_by_any() {
+    let db = InMemoryDb::new();
+    let run = RunId("r-127".into());
+    seed(
+        &db,
+        &run,
+        vec![(
+            "scan",
+            vec![],
+            spec(Some(serde_json::json!({ "exit_codes": "any" }))),
+        )],
+    )
+    .await;
+    let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+    exec.script_outcome(exit(127));
     ticks(&db, &clock, &exec, &run, 6).await;
 
     assert!(!step(&db, &run, "scan").await.is_allowed_failure());

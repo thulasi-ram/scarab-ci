@@ -77,7 +77,7 @@ pub use step::{
     PlacementProfile, PlacementProfiles, PluginGateDef, PluginGateSpec, ReadyProbe, Resources,
     RetentionProfile, Retry, RetryOn, Sandbox, SecretRef, ServiceSpec, SharedServiceSpec,
     StepSecurity, StepSpec, When, FORGE_TOKEN_FILE, FORGE_USERNAME_FILE,
-    FORK_RUN_APPROVAL_GATE_KIND, MAX_ALLOWED_EXIT_CODE, MAX_GATE_OUTPUT_BYTES,
+    FORK_RUN_APPROVAL_GATE_KIND, MAX_ALLOWED_EXIT_CODE, MAX_ANY_EXIT_CODE, MAX_GATE_OUTPUT_BYTES,
     MAX_PLUGIN_GATE_EXPIRES_AFTER_SECS, MAX_STEP_TIMEOUT_SECS, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 pub use validate::checks::secret_env_warnings;

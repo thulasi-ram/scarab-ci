@@ -592,20 +592,23 @@ fn a_step_without_allow_failure_is_stored_as_before() {
 }
 
 #[test]
-fn any_allows_1_to_127_and_a_list_only_its_codes() {
+fn any_allows_1_to_125_and_a_list_only_its_codes() {
     let any = AllowFailure {
         exit_codes: ExitCodes::Any,
         when: None,
     };
-    for code in [1, 2, 127] {
+    for code in [1, 2, 125] {
         assert!(any.allows(code), "{code}");
     }
-    for code in [0, -1, 128, 137, 139, 255] {
+    // 126 (cannot run) and 127 (not found): the Step never ran.
+    for code in [0, -1, 126, 127, 128, 137, 139, 255] {
         assert!(!any.allows(code), "{code}");
     }
     let list = codes(&[1, 3]).unwrap();
     assert!(list.allows(1) && list.allows(3));
     assert!(!list.allows(2) && !list.allows(0));
+    // A list may name them.
+    assert!(codes(&[126, 127]).unwrap().allows(127));
     // A stored list naming a signal death still does not allow it.
     assert!(!codes(&[137]).unwrap().allows(137));
 }

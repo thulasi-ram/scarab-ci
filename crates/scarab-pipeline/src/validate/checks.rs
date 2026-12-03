@@ -6,7 +6,7 @@ use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
 use crate::scope::{BoundValue, OutputSource, ScopeInputs};
 use crate::step::{
     is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes, StepSpec, MAX_ALLOWED_EXIT_CODE,
-    RESERVED_SECRET_FILES, SECRETS_DIR,
+    MAX_ANY_EXIT_CODE, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
 use crate::validate::interface::interpolatable_strings;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +43,7 @@ pub(crate) fn validate_allow_failure(step: &StepSpec, diagnostics: &mut Vec<Stri
         if codes.is_empty() {
             diagnostics.push(format!(
                 "{at}: `exit_codes` lists no code; list the codes to allow, or write `any` for \
-                 1 to {MAX_ALLOWED_EXIT_CODE}"
+                 1 to {MAX_ANY_EXIT_CODE}"
             ));
         }
         for &code in codes {
