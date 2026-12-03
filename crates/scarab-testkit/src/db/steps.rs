@@ -468,6 +468,7 @@ impl StepStore for InMemoryDb {
     }
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
+        self.interleave_point("steps_of_run").await;
         self.state().steps_of_run(run)
     }
 

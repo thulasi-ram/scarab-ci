@@ -491,7 +491,7 @@ impl InMemoryDb {
     /// `commit_step_transition`, `append_event`, `commit_intervention`,
     /// `commit_run_transition`, `run_services`, `create_run_service`,
     /// `record_service_handle`,
-    /// `skip_unchanged_step`,
+    /// `skip_unchanged_step`, `steps_of_run`,
     /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
     /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.

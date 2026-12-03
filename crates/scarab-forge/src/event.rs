@@ -250,7 +250,9 @@ pub enum Event {
         chain: Vec<String>,
         /// The ids of the upstream Run's allowed failures: steps that failed
         /// with an exit code their author allowed (ADR-0088). Empty when
-        /// there were none, and on events recorded before it existed.
+        /// there were none, and on events recorded before it existed. At most
+        /// [`ALLOWED_FAILURES_MAX`](crate::ALLOWED_FAILURES_MAX) ids, the
+        /// first by step id, so a test for one id past them is false.
         #[serde(default)]
         allowed_failures: Vec<String>,
     },
