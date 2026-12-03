@@ -36,7 +36,10 @@ const BUILDKIT_SUBID_FILE: &str = "subid";
 /// `user:1001:64535` left 64536 to 65535 unmapped, and a `COPY
 /// --chown=65534` failed with `lchown: invalid argument`; these two ranges
 /// build, and a chown to 65532 and 65534 works. The lines name the user by
-/// uid, so an image whose uid 1000 has another name still matches.
+/// uid, so an image whose uid 1000 has another name still matches. In a Pod
+/// in the node's user namespace these ranges would be node ids, the system
+/// accounts 1 to 999 included, which is why [`process_sandbox_refusal`]
+/// refuses such a Pod before and after it is created.
 pub(crate) const BUILDKIT_SUBID: &str = "1000:1:999\n1000:1001:64535";
 
 /// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`
@@ -161,7 +164,8 @@ pub(crate) enum SandboxCheck {
 /// (it may add only emptyDir volumes, and no `scarab.io/` annotation) nor an
 /// env value can make an ordinary step's Pod one. The hazard is that subid
 /// mount in a Pod that is not in a user namespace of its own: the setuid
-/// newuidmap would map node uids 1001 to 65535 into BuildKit.
+/// newuidmap would map node uids 1 to 999 and 1001 to 65535 (every id but
+/// root and the build user) into BuildKit.
 ///
 /// Refused:
 /// - no `hostUsers: false` on the Pod, or no `procMount: Unmasked` on the

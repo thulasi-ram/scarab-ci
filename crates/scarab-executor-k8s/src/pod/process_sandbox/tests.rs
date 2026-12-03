@@ -609,12 +609,12 @@ fn the_subordinate_ids_give_buildkit_every_id_up_to_65534() {
     }
     let inner_max = outer.len() as u64 - 1;
     assert_eq!(inner_max, 65534, "BuildKit's highest id");
-    assert!(outer.iter().all(|&id| (1..=65535).contains(&id)), "inside the Pod, not root");
+    assert!(
+        outer.iter().all(|&id| (1..=65535).contains(&id)),
+        "inside the Pod, not root"
+    );
     let mut sorted = outer.clone();
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), outer.len(), "no Pod id is mapped twice");
-    for id in [65532u64, 65534] {
-        assert!(id <= inner_max, "{id} has a mapping");
-    }
 }

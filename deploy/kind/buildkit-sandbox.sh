@@ -34,10 +34,13 @@
 #   b-subuid-confined          b-subuid with seccomp RuntimeDefault and no
 #                              AppArmor annotation (what baseline admits)
 #   executor         the Pod the executor makes with the process sandbox on
-#                    (crates/scarab-executor-k8s/src/pod/mod.rs,
+#                    (crates/scarab-executor-k8s/src/pod/process_sandbox.rs,
 #                    with_buildkit_process_sandbox): b-subuid, with the
 #                    subordinate ids read from a Pod annotation through a
-#                    downward API volume instead of the ConfigMap
+#                    downward API volume instead of the ConfigMap, and the
+#                    executor's two ranges (1000:1:999, 1000:1001:64535) where
+#                    the b-subuid variants keep the one range user:1001:64535
+#                    measured on 2026-12-03
 #   userns-only      hostUsers: false and nothing else (seccomp RuntimeDefault,
 #                    no procMount, no AppArmor annotation, the flag kept): the
 #                    cluster's own user-namespace support, without BuildKit's
