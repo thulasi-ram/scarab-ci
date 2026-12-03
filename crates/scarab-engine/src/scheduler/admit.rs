@@ -213,7 +213,6 @@ impl<'a> Scheduler<'a> {
         // The allowed failures' pass-through, read on the first
         // promotion only.
         let mut through: Option<crate::PassThrough> = None;
-        let no_pass_through = crate::PassThrough::default();
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -334,15 +333,16 @@ impl<'a> Scheduler<'a> {
                 // `inputs:` if declared, else all its needs (implicit default) —
                 // resolved inside `input_signature`.
                 let explicit_inputs = self.db.step_inputs(run, &step.step).await?;
-                if through.is_none() {
-                    through = Some(super::pass_through(self.db, run, &steps).await?);
-                }
+                let through = match &mut through {
+                    Some(t) => t,
+                    None => through.insert(super::pass_through(self.db, run, &steps).await?),
+                };
                 let cur = crate::inputs::with_upstream_allowed_failures(
                     crate::input_signature(
                         &step.needs,
                         explicit_inputs.as_deref(),
                         &signature_of,
-                        through.as_ref().unwrap_or(&no_pass_through),
+                        through,
                     ),
                     step,
                     &steps,

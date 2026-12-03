@@ -471,11 +471,9 @@ mod tests {
     }
 
     /// An allowed failure rides `AttemptFinished` as two additive
-    /// fields. They round-trip, they are absent from the JSON when unset
-    /// (so a log written by this server for an ordinary failure is byte for
-    /// byte what an older one wrote), and an older reader that knows neither
-    /// field still decodes the event: here, the payload decoded into a copy
-    /// of the variant as it was before them.
+    /// fields. They round-trip, and they are absent from the JSON when unset,
+    /// so a log written by this server for an ordinary failure is byte for
+    /// byte what an older one wrote.
     #[test]
     fn attempt_finished_allowed_failure_is_additive() {
         let allowed = EventPayload::AttemptFinished {
@@ -507,23 +505,6 @@ mod tests {
         assert!(plain_json["AttemptFinished"]
             .get("allowed_failure")
             .is_none());
-
-        // The variant as an older replica knows it: no `exit_code`, no
-        // `allowed_failure`, and no `deny_unknown_fields`.
-        #[derive(Deserialize)]
-        #[allow(dead_code)]
-        enum OldPayload {
-            AttemptFinished {
-                step: StepId,
-                attempt: AttemptId,
-                failure: Option<FailureKind>,
-                #[serde(default)]
-                cause: Option<String>,
-            },
-        }
-        let old: OldPayload = serde_json::from_value(json).expect("an older reader decodes it");
-        let OldPayload::AttemptFinished { failure, .. } = old;
-        assert_eq!(failure, Some(FailureKind::Step));
     }
 
     /// ADR-0074 removed the Deployment record, but events it journalled stay

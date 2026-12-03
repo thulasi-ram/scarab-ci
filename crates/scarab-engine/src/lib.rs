@@ -53,8 +53,8 @@ pub use delivery::{
 };
 pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
 pub use inputs::{
-    cache_key, consumed_steps, input_signature, invalidation_set, workspace_input_steps,
-    workspace_inputs, PassThrough,
+    cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
+    PassThrough,
 };
 pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};

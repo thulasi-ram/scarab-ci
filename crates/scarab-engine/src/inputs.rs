@@ -25,12 +25,12 @@ pub struct PassThrough(HashMap<StepId, Vec<StepId>>);
 impl PassThrough {
     /// Record allowed failure `step`, with its `needs` and its explicit
     /// `inputs:` subset (`None`: all its needs).
-    pub fn insert(&mut self, step: StepId, needs: &[StepId], inputs: Option<&[StepId]>) {
+    pub(crate) fn insert(&mut self, step: StepId, needs: &[StepId], inputs: Option<&[StepId]>) {
         self.0.insert(step, consumed(needs, inputs).to_vec());
     }
 
     /// Whether `step` is a recorded allowed failure.
-    pub fn contains(&self, step: &StepId) -> bool {
+    pub(crate) fn contains(&self, step: &StepId) -> bool {
         self.0.contains_key(step)
     }
 }
@@ -44,32 +44,22 @@ impl PassThrough {
 ///
 /// `workspace_inputs`, `workspace_input_steps` and `input_signature` all go
 /// through this function, which goes through [`consumed`].
-pub fn consumed_steps(
+pub(crate) fn consumed_steps(
     needs: &[StepId],
     inputs: Option<&[StepId]>,
     through: &PassThrough,
 ) -> Vec<StepId> {
-    fn expand(
-        list: &[StepId],
-        through: &PassThrough,
-        path: &mut Vec<StepId>,
-        out: &mut Vec<StepId>,
-    ) {
+    // `needs` is a DAG, so the expansion ends.
+    fn expand(list: &[StepId], through: &PassThrough, out: &mut Vec<StepId>) {
         for step in list {
             match through.0.get(step) {
-                // `path` guards a malformed cycle; a DAG never has one.
-                Some(own) if !path.contains(step) => {
-                    path.push(step.clone());
-                    expand(own, through, path, out);
-                    path.pop();
-                }
-                Some(_) => {}
+                Some(own) => expand(own, through, out),
                 None => out.push(step.clone()),
             }
         }
     }
     let mut all = Vec::new();
-    expand(consumed(needs, inputs), through, &mut Vec::new(), &mut all);
+    expand(consumed(needs, inputs), through, &mut all);
     // Keep each producer at its last place.
     let mut seen = HashSet::new();
     let mut kept: Vec<StepId> = all
@@ -174,7 +164,7 @@ pub fn cache_key(project: &str, scope: &str, resolved: &[(String, String)]) -> S
 /// the signature covers *exactly* the inputs the step consumes: a change in a
 /// need it does not consume does not force a re-run (ADR-0007). An allowed
 /// failure is passed through here too ([`consumed_steps`]), so the signature
-/// names the producers the workspace really comes from.
+/// names the producers the workspace comes from.
 ///
 /// **Order-sensitive on purpose** (ticket 2e1a458; `v2:`). The value this
 /// stands for — the fan-in-merged workspace — IS order-dependent: the last

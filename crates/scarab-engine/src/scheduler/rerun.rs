@@ -211,7 +211,7 @@ async fn plan_rerun_over(
             let explicit = db.step_inputs(run, &s.step).await?;
             consumed_of.insert(
                 s.step.clone(),
-                crate::consumed_steps(&s.needs, explicit.as_deref(), &through),
+                crate::inputs::consumed_steps(&s.needs, explicit.as_deref(), &through),
             );
             if let Some(o) = db.step_output(run, &s.step).await? {
                 output_of.insert(s.step.clone(), o);

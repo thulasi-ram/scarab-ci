@@ -4,7 +4,7 @@
 use super::*;
 
 /// A failed attempt's verdict as the scheduler records it: on the attempt
-/// row, on `AttemptFinished`, and on the step when it is an allowed failure.
+/// row, with its allowed mark, and on `AttemptFinished`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AttemptFailure {
     pub(super) kind: FailureKind,
@@ -12,7 +12,8 @@ pub(super) struct AttemptFailure {
     pub(super) cause: Option<String>,
     /// The process's non-zero exit code, when the backend reported one.
     pub(super) exit_code: Option<i32>,
-    /// The step's author allowed this failure.
+    /// The step's author allowed this failure; decided once the retry
+    /// budget is spent.
     pub(super) allowed: bool,
 }
 
@@ -87,7 +88,7 @@ impl<'a> Scheduler<'a> {
         run: &RunId,
         step: &StepId,
         attempt: &AttemptId,
-        mut failure: AttemptFailure,
+        failure: AttemptFailure,
     ) -> Result<(), SchedulerError> {
         let kind = failure.kind;
         // Stale-/self-inflicted-observation guard — evaluated BEFORE any write so
@@ -178,7 +179,7 @@ impl<'a> Scheduler<'a> {
             // ADR-0088: only once the budget is spent, and only the step's
             // own non-zero exit with a code its author listed. A timeout,
             // infra, config or missing-input failure is never allowed.
-            failure.allowed = match (kind, failure.exit_code) {
+            let allowed = match (kind, failure.exit_code) {
                 (FailureKind::Step, Some(code)) => self
                     .db
                     .step_spec(run, step)
@@ -187,6 +188,7 @@ impl<'a> Scheduler<'a> {
                     .is_some_and(|a| a.allows(code)),
                 _ => false,
             };
+            let failure = AttemptFailure { allowed, ..failure };
             self.finalize_step(run, step, attempt, StepStatus::Failed, Some(failure))
                 .await
         }
@@ -346,7 +348,7 @@ impl<'a> Scheduler<'a> {
         // `Failed` — covering the direct-finalize paths (e.g. a launch-time
         // interpolation failure) that never routed through
         // `settle_failed_attempt`. Idempotent when they did.
-        // An allowed failure is marked on the step by this same
+        // An allowed failure is marked on its attempt by this same
         // stamp, so the Run never sees it `Failed` without its mark.
         let stamp = match (to, &failure) {
             (StepStatus::Succeeded, _) => Some(AttemptStamp::Outcome(AttemptOutcome::Succeeded)),

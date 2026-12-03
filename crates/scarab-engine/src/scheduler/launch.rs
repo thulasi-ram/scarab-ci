@@ -362,7 +362,7 @@ impl<'a> Scheduler<'a> {
                             // through.
                             let explicit_inputs = self.db.step_inputs(&run, &step).await?;
                             let through = super::pass_through(self.db, &run, &all).await?;
-                            let consumed = crate::consumed_steps(
+                            let consumed = crate::inputs::consumed_steps(
                                 &me.needs,
                                 explicit_inputs.as_deref(),
                                 &through,
