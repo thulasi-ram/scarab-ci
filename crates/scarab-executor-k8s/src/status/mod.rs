@@ -369,6 +369,22 @@ fn classify_failed_pod(pod: &Pod, exit_code: Option<i32>) -> (FailureClass, Opti
             )),
         );
     }
+    // Something outside the step stopped it: a delete (a node drain, a
+    // preemption, a scale-down, `kubectl delete`) or a disruption. A step
+    // that traps SIGTERM and exits 1 or 2 then reports a code that is not
+    // its verdict, and an allowed one must not turn the Run green
+    // (ADR-0088). A step that had exited before the request keeps its own.
+    if stopped_from_outside(pod) {
+        return (
+            FailureClass::Infra {
+                never_started: !step_container_started(pod),
+            },
+            Some(render_cause(
+                "Disrupted",
+                Some("the Pod was deleted or disrupted while the step ran"),
+            )),
+        );
+    }
     match exit_code {
         // The step's own code produced a verdict — its own logs are the
         // evidence, so there is no infra cause to add.
@@ -385,6 +401,45 @@ fn classify_failed_pod(pod: &Pod, exit_code: Option<i32>) -> (FailureClass, Opti
             )),
         ),
     }
+}
+
+/// Whether the Pod was asked to stop before its step container exited: it
+/// has a `deletionTimestamp` (the request was that less its grace period) or
+/// a `DisruptionTarget` condition that is `True`, and the step container had
+/// not finished before that. A step container with no finish time counts as
+/// not finished; a finish in the same second as the request counts as after.
+fn stopped_from_outside(pod: &Pod) -> bool {
+    let deleted_at = pod.metadata.deletion_timestamp.as_ref().map(|t| {
+        t.0.as_second()
+            - pod
+                .metadata
+                .deletion_grace_period_seconds
+                .unwrap_or(0)
+                .max(0)
+    });
+    let disrupted_at = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.as_ref())
+        .into_iter()
+        .flatten()
+        .find(|c| c.type_ == "DisruptionTarget" && c.status == "True")
+        .map(|c| {
+            c.last_transition_time
+                .as_ref()
+                .map_or(i64::MIN, |t| t.0.as_second())
+        });
+    let Some(requested) = [deleted_at, disrupted_at].into_iter().flatten().min() else {
+        return false;
+    };
+    let finished = step_container_status(pod).and_then(|c| {
+        c.state
+            .as_ref()
+            .and_then(|s| s.terminated.as_ref())
+            .and_then(|t| t.finished_at.as_ref())
+            .map(|t| t.0.as_second())
+    });
+    finished.is_none_or(|f| f >= requested)
 }
 
 /// The class of a Pod killed at its `activeDeadlineSeconds`. The deadline
