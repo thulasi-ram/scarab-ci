@@ -1313,7 +1313,7 @@
        }
       },
       {
-       "doc": "The exit codes that are allowed, in ascending order: every code from 1 to 127 when `any` is true. A rule asks `1 in step.allow_failure.exit_codes`.",
+       "doc": "The exit codes that are allowed, in ascending order: every code from 1 to 125 when `any` is true. A rule asks `1 in step.allow_failure.exit_codes`.",
        "max_len": 1024,
        "name": "exit_codes",
        "optional": false,
