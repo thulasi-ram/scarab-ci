@@ -179,16 +179,22 @@ export function withMode(yaml: string, mode: "audit" | "enforce"): string | null
 }
 
 /** Every Policy as one YAML file, by name: each the YAML it was saved from
- *  when there is one, else its body rendered (with its `mode`, which a
- *  reader would otherwise take as enforce). Each document ends with a
- *  newline, and a `---` line separates them. */
+ *  when there is one, as a file gives it back (`splitDocuments`: a `---`
+ *  line of its own is dropped, and a comment above one stays with the
+ *  Policy), else its body rendered (with its `mode`, which a reader would
+ *  otherwise take as enforce). Each document ends with a newline, and a
+ *  `---` line separates them. */
 export function exportYaml(
   policies: readonly { name: string; policy: PolicyBody; yaml?: string | null }[],
 ): string {
   return [...policies]
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((p) => {
-      const text = p.yaml ?? policyYaml({ ...p.policy, mode: p.policy.mode ?? "enforce" });
+      const read = p.yaml == null ? [] : splitDocuments(p.yaml);
+      const text =
+        read.length === 1
+          ? read[0]!.text
+          : (p.yaml ?? policyYaml({ ...p.policy, mode: p.policy.mode ?? "enforce" }));
       return text.endsWith("\n") ? text : `${text}\n`;
     })
     .join("---\n");

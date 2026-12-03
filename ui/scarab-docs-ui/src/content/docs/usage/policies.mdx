@@ -278,8 +278,10 @@ CEL.
 | `…/projects/{project}/policies` | a project's library and plugin policies, the same calls |
 
 A Policy saved from `yaml` returns that text as `yaml` on every read, and its versions do too. A
-`yaml` is at most 64 KiB and one document, with no anchors, aliases, duplicate keys or tags; an
-import file is at most 256 KiB and 256 documents, cut at lines that start with `---`.
+`yaml` is at most 64 KiB and one document, with no anchors, aliases, duplicate keys, tags or `%`
+directives, and none of U+2028, U+2029 and U+0085, which YAML reads as line breaks and most
+editors do not show as one; a byte order mark at the start is dropped. An import file is at most
+256 KiB and 256 documents, cut at lines that start with `---`.
 
 Checking, testing, replaying a draft and planning an import need the org admin role, as saving one
 does.

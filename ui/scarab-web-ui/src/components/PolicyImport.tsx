@@ -75,6 +75,8 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
     try {
       setPlan((await planPolicyImport(props.org, yaml())).documents);
     } catch (e) {
+      // An older plan's versions may be stale: it is not offered again.
+      setPlan(null);
       setError(e instanceof Error ? e.message : "The server refused it.");
     } finally {
       setBusy(false);

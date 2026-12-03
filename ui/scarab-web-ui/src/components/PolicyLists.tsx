@@ -321,8 +321,13 @@ function ListDialog(props: {
   const [form, setForm] = createSignal<SettingForm>(props.initial);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // The server found nothing to save in a form the dialog took for a change.
+  const [refusedUnchanged, setRefusedUnchanged] = createSignal(false);
   const [tried, setTried] = createSignal(false);
-  const set = <K extends keyof SettingForm>(k: K, v: SettingForm[K]) => setForm({ ...form(), [k]: v });
+  const set = <K extends keyof SettingForm>(k: K, v: SettingForm[K]) => {
+    setForm({ ...form(), [k]: v });
+    setRefusedUnchanged(false);
+  };
   const errors = () => (tried() ? settingFormErrors(form()) : {});
   const plugins = () => form().kind === "plugins_allowed";
   // Both sides read through the form, so a key the form leaves out (a
@@ -347,7 +352,8 @@ function ListDialog(props: {
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : "The server refused it.";
-      setError(isNothingChanged(message) ? NOTHING_TO_SAVE : message);
+      if (isNothingChanged(message)) setRefusedUnchanged(true);
+      else setError(message);
       setBusy(false);
     }
   };
@@ -374,7 +380,7 @@ function ListDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" onClick={save} disabled={busy() || unchanged()}>
+          <button class="btn btn-primary" type="button" onClick={save} disabled={busy() || unchanged() || refusedUnchanged()}>
             {busy() ? "Saving…" : props.record ? "Save" : "Add list"}
           </button>
         </>
@@ -418,7 +424,7 @@ function ListDialog(props: {
           </Select>
         </Field>
       </ModalSection>
-      <Show when={unchanged()}>
+      <Show when={unchanged() || refusedUnchanged()}>
         <p class="subtle">{NOTHING_TO_SAVE}</p>
       </Show>
       <Show when={hasYamlComments(props.record?.yaml)}>

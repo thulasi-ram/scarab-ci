@@ -218,6 +218,13 @@ describe("splitDocuments", () => {
     const docs = splitDocuments(out);
     expect(sameStoredText("name: a\n", docs[0]!.text)).toBe(true);
     expect(sameStoredText("# b\nname: b", docs[1]!.text)).toBe(true);
+    // A stored text with a `---` of its own, a comment above it, comes back
+    // whole as a later document of the file.
+    const marked = "# note\n---\nname: c\n";
+    const both = splitDocuments(exportYaml([{ name: "a", policy: stored, yaml: "name: a\n" }, { name: "c", policy: stored, yaml: marked }]));
+    expect(both).toHaveLength(2);
+    expect(both[1]!.text).toBe("# note\nname: c\n");
+    expect(sameStoredText(marked, both[1]!.text)).toBe(true);
   });
 });
 
