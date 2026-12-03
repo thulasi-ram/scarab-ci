@@ -9,6 +9,7 @@
 import type { RunEvent, Artifact } from "./api/client";
 import { eventStatus } from "./events";
 import { relTime } from "./fmt";
+import { isAllowedFailure } from "./run-page";
 
 /** The tag + payload of a structured event, or null for unit variants. */
 function kindOf(e: RunEvent): { tag: string; v: Record<string, unknown> } | null {
@@ -77,6 +78,11 @@ export type TakeView = {
    * boundary, earlier Takes included: what existed as of then. A step this
    * Take reused keeps the attempt an earlier Take ran. */
   asOf: Record<string, string>;
+  /** Per-step: up to this Take's boundary, the step's last status change was
+   * the failure its author allowed (`AttemptFinished.allowed_failure`, then
+   * its transition). Any later status change of the step drops the mark, as
+   * the server does. Absent: not allowed. */
+  allowed: Record<string, boolean>;
 };
 
 /** Replay the event log up to `take`'s boundary. Pure function of the log —
@@ -87,6 +93,10 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
   const attempts: Record<string, number> = {};
   const windowAttempts: Record<string, string[]> = {};
   const asOf: Record<string, string> = {};
+  const allowed: Record<string, boolean> = {};
+  // An allowed `AttemptFinished` whose transition has not been read yet: the
+  // engine journals the two together, the attempt first.
+  const allowedNext: Record<string, boolean> = {};
   const inFlight = new Map<string, string>(); // step -> attempt currently running
 
   // This Take's window opens at the previous Take's closing boundary (0 for
@@ -103,7 +113,12 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
     const inWindow = i >= startIdx;
     switch (k.tag) {
       case "StepTransitioned":
-        if (step) status[step] = eventStatus(k.v.to);
+        if (step) {
+          status[step] = eventStatus(k.v.to);
+          if (allowedNext[step] && status[step] === "failed") allowed[step] = true;
+          else delete allowed[step];
+          delete allowedNext[step];
+        }
         break;
       case "AttemptStarted":
         if (step) {
@@ -114,6 +129,8 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
             (windowAttempts[step] ??= []).push(attempt);
           }
           asOf[step] = attempt;
+          delete allowed[step];
+          delete allowedNext[step];
           inFlight.set(step, attempt);
           // Admission's ready→running claim is not a logged transition — the
           // attempt start IS the "running" fact; the verdict arrives as a
@@ -122,7 +139,11 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
         }
         break;
       case "AttemptFinished":
-        if (step) inFlight.delete(step);
+        if (step) {
+          inFlight.delete(step);
+          if (k.v.allowed_failure === true) allowedNext[step] = true;
+          else delete allowedNext[step];
+        }
         break;
     }
   }
@@ -149,7 +170,7 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
     }
   }
 
-  return { status, frontier, attempts, windowAttempts, asOf };
+  return { status, frontier, attempts, windowAttempts, asOf, allowed };
 }
 
 /** The "of-record" attempt id for a step from its ordered attempt list: the one
@@ -464,7 +485,10 @@ export const rowSub = (takes: Take[], t: Take, startedAt: number | null): string
 /** How a version's steps landed, bucketed for its outcome. */
 export type OutcomeCounts = {
   succeeded: number;
+  /** Failed steps that fail the Run. */
   failed: number;
+  /** Failed steps whose failure was allowed. */
+  allowed: number;
   superseded: number;
   notRun: number;
   running: number;
@@ -489,10 +513,11 @@ export type VersionRow = {
   isSelected: boolean;
 };
 
-/** Map a step status into an outcome bucket for the rail's mini-summary. Only
- * the five named statuses get their own accent; everything else (pending,
- * skipped, ready, waiting, cancelled, …) falls to `other`. */
-export function bucketOf(status: string): keyof OutcomeCounts {
+/** Map a step into an outcome bucket for the rail's mini-summary. Only the
+ * five named statuses and an allowed failure get their own bucket; everything
+ * else (pending, skipped, ready, waiting, cancelled, …) falls to `other`. */
+export function bucketOf(status: string, allowedFailure = false): keyof OutcomeCounts {
+  if (isAllowedFailure({ status, allowed_failure: allowedFailure })) return "allowed";
   switch (status) {
     case "succeeded":
       return "succeeded";
@@ -509,17 +534,18 @@ export function bucketOf(status: string): keyof OutcomeCounts {
   }
 }
 
-/** Tally step statuses into the per-bucket counts a version row displays. */
-export function tally(statuses: string[]): OutcomeCounts {
+/** Tally steps into the per-bucket counts a version row displays. */
+export function tally(steps: { status: string; allowed_failure?: boolean | null }[]): OutcomeCounts {
   const c: OutcomeCounts = {
     succeeded: 0,
     failed: 0,
+    allowed: 0,
     superseded: 0,
     notRun: 0,
     running: 0,
     other: 0,
   };
-  for (const s of statuses) c[bucketOf(s)] += 1;
+  for (const s of steps) c[bucketOf(s.status, !!s.allowed_failure)] += 1;
   return c;
 }
 
@@ -527,14 +553,15 @@ export function tally(statuses: string[]): OutcomeCounts {
  * caller's live statuses (backend-authoritative); a closed Take tallies its
  * snapshot-at-boundary replay. Takes are few — re-replaying per closed row each
  * render is cheap. `selectedN` null = viewing latest. */
-/** How a version ended, from its step tally: "failed" when a step failed,
- * then "running", "superseded" (a rerun replaced a step), "succeeded" when
- * every step that ran passed, else "other". Colours the version ribbon. */
+/** How a version ended, from its step tally: "failed" when a step failed
+ * that fails the Run, then "running", "superseded" (a rerun replaced a step),
+ * "succeeded" when every step that ran passed or is an allowed failure, else
+ * "other". Colours the version ribbon. */
 export function versionOutcome(c: OutcomeCounts): "failed" | "running" | "superseded" | "succeeded" | "other" {
   if (c.failed > 0) return "failed";
   if (c.running > 0) return "running";
   if (c.superseded > 0) return "superseded";
-  if (c.succeeded > 0 && c.other === 0) return "succeeded";
+  if (c.succeeded + c.allowed > 0 && c.other === 0) return "succeeded";
   return "other";
 }
 
@@ -565,7 +592,7 @@ export function versionChanges(
 export function versionRows(
   events: RunEvent[],
   takes: Take[],
-  latestStatuses: string[],
+  latestSteps: { status: string; allowed_failure?: boolean | null }[],
   selectedN: number | null,
   startedAt: number | null,
   trigger?: string | null,
@@ -574,15 +601,16 @@ export function versionRows(
   const selN = selectedN ?? latest;
   return takes.map((t) => {
     const isLatest = t.n === latest;
-    const statuses = isLatest
-      ? latestStatuses
-      : Object.values(replayTake(events, takes, t).status);
+    const view = isLatest ? null : replayTake(events, takes, t);
+    const steps = view
+      ? Object.entries(view.status).map(([id, status]) => ({ status, allowed_failure: view.allowed[id] }))
+      : latestSteps;
     return {
       n: t.n,
       label: isLatest ? "latest" : rowLabel(takes, t),
       why: rowWhy(takes, t, trigger),
       sub: rowSub(takes, t, startedAt),
-      summary: tally(statuses),
+      summary: tally(steps),
       isLatest,
       isSelected: selN === t.n,
     };

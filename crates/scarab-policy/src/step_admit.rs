@@ -44,6 +44,28 @@ policy_struct! {
         /// asks for `forge_token: write`.
         pub uses_environment_authority: bool,
         pub origin: Capped<Origin, MAX_ORIGIN>,
+        /// The Step's `allow_failure`: the exit codes with which its failure
+        /// does not fail the Run. Absent when the Step has none
+        /// and from inputs recorded before it existed, so a rule reads it as
+        /// `has(step.allow_failure)`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub allow_failure: Option<AllowFailure>,
+    }
+}
+
+/// The most exit codes an [`AllowFailure`] lists: every code a Step may
+/// allow.
+pub const MAX_ALLOWED_EXIT_CODES: usize = scarab_pipeline::MAX_ALLOWED_EXIT_CODE as usize;
+
+policy_struct! {
+    /// A Step's `allow_failure`.
+    pub struct AllowFailure {
+        /// The Step wrote `exit_codes: any`.
+        pub any: bool,
+        /// The exit codes that are allowed, in ascending order: every code
+        /// from 1 to 125 when `any` is true. A rule asks
+        /// `1 in step.allow_failure.exit_codes`.
+        pub exit_codes: Capped<i64, MAX_ALLOWED_EXIT_CODES>,
     }
 }
 

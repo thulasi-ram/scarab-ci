@@ -216,6 +216,7 @@ fn a_gate_output_is_refused_in_a_command_at_launch() {
                 params: &params,
                 declared: &[],
                 results: &results,
+                statuses: &Default::default(),
                 event: &event,
             },
         )
@@ -276,12 +277,26 @@ fn inputs_render_at_the_wait_from_the_run_s_facts() {
             json!("ghcr.io/acme/pay@sha256:${{ x }}"),
         )]),
     )]);
-    let inputs = render_inputs(scope, &BTreeMap::new(), &results, &Map::new()).unwrap();
+    let inputs = render_inputs(
+        scope,
+        &BTreeMap::new(),
+        &results,
+        &BTreeMap::new(),
+        &Map::new(),
+    )
+    .unwrap();
     assert_eq!(inputs["app"], json!("payments-api"));
     // A value is data: what it holds is never rendered again.
     assert_eq!(inputs["image"], json!("ghcr.io/acme/pay@sha256:${{ x }}"));
     // A reference that does not resolve is the gate's failure reason.
-    let err = render_inputs(scope, &BTreeMap::new(), &BTreeMap::new(), &Map::new()).unwrap_err();
+    let err = render_inputs(
+        scope,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Map::new(),
+    )
+    .unwrap_err();
     assert!(err.contains("input `image`"), "{err}");
 }
 
@@ -319,6 +334,7 @@ steps:
         gate.scope.as_ref().unwrap(),
         &BTreeMap::new(),
         &BTreeMap::new(),
+        &BTreeMap::new(),
         &Map::new(),
     )
     .unwrap();
@@ -349,6 +365,7 @@ steps:
         let app = g.matrix_values["app"].clone();
         let inputs = render_inputs(
             g.scope.as_ref().unwrap(),
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &Map::new(),

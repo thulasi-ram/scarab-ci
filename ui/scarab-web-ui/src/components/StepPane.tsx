@@ -156,6 +156,9 @@ function ResultRow(props: { name: string; expr: string; type: string; value: unk
 export default function StepPane(props: {
   runId: string;
   step: StepStatus | null;
+  /** The try the step's allowed mark is about in the version in view
+   * (run-page `allowedTryOf`); its header says "Failed (allowed)". */
+  allowedTry?: string | null;
   /** Full event log — the attempt-cause and re-adoption source. */
   events: RunEvent[];
   /** The try scoping every tab — chosen in the header filmstrip; null = latest. */
@@ -382,7 +385,7 @@ export default function StepPane(props: {
   // status (pending, waiting) or that it was reused from an earlier version.
   const status = () => {
     const t = selTry();
-    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null);
+    if (t) return tryStatusWords(t, props.now ?? Date.now(), heldHere()?.text ?? null, props.allowedTry === t.id);
     if (carried()) return { text: "○ Not run in this version", tone: "muted" };
     return { text: `○ ${statusWord(props.step?.status ?? "")}`, tone: "muted" };
   };

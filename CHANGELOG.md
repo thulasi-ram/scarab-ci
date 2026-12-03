@@ -18,6 +18,27 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Finish the upgrade before a pipeline uses `allow_failure`.** An older server cannot read the
+  stored pipeline of a Run that uses `allow_failure` or `run.steps`. During a rolling upgrade an
+  old replica refuses such a Run's steps or ignores `allow_failure`, so a failure it settles fails
+  the Run, with one exception: a retried step that was an allowed failure, and that the old
+  replica fails without starting (a shared service it `uses:` was not ready), keeps the earlier
+  mark and reads as allowed. The chart's default `strategy: Recreate` stops every old replica
+  first; with `RollingUpdate`, scale to one replica before you upgrade. Migration 0119 runs on
+  start.
+
+### Features
+
+- **A step can fail without failing the Run.** Set `allow_failure: { exit_codes: [1] }`, or
+  `exit_codes: any` for 1 to 125, on a step. When it fails with a listed code after its `retry:`
+  budget is spent, it shows Failed with a mark, and a Run whose only failures are allowed
+  succeeds. A timeout, a process killed by a signal and an infrastructure failure still fail the
+  Run. See
+  [Allowing a step to fail](https://thulasi-ram.github.io/scarab-ci/usage/pipeline-syntax/#allowing-a-step-to-fail-allow_failure)
+  (ADR-0088).
+
 ## [0.11.3] - 2026-12-03
 
 ### Bug Fixes

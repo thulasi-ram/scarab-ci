@@ -582,7 +582,7 @@ async fn every_settle_path_sets_settled_at(db: &dyn Db) {
     db.set_attempt_outcome(&run, &step, &a("can"), AttemptOutcome::Cancelled)
         .await
         .unwrap();
-    db.set_attempt_failure(&run, &step, &a("fail"), FailureKind::Step, Some("x"))
+    db.set_attempt_failure(&run, &step, &a("fail"), FailureKind::Step, Some("x"), None)
         .await
         .unwrap();
     db.close_running_attempt(&run, &step, &a("closed"), AttemptOutcome::Cancelled, None)
@@ -1464,13 +1464,18 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
     .await
     .unwrap();
 
-    // Back past the Run intervention counter, the gate list indexes and the
+    // Back past the allowed-failure columns, the Run intervention counter,
+    // the gate list indexes and the
     // forge org memberships first,
     // then the Fork Run approval setting, then the OAuth and delegated-call
     // tables, then to 0.8.3 (the token kinds), then to 0.8.2
     // (the gate note), then to 0.7.5 (the leak-check limits), then to 0.7.2
     // (the saved Pipeline file, the supersede mark and the pull request
     // head), then to 0.7.1 (ADR-0083's migrations), then to 0.6.
+    sqlx::raw_sql(include_str!("../../../../rollback/0119_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0118_revert.sql"))
         .execute(&tdb.pool)
         .await

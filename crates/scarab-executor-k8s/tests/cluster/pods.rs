@@ -51,6 +51,7 @@ async fn busybox_runs_to_completion_and_relaunch_reattaches() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     // launch, then launch again — the second call must re-attach, not relaunch.
@@ -91,6 +92,8 @@ async fn sleeping_step_is_killed_at_its_deadline() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -126,6 +129,7 @@ async fn sleeping_step_is_killed_at_its_deadline() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -220,6 +224,7 @@ async fn log_stream_tails_pod_stdout() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -267,6 +272,8 @@ async fn cancel_tears_down_a_running_pod() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -299,6 +306,7 @@ async fn cancel_tears_down_a_running_pod() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
     // Wait until it is actually Running (the interesting teardown case).
@@ -523,6 +531,8 @@ async fn rerun_supersede_tears_down_the_in_flight_descendant_pod() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![b.clone()],
         gate_kind: None,
@@ -562,6 +572,8 @@ async fn rerun_supersede_tears_down_the_in_flight_descendant_pod() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

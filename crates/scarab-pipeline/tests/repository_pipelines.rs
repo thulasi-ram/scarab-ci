@@ -50,6 +50,7 @@ fn launch(step: &StepSpec, results: serde_json::Value) -> Result<Vec<(String, St
             params: &BTreeMap::new(),
             declared: &[],
             results: &results,
+            statuses: &Default::default(),
             event: event.as_object().unwrap(),
         },
     )

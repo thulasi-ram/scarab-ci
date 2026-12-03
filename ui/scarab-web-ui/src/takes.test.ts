@@ -188,6 +188,55 @@ describe("replayTake", () => {
     // No superseded/not_run rewrite on old logs: the step stays "running".
     expect(view.status["a"]).toBe("running");
   });
+
+  // Regression: an older version dropped the mark, so a version whose only
+  // failure was allowed read as failed.
+  it("keeps each step's allowed mark as of the boundary, from its last try", () => {
+    const evs = [
+      started(1000, "lint", "a1"),
+      finished(2000, "lint", "a1", "step", true),
+      transitioned(2100, "lint", "Running", "Failed"),
+      started(1000, "test", "a1"),
+      finished(2000, "test", "a1", "step", true),
+      transitioned(2100, "test", "Running", "Failed"),
+      retryRequested(2500, "test", []),
+      started(2600, "test", "a2"),
+      finished(2700, "test", "a2", "timeout"),
+      transitioned(2800, "test", "Running", "Failed"),
+      rerun(3000, "lint", [], "a.kim"),
+      started(4000, "lint", "a2"),
+    ];
+    const ts = deriveTakes(evs);
+    const view = replayTake(evs, ts, ts[0]);
+    expect(view.allowed).toEqual({ lint: true });
+    // The header marks this version's last try of lint, not the live one.
+    expect(view.asOf.lint).toBe("a1");
+    // The latest take's new try of lint has no verdict yet: no mark.
+    expect(replayTake(evs, ts, ts[1]).allowed).toEqual({});
+    const rows = versionRows(evs, ts, [{ status: "running" }, { status: "failed" }], null, 1000);
+    expect(rows[0].summary).toMatchObject({ allowed: 1, failed: 1 });
+  });
+
+  // The server clears the mark when the step fails again without a new try
+  // (a shared service that never became ready): a hard failure.
+  it("drops the mark on a later status change of the step", () => {
+    const evs = [
+      started(1000, "lint", "a1"),
+      finished(2000, "lint", "a1", "step", true),
+      transitioned(2100, "lint", "Running", "Failed"),
+      retryRequested(2500, "lint", []),
+      transitioned(2600, "lint", "Failed", "Pending"),
+      transitioned(2700, "lint", "Pending", "Failed"),
+      rerun(3000, "lint", [], "a.kim"),
+      started(4000, "lint", "a2"),
+    ];
+    const first = evs.slice(0, 3);
+    expect(replayTake(first, deriveTakes(first), deriveTakes(first)[0]).allowed).toEqual({ lint: true });
+    const ts = deriveTakes(evs);
+    const view = replayTake(evs, ts, ts[0]);
+    expect(view.status.lint).toBe("failed");
+    expect(view.allowed).toEqual({});
+  });
 });
 
 describe("attemptCauses", () => {
@@ -433,15 +482,29 @@ describe("bucketOf / tally", () => {
 
   it("tallies a status list into per-bucket counts", () => {
     expect(
-      tally(["succeeded", "succeeded", "failed", "not_run", "running", "pending", "skipped"]),
-    ).toEqual({ succeeded: 2, failed: 1, superseded: 0, notRun: 1, running: 1, other: 2 });
+      tally(
+        ["succeeded", "succeeded", "failed", "not_run", "running", "pending", "skipped"].map((status) => ({ status })),
+      ),
+    ).toEqual({ succeeded: 2, failed: 1, allowed: 0, superseded: 0, notRun: 1, running: 1, other: 2 });
+  });
+
+  it("an allowed failure has its own bucket; the mark on a step that did not fail is ignored", () => {
+    expect(bucketOf("failed", true)).toBe("allowed");
+    expect(bucketOf("succeeded", true)).toBe("succeeded");
+    expect(
+      tally([
+        { status: "failed", allowed_failure: true },
+        { status: "failed", allowed_failure: false },
+        { status: "running", allowed_failure: true },
+      ]),
+    ).toMatchObject({ failed: 1, allowed: 1, running: 1 });
   });
 });
 
 describe("versionRows", () => {
   const events = twoTakeRun();
   const takes = deriveTakes(events);
-  const liveStatuses = ["succeeded", "succeeded", "running"]; // a, b, c live
+  const liveStatuses = ["succeeded", "succeeded", "running"].map((status) => ({ status })); // a, b, c live
 
   it("one row per take: closed takes replay their snapshot, the latest tallies live statuses", () => {
     const rows = versionRows(events, takes, liveStatuses, null, 1000);
@@ -605,8 +668,10 @@ describe("artifactCount", () => {
 });
 
 describe("versionOutcome", () => {
-  const c = (o: Partial<Record<"succeeded" | "failed" | "superseded" | "notRun" | "running" | "other", number>>) => ({
-    succeeded: 0, failed: 0, superseded: 0, notRun: 0, running: 0, other: 0, ...o,
+  const c = (
+    o: Partial<Record<"succeeded" | "failed" | "allowed" | "superseded" | "notRun" | "running" | "other", number>>,
+  ) => ({
+    succeeded: 0, failed: 0, allowed: 0, superseded: 0, notRun: 0, running: 0, other: 0, ...o,
   });
   it("a failed step makes the version failed, before anything else", () => {
     expect(versionOutcome(c({ succeeded: 8, failed: 1, running: 1 }))).toBe("failed");
@@ -616,6 +681,11 @@ describe("versionOutcome", () => {
     expect(versionOutcome(c({ succeeded: 2, superseded: 1, notRun: 1 }))).toBe("superseded");
     expect(versionOutcome(c({ succeeded: 9 }))).toBe("succeeded");
     expect(versionOutcome(c({ notRun: 3 }))).toBe("other");
+  });
+  // Regression: a version whose only failures were allowed read as failed.
+  it("a version whose only failures are allowed succeeded", () => {
+    expect(versionOutcome(c({ succeeded: 2, allowed: 1 }))).toBe("succeeded");
+    expect(versionOutcome(c({ allowed: 1, failed: 1 }))).toBe("failed");
   });
 });
 

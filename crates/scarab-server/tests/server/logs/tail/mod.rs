@@ -79,6 +79,8 @@ fn step_run(outcome: AttemptOutcome) -> StepRun {
             failure: None,
             failure_detail: None,
             outcome,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -118,6 +120,7 @@ fn spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

@@ -22,6 +22,8 @@ pub(crate) fn step_with_attempt(run: &str, step: &str, attempt: &str) -> StepRun
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -57,6 +59,7 @@ pub(crate) fn busybox() -> StepSpec {
         uses: vec![],
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

@@ -24,6 +24,7 @@ use crate::ir::{
 use crate::params::{Interface, OutputSpec, ParamSpec, ParamType};
 use crate::scope::{InstanceSource, OutputSource, Scope, ScopeInputs};
 use crate::step::{sha256_hex, OriginEntry, PluginGateDef, StepSpec};
+use crate::validate::checks::validate_allow_failure;
 use crate::validate::validate_with;
 use crate::{cel, cron};
 use serde::Deserialize;
@@ -340,6 +341,9 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
                 origins.insert(step.id.as_str(), &step.origin);
             }
         }
+        // Checked before the matrix expands: an instance keeps no `when`,
+        // and may keep no `allow_failure`.
+        validate_allow_failure(step, &mut diagnostics);
         match libs.expand_step(step) {
             Ok(concrete) => {
                 let ids = concrete.iter().map(|s| s.id.clone()).collect();

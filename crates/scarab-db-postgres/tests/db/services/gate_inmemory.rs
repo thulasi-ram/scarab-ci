@@ -41,6 +41,7 @@ fn spec(uses: &[&str]) -> StepSpec {
         uses: uses.iter().map(|s| s.to_string()).collect(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 
@@ -391,6 +392,8 @@ async fn seed_running_run_with_service(db: &InMemoryDb, run_name: &str) -> (RunI
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

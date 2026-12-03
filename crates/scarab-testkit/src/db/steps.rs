@@ -355,6 +355,7 @@ impl InMemoryState {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError> {
         // A self-inflicted teardown `Lost` must not clobber a terminal-by-
         // intent outcome — the guard lives in `InMemoryState::stamp_attempt`.
@@ -365,6 +366,8 @@ impl InMemoryState {
             &scarab_engine::AttemptStamp::Failure {
                 kind: failure,
                 detail: detail.map(str::to_string),
+                exit_code,
+                allowed: false,
             },
         );
         Ok(())
@@ -465,6 +468,7 @@ impl StepStore for InMemoryDb {
     }
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
+        self.interleave_point("steps_of_run").await;
         self.state().steps_of_run(run)
     }
 
@@ -576,9 +580,10 @@ impl StepStore for InMemoryDb {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError> {
         self.state()
-            .set_attempt_failure(run, step, attempt, failure, detail)
+            .set_attempt_failure(run, step, attempt, failure, detail, exit_code)
     }
 
     async fn set_attempt_outcome(

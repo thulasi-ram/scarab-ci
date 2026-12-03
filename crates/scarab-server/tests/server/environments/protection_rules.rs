@@ -552,6 +552,7 @@ async fn drive_to_gate(pg: &Arc<PostgresDb>, run: &RunId) {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     pg.create_run(run, 1, 1, Timestamp(0)).await.unwrap();
     pg.create_step_run(run, &a, Some(&spec), &[], Timestamp(0))

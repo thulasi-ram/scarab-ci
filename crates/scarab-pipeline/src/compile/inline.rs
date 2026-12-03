@@ -7,7 +7,7 @@ use crate::compile::bind::{
     library_step_scope, namespace_ref, namespace_view, placement_map, plugin_gate_nodes,
     rewrite_through_seam, BoundWith, Level, Written,
 };
-use crate::compile::library::{parse_invoke_target, InvokeTarget};
+use crate::compile::library::{is_plugin_invoke, parse_invoke_target, InvokeTarget};
 use crate::compile::limits::{
     ir_too_large, json_len, source_too_large, too_many_steps, MAX_COMPILED_IR_BYTES,
     MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS, MAX_INVOKE_DEPTH, MAX_INVOKE_EXPANSIONS,
@@ -134,6 +134,7 @@ fn invoke_step_extra_fields(step: &StepSpec) -> Vec<&'static str> {
         ("outputs", step.outputs.is_some()),
         ("cache", step.cache.is_some()),
         ("retry", step.retry.is_some()),
+        ("allow_failure", step.allow_failure.is_some()),
         ("k8s_overlay", step.k8s_overlay.is_some()),
         ("matrix_values", !step.matrix_values.is_empty()),
         ("services", !step.services.is_empty()),
@@ -324,11 +325,20 @@ fn inline_level(
 
         // An invoke step inlines a library and launches nothing itself: only
         // the fields that carry onto what it inlines are allowed (ADR-0076 §1).
+        let plugin = is_plugin_invoke(raw_target);
         for field in invoke_step_extra_fields(step) {
-            diagnostics.push(format!(
-                "step `{}`: an invoke step cannot set `{field}`; set it on the library's Steps",
-                step.id
-            ));
+            diagnostics.push(if plugin {
+                format!(
+                    "step `{}`: a plugin gate cannot set `{field}`; a gate runs nothing",
+                    step.id
+                )
+            } else {
+                format!(
+                    "step `{}`: an invoke step cannot set `{field}`; set it on the library's \
+                     Steps",
+                    step.id
+                )
+            });
         }
         if step.deployment_requests.is_some() || step.deployment.is_some() {
             diagnostics.push(format!("step `{}`: {RETIRED_DEPLOYMENTS}", step.id));
@@ -516,6 +526,7 @@ fn inline_level(
             bindings,
             late,
             caller_view,
+            caller_run_steps,
             with_needs,
         } = bind_with(
             step,
@@ -547,11 +558,13 @@ fn inline_level(
         }
         let mut caller = level.scope.clone();
         caller.outputs = caller_view;
+        caller.run_steps = caller_run_steps;
         let lib_scope = Scope {
             inputs: ScopeInputs::Bound(bindings),
             outputs: BTreeMap::new(),
             matrix: BTreeMap::new(),
             caller: Some(Box::new(caller)),
+            run_steps: BTreeMap::new(),
         };
 
         // Recurse: resolve the library's own invokes first, so `resolved` is a

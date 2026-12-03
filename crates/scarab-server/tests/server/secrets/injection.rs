@@ -114,6 +114,8 @@ fn step_in_attempt(run: &str) -> StepRun {
             failure: None,
             failure_detail: None,
             outcome: scarab_engine::AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         ..step(run)
     }
@@ -170,6 +172,7 @@ fn spec_with_secret() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 fn logs(db: Arc<dyn Db>) -> Arc<LogService> {
@@ -418,6 +421,7 @@ fn plain_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

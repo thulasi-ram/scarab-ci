@@ -200,94 +200,20 @@ impl StepStore for PostgresDb {
     }
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
-        let rows = sqlx::query(
-            "SELECT step_id, status, needs, gate_kind, step_key FROM step_runs
-             WHERE run_id = $1 ORDER BY step_id",
-        )
-        .bind(&run.0)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
-        let mut steps = Vec::with_capacity(rows.len());
-        for r in rows {
-            let step = StepId(r.get::<String, _>("step_id"));
-            let status = step_status_from_str(r.get::<String, _>("status"))?;
-            let needs = needs_from_value(r.get::<Value, _>("needs"))?;
-            let gate_kind = r.get::<Option<String>, _>("gate_kind");
-            let key = r.get::<String, _>("step_key");
-            let attempts = self.attempts(run, &step).await?;
-            steps.push(StepRun {
-                run: run.clone(),
-                step,
-                status,
-                attempts,
-                needs,
-                gate_kind,
-                key: Some(key),
-            });
-        }
-        Ok(steps)
+        Ok(steps_with_attempts(self.pool(), std::slice::from_ref(run))
+            .await?
+            .remove(run)
+            .unwrap_or_default())
     }
 
     async fn steps_of_runs(
         &self,
         runs: &[RunId],
     ) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError> {
-        let mut out: std::collections::HashMap<RunId, Vec<StepRun>> =
-            std::collections::HashMap::new();
         if runs.is_empty() {
-            return Ok(out);
+            return Ok(std::collections::HashMap::new());
         }
-        let ids: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
-        // Two queries for the whole page, in `steps_of_run`'s orders: steps by
-        // id, each step's attempts by their `a{n}` number.
-        let rows = sqlx::query(
-            "SELECT run_id, step_id, status, needs, gate_kind, step_key FROM step_runs
-             WHERE run_id = ANY($1) ORDER BY run_id, step_id",
-        )
-        .bind(&ids)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
-        let attempt_rows = sqlx::query(
-            "SELECT run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome
-             FROM attempts
-             WHERE run_id = ANY($1)
-             ORDER BY run_id, step_id, CAST(substring(attempt_id FROM 2) AS INTEGER)",
-        )
-        .bind(&ids)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
-        let mut attempts: std::collections::HashMap<(String, String), Vec<Attempt>> =
-            std::collections::HashMap::new();
-        for r in &attempt_rows {
-            attempts
-                .entry((r.get::<String, _>("run_id"), r.get::<String, _>("step_id")))
-                .or_default()
-                .push(attempt_from_row(r)?);
-        }
-        for r in rows {
-            let run = r.get::<String, _>("run_id");
-            let step = r.get::<String, _>("step_id");
-            let status = step_status_from_str(r.get::<String, _>("status"))?;
-            let needs = needs_from_value(r.get::<Value, _>("needs"))?;
-            let gate_kind = r.get::<Option<String>, _>("gate_kind");
-            let key = r.get::<String, _>("step_key");
-            let step_attempts = attempts
-                .remove(&(run.clone(), step.clone()))
-                .unwrap_or_default();
-            out.entry(RunId(run.clone())).or_default().push(StepRun {
-                run: RunId(run),
-                step: StepId(step),
-                status,
-                attempts: step_attempts,
-                needs,
-                gate_kind,
-                key: Some(key),
-            });
-        }
-        Ok(out)
+        steps_with_attempts(self.pool(), runs).await
     }
 
     async fn step_spec(&self, run: &RunId, step: &StepId) -> Result<Option<StepSpec>, DbError> {
@@ -352,15 +278,8 @@ impl StepStore for PostgresDb {
                 return Err(DbError::Conflict);
             }
         }
-        match stamp {
-            Some((attempt, scarab_engine::AttemptStamp::Outcome(outcome))) => {
-                update_attempt_outcome(&mut *tx, run, step, attempt, *outcome).await?;
-            }
-            Some((attempt, scarab_engine::AttemptStamp::Failure { kind, detail })) => {
-                update_attempt_failure(&mut *tx, run, step, attempt, *kind, detail.as_deref())
-                    .await?;
-            }
-            None => {}
+        if let Some((attempt, stamp)) = stamp {
+            apply_attempt_stamp(&mut tx, run, step, attempt, stamp).await?;
         }
         for event in events {
             insert_event(&mut *tx, event).await?;
@@ -401,8 +320,9 @@ impl StepStore for PostgresDb {
             .map_err(db_err)?;
         sqlx::query(
             "INSERT INTO attempts
-                 (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome,
+                  exit_code, allowed_failure)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              ON CONFLICT (run_id, step_id, attempt_id) DO NOTHING",
         )
         .bind(&run.0)
@@ -412,6 +332,8 @@ impl StepStore for PostgresDb {
         .bind(attempt.failure.map(failure_str))
         .bind(attempt.failure_detail.as_deref())
         .bind(attempt.outcome.as_str())
+        .bind(attempt.exit_code)
+        .bind(attempt.allowed_failure)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -525,6 +447,7 @@ impl StepStore for PostgresDb {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError> {
         // Record the classification, the human-readable cause (4cf03d7) and the
         // `Failed` outcome together so the columns never diverge (ADR-0056
@@ -535,7 +458,17 @@ impl StepStore for PostgresDb {
         // verdict. Two `IS DISTINCT FROM` clauses (not `NOT IN`) keep NULL/other
         // outcomes writable — `outcome` is nullable and `NULL NOT IN (…)` is NULL,
         // which would wrongly refuse the legitimate write to a pre-outcome row.
-        update_attempt_failure(self.pool(), run, step, attempt, failure, detail).await
+        update_attempt_failure(
+            self.pool(),
+            run,
+            step,
+            attempt,
+            failure,
+            detail,
+            exit_code,
+            false,
+        )
+        .await
     }
 
     async fn set_attempt_outcome(
@@ -584,4 +517,57 @@ impl StepStore for PostgresDb {
         tx.commit().await.map_err(db_err)?;
         Ok(true)
     }
+}
+
+/// The steps of `runs`, each run's by id, each step's Attempts oldest first.
+/// One statement, so a step's status and its latest Attempt's
+/// allowed-failure mark come from the same snapshot: two reads could pair a
+/// `failed` status with an Attempt minted after it.
+async fn steps_with_attempts(
+    pool: &PgPool,
+    runs: &[RunId],
+) -> Result<std::collections::HashMap<RunId, Vec<StepRun>>, DbError> {
+    let ids: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
+    let rows = sqlx::query(concat!(
+        "SELECT s.run_id, s.step_id, s.status, s.needs, s.gate_kind, s.step_key,
+                l.attempt_id, l.started_at, l.failure, l.failure_detail, l.outcome,
+                l.exit_code, l.allowed_failure
+         FROM step_runs s
+         LEFT JOIN attempts l ON l.run_id = s.run_id AND l.step_id = s.step_id
+         WHERE s.run_id = ANY($1)
+         ORDER BY s.run_id, s.step_id, ",
+        attempts_latest_first!()
+    ))
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut out: std::collections::HashMap<RunId, Vec<StepRun>> = std::collections::HashMap::new();
+    for r in &rows {
+        let run = RunId(r.get::<String, _>("run_id"));
+        let step = StepId(r.get::<String, _>("step_id"));
+        let steps = out.entry(run.clone()).or_default();
+        // A step's rows are adjacent: the first one starts it.
+        if steps.last().is_none_or(|s| s.step != step) {
+            steps.push(StepRun {
+                run,
+                step,
+                status: step_status_from_str(r.get::<String, _>("status"))?,
+                attempts: Vec::new(),
+                needs: needs_from_value(r.get::<Value, _>("needs"))?,
+                gate_kind: r.get::<Option<String>, _>("gate_kind"),
+                key: Some(r.get::<String, _>("step_key")),
+            });
+        }
+        // A step with no Attempt has one row, with no attempt columns.
+        if r.get::<Option<String>, _>("attempt_id").is_some() {
+            if let Some(s) = steps.last_mut() {
+                s.attempts.push(attempt_from_row(r)?);
+            }
+        }
+    }
+    for s in out.values_mut().flatten() {
+        s.attempts.reverse();
+    }
+    Ok(out)
 }

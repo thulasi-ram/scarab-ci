@@ -134,12 +134,12 @@ export function statusGlyph(status: string): string {
 }
 
 /** A step status in words: "Passed", "Failed", "Not run". */
-export function statusWord(status: string): string {
+export function statusWord(status: string, allowedFailure = false): string {
   switch (status) {
     case "succeeded":
       return "Passed";
     case "failed":
-      return "Failed";
+      return allowedFailure ? "Failed (allowed)" : "Failed";
     case "running":
       return "Running";
     case "not_run":
@@ -148,6 +148,20 @@ export function statusWord(status: string): string {
       return "Pending";
   }
   return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ");
+}
+
+/** A step that failed with a failure its author allowed: `failed`, with the
+ * mark. A mark on a step that did not fail means nothing. */
+export function isAllowedFailure(s: { status: string; allowed_failure?: boolean | null }): boolean {
+  return s.status === "failed" && !!s.allowed_failure;
+}
+
+/** A Run's allowed failures in words: "1 allowed failure", "3 allowed
+ * failures", or, `compact` for the runs list, "3 allowed". "" for none. */
+export function allowedFailuresText(count: number, compact = false): string {
+  if (count <= 0) return "";
+  if (compact) return `${count} allowed`;
+  return count === 1 ? "1 allowed failure" : `${count} allowed failures`;
 }
 
 /** A failure class (`AttemptDto.failure`) in words. */
@@ -199,25 +213,54 @@ export function aboutDuration(ms: number): string {
 
 // ── Summary line and root failures ──────────────────────────────────────────
 
-export type StepLike = { id: string; status: string; needs?: string[] | null };
+export type StepLike = {
+  id: string;
+  status: string;
+  needs?: string[] | null;
+  /** The step's failure was allowed (see `isAllowedFailure`). */
+  allowed_failure?: boolean | null;
+};
+
+/** A failed step that fails its Run: failed, and not an allowed failure. */
+function failsRun(s: StepLike): boolean {
+  return s.status === "failed" && !isAllowedFailure(s);
+}
+
+/** The steps the List view's "Failed" filter shows and counts: those that
+ * fail the Run, as the summary line counts them. An allowed failure is left
+ * out; the All view shows it as "Failed (allowed)". */
+export function failedSteps<T extends { status: string; allowedFailure?: boolean }>(steps: T[]): T[] {
+  return steps.filter((s) => failsRun({ id: "", status: s.status, allowed_failure: s.allowedFailure }));
+}
+
+/** The try a step's allowed mark is about, in the version in view: its last
+ * try there, when the step is an allowed failure in that version; else null.
+ * The step header says "Failed (allowed)" for this try only. */
+export function allowedTryOf(s: { status: string; allowed_failure?: boolean | null; lastTry?: string | null }): string | null {
+  return isAllowedFailure(s) ? (s.lastTry ?? null) : null;
+}
 
 /**
  * The failed steps whose prerequisites all passed: where a failure started,
- * as opposed to a step that failed because something before it did. A need the
- * run does not list counts as passed.
+ * as opposed to a step that failed because something before it did. An
+ * allowed failure is never a root, and counts as passed for the steps after
+ * it, since they ran. A need the run does not list counts as passed.
  */
 export function rootFailures(steps: StepLike[]): string[] {
-  const by = new Map(steps.map((s) => [s.id, s.status]));
-  return steps
-    .filter(
-      (s) => s.status === "failed" && (s.needs ?? []).every((n) => (by.get(n) ?? "succeeded") === "succeeded"),
-    )
-    .map((s) => s.id);
+  const by = new Map(steps.map((s) => [s.id, s]));
+  const passed = (id: string): boolean => {
+    const n = by.get(id);
+    return !n || n.status === "succeeded" || isAllowedFailure(n);
+  };
+  return steps.filter((s) => failsRun(s) && (s.needs ?? []).every(passed)).map((s) => s.id);
 }
 
 export type RunSummary = {
   total: number;
+  /** Failed steps that fail the Run: allowed failures are not counted. */
   failed: number;
+  /** Allowed failures. */
+  allowed: number;
   /** Root failures in run order (see `rootFailures`). */
   roots: string[];
   /** Running steps that no infra condition holds back. */
@@ -241,7 +284,8 @@ export function runSummary(steps: StepLike[], held: Record<string, string>): Run
   }
   return {
     total: steps.length,
-    failed: steps.filter((s) => s.status === "failed").length,
+    failed: steps.filter(failsRun).length,
+    allowed: steps.filter(isAllowedFailure).length,
     roots: rootFailures(steps),
     running,
     passed: steps.filter((s) => s.status === "succeeded").length,
@@ -249,13 +293,27 @@ export function runSummary(steps: StepLike[], held: Record<string, string>): Run
   };
 }
 
+/** How an older version ended, from its steps: failed when a step failed
+ * that fails the Run, then cancelled, then superseded (a rerun replaced a
+ * step), succeeded when every step passed, was skipped or is an allowed
+ * failure; else `fallback`. */
+export function versionStatus(steps: StepLike[], fallback: string): string {
+  if (steps.some((s) => failsRun(s) || s.status === "dead_lettered")) return "failed";
+  if (steps.some((s) => s.status === "cancelled")) return "cancelled";
+  if (steps.some((s) => s.status === "superseded")) return "superseded";
+  if (steps.length > 0 && steps.every((s) => ["succeeded", "skipped"].includes(s.status) || isAllowedFailure(s)))
+    return "succeeded";
+  return fallback;
+}
+
 // ── Default selection ───────────────────────────────────────────────────────
 
 /**
  * The step the page opens on when the URL names none: the first gate waiting
- * for a decision, else the first root failure, else the first step an infra
- * condition holds back, else the first running step, else the last finished
- * one, else the first step. Null for a run with no steps.
+ * for a decision, else the first root failure, else the first allowed
+ * failure, else the first step an infra condition holds back, else the first
+ * running step, else the last finished one, else the first step. Null for a
+ * run with no steps.
  */
 export function defaultSelection(o: {
   steps: StepLike[];
@@ -268,6 +326,8 @@ export function defaultSelection(o: {
   if (o.gates.length) return o.gates[0];
   const roots = rootFailures(o.steps);
   if (roots.length) return roots[0];
+  const allowed = o.steps.find(isAllowedFailure);
+  if (allowed) return allowed.id;
   const held = new Set(o.held);
   const firstHeld = o.steps.find((s) => held.has(s.id));
   if (firstHeld) return firstHeld.id;
@@ -407,6 +467,8 @@ export type NodeMetaInput = {
   note?: { tone: MetaTone; text: string; since?: number | null } | null;
   gate?: string | null;
   approvalGate?: boolean;
+  /** A failed step whose failure its author allowed: the Run does not fail. */
+  allowedFailure?: boolean;
 };
 
 /** The line under a graph node's name. */
@@ -428,8 +490,9 @@ export function nodeMeta(s: NodeMetaInput, now: number): { text: string; tone: M
       return { text: s.tries > 1 ? `passed on try ${s.tries}${d}` : `passed${d}`, tone: null };
     }
     const failed = s.failedTries ?? s.tries;
+    const allowed = s.allowedFailure ? " (allowed)" : "";
     return {
-      text: s.tries > 1 ? `failed ${failed} of ${s.tries} tries${d}` : `failed${d}`,
+      text: s.tries > 1 ? `failed${allowed} ${failed} of ${s.tries} tries${d}` : `failed${allowed}${d}`,
       tone: "failed",
     };
   }
@@ -497,11 +560,14 @@ export type TryLike = {
 
 /** The step header's status words for the selected try: "✓ Passed in 2m11s",
  * "✕ Failed after 2m06s: step error", "● Running for 1m12s", or, while an
- * infra condition holds the try back, "◷ Waiting for a node". */
+ * infra condition holds the try back, "◷ Waiting for a node". `allowed`: the
+ * try is the last of a step whose failure was allowed ("✕ Failed (allowed)
+ * after 2m06s: step error"). */
 export function tryStatusWords(
   t: TryLike | null,
   now: number,
   held?: string | null,
+  allowed = false,
 ): { text: string; tone: "passed" | "failed" | "running" | "warning" | "muted" } {
   if (!t) return { text: "○ Not run in this version", tone: "muted" };
   if (held) return { text: `◷ ${held.charAt(0).toUpperCase()}${held.slice(1)}`, tone: "warning" };
@@ -516,7 +582,7 @@ export function tryStatusWords(
       return { text: took ? `✓ Passed in ${took}` : "✓ Passed", tone: "passed" };
     case "failed":
       return {
-        text: `✕ Failed${took ? ` after ${took}` : ""}: ${failureWords(t.failure)}`,
+        text: `✕ Failed${allowed ? " (allowed)" : ""}${took ? ` after ${took}` : ""}: ${failureWords(t.failure)}`,
         tone: "failed",
       };
     case "superseded":

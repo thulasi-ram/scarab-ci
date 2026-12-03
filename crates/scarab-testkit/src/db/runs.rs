@@ -579,7 +579,11 @@ impl InMemoryState {
             if matches!(status, RunStatus::Failed | RunStatus::DeadLettered) {
                 self.steps
                     .iter()
-                    .filter(|((r, _), rec)| r == run && rec.status == Some(StepStatus::Failed))
+                    .filter(|((r, _), rec)| {
+                        r == run
+                            && rec.status == Some(StepStatus::Failed)
+                            && !rec.is_allowed_failure()
+                    })
                     .map(|((_, step), rec)| (rec.status_changed, step.clone()))
                     .collect()
             } else {
@@ -632,6 +636,11 @@ impl InMemoryState {
                 .flatten(),
             failed_step: failed.first().map(|(_, step)| step.clone()),
             failed_steps: failed.len() as u32,
+            allowed_failures: self
+                .steps
+                .iter()
+                .filter(|((r, _), rec)| r == run && rec.is_allowed_failure())
+                .count() as u32,
             environment_approval_gates,
         }
     }

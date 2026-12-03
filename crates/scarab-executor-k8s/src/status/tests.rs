@@ -712,6 +712,68 @@ mod failure_classification {
         );
     }
 
+    /// A Pod deleted from outside (a node drain, a preemption) whose step
+    /// traps SIGTERM and exits 2 reports a code that is not its verdict:
+    /// post-start infra, so an allowed failure cannot turn the Run green.
+    /// A step that had exited before the delete keeps its own verdict.
+    #[test]
+    fn a_step_stopped_from_outside_is_infra_not_its_exit_code() {
+        let at = |s: i64| {
+            k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::from_second(s).expect("valid timestamp"),
+            )
+        };
+        let exited = |finished: Option<i64>| {
+            let mut c = terminated(2, Some("Error"));
+            if let Some(t) = c.state.as_mut().and_then(|s| s.terminated.as_mut()) {
+                t.finished_at = finished.map(at);
+            }
+            c
+        };
+        // Delete requested at 1000 (deletionTimestamp 1600, grace 600).
+        let deleted = |finished: Option<i64>| {
+            let mut pod = failed_pod(None, Some(exited(finished)));
+            pod.metadata.deletion_timestamp = Some(at(1600));
+            pod.metadata.deletion_grace_period_seconds = Some(600);
+            pod
+        };
+        let post_start = FailureClass::Infra {
+            never_started: false,
+        };
+        assert_eq!(class_of(&deleted(Some(1005))), post_start);
+        assert_eq!(class_of(&deleted(None)), post_start);
+        assert_eq!(
+            class_of(&deleted(Some(990))),
+            FailureClass::Step,
+            "it exited on its own before the delete"
+        );
+        assert_eq!(
+            class_of(&deleted(Some(1000))),
+            post_start,
+            "a finish in the same second as the request counts as after it"
+        );
+        assert_eq!(class_of(&deleted(Some(999))), FailureClass::Step);
+
+        // A graceful node shutdown with no DisruptionTarget condition is not
+        // seen: the exit code decides.
+        let shutdown = failed_pod(Some("Terminated"), Some(exited(Some(1005))));
+        assert_eq!(class_of(&shutdown), FailureClass::Step);
+
+        let mut disrupted = failed_pod(None, Some(exited(Some(2005))));
+        disrupted.status.as_mut().unwrap().conditions = Some(vec![PodCondition {
+            type_: "DisruptionTarget".into(),
+            status: "True".into(),
+            reason: Some("PreemptionByScheduler".into()),
+            last_transition_time: Some(at(2000)),
+            ..Default::default()
+        }]);
+        assert_eq!(class_of(&disrupted), post_start);
+        let ExecState::Failed { exit_code, .. } = pod_state(&disrupted) else {
+            panic!("expected Failed");
+        };
+        assert_eq!(exit_code, Some(2), "the code is still recorded");
+    }
+
     #[test]
     fn verdictless_failed_snapshot_defers_classification() {
         // phase=Failed but the kubelet hasn't written the verdict yet (no

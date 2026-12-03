@@ -139,12 +139,12 @@ impl<'a> Scheduler<'a> {
         // deadlock (default all-success join, ADR-0023). Richer join policies
         // (all-complete / any-success) and gate/skip nuances are Slice 4.
         let steps = self.db.steps_of_run(run).await?;
-        let status_by_id: HashMap<&StepId, StepStatus> =
-            steps.iter().map(|s| (&s.step, s.status)).collect();
+        // A need is met when it Succeeded or is an allowed failure.
+        let by_id: HashMap<&StepId, &StepRun> = steps.iter().map(|s| (&s.step, s)).collect();
         let deps_satisfied = |step: &StepRun| {
             step.needs
                 .iter()
-                .all(|d| status_by_id.get(d).copied() == Some(StepStatus::Succeeded))
+                .all(|d| by_id.get(d).is_some_and(|s| s.meets_needs()))
         };
         // What the gates hold in this snapshot: the same rule the suspend
         // check and `settle_unneeded_gates` read. A need that is a gate
@@ -210,6 +210,9 @@ impl<'a> Scheduler<'a> {
         // the first time a Step fails on one, and at most once per pass.
         let mut service_failures: Option<BTreeMap<String, String>> = None;
         let no_failures = BTreeMap::new();
+        // The allowed failures' pass-through, read on the first
+        // promotion only.
+        let mut through: Option<crate::PassThrough> = None;
 
         for step in &steps {
             if step.status != StepStatus::Pending || step.is_gate() {
@@ -319,7 +322,8 @@ impl<'a> Scheduler<'a> {
                     }
                 }
                 // Skip-if-unchanged (ADR-0027): a re-armed step whose input
-                // signature matches the one it last consumed, and which produced
+                // signature matches the one it last consumed, whose latest
+                // Attempt succeeded, and which produced
                 // a content-addressed output, is skipped — its prior output is
                 // carried forward rather than recomputed. The explicit restart
                 // target has its stored signature cleared, so it always re-runs;
@@ -329,11 +333,32 @@ impl<'a> Scheduler<'a> {
                 // `inputs:` if declared, else all its needs (implicit default) —
                 // resolved inside `input_signature`.
                 let explicit_inputs = self.db.step_inputs(run, &step.step).await?;
-                let cur =
-                    crate::input_signature(&step.needs, explicit_inputs.as_deref(), &signature_of);
+                let through = match &mut through {
+                    Some(t) => t,
+                    None => through.insert(super::pass_through(self.db, run, &steps).await?),
+                };
+                let cur = crate::inputs::with_upstream_allowed_failures(
+                    crate::input_signature(
+                        &step.needs,
+                        explicit_inputs.as_deref(),
+                        &signature_of,
+                        through,
+                    ),
+                    step,
+                    &steps,
+                );
                 let prev = self.db.step_input(run, &step.step).await?;
-                let unchanged =
-                    signature_of.contains_key(&step.step) && prev.as_deref() == Some(cur.as_str());
+                // Only a step whose latest Attempt succeeded: a step whose
+                // last run failed (an allowed failure among them) holds the
+                // output of an earlier success, which is not what its last
+                // run made.
+                let last_succeeded = step
+                    .attempts
+                    .last()
+                    .is_some_and(|a| a.outcome == AttemptOutcome::Succeeded);
+                let unchanged = last_succeeded
+                    && signature_of.contains_key(&step.step)
+                    && prev.as_deref() == Some(cur.as_str());
                 if let Some(prev) = prev.as_deref().filter(|_| unchanged) {
                     self.skip_unchanged(leader, run, &step.step, prev).await?;
                 } else {
@@ -388,6 +413,8 @@ impl<'a> Scheduler<'a> {
                     failure: None,
                     failure_detail: None,
                     outcome: AttemptOutcome::Running,
+                    exit_code: None,
+                    allowed_failure: false,
                 },
                 events: vec![event(
                     &claimed.run,

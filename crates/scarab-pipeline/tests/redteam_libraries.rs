@@ -80,6 +80,7 @@ fn launch(spec: &StepSpec, run_params: serde_json::Value) -> Result<Rendered, St
             params: &params,
             declared: &[],
             results: &Results::new(),
+            statuses: &Default::default(),
             event: &serde_json::Map::new(),
         },
     )

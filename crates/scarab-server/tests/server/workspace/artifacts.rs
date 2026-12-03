@@ -629,6 +629,7 @@ async fn published_artifacts_are_durably_indexed_in_postgres() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     pg.create_step_run(&run, &step, Some(&spec), &[], Timestamp(0))
         .await

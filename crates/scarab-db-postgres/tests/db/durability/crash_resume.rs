@@ -65,6 +65,7 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
     db.create_step_run(&run, &step, Some(&spec), &[], Timestamp(0))
@@ -88,6 +89,8 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,

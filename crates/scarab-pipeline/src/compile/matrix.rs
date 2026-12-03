@@ -11,7 +11,8 @@ use crate::compile::limits::{
 use crate::ir::SIDECAR_LOG_SEPARATOR;
 use crate::scope::{BoundValue, ScopeInputs};
 use crate::step::{
-    matrix_input_name, CoordinatePlacement, Matrix, MatrixDimension, PlacementProfiles, StepSpec,
+    matrix_input_name, AllowFailure, CoordinatePlacement, Matrix, MatrixDimension,
+    PlacementProfiles, StepSpec,
 };
 use crate::validate::interface::MATRIX_INPUT_VALUE_FORBIDDEN;
 use std::collections::{BTreeMap, BTreeSet};
@@ -241,6 +242,8 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
             step.id
         ));
     }
+    // `allow_failure.when` is one more predicate over the same combinations.
+    let allow_when = step.allow_failure.as_ref().and_then(|a| a.when.as_deref());
     if matrix.exclude.len() > MAX_MATRIX_EXCLUDES {
         return Err(format!(
             "step `{}`: the matrix has {} `exclude` predicates; the limit is \
@@ -251,12 +254,13 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
     }
     work.checks = work
         .checks
-        .saturating_add(n.saturating_mul(matrix.exclude.len()));
+        .saturating_add(n.saturating_mul(matrix.exclude.len() + usize::from(allow_when.is_some())));
     if work.checks > MAX_MATRIX_EXCLUDE_CHECKS {
         return Err(format!(
             "step `{}`: the pipeline's matrices need more than {MAX_MATRIX_EXCLUDE_CHECKS} \
-             `exclude` checks in all (each matrix's combinations times its predicates, counting \
-             a library's each time it is inlined); the limit is {MAX_MATRIX_EXCLUDE_CHECKS}",
+             `exclude` and `allow_failure.when` checks in all (each matrix's combinations times \
+             its predicates, counting a library's each time it is inlined); the limit is \
+             {MAX_MATRIX_EXCLUDE_CHECKS}",
             step.id
         ));
     }
@@ -275,61 +279,35 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
         .map(|(_, v)| v.iter().map(|s| std::sync::Arc::new(s.clone())).collect())
         .collect();
 
+    let space = Space {
+        dims: &dims,
+        values: &values,
+        stride: &stride,
+        n,
+    };
     // Drop combinations excluded by a CEL predicate (evaluated against the
-    // combination's own coordinate, each dimension bound as a variable). A
-    // predicate is parsed once and evaluated once per distinct value of the
-    // dimensions it reads, among the combinations still kept.
+    // combination's own coordinate, each dimension bound as a variable).
     let mut keep = vec![true; n];
     for pred in &matrix.exclude {
-        let reads = cel::reads(pred).map_err(|e| format!("step `{}`: {e}", step.id))?;
-        let read: BTreeSet<&str> = reads.iter().map(|r| r.var.as_str()).collect();
-        let mut fixed = Vec::new();
-        let mut varying = Vec::new();
-        for (k, (name, v)) in dims.iter().enumerate() {
-            if !read.contains(name.as_str()) {
-                continue;
-            }
-            if v.len() == 1 {
-                fixed.push((name.as_str(), values[k][0].clone()));
-            } else {
-                varying.push(k);
-            }
-        }
-        // A point: the read dimensions' value indexes, the last fastest.
-        let point = |c: usize| {
-            varying
-                .iter()
-                .fold(0usize, |p, &k| p * dims[k].1.len() + index(c, k))
-        };
-        let size: usize = varying.iter().map(|&k| dims[k].1.len()).product();
-        let mut wanted = vec![false; size];
-        let mut points = Vec::new();
-        for c in (0..n).filter(|&c| keep[c]) {
-            let p = point(c);
-            if !wanted[p] {
-                wanted[p] = true;
-                points.push(p);
-            }
-        }
-        let read_dims: Vec<cel::Dim<'_>> = varying
-            .iter()
-            .map(|&k| cel::Dim {
-                name: dims[k].0,
-                values: &values[k],
-            })
-            .collect();
-        let excluded = cel::eval_bool_product(pred, &fixed, &read_dims, &points)
+        let excluded = space
+            .holds(pred, &keep)
             .map_err(|e| format!("step `{}`: {e}", step.id))?;
-        let mut table = vec![false; size];
-        for (p, out) in points.into_iter().zip(excluded) {
-            table[p] = out;
-        }
-        for (c, k) in keep.iter_mut().enumerate() {
-            if *k && table[point(c)] {
+        for (k, out) in keep.iter_mut().zip(excluded) {
+            if out {
                 *k = false;
             }
         }
     }
+    // Which kept combinations keep `allow_failure`: those where
+    // its `when` holds, decided here as `exclude` is.
+    let allowed = match allow_when {
+        Some(pred) => Some(
+            space
+                .holds(pred, &keep)
+                .map_err(|e| format!("step `{}`: `allow_failure.when`: {e}", step.id))?,
+        ),
+        None => None,
+    };
     let kept: Vec<usize> = (0..n).filter(|&c| keep[c]).collect();
     if kept.len() > MAX_COMPILED_STEPS {
         return Err(too_many_steps(&format!("step `{}`", step.id)));
@@ -352,12 +330,13 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
     if total.is_none() {
         return Err(ir_too_large(&format!("step `{}`", step.id)));
     }
-    let coordinates: Vec<BTreeMap<String, String>> = kept
+    let coordinates: Vec<(BTreeMap<String, String>, bool)> = kept
         .iter()
         .map(|&c| {
-            (0..dims.len())
+            let coord = (0..dims.len())
                 .map(|k| (dims[k].0.clone(), dims[k].1[index(c, k)].clone()))
-                .collect()
+                .collect();
+            (coord, allowed.as_ref().is_none_or(|a| a[c]))
         })
         .collect();
     let places = |p: &CoordinatePlacement, coord: &BTreeMap<String, String>| {
@@ -367,7 +346,7 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
     // inlining, so at most one places each instance): one that places no
     // kept instance was emptied by `exclude`.
     for p in &matrix.placement {
-        if !coordinates.iter().any(|coord| places(p, coord)) {
+        if !coordinates.iter().any(|(coord, _)| places(p, coord)) {
             return Err(format!(
                 "step `{}`: `placement_profiles` key `{}` places no instance: `exclude` removes \
                  every instance it names",
@@ -378,7 +357,7 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
 
     Ok(coordinates
         .into_iter()
-        .map(|coord| {
+        .map(|(coord, allowed)| {
             let suffix = coord
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
@@ -387,6 +366,12 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
             let mut instance = step.clone();
             instance.id = format!("{}[{suffix}]", step.id);
             instance.matrix = None;
+            // An instance keeps `allow_failure` where its `when` held, and
+            // never the `when` itself.
+            instance.allow_failure = match instance.allow_failure.take() {
+                Some(a) if allowed => Some(AllowFailure { when: None, ..a }),
+                _ => None,
+            };
             // An instance a coordinate key names runs on that key's
             // profiles; any other keeps the Step's list (a plain key's).
             if let Some(p) = matrix.placement.iter().find(|p| places(p, &coord)) {
@@ -403,4 +388,72 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
             instance
         })
         .collect())
+}
+
+/// A matrix's combinations, for evaluating a predicate over them. A
+/// combination is a number: each dimension's value index, in the (sorted)
+/// dimension order, the last changing fastest.
+struct Space<'a> {
+    dims: &'a [(&'a String, &'a Vec<String>)],
+    values: &'a [Vec<std::sync::Arc<String>>],
+    stride: &'a [usize],
+    n: usize,
+}
+
+impl Space<'_> {
+    /// The value index of dimension `k` in combination `c`.
+    fn index(&self, c: usize, k: usize) -> usize {
+        (c / self.stride[k]) % self.dims[k].1.len()
+    }
+
+    /// Whether the CEL predicate `pred` holds at each combination, for the
+    /// combinations where `keep` is true (`false` at every other). Each
+    /// dimension is bound as a variable. The predicate is parsed once and
+    /// evaluated once per distinct value of the dimensions it reads.
+    fn holds(&self, pred: &str, keep: &[bool]) -> Result<Vec<bool>, crate::PipelineError> {
+        let dims = self.dims;
+        let reads = cel::reads(pred)?;
+        let read: BTreeSet<&str> = reads.iter().map(|r| r.var.as_str()).collect();
+        let mut fixed = Vec::new();
+        let mut varying = Vec::new();
+        for (k, (name, v)) in dims.iter().enumerate() {
+            if !read.contains(name.as_str()) {
+                continue;
+            }
+            if v.len() == 1 {
+                fixed.push((name.as_str(), self.values[k][0].clone()));
+            } else {
+                varying.push(k);
+            }
+        }
+        // A point: the read dimensions' value indexes, the last fastest.
+        let point = |c: usize| {
+            varying
+                .iter()
+                .fold(0usize, |p, &k| p * dims[k].1.len() + self.index(c, k))
+        };
+        let size: usize = varying.iter().map(|&k| dims[k].1.len()).product();
+        let mut wanted = vec![false; size];
+        let mut points = Vec::new();
+        for c in (0..self.n).filter(|&c| keep[c]) {
+            let p = point(c);
+            if !wanted[p] {
+                wanted[p] = true;
+                points.push(p);
+            }
+        }
+        let read_dims: Vec<cel::Dim<'_>> = varying
+            .iter()
+            .map(|&k| cel::Dim {
+                name: dims[k].0,
+                values: &self.values[k],
+            })
+            .collect();
+        let results = cel::eval_bool_product(pred, &fixed, &read_dims, &points)?;
+        let mut table = vec![false; size];
+        for (p, out) in points.into_iter().zip(results) {
+            table[p] = out;
+        }
+        Ok((0..self.n).map(|c| keep[c] && table[point(c)]).collect())
+    }
 }

@@ -1,3 +1,4 @@
+mod allowed_failure;
 mod cache_scope;
 mod cancel;
 mod converged;

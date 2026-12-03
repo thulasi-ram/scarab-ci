@@ -40,6 +40,14 @@ use crate::render::{Facts, Rendered, Results, Templates};
 use crate::step::StepSpec;
 use std::collections::BTreeMap;
 
+/// The compiled Step `id` of `ir`.
+fn step_by_id<'a>(ir: &'a PipelineIr, id: &str) -> &'a StepSpec {
+    ir.steps
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| panic!("no step `{id}`"))
+}
+
 fn compile(yaml: &str) -> PipelineIr {
     compile_yaml(yaml).expect("expected valid pipeline")
 }
@@ -133,8 +141,19 @@ fn launch(
     params: serde_json::Value,
     results: serde_json::Value,
 ) -> Result<Rendered, String> {
+    launch_with_statuses(step, params, results, serde_json::json!({}))
+}
+
+/// [`launch`], with the statuses of the Steps upstream of `step`.
+fn launch_with_statuses(
+    step: &StepSpec,
+    params: serde_json::Value,
+    results: serde_json::Value,
+    statuses: serde_json::Value,
+) -> Result<Rendered, String> {
     let params: BTreeMap<String, serde_json::Value> = serde_json::from_value(params).unwrap();
     let results: Results = serde_json::from_value(results).unwrap();
+    let statuses: crate::render::StepStatuses = serde_json::from_value(statuses).unwrap();
     render(
         Templates {
             image: &step.image,
@@ -147,6 +166,7 @@ fn launch(
             params: &params,
             declared: &[],
             results: &results,
+            statuses: &statuses,
             event: &serde_json::Map::new(),
         },
     )

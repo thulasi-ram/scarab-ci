@@ -2479,7 +2479,8 @@ export interface paths {
         /**
          * Reject a waiting gate: fail it with a reason.
          * @description For any gate — `manual`, `timer` or `external` — that is pending and
-         *     reached (every step it needs has succeeded; slice b, criteria 2 and 3).
+         *     reached (every step it needs has succeeded or is an allowed failure; slice
+         *     b, criteria 2 and 3).
          *     The gate's Attempt fails with
          *     the reason and the rejecting principal, its dependents are skipped, and the
          *     run ends `failed`; retrying the gate opens a new wait that asks again.
@@ -3230,6 +3231,14 @@ export interface components {
          *     attempt carries the current outcome.
          */
         AttemptDto: {
+            /**
+             * Format: int32
+             * @description The exit code of a failed attempt, when the executor reported one.
+             *     `null` for an attempt that did not fail, for a failure with no exit
+             *     code (a timeout, a lost Pod), and on attempts recorded before it was
+             *     stored. Omitted when null.
+             */
+            exit_code?: number | null;
             /**
              * @description `true` if this attempt ended in a classified failure. A later attempt may
              *     still have succeeded — that divergence is exactly the retry story worth
@@ -6445,6 +6454,13 @@ export interface components {
         RunSummaryDto: {
             /** @description The **Actor** login — who caused the trigger (UI labels it "author"). */
             actor?: string | null;
+            /**
+             * Format: int32
+             * @description How many of the run's steps are allowed failures: failed with an
+             *     exit code their `allow_failure` lists, so the run does not fail.
+             *     Omitted when none.
+             */
+            allowed_failures?: number;
             /** Format: int64 */
             created_at: number;
             /**
@@ -6543,7 +6559,8 @@ export interface components {
             waiting_for?: null | components["schemas"]["WaitingForDto"];
             /**
              * @description The run's **waiting gates** (git-bug `c489346`): gate steps that are
-             *     `Pending`, reached (every need `Succeeded`) and have an open Attempt —
+             *     `Pending`, reached (every need `Succeeded` or an allowed failure) and
+             *     have an open Attempt —
              *     the engine's "waiting gate". Since a waiting gate holds only its
              *     dependents, a Run with one can still be `running` while
              *     independent steps run, so this — not `status == suspended` — is what
@@ -7014,6 +7031,12 @@ export interface components {
             ports?: number[];
         };
         StepStatusDto: {
+            /**
+             * @description A `failed` step whose failure its author allowed: its last attempt
+             *     exited with a code its `allow_failure` lists, so the step does not
+             *     fail the Run. Omitted when false.
+             */
+            allowed_failure?: boolean;
             /**
              * Format: int64
              * @description A waiting Environment approval gate whose approvals are in: when the

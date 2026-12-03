@@ -859,7 +859,9 @@ pub trait StepStore: Send + Sync {
     /// `outcome` never diverge. `detail` is the executor's human-readable cause
     /// when it reported one (ticket 4cf03d7) — persisted alongside the class so
     /// an operator sees WHY, not just which retry policy applied; `None` writes
-    /// NULL (the class alone is the whole story).
+    /// NULL (the class alone is the whole story). `exit_code` is the
+    /// process's non-zero exit, when the backend reported it; `None` keeps
+    /// the one already recorded.
     ///
     /// [`AttemptOutcome::Failed`]: crate::AttemptOutcome::Failed
     async fn set_attempt_failure(
@@ -869,6 +871,7 @@ pub trait StepStore: Send + Sync {
         attempt: &AttemptId,
         failure: FailureKind,
         detail: Option<&str>,
+        exit_code: Option<i32>,
     ) -> Result<(), DbError>;
 
     /// Record the terminal (or in-flight) [`AttemptOutcome`] on an attempt

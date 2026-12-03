@@ -224,6 +224,18 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         _ => Vec::new(),
     };
     chain.push(pipeline.clone());
+    // The allowed failures of the generation that finished: a Retry that
+    // reopens the Run clears a mark and moves the generation in one commit,
+    // so the generation is checked again after the read.
+    let mut allowed_failures: Vec<String> =
+        scarab_engine::allowed_failures(&db.steps_of_run(run).await?)
+            .into_iter()
+            .map(|s| s.0)
+            .collect();
+    if generation < db.run_reopen_generation(run).await? {
+        return Ok(None);
+    }
+    allowed_failures.truncate(scarab_forge::ALLOWED_FAILURES_MAX);
     Ok(Some(Event::Upstream {
         repo: RepoRef {
             owner: owner.to_string(),
@@ -237,6 +249,7 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         sha: sha.to_string(),
         actor: actor.unwrap_or_default(),
         chain,
+        allowed_failures,
     }))
 }
 

@@ -54,6 +54,7 @@ pub use delivery::{
 pub use event::{DelegationTrail, EventKind, EventPayload, WorkspaceCollision};
 pub use inputs::{
     cache_key, input_signature, invalidation_set, workspace_input_steps, workspace_inputs,
+    PassThrough,
 };
 pub use intervention::{InterventionWrite, RunGuard, RunIntervention, StepChange};
 pub use lease::{LeaderTerm, Lease, LEADER_TX_BOUND_MS};
@@ -251,6 +252,10 @@ pub struct RunSummary {
     pub failed_step: Option<StepId>,
     #[serde(default)]
     pub failed_steps: u32,
+    /// How many of the run's steps are allowed failures (ADR-0088), in any
+    /// status: a running run can already have one.
+    #[serde(default)]
+    pub allowed_failures: u32,
     /// For a `Suspended` run that an Environment governs, its `manual` gates
     /// that are Environment approval gates (ADR-0078 §1), from the stored IR.
     /// Empty for any other run.
@@ -416,6 +421,40 @@ pub struct StepRun {
     pub key: Option<String>,
 }
 
+impl StepRun {
+    /// Whether the step is an allowed failure (ADR-0088): `Failed`, and its
+    /// latest Attempt failed with an exit code its author allowed. Its
+    /// dependents run and the Run does not fail on it.
+    pub fn is_allowed_failure(&self) -> bool {
+        self.status == StepStatus::Failed && self.attempts.last().is_some_and(|a| a.allowed_failure)
+    }
+
+    /// Whether the steps that need this one may start: it `Succeeded`, or
+    /// it is an allowed failure.
+    pub fn meets_needs(&self) -> bool {
+        self.status == StepStatus::Succeeded || self.is_allowed_failure()
+    }
+
+    /// Whether this step fails its Run: `Cancelled`, or `Failed` and not
+    /// allowed.
+    pub fn fails_run(&self) -> bool {
+        match self.status {
+            StepStatus::Cancelled => true,
+            StepStatus::Failed => !self.is_allowed_failure(),
+            _ => false,
+        }
+    }
+}
+
+/// The ids of the allowed failures among `steps`, in their order.
+pub fn allowed_failures(steps: &[StepRun]) -> Vec<StepId> {
+    steps
+        .iter()
+        .filter(|s| s.is_allowed_failure())
+        .map(|s| s.step.clone())
+        .collect()
+}
+
 /// The characters of a step key: RFC 4648 base32, lowercase.
 pub const STEP_KEY_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
@@ -460,6 +499,15 @@ pub struct Attempt {
     /// `Failed`/`Running` from the legacy `failure` column for such rows.
     #[serde(default)]
     pub outcome: AttemptOutcome,
+    /// The exit code of the step's process, when it exited non-zero and the
+    /// backend reported it. `None` for every other ending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The attempt failed with an exit code its step's author allowed. Set
+    /// in the same commit as the step's move to `Failed`; see
+    /// [`StepRun::is_allowed_failure`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed_failure: bool,
 }
 
 /// The recorded outcome of a single [`Attempt`] (ADR-0056 amendment). Distinct
@@ -533,6 +581,12 @@ pub enum AttemptStamp {
     Failure {
         kind: FailureKind,
         detail: Option<String>,
+        /// The process's exit code, when known. `None` keeps the one already
+        /// recorded.
+        exit_code: Option<i32>,
+        /// The attempt is an allowed failure. Only ever sets the mark: a
+        /// stamp with `false` leaves a mark already written.
+        allowed: bool,
     },
 }
 
@@ -875,6 +929,8 @@ pub fn gate_resolution_events(
         attempt: attempt.clone(),
         failure,
         cause: res.attempt_detail(),
+        exit_code: None,
+        allowed_failure: false,
     });
     if res.passed {
         out.push(EventPayload::GateReleased { step: step.clone() });
@@ -1132,6 +1188,10 @@ pub struct StepSpec {
     /// needs, `matrix` its [`matrix_values`](Self::matrix_values).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<scarab_pipeline::Scope>,
+    /// The exit codes with which this Step's failure does not fail the Run
+    /// as compiled. `None` for a spec stored before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failure: Option<scarab_pipeline::AllowFailure>,
 }
 
 /// A step's secret values for one launch, `(name, value)` in declared order.

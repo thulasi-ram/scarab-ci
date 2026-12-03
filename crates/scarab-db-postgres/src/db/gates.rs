@@ -431,6 +431,8 @@ impl GateStore for PostgresDb {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         };
         insert_attempt(&mut tx, run, step, &attempt).await?;
         insert_event(
@@ -503,6 +505,8 @@ impl GateStore for PostgresDb {
                     failure,
                     failure_detail: detail.clone(),
                     outcome,
+                    exit_code: None,
+                    allowed_failure: false,
                 };
                 insert_attempt(&mut tx, run, step, &minted).await?;
                 (minted.id, true)

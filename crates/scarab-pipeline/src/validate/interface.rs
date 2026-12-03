@@ -3,6 +3,7 @@
 use crate::ir::PipelineIr;
 use crate::params::{ParamSpec, ParamType};
 use crate::step::{matrix_input_name, MatrixDimension, ReadyProbe, StepSpec};
+use crate::validate::checks::own_templates;
 use crate::{cel, params};
 use std::collections::BTreeSet;
 
@@ -95,7 +96,7 @@ pub(crate) fn validate_interface(
         if t.id == step.id {
             continue;
         }
-        for text in interpolatable_strings(t) {
+        for text in own_templates(t).into_iter().map(|w| w.text) {
             for i in cel::scan_interpolations(text).0 {
                 let Ok(reads) = cel::reads(text[i.inner].trim()) else {
                     continue;
@@ -241,17 +242,6 @@ fn guarded_input_reads(lib: &PipelineIr) -> BTreeSet<(String, String, &'static s
             }
         }
     }
-    out
-}
-
-/// The step strings that may carry `${{ … }}` interpolations (image, command,
-/// env values, and an invoke step's `with:` values, which its library's Steps
-/// render) — the surfaces scanned for invoke-output references.
-pub(crate) fn interpolatable_strings(step: &StepSpec) -> Vec<&str> {
-    let mut out: Vec<&str> = vec![step.image.as_str()];
-    out.extend(step.command.iter().map(String::as_str));
-    out.extend(step.env.iter().map(|(_, v)| v.as_str()));
-    out.extend(step.with.values().map(String::as_str));
     out
 }
 

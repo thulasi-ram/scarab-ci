@@ -203,11 +203,16 @@ async fn plan_rerun_over(
         // the *same* resolutions the launch path uses (`workspace_inputs` over the
         // explicit `inputs:` subset, else all `needs`), so what the plan reasons
         // about is exactly what a Step would try to materialise (ADR-0007).
+        // An allowed failure passes its own inputs through.
+        let through = super::pass_through(db, run, steps).await?;
         let mut consumed_of: HashMap<StepId, Vec<StepId>> = HashMap::new();
         let mut output_of: HashMap<StepId, String> = HashMap::new();
         for s in steps {
             let explicit = db.step_inputs(run, &s.step).await?;
-            consumed_of.insert(s.step.clone(), explicit.unwrap_or_else(|| s.needs.clone()));
+            consumed_of.insert(
+                s.step.clone(),
+                crate::inputs::consumed_steps(&s.needs, explicit.as_deref(), &through),
+            );
             if let Some(o) = db.step_output(run, &s.step).await? {
                 output_of.insert(s.step.clone(), o);
             }
@@ -869,6 +874,16 @@ impl Intervention<'_> {
                     now,
                 ));
                 change.events.push(superseded(s, a));
+            } else if let Some(a) = in_flight_attempt(s)
+                .filter(|a| s.status == StepStatus::Succeeded && a.failure.is_none())
+            {
+                // An Attempt stored before Attempts had an outcome reads as
+                // Running. On a Succeeded step it is the one that succeeded:
+                // record that, so skip-if-unchanged can still skip the step.
+                change.stamp = Some((
+                    a.id.clone(),
+                    AttemptStamp::Outcome(AttemptOutcome::Succeeded),
+                ));
             }
             writes.push(InterventionWrite::Step(change));
             if let Some(a) = wait {
@@ -1048,21 +1063,18 @@ fn when_excluded(events: &[EventKind]) -> std::collections::HashSet<StepId> {
 }
 
 /// The first `need` of `step` that is **not** in a non-failing terminal state
-/// (`Succeeded` or `Skipped`) — a blocker for a rerun/retry — or `None` when
-/// every dependency is Succeeded or Skipped. A Failed (or Cancelled, or
+/// (`Succeeded`, `Skipped`, or an allowed failure) — a blocker for
+/// a rerun/retry — or `None` when there is none. A Failed (or Cancelled, or
 /// not-yet-terminal) dependency blocks; a Skipped one does not. Deterministic
 /// order (the step's declared `needs`) so the rejection names a stable blocker.
 fn blocking_dep(step: &StepRun, steps: &[StepRun]) -> Option<StepId> {
-    let status_of = |id: &StepId| steps.iter().find(|s| &s.step == id).map(|s| s.status);
-    step.needs
-        .iter()
-        .find(|d| {
-            !matches!(
-                status_of(d),
-                Some(StepStatus::Succeeded) | Some(StepStatus::Skipped)
-            )
-        })
-        .cloned()
+    let unblocking = |id: &StepId| {
+        steps
+            .iter()
+            .find(|s| &s.step == id)
+            .is_some_and(|s| s.meets_needs() || s.status == StepStatus::Skipped)
+    };
+    step.needs.iter().find(|d| !unblocking(d)).cloned()
 }
 
 /// The [`SUPERSEDE_TEARDOWN`] intent for one superseded attempt. The driver

@@ -98,6 +98,11 @@ import {
   type RunTabParam,
   type RunUrlState,
   statusWord,
+  allowedFailuresText,
+  allowedTryOf,
+  failedSteps,
+  isAllowedFailure,
+  versionStatus,
 } from "../run-page";
 import {
   activityView,
@@ -304,6 +309,16 @@ export default function RunDetail() {
   };
 
   const selectedStep = () => stepList().find((s) => s.id === sel()) ?? null;
+  // The selected step's try that its allowed mark is about, in the version in
+  // view: an older version reads the mark from its own replay.
+  const selectedAllowedTry = (): string | null => {
+    const s = selectedStep();
+    if (!s) return null;
+    const tv = takeView();
+    return tv
+      ? allowedTryOf({ status: tv.status[s.id] ?? "pending", allowed_failure: tv.allowed[s.id], lastTry: tv.asOf[s.id] })
+      : allowedTryOf({ ...s, lastTry: s.attempt_list?.[s.attempt_list.length - 1]?.id });
+  };
   const selectedStatus = () => {
     const tv = takeView();
     const s = sel();
@@ -397,6 +412,8 @@ export default function RunDetail() {
         needs: s.needs ?? [],
         gate: s.gate,
         deploy: s.deploy,
+        // An older version reads the mark from its own last try's verdict.
+        allowedFailure: isAllowedFailure({ status, allowed_failure: tv ? tv.allowed[s.id] : s.allowed_failure }),
         // The gate verdict line describes the run NOW, so it is dropped while
         // viewing an older version.
         note: tv
@@ -994,7 +1011,7 @@ export default function RunDetail() {
     versionRows(
       events(),
       takes(),
-      stepList().map((s) => s.status),
+      stepList(),
       viewTake(),
       startedAt(),
       triggerWords(),
@@ -1008,17 +1025,22 @@ export default function RunDetail() {
     );
 
   // The header badge: the run's status, or how the older version in view
-  // ended (a failed step makes it failed, a cancelled one cancelled, a step a
-  // rerun replaced superseded).
+  // ended (see `versionStatus`).
   const shownStatus = (): string => {
     const now = run()?.status ?? "";
     if (!timeTraveling()) return now;
-    const st = dagSteps().map((s) => s.status);
-    if (st.some((x) => x === "failed" || x === "dead_lettered")) return "failed";
-    if (st.some((x) => x === "cancelled")) return "cancelled";
-    if (st.some((x) => x === "superseded")) return "superseded";
-    if (st.length > 0 && st.every((x) => x === "succeeded" || x === "skipped")) return "succeeded";
-    return now;
+    return versionStatus(
+      dagSteps().map((s) => ({ id: s.id, status: s.status, allowed_failure: s.allowedFailure })),
+      now,
+    );
+  };
+
+  // The first allowed failure in the version in view, and opening a step from
+  // the header or the tab row: select it and show the Pipeline tab.
+  const firstAllowedFailure = (): string | null => dagSteps().find((s) => s.allowedFailure)?.id ?? null;
+  const openStep = (sid: string) => {
+    selectNode(sid);
+    setRunTab("pipeline");
   };
 
   // The summary line's counts, over the version in view.
@@ -1026,7 +1048,7 @@ export default function RunDetail() {
     const held: Record<string, string> = {};
     for (const [sid, h] of Object.entries(heldNow())) held[sid] = infraReasonText(h.reason);
     return runSummary(
-      dagSteps().map((s) => ({ id: s.id, status: s.status, needs: s.needs })),
+      dagSteps().map((s) => ({ id: s.id, status: s.status, needs: s.needs, allowed_failure: s.allowedFailure })),
       held,
     );
   };
@@ -1165,7 +1187,24 @@ export default function RunDetail() {
                     {r().trigger_title ?? (r().run_number != null ? `Run #${r().run_number}` : "Run")}
                   </span>
                 </h1>
-                <StatusBadge status={shownStatus()} />
+                {/* A Run that succeeded with allowed failures: the green
+                    badge with a dashed copper edge, a button to the first
+                    of them. The count is in the tab row. */}
+                <Show
+                  when={shownStatus() === "succeeded" && firstAllowedFailure()}
+                  fallback={<StatusBadge status={shownStatus()} />}
+                >
+                  {(sid) => (
+                    <button
+                      type="button"
+                      class="rh-status-btn"
+                      title={`${allowedFailuresText(summary().allowed)}: show`}
+                      onClick={() => openStep(sid())}
+                    >
+                      <StatusBadge status={shownStatus()} allowedFailures />
+                    </button>
+                  )}
+                </Show>
                 <span class="grow1" />
                 {/* A kept or expired workspace mark, then Live. */}
                 <Show when={retention()} keyed>
@@ -1464,12 +1503,24 @@ export default function RunDetail() {
                 Manifest
               </button>
             </div>
-            <Show when={summary().failed > 0 || summary().held.length > 0}>
+            <Show when={summary().failed > 0 || summary().allowed > 0 || summary().held.length > 0}>
               <span class="rd-attn" role="status" aria-label="Needs attention">
                 <Show when={summary().failed > 0}>
                   <span class="rd-attn-part failed">
                     ✕ {summary().failed} {summary().failed === 1 ? "step" : "steps"} failed
                   </span>
+                </Show>
+                <Show when={firstAllowedFailure()}>
+                  {(sid) => (
+                    <button
+                      type="button"
+                      class="rd-attn-part allowed"
+                      title="These steps failed, and their failures were allowed: they do not fail the Run"
+                      onClick={() => openStep(sid())}
+                    >
+                      ✕ {allowedFailuresText(summary().allowed)}
+                    </button>
+                  )}
                 </Show>
                 <For each={summary().held}>
                   {(h) => (
@@ -1541,7 +1592,7 @@ export default function RunDetail() {
                           aria-pressed={listFilter() === "failed"}
                           onClick={() => setListFilter("failed")}
                         >
-                          Failed <span class="pv-n">{dagSteps().filter((s) => s.status === "failed").length}</span>
+                          Failed <span class="pv-n">{failedSteps(dagSteps()).length}</span>
                         </button>
                       </span>
                     }
@@ -1617,6 +1668,7 @@ export default function RunDetail() {
                   <StepPane
                     runId={id()}
                     step={selectedStep()}
+                    allowedTry={selectedAllowedTry()}
                     events={visibleEvents()}
                     attempt={selAttempt()}
                     tries={stripTries()}
@@ -1822,10 +1874,7 @@ export default function RunDetail() {
                 gitRef={triggerInfo()?.ref ?? null}
                 repoUrl={repoUrl() ?? null}
                 live={!isTerminal(r().status) && !timeTraveling()}
-                onOpenStep={(sid) => {
-                  selectNode(sid);
-                  setRunTab("pipeline");
-                }}
+                onOpenStep={openStep}
                 onShowPipeline={() => setRunTab("pipeline")}
               />
             </Show>

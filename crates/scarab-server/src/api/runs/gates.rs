@@ -495,7 +495,8 @@ pub(crate) async fn approve_gate(
 /// Reject a waiting gate: fail it with a reason.
 ///
 /// For any gate — `manual`, `timer` or `external` — that is pending and
-/// reached (every step it needs has succeeded; slice b, criteria 2 and 3).
+/// reached (every step it needs has succeeded or is an allowed failure; slice
+/// b, criteria 2 and 3).
 /// The gate's Attempt fails with
 /// the reason and the rejecting principal, its dependents are skipped, and the
 /// run ends `failed`; retrying the gate opens a new wait that asks again.

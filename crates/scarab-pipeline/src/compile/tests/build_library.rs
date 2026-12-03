@@ -656,6 +656,7 @@ fn the_build_library_refuses_buildkit_build_args() {
                 params: &BTreeMap::new(),
                 declared: &[],
                 results: &results,
+                statuses: &Default::default(),
                 event: &serde_json::Map::new(),
             },
         )
@@ -706,6 +707,7 @@ fn the_push_step_receives_the_layout_and_digest_the_build_step_reported() {
                 params: &BTreeMap::new(),
                 declared: &[],
                 results,
+                statuses: &Default::default(),
                 event: &serde_json::Map::new(),
             },
         )
@@ -778,6 +780,7 @@ fn the_build_library_refuses_a_branch_name_that_adds_buildctl_options_at_launch(
                 params: &BTreeMap::new(),
                 declared: &[],
                 results: &Results::new(),
+                statuses: &Default::default(),
                 event: event.as_object().unwrap(),
             },
         )

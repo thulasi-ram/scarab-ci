@@ -380,6 +380,7 @@ fn test_event(
             sha,
             actor,
             chain: Vec::new(),
+            allowed_failures: Vec::new(),
         },
     })
 }

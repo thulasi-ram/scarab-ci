@@ -87,6 +87,7 @@ fn launch(spec: &StepSpec, run_params: serde_json::Value, outputs: serde_json::V
             params: &params,
             declared: &[],
             results: &results,
+            statuses: &Default::default(),
             event: &serde_json::Map::new(),
         },
     )

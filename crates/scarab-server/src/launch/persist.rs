@@ -631,6 +631,9 @@ async fn write_run_from_ir(
                 // interpolation resolves this leg's `${{ matrix.<dim> }}`.
                 matrix_values: step.matrix_values.clone(),
                 scope: step.scope.clone(),
+                // The scheduler decides after the retry budget is
+                // spent whether the exit code is one the author allowed.
+                allow_failure: step.allow_failure.clone(),
             };
             db.create_step_run(run, &step_id, Some(&spec), &needs, now)
                 .await?;

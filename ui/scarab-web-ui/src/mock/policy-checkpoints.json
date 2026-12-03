@@ -1049,6 +1049,16 @@
          }
         }
        }
+      },
+      {
+       "doc": "The Step's `allow_failure`: the exit codes with which its failure does not fail the Run. Absent when the Step has none and from inputs recorded before it existed, so a rule reads it as `has(step.allow_failure)`.",
+       "max_len": 1024,
+       "name": "allow_failure",
+       "optional": true,
+       "ty": {
+        "kind": "struct",
+        "of": "AllowFailure"
+       }
       }
      ],
      "name": "AdmittedStep"
@@ -1290,6 +1300,34 @@
       }
      ],
      "name": "UpstreamApproval"
+    },
+    "AllowFailure": {
+     "fields": [
+      {
+       "doc": "The Step wrote `exit_codes: any`.",
+       "max_len": 1024,
+       "name": "any",
+       "optional": false,
+       "ty": {
+        "kind": "bool"
+       }
+      },
+      {
+       "doc": "The exit codes that are allowed, in ascending order: every code from 1 to 125 when `any` is true. A rule asks `1 in step.allow_failure.exit_codes`.",
+       "max_len": 1024,
+       "name": "exit_codes",
+       "optional": false,
+       "ty": {
+        "kind": "list",
+        "of": {
+         "cap": 127,
+         "elem": {
+          "kind": "int"
+         }
+        }
+       }
+      }
+     ]
     }
    },
    "variables": [

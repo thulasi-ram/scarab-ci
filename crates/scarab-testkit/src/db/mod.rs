@@ -124,9 +124,31 @@ struct StepRec {
 }
 
 impl StepRec {
+    /// A move to `Failed` clears the allowed-failure mark on the latest
+    /// attempt, as the Postgres CAS does; only an allowed `Failure` stamp in
+    /// the same commit sets it again.
     fn set_status(&mut self, to: StepStatus) {
         self.status = Some(to);
         self.status_changed = next_status_change();
+        if to == StepStatus::Failed {
+            if let Some(a) = self
+                .attempts
+                .iter_mut()
+                .max_by_key(|a| attempt_order_key(a))
+            {
+                a.allowed_failure = false;
+            }
+        }
+    }
+
+    /// [`StepRun::is_allowed_failure`] on the stored row.
+    fn is_allowed_failure(&self) -> bool {
+        self.status == Some(StepStatus::Failed)
+            && self
+                .attempts
+                .iter()
+                .max_by_key(|a| attempt_order_key(a))
+                .is_some_and(|a| a.allowed_failure)
     }
 }
 
@@ -469,7 +491,7 @@ impl InMemoryDb {
     /// `commit_step_transition`, `append_event`, `commit_intervention`,
     /// `commit_run_transition`, `run_services`, `create_run_service`,
     /// `record_service_handle`,
-    /// `skip_unchanged_step`,
+    /// `skip_unchanged_step`, `steps_of_run`,
     /// `begin_delivery_try`,
     /// `delivery_outcomes`, `begin_run_creation` (also the first row of a
     /// delivery's Run), `finish_run_creation`, `record_delivery_refusal`.
@@ -588,12 +610,13 @@ impl InMemoryDb {
     }
 }
 
-/// The numeric suffix of an attempt id `a{n}` (0 for any other shape).
-fn attempt_number(a: &Attempt) -> u64 {
+/// The `n` of an attempt id `a<n>` with 1 to 18 digits; `None` for any
+/// other id.
+fn attempt_number(a: &Attempt) -> Option<u64> {
     a.id.0
         .strip_prefix('a')
+        .filter(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0)
 }
 
 /// The store's state. Every read and write of a field goes through a
@@ -862,12 +885,22 @@ impl InMemoryState {
         }
         match stamp {
             scarab_engine::AttemptStamp::Outcome(outcome) => a.outcome = *outcome,
-            scarab_engine::AttemptStamp::Failure { kind, detail } => {
+            scarab_engine::AttemptStamp::Failure {
+                kind,
+                detail,
+                exit_code,
+                allowed,
+            } => {
                 // Failure, cause and outcome move together (ADR-0056
                 // amendment; 4cf03d7) — mirrors the single postgres UPDATE.
                 a.failure = Some(*kind);
                 a.failure_detail = detail.clone();
                 a.outcome = AttemptOutcome::Failed;
+                if exit_code.is_some() {
+                    a.exit_code = *exit_code;
+                }
+                // Only ever set: a re-driven stamp never clears it.
+                a.allowed_failure |= *allowed;
             }
         }
     }
@@ -896,6 +929,8 @@ impl InMemoryState {
                     failure: None,
                     failure_detail: None,
                     outcome: AttemptOutcome::Running,
+                    exit_code: None,
+                    allowed_failure: false,
                 });
             }
             return Err(DbError::Conflict);
@@ -955,7 +990,13 @@ impl InMemoryState {
                     (a.id.clone(), false)
                 }
                 None => {
-                    let n = rec.attempts.iter().map(attempt_number).max().unwrap_or(0) + 1;
+                    let n = rec
+                        .attempts
+                        .iter()
+                        .filter_map(attempt_number)
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
                     let id = AttemptId(format!("a{n}"));
                     rec.attempts.push(Attempt {
                         id: id.clone(),
@@ -963,6 +1004,8 @@ impl InMemoryState {
                         failure,
                         failure_detail: detail.clone(),
                         outcome,
+                        exit_code: None,
+                        allowed_failure: false,
                     });
                     (id, true)
                 }
@@ -999,18 +1042,15 @@ impl Default for InMemoryDb {
     }
 }
 
-/// Deterministic attempt ordering — mirrors the postgres `attempts()`
-/// `ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER)`: mint order by the
-/// numeric id suffix ALONE (attempt ids are minted `a{n}` — `a1`,`a2`,…).
-/// Numeric, not lexical, so `a2` precedes `a10`. Every read path that returns
-/// attempts sorts by this key so `.last()` (the frontier / latest attempt) is
-/// stable and IDENTICAL to the postgres adapter. Never `started_at` (git-bug
-/// 90d767d): it ties, and it can run backwards across a leader failover.
-fn attempt_order_key(a: &Attempt) -> u64 {
-    a.id.0
-        .strip_prefix('a')
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(u64::MAX)
+/// Deterministic attempt ordering, the postgres adapter's
+/// (`attempts_latest_first!`): by [`attempt_number`], numerically (`a2`
+/// before `a10`), an id with no number before all others, ties by the id's
+/// bytes. Every read path that returns attempts sorts by this key so
+/// `.last()` (the frontier / latest attempt) is stable and IDENTICAL to the
+/// postgres adapter. Never `started_at` (git-bug 90d767d): it ties, and it
+/// can run backwards across a leader failover.
+fn attempt_order_key(a: &Attempt) -> (Option<u64>, String) {
+    (attempt_number(a), a.id.0.clone())
 }
 
 /// Append one output row to a stream's index as a fenced tail writer does,

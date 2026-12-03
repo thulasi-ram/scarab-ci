@@ -96,6 +96,7 @@ fn curl_spec() -> StepSpec {
         forge_token: None,
         sandbox: None,
         registry_auth: None,
+        allow_failure: None,
     }
 }
 

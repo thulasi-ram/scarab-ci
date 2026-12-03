@@ -65,6 +65,19 @@ steps:
   - { id: ship, image: busybox, command: ["true"], needs: [approve] }
 "#;
 
+/// `lint` may fail with exit 1; the gate after it waits all the same.
+const ALLOWED_YAML: &str = r#"
+on:
+  manual: {}
+steps:
+  - id: lint
+    image: busybox
+    command: ["true"]
+    allow_failure: { exit_codes: [1] }
+  - { id: approve, gate: manual, needs: [lint] }
+  - { id: ship, image: busybox, command: ["true"], needs: [approve] }
+"#;
+
 struct World {
     h: Harness,
     governance: Arc<InMemoryEnvironmentGovernance>,
@@ -126,10 +139,23 @@ async fn world() -> World {
 /// Dispatch `pipeline` in `org/repo` with the Headline `title`, and drive it
 /// to its `approve` gate.
 async fn at_gate(w: &World, org: &str, repo: &str, pipeline: &str, title: &str) -> RunId {
+    at_gate_after(w, org, repo, pipeline, title, ExecState::Succeeded).await
+}
+
+/// [`at_gate`], the steps before the gate ending in `outcome`.
+async fn at_gate_after(
+    w: &World,
+    org: &str,
+    repo: &str,
+    pipeline: &str,
+    title: &str,
+    outcome: ExecState,
+) -> RunId {
     let forge = FakeForge::new()
         .with_file(".scarab/plain.yaml", PLAIN_YAML)
         .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
         .with_file(".scarab/expiring.yaml", EXPIRING_YAML)
+        .with_file(".scarab/allowed.yaml", ALLOWED_YAML)
         .with_commit(
             "refs/heads/main",
             "1234567890abcdef1234567890abcdef12345678",
@@ -154,7 +180,7 @@ async fn at_gate(w: &World, org: &str, repo: &str, pipeline: &str, title: &str) 
     .expect("admitted");
     let exec = FakeExecutor::new();
     for _ in 0..4 {
-        exec.script_outcome(ExecState::Succeeded);
+        exec.script_outcome(outcome.clone());
     }
     let sched = Scheduler::new(
         w.h.db.as_ref(),
@@ -229,6 +255,38 @@ fn row<'a>(page: &'a Value, run: &RunId) -> &'a Value {
         .iter()
         .find(|g| g["run_id"] == run.0.as_str())
         .unwrap_or_else(|| panic!("{} is not listed: {page}", run.0))
+}
+
+/// A gate whose need is an allowed failure waits as after a success: the
+/// Run says it waits on it in the runs list, and it is in the waiting list.
+#[tokio::test]
+async fn a_gate_behind_an_allowed_failure_is_waited_on() {
+    let w = world().await;
+    let failed = ExecState::Failed {
+        exit_code: Some(1),
+        class: scarab_engine::ports::FailureClass::Step,
+        cause: None,
+    };
+    let run = at_gate_after(&w, "acme", "web", "allowed", "lint is noisy", failed).await;
+    let bob = w.h.browser_session(scoped("bob")).await;
+
+    let (st, list) = w.h.cookie("GET", "/v1/runs", None, &bob).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let listed = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run.0.as_str())
+        .unwrap_or_else(|| panic!("{} is not listed: {list}", run.0));
+    assert_eq!(
+        listed["waiting_for"],
+        json!({ "step": "approve", "kind": "manual" }),
+        "{listed}"
+    );
+
+    let (st, page) = w.h.cookie("GET", "/v1/gates/waiting", None, &bob).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(row(&page, &run)["step"], "approve", "{page}");
 }
 
 /// bob's waiting list holds the gates he may approve, with each Run's
@@ -666,6 +724,8 @@ async fn a_fork_run_approval_gate_lists_with_the_fork_s_author() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -785,6 +845,8 @@ async fn open_waits(h: &Harness, org: &str, project: &str, kind: &str, n: usize,
                 failure: None,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
+                exit_code: None,
+                allowed_failure: false,
             },
         )
         .await

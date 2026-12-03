@@ -78,6 +78,8 @@ fn launch(s: &StepRun) -> Result<StepLaunch, DbError> {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         },
         events: vec![EventKind {
             version: EVENT_VERSION,
@@ -746,6 +748,7 @@ fn spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

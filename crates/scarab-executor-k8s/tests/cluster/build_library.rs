@@ -145,6 +145,8 @@ fn library_step_run(run: &str, step: &str, needs: Vec<StepId>) -> StepRun {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs,
         gate_kind: None,
@@ -194,6 +196,7 @@ fn library_spec_with(
             params: &Default::default(),
             declared: &[],
             results,
+            statuses: &Default::default(),
             event: &Default::default(),
         },
     )
@@ -246,6 +249,7 @@ fn library_spec_with(
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

@@ -185,6 +185,7 @@ async fn secret_used_not_logged_oidc_verifies_and_build_produces_digest() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let pod = build_pod(
         "scarab-image",

@@ -3,11 +3,11 @@
 
 use crate::cel;
 use crate::ir::{scarab_sets_env, PipelineIr, RETIRED_DEPLOYMENTS};
-use crate::scope::{BoundValue, OutputSource, ScopeInputs};
+use crate::scope::{BoundValue, OutputSource, Scope, ScopeInputs};
 use crate::step::{
-    is_env_var_name, is_secret_file_name, CacheSpec, StepSpec, RESERVED_SECRET_FILES, SECRETS_DIR,
+    is_env_var_name, is_secret_file_name, CacheSpec, ExitCodes, StepSpec, MAX_ALLOWED_EXIT_CODE,
+    MAX_ANY_EXIT_CODE, RESERVED_SECRET_FILES, SECRETS_DIR,
 };
-use crate::validate::interface::interpolatable_strings;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `id` split at its last `/` outside a matrix leg's `[…]`: an inlined
@@ -25,6 +25,62 @@ pub(crate) fn split_invoke_prefix(id: &str) -> Option<(&str, &str)> {
         }
     }
     at.map(|i| (&id[..i], &id[i + 1..]))
+}
+
+/// Check a Step's `allow_failure`: at least one exit code, each
+/// from 1 to [`MAX_ALLOWED_EXIT_CODE`]; not on a gate, which has no exit
+/// code, nor on a `deploy: true` Step, whose failure must not post green;
+/// and `when` only on a matrix Step. Run before the matrix expands (an
+/// instance keeps no `when`, and may keep no `allow_failure` at all) and
+/// again on the compiled Step.
+pub(crate) fn validate_allow_failure(step: &StepSpec, diagnostics: &mut Vec<String>) {
+    let Some(allow) = &step.allow_failure else {
+        return;
+    };
+    let at = format!("step `{}`: `allow_failure`", step.id);
+    if let ExitCodes::Codes(codes) = &allow.exit_codes {
+        if codes.is_empty() {
+            diagnostics.push(format!(
+                "{at}: `exit_codes` lists no code; list the codes to allow, or write `any` for \
+                 1 to {MAX_ANY_EXIT_CODE}"
+            ));
+        }
+        for &code in codes {
+            if code == 0 {
+                diagnostics.push(format!(
+                    "{at}: exit code 0 cannot be listed; a Step that exits 0 succeeded"
+                ));
+            } else if code < 0 {
+                diagnostics.push(format!(
+                    "{at}: exit code {code} cannot be listed; an exit code is 1 to 255"
+                ));
+            } else if code > MAX_ALLOWED_EXIT_CODE {
+                diagnostics.push(format!(
+                    "{at}: exit code {code} cannot be listed; a code of 128 or more means a \
+                     signal killed the process (137 is a SIGKILL, 139 a segfault), which is a \
+                     crash, not the Step's verdict"
+                ));
+            }
+        }
+    }
+    if step.is_gate() {
+        diagnostics.push(format!(
+            "{at}: a gate cannot allow its failure; it has no exit code, and a failed gate \
+             fails the Run"
+        ));
+    }
+    if step.deploy {
+        diagnostics.push(format!(
+            "{at}: a `deploy: true` Step cannot allow its failure; a failed deploy must not \
+             leave the Run green"
+        ));
+    }
+    if allow.when.is_some() && step.matrix.is_none() {
+        diagnostics.push(format!(
+            "{at}: `when` chooses which instances of a matrix Step allow their failure, and \
+             this Step has no `matrix`"
+        ));
+    }
 }
 
 /// Validate one step's [`CacheSpec`] (ADR-0065 s1). All diagnostics are
@@ -282,6 +338,81 @@ pub(crate) fn validate_results(step: &StepSpec, diagnostics: &mut Vec<String>) {
     }
 }
 
+/// One template a compiled Step renders when it launches.
+pub(crate) struct Template<'a> {
+    /// The Step a message names: the Step itself, or for a caller's `with:`
+    /// template the invoke Step that wrote it.
+    pub(crate) by: &'a str,
+    /// Where it was written: `image`, `command[0]`, `env[0][1]`, `with.<name>`.
+    pub(crate) field: String,
+    pub(crate) text: &'a str,
+    /// The scope its names resolve in; `None` for a Step written in the
+    /// Pipeline file with no scope.
+    pub(crate) scope: Option<&'a Scope>,
+}
+
+/// The templates written on `t` itself: its image, command, env and
+/// `with:` values, in its own scope.
+pub(crate) fn own_templates(t: &StepSpec) -> Vec<Template<'_>> {
+    let own = |field: String, text| Template {
+        by: t.id.as_str(),
+        field,
+        text,
+        scope: t.scope.as_ref(),
+    };
+    let mut out = vec![own("image".to_string(), t.image.as_str())];
+    out.extend(
+        t.command
+            .iter()
+            .enumerate()
+            .map(|(i, c)| own(format!("command[{i}]"), c.as_str())),
+    );
+    out.extend(
+        t.env
+            .iter()
+            .enumerate()
+            .map(|(i, (_, v))| own(format!("env[{i}][1]"), v.as_str())),
+    );
+    out.extend(
+        t.with
+            .iter()
+            .map(|(k, v)| own(format!("with.{k}"), v.as_str())),
+    );
+    out
+}
+
+/// The templates `t` renders when it launches: its own ([`own_templates`]),
+/// and each caller's `with:` template bound in its scope chain, in the
+/// caller's scope, named by the invoke Step that wrote it.
+pub(crate) fn templates_of(t: &StepSpec) -> Vec<Template<'_>> {
+    let mut out = own_templates(t);
+    // Scope `hop` is that of the Steps the invoke `hop` levels out inlines;
+    // its bindings were written on that invoke Step, in scope `hop + 1`. A
+    // plugin gate is its own invoke Step.
+    let mut invoke = match &t.plugin_gate {
+        Some(_) => Some(t.id.as_str()),
+        None => split_invoke_prefix(&t.id).map(|(p, _)| p),
+    };
+    for s in t.scope.iter().flat_map(Scope::chain) {
+        let (ScopeInputs::Bound(bindings), Some(caller)) = (&s.inputs, s.caller.as_deref()) else {
+            continue;
+        };
+        let by = invoke.unwrap_or(t.id.as_str());
+        for (name, b) in bindings {
+            if let BoundValue::Template(text) = &b.value {
+                out.push(Template {
+                    by,
+                    field: format!("with.{name}"),
+                    text,
+                    scope: Some(caller),
+                });
+            }
+        }
+        invoke = invoke.and_then(|i| split_invoke_prefix(i).map(|(p, _)| p));
+    }
+    out
+}
+
 /// Every `${{ outputs.<step>.<name> }}` read names a Step among the
 /// reader's own `needs` (the only results a Step reads at launch, git-bug
 /// 4c2d1f6), and a read of a Step that declares `results:` must name a
@@ -304,37 +435,14 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
             None => (!s.results.is_empty()).then(|| (s.id.as_str(), s.results.clone())),
         })
         .collect();
-    // `with:` templates already checked, by the invoke Step that wrote them:
+    // A `with:` template already checked, by the invoke Step that wrote it:
     // every Step a library inlines carries its invocation's bindings.
-    let mut bindings_seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut seen: BTreeSet<(&str, String, &str)> = BTreeSet::new();
     for t in &ir.steps {
-        // The templates written on `t`, with the `outputs` view they read
-        // through (`None`: Step ids as written) and the Step a diagnostic
-        // names.
-        let mut written: Vec<(&str, Option<&BTreeMap<String, OutputSource>>, &str)> =
-            interpolatable_strings(t)
-                .into_iter()
-                .map(|text| (text, t.scope.as_ref().map(|s| &s.outputs), t.id.as_str()))
-                .collect();
-        // An invoke's `with:` templates are kept as input bindings and render
-        // in the invoke Step's scope: when a plugin gate is reached, and when
-        // a library Step launches. A diagnostic names the invoke Step: the
-        // gate itself, or the prefix of the library Step's id.
-        if let Some(scope) = &t.scope {
-            if let (ScopeInputs::Bound(bindings), Some(caller)) = (&scope.inputs, &scope.caller) {
-                let invoke = match &t.plugin_gate {
-                    Some(_) => t.id.as_str(),
-                    None => split_invoke_prefix(&t.id).map_or(t.id.as_str(), |(p, _)| p),
-                };
-                for b in bindings.values() {
-                    if let BoundValue::Template(text) = &b.value {
-                        if bindings_seen.insert((invoke, text.as_str())) {
-                            written.push((text.as_str(), Some(&caller.outputs), invoke));
-                        }
-                    }
-                }
-            }
-        }
+        let written = templates_of(t)
+            .into_iter()
+            .filter(|w| seen.insert((w.by, w.field.clone(), w.text)))
+            .map(|w| (w.text, w.scope.map(|s| &s.outputs), w.by));
         for (text, view, reader) in written {
             for i in cel::scan_interpolations(text).0 {
                 let Ok(reads) = cel::reads(text[i.inner].trim()) else {
@@ -385,7 +493,7 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                                 diagnostics.push(format!(
                                     "step `{reader}`: reads `outputs.{name}.{field}`, but \
                                      `{name}` is a matrix Step, so `outputs.{name}` is a list \
-                                     of its instances, each `{{matrix, results}}`; read \
+                                     of its instances, each `{{matrix, results, status}}`; read \
                                      `outputs.{name}.map(i, i.results.{field})`"
                                 ));
                                 continue;

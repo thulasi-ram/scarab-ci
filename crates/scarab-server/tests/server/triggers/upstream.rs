@@ -182,6 +182,7 @@ async fn the_same_upstream_event_twice_starts_one_run() {
         sha: SHA.into(),
         actor: String::new(),
         chain: vec!["ci".into()],
+        allowed_failures: Vec::new(),
     };
     assert_eq!(w.start(&event).await.len(), 1);
     assert!(w.start(&event).await.is_empty(), "already started");
@@ -326,6 +327,7 @@ steps:
         sha: SHA.into(),
         actor: String::new(),
         chain: vec!["ci".into()],
+        allowed_failures: Vec::new(),
     };
     let older = w
         .start(&event("0190a1b2-c3d4-7e5f-8a9b-000000000001"))
@@ -484,4 +486,255 @@ async fn a_recorded_trigger_is_fork_code_unless_it_says_otherwise() {
         "no upstream Run id"
     );
     assert!(fork(upstream("loop-a")).await, "a cycle");
+}
+
+#[tokio::test]
+async fn a_follow_up_event_lists_the_upstream_allowed_failures() {
+    // `lint` fails with an allowed exit code: `ci` succeeds, and its
+    // followers see the step in `event.allowed_failures`.
+    const CI_LINT: &str = r#"
+on:
+  push: {}
+steps:
+  - id: lint
+    image: busybox
+    command: ["true"]
+    allow_failure: { exit_codes: [1] }
+"#;
+    const CLEAN: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "size(event.allowed_failures) == 0" }
+steps:
+  - { id: ship, image: busybox, command: ["true"] }
+"#;
+    const NOISY: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "'lint' in event.allowed_failures" }
+steps:
+  - { id: report, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", CI_LINT),
+        (".scarab/clean.yaml", CLEAN),
+        (".scarab/noisy.yaml", NOISY),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], failed()).await;
+    assert_eq!(
+        w.db.run_status(&runs[0]).await.unwrap(),
+        Some(RunStatus::Succeeded),
+        "an allowed failure does not fail the Run"
+    );
+
+    assert_eq!(w.drain().await, 1);
+    assert!(
+        w.runs_of("clean").await.is_empty(),
+        "size(event.allowed_failures) == 0 is false"
+    );
+    assert_eq!(w.runs_of("noisy").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_follow_up_event_lists_the_allowed_failures_of_the_generation_it_follows() {
+    // `lint` fails with an allowed exit code, and before the follow-ups are
+    // drained a Rerun of `lint` succeeds. The first ending is old news; the
+    // second one's event lists no allowed failure, since `lint` passed.
+    const CI_LINT: &str = r#"
+on:
+  push: {}
+steps:
+  - id: lint
+    image: busybox
+    command: ["true"]
+    allow_failure: { exit_codes: [1] }
+"#;
+    const CLEAN: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "size(event.allowed_failures) == 0" }
+steps:
+  - { id: ship, image: busybox, command: ["true"] }
+"#;
+    const NOISY: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "'lint' in event.allowed_failures" }
+steps:
+  - { id: report, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", CI_LINT),
+        (".scarab/clean.yaml", CLEAN),
+        (".scarab/noisy.yaml", NOISY),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], failed()).await;
+    scarab_engine::rerun_step(
+        &w.db,
+        &w.clock,
+        &runs[0],
+        &scarab_engine::StepId("lint".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    w.finish(&runs[0], ExecState::Succeeded).await;
+    assert_eq!(
+        w.db.run_status(&runs[0]).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+
+    w.drain().await;
+    assert!(
+        w.runs_of("noisy").await.is_empty(),
+        "the allowed failure belongs to the reopened generation"
+    );
+    assert_eq!(w.runs_of("clean").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_follow_up_event_lists_at_most_the_first_hundred_allowed_failures() {
+    // 101 steps fail with an allowed exit code. The event carries the first
+    // 100 ids in step id order: `s100` is cut.
+    let mut ci = String::from("on:\n  push: {}\nsteps:\n");
+    for i in 0..=scarab_forge::ALLOWED_FAILURES_MAX {
+        ci.push_str(&format!(
+            "  - {{ id: s{i:03}, image: busybox, command: [\"true\"], allow_failure: {{ exit_codes: [1] }} }}\n"
+        ));
+    }
+    const ALL: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "size(event.allowed_failures) == 100" }
+steps:
+  - { id: count, image: busybox, command: ["true"] }
+"#;
+    const FIRST: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "'s099' in event.allowed_failures" }
+steps:
+  - { id: first, image: busybox, command: ["true"] }
+"#;
+    const CUT: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "'s100' in event.allowed_failures" }
+steps:
+  - { id: cut, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", ci.as_str()),
+        (".scarab/all.yaml", ALL),
+        (".scarab/first.yaml", FIRST),
+        (".scarab/cut.yaml", CUT),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    for _ in 0..=scarab_forge::ALLOWED_FAILURES_MAX {
+        w.exec.script_outcome(failed());
+    }
+    let sched = Scheduler::new(&w.db, &w.clock, &w.exec, "sched");
+    for _ in 0..200 {
+        sched.tick(&runs[0]).await.unwrap();
+        if w.db
+            .run_status(&runs[0])
+            .await
+            .unwrap()
+            .unwrap()
+            .is_terminal()
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        w.db.run_status(&runs[0]).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+
+    assert_eq!(w.drain().await, 2);
+    assert_eq!(w.runs_of("all").await.len(), 1, "the list holds 100 ids");
+    assert_eq!(w.runs_of("first").await.len(), 1);
+    assert!(w.runs_of("cut").await.is_empty(), "s100 is past the cap");
+}
+
+#[tokio::test]
+async fn a_retry_that_reopens_the_run_before_its_steps_are_read_starts_no_follow_up() {
+    // The follow-up checks the Run's generation, then reads its allowed
+    // failures. A Retry of `lint` lands between the two: the read sees `lint`
+    // re-armed and no allowed failure, so an event of the old generation
+    // would start `clean`. The generation is checked again after the read.
+    const CI_LINT: &str = r#"
+on:
+  push: {}
+steps:
+  - id: lint
+    image: busybox
+    command: ["true"]
+    allow_failure: { exit_codes: [1] }
+"#;
+    const CLEAN: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "size(event.allowed_failures) == 0" }
+steps:
+  - { id: ship, image: busybox, command: ["true"] }
+"#;
+    let forge = FakeForge::new()
+        .with_file(".scarab/ci.yaml", CI_LINT)
+        .with_file(".scarab/clean.yaml", CLEAN);
+    let db = std::sync::Arc::new(InMemoryDb::new());
+    let clock = std::sync::Arc::new(FakeClock::new(1_000));
+    let exec = FakeExecutor::new();
+    let run = trigger_runs_from_event(
+        &forge,
+        &*db,
+        &*clock,
+        AdmissionPorts::governance(None),
+        &push(),
+    )
+    .await
+    .unwrap()
+    .runs
+    .pop()
+    .expect("the push starts ci");
+    exec.script_outcome(failed());
+    let sched = Scheduler::new(&*db, &*clock, &exec, "sched");
+    for _ in 0..10 {
+        sched.tick(&run).await.unwrap();
+        if db.run_status(&run).await.unwrap().unwrap().is_terminal() {
+            break;
+        }
+    }
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+
+    let (d, c, r) = (db.clone(), clock.clone(), run.clone());
+    db.interleave_before_next(
+        "steps_of_run",
+        Box::new(move || {
+            Box::pin(async move {
+                scarab_engine::retry_step(
+                    &*d,
+                    &*c,
+                    &r,
+                    &scarab_engine::StepId("lint".into()),
+                    None,
+                )
+                .await
+                .unwrap();
+            })
+        }),
+    );
+    let started = drain_followups(
+        &forge,
+        &*db,
+        &*clock,
+        AdmissionPorts::governance(None),
+        "followups",
+        32,
+        30_000,
+    )
+    .await
+    .unwrap();
+    assert!(!db.interleave_armed(), "the Retry ran before the read");
+    assert_eq!(started, 0, "the ending the Retry reopened starts nothing");
 }

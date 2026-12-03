@@ -551,6 +551,7 @@ fn launch_env(
             params: &BTreeMap::new(),
             declared: &[],
             results: &results,
+            statuses: &Default::default(),
             event: event.as_object().unwrap(),
         },
     )

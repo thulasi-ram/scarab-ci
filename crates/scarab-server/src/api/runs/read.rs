@@ -221,7 +221,8 @@ pub struct RunSummaryDto {
     /// its Steps, is marked `deploy: true`. Independent of `environment`.
     pub deploy: bool,
     /// The run's **waiting gates** (git-bug `c489346`): gate steps that are
-    /// `Pending`, reached (every need `Succeeded`) and have an open Attempt —
+    /// `Pending`, reached (every need `Succeeded` or an allowed failure) and
+    /// have an open Attempt —
     /// the engine's "waiting gate". Since a waiting gate holds only its
     /// dependents, a Run with one can still be `running` while
     /// independent steps run, so this — not `status == suspended` — is what
@@ -245,11 +246,20 @@ pub struct RunSummaryDto {
     /// `failed_step` included. Absent when `failed_step` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_steps_count: Option<u32>,
+    /// How many of the run's steps are allowed failures: failed with an
+    /// exit code their `allow_failure` lists, so the run does not fail.
+    /// Omitted when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub allowed_failures: u32,
     /// For a `suspended` Run, the gate it is held at: of its waiting gates,
     /// the one whose wait opened first. A Run is suspended only on gates, so
     /// this is absent only for a Run that is not suspended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<WaitingForDto>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The gate a suspended Run is held at ([`RunSummaryDto::waiting_for`]).
@@ -363,6 +373,7 @@ impl From<scarab_engine::RunSummary> for RunSummaryDto {
             replaced_by: s.replaced_by.map(|r| r.0),
             failed_steps_count: s.failed_step.as_ref().map(|_| s.failed_steps),
             failed_step: s.failed_step.map(|f| f.0),
+            allowed_failures: s.allowed_failures,
             waiting_for: None,
         }
     }
@@ -378,6 +389,11 @@ pub struct StepStatusDto {
     /// needs a `%2F` that a proxy may rewrite.
     pub key: String,
     pub status: String,
+    /// A `failed` step whose failure its author allowed: its last attempt
+    /// exited with a code its `allow_failure` lists, so the step does not
+    /// fail the Run. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed_failure: bool,
     pub attempts: usize,
     /// Per-attempt detail — the rerun/retry history in append order.
     /// `attempts` is the count; this is the list, so the UI can show retries (a
@@ -500,6 +516,12 @@ pub struct AttemptDto {
     /// while it was still running and its Pod was torn down) from a genuine
     /// success — so the UI never renders an abandoned attempt green.
     pub outcome: String,
+    /// The exit code of a failed attempt, when the executor reported one.
+    /// `null` for an attempt that did not fail, for a failure with no exit
+    /// code (a timeout, a lost Pod), and on attempts recorded before it was
+    /// stored. Omitted when null.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 /// When each attempt of one run ended, read from the run's event log. The
@@ -593,6 +615,7 @@ fn attempt_dto(a: &scarab_engine::Attempt, finished_at: Option<i64>) -> AttemptD
         // The durable read (storage boundary) already resolved back-compat, so
         // `a.outcome` is authoritative here.
         outcome: a.outcome.as_str().to_string(),
+        exit_code: a.exit_code,
     }
 }
 
@@ -797,10 +820,12 @@ pub(crate) async fn get_run(
             .iter()
             .map(|a| attempt_dto(a, attempt_ends.finished_at(&s.step.0, a)))
             .collect();
+        let allowed_failure = s.is_allowed_failure();
         step_dtos.push(StepStatusDto {
             key: s.key.unwrap_or_else(|| s.step.0.clone()),
             id: s.step.0,
             status: step_status_name(s.status).to_string(),
+            allowed_failure,
             attempts: s.attempts.len(),
             attempt_list,
             needs: s.needs.into_iter().map(|n| n.0).collect(),

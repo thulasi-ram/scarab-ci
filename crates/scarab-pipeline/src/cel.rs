@@ -453,6 +453,8 @@ pub(crate) struct Read {
     pub first: Option<String>,
     /// The member selected from `first`, when that is a constant too.
     pub second: Option<String>,
+    /// The member selected from `second`, when that is a constant too.
+    pub third: Option<String>,
 }
 
 /// Every read of a variable in `expr`, by the CEL parser (ADR-0076). A
@@ -526,10 +528,12 @@ fn read_walk(e: &IdedExpr, out: &mut Vec<Read>) {
             Expr::Ident(name) => {
                 let first = keys[0].clone();
                 let second = first.as_ref().and(keys.get(1).cloned().flatten());
+                let third = second.as_ref().and(keys.get(2).cloned().flatten());
                 out.push(Read {
                     var: name.trim_start_matches('.').to_string(),
                     first,
                     second,
+                    third,
                 });
             }
             _ => read_walk(cur, out),
@@ -544,6 +548,7 @@ fn read_walk(e: &IdedExpr, out: &mut Vec<Read>) {
             var: name.trim_start_matches('.').to_string(),
             first: None,
             second: None,
+            third: None,
         }),
         // A selection is always a chain, handled above.
         Expr::Select(_) => {}

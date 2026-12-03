@@ -40,6 +40,8 @@ async fn serve(
             } else {
                 AttemptOutcome::Running
             },
+            exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

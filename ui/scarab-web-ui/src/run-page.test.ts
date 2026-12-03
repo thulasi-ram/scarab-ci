@@ -4,10 +4,14 @@
 import { describe, expect, it } from "vitest";
 import {
   aboutDuration,
+  allowedFailuresText,
+  allowedTryOf,
+  failedSteps,
   clampRunUrl,
   columnNodeWidth,
   compactDuration,
   defaultSelection,
+  isAllowedFailure,
   tryLine,
   failureWords,
   fitBand,
@@ -23,7 +27,9 @@ import {
   statusGlyph,
   stepDisplayName,
   stepName,
+  statusWord,
   tryStatusWords,
+  versionStatus,
 } from "./run-page";
 
 describe("parseMatrixId", () => {
@@ -117,6 +123,18 @@ describe("rootFailures", () => {
   it("counts a need the run does not list as passed", () => {
     expect(rootFailures([{ id: "x", status: "failed", needs: ["gone"] }])).toEqual(["x"]);
   });
+
+  // Regression: the allowed failure was named the root and hid the step that
+  // failed the Run.
+  it("never names an allowed failure, and counts it as passed for the steps after it", () => {
+    const steps = [
+      { id: "clone", status: "succeeded", needs: [] },
+      { id: "lint", status: "failed", allowed_failure: true, needs: ["clone"] },
+      { id: "test", status: "failed", needs: ["lint"] },
+    ];
+    expect(rootFailures(steps)).toEqual(["test"]);
+    expect(rootFailures(steps.slice(0, 2))).toEqual([]);
+  });
 });
 
 describe("runSummary", () => {
@@ -144,6 +162,17 @@ describe("runSummary", () => {
     expect(s.failed).toBe(2);
     expect(s.roots).toEqual(["a"]);
   });
+
+  it("counts allowed failures apart from the failures that fail the Run", () => {
+    const s = runSummary(
+      [
+        { id: "lint", status: "failed", allowed_failure: true },
+        { id: "test", status: "succeeded", needs: ["lint"] },
+      ],
+      {},
+    );
+    expect(s).toMatchObject({ failed: 0, allowed: 1, roots: [] });
+  });
 });
 
 describe("defaultSelection", () => {
@@ -160,6 +189,17 @@ describe("defaultSelection", () => {
 
   it("then the first root failure", () => {
     expect(defaultSelection({ steps, gates: [], held: ["lint"] })).toBe("build");
+  });
+
+  it("then the first allowed failure", () => {
+    const green = [
+      { id: "clone", status: "succeeded", needs: [] },
+      { id: "lint", status: "failed", allowed_failure: true, needs: ["clone"] },
+      { id: "test", status: "succeeded", needs: ["lint"] },
+    ];
+    expect(defaultSelection({ steps: green, gates: [], held: [] })).toBe("lint");
+    const red = [...green.slice(0, 2), { id: "test", status: "failed", needs: ["lint"] }];
+    expect(defaultSelection({ steps: red, gates: [], held: [] })).toBe("test");
   });
 
   it("then a step an infra condition holds back, then the first running step", () => {
@@ -469,5 +509,81 @@ describe("aboutDuration", () => {
     expect(aboutDuration(40_000)).toBe("about 40s");
     expect(aboutDuration(65_000)).toBe("about 1m");
     expect(aboutDuration(2 * 3_600_000)).toBe("about 2h");
+  });
+});
+
+describe("allowed failures", () => {
+  const now = 1_000_000;
+  it("says a failure was allowed in the row, the node and the step header", () => {
+    expect(statusWord("failed", true)).toBe("Failed (allowed)");
+    expect(statusWord("failed")).toBe("Failed");
+    expect(statusWord("succeeded", true)).toBe("Passed");
+    expect(nodeMeta({ status: "failed", tries: 1, durationMs: 126_000, allowedFailure: true }, now)).toEqual({
+      text: "failed (allowed) · 2m06s",
+      tone: "failed",
+    });
+    expect(
+      nodeMeta({ status: "failed", tries: 2, failedTries: 2, durationMs: 121_000, allowedFailure: true }, now).text,
+    ).toBe("failed (allowed) 2 of 2 tries · 2m01s");
+    expect(
+      tryStatusWords({ outcome: "failed", failure: "step", startedAt: 0, finishedAt: 126_000 }, now, null, true),
+    ).toEqual({ text: "✕ Failed (allowed) after 2m06s: step error", tone: "failed" });
+  });
+  it("is a failed step with the mark", () => {
+    expect(isAllowedFailure({ status: "failed", allowed_failure: true })).toBe(true);
+    expect(isAllowedFailure({ status: "failed", allowed_failure: false })).toBe(false);
+    expect(isAllowedFailure({ status: "failed" })).toBe(false);
+    expect(isAllowedFailure({ status: "succeeded", allowed_failure: true })).toBe(false);
+  });
+  it("words the count, and says nothing for none", () => {
+    expect(allowedFailuresText(0)).toBe("");
+    expect(allowedFailuresText(1)).toBe("1 allowed failure");
+    expect(allowedFailuresText(3)).toBe("3 allowed failures");
+    expect(allowedFailuresText(0, true)).toBe("");
+    expect(allowedFailuresText(1, true)).toBe("1 allowed");
+    expect(allowedFailuresText(3, true)).toBe("3 allowed");
+  });
+});
+
+// Regression: an older version whose only failure was allowed showed the
+// badge "failed".
+describe("versionStatus", () => {
+  const st = (status: string, allowed_failure = false) => ({ id: status, status, allowed_failure });
+  it("ignores allowed failures", () => {
+    expect(versionStatus([st("succeeded"), st("failed", true), st("skipped")], "running")).toBe("succeeded");
+    expect(versionStatus([st("failed", true), st("failed")], "running")).toBe("failed");
+  });
+  it("then cancelled, then superseded, else the fallback", () => {
+    expect(versionStatus([st("dead_lettered")], "x")).toBe("failed");
+    expect(versionStatus([st("cancelled"), st("superseded")], "x")).toBe("cancelled");
+    expect(versionStatus([st("succeeded"), st("superseded")], "x")).toBe("superseded");
+    expect(versionStatus([st("succeeded"), st("running")], "x")).toBe("x");
+    expect(versionStatus([], "x")).toBe("x");
+  });
+});
+
+// Regression: the List view's "Failed N" counted allowed failures on a green
+// Run.
+describe("failedSteps", () => {
+  it("keeps only the failures that fail the Run", () => {
+    const steps = [
+      { id: "lint", status: "failed", allowedFailure: true },
+      { id: "test", status: "failed", allowedFailure: false },
+      { id: "build", status: "failed" },
+      { id: "clone", status: "succeeded" },
+    ];
+    expect(failedSteps(steps).map((s) => s.id)).toEqual(["test", "build"]);
+    expect(failedSteps([{ id: "lint", status: "failed", allowedFailure: true }])).toEqual([]);
+  });
+});
+
+// Regression: the step header read the mark from the live step, so an older
+// version whose step ran again later lost "(allowed)".
+describe("allowedTryOf", () => {
+  it("is the last try in the version in view, only for an allowed failure there", () => {
+    expect(allowedTryOf({ status: "failed", allowed_failure: true, lastTry: "a1" })).toBe("a1");
+    expect(allowedTryOf({ status: "running", allowed_failure: true, lastTry: "a2" })).toBeNull();
+    expect(allowedTryOf({ status: "failed", allowed_failure: false, lastTry: "a1" })).toBeNull();
+    expect(allowedTryOf({ status: "failed", allowed_failure: true })).toBeNull();
   });
 });

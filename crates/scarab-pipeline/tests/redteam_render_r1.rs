@@ -67,6 +67,7 @@ fn launch(
             params: &params,
             declared: &[],
             results: &results,
+            statuses: &Default::default(),
             event: &serde_json::Map::new(),
         },
     )

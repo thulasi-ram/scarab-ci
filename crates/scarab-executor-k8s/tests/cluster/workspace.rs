@@ -46,6 +46,8 @@ async fn workspace_flows_from_a_to_b_through_the_cas() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -78,6 +80,7 @@ async fn workspace_flows_from_a_to_b_through_the_cas() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     async fn settle(exec: &K8sExecutor, h: &ExecHandle) -> ExecState {
         poll_to_terminal(exec, h, 90)
@@ -261,6 +264,8 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -297,6 +302,7 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -448,6 +454,8 @@ async fn a_missing_input_snapshot_fails_the_attempt_instead_of_hanging() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![StepId("produce".into())],
         gate_kind: None,
@@ -482,6 +490,7 @@ async fn a_missing_input_snapshot_fails_the_attempt_instead_of_hanging() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     let h = exec.launch(&step, &spec).await.expect("launch");
@@ -545,6 +554,8 @@ async fn a_step_with_inputs_is_refused_when_no_workspace_service_is_configured()
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![StepId("produce".into())],
         gate_kind: None,
@@ -577,6 +588,7 @@ async fn a_step_with_inputs_is_refused_when_no_workspace_service_is_configured()
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let pods: kube::Api<k8s_openapi::api::core::v1::Pod> = kube::Api::namespaced(
         kube_client().await,
@@ -660,6 +672,8 @@ async fn declared_outputs_publish_only_those_paths_through_the_cas() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -692,6 +706,7 @@ async fn declared_outputs_publish_only_those_paths_through_the_cas() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     // Producer writes a publishable dir AND junk; it declares only `dist`.
@@ -816,6 +831,8 @@ async fn fanin_collision_summary_survives_the_termination_log_as_uid_65532() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
@@ -848,6 +865,7 @@ async fn fanin_collision_summary_survives_the_termination_log_as_uid_65532() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     async fn settle(exec: &K8sExecutor, h: &ExecHandle) -> ExecState {
         poll_to_terminal(exec, h, 90)

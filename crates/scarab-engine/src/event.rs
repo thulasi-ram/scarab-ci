@@ -69,6 +69,16 @@ pub enum EventPayload {
         /// appended before the field existed must still deserialize.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<String>,
+        /// The process's exit code, when it exited non-zero and the backend
+        /// reported it. Absent on events written before the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// The step ended an allowed failure (ADR-0088): `Failed`, and not
+        /// failing the Run. A field, not a new variant or status, because an
+        /// older replica decodes the log strictly and ignores a field it does
+        /// not know.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allowed_failure: bool,
     },
     /// A single approval was recorded against a `manual` gate by the named
     /// principal (ADR-0037). Append-only, accumulating — the run stays suspended
@@ -421,8 +431,12 @@ mod tests {
                 attempt,
                 failure,
                 cause,
+                exit_code,
+                allowed_failure,
             } => {
                 assert_eq!(step, StepId("build".into()));
+                assert_eq!(exit_code, None);
+                assert!(!allowed_failure);
                 assert_eq!(attempt, AttemptId("a1".into()));
                 assert_eq!(
                     failure,
@@ -448,10 +462,49 @@ mod tests {
                 never_started: false,
             }),
             cause: Some("cold tier refused: connection refused".into()),
+            exit_code: None,
+            allowed_failure: false,
         };
         let json = serde_json::to_string(&payload).unwrap();
         let back: EventPayload = serde_json::from_str(&json).unwrap();
         assert_eq!(back, payload);
+    }
+
+    /// An allowed failure rides `AttemptFinished` as two additive
+    /// fields. They round-trip, and they are absent from the JSON when unset,
+    /// so a log written by this server for an ordinary failure is byte for
+    /// byte what an older one wrote.
+    #[test]
+    fn attempt_finished_allowed_failure_is_additive() {
+        let allowed = EventPayload::AttemptFinished {
+            step: StepId("lint".into()),
+            attempt: AttemptId("a1".into()),
+            failure: Some(FailureKind::Step),
+            cause: None,
+            exit_code: Some(1),
+            allowed_failure: true,
+        };
+        let json = serde_json::to_value(&allowed).unwrap();
+        assert_eq!(json["AttemptFinished"]["exit_code"], 1);
+        assert_eq!(json["AttemptFinished"]["allowed_failure"], true);
+        assert_eq!(
+            serde_json::from_value::<EventPayload>(json.clone()).unwrap(),
+            allowed
+        );
+
+        let plain = EventPayload::AttemptFinished {
+            step: StepId("lint".into()),
+            attempt: AttemptId("a1".into()),
+            failure: Some(FailureKind::Step),
+            cause: None,
+            exit_code: None,
+            allowed_failure: false,
+        };
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json["AttemptFinished"].get("exit_code").is_none());
+        assert!(plain_json["AttemptFinished"]
+            .get("allowed_failure")
+            .is_none());
     }
 
     /// ADR-0074 removed the Deployment record, but events it journalled stay

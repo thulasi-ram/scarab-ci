@@ -87,7 +87,7 @@ import {
   type Placed,
   type Replaced,
 } from "../run-row";
-import { statusWord } from "../run-page";
+import { allowedFailuresText, statusWord } from "../run-page";
 import { OriginLine, RowStatus, RowTitle, SkeletonRow, StatusMark } from "../components/RunRow";
 import RunNumber from "../components/RunNumber";
 import Icon from "../components/Icon";
@@ -1429,6 +1429,7 @@ function RunListRow(props: {
         when={`${relTime(r().created_at)} · ${absTime(r().created_at)}`}
         duration={durationLabel(r(), props.now)}
         live={isLive(r().status)}
+        allowed={allowedFailuresText(r().allowed_failures ?? 0, true)}
       />
     </div>
   );

@@ -3,7 +3,9 @@
 // copper edge signals "in motion"). Terminal-state mapping:
 // dead_lettered (the operator signal) and cancelled render with the danger
 // style; suspended (waiting on a gate) renders as in-motion. Unknown statuses
-// fall back to skipped.
+// fall back to skipped. A Run that succeeded with allowed failures keeps the
+// green badge with a dashed copper edge (`allowedFailures`); a solid copper
+// edge would read as running.
 import Pill, { type PillTone } from "./Pill";
 
 const TONE_OF: Record<string, PillTone> = {
@@ -18,9 +20,9 @@ const TONE_OF: Record<string, PillTone> = {
   superseded: "muted",
 };
 
-export default function StatusBadge(props: { status: string }) {
+export default function StatusBadge(props: { status: string; allowedFailures?: boolean }) {
   return (
-    <Pill tone={TONE_OF[props.status] ?? "muted"} look="solid">
+    <Pill tone={TONE_OF[props.status] ?? "muted"} look="solid" class={props.allowedFailures ? "pill-allowed" : undefined}>
       {props.status}
     </Pill>
   );

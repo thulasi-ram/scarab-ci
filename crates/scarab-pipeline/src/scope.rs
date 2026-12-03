@@ -64,6 +64,12 @@ pub struct Scope {
     /// `inputs` are the Run's launch parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<Box<Scope>>,
+    /// What `run.steps.<name>` is in a library scope, for each name its
+    /// templates read: the compiled id of that Step of the library. A scope
+    /// whose `inputs` are the Run's reads Step ids as compiled
+    /// ([`status_step`](Self::status_step)).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_steps: BTreeMap<String, String>,
 }
 
 /// What `inputs` means in a [`Scope`].
@@ -190,6 +196,17 @@ impl Scope {
             outputs: BTreeMap::new(),
             matrix: BTreeMap::new(),
             caller: None,
+            run_steps: BTreeMap::new(),
+        }
+    }
+
+    /// The compiled id of the Step that `run.steps.<name>` names in this
+    /// scope: `name` itself when `inputs` are the Run's, else the library
+    /// Step it was mapped to. `None` when the scope cannot read it.
+    pub fn status_step<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        match &self.inputs {
+            ScopeInputs::Run => Some(name),
+            ScopeInputs::Bound(_) => self.run_steps.get(name).map(String::as_str),
         }
     }
 
@@ -211,6 +228,26 @@ impl Scope {
         }
         cur
     }
+}
+
+/// What a read of the template root `run` names: the Step id in
+/// `run.steps.<id>.status`, the only value `run` has, or why the read is not
+/// of that form. `None` for a read of any other root.
+pub(crate) fn status_read(r: &cel::Read) -> Option<Result<&str, String>> {
+    if r.var != "run" {
+        return None;
+    }
+    Some(
+        match (r.first.as_deref(), r.second.as_deref(), r.third.as_deref()) {
+            (Some("steps"), Some(id), Some("status")) => Ok(id),
+            _ => Err(
+                "reads `run` in a form the compiler cannot resolve; `run` holds only each \
+                      Step's status, read as `run.steps.<id>.status` or \
+                      `run.steps[\"<id>\"].status`"
+                    .to_string(),
+            ),
+        },
+    )
 }
 
 /// Where a value a template reads comes from, as the command boundary sees

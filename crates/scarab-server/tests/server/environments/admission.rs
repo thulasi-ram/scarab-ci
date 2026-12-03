@@ -853,6 +853,7 @@ fn secret_step() -> (StepRun, StepSpec) {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     (step, spec)
 }

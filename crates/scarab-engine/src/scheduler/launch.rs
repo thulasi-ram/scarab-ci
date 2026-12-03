@@ -2,6 +2,7 @@
 //! executor, polling it, and recording what it reached.
 
 use super::cancel::cancel_attempt_intent;
+use super::steps::AttemptFailure;
 use super::*;
 
 impl<'a> Scheduler<'a> {
@@ -223,6 +224,8 @@ impl<'a> Scheduler<'a> {
                 failure: None,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
+                exit_code: None,
+                allowed_failure: false,
             }],
             needs: Vec::new(),
             gate_kind: None,
@@ -355,9 +358,15 @@ impl<'a> Scheduler<'a> {
                             // needs (None). `workspace_inputs` resolves the same
                             // way as the skip-signature, so the materialized
                             // workspace and the signature always agree (ADR-0007).
+                            // An allowed failure passes its own inputs
+                            // through.
                             let explicit_inputs = self.db.step_inputs(&run, &step).await?;
-                            let consumed: &[StepId] =
-                                explicit_inputs.as_deref().unwrap_or(&me.needs);
+                            let through = super::pass_through(self.db, &run, &all).await?;
+                            let consumed = crate::inputs::consumed_steps(
+                                &me.needs,
+                                explicit_inputs.as_deref(),
+                                &through,
+                            );
                             let mut output_of = HashMap::new();
                             for s in &all {
                                 if let Some(o) = self.db.step_output(&run, &s.step).await? {
@@ -368,6 +377,7 @@ impl<'a> Scheduler<'a> {
                                 &me.needs,
                                 explicit_inputs.as_deref(),
                                 &output_of,
+                                &through,
                             );
                             // The steps behind those roots, in root order —
                             // stamped so settle resolves a collision sample
@@ -379,6 +389,7 @@ impl<'a> Scheduler<'a> {
                                 &me.needs,
                                 explicit_inputs.as_deref(),
                                 &output_of,
+                                &through,
                             );
                             if !input_steps.is_empty() {
                                 self.db
@@ -397,9 +408,14 @@ impl<'a> Scheduler<'a> {
                             // (the `${{ outputs.* }}` interpolation sources),
                             // resolved at this launch instant. Recorded, not
                             // inferred: after a mid-run restart the run is a
-                            // patchwork of attempt generations.
-                            let mut upstream: Vec<&StepId> =
-                                consumed.iter().chain(me.needs.iter()).collect();
+                            // patchwork of attempt generations. An allowed
+                            // failure gives this attempt nothing, so it is
+                            // left out; the steps it passed through are in.
+                            let mut upstream: Vec<&StepId> = consumed
+                                .iter()
+                                .chain(me.needs.iter())
+                                .filter(|s| !through.contains(s))
+                                .collect();
                             upstream.sort_by(|a, b| a.0.cmp(&b.0));
                             upstream.dedup();
                             let mut consumed_attempts = BTreeMap::new();
@@ -449,8 +465,7 @@ impl<'a> Scheduler<'a> {
                                 &step,
                                 &attempt,
                                 StepStatus::Failed,
-                                Some(FailureKind::Config),
-                                Some(reason),
+                                Some(AttemptFailure::new(FailureKind::Config, Some(reason))),
                             )
                             .await?;
                             self.db.mark_dispatched(msg.id).await?;
@@ -472,6 +487,8 @@ impl<'a> Scheduler<'a> {
                             failure: None,
                             failure_detail: None,
                             outcome: AttemptOutcome::Running,
+                            exit_code: None,
+                            allowed_failure: false,
                         }],
                         needs: Vec::new(),
                         gate_kind: None,
@@ -495,8 +512,7 @@ impl<'a> Scheduler<'a> {
                                 &step,
                                 &attempt,
                                 StepStatus::Failed,
-                                Some(FailureKind::Config),
-                                Some(reason),
+                                Some(AttemptFailure::new(FailureKind::Config, Some(reason))),
                             )
                             .await?;
                             self.db.mark_dispatched(msg.id).await?;
@@ -586,7 +602,11 @@ impl<'a> Scheduler<'a> {
                     self.succeed_step(&run, &step, &attempt).await?;
                     self.db.mark_dispatched(msg.id).await?;
                 }
-                ExecState::Failed { class, cause, .. } => {
+                ExecState::Failed {
+                    class,
+                    cause,
+                    exit_code,
+                } => {
                     // A failed attempt's artifacts are evidence — often THE
                     // evidence (the test report of the failure a retry
                     // recovered from). Harvest them too (ADR-0056), marked
@@ -638,7 +658,11 @@ impl<'a> Scheduler<'a> {
                         FailureClass::Config => FailureKind::Config,
                         FailureClass::MissingInputs => FailureKind::MissingInputs,
                     };
-                    self.settle_failed_attempt(&run, &step, &attempt, kind, cause)
+                    let failure = AttemptFailure {
+                        exit_code,
+                        ..AttemptFailure::new(kind, cause)
+                    };
+                    self.settle_failed_attempt(&run, &step, &attempt, failure)
                         .await?;
                     self.db.mark_dispatched(msg.id).await?;
                 }
@@ -647,8 +671,13 @@ impl<'a> Scheduler<'a> {
                 // (assertion-gated retry on a NEW fence, budget consumed).
                 // No artifact harvest: the backend object is gone.
                 ExecState::Lost => {
-                    self.settle_failed_attempt(&run, &step, &attempt, FailureKind::Lost, None)
-                        .await?;
+                    self.settle_failed_attempt(
+                        &run,
+                        &step,
+                        &attempt,
+                        AttemptFailure::new(FailureKind::Lost, None),
+                    )
+                    .await?;
                     self.db.mark_dispatched(msg.id).await?;
                 }
                 // Not terminal yet: leave the intent claimed; the lease expires
@@ -709,8 +738,13 @@ impl<'a> Scheduler<'a> {
                     };
                     if let Some((kind, cause)) = verdict {
                         let _ = self.executor.cancel(&handle).await;
-                        self.settle_failed_attempt(&run, &step, &attempt, kind, cause)
-                            .await?;
+                        self.settle_failed_attempt(
+                            &run,
+                            &step,
+                            &attempt,
+                            AttemptFailure::new(kind, cause),
+                        )
+                        .await?;
                         self.db.mark_dispatched(msg.id).await?;
                     }
                 }
@@ -811,7 +845,15 @@ impl<'a> Scheduler<'a> {
                         Err(_) => return,
                     }
                 }
-                crate::workspace_input_steps(&me.needs, explicit_inputs.as_deref(), &output_of)
+                let Ok(through) = super::pass_through(self.db, run, &all).await else {
+                    return;
+                };
+                crate::workspace_input_steps(
+                    &me.needs,
+                    explicit_inputs.as_deref(),
+                    &output_of,
+                    &through,
+                )
             }
             Err(_) => return,
         };

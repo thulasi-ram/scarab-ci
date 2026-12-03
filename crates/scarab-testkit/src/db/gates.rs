@@ -326,13 +326,21 @@ impl InMemoryState {
         {
             return Ok(Some(open.clone()));
         }
-        let n = rec.attempts.iter().map(attempt_number).max().unwrap_or(0) + 1;
+        let n = rec
+            .attempts
+            .iter()
+            .filter_map(attempt_number)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let attempt = Attempt {
             id: AttemptId(format!("a{n}")),
             started_at: Timestamp(started_at.0.min(at.0)),
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
+            allowed_failure: false,
         };
         rec.attempts.push(attempt.clone());
         self.events.push(EventKind {

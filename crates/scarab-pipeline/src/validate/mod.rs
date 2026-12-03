@@ -4,6 +4,7 @@
 pub(crate) mod checks;
 pub(crate) mod interface;
 pub(crate) mod lint;
+pub(crate) mod status_reads;
 
 use crate::ir::{
     retired_build, scarab_sets_env, templated_env_name_ok, upstream_follows, PipelineIr,
@@ -15,10 +16,12 @@ use crate::step::{
     MAX_STEP_TIMEOUT_SECS,
 };
 use crate::validate::checks::{
-    validate_cache, validate_output_reads, validate_results, validate_secrets,
+    validate_allow_failure, validate_cache, validate_output_reads, validate_results,
+    validate_secrets,
 };
 use crate::validate::interface::{is_dns_label, validate_ready_probe};
 use crate::validate::lint::{command_values, script_templates, Severity};
+use crate::validate::status_reads::{refuse_status_in_guards, validate_status_reads};
 use crate::{cel, cron, event_reads, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -579,6 +582,7 @@ pub(crate) fn validate_with(
         }
         // Declared results (ADR-0070 §7) and the fields ADR-0074 removed.
         validate_results(step, &mut diagnostics);
+        validate_allow_failure(step, &mut diagnostics);
         // Dangling needs.
         for need in &step.needs.0 {
             if !ids.contains(need.as_str()) {
@@ -806,6 +810,10 @@ pub(crate) fn validate_with(
 
     // `${{ outputs.<step>.<name> }}` reads against declared `results:`.
     validate_output_reads(ir, &mut diagnostics);
+    // `${{ run.steps.<id>.status }}` reads an upstream Step, and no `when:`
+    // reads `run`.
+    validate_status_reads(ir, &mut diagnostics);
+    refuse_status_in_guards(ir, &mut diagnostics);
 
     // A `${{ … }}` in a shell script whose value the check refuses there.
     diagnostics.extend(

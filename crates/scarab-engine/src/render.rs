@@ -6,7 +6,69 @@
 use std::collections::BTreeMap;
 
 use crate::ports::Db;
-use crate::{DbError, RunId, StepId, StepSpec};
+use crate::{DbError, RunId, StepId, StepRun, StepSpec, StepStatus};
+
+/// `run.steps.<id>.status` for every Step upstream of `step` through
+/// `needs` (ADR-0088): `succeeded`, `failed` for an allowed failure, or
+/// `skipped`. Any other status is left out, so reading it fails the render.
+///
+/// `skipped` cannot be reached today. Admission starts a Step only when every
+/// direct need is `Succeeded` or an allowed failure, and each of those
+/// started under the same rule. A Rerun re-arms the Steps behind the Step it
+/// reruns; the one Step it re-arms without the Steps behind it, a Fork Run
+/// approval gate, holds every Step behind it until it Succeeds again
+/// (`GateHolds::fork_hold`). The arm stays so that a later join rule that
+/// starts a Step behind a Skipped one renders it instead of failing.
+fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepStatuses {
+    let by_id: std::collections::HashMap<&StepId, &StepRun> =
+        steps.iter().map(|s| (&s.step, s)).collect();
+    let mut out = scarab_pipeline::StepStatuses::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<&StepId> = by_id
+        .get(step)
+        .map(|s| s.needs.iter().collect())
+        .unwrap_or_default();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(up) = by_id.get(id) else { continue };
+        let status = match up.status {
+            StepStatus::Succeeded => "succeeded",
+            StepStatus::Skipped => "skipped",
+            StepStatus::Failed if up.is_allowed_failure() => "failed",
+            _ => continue,
+        };
+        out.insert(id.0.clone(), status.to_string());
+        stack.extend(up.needs.iter());
+    }
+    out
+}
+
+/// The results of `needs` a template may read: none of an allowed failure,
+/// which publishes none, so `${{ outputs.<id>.<name> }}` of an allowed
+/// failure fails the render instead of reading what an earlier Attempt left.
+async fn needs_results(
+    db: &dyn Db,
+    run: &RunId,
+    needs: &[StepId],
+    steps: &[StepRun],
+) -> Result<scarab_pipeline::Results, DbError> {
+    let mut results: scarab_pipeline::Results = BTreeMap::new();
+    for need in needs {
+        if steps
+            .iter()
+            .any(|s| &s.step == need && s.is_allowed_failure())
+        {
+            continue;
+        }
+        let r = db.step_results(run, need).await?;
+        if !r.is_empty() {
+            results.insert(need.0.clone(), r);
+        }
+    }
+    Ok(results)
+}
 
 /// `spec` with its image, command and env rendered for `step` of `run`, and
 /// its `SCARAB_PARAM_*` variables added: `Ok(Ok(spec))`. `Ok(Err(reason))`
@@ -66,21 +128,17 @@ pub async fn render_launch_spec(
         || spec.command.iter().any(|c| c.contains("${{"))
         || spec.env.iter().any(|(_, v)| v.contains("${{"));
     let mut results: scarab_pipeline::Results = BTreeMap::new();
+    let mut statuses = scarab_pipeline::StepStatuses::new();
     // A Step with no template and no scope reads no result: skip the reads.
     if has_template || spec.scope.is_some() {
-        let needs = db
-            .steps_of_run(run)
-            .await?
-            .into_iter()
+        let steps = db.steps_of_run(run).await?;
+        let needs = steps
+            .iter()
             .find(|s| &s.step == step)
-            .map(|s| s.needs)
+            .map(|s| s.needs.clone())
             .unwrap_or_default();
-        for need in &needs {
-            let r = db.step_results(run, need).await?;
-            if !r.is_empty() {
-                results.insert(need.0.clone(), r);
-            }
-        }
+        results = needs_results(db, run, &needs, &steps).await?;
+        statuses = upstream_statuses(step, &steps);
     }
     let rendered = scarab_pipeline::render(
         scarab_pipeline::Templates {
@@ -94,6 +152,7 @@ pub async fn render_launch_spec(
             params: &params,
             declared: &declared,
             results: &results,
+            statuses: &statuses,
             event: &event,
         },
     );
@@ -139,9 +198,10 @@ pub(crate) fn ir_step<'a>(
 /// The inputs of plugin gate `step` of `run` (ADR-0076 §7), rendered once
 /// when the gate is reached by the one renderer
 /// ([`scarab_pipeline::render_inputs`]) with the Run's stored facts: its
-/// launch parameters, its `event` values and the results of the gate's
-/// `needs`. `Ok(Err(reason))` when they do not render, which fails the
-/// gate; `Err` is the store failing.
+/// launch parameters, its `event` values, the results of the gate's
+/// `needs` and the status of each Step upstream of it. `Ok(Err(reason))`
+/// when they do not render, which fails the gate; `Err` is the store
+/// failing.
 pub async fn render_gate_inputs(
     db: &dyn Db,
     run: &RunId,
@@ -165,15 +225,11 @@ pub async fn render_gate_inputs(
     };
     let params = db.run_params(run).await?;
     let event = db.run_event_facts(run).await?;
-    let mut results: scarab_pipeline::Results = BTreeMap::new();
-    for need in needs {
-        let r = db.step_results(run, need).await?;
-        if !r.is_empty() {
-            results.insert(need.0.clone(), r);
-        }
-    }
+    let steps = db.steps_of_run(run).await?;
+    let results = needs_results(db, run, needs, &steps).await?;
+    let statuses = upstream_statuses(step, &steps);
     Ok(
-        scarab_pipeline::render_inputs(&scope, &params, &results, &event)
+        scarab_pipeline::render_inputs(&scope, &params, &results, &statuses, &event)
             .map(|inputs| serde_json::Value::Object(inputs.into_iter().collect())),
     )
 }
@@ -234,4 +290,54 @@ async fn retired_build_at_launch(
         "{answer}\nThis Run was created before the `build` step kind was removed, so its \
          retries and reruns fail the same way; start a new Run once the Pipeline is changed."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Attempt, AttemptId, AttemptOutcome, RunId, StepId, StepRun, StepStatus, Timestamp,
+    };
+
+    fn step(id: &str, status: StepStatus, needs: &[&str], allowed: bool) -> StepRun {
+        StepRun {
+            run: RunId("r".into()),
+            step: StepId(id.into()),
+            status,
+            attempts: vec![Attempt {
+                id: AttemptId("a1".into()),
+                started_at: Timestamp(0),
+                failure: None,
+                failure_detail: None,
+                outcome: AttemptOutcome::Failed,
+                exit_code: None,
+                allowed_failure: allowed,
+            }],
+            needs: needs.iter().map(|n| StepId((*n).into())).collect(),
+            gate_kind: None,
+            key: None,
+        }
+    }
+
+    /// A Step upstream can be `succeeded`, an allowed failure (`failed`), or
+    /// `skipped` (its `when:` was false). Anything else is left out.
+    #[test]
+    fn upstream_statuses_name_succeeded_failed_and_skipped() {
+        let steps = vec![
+            step("clone", StepStatus::Succeeded, &[], false),
+            step("docs", StepStatus::Skipped, &["clone"], false),
+            step("lint", StepStatus::Failed, &["clone"], true),
+            step("other", StepStatus::Failed, &[], false),
+            step("report", StepStatus::Pending, &["docs", "lint"], false),
+        ];
+        let got = super::upstream_statuses(&StepId("report".into()), &steps);
+        let want: scarab_pipeline::StepStatuses = [
+            ("clone", "succeeded"),
+            ("docs", "skipped"),
+            ("lint", "failed"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(got, want);
+    }
 }
