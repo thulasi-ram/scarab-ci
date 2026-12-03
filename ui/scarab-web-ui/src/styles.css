@@ -1861,7 +1861,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .runrow:hover { background: color-mix(in srgb, var(--emerald) 8%, transparent); }
 .runrow.refused { cursor: default; }
-.runrow.refused:hover { background: none; }
 .runrow > .rr-mark, .runrow > .rr-num { margin-top: 1px; }
 
 /* A day: `Today  9 runs · 3 failed or refused`. */
@@ -1980,6 +1979,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   position: fixed; z-index: 40; max-width: 320px; padding: 7px 10px; pointer-events: none;
   background: var(--emerald-elevated); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: var(--t-body); color: var(--soft-white); overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .rr-card[hidden] { display: none; }
 .rr-card-mono { font: var(--t-mono); }
@@ -2002,11 +2002,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .runrow.child .rr-title { color: var(--sage); }
 
 /* A refused trigger's reason, one line under the row: what, then the fix. */
-.rr-reason { grid-column: 3 / 5; display: flex; gap: 6px; align-items: baseline; margin-top: 4px; font: var(--t-body); color: var(--soft-white); min-width: 0; }
-.rr-reason > svg { color: var(--danger); align-self: center; flex: none; }
-/* A message may hold a YAML snippet to paste: keep its lines. */
-.rr-reason .what { white-space: pre-wrap; overflow-wrap: anywhere; }
-.rr-reason .fix { color: var(--sage); }
 
 /* Above a phone a row is two lines across the whole grid. Row 1: the mark,
    #N, line 1 and the status word; row 2: line 2 and the time. Each row
@@ -2024,8 +2019,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .runrow:not(.rr-skel) > .rr-right > .rr-word { grid-column: 4; grid-row: 1; justify-self: end; }
   .runrow:not(.rr-skel) > .rr-right > .rr-allowed { grid-column: 4; grid-row: 1; justify-self: end; }
   .runrow:not(.rr-skel) > .rr-right > .rr-time { grid-column: 4; grid-row: 2; justify-self: end; }
-  /* The reason keeps 4px under line 2 across the 8px row gap. */
-  .runrow:not(.rr-skel) > .rr-reason { margin-top: -4px; }
   /* A replaced Run: the rule left of its two lines spans both rows and the
      gap between them; the lines start 22px in, and line 2 still stops at
      the x of the rows above. */
@@ -2055,7 +2048,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .rr-day { padding-left: 16px; padding-right: 16px; }
   .rr-num { display: none; }
   .rr-right { grid-column: 2; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 4px; }
-  .rr-reason { grid-column: 2; }
   .rr-l1 { flex-direction: column; align-items: stretch; gap: 0; }
   .rr-slash, .rr-pcut { display: none; }
   .rr-pfull { display: block; color: var(--muted-sage); overflow: hidden; text-overflow: ellipsis; }

@@ -235,6 +235,14 @@ export type DetailPart = { t: "text"; text: string } | { t: "mono"; text: string
  *  as one line (its accessible description). */
 export type StatusDetail = { parts: DetailPart[]; text: string; tone: "failed" | "waiting" | "replaced" };
 
+/** A refused trigger's card: why it was refused, then each fix, then the
+ *  other errors, one to a line. A message may hold a YAML snippet to paste,
+ *  so its own lines are kept. */
+export function refusalDetail(what: string, fixes: string[], others: string[]): StatusDetail {
+  const lines = [what, ...fixes, ...others];
+  return detail("failed", { t: "text", text: lines.join("\n") });
+}
+
 /** The right column's one word (`tone` is the status whose ink it takes),
  *  and its hover card's detail when there is one. */
 export type RowStatusView = { word: string; tone: string; detail: StatusDetail | null };
