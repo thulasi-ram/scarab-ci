@@ -45,7 +45,7 @@ policy_struct! {
         pub uses_environment_authority: bool,
         pub origin: Capped<Origin, MAX_ORIGIN>,
         /// The Step's `allow_failure`: the exit codes with which its failure
-        /// does not fail the Run (ADR-0088). Absent when the Step has none
+        /// does not fail the Run. Absent when the Step has none
         /// and from inputs recorded before it existed, so a rule reads it as
         /// `has(step.allow_failure)`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
