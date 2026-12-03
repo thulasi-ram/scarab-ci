@@ -20,12 +20,22 @@ pub(crate) fn matrix_status_read(read: &str, name: &str) -> String {
 }
 
 /// Why `run.steps.<name>.status` is refused when `name` is an invoke
-/// Step's id. `read` begins the message.
-pub(crate) fn invoke_status_read(read: &str, name: &str) -> String {
-    format!(
-        "{read}, but `{name}` is an invoke step, which has no status of its own; read the \
-         status of one of the Steps it inlines"
-    )
+/// Step's id. `read` begins the message. A Step of the Pipeline file can
+/// read one of the Steps the invoke inlines, by its compiled id; a library
+/// Step reads only its own library's Steps, so `in_library` leaves that out.
+pub(crate) fn invoke_status_read(read: &str, name: &str, in_library: bool) -> String {
+    let what = format!("{read}, but `{name}` is an invoke step, which has no status of its own");
+    if in_library {
+        format!(
+            "{what}; a library reads the status of its own Steps only, not of the Steps an \
+             invoke inlines"
+        )
+    } else {
+        format!(
+            "{what}; read the status of one of the Steps it inlines, such as \
+             `run.steps[\"{name}/<step>\"].status`"
+        )
+    }
 }
 
 /// One template a compiled Step renders, for [`validate_status_reads`].
@@ -191,7 +201,7 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                             if under('[') {
                                 matrix_status_read(&read, name)
                             } else if under('/') {
-                                invoke_status_read(&read, name)
+                                invoke_status_read(&read, name, false)
                             } else {
                                 format!("{read}, which is not a Step of this Pipeline")
                             },

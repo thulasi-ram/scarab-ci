@@ -459,7 +459,7 @@ fn status_view(
                 let own = |s: &&StepSpec| s.invoke.as_deref().is_none_or(is_plugin_invoke);
                 if let Some(s) = siblings.iter().find(|s| s.id == name) {
                     if !own(&s) {
-                        diagnostics.push(invoke_status_read(&read, name));
+                        diagnostics.push(invoke_status_read(&read, name, true));
                         continue;
                     }
                     if s.matrix.is_some() {

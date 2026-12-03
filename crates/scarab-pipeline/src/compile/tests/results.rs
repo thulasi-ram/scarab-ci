@@ -501,6 +501,25 @@ fn an_invoke_step_has_no_status_of_its_own() {
         env_of(step_by_id(&ir, "after"), json!({ "app/x": "succeeded" })).unwrap(),
         ["succeeded"]
     );
+    // In a library the inlined Steps are not its own, so the message does
+    // not point at them.
+    let l = libs(&[
+        (".scarab/lib/a.yaml", "steps: [{ id: x, image: busybox }]"),
+        (
+            ".scarab/lib/outer.yaml",
+            "steps:\n  - { id: app, invoke: file:.scarab/lib/a.yaml }\n  - { id: after, image: busybox, needs: [app], env: [[S, '${{ run.steps.app.status }}']] }\n",
+        ),
+    ]);
+    let e = errors_with(
+        "steps: [{ id: o, invoke: file:.scarab/lib/outer.yaml }]\n",
+        &l,
+    );
+    assert!(
+        e.iter().any(|d| d.contains("`app` is an invoke step")
+            && d.contains("a library reads the status of its own Steps only")
+            && !d.contains("Steps it inlines")),
+        "{e:?}"
+    );
 }
 
 #[test]
