@@ -508,11 +508,12 @@ fn run_status_str(s: RunStatus) -> &'static str {
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed
 /// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and its
-/// latest attempt by number carries the mark).
+/// latest attempt by number carries the mark). An id that is not `a<N>` sorts
+/// last instead of failing the whole query (it would fail the runs list).
 const STEP_IS_ALLOWED_FAILURE: &str = "(s.status = 'failed' AND COALESCE((
     SELECT l.allowed_failure FROM attempts l
     WHERE l.run_id = s.run_id AND l.step_id = s.step_id
-    ORDER BY CAST(substring(l.attempt_id FROM 2) AS INTEGER) DESC
+    ORDER BY CASE WHEN l.attempt_id ~ '^a[0-9]+$' THEN CAST(substring(l.attempt_id FROM 2) AS INTEGER) END DESC NULLS LAST, l.started_at DESC
     LIMIT 1), false))";
 
 /// Map a `runs` row (as selected by the two `list_runs*` queries) into a
@@ -898,7 +899,7 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
                AND a.attempt_id = (
                    SELECT l.attempt_id FROM attempts l
                    WHERE l.run_id = m.run_id AND l.step_id = m.step_id
-                   ORDER BY CAST(substring(l.attempt_id FROM 2) AS INTEGER) DESC
+                   ORDER BY CASE WHEN l.attempt_id ~ '^a[0-9]+$' THEN CAST(substring(l.attempt_id FROM 2) AS INTEGER) END DESC NULLS LAST, l.started_at DESC
                    LIMIT 1)
          )
          SELECT count(*) FROM moved",
