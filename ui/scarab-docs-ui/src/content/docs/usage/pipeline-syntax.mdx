@@ -1673,6 +1673,10 @@ a step whose files and results no later step needs.
 - a [`deploy: true`](#deploys-deploy-true) step, so that a failed deploy never posts green;
 - an `invoke:` step.
 
+In a pipeline marked `deploy: true` as a whole, only its steps marked `deploy: true` are refused;
+its other steps may set `allow_failure`. To refuse more, write a
+[`step.admit` policy](/scarab-ci/usage/policies/).
+
 A library's own steps may set it, and it is kept when the library is inlined into your pipeline.
 
 ### Matrix legs
