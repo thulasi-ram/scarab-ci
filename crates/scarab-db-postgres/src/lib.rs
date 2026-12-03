@@ -519,6 +519,8 @@ fn run_status_str(s: RunStatus) -> &'static str {
 /// - `failed_step`, `failed_steps`: for a `failed` or `dead_lettered` run,
 ///   its `failed` steps that are not allowed failures, the first by the
 ///   time its row last changed (its move to `failed`), then by id.
+/// - `allowed_failures`: for any run, how many of its steps are allowed
+///   failures.
 /// - `environment_approval_gates`: for a `suspended` run an Environment
 ///   governs, the `manual` gates of its stored IR not marked `false` and not
 ///   Fork Run approval gates (an `origin` link of that kind, ADR-0086 §9), as
@@ -535,7 +537,7 @@ fn run_summaries_sql(page: &str) -> String {
                 r.trigger_title,
                 r.deploy_environment, r.is_deploy_run,
                 CASE WHEN r.status = 'cancelled' THEN r.superseded_by END AS replaced_by_run,
-                f.failed_step, f.failed_steps,
+                f.failed_step, f.failed_steps, a.allowed_failures,
                 CASE WHEN r.status = 'suspended' AND r.deploy_environment IS NOT NULL
                           AND jsonb_typeof(r.ir->'steps') = 'array'
                      THEN ARRAY(SELECT s->>'id' FROM jsonb_array_elements(r.ir->'steps') s
@@ -555,6 +557,11 @@ fn run_summaries_sql(page: &str) -> String {
              WHERE r.status IN ('failed', 'dead_lettered')
                AND s.run_id = r.id AND s.status = 'failed' AND NOT s.allowed_failure
          ) f ON true
+         LEFT JOIN LATERAL (
+             SELECT count(*) AS allowed_failures
+             FROM step_runs s
+             WHERE s.run_id = r.id AND s.status = 'failed' AND s.allowed_failure
+         ) a ON true
          ORDER BY r.created_at DESC, r.id DESC"
     )
 }
@@ -589,6 +596,10 @@ fn run_summary_from_row(r: sqlx::postgres::PgRow) -> Result<RunSummary, DbError>
         failed_step: r.get::<Option<String>, _>("failed_step").map(StepId),
         failed_steps: r
             .get::<i64, _>("failed_steps")
+            .try_into()
+            .unwrap_or(u32::MAX),
+        allowed_failures: r
+            .get::<i64, _>("allowed_failures")
             .try_into()
             .unwrap_or(u32::MAX),
         environment_approval_gates: r

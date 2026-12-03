@@ -13,7 +13,7 @@ use tower::ServiceExt;
 
 use scarab_engine::ports::{ExecState, FailureClass};
 use scarab_engine::stores::*;
-use scarab_engine::{RunId, Scheduler};
+use scarab_engine::Scheduler;
 use scarab_forge::{Event, RepoRef, StatusState};
 use scarab_server::{drain_forge_statuses, router, trigger_run_from_event, AppState, LogService};
 use scarab_testkit::{FakeClock, FakeExecutor, FakeForge, InMemoryDb, InMemoryObjectStore};
@@ -47,15 +47,10 @@ fn push() -> Event {
     }
 }
 
-async fn get_run(app: &axum::Router, run: &RunId) -> serde_json::Value {
+async fn get_json(app: &axum::Router, path: &str) -> serde_json::Value {
     let resp = app
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/v1/runs/{}", run.0))
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -104,7 +99,7 @@ async fn an_allowed_failure_reads_back_failed_and_marked_in_a_succeeded_run() {
         db.clone(),
     ));
     let app = router(AppState::new(db.clone(), clock.clone(), logs));
-    let body = get_run(&app, &run).await;
+    let body = get_json(&app, &format!("/v1/runs/{}", run.0)).await;
     assert_eq!(body["status"], "succeeded", "{body:#}");
     let step = |id: &str| {
         body["steps"]
@@ -124,10 +119,23 @@ async fn an_allowed_failure_reads_back_failed_and_marked_in_a_succeeded_run() {
     assert_eq!(attempts[0]["failure"], "step");
     let test = step("test");
     assert_eq!(test["status"], "succeeded", "the step after it ran");
-    assert_eq!(test["allowed_failure"], false);
-    assert_eq!(step("clone")["allowed_failure"], false);
+    // Omitted when false.
+    assert!(test.get("allowed_failure").is_none());
+    assert!(step("clone").get("allowed_failure").is_none());
     // A succeeded attempt has no exit code.
-    assert!(test["attempt_list"][0]["exit_code"].is_null());
+    assert!(test["attempt_list"][0].get("exit_code").is_none());
+
+    // The runs list counts it.
+    let list = get_json(&app, "/v1/runs").await;
+    let row = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run.0.as_str())
+        .unwrap_or_else(|| panic!("run not listed: {list:#}"))
+        .clone();
+    assert_eq!(row["status"], "succeeded");
+    assert_eq!(row["allowed_failures"], 1);
 
     // The commit status is success, with the count.
     drain_forge_statuses(

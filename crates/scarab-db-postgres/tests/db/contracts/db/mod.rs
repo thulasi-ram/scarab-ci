@@ -359,6 +359,17 @@ async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
     assert!(batched[&run]
         .iter()
         .any(|s| s.step == lint && s.allowed_failure));
+    let listed = |rows: Vec<scarab_engine::RunSummary>| {
+        rows.into_iter()
+            .find(|r| r.run == run)
+            .unwrap()
+            .allowed_failures
+    };
+    assert_eq!(
+        listed(db.list_runs(50).await.unwrap()),
+        1,
+        "the runs list counts allowed failures only"
+    );
 
     // Re-armed (a Retry or a Rerun moves it back to Pending): the mark goes.
     db.commit_step_transition(
@@ -376,6 +387,7 @@ async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
     let steps = db.steps_of_run(&run).await.unwrap();
     assert!(!steps.iter().any(|s| s.allowed_failure));
     assert!(db.allowed_failures_of_run(&run).await.unwrap().is_empty());
+    assert_eq!(listed(db.list_runs(50).await.unwrap()), 0);
 }
 
 contract_test!(allowed_failure_mark, allowed_failure_mark_and_exit_code);

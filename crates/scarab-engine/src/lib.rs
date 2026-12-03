@@ -252,6 +252,10 @@ pub struct RunSummary {
     pub failed_step: Option<StepId>,
     #[serde(default)]
     pub failed_steps: u32,
+    /// How many of the run's steps are allowed failures (ADR-0088), in any
+    /// status: a running run can already have one.
+    #[serde(default)]
+    pub allowed_failures: u32,
     /// For a `Suspended` run that an Environment governs, its `manual` gates
     /// that are Environment approval gates (ADR-0078 §1), from the stored IR.
     /// Empty for any other run.

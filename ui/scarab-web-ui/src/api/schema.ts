@@ -3235,9 +3235,9 @@ export interface components {
              * @description The exit code of a failed attempt, when the executor reported one.
              *     `null` for an attempt that did not fail, for a failure with no exit
              *     code (a timeout, a lost Pod), and on attempts recorded before it was
-             *     stored.
+             *     stored. Omitted when null.
              */
-            exit_code: number | null;
+            exit_code?: number | null;
             /**
              * @description `true` if this attempt ended in a classified failure. A later attempt may
              *     still have succeeded — that divergence is exactly the retry story worth
@@ -6453,6 +6453,13 @@ export interface components {
         RunSummaryDto: {
             /** @description The **Actor** login — who caused the trigger (UI labels it "author"). */
             actor?: string | null;
+            /**
+             * Format: int32
+             * @description How many of the run's steps are allowed failures: failed with an
+             *     exit code their `allow_failure` lists, so the run does not fail.
+             *     Omitted when none.
+             */
+            allowed_failures?: number;
             /** Format: int64 */
             created_at: number;
             /**
@@ -7025,9 +7032,9 @@ export interface components {
             /**
              * @description A `failed` step whose failure its author allowed: its last attempt
              *     exited with a code its `allow_failure` lists, so the step does not
-             *     fail the Run. `false` for every other step.
+             *     fail the Run. Omitted when false.
              */
-            allowed_failure: boolean;
+            allowed_failure?: boolean;
             /**
              * Format: int64
              * @description A waiting Environment approval gate whose approvals are in: when the

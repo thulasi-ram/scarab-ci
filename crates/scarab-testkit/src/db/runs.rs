@@ -634,6 +634,13 @@ impl InMemoryState {
                 .flatten(),
             failed_step: failed.first().map(|(_, step)| step.clone()),
             failed_steps: failed.len() as u32,
+            allowed_failures: self
+                .steps
+                .iter()
+                .filter(|((r, _), rec)| {
+                    r == run && rec.status == Some(StepStatus::Failed) && rec.allowed_failure
+                })
+                .count() as u32,
             environment_approval_gates,
         }
     }

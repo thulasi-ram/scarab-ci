@@ -245,11 +245,20 @@ pub struct RunSummaryDto {
     /// `failed_step` included. Absent when `failed_step` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_steps_count: Option<u32>,
+    /// How many of the run's steps are allowed failures: failed with an
+    /// exit code their `allow_failure` lists, so the run does not fail.
+    /// Omitted when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub allowed_failures: u32,
     /// For a `suspended` Run, the gate it is held at: of its waiting gates,
     /// the one whose wait opened first. A Run is suspended only on gates, so
     /// this is absent only for a Run that is not suspended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<WaitingForDto>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The gate a suspended Run is held at ([`RunSummaryDto::waiting_for`]).
@@ -363,6 +372,7 @@ impl From<scarab_engine::RunSummary> for RunSummaryDto {
             replaced_by: s.replaced_by.map(|r| r.0),
             failed_steps_count: s.failed_step.as_ref().map(|_| s.failed_steps),
             failed_step: s.failed_step.map(|f| f.0),
+            allowed_failures: s.allowed_failures,
             waiting_for: None,
         }
     }
@@ -380,7 +390,8 @@ pub struct StepStatusDto {
     pub status: String,
     /// A `failed` step whose failure its author allowed: its last attempt
     /// exited with a code its `allow_failure` lists, so the step does not
-    /// fail the Run. `false` for every other step.
+    /// fail the Run. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allowed_failure: bool,
     pub attempts: usize,
     /// Per-attempt detail — the rerun/retry history in append order.
@@ -507,8 +518,8 @@ pub struct AttemptDto {
     /// The exit code of a failed attempt, when the executor reported one.
     /// `null` for an attempt that did not fail, for a failure with no exit
     /// code (a timeout, a lost Pod), and on attempts recorded before it was
-    /// stored.
-    #[schema(required = true)]
+    /// stored. Omitted when null.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
 }
 
