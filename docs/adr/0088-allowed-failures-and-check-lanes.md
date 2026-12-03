@@ -28,7 +28,7 @@ attacked by a reviewer before deciding (session of 2026-12-03).
 ```yaml
 - id: lint
   allow_failure:
-    exit_codes: [1]        # or `any`: 1 to 127
+    exit_codes: [1]        # or `any`: 1 to 125
 ```
 
 An **Allowed failure** (CONTEXT.md) is a Step that failed with an exit code its
@@ -36,37 +36,53 @@ author listed. It stays `Failed` on record and in every view, with a mark that
 says the failure was allowed. The Run's status ignores it: a Run whose only
 failures are allowed settles `Succeeded`.
 
+The mark is recorded on the Attempt that ended the Step, not on the Step. A
+Step is an allowed failure when it is `Failed` and its latest Attempt carries
+the mark. Every new Attempt starts without it, so a Retry or Rerun clears it,
+and an Attempt written by a server that does not know the mark is never
+allowed.
+
 1. **Only the step's own verdict can be allowed.** The engine decides after the
    `retry:` budget is spent, and only for failure class `Step` with an exit code
-   in the list. `exit_codes` is required. `any` means 1 to 127. A code of 128
-   or more is a compile error, because those are signal deaths (a SIGKILL from
-   a node is 137, a segfault 139): a scanner that crashed must not look like a
-   scanner that reported findings. A timeout, an infra, config or
+   in the list. `exit_codes` is required. `any` means 1 to 125. A shell exits
+   126 when the command is not executable and 127 when it is not found, so the
+   step's check never ran; they are allowed only when listed by number. A code
+   of 128 or more is a compile error, because those are signal deaths (a
+   SIGKILL from a node is 137, a segfault 139): a scanner that crashed must not
+   look like a scanner that reported findings. A timeout, an infra, config or
    missing-input failure, a cancellation, a Gate and a policy refusal always
    fail the Run.
 2. **The steps after it run, and the allowed failure is a no-op for the
    workspace.** They receive the Workspace Snapshots it was given, in its
    place in their input order, never anything it wrote. It publishes no
-   Results, so `${{ outputs.<it>.<name> }}` fails the reading step fast, as a
-   Config failure. A step that needed the allowed failure's data fails loudly
-   instead of running on nothing.
+   Results, so `${{ outputs.<id>.<name> }}` fails the reading step fast, as a
+   Config failure. A step that needed the allowed failure's data fails at
+   launch instead of running on nothing.
 3. **A step can read an upstream step's status** with
-   `${{ run.steps.<id>.status }}`, which renders `succeeded` or `failed`. Only
-   steps upstream of the reader (through `needs`) are readable, because only
-   they are settled when the reader launches; reading any other step is a
-   compile error. A library step reads only its own library's steps, as with
-   `outputs`. It is a template value, not a `when:` condition: step guards are
-   still decided when the Run is created.
+   `${{ run.steps.<id>.status }}`, which renders `succeeded`, `failed` or
+   `skipped` (the step did not run). Only steps upstream of the reader
+   (through `needs`) are readable, because only they are settled when the
+   reader launches; reading any other step is a compile error. A library step
+   reads only its own library's steps, as with `outputs`. `run` may appear
+   exactly where `outputs` may, under the same rules: it is a value from
+   outside the Pipeline, so it reaches a command only through `env:`, and a
+   library input of type `choice`, `boolean` or `number` bound to it is
+   checked as that type. It is a template value, not a `when:` condition: step
+   guards are still decided when the Run is created.
 4. **Matrix legs.** `allow_failure.when` is a CEL predicate over the matrix
    dimensions, decided when the matrix expands, as `exclude:` is. Without a
-   matrix it is refused.
+   matrix it is refused. A library step that reads a matrix step's instances
+   as a list (`${{ outputs.<step> }}`) finds a `status` key, `succeeded` or
+   `failed`, on each entry, so an allowed-failed leg can be told from one that
+   published no Results.
 5. **Where it is refused.** On a Gate (it has no exit code, and a failed Gate
    fails the Run) and on a `deploy: true` step (a failed deploy must not post
    green). It is allowed on steps that use Environment authority, since the
    most common case is a notify step that reads a secret. A library's
    `allow_failure` is honoured as written: the library already controls the
    step's command and could exit 0.
-6. **Policy.** `step.admit` receives the step's `allow_failure`, so an org can
+6. **Policy.** `step.admit` receives the step's `allow_failure`, with
+   `exit_codes` listing every allowed code (1 to 125 for `any`), so an org can
    refuse it, for example on Runs of `main`.
 7. **What the outside sees.** The forge commit status is `success` (the
    commit-status API has no neutral state) with the description
@@ -126,7 +142,12 @@ statuses on top without new rules for dependents.
 
 - Settlement, the dead-letter scan and the "unneeded gate" check count a
   failure only when it is not allowed.
-- An attempt records its exit code, so an allowed failure can be audited.
-- The template scope gains a `run` root. A scope written by a newer server is
-  refused by an older one (`deny_unknown_fields`), so a step launched by an
-  old replica during a rolling upgrade can fail to render.
+- An Attempt records its exit code and the mark, so an allowed failure can be
+  audited.
+- An older server cannot read the stored pipeline of a Run whose pipeline
+  uses `allow_failure`, nor a template scope that holds `run`
+  (`deny_unknown_fields`). During a rolling upgrade an old replica refuses the
+  steps of such a Run where it must read them (a `step.admit` Policy, an
+  Environment with approvers, a scope that holds `run`), and elsewhere it
+  ignores `allow_failure`. Either way it fails closed: a failure it settles
+  fails the Run. Finish the upgrade before a pipeline uses `allow_failure`.
