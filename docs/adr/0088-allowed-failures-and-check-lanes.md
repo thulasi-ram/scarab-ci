@@ -40,7 +40,10 @@ The mark is recorded on the Attempt that ended the Step, not on the Step. A
 Step is an allowed failure when it is `Failed` and its latest Attempt carries
 the mark. Every new Attempt starts without it, so a Retry or Rerun clears it,
 and an Attempt written by a server that does not know the mark is never
-allowed.
+allowed. A move to `Failed` clears the mark on the latest Attempt unless the
+same commit sets it, so a Step that fails again without a new Attempt (a
+shared service it `uses:` was not ready) is not allowed. A server that does
+not know the mark does not clear it; see Consequences.
 
 1. **Only the step's own verdict can be allowed.** The engine decides after the
    `retry:` budget is spent, and only for failure class `Step` with an exit code
@@ -149,5 +152,8 @@ statuses on top without new rules for dependents.
   (`deny_unknown_fields`). During a rolling upgrade an old replica refuses the
   steps of such a Run where it must read them (a `step.admit` Policy, an
   Environment with approvers, a scope that holds `run`), and elsewhere it
-  ignores `allow_failure`. Either way it fails closed: a failure it settles
-  fails the Run. Finish the upgrade before a pipeline uses `allow_failure`.
+  ignores `allow_failure`. A failure it settles fails the Run, with one
+  exception: a Step that was an allowed failure, is retried, and is then
+  failed by the old replica without a new Attempt (a shared service it
+  `uses:` was not ready) keeps the earlier mark and reads as allowed. Finish
+  the upgrade before a pipeline uses `allow_failure`.

@@ -23,8 +23,11 @@ release.yml uses that version's section as the GitHub Release text. See
 - **Finish the upgrade before a pipeline uses `allow_failure`.** An older server cannot read the
   stored pipeline of a Run that uses `allow_failure` or `run.steps`. During a rolling upgrade an
   old replica refuses such a Run's steps or ignores `allow_failure`, so a failure it settles fails
-  the Run. The chart's default `strategy: Recreate` stops every old replica first; with
-  `RollingUpdate`, scale to one replica before you upgrade. Migration 0119 runs on start.
+  the Run, with one exception: a retried step that was an allowed failure, and that the old
+  replica fails without starting (a shared service it `uses:` was not ready), keeps the earlier
+  mark and reads as allowed. The chart's default `strategy: Recreate` stops every old replica
+  first; with `RollingUpdate`, scale to one replica before you upgrade. Migration 0119 runs on
+  start.
 
 ### Features
 
