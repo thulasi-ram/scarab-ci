@@ -726,6 +726,9 @@ pub struct GuardCtx {
     /// What the handler adds to the operation's `op.completed` event: what
     /// it did, beyond the status (what a cascade delete deleted).
     pub(crate) completed_detail: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
+    /// The last part of the target the handler named
+    /// ([`name_target`](GuardCtx::name_target)).
+    pub(crate) named: Arc<Mutex<Option<String>>>,
 }
 
 impl GuardCtx {
@@ -735,6 +738,24 @@ impl GuardCtx {
             prepared: None,
             ticket: Arc::new(Mutex::new(Ticket::Unresolved)),
             completed_detail: Arc::default(),
+            named: Arc::default(),
+        }
+    }
+
+    /// Name the last part of the operation's target when the request holds
+    /// it in a form the catalog cannot read: a Policy sent as YAML names
+    /// itself only once parsed. It is added to the summary's target
+    /// (`acme` → `acme/no-forks`) in the step-up and in `op.completed`.
+    pub(crate) fn name_target(&self, last: &str) {
+        *self.named.lock().unwrap() = Some(ops::escape_invisible(last));
+    }
+
+    /// `base`, the target the catalog read from the request, with what the
+    /// handler named after it.
+    pub(crate) fn target(&self, base: &str) -> String {
+        match &*self.named.lock().unwrap() {
+            Some(last) => format!("{base}/{last}"),
+            None => base.to_string(),
         }
     }
 
@@ -770,6 +791,7 @@ impl GuardCtx {
             return Ok(());
         };
         let mut summary = p.summary.clone();
+        summary.target = self.target(&summary.target);
         if !loosenings.is_empty() {
             summary.changes = loosenings;
         }
@@ -789,6 +811,7 @@ impl GuardCtx {
             return Ok(());
         };
         let mut summary = p.summary.clone();
+        summary.target = self.target(&summary.target);
         let at = summary.changes.len().min(1);
         summary
             .changes

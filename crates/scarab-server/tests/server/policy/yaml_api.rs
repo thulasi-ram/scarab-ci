@@ -13,6 +13,8 @@
 //!   `*`; it drops a leading byte order mark;
 //! - `…/policies/import/plan` sorts a file's documents into new, unchanged,
 //!   changed and error, and an exported file plans as unchanged;
+//! - a step-up for a grant made from YAML names the Policy and the plugins
+//!   it lets run;
 //! - on Postgres, YAML an older server left stale is neither shown nor
 //!   counted as the stored text.
 
@@ -639,6 +641,122 @@ async fn an_exported_yaml_file_plans_as_unchanged_and_a_partial_import_can_be_re
     }
     let org = PolicyScope::Org { org: "acme".into() };
     assert_eq!(policies.list(&org).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_grant_from_yaml_needs_a_step_up_that_names_the_policy_and_its_plugins() {
+    let (h, policies) = with_policies();
+    let (s, mut soft) = admin(&h).await;
+    let web = "/v1/orgs/acme/projects/web/policies";
+    let org = PolicyScope::Org { org: "acme".into() };
+    let project = PolicyScope::Project {
+        org: "acme".into(),
+        project: "web".into(),
+    };
+
+    // No `mode:` line is enforce, so this grants, at the org and at a
+    // Project; the target names the Policy, which only the YAML holds.
+    for (uri, target) in [(ORG, "acme/allow"), (web, "acme/web/allow")] {
+        let (st, b) = h
+            .cookie(
+                "POST",
+                uri,
+                Some(json!({ "yaml": plugins_yaml("allow", "argocd, evil") })),
+                &s,
+            )
+            .await;
+        assert_step_up(st, &b, "window");
+        assert_eq!(b["summary"]["target"], target, "{b}");
+        assert!(
+            b["summary"]["changes"].to_string().contains("argocd, evil"),
+            "{b}"
+        );
+    }
+    assert!(policies.list(&org).await.unwrap().is_empty());
+    assert!(policies.list(&project).await.unwrap().is_empty());
+
+    // An audit-mode CEL Policy edited by YAML into an enforced grant.
+    let (st, cel) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(json!({ "yaml": no_forks("audit", "x") })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{cel}");
+    let cel_uri = format!("{ORG}/{}", cel["id"].as_str().unwrap());
+    let (st, b) = h
+        .cookie(
+            "PUT",
+            &cel_uri,
+            Some(json!({ "yaml": plugins_yaml("no-forks", "argocd"), "expected_version": 1 })),
+            &s,
+        )
+        .await;
+    assert_step_up(st, &b, "window");
+    assert_eq!(
+        policies
+            .versions(cel["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    h.open_window(&s, &mut soft).await;
+    // Confirmed: the Project's setting is stored, with its confirmation.
+    let (st, b) = h
+        .cookie(
+            "POST",
+            web,
+            Some(json!({ "yaml": plugins_yaml("allow", "argocd") })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    assert_eq!(policies.list(&project).await.unwrap().len(), 1);
+    assert!(policies.versions(&id).await.unwrap()[0]
+        .step_up_ref
+        .is_some());
+    let targets: Vec<Option<String>> = h
+        .events("op.authorised")
+        .await
+        .into_iter()
+        .map(|e| e.target)
+        .collect();
+    assert!(
+        targets.contains(&Some("acme/web/allow".into())),
+        "{targets:?}"
+    );
+
+    // Adding a plugin to the enforced list: what is confirmed names the
+    // list it leaves, not only that an enforced Policy changed.
+    let (st, b) = h
+        .cookie(
+            "PUT",
+            &format!("{web}/{id}"),
+            Some(json!({ "yaml": plugins_yaml("allow", "argocd, evil"), "expected_version": 1 })),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let update = h
+        .events("op.authorised")
+        .await
+        .into_iter()
+        .find(|e| e.target.as_deref() == Some(&format!("acme/web/{id}")))
+        .expect("the update's op.authorised");
+    let changes = update.detail["summary"]["changes"].to_string();
+    assert!(
+        changes.contains("edits the enforced policy `allow`"),
+        "{changes}"
+    );
+    assert!(
+        changes.contains("lets the gates of these plugins run: argocd, evil"),
+        "{changes}"
+    );
 }
 
 /// A server from before the YAML columns updates a Policy and leaves its

@@ -538,21 +538,26 @@ async fn live_at_version(
 /// `audit` mode enforces nothing, so no edit of it loosens, moving it to
 /// `enforce` included, unless the edit makes it grant. An enforced Policy:
 /// any change counts (fail closed), a change to its YAML alone included.
-/// The handler refuses a save that changes nothing before asking this.
+/// Whenever the saved Policy grants, the last line names what it lets run,
+/// so the person confirming sees the list they approve. The handler
+/// refuses a save that changes nothing before asking this.
 fn update_loosenings(stored: &StoredPolicy, new: &Policy) -> Result<&'static str, Vec<String>> {
+    let grant = grant_sentence(new);
     if stored.body.mode == Mode::Audit {
-        return match grant_sentence(new) {
+        return match grant {
             None => Ok("the stored Policy is in audit mode and enforces nothing"),
             Some(sentence) => Err(vec![sentence]),
         };
     }
+    let mut out = Vec::new();
     if &stored.body == new {
-        return Err(vec![format!(
+        out.push(format!(
             "changes the YAML of the enforced policy `{}` (its comments or layout)",
             stored.name
-        )]);
+        ));
+        out.extend(grant);
+        return Err(out);
     }
-    let mut out = Vec::new();
     if new.mode == Mode::Audit {
         out.push(format!(
             "moves the enforced policy `{}` to audit mode",
@@ -570,6 +575,7 @@ fn update_loosenings(stored: &StoredPolicy, new: &Policy) -> Result<&'static str
             stored.name
         ));
     }
+    out.extend(grant);
     Err(out)
 }
 
@@ -617,6 +623,11 @@ async fn create_at(
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
     let Authored { policy, source } = authored(body.policy, body.yaml, scope.level()).await?;
+    if source.is_some() {
+        // The catalog reads the name from `policy.name`, which a YAML body
+        // does not have.
+        guard.name_target(&policy.name);
+    }
     // A soft cap: two creates racing at the limit can both pass.
     let live = store.list(&scope).await.map_err(store_api_error)?.len();
     if live >= MAX_POLICIES_PER_SCOPE {

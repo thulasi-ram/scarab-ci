@@ -280,6 +280,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         prepared: Some(prepared.clone()),
         ticket: Arc::new(Mutex::new(Ticket::Unresolved)),
         completed_detail: Arc::default(),
+        named: Arc::default(),
     };
     let mut req = rebuild(parts, bytes);
 
@@ -316,7 +317,12 @@ async fn completed(
     status: StatusCode,
 ) {
     let now = st.clock.now().await.0;
-    let mut ev = p.event(kind::OP_COMPLETED, ctx.op, &p.summary.target, now);
+    let mut ev = p.event(
+        kind::OP_COMPLETED,
+        ctx.op,
+        &ctx.target(&p.summary.target),
+        now,
+    );
     ev.confirmation_id = confirmation;
     let mut detail = ctx.completed_detail.lock().unwrap().clone();
     detail.insert("status".to_string(), status.as_u16().into());
