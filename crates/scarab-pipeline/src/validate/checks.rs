@@ -431,11 +431,11 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
         .collect();
     // A `with:` template already checked, by the invoke Step that wrote it:
     // every Step a library inlines carries its invocation's bindings.
-    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut seen: BTreeSet<(&str, String, &str)> = BTreeSet::new();
     for t in &ir.steps {
         let written = templates_of(t)
             .into_iter()
-            .filter(|w| seen.insert((w.by, w.text)))
+            .filter(|w| seen.insert((w.by, w.field.clone(), w.text)))
             .map(|w| (w.text, w.scope.map(|s| &s.outputs), w.by));
         for (text, view, reader) in written {
             for i in cel::scan_interpolations(text).0 {
