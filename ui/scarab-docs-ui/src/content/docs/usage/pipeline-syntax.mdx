@@ -844,8 +844,9 @@ endpoint, and an `lfs.url` in `.lfsconfig` is ignored.
 
 ## Ordering: `needs`
 
-`needs:` declares the DAG edges. A step runs once each of its needs has succeeded or ended as an
-[allowed failure](#allowing-a-step-to-fail-allow_failure), and inherits their workspaces:
+`needs:` declares the DAG edges. A step runs once all of its needs succeed and inherits their
+workspaces. A need that ended as an [allowed failure](#allowing-a-step-to-fail-allow_failure) also
+lets it run, and passes on the workspace it was given, never what it wrote:
 
 ```yaml
 - id: deploy
@@ -1610,20 +1611,19 @@ is flaky, a chat notification. List the exit codes you accept, and a later step 
 it passed:
 
 ```yaml
-steps:
-  - id: lint
-    image: golangci/golangci-lint
-    needs: [checkout]
-    command: ["golangci-lint", "run"]
-    allow_failure:
-      exit_codes: [1]
+- id: lint
+  image: golangci/golangci-lint
+  needs: [checkout]
+  command: ["golangci-lint", "run"]
+  allow_failure:
+    exit_codes: [1]
 
-  - id: notify
-    image: busybox
-    needs: [lint]
-    env:
-      - [LINT_STATUS, "${{ run.steps.lint.status }}"]
-    command: ["sh", "-c", 'echo "lint $LINT_STATUS"']
+- id: notify
+  image: busybox
+  needs: [lint]
+  env:
+    - [LINT_STATUS, "${{ run.steps.lint.status }}"]
+  command: ["sh", "-c", 'echo "lint $LINT_STATUS"']
 ```
 
 If `lint` exits 1 after its [`retry:`](#retries-timeouts--reruns) budget is spent, it shows
@@ -1701,7 +1701,7 @@ compile error.
 - In a library, a step reads only that library's own steps, as with `outputs`.
 - The id of a matrix step (`test` above) cannot be read.
 
-### Outside the Run
+### Forge status, follow-ups, retries and policies
 
 - **Commit status.** The Run's [commit status](#commit-statuses) is `success`, with the
   description `Succeeded, N allowed failures`. The forge's commit-status API has no state between
