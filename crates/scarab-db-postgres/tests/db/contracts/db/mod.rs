@@ -733,6 +733,52 @@ async fn attempts_list_in_stable_defined_order(db: &dyn Db) {
 
 contract_test!(attempt_ordering, attempts_list_in_stable_defined_order);
 
+/// An Attempt id that is not `a<n>` with 1 to 18 digits has no number. It
+/// fails no read and sorts oldest in both stores, ties by the id's bytes,
+/// so both stores agree on which Attempt is the latest and carries the
+/// allowed-failure mark.
+async fn an_attempt_id_with_no_number_sorts_oldest(db: &dyn Db) {
+    let run = RunId("odd-ids".into());
+    let (lint, _) = two_running_steps(db, &run).await;
+    for a in [
+        attempt("a10", 2),
+        attempt("legacy", 9),
+        attempt("a1234567890123456789", 9),
+        attempt("a2", 1),
+    ] {
+        db.record_attempt(&run, &lint, &a).await.unwrap();
+    }
+    let want = vec!["a1234567890123456789", "legacy", "a1", "a2", "a10"];
+    let ids =
+        |attempts: &[Attempt]| -> Vec<String> { attempts.iter().map(|a| a.id.0.clone()).collect() };
+    let step = |steps: &[scarab_engine::StepRun], id: &StepId| {
+        steps.iter().find(|s| &s.step == id).unwrap().clone()
+    };
+    assert_eq!(ids(&db.attempts_of_step(&run, &lint).await.unwrap()), want);
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert_eq!(ids(&step(&steps, &lint).attempts), want);
+    let batched = db.steps_of_runs(std::slice::from_ref(&run)).await.unwrap();
+    assert_eq!(ids(&step(&batched[&run], &lint).attempts), want);
+
+    // The frontier guard reads `a10` as the latest, and the mark lands there.
+    fail_step(db, &run, &lint, &AttemptId("a10".into()), true).await;
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert!(step(&steps, &lint).is_allowed_failure());
+    let row = db
+        .list_runs(50)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.run == run)
+        .unwrap();
+    assert_eq!(row.allowed_failures, 1);
+}
+
+contract_test!(
+    attempt_without_number,
+    an_attempt_id_with_no_number_sorts_oldest
+);
+
 // ---------------------------------------------------------------------------
 // 7. Launch-time workspace input steps (git-bug b6b8510): an attempt's
 //    ordered root→step list round-trips in order, is absent (`None`) until

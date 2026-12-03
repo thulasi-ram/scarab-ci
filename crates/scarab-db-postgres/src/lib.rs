@@ -28,6 +28,19 @@ use scarab_engine::{
 use scarab_forge::RegistryError;
 use scarab_project::ProjectError;
 
+/// The `ORDER BY` terms that sort `attempts l` by number, latest first. An
+/// id `a<n>` with 1 to 18 digits sorts by `n` (`a10` after `a2`); any other
+/// id sorts oldest, so no id fails a query. Ties go by the id's bytes. The
+/// in-memory store's `attempt_order_key` applies the same rule. A macro, so
+/// a `const` query can `concat!` it.
+macro_rules! attempts_latest_first {
+    () => {
+        "CASE WHEN l.attempt_id ~ '^a[0-9]{1,18}$'
+              THEN CAST(substring(l.attempt_id FROM 2) AS BIGINT) ELSE -1 END DESC,
+         l.attempt_id COLLATE \"C\" DESC"
+    };
+}
+
 /// The `Db` port over the pool: one module per sub-trait of `Db`.
 mod db;
 mod delivery;
@@ -508,13 +521,16 @@ fn run_status_str(s: RunStatus) -> &'static str {
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed
 /// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and its
-/// latest attempt by number carries the mark). An id that is not `a<N>` sorts
-/// last instead of failing the whole query (it would fail the runs list).
-const STEP_IS_ALLOWED_FAILURE: &str = "(s.status = 'failed' AND COALESCE((
+/// latest attempt carries the mark).
+const STEP_IS_ALLOWED_FAILURE: &str = concat!(
+    "(s.status = 'failed' AND COALESCE((
     SELECT l.allowed_failure FROM attempts l
     WHERE l.run_id = s.run_id AND l.step_id = s.step_id
-    ORDER BY CASE WHEN l.attempt_id ~ '^a[0-9]+$' THEN CAST(substring(l.attempt_id FROM 2) AS INTEGER) END DESC NULLS LAST, l.started_at DESC
-    LIMIT 1), false))";
+    ORDER BY ",
+    attempts_latest_first!(),
+    "
+    LIMIT 1), false))"
+);
 
 /// Map a `runs` row (as selected by the two `list_runs*` queries) into a
 /// [`RunSummary`], including the tenancy and origin projections. Shared so the
@@ -721,25 +737,26 @@ fn failure_from_str(s: &str) -> Result<FailureKind, DbError> {
 
 /// [`PostgresDb::attempts`] on any executor — the pool, or an open
 /// transaction (the gate-wait writes read a step's Attempts under its row
-/// lock). Same order: the numeric id suffix alone.
+/// lock). Oldest first, by `attempts_latest_first!` reversed.
 async fn attempts_on<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,
     step: &StepId,
 ) -> Result<Vec<Attempt>, DbError> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(concat!(
         "SELECT attempt_id, started_at, failure, failure_detail, outcome, exit_code,
                 allowed_failure
-         FROM attempts
+         FROM attempts l
          WHERE run_id = $1 AND step_id = $2
-         ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER)",
-    )
+         ORDER BY ",
+        attempts_latest_first!()
+    ))
     .bind(&run.0)
     .bind(&step.0)
     .fetch_all(exec)
     .await
     .map_err(db_err)?;
-    rows.iter().map(attempt_from_row).collect()
+    rows.iter().rev().map(attempt_from_row).collect()
 }
 
 /// One `attempts` row (`attempt_id, started_at, failure, failure_detail,
@@ -885,7 +902,7 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
     from: StepStatus,
     to: StepStatus,
 ) -> Result<bool, DbError> {
-    let moved: i64 = sqlx::query_scalar(
+    let moved: i64 = sqlx::query_scalar(concat!(
         "WITH moved AS (
              UPDATE step_runs
              SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
@@ -899,11 +916,13 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
                AND a.attempt_id = (
                    SELECT l.attempt_id FROM attempts l
                    WHERE l.run_id = m.run_id AND l.step_id = m.step_id
-                   ORDER BY CASE WHEN l.attempt_id ~ '^a[0-9]+$' THEN CAST(substring(l.attempt_id FROM 2) AS INTEGER) END DESC NULLS LAST, l.started_at DESC
+                   ORDER BY ",
+        attempts_latest_first!(),
+        "
                    LIMIT 1)
          )
-         SELECT count(*) FROM moved",
-    )
+         SELECT count(*) FROM moved"
+    ))
     .bind(&run.0)
     .bind(&step.0)
     .bind(step_status_str(from))
@@ -1113,20 +1132,22 @@ async fn close_attempt_on(
     Ok(closed == 1)
 }
 
-/// The id of `step`'s latest Attempt by mint order (numerically: `a10`
-/// outranks `a2`), or `None` when it has none: what an
+/// The id of `step`'s latest Attempt (`attempts_latest_first!`), or `None`
+/// when it has none: what an
 /// [`AttemptFrontier`](scarab_engine::AttemptFrontier) names.
 async fn latest_attempt_on(
     conn: &mut sqlx::PgConnection,
     run: &RunId,
     step: &StepId,
 ) -> Result<Option<String>, DbError> {
-    sqlx::query_scalar(
-        "SELECT attempt_id FROM attempts
-         WHERE run_id = $1 AND step_id = $2
-         ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER) DESC
-         LIMIT 1",
-    )
+    sqlx::query_scalar(concat!(
+        "SELECT l.attempt_id FROM attempts l
+         WHERE l.run_id = $1 AND l.step_id = $2
+         ORDER BY ",
+        attempts_latest_first!(),
+        "
+         LIMIT 1"
+    ))
     .bind(&run.0)
     .bind(&step.0)
     .fetch_optional(&mut *conn)

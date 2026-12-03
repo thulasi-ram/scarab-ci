@@ -610,12 +610,13 @@ impl InMemoryDb {
     }
 }
 
-/// The numeric suffix of an attempt id `a{n}` (0 for any other shape).
-fn attempt_number(a: &Attempt) -> u64 {
+/// The `n` of an attempt id `a<n>` with 1 to 18 digits; `None` for any
+/// other id.
+fn attempt_number(a: &Attempt) -> Option<u64> {
     a.id.0
         .strip_prefix('a')
+        .filter(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0)
 }
 
 /// The store's state. Every read and write of a field goes through a
@@ -989,7 +990,13 @@ impl InMemoryState {
                     (a.id.clone(), false)
                 }
                 None => {
-                    let n = rec.attempts.iter().map(attempt_number).max().unwrap_or(0) + 1;
+                    let n = rec
+                        .attempts
+                        .iter()
+                        .filter_map(attempt_number)
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
                     let id = AttemptId(format!("a{n}"));
                     rec.attempts.push(Attempt {
                         id: id.clone(),
@@ -1035,18 +1042,15 @@ impl Default for InMemoryDb {
     }
 }
 
-/// Deterministic attempt ordering — mirrors the postgres `attempts()`
-/// `ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER)`: mint order by the
-/// numeric id suffix ALONE (attempt ids are minted `a{n}` — `a1`,`a2`,…).
-/// Numeric, not lexical, so `a2` precedes `a10`. Every read path that returns
-/// attempts sorts by this key so `.last()` (the frontier / latest attempt) is
-/// stable and IDENTICAL to the postgres adapter. Never `started_at` (git-bug
-/// 90d767d): it ties, and it can run backwards across a leader failover.
-fn attempt_order_key(a: &Attempt) -> u64 {
-    a.id.0
-        .strip_prefix('a')
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(u64::MAX)
+/// Deterministic attempt ordering, the postgres adapter's
+/// (`attempts_latest_first!`): by [`attempt_number`], numerically (`a2`
+/// before `a10`), an id with no number before all others, ties by the id's
+/// bytes. Every read path that returns attempts sorts by this key so
+/// `.last()` (the frontier / latest attempt) is stable and IDENTICAL to the
+/// postgres adapter. Never `started_at` (git-bug 90d767d): it ties, and it
+/// can run backwards across a leader failover.
+fn attempt_order_key(a: &Attempt) -> (Option<u64>, String) {
+    (attempt_number(a), a.id.0.clone())
 }
 
 /// Append one output row to a stream's index as a fenced tail writer does,
