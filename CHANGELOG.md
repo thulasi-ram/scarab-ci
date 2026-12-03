@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-03
+
 ### Bug Fixes
 
 - **With BuildKit's process sandbox on, a build can give files to 65532 or 65534.**
@@ -3434,7 +3436,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.3...HEAD
+[0.11.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.10.0...v0.11.0
