@@ -8728,7 +8728,7 @@
           "Runs"
         ],
         "summary": "Reject a waiting gate: fail it with a reason.",
-        "description": "For any gate — `manual`, `timer` or `external` — that is pending and\nreached (every step it needs has succeeded; slice b, criteria 2 and 3).\nThe gate's Attempt fails with\nthe reason and the rejecting principal, its dependents are skipped, and the\nrun ends `failed`; retrying the gate opens a new wait that asks again.\n\nAuthz'd as a run write, the same as approve. A reject only ever stops a\ndeploy — any writer can already cancel the run — so it does NOT consult the\nEnvironment's approver rules, and it works when the Environment is gone or\nno longer admits the project: the clean way out of a held gate.",
+        "description": "For any gate — `manual`, `timer` or `external` — that is pending and\nreached (every step it needs has succeeded or is an allowed failure; slice\nb, criteria 2 and 3).\nThe gate's Attempt fails with\nthe reason and the rejecting principal, its dependents are skipped, and the\nrun ends `failed`; retrying the gate opens a new wait that asks again.\n\nAuthz'd as a run write, the same as approve. A reject only ever stops a\ndeploy — any writer can already cancel the run — so it does NOT consult the\nEnvironment's approver rules, and it works when the Environment is gone or\nno longer admits the project: the clean way out of a held gate.",
         "operationId": "reject_gate",
         "parameters": [
           {
@@ -17025,7 +17025,7 @@
             "items": {
               "$ref": "#/components/schemas/WaitingGateDto"
             },
-            "description": "The run's **waiting gates** (git-bug `c489346`): gate steps that are\n`Pending`, reached (every need `Succeeded`) and have an open Attempt —\nthe engine's \"waiting gate\". Since a waiting gate holds only its\ndependents, a Run with one can still be `running` while\nindependent steps run, so this — not `status == suspended` — is what\nsays a Run waits on a gate. Omitted when empty (and always for a\nterminal or queued Run)."
+            "description": "The run's **waiting gates** (git-bug `c489346`): gate steps that are\n`Pending`, reached (every need `Succeeded` or an allowed failure) and\nhave an open Attempt —\nthe engine's \"waiting gate\". Since a waiting gate holds only its\ndependents, a Run with one can still be `running` while\nindependent steps run, so this — not `status == suspended` — is what\nsays a Run waits on a gate. Omitted when empty (and always for a\nterminal or queued Run)."
           }
         }
       },
