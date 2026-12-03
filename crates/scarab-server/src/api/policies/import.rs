@@ -50,7 +50,9 @@ pub struct PolicyImportRowDto {
     /// 1-based line of the file where the document's text starts.
     pub line: usize,
     /// `new` (no live org Policy has its name), `unchanged` (one has, with
-    /// the same Policy and the same YAML), `changed` (one has, and differs),
+    /// the same Policy and the same YAML; for one saved as JSON, the same
+    /// Policy and no comment lines in the document), `changed` (one has, and
+    /// differs),
     /// or `error` (it cannot be saved as it is: see `diagnostics`).
     pub status: String,
     /// The Policy's `name`, when the document is a Policy.
@@ -229,12 +231,21 @@ fn row(index: usize, doc: Document, live: &BTreeMap<&str, &StoredPolicy>) -> Pol
     } else {
         match existing {
             None => "new",
-            Some(p) if p.body == policy && p.source.as_deref() == Some(out.yaml.as_str()) => {
-                "unchanged"
-            }
+            Some(p) if p.body == policy && same_text(p.source.as_deref(), &out.yaml) => "unchanged",
             Some(_) => "changed",
         }
     }
     .to_string();
     out
+}
+
+/// Whether a document's text is what the live Policy already holds. A Policy
+/// saved as JSON has no text: an exported rendering of it (no comment lines)
+/// is the same, so re-importing an export saves nothing; a document that
+/// adds comment lines is a change, so the comments are kept.
+fn same_text(stored: Option<&str>, doc: &str) -> bool {
+    match stored {
+        Some(text) => text == doc,
+        None => !doc.lines().any(|l| l.trim_start().starts_with('#')),
+    }
 }

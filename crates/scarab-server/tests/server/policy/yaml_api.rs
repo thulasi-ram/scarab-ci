@@ -376,6 +376,34 @@ async fn an_import_plan_sorts_each_document_into_new_unchanged_changed_and_error
     let org = PolicyScope::Org { org: "acme".into() };
     assert_eq!(policies.list(&org).await.unwrap().len(), 3);
 
+    // A Policy saved as JSON: its rendering without comments is unchanged,
+    // so re-importing an export saves nothing; adding a comment is a change.
+    let (st, b) = h
+        .cookie(
+            "POST",
+            ORG,
+            Some(
+                json!({ "policy": { "name": "as-json", "checkpoint": "run.create", "mode": "audit",
+                "setting": { "libraries_blocked": { "sources": ["j"] } } } }),
+            ),
+            &s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let rendered =
+        "name: as-json\ncheckpoint: run.create\nmode: audit\nsetting:\n  libraries_blocked:\n    sources: [j]\n";
+    let (_, plain) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": rendered })), &s)
+        .await;
+    assert_eq!(plain["documents"][0]["status"], "unchanged", "{plain}");
+    let commented = format!("# why: j is retired\n{rendered}");
+    let (_, noted) = h
+        .cookie("POST", &plan_uri, Some(json!({ "yaml": commented })), &s)
+        .await;
+    assert_eq!(noted["documents"][0]["status"], "changed", "{noted}");
+    let org_count = policies.list(&org).await.unwrap().len();
+    assert_eq!(org_count, 4);
+
     // Caps: 256 documents, 256 KiB.
     let many = vec![fresh; 257].join("---\n");
     let (st, b) = h
