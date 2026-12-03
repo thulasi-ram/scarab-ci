@@ -169,6 +169,7 @@ async fn a_nul_in_step_results_is_replaced_not_a_500() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

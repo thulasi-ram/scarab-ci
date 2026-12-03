@@ -37,6 +37,7 @@ async fn record_running_attempt(db: &InMemoryDb, run: &RunId, step: &StepId, id:
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

@@ -146,10 +146,10 @@ fn library_step_run(run: &str, step: &str, needs: Vec<StepId>) -> StepRun {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs,
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 

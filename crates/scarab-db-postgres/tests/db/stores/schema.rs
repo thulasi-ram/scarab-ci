@@ -104,6 +104,7 @@ async fn tables_round_trip_via_adapter() {
         failure_detail: Some("cold tier refused: connection refused".into()),
         outcome: AttemptOutcome::Failed,
         exit_code: None,
+        allowed_failure: false,
     };
     db.record_attempt(&run, &step, &attempt).await.unwrap();
     let got = db.attempts(&run, &step).await.unwrap();
@@ -127,6 +128,7 @@ async fn tables_round_trip_via_adapter() {
             failure_detail: None,
             outcome: AttemptOutcome::Failed,
             exit_code: None,
+            allowed_failure: false,
         };
         db.record_attempt(&run, &step, &attempt).await.unwrap();
         let got = db.attempts(&run, &step).await.unwrap();

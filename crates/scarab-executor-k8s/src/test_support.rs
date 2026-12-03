@@ -23,10 +23,10 @@ pub(crate) fn step_with_attempt(run: &str, step: &str, attempt: &str) -> StepRun
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 

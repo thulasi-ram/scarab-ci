@@ -257,12 +257,12 @@ async fn run_status_description(
     if to != RunStatus::Succeeded {
         return Ok(None);
     }
-    let allowed = db.allowed_failures_of_run(run).await?.len();
+    let allowed = scarab_engine::allowed_failures(&db.steps_of_run(run).await?).len();
     Ok(succeeded_description(allowed))
 }
 
 /// "Succeeded, N allowed failures", or `None` for none.
-pub(crate) fn succeeded_description(allowed: usize) -> Option<String> {
+fn succeeded_description(allowed: usize) -> Option<String> {
     let text = match allowed {
         0 => return None,
         1 => "Succeeded, 1 allowed failure".to_string(),

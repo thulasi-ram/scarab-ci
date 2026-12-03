@@ -24,6 +24,7 @@ fn attempt_only(s: &StepRun) -> Result<StepLaunch, DbError> {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
         events: Vec::new(),
         outbox: Vec::new(),

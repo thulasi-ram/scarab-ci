@@ -667,6 +667,7 @@ async fn a_fork_run_approval_gate_lists_with_the_fork_s_author() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -787,6 +788,7 @@ async fn open_waits(h: &Harness, org: &str, project: &str, kind: &str, n: usize,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
                 exit_code: None,
+                allowed_failure: false,
             },
         )
         .await

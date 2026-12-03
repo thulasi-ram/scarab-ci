@@ -1129,7 +1129,6 @@ mod tests {
             needs: needs.iter().map(|n| StepId(n.to_string())).collect(),
             gate_kind: None,
             key: None,
-            allowed_failure: false,
         };
         let steps = vec![
             step("fork", &[]),

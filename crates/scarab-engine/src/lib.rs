@@ -419,18 +419,20 @@ pub struct StepRun {
     /// (a step rebuilt from an outbox message, a payload written before keys).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// The step is `Failed` with an exit code its author allowed (ADR-0088):
-    /// its dependents run and the Run does not fail on it. Always `false`
-    /// unless `status` is `Failed`.
-    #[serde(default)]
-    pub allowed_failure: bool,
 }
 
 impl StepRun {
+    /// Whether the step is an allowed failure (ADR-0088): `Failed`, and its
+    /// latest Attempt failed with an exit code its author allowed. Its
+    /// dependents run and the Run does not fail on it.
+    pub fn is_allowed_failure(&self) -> bool {
+        self.status == StepStatus::Failed && self.attempts.last().is_some_and(|a| a.allowed_failure)
+    }
+
     /// Whether the steps that need this one may start: it `Succeeded`, or
     /// it is an allowed failure.
     pub fn meets_needs(&self) -> bool {
-        self.status == StepStatus::Succeeded || self.allowed_failure
+        self.status == StepStatus::Succeeded || self.is_allowed_failure()
     }
 
     /// Whether this step fails its Run: `Cancelled`, or `Failed` and not
@@ -438,7 +440,7 @@ impl StepRun {
     pub fn fails_run(&self) -> bool {
         match self.status {
             StepStatus::Cancelled => true,
-            StepStatus::Failed => !self.allowed_failure,
+            StepStatus::Failed => !self.is_allowed_failure(),
             _ => false,
         }
     }
@@ -448,7 +450,7 @@ impl StepRun {
 pub fn allowed_failures(steps: &[StepRun]) -> Vec<StepId> {
     steps
         .iter()
-        .filter(|s| s.allowed_failure)
+        .filter(|s| s.is_allowed_failure())
         .map(|s| s.step.clone())
         .collect()
 }
@@ -501,6 +503,11 @@ pub struct Attempt {
     /// backend reported it. `None` for every other ending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// The attempt failed with an exit code its step's author allowed. Set
+    /// in the same commit as the step's move to `Failed`; see
+    /// [`StepRun::is_allowed_failure`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed_failure: bool,
 }
 
 /// The recorded outcome of a single [`Attempt`] (ADR-0056 amendment). Distinct
@@ -577,8 +584,8 @@ pub enum AttemptStamp {
         /// The process's exit code, when known. `None` keeps the one already
         /// recorded.
         exit_code: Option<i32>,
-        /// The transition marks the step an allowed failure, in
-        /// the same commit.
+        /// The attempt is an allowed failure. Only ever sets the mark: a
+        /// stamp with `false` leaves a mark already written.
         allowed: bool,
     },
 }

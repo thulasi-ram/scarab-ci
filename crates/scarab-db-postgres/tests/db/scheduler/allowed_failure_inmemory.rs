@@ -79,7 +79,7 @@ async fn an_allowed_exit_code_fails_the_step_and_not_the_run() {
 
     let lint = step(&db, &run, "lint").await;
     assert_eq!(lint.status, StepStatus::Failed, "still Failed on record");
-    assert!(lint.allowed_failure, "with the mark");
+    assert!(lint.is_allowed_failure(), "with the mark");
     assert_eq!(lint.attempts[0].failure, Some(FailureKind::Step));
     assert_eq!(lint.attempts[0].exit_code, Some(1));
     assert_eq!(
@@ -87,7 +87,7 @@ async fn an_allowed_exit_code_fails_the_step_and_not_the_run() {
         Some(RunStatus::Succeeded)
     );
     assert_eq!(
-        db.allowed_failures_of_run(&run).await.unwrap(),
+        scarab_engine::allowed_failures(&db.steps_of_run(&run).await.unwrap()),
         vec![id("lint")]
     );
     let finished: Vec<_> = db
@@ -128,7 +128,7 @@ async fn an_unlisted_exit_code_fails_the_run() {
 
     let lint = step(&db, &run, "lint").await;
     assert_eq!(lint.status, StepStatus::Failed);
-    assert!(!lint.allowed_failure);
+    assert!(!lint.is_allowed_failure());
     assert_eq!(lint.attempts[0].exit_code, Some(2), "recorded all the same");
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
@@ -152,7 +152,7 @@ async fn a_signal_death_is_not_allowed_by_any() {
     exec.script_outcome(exit(137));
     ticks(&db, &clock, &exec, &run, 6).await;
 
-    assert!(!step(&db, &run, "scan").await.allowed_failure);
+    assert!(!step(&db, &run, "scan").await.is_allowed_failure());
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
 
@@ -185,7 +185,7 @@ async fn a_timeout_is_never_allowed() {
         lint.attempts.last().and_then(|a| a.failure),
         Some(FailureKind::Timeout)
     );
-    assert!(!lint.allowed_failure);
+    assert!(!lint.is_allowed_failure());
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
 
@@ -219,7 +219,7 @@ async fn the_mark_comes_after_the_retries_are_spent() {
     let lint = step(&db, &run, "lint").await;
     assert_eq!(lint.attempts.len(), 2, "the retry ran");
     assert_eq!(lint.status, StepStatus::Failed);
-    assert!(lint.allowed_failure);
+    assert!(lint.is_allowed_failure());
     assert_eq!(
         db.run_status(&run).await.unwrap(),
         Some(RunStatus::Succeeded)
@@ -276,7 +276,7 @@ async fn dependents_run_on_the_passed_through_inputs_and_retry_clears_the_mark()
     exec.script_outcome(ExecState::Succeeded);
     ticks(&db, &clock, &exec, &run, 12).await;
 
-    assert!(step(&db, &run, "lint").await.allowed_failure);
+    assert!(step(&db, &run, "lint").await.is_allowed_failure());
     assert_eq!(step(&db, &run, "test").await.status, StepStatus::Succeeded);
     assert_eq!(
         db.run_status(&run).await.unwrap(),
@@ -302,7 +302,7 @@ async fn dependents_run_on_the_passed_through_inputs_and_retry_clears_the_mark()
         .expect("an allowed failure can be retried");
     let lint = step(&db, &run, "lint").await;
     assert_eq!(lint.status, StepStatus::Pending);
-    assert!(!lint.allowed_failure, "the re-arm clears the mark");
+    assert!(!lint.is_allowed_failure(), "the re-arm clears the mark");
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Running));
     exec.script_outcome(ExecState::Succeeded);
     exec.script_outcome(ExecState::Succeeded);
@@ -321,7 +321,7 @@ async fn dependents_run_on_the_passed_through_inputs_and_retry_clears_the_mark()
     exec.script_outcome(exit(1));
     exec.script_outcome(ExecState::Succeeded);
     ticks(&db, &clock, &exec, &run, 12).await;
-    assert!(step(&db, &run, "lint").await.allowed_failure);
+    assert!(step(&db, &run, "lint").await.is_allowed_failure());
     assert_eq!(
         db.step_output(&run, &id("lint")).await.unwrap().as_deref(),
         Some("root-lint"),
@@ -427,7 +427,7 @@ async fn reading_an_allowed_failures_output_fails_the_reader() {
     exec.script_outcome(exit(1));
     ticks(&db, &clock, &exec, &run, 10).await;
 
-    assert!(step(&db, &run, "lint").await.allowed_failure);
+    assert!(step(&db, &run, "lint").await.is_allowed_failure());
     let report = step(&db, &run, "report").await;
     assert_eq!(report.status, StepStatus::Failed);
     assert_eq!(

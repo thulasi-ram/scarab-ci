@@ -90,10 +90,10 @@ async fn crash_mid_run_resumes_and_runs_step_exactly_once() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let handle = FakeExecutor::handle_for(&fenced);
 

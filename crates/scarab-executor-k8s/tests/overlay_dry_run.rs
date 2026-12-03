@@ -120,10 +120,10 @@ fn step() -> StepRun {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 

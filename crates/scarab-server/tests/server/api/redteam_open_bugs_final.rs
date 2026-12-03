@@ -749,6 +749,7 @@ fn launch_a1(s: &StepRun) -> Result<scarab_engine::StepLaunch, scarab_engine::Db
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
         events: Vec::new(),
         outbox: vec![OutboxMessage {

@@ -544,6 +544,7 @@ async fn a_rerun_inside_a_dead_letter_keeps_the_run_going() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

@@ -66,7 +66,7 @@ pub(crate) async fn pass_through(
     steps: &[StepRun],
 ) -> Result<crate::PassThrough, DbError> {
     let mut through = crate::PassThrough::default();
-    for s in steps.iter().filter(|s| s.allowed_failure) {
+    for s in steps.iter().filter(|s| s.is_allowed_failure()) {
         let inputs = db.step_inputs(run, &s.step).await?;
         through.insert(s.step.clone(), &s.needs, inputs.as_deref());
     }

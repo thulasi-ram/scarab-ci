@@ -47,10 +47,10 @@ async fn workspace_flows_from_a_to_b_through_the_cas() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = |cmd: &str, inputs: Vec<String>| StepSpec {
         image: "busybox:latest".into(),
@@ -265,10 +265,10 @@ async fn a_green_attempt_is_backed_by_a_durable_snapshot_at_the_instant_it_goes_
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:1.36".into(),
@@ -455,10 +455,10 @@ async fn a_missing_input_snapshot_fails_the_attempt_instead_of_hanging() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![StepId("produce".into())],
         gate_kind: None,
-        allowed_failure: false,
     };
     // A well-formed but absent snapshot root: 64 hex chars, so it passes the
     // service's path guard and gets a genuine 404 rather than a 400.
@@ -555,10 +555,10 @@ async fn a_step_with_inputs_is_refused_when_no_workspace_service_is_configured()
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![StepId("produce".into())],
         gate_kind: None,
-        allowed_failure: false,
     };
     let mut spec = StepSpec {
         image: "busybox:1.36".into(),
@@ -673,10 +673,10 @@ async fn declared_outputs_publish_only_those_paths_through_the_cas() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = |cmd: &str, inputs: Vec<String>, outputs: Vec<String>| StepSpec {
         image: "busybox:latest".into(),
@@ -832,10 +832,10 @@ async fn fanin_collision_summary_survives_the_termination_log_as_uid_65532() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = |cmd: &str, inputs: Vec<String>| StepSpec {
         image: "busybox:latest".into(),

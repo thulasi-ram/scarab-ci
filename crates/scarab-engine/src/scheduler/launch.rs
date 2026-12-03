@@ -225,11 +225,11 @@ impl<'a> Scheduler<'a> {
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
                 exit_code: None,
+                allowed_failure: false,
             }],
             needs: Vec::new(),
             gate_kind: None,
             key: None,
-            allowed_failure: false,
         };
         let Some(handle) = self.executor.unit_handle(&fenced) else {
             return Ok(());
@@ -488,11 +488,11 @@ impl<'a> Scheduler<'a> {
                             failure_detail: None,
                             outcome: AttemptOutcome::Running,
                             exit_code: None,
+                            allowed_failure: false,
                         }],
                         needs: Vec::new(),
                         gate_kind: None,
                         key,
-                        allowed_failure: false,
                     };
                     let handle = match self.executor.launch(&step_run, &spec).await {
                         Ok(handle) => handle,

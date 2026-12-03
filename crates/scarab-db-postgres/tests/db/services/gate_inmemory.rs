@@ -393,6 +393,7 @@ async fn seed_running_run_with_service(db: &InMemoryDb, run_name: &str) -> (RunI
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

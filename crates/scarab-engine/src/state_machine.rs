@@ -106,7 +106,6 @@ impl StepRun {
             needs: Vec::new(),
             gate_kind: None,
             key: None,
-            allowed_failure: false,
         }
     }
 
@@ -157,6 +156,7 @@ impl StepRun {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         });
         Ok(vec![
             self.step_transition(from, StepStatus::Running, at),

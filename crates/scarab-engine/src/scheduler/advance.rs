@@ -46,7 +46,7 @@ impl<'a> Scheduler<'a> {
         // filter says so rather than relying on it.
         let dead: Vec<String> = steps
             .iter()
-            .filter(|s| s.status == StepStatus::Failed && !s.allowed_failure)
+            .filter(|s| s.status == StepStatus::Failed && s.fails_run())
             .filter_map(|s| {
                 let last = s.attempts.last()?;
                 let failure = last.failure?;

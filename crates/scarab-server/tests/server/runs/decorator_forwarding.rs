@@ -165,7 +165,6 @@ async fn the_production_stack_forwards_log_source_state() {
         attempts: vec![],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     assert_eq!(
         stack

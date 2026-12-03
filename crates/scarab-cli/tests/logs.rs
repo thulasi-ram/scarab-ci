@@ -41,6 +41,7 @@ async fn serve(
                 AttemptOutcome::Running
             },
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

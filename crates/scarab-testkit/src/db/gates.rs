@@ -334,6 +334,7 @@ impl InMemoryState {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         };
         rec.attempts.push(attempt.clone());
         self.events.push(EventKind {

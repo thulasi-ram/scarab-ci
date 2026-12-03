@@ -102,7 +102,6 @@ fn step(run: &str) -> StepRun {
         attempts: vec![],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 /// [`step`] with its first attempt `a1`: the log stream a launch registers
@@ -116,6 +115,7 @@ fn step_in_attempt(run: &str) -> StepRun {
             failure_detail: None,
             outcome: scarab_engine::AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         ..step(run)
     }

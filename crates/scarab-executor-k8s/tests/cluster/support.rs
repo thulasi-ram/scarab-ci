@@ -462,10 +462,10 @@ pub(crate) fn step(run_prefix: &str) -> StepRun {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 
@@ -484,10 +484,10 @@ pub(crate) fn step_run_of(run: &str, step: &str) -> StepRun {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 

@@ -1,12 +1,16 @@
--- Revert migration 0119 (`step_runs.allowed_failure` and
--- `attempts.exit_code`, ADR-0088), so a server built before it starts on
--- this database again. Not a migration: the migrator never runs this file.
--- A second run changes nothing.
+-- Revert migration 0119 (`attempts.exit_code` and
+-- `attempts.allowed_failure`, ADR-0088), so a server built before it starts
+-- on this database again. Not a migration: the migrator never runs this
+-- file. A second run changes nothing.
 --
 -- Before running it:
---   1. scale every Scarab server to zero (no server that ran 0119 may run
+--   1. cancel the in-flight Runs whose Pipeline uses `allow_failure` or
+--      reads `run.steps`, or let them finish: the older server cannot read
+--      their stored Pipeline, so it fails the Steps it would launch for them
+--      (as Config);
+--   2. scale every Scarab server to zero (no server that ran 0119 may run
 --      against the database while this runs, or after it);
---   2. back up the database.
+--   3. back up the database.
 -- Then run it, e.g. `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f 0119_revert.sql`
 -- (so psql exits non-zero when a statement fails).
 --
@@ -21,8 +25,9 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
-ALTER TABLE step_runs DROP COLUMN IF EXISTS allowed_failure;
-ALTER TABLE attempts DROP COLUMN IF EXISTS exit_code;
+ALTER TABLE attempts
+    DROP COLUMN IF EXISTS exit_code,
+    DROP COLUMN IF EXISTS allowed_failure;
 
 DELETE FROM _sqlx_migrations WHERE version = 119;
 

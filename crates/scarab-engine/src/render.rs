@@ -26,7 +26,7 @@ fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepS
             continue;
         }
         let Some(up) = by_id.get(id) else { continue };
-        let status = if up.allowed_failure {
+        let status = if up.is_allowed_failure() {
             "failed"
         } else if up.status == StepStatus::Succeeded {
             "succeeded"
@@ -50,7 +50,10 @@ async fn needs_results(
 ) -> Result<scarab_pipeline::Results, DbError> {
     let mut results: scarab_pipeline::Results = BTreeMap::new();
     for need in needs {
-        if steps.iter().any(|s| &s.step == need && s.allowed_failure) {
+        if steps
+            .iter()
+            .any(|s| &s.step == need && s.is_allowed_failure())
+        {
             continue;
         }
         let r = db.step_results(run, need).await?;

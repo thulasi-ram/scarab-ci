@@ -76,10 +76,10 @@ async fn results_sidecar_captures_a_named_result_end_to_end() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:latest".into(),
@@ -293,10 +293,10 @@ async fn artifacts_are_harvested_post_step() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:latest".into(),

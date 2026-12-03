@@ -513,9 +513,8 @@ pub(super) enum ForkHold {
 pub(super) struct GateHolds<'a> {
     steps: &'a [StepRun],
     status: HashMap<&'a StepId, StepStatus>,
-    /// The allowed failures: `Failed`, and meeting their
-    /// dependents' need.
-    allowed: std::collections::HashSet<&'a StepId>,
+    /// The Steps that meet their dependents' need ([`StepRun::meets_needs`]).
+    met: std::collections::HashSet<&'a StepId>,
     graph: NeedsGraph<'a>,
     fork_gates: Vec<StepId>,
     /// The gates Skipped as no longer needed ([`GATE_NO_LONGER_NEEDED`]);
@@ -529,9 +528,9 @@ impl<'a> GateHolds<'a> {
         GateHolds {
             steps,
             status: steps.iter().map(|s| (&s.step, s.status)).collect(),
-            allowed: steps
+            met: steps
                 .iter()
-                .filter(|s| s.allowed_failure)
+                .filter(|s| s.meets_needs())
                 .map(|s| &s.step)
                 .collect(),
             graph: NeedsGraph::of_rows(steps),
@@ -595,7 +594,7 @@ impl<'a> GateHolds<'a> {
 
     /// Whether `id` Succeeded or is an allowed failure.
     fn met(&self, id: &StepId) -> bool {
-        self.allowed.contains(id) || self.status(id) == StepStatus::Succeeded
+        self.met.contains(id)
     }
 
     /// Whether a need of `step` was refused, so `step` is Skipped.

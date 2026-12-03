@@ -34,7 +34,7 @@ impl StepStore for PostgresDb {
                  FOR UPDATE SKIP LOCKED
                  LIMIT $1
              )
-             RETURNING run_id, step_id, status, needs, gate_kind, step_key, allowed_failure",
+             RETURNING run_id, step_id, status, needs, gate_kind, step_key",
         )
         .bind(limit as i64)
         .fetch_all(&mut *tx)
@@ -58,7 +58,6 @@ impl StepStore for PostgresDb {
                 needs,
                 gate_kind,
                 key: Some(key),
-                allowed_failure: allowed_failure_of(&r, status),
             };
             let launch = mint(&step_run)?;
             insert_attempt(&mut tx, &step_run.run, &step_run.step, &launch.attempt).await?;
@@ -202,7 +201,7 @@ impl StepStore for PostgresDb {
 
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError> {
         let rows = sqlx::query(
-            "SELECT step_id, status, needs, gate_kind, step_key, allowed_failure FROM step_runs
+            "SELECT step_id, status, needs, gate_kind, step_key FROM step_runs
              WHERE run_id = $1 ORDER BY step_id",
         )
         .bind(&run.0)
@@ -225,23 +224,9 @@ impl StepStore for PostgresDb {
                 needs,
                 gate_kind,
                 key: Some(key),
-                allowed_failure: allowed_failure_of(&r, status),
             });
         }
         Ok(steps)
-    }
-
-    async fn allowed_failures_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT step_id FROM step_runs
-             WHERE run_id = $1 AND status = 'failed' AND allowed_failure
-             ORDER BY step_id",
-        )
-        .bind(&run.0)
-        .fetch_all(self.pool())
-        .await
-        .map_err(db_err)?;
-        Ok(ids.into_iter().map(StepId).collect())
     }
 
     async fn steps_of_runs(
@@ -257,8 +242,7 @@ impl StepStore for PostgresDb {
         // Two queries for the whole page, in `steps_of_run`'s orders: steps by
         // id, each step's attempts by their `a{n}` number.
         let rows = sqlx::query(
-            "SELECT run_id, step_id, status, needs, gate_kind, step_key, allowed_failure
-             FROM step_runs
+            "SELECT run_id, step_id, status, needs, gate_kind, step_key FROM step_runs
              WHERE run_id = ANY($1) ORDER BY run_id, step_id",
         )
         .bind(&ids)
@@ -267,7 +251,7 @@ impl StepStore for PostgresDb {
         .map_err(db_err)?;
         let attempt_rows = sqlx::query(
             "SELECT run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome,
-                    exit_code
+                    exit_code, allowed_failure
              FROM attempts
              WHERE run_id = ANY($1)
              ORDER BY run_id, step_id, CAST(substring(attempt_id FROM 2) AS INTEGER)",
@@ -302,7 +286,6 @@ impl StepStore for PostgresDb {
                 needs,
                 gate_kind,
                 key: Some(key),
-                allowed_failure: allowed_failure_of(&r, status),
             });
         }
         Ok(out)
@@ -413,8 +396,8 @@ impl StepStore for PostgresDb {
         sqlx::query(
             "INSERT INTO attempts
                  (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome,
-                  exit_code)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                  exit_code, allowed_failure)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              ON CONFLICT (run_id, step_id, attempt_id) DO NOTHING",
         )
         .bind(&run.0)
@@ -425,6 +408,7 @@ impl StepStore for PostgresDb {
         .bind(attempt.failure_detail.as_deref())
         .bind(attempt.outcome.as_str())
         .bind(attempt.exit_code)
+        .bind(attempt.allowed_failure)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -549,7 +533,17 @@ impl StepStore for PostgresDb {
         // verdict. Two `IS DISTINCT FROM` clauses (not `NOT IN`) keep NULL/other
         // outcomes writable — `outcome` is nullable and `NULL NOT IN (…)` is NULL,
         // which would wrongly refuse the legitimate write to a pre-outcome row.
-        update_attempt_failure(self.pool(), run, step, attempt, failure, detail, exit_code).await
+        update_attempt_failure(
+            self.pool(),
+            run,
+            step,
+            attempt,
+            failure,
+            detail,
+            exit_code,
+            false,
+        )
+        .await
     }
 
     async fn set_attempt_outcome(
@@ -598,10 +592,4 @@ impl StepStore for PostgresDb {
         tx.commit().await.map_err(db_err)?;
         Ok(true)
     }
-}
-
-/// The `allowed_failure` column of a step row read with `status`: never
-/// `true` unless the step is `Failed`, whatever an older writer left.
-fn allowed_failure_of(r: &sqlx::postgres::PgRow, status: StepStatus) -> bool {
-    status == StepStatus::Failed && r.get::<bool, _>("allowed_failure")
 }

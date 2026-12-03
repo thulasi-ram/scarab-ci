@@ -50,7 +50,6 @@ impl InMemoryState {
                 needs: rec.needs.clone(),
                 gate_kind: rec.gate_kind.clone(),
                 key: Some(rec.key.clone()),
-                allowed_failure: false,
             };
             launches.push(mint(&step)?);
             claimed.push(step);
@@ -105,7 +104,6 @@ impl InMemoryState {
                 evidence_attempt: None,
                 gate_releaser: None,
                 status_changed: next_status_change(),
-                allowed_failure: false,
             },
         );
         Ok(())
@@ -183,7 +181,6 @@ impl InMemoryState {
                         needs: rec.needs.clone(),
                         gate_kind: rec.gate_kind.clone(),
                         key: Some(rec.key.clone()),
-                        allowed_failure: rec.allowed_failure,
                     }
                 })
             })

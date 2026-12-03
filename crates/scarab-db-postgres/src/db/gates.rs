@@ -432,6 +432,7 @@ impl GateStore for PostgresDb {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         };
         insert_attempt(&mut tx, run, step, &attempt).await?;
         insert_event(
@@ -505,6 +506,7 @@ impl GateStore for PostgresDb {
                     failure_detail: detail.clone(),
                     outcome,
                     exit_code: None,
+                    allowed_failure: false,
                 };
                 insert_attempt(&mut tx, run, step, &minted).await?;
                 (minted.id, true)
@@ -512,8 +514,7 @@ impl GateStore for PostgresDb {
         };
         let moved = sqlx::query(
             "UPDATE step_runs
-             SET status = $4, allowed_failure = false,
-                 updated_at = (extract(epoch from now()) * 1000)::bigint
+             SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
              WHERE run_id = $1 AND step_id = $2 AND status = $3",
         )
         .bind(&run.0)

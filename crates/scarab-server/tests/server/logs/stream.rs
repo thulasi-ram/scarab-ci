@@ -43,6 +43,7 @@ async fn app_with(attempts: &[(&str, Vec<Vec<u8>>)]) -> axum::Router {
                 failure_detail: None,
                 outcome: AttemptOutcome::Succeeded,
                 exit_code: None,
+                allowed_failure: false,
             },
         )
         .await
@@ -430,6 +431,7 @@ async fn raw_download_of_many_small_chunks_is_prefetched_in_order() {
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -674,6 +676,7 @@ async fn live_store(
                 failure_detail: None,
                 outcome: *outcome,
                 exit_code: None,
+                allowed_failure: false,
             },
         )
         .await
@@ -1148,6 +1151,7 @@ async fn app_with_markers() -> (axum::Router, Arc<InMemoryDb>) {
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

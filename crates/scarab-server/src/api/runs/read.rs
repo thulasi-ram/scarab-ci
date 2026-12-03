@@ -819,11 +819,12 @@ pub(crate) async fn get_run(
             .iter()
             .map(|a| attempt_dto(a, attempt_ends.finished_at(&s.step.0, a)))
             .collect();
+        let allowed_failure = s.is_allowed_failure();
         step_dtos.push(StepStatusDto {
             key: s.key.unwrap_or_else(|| s.step.0.clone()),
             id: s.step.0,
             status: step_status_name(s.status).to_string(),
-            allowed_failure: s.allowed_failure,
+            allowed_failure,
             attempts: s.attempts.len(),
             attempt_list,
             needs: s.needs.into_iter().map(|n| n.0).collect(),

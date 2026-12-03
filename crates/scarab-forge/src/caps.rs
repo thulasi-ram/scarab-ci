@@ -18,6 +18,11 @@ pub fn cap_status_description(s: &str) -> String {
     cut
 }
 
+/// The most step ids an `upstream` event's `allowed_failures` carries: the
+/// first by id. A follower that tests `size(event.allowed_failures) == 0`
+/// reads a cut list the same as the whole one.
+pub const ALLOWED_FAILURES_MAX: usize = 100;
+
 /// Server-side cap on a stored [`Event::trigger_title`] (ADR-0057 §1): an
 /// anti-bloat backstop, not the display truncation. 200 covers effectively every
 /// real subject / PR title (GitHub soft-wraps subjects at ~72, hard-limits PR

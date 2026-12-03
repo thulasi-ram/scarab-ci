@@ -580,7 +580,9 @@ impl InMemoryState {
                 self.steps
                     .iter()
                     .filter(|((r, _), rec)| {
-                        r == run && rec.status == Some(StepStatus::Failed) && !rec.allowed_failure
+                        r == run
+                            && rec.status == Some(StepStatus::Failed)
+                            && !rec.is_allowed_failure()
                     })
                     .map(|((_, step), rec)| (rec.status_changed, step.clone()))
                     .collect()
@@ -637,9 +639,7 @@ impl InMemoryState {
             allowed_failures: self
                 .steps
                 .iter()
-                .filter(|((r, _), rec)| {
-                    r == run && rec.status == Some(StepStatus::Failed) && rec.allowed_failure
-                })
+                .filter(|((r, _), rec)| r == run && rec.is_allowed_failure())
                 .count() as u32,
             environment_approval_gates,
         }

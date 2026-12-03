@@ -25,6 +25,7 @@ fn running_attempt(id: &AttemptId, at: Timestamp) -> Attempt {
         failure_detail: None,
         outcome: AttemptOutcome::Running,
         exit_code: None,
+        allowed_failure: false,
     }
 }
 

@@ -400,6 +400,7 @@ impl<'a> Scheduler<'a> {
                     failure_detail: None,
                     outcome: AttemptOutcome::Running,
                     exit_code: None,
+                    allowed_failure: false,
                 },
                 events: vec![event(
                     &claimed.run,

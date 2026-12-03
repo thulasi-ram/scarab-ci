@@ -88,6 +88,7 @@ async fn rerun_supersedes_in_flight_descendant_pod() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -504,6 +505,7 @@ async fn same_tick_supersessions_get_distinct_outbox_keys() {
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
                 exit_code: None,
+                allowed_failure: false,
             },
         )
         .await
@@ -588,6 +590,7 @@ async fn superseded_attempt_survives_teardown_induced_lost() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -616,6 +619,7 @@ async fn superseded_attempt_survives_teardown_induced_lost() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -725,6 +729,7 @@ async fn cancelled_attempt_survives_teardown_induced_lost() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -844,6 +849,7 @@ async fn attempts_order_by_mint_sequence_on_started_at_tie() {
         failure_detail: None,
         outcome: AttemptOutcome::Running,
         exit_code: None,
+        allowed_failure: false,
     };
     db.record_attempt(&run, &step, &running("a2"))
         .await
@@ -915,6 +921,7 @@ async fn record_attempt_never_downgrades_recorded_evidence() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -938,6 +945,7 @@ async fn record_attempt_never_downgrades_recorded_evidence() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -996,6 +1004,7 @@ async fn seed_supersede_teardown(db: &InMemoryDb, run_name: &str) -> (RunId, Str
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

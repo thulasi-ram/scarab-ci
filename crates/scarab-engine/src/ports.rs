@@ -729,13 +729,6 @@ pub trait StepStore: Send + Sync {
     /// the scheduler folds to decide admission and completion.
     async fn steps_of_run(&self, run: &RunId) -> Result<Vec<StepRun>, DbError>;
 
-    /// The allowed failures of `run`, by step id: its steps that
-    /// are `Failed` with the mark. Their count is what the forge status
-    /// reports.
-    async fn allowed_failures_of_run(&self, run: &RunId) -> Result<Vec<StepId>, DbError> {
-        Ok(crate::allowed_failures(&self.steps_of_run(run).await?))
-    }
-
     /// The key of `step` of `run` ([`StepRun::key`]), or `None` for an
     /// unknown step.
     async fn step_key(&self, run: &RunId, step: &StepId) -> Result<Option<String>, DbError>;

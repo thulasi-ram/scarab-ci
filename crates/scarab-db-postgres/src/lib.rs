@@ -506,6 +506,15 @@ fn run_status_str(s: RunStatus) -> &'static str {
     }
 }
 
+/// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed
+/// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and its
+/// latest attempt by number carries the mark).
+const STEP_IS_ALLOWED_FAILURE: &str = "(s.status = 'failed' AND COALESCE((
+    SELECT l.allowed_failure FROM attempts l
+    WHERE l.run_id = s.run_id AND l.step_id = s.step_id
+    ORDER BY CAST(substring(l.attempt_id FROM 2) AS INTEGER) DESC
+    LIMIT 1), false))";
+
 /// Map a `runs` row (as selected by the two `list_runs*` queries) into a
 /// [`RunSummary`], including the tenancy and origin projections. Shared so the
 /// column set stays in lock-step between the global and per-tenant lists.
@@ -529,6 +538,7 @@ fn run_status_str(s: RunStatus) -> &'static str {
 /// [`AdmissionStore::set_run_superseded_by`]: scarab_engine::stores::AdmissionStore::set_run_superseded_by
 fn run_summaries_sql(page: &str) -> String {
     let fork = scarab_pipeline::FORK_RUN_APPROVAL_GATE_KIND;
+    let allowed = STEP_IS_ALLOWED_FAILURE;
     format!(
         "WITH page AS ({page})
          SELECT r.id, r.status, r.created_at, r.updated_at, r.tenant_org, r.tenant_project,
@@ -555,12 +565,12 @@ fn run_summaries_sql(page: &str) -> String {
                     count(*) AS failed_steps
              FROM step_runs s
              WHERE r.status IN ('failed', 'dead_lettered')
-               AND s.run_id = r.id AND s.status = 'failed' AND NOT s.allowed_failure
+               AND s.run_id = r.id AND s.status = 'failed' AND NOT {allowed}
          ) f ON true
          LEFT JOIN LATERAL (
              SELECT count(*) AS allowed_failures
              FROM step_runs s
-             WHERE s.run_id = r.id AND s.status = 'failed' AND s.allowed_failure
+             WHERE s.run_id = r.id AND {allowed}
          ) a ON true
          ORDER BY r.created_at DESC, r.id DESC"
     )
@@ -717,7 +727,8 @@ async fn attempts_on<'e, E: sqlx::PgExecutor<'e>>(
     step: &StepId,
 ) -> Result<Vec<Attempt>, DbError> {
     let rows = sqlx::query(
-        "SELECT attempt_id, started_at, failure, failure_detail, outcome, exit_code
+        "SELECT attempt_id, started_at, failure, failure_detail, outcome, exit_code,
+                allowed_failure
          FROM attempts
          WHERE run_id = $1 AND step_id = $2
          ORDER BY CAST(substring(attempt_id FROM 2) AS INTEGER)",
@@ -731,7 +742,7 @@ async fn attempts_on<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// One `attempts` row (`attempt_id, started_at, failure, failure_detail,
-/// outcome, exit_code`) as an [`Attempt`].
+/// outcome, exit_code, allowed_failure`) as an [`Attempt`].
 fn attempt_from_row(r: &sqlx::postgres::PgRow) -> Result<Attempt, DbError> {
     let failure = r
         .get::<Option<String>, _>("failure")
@@ -755,6 +766,7 @@ fn attempt_from_row(r: &sqlx::postgres::PgRow) -> Result<Attempt, DbError> {
         failure_detail: r.get::<Option<String>, _>("failure_detail"),
         outcome,
         exit_code: r.get::<Option<i32>, _>("exit_code"),
+        allowed_failure: r.get::<bool, _>("allowed_failure"),
     })
 }
 
@@ -860,8 +872,11 @@ async fn insert_outbox<'e, E: sqlx::PgExecutor<'e>>(
 
 /// Append one event on any executor (the pool, or an open transaction).
 /// The guarded step-status CAS on any executor: `true` iff the row was in
-/// `from` and is now `to`. It clears the allowed-failure mark: only
-/// [`apply_attempt_stamp`], in the same commit, sets it again.
+/// `from` and is now `to`. A move to `failed` also clears the
+/// allowed-failure mark on the step's latest attempt, in the same
+/// statement: only an allowed [`AttemptStamp::Failure`] in the same commit
+/// sets it again, so a step that fails with no new attempt (a shared service
+/// that never became ready) is not read as allowed.
 async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     run: &RunId,
@@ -869,21 +884,33 @@ async fn cas_step_status<'e, E: sqlx::PgExecutor<'e>>(
     from: StepStatus,
     to: StepStatus,
 ) -> Result<bool, DbError> {
-    let affected = sqlx::query(
-        "UPDATE step_runs
-         SET status = $4, allowed_failure = false,
-             updated_at = (extract(epoch from now()) * 1000)::bigint
-         WHERE run_id = $1 AND step_id = $2 AND status = $3",
+    let moved: i64 = sqlx::query_scalar(
+        "WITH moved AS (
+             UPDATE step_runs
+             SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE run_id = $1 AND step_id = $2 AND status = $3
+             RETURNING run_id, step_id
+         ), cleared AS (
+             UPDATE attempts a SET allowed_failure = false
+             FROM moved m
+             WHERE $4 = 'failed' AND a.allowed_failure
+               AND a.run_id = m.run_id AND a.step_id = m.step_id
+               AND a.attempt_id = (
+                   SELECT l.attempt_id FROM attempts l
+                   WHERE l.run_id = m.run_id AND l.step_id = m.step_id
+                   ORDER BY CAST(substring(l.attempt_id FROM 2) AS INTEGER) DESC
+                   LIMIT 1)
+         )
+         SELECT count(*) FROM moved",
     )
     .bind(&run.0)
     .bind(&step.0)
     .bind(step_status_str(from))
     .bind(step_status_str(to))
-    .execute(exec)
+    .fetch_one(exec)
     .await
-    .map_err(db_err)?
-    .rows_affected();
-    Ok(affected > 0)
+    .map_err(db_err)?;
+    Ok(moved > 0)
 }
 
 /// [`StepStore::set_attempt_outcome`] on any executor (see it for the
@@ -925,10 +952,14 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     failure: FailureKind,
     detail: Option<&str>,
     exit_code: Option<i32>,
+    allowed: bool,
 ) -> Result<(), DbError> {
+    // `allowed_failure` is only ever set here: a re-driven failure with
+    // `allowed = false` leaves the mark the settle wrote.
     sqlx::query(
         "UPDATE attempts SET failure = $4, failure_detail = $5, outcome = $6,
-                             exit_code = COALESCE($7, exit_code)
+                             exit_code = COALESCE($7, exit_code),
+                             allowed_failure = allowed_failure OR $8
          WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3
            AND outcome IS DISTINCT FROM 'superseded'
            AND outcome IS DISTINCT FROM 'cancelled'",
@@ -940,6 +971,7 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
     .bind(detail)
     .bind(AttemptOutcome::Failed.as_str())
     .bind(exit_code)
+    .bind(allowed)
     .execute(exec)
     .await
     .map_err(db_err)?;
@@ -947,8 +979,7 @@ async fn update_attempt_failure<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// A won step transition's [`AttemptStamp`] on `attempt`, in `conn`'s
-/// transaction. A `Failure` stamp that is `allowed` also marks the step an
-/// allowed failure, while it is `failed`.
+/// transaction.
 async fn apply_attempt_stamp(
     conn: &mut sqlx::PgConnection,
     run: &RunId,
@@ -974,20 +1005,9 @@ async fn apply_attempt_stamp(
                 *kind,
                 detail.as_deref(),
                 *exit_code,
+                *allowed,
             )
-            .await?;
-            if *allowed {
-                sqlx::query(
-                    "UPDATE step_runs SET allowed_failure = true
-                     WHERE run_id = $1 AND step_id = $2 AND status = 'failed'",
-                )
-                .bind(&run.0)
-                .bind(&step.0)
-                .execute(&mut *conn)
-                .await
-                .map_err(db_err)?;
-            }
-            Ok(())
+            .await
         }
     }
 }
@@ -1046,8 +1066,8 @@ async fn insert_attempt(
     sqlx::query(
         "INSERT INTO attempts
              (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome,
-              exit_code)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+              exit_code, allowed_failure)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(&run.0)
     .bind(&step.0)
@@ -1057,6 +1077,7 @@ async fn insert_attempt(
     .bind(attempt.failure_detail.as_deref())
     .bind(attempt.outcome.as_str())
     .bind(attempt.exit_code)
+    .bind(attempt.allowed_failure)
     .execute(&mut *conn)
     .await
     .map_err(db_err)?;

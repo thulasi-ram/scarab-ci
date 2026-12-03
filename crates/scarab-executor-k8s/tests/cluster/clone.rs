@@ -47,10 +47,10 @@ async fn clone_step_produces_a_source_workspace() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: clone_image.clone(),
@@ -131,10 +131,10 @@ async fn clone_step_produces_a_source_workspace() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![StepId("checkout".into())],
         gate_kind: None,
-        allowed_failure: false,
     };
     let build_spec = StepSpec {
         image: clone_image.clone(), // has git; entrypoint overridden by command
@@ -228,10 +228,10 @@ async fn clone_depth_full_exposes_history() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: clone_image.clone(),
@@ -284,10 +284,10 @@ async fn clone_depth_full_exposes_history() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![StepId("checkout".into())],
         gate_kind: None,
-        allowed_failure: false,
     };
     let count_spec = StepSpec {
         image: clone_image.clone(),
@@ -372,10 +372,10 @@ async fn clone_vanished_sha_fails_fast_with_source_unavailable() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: clone_image.clone(),

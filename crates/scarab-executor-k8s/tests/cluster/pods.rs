@@ -93,10 +93,10 @@ async fn sleeping_step_is_killed_at_its_deadline() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:latest".into(),
@@ -273,10 +273,10 @@ async fn cancel_tears_down_a_running_pod() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:latest".into(),
@@ -532,10 +532,10 @@ async fn rerun_supersede_tears_down_the_in_flight_descendant_pod() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         }],
         needs: vec![b.clone()],
         gate_kind: None,
-        allowed_failure: false,
     };
     let h = exec.launch(&c_run, &sleeper).await.expect("launch c");
     assert_eq!(
@@ -573,6 +573,7 @@ async fn rerun_supersede_tears_down_the_in_flight_descendant_pod() {
             failure_detail: None,
             outcome: AttemptOutcome::Running,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

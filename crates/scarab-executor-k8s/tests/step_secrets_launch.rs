@@ -185,7 +185,6 @@ fn step() -> StepRun {
         attempts: vec![],
         needs: vec![],
         gate_kind: None,
-        allowed_failure: false,
     }
 }
 

@@ -340,6 +340,7 @@ async fn run_detail_exposes_attempt_list_for_reruns() {
             failure_detail: Some("cold tier refused: connection refused".into()),
             outcome: AttemptOutcome::Failed,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -354,6 +355,7 @@ async fn run_detail_exposes_attempt_list_for_reruns() {
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -419,6 +421,7 @@ async fn run_detail_attempt_finished_at_is_null_until_the_attempt_ends() {
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
                 exit_code: None,
+                allowed_failure: false,
             },
         )
         .await
@@ -512,6 +515,7 @@ async fn step_logs_scope_by_attempt() {
             failure_detail: None,
             outcome: AttemptOutcome::Failed,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -526,6 +530,7 @@ async fn step_logs_scope_by_attempt() {
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -609,6 +614,7 @@ async fn step_logs_error_when_indexed_chunks_will_not_read() {
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await
@@ -671,6 +677,7 @@ async fn step_logs_with_no_indexed_chunks_stay_a_truthful_empty_pane() {
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
             exit_code: None,
+            allowed_failure: false,
         },
     )
     .await

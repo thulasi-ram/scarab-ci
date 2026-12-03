@@ -75,6 +75,7 @@ fn attempt(id: &str, started_at: i64) -> Attempt {
         failure_detail: None,
         outcome: AttemptOutcome::Running,
         exit_code: None,
+        allowed_failure: false,
     }
 }
 
@@ -280,103 +281,58 @@ async fn recorded_evidence_is_never_downgraded(db: &dyn Db) {
 contract_test!(attempt_non_downgrade, recorded_evidence_is_never_downgraded);
 
 // ---------------------------------------------------------------------------
-// Allowed failures (ADR-0088): the mark lands only with the `Running → Failed`
-// commit whose stamp allows it, reads back on every step read, and any later
-// status change clears it. The attempt's exit code is kept when the stamp
-// carries none.
+// Allowed failures (ADR-0088): the mark lands on the attempt with the
+// `Running → Failed` commit whose stamp allows it, and the step reads as an
+// allowed failure only while it is `Failed` and that attempt is its latest.
+// The attempt's exit code is kept when the stamp carries none.
 // ---------------------------------------------------------------------------
 
-async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
-    let run = RunId("allowed-run".into());
+/// `lint` and `test` of `run`, each `Running` on `a1`.
+async fn two_running_steps(db: &dyn Db, run: &RunId) -> (StepId, StepId) {
     let (lint, test) = (StepId("lint".into()), StepId("test".into()));
-    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    db.create_run(run, 1, 1, Timestamp(0)).await.unwrap();
     for step in [&lint, &test] {
-        db.create_step_run(&run, step, None, &[], Timestamp(0))
+        db.create_step_run(run, step, None, &[], Timestamp(0))
             .await
             .unwrap();
-        db.record_step_transition(&run, step, StepStatus::Pending, StepStatus::Running)
+        db.record_step_transition(run, step, StepStatus::Pending, StepStatus::Running)
             .await
             .unwrap();
-        db.record_attempt(&run, step, &attempt("a1", 1))
+        db.record_attempt(run, step, &attempt("a1", 1))
             .await
             .unwrap();
     }
-    let a1 = AttemptId("a1".into());
-    db.set_attempt_failure(&run, &lint, &a1, FailureKind::Step, None, Some(3))
-        .await
-        .unwrap();
-    let fail = |step: &StepId, allowed: bool| {
-        let stamp = scarab_engine::AttemptStamp::Failure {
-            kind: FailureKind::Step,
-            detail: None,
-            exit_code: None,
-            allowed,
-        };
-        let (run, step, a1) = (run.clone(), step.clone(), a1.clone());
-        async move {
-            db.commit_step_transition(
-                &run,
-                &step,
-                StepStatus::Running,
-                StepStatus::Failed,
-                scarab_engine::AttemptFrontier::Is(Some(&a1)),
-                Some((&a1, &stamp)),
-                &[],
-                &[],
-            )
-            .await
-            .unwrap();
-        }
-    };
-    fail(&lint, true).await;
-    fail(&test, false).await;
+    (lint, test)
+}
 
-    let steps = db.steps_of_run(&run).await.unwrap();
-    let mark = |id: &StepId| {
-        steps
-            .iter()
-            .find(|s| &s.step == id)
-            .unwrap()
-            .allowed_failure
+/// `Running → Failed` for `step` on `attempt`, with a `Step` failure stamp.
+async fn fail_step(db: &dyn Db, run: &RunId, step: &StepId, attempt: &AttemptId, allowed: bool) {
+    let stamp = scarab_engine::AttemptStamp::Failure {
+        kind: FailureKind::Step,
+        detail: None,
+        exit_code: None,
+        allowed,
     };
-    assert!(mark(&lint), "the allowed stamp marks the step");
-    assert!(!mark(&test), "an ordinary failure has no mark");
-    assert_eq!(
-        db.allowed_failures_of_run(&run).await.unwrap(),
-        vec![lint.clone()]
-    );
-    let lint_attempts = db.attempts_of_step(&run, &lint).await.unwrap();
-    assert_eq!(
-        lint_attempts[0].exit_code,
-        Some(3),
-        "a stamp with no exit code keeps the recorded one"
-    );
-    assert_eq!(
-        db.attempts_of_step(&run, &test).await.unwrap()[0].exit_code,
-        None
-    );
-    let batched = db.steps_of_runs(std::slice::from_ref(&run)).await.unwrap();
-    assert!(batched[&run]
-        .iter()
-        .any(|s| s.step == lint && s.allowed_failure));
-    let listed = |rows: Vec<scarab_engine::RunSummary>| {
-        rows.into_iter()
-            .find(|r| r.run == run)
-            .unwrap()
-            .allowed_failures
-    };
-    assert_eq!(
-        listed(db.list_runs(50).await.unwrap()),
-        1,
-        "the runs list counts allowed failures only"
-    );
-
-    // Re-armed (a Retry or a Rerun moves it back to Pending): the mark goes.
     db.commit_step_transition(
-        &run,
-        &lint,
+        run,
+        step,
+        StepStatus::Running,
         StepStatus::Failed,
-        StepStatus::Pending,
+        scarab_engine::AttemptFrontier::Is(Some(attempt)),
+        Some((attempt, &stamp)),
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+}
+
+async fn move_step(db: &dyn Db, run: &RunId, step: &StepId, from: StepStatus, to: StepStatus) {
+    db.commit_step_transition(
+        run,
+        step,
+        from,
+        to,
         scarab_engine::AttemptFrontier::Any,
         None,
         &[],
@@ -384,13 +340,169 @@ async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
     )
     .await
     .unwrap();
+}
+
+async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
+    let run = RunId("allowed-run".into());
+    let (lint, test) = two_running_steps(db, &run).await;
+    let a1 = AttemptId("a1".into());
+    db.set_attempt_failure(&run, &lint, &a1, FailureKind::Step, None, Some(3))
+        .await
+        .unwrap();
+    fail_step(db, &run, &lint, &a1, true).await;
+    fail_step(db, &run, &test, &a1, false).await;
+    // A re-driven failure record (`allowed = false`) after the settle keeps
+    // the mark.
+    db.set_attempt_failure(&run, &lint, &a1, FailureKind::Step, None, None)
+        .await
+        .unwrap();
+
+    let step = |steps: &[scarab_engine::StepRun], id: &StepId| {
+        steps.iter().find(|s| &s.step == id).unwrap().clone()
+    };
     let steps = db.steps_of_run(&run).await.unwrap();
-    assert!(!steps.iter().any(|s| s.allowed_failure));
-    assert!(db.allowed_failures_of_run(&run).await.unwrap().is_empty());
-    assert_eq!(listed(db.list_runs(50).await.unwrap()), 0);
+    assert!(
+        step(&steps, &lint).is_allowed_failure(),
+        "the allowed stamp marks it"
+    );
+    assert!(
+        step(&steps, &lint).attempts[0].allowed_failure,
+        "on the attempt"
+    );
+    assert!(
+        !step(&steps, &test).is_allowed_failure(),
+        "an ordinary failure has no mark"
+    );
+    assert_eq!(scarab_engine::allowed_failures(&steps), vec![lint.clone()]);
+    assert_eq!(
+        step(&steps, &lint).attempts[0].exit_code,
+        Some(3),
+        "a stamp with no exit code keeps the recorded one"
+    );
+    assert_eq!(step(&steps, &test).attempts[0].exit_code, None);
+    let batched = db.steps_of_runs(std::slice::from_ref(&run)).await.unwrap();
+    assert!(batched[&run]
+        .iter()
+        .any(|s| s.step == lint && s.is_allowed_failure()));
+    let listed = |rows: Vec<scarab_engine::RunSummary>| {
+        let row = rows.into_iter().find(|r| r.run == run).unwrap();
+        (row.allowed_failures, row.failed_steps)
+    };
+    assert_eq!(
+        listed(db.list_runs(50).await.unwrap()).0,
+        1,
+        "the runs list counts allowed failures only"
+    );
+
+    // Re-armed (a Retry or a Rerun moves it back to Pending): not an allowed
+    // failure, though `a1` keeps its mark.
+    move_step(db, &run, &lint, StepStatus::Failed, StepStatus::Pending).await;
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert!(!step(&steps, &lint).is_allowed_failure());
+    assert!(scarab_engine::allowed_failures(&steps).is_empty());
+    assert_eq!(listed(db.list_runs(50).await.unwrap()).0, 0);
+
+    // It fails again with no new attempt (a shared service that never became
+    // ready): `a1` is still its latest attempt, and this is a hard failure.
+    move_step(db, &run, &lint, StepStatus::Pending, StepStatus::Failed).await;
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert!(
+        !step(&steps, &lint).is_allowed_failure(),
+        "a failure with no new attempt is not allowed"
+    );
+    db.record_transition(&run, RunStatus::Pending, RunStatus::Running)
+        .await
+        .unwrap();
+    db.record_transition(&run, RunStatus::Running, RunStatus::Failed)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(db.list_runs(50).await.unwrap()),
+        (0, 2),
+        "both steps fail the Run in the list"
+    );
 }
 
 contract_test!(allowed_failure_mark, allowed_failure_mark_and_exit_code);
+
+/// A server built before migration 0119 knows neither column. During a
+/// rolling upgrade it can Retry a step the new server marked, insert the new
+/// attempt with its own column list and settle it `failed` (a timeout) with
+/// its own CAS. The new attempt takes the default, so the step is a hard
+/// failure, never an allowed one.
+#[tokio::test]
+async fn a_failure_written_by_an_older_server_is_not_an_allowed_failure() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let run = RunId("older-writer".into());
+    let (lint, _) = two_running_steps(&db, &run).await;
+    fail_step(&db, &run, &lint, &AttemptId("a1".into()), true).await;
+    assert!(db.steps_of_run(&run).await.unwrap()[0].is_allowed_failure());
+
+    // The older server: Retry (failed -> pending), claim (-> running, a new
+    // attempt), time out (running -> failed). Its statements, as it ran them.
+    let status = |from: &'static str, to: &'static str| {
+        sqlx::query(
+            "UPDATE step_runs SET status = $4, updated_at = (extract(epoch from now()) * 1000)::bigint
+             WHERE run_id = $1 AND step_id = $2 AND status = $3",
+        )
+        .bind(&run.0)
+        .bind(&lint.0)
+        .bind(from)
+        .bind(to)
+    };
+    for (from, to) in [
+        ("failed", "pending"),
+        ("pending", "ready"),
+        ("ready", "running"),
+    ] {
+        status(from, to).execute(&tdb.pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO attempts
+             (run_id, step_id, attempt_id, started_at, failure, failure_detail, outcome)
+         VALUES ($1, $2, 'a2', 2, NULL, NULL, 'running')",
+    )
+    .bind(&run.0)
+    .bind(&lint.0)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE attempts SET failure = 'timeout', outcome = 'failed'
+         WHERE run_id = $1 AND step_id = $2 AND attempt_id = 'a2'",
+    )
+    .bind(&run.0)
+    .bind(&lint.0)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    status("running", "failed")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+
+    let steps = db.steps_of_run(&run).await.unwrap();
+    let s = steps.iter().find(|s| s.step == lint).unwrap();
+    assert_eq!(s.status, StepStatus::Failed);
+    assert!(
+        !s.is_allowed_failure(),
+        "a timeout recorded by an older server reads as an allowed failure"
+    );
+    let row = db
+        .list_runs(50)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.run == run)
+        .unwrap();
+    assert_eq!(row.allowed_failures, 0);
+    tdb.cleanup().await;
+}
 
 // ---------------------------------------------------------------------------
 // 4. Lease semantics: grant; no takeover while held; the holder's renewal
