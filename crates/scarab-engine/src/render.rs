@@ -9,9 +9,9 @@ use crate::ports::Db;
 use crate::{DbError, RunId, StepId, StepRun, StepSpec, StepStatus};
 
 /// `run.steps.<id>.status` for every Step upstream of `step` through
-/// `needs` (ADR-0088): `succeeded`, or `failed` for an allowed failure. Only
-/// those are settled when `step` launches; any other is left out, so reading
-/// it fails the render.
+/// `needs` (ADR-0088): `succeeded`, `failed` for an allowed failure, or
+/// `skipped`. Only those can be upstream of a launching Step; any other is
+/// left out, so reading it fails the render.
 fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepStatuses {
     let by_id: std::collections::HashMap<&StepId, &StepRun> =
         steps.iter().map(|s| (&s.step, s)).collect();
@@ -26,12 +26,11 @@ fn upstream_statuses(step: &StepId, steps: &[StepRun]) -> scarab_pipeline::StepS
             continue;
         }
         let Some(up) = by_id.get(id) else { continue };
-        let status = if up.is_allowed_failure() {
-            "failed"
-        } else if up.status == StepStatus::Succeeded {
-            "succeeded"
-        } else {
-            continue;
+        let status = match up.status {
+            StepStatus::Succeeded => "succeeded",
+            StepStatus::Skipped => "skipped",
+            StepStatus::Failed if up.is_allowed_failure() => "failed",
+            _ => continue,
         };
         out.insert(id.0.clone(), status.to_string());
         stack.extend(up.needs.iter());
@@ -284,4 +283,54 @@ async fn retired_build_at_launch(
         "{answer}\nThis Run was created before the `build` step kind was removed, so its \
          retries and reruns fail the same way; start a new Run once the Pipeline is changed."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Attempt, AttemptId, AttemptOutcome, RunId, StepId, StepRun, StepStatus, Timestamp,
+    };
+
+    fn step(id: &str, status: StepStatus, needs: &[&str], allowed: bool) -> StepRun {
+        StepRun {
+            run: RunId("r".into()),
+            step: StepId(id.into()),
+            status,
+            attempts: vec![Attempt {
+                id: AttemptId("a1".into()),
+                started_at: Timestamp(0),
+                failure: None,
+                failure_detail: None,
+                outcome: AttemptOutcome::Failed,
+                exit_code: None,
+                allowed_failure: allowed,
+            }],
+            needs: needs.iter().map(|n| StepId((*n).into())).collect(),
+            gate_kind: None,
+            key: None,
+        }
+    }
+
+    /// A Step upstream can be `succeeded`, an allowed failure (`failed`), or
+    /// `skipped` (its `when:` was false). Anything else is left out.
+    #[test]
+    fn upstream_statuses_name_succeeded_failed_and_skipped() {
+        let steps = vec![
+            step("clone", StepStatus::Succeeded, &[], false),
+            step("docs", StepStatus::Skipped, &["clone"], false),
+            step("lint", StepStatus::Failed, &["clone"], true),
+            step("other", StepStatus::Failed, &[], false),
+            step("report", StepStatus::Pending, &["docs", "lint"], false),
+        ];
+        let got = super::upstream_statuses(&StepId("report".into()), &steps);
+        let want: scarab_pipeline::StepStatuses = [
+            ("clone", "succeeded"),
+            ("docs", "skipped"),
+            ("lint", "failed"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(got, want);
+    }
 }

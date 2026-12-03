@@ -21,8 +21,9 @@ use crate::{cel, params, ParamSpec};
 pub type Results = BTreeMap<String, BTreeMap<String, Value>>;
 
 /// The statuses a launching Step may read as `${{ run.steps.<id>.status }}`
-/// by compiled Step id: `succeeded` or `failed`, for each Step
-/// upstream of it through `needs`. A Step that is not here does not render.
+/// by compiled Step id: `succeeded`, `failed` (an allowed failure) or
+/// `skipped`, for each Step upstream of it through `needs`. A Step that is
+/// not here does not render.
 pub type StepStatuses = BTreeMap<String, String>;
 
 /// What is known when a Step's templates render.
