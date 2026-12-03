@@ -248,6 +248,11 @@ pub enum Event {
         /// The pipeline names of the chain so far, the upstream's own last.
         #[serde(default)]
         chain: Vec<String>,
+        /// The ids of the upstream Run's allowed failures: steps that failed
+        /// with an exit code their author allowed (ADR-0088). Empty when
+        /// there were none, and on events recorded before it existed.
+        #[serde(default)]
+        allowed_failures: Vec<String>,
     },
 }
 
@@ -632,6 +637,7 @@ impl Event {
                 r#ref,
                 sha,
                 chain,
+                allowed_failures,
                 ..
             } => {
                 e.insert("run".into(), json!(run));
@@ -644,6 +650,7 @@ impl Event {
                 );
                 e.insert("sha".into(), json!(sha));
                 e.insert("chain".into(), json!(chain));
+                e.insert("allowed_failures".into(), json!(allowed_failures));
             }
         }
         json!({ "event": serde_json::Value::Object(e) })
@@ -766,6 +773,7 @@ mod tests {
                     sha: "deadbeef".into(),
                     actor: "octocat".into(),
                     chain: vec!["ci".into()],
+                    allowed_failures: Vec::new(),
                 },
                 TriggerKind::Upstream,
             ),
@@ -1039,6 +1047,7 @@ mod tests {
             sha: "deadbeef".into(),
             actor: String::new(),
             chain: Vec::new(),
+            allowed_failures: Vec::new(),
         };
         assert_eq!(
             upstream("refs/heads/main").protection_ref().as_deref(),

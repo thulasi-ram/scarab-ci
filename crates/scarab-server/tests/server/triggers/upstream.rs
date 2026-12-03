@@ -182,6 +182,7 @@ async fn the_same_upstream_event_twice_starts_one_run() {
         sha: SHA.into(),
         actor: String::new(),
         chain: vec!["ci".into()],
+        allowed_failures: Vec::new(),
     };
     assert_eq!(w.start(&event).await.len(), 1);
     assert!(w.start(&event).await.is_empty(), "already started");
@@ -326,6 +327,7 @@ steps:
         sha: SHA.into(),
         actor: String::new(),
         chain: vec!["ci".into()],
+        allowed_failures: Vec::new(),
     };
     let older = w
         .start(&event("0190a1b2-c3d4-7e5f-8a9b-000000000001"))
@@ -484,4 +486,51 @@ async fn a_recorded_trigger_is_fork_code_unless_it_says_otherwise() {
         "no upstream Run id"
     );
     assert!(fork(upstream("loop-a")).await, "a cycle");
+}
+
+#[tokio::test]
+async fn a_follow_up_event_lists_the_upstream_allowed_failures() {
+    // `lint` fails with an allowed exit code: `ci` succeeds, and its
+    // followers see the step in `event.allowed_failures`.
+    const CI_LINT: &str = r#"
+on:
+  push: {}
+steps:
+  - id: lint
+    image: busybox
+    command: ["true"]
+    allow_failure: { exit_codes: [1] }
+"#;
+    const CLEAN: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "size(event.allowed_failures) == 0" }
+steps:
+  - { id: ship, image: busybox, command: ["true"] }
+"#;
+    const NOISY: &str = r#"
+on:
+  upstream: { pipeline: ci, when: "'lint' in event.allowed_failures" }
+steps:
+  - { id: report, image: busybox, command: ["true"] }
+"#;
+    let w = World::new(&[
+        (".scarab/ci.yaml", CI_LINT),
+        (".scarab/clean.yaml", CLEAN),
+        (".scarab/noisy.yaml", NOISY),
+    ]);
+    let runs = w.start(&push()).await;
+    assert_eq!(runs.len(), 1);
+    w.finish(&runs[0], failed()).await;
+    assert_eq!(
+        w.db.run_status(&runs[0]).await.unwrap(),
+        Some(RunStatus::Succeeded),
+        "an allowed failure does not fail the Run"
+    );
+
+    assert_eq!(w.drain().await, 1);
+    assert!(
+        w.runs_of("clean").await.is_empty(),
+        "size(event.allowed_failures) == 0 is false"
+    );
+    assert_eq!(w.runs_of("noisy").await.len(), 1);
 }

@@ -236,13 +236,39 @@ async fn run_status_post(
         context: status_context(db.run_pipeline(&msg.run).await?.as_deref()),
         state: run_status_to_forge(to),
         target_url: run_page_url(public_url, &repo, &msg.run),
-        description: None,
+        description: run_status_description(db, &msg.run, to).await?,
     };
     let commit = scarab_forge::Commit {
         sha,
         message: String::new(),
     };
     Ok(Some((repo, commit, status)))
+}
+
+/// The description a Run's status carries: for a `Succeeded` Run with
+/// allowed failures, how many, read when the post is made (ADR-0088). The
+/// commit-status API has no neutral state, so the count is how the forge
+/// shows them. `None` otherwise.
+async fn run_status_description(
+    db: &dyn Db,
+    run: &RunId,
+    to: RunStatus,
+) -> Result<Option<String>, DbError> {
+    if to != RunStatus::Succeeded {
+        return Ok(None);
+    }
+    let allowed = db.allowed_failures_of_run(run).await?.len();
+    Ok(succeeded_description(allowed))
+}
+
+/// "Succeeded, N allowed failures", or `None` for none.
+pub(crate) fn succeeded_description(allowed: usize) -> Option<String> {
+    let text = match allowed {
+        0 => return None,
+        1 => "Succeeded, 1 allowed failure".to_string(),
+        n => format!("Succeeded, {n} allowed failures"),
+    };
+    Some(scarab_forge::cap_status_description(&text))
 }
 
 /// The web UI's page for `run` of `repo`: `/<org>/<repo>/runs/<id>`. The UI

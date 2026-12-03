@@ -224,6 +224,14 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         _ => Vec::new(),
     };
     chain.push(pipeline.clone());
+    // Read now, in the generation that finished: a Rerun since would have
+    // returned above.
+    let allowed_failures = db
+        .allowed_failures_of_run(run)
+        .await?
+        .into_iter()
+        .map(|s| s.0)
+        .collect();
     Ok(Some(Event::Upstream {
         repo: RepoRef {
             owner: owner.to_string(),
@@ -237,6 +245,7 @@ async fn upstream_event(db: &dyn Db, msg: &OutboxMessage) -> Result<Option<Event
         sha: sha.to_string(),
         actor: actor.unwrap_or_default(),
         chain,
+        allowed_failures,
     }))
 }
 
