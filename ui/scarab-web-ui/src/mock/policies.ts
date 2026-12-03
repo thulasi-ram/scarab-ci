@@ -458,12 +458,31 @@ function stripComment(line: string): string {
  *  refusal. */
 function authored(b: Record<string, unknown>): { body: Body; yaml?: string } | Response {
   if (typeof b.yaml === "string") {
-    const parsed = readYaml(b.yaml);
+    // A leading byte order mark is dropped from what is stored, as the
+    // server drops it.
+    const text = b.yaml.replace(/^\uFEFF/, "");
+    const parsed = readYaml(text);
     if (!parsed) return new Response("the YAML does not parse", { status: 400 });
-    return { body: normalize(parsed), yaml: b.yaml };
+    return { body: normalize(parsed), yaml: text };
   }
   if (b.policy && typeof b.policy === "object") return { body: normalize(b.policy as Body) };
   return new Response("name exactly one of `policy` and `yaml`", { status: 400 });
+}
+
+/** The live Policy a planned document has the name of: its kind (`rules`
+ *  or its setting's name) and a list's entries, as the server describes
+ *  it. */
+function existingOf(id: string, version: number, body: Body) {
+  const setting = (body as { setting?: Record<string, { sources?: string[]; installations?: string[] }> }).setting;
+  const kind = setting ? Object.keys(setting)[0]! : "rules";
+  const list = setting ? Object.values(setting)[0] : undefined;
+  return {
+    id,
+    version,
+    mode: body.mode ?? "enforce",
+    kind,
+    ...(list ? { entries: list.sources ?? list.installations ?? [] } : {}),
+  };
 }
 
 /** The import plan: the file cut into its documents as the server cuts it,
@@ -492,7 +511,7 @@ function importPlan(file: string): unknown {
         status,
         ...(body ? { name: body.name, mode: body.mode, policy: body } : {}),
         diagnostics: checked.diagnostics,
-        ...(live ? { existing: { id: live.id, version: live.version, mode: live.policy.mode } } : {}),
+        ...(live ? { existing: existingOf(live.id, live.version, live.policy) } : {}),
         yaml: text,
       };
     });
@@ -667,7 +686,13 @@ export function policyRoute(
 
   if (/^\/v1\/orgs\/[^/]+\/policies\/import\/plan$/.test(p) && method === "POST") {
     const b = read();
-    return json(importPlan(typeof b.yaml === "string" ? b.yaml : ""));
+    const file = typeof b.yaml === "string" ? b.yaml : "";
+    // As the server: a line break YAML reads and an editor does not refuses
+    // the whole file.
+    if (/[\u2028\u2029\u0085]|\r(?!\n)/.test(file)) {
+      return new Response("`yaml`: the YAML holds a line break most editors do not show as one", { status: 400 });
+    }
+    return json(importPlan(file));
   }
   if (/^\/v1\/orgs\/[^/]+\/policies\/check$/.test(p) && method === "POST") {
     const b = read();

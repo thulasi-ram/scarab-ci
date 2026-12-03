@@ -210,6 +210,22 @@ describe("splitDocuments", () => {
     ]);
   });
 
+  // The same cases as the server's yaml.rs tests
+  // `a_byte_order_mark_where_a_later_document_starts_is_dropped` and
+  // `blanks_are_spaces_and_tabs_only`.
+  it("drops a byte order mark where any document starts", () => {
+    const texts = (file: string) => splitDocuments(file).map((d) => d.text);
+    expect(texts("name: a\n---\n\uFEFFname: b\n--- \uFEFFname: c\n")).toEqual(["name: a\n", "name: b\n", "name: c\n"]);
+    expect(texts("# head\n---\n\uFEFFname: b\n")).toEqual(["# head\nname: b\n"]);
+    expect(texts("name: a\n\uFEFF---\nname: b\n")).toHaveLength(1);
+  });
+
+  it("counts only spaces and tabs as blanks, as YAML does", () => {
+    expect(splitDocuments("name: a\n---\n\u00A0# x\n")).toHaveLength(2);
+    expect(splitDocuments("name: a\n--- \uFEFF\nname: b\n")[1]).toEqual({ line: 3, text: "name: b\n" });
+    expect(splitDocuments("name: a\n---\n\uFEFF# x\n")).toHaveLength(1);
+  });
+
   it("splits an export back into each Policy's text", () => {
     const out = exportYaml([
       { name: "b", policy: stored, yaml: "# b\nname: b" },
@@ -229,7 +245,9 @@ describe("splitDocuments", () => {
 });
 
 describe("importAction", () => {
-  const existing = (mode: string) => ({ id: "pol-1", version: 3, mode });
+  const existing = (mode: string, kind = "rules", entries?: string[]) => ({ id: "pol-1", version: 3, mode, kind, entries });
+  const plugins = (installations: string[]) => ({ setting: { plugins_allowed: { installations } } });
+  const rules = { rules: [{ when: "true", effect: "deny", message: "m" }] };
 
   it("adds a new document, skips an unchanged one, and leaves an error out", () => {
     expect(importAction({ status: "new" })).toEqual({ kind: "create" });
@@ -237,21 +255,44 @@ describe("importAction", () => {
     expect(importAction({ status: "error", existing: existing("audit") })).toEqual({ kind: "error" });
   });
 
-  it("saves a change over an audit-mode Policy at its version, and opens one to an enforced Policy", () => {
-    expect(importAction({ status: "changed", existing: existing("audit") })).toEqual({
+  it("saves a change over an audit-mode Policy at its version, and opens one to an enforced CEL Policy", () => {
+    expect(importAction({ status: "changed", policy: rules, existing: existing("audit") })).toEqual({
       kind: "update",
       id: "pol-1",
       version: 3,
       enforced: false,
     });
-    expect(importAction({ status: "changed", existing: existing("enforce") })).toEqual({ kind: "open", id: "pol-1" });
+    expect(importAction({ status: "changed", policy: rules, existing: existing("enforce") })).toEqual({ kind: "open", id: "pol-1" });
     expect(importAction({ status: "changed" })).toEqual({ kind: "error" });
   });
 
-  it("saves a change to an enforced list from the import, with a passkey, since it has no editor", () => {
-    const list = { setting: { plugins_allowed: { installations: ["argocd"] } } };
-    const action = importAction({ status: "changed", policy: list, existing: existing("enforce") });
-    expect(action).toEqual({ kind: "update", id: "pol-1", version: 3, enforced: true });
-    expect(importStatusLabel(action)).toBe("changes an enforced list: importing it asks for a passkey");
+  it("decides from the live Policy: a list document over an enforced CEL Policy opens in the editor", () => {
+    expect(importAction({ status: "changed", policy: plugins(["argocd"]), existing: existing("enforce") })).toEqual({
+      kind: "open",
+      id: "pol-1",
+    });
+  });
+
+  it("opens rules, or another kind of list, over an enforced list in the editor", () => {
+    const list = existing("enforce", "plugins_allowed", ["argocd"]);
+    expect(importAction({ status: "changed", policy: rules, existing: list })).toEqual({ kind: "open", id: "pol-1" });
+    const blocked = { setting: { libraries_blocked: { sources: ["x"] } } };
+    expect(importAction({ status: "changed", policy: blocked, existing: list })).toEqual({ kind: "open", id: "pol-1" });
+  });
+
+  it("saves an enforced list changed into the same kind of list, with what it adds and removes", () => {
+    const action = importAction({
+      status: "changed",
+      policy: plugins(["argocd", "evil"]),
+      existing: existing("enforce", "plugins_allowed", ["argocd", "old"]),
+    });
+    expect(action).toEqual({
+      kind: "update",
+      id: "pol-1",
+      version: 3,
+      enforced: true,
+      change: { added: ["evil"], removed: ["old"] },
+    });
+    expect(importStatusLabel(action)).toBe("changes an enforced list: saving it needs a passkey, unless a step-up window is open");
   });
 });

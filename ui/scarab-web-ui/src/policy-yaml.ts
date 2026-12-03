@@ -209,18 +209,27 @@ export type YamlDocument = {
   text: string;
 };
 
+/** `text` without one byte order mark at its start. */
+const withoutBom = (text: string) => text.replace(/^\uFEFF/, "");
+
 /** What follows `---` on a line that starts a document, without the blanks
- *  between; `null` for any other line. */
+ *  between and one byte order mark; `null` for any other line. Blanks are
+ *  spaces and tabs only, as in YAML and as the server reads them: other
+ *  white space (U+00A0, U+FEFF) is text. */
 function documentStart(line: string): string | null {
   if (!line.startsWith("---")) return null;
   const rest = line.slice(3);
-  return rest === "" || /^[ \t\r\n]/.test(rest) ? rest.replace(/^[ \t]+/, "") : null;
+  return rest === "" || /^[ \t\r\n]/.test(rest) ? withoutBom(rest.replace(/^[ \t]+/, "")) : null;
 }
+
+/** A line end or nothing, after blanks. */
+const isBlank = (rest: string) =>
+  rest.replace(/^[ \t]+|[ \t]+$/g, "").replace(/\n+$/, "").replace(/\r+$/, "") === "";
 
 /** A document of only blank lines and comments. */
 const isEmptyDocument = (text: string) =>
   text.split("\n").every((l) => {
-    const t = l.replace(/\r$/, "").trimStart();
+    const t = l.replace(/\r$/, "").replace(/^[ \t]+/, "");
     return t === "" || t.startsWith("#");
   });
 
@@ -230,21 +239,22 @@ const isEmptyDocument = (text: string) =>
  *  after it on its line (`--- # web`, `--- {name: a}`) starts the next one.
  *  Text before the first `---` that holds only comments and blank lines
  *  belongs to the first document; any other document that holds only those
- *  is left out. One byte order mark at the start is dropped. The mock
- *  server plans with it. */
+ *  is left out. One byte order mark where a document starts (the file's
+ *  start, or the first line after a `---`) is dropped, as a save drops it.
+ *  The mock server plans with it. */
 export function splitDocuments(file: string): YamlDocument[] {
   const segments: YamlDocument[] = [];
   let current: YamlDocument = { line: 1, text: "" };
   // Each line with its newline, as Rust's `split_inclusive('\n')` gives it.
-  // One byte order mark at the start of the file is dropped.
-  (file.replace(/^\uFEFF/, "").match(/[^\n]*\n|[^\n]+$/g) ?? []).forEach((line, i) => {
+  (file.match(/[^\n]*\n|[^\n]+$/g) ?? []).forEach((line, i) => {
     const rest = documentStart(line);
     if (rest === null) {
-      current.text += line;
+      // The first line of a document: one byte order mark dropped.
+      current.text += current.text === "" ? withoutBom(line) : line;
       return;
     }
     segments.push(current);
-    current = rest.trim() === "" ? { line: i + 2, text: "" } : { line: i + 1, text: rest };
+    current = isBlank(rest) ? { line: i + 2, text: "" } : { line: i + 1, text: rest };
   });
   segments.push(current);
 
@@ -265,31 +275,62 @@ export function splitDocuments(file: string): YamlDocument[] {
   return out;
 }
 
+/** The live Policy a planned document has the name of, as the plan
+ *  describes it. */
+export type ImportExisting = {
+  id: string;
+  version: number;
+  mode: string;
+  /** `rules`, or the name of the live Policy's typed setting. */
+  kind: string;
+  /** The live list's entries, when it is a typed setting. */
+  entries?: string[] | null;
+};
+
+/** What a change to a list does to its entries. */
+export type ListChange = { added: string[]; removed: string[] };
+
 /** What Import does with one document of the plan. */
 export type ImportAction =
   /** No live Policy has its name: add it from its YAML. */
   | { kind: "create" }
-  /** It changes an audit-mode Policy, or an enforced library or plugin
-   *  list (`enforced`, which asks for a passkey): save its YAML over it. */
-  | { kind: "update"; id: string; version: number; enforced: boolean }
-  /** It changes an enforced CEL Policy, which needs a passkey and a look at
-   *  the change: it is not applied, and opens in that Policy's editor. */
+  /** It changes an audit-mode Policy (`enforced` false), or an enforced
+   *  list into the same kind of list (`enforced`, with what it adds and
+   *  removes): save its YAML over it. */
+  | { kind: "update"; id: string; version: number; enforced: false }
+  | { kind: "update"; id: string; version: number; enforced: true; change: ListChange }
+  /** It changes an enforced Policy any other way: CEL rules, or a list
+   *  into rules or into another kind of list. It is not applied, and opens
+   *  in that Policy's editor. */
   | { kind: "open"; id: string }
   /** The live Policy is the same, text included. */
   | { kind: "skip" }
   /** It cannot be saved as it is. */
   | { kind: "error" };
 
+/** What a planned document is: `rules`, or the name of its typed setting. */
+export function documentKind(row: { policy?: unknown }): string {
+  const setting = (row.policy as { setting?: Record<string, unknown> } | null | undefined)?.setting;
+  return (setting && Object.keys(setting)[0]) ?? "rules";
+}
+
+/** A list document's entries: its `sources`, or its `installations`. */
+function documentEntries(row: { policy?: unknown }): string[] {
+  const setting = (row.policy as { setting?: Record<string, Record<string, unknown>> } | null | undefined)?.setting;
+  const list = setting ? Object.values(setting)[0] : undefined;
+  const entries = list?.sources ?? list?.installations;
+  return Array.isArray(entries) ? entries.filter((e): e is string => typeof e === "string") : [];
+}
+
 /** Whether a planned document is a library or plugin list, which has a form
  *  of its own and no editor on the Policy's page. */
-export const isListRow = (row: { policy?: unknown }) =>
-  !!(row.policy as { setting?: unknown } | null | undefined)?.setting;
+export const isListRow = (row: { policy?: unknown }) => documentKind(row) !== "rules";
 
-export function importAction(row: {
-  status: string;
-  policy?: unknown;
-  existing?: { id: string; version: number; mode: string } | null;
-}): ImportAction {
+/** What Import does with a planned document. It reads the live Policy
+ *  (`existing`), not the document, to tell what a change to an enforced
+ *  Policy is: only an enforced list changed into the same kind of list is
+ *  saved here; anything else opens in the editor. */
+export function importAction(row: { status: string; policy?: unknown; existing?: ImportExisting | null }): ImportAction {
   switch (row.status) {
     case "new":
       return { kind: "create" };
@@ -299,11 +340,16 @@ export function importAction(row: {
       const existing = row.existing;
       if (!existing) return { kind: "error" };
       if (existing.mode === "audit") return { kind: "update", id: existing.id, version: existing.version, enforced: false };
-      // A list's change is the list itself, so it is saved here, with the
-      // passkey the change asks for; a CEL Policy's is read in its editor.
-      return isListRow(row)
-        ? { kind: "update", id: existing.id, version: existing.version, enforced: true }
-        : { kind: "open", id: existing.id };
+      if (existing.kind === "rules" || existing.kind !== documentKind(row)) return { kind: "open", id: existing.id };
+      const before = existing.entries ?? [];
+      const after = documentEntries(row);
+      return {
+        kind: "update",
+        id: existing.id,
+        version: existing.version,
+        enforced: true,
+        change: { added: after.filter((e) => !before.includes(e)), removed: before.filter((e) => !after.includes(e)) },
+      };
     }
     default:
       return { kind: "error" };
@@ -316,7 +362,9 @@ export function importStatusLabel(action: ImportAction): string {
     case "create":
       return "new";
     case "update":
-      return action.enforced ? "changes an enforced list: importing it asks for a passkey" : "changes an audit-mode policy";
+      return action.enforced
+        ? "changes an enforced list: saving it needs a passkey, unless a step-up window is open"
+        : "changes an audit-mode policy";
     case "open":
       return "changes an enforced policy: review it in the editor";
     case "skip":

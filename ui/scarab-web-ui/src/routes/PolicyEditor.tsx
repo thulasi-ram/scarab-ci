@@ -17,6 +17,9 @@
 // in audit mode, needs no step-up, except a new enforced plugin list; a
 // change to an enforced one asks for a passkey. Delete asks for the name to
 // be typed.
+// A library or plugin list is edited in a form of its own; it opens here
+// only with a draft from Import that turns it into CEL rules or another
+// kind of list, shown in the YAML view.
 //
 // History lists every saved version, newest first, with who saved it, why,
 // whether a passkey confirmed it, and a line diff against the version
@@ -132,6 +135,11 @@ function Editor(props: { org: string; id?: string }) {
     (id) => getOrgPolicy(props.org, id),
   );
   const title = () => (props.id ? (stored()?.name ?? props.id) : "New policy");
+  // A list opens here only with a draft from Import, which changes it into
+  // CEL rules or another kind of list; its own form is elsewhere.
+  const location = useLocation<{ draft?: PolicyBody }>();
+  const listWithoutDraft = () =>
+    !!(stored()?.policy as unknown as PolicyBody | undefined)?.setting && !location.state?.draft;
 
   return (
     <>
@@ -176,7 +184,7 @@ function Editor(props: { org: string; id?: string }) {
           >
             <Show when={tab() === "edit"}>
               <Show
-                when={(stored()?.policy as unknown as PolicyBody | undefined)?.setting}
+                when={listWithoutDraft()}
                 fallback={<EditForm org={props.org} stored={stored() ?? undefined} onSaved={() => void refetch()} />}
               >
                 <Show

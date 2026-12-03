@@ -7,11 +7,15 @@
 // Import then saves the documents one at a time, each from its own YAML so
 // its comments are kept: a new Policy is added, a change to an audit-mode
 // Policy is saved over it, an unchanged one is skipped, and one that cannot
-// be saved is left out. A change to an enforced CEL Policy is not applied
-// here: its row opens that Policy's editor with the document as an unsaved
-// draft, where the passkey a change to it needs is asked for. A change to an
-// enforced library or plugin list, which has no editor here, is saved by
-// the import and asks for a passkey, as adding an enforced plugin list does.
+// be saved is left out. What a change to an enforced Policy may do is read
+// from the live Policy, not the document. An enforced library or plugin list
+// changed into the same kind of list is saved by the import, and its row
+// first lists the entries it adds and removes (for a plugin list, the
+// plugins whose gates it lets run); saving it needs a passkey, unless a
+// step-up window is open. Any other change to an enforced Policy (its CEL
+// rules, or a list turned into rules or another kind of list) is not
+// applied here: its row opens that Policy's editor with the document as an
+// unsaved draft, where the passkey is asked for.
 // Nothing is all or nothing: each row shows its own result, and Preview
 // again plans the same text anew, so a row that failed can be imported
 // again while what landed shows as unchanged. A chosen file is read only up
@@ -184,9 +188,10 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                 {(row) => {
                   const action = importAction(row);
                   const result = () => results()[row.index];
-                  // A library or plugin list has a form of its own, which
-                  // the policy editor does not open.
-                  const isList = isListRow(row);
+                  // A new library or plugin list has a form of its own,
+                  // which the policy editor does not open.
+                  const canOpen = action.kind === "open" || (action.kind === "create" && !isListRow(row));
+                  const change = action.kind === "update" && action.enforced ? action.change : null;
                   const status = importStatusLabel(action);
                   return (
                     <li class="tok">
@@ -208,7 +213,7 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                         <Show when={result()}>
                           {(r) => <span class={r().ok ? "" : "error"}>{r().text}</span>}
                         </Show>
-                        <Show when={(action.kind === "open" || action.kind === "create") && row.policy && !isList}>
+                        <Show when={canOpen && row.policy}>
                           <span class="oenv-actions">
                             <button
                               class="btn btn-ghost btn-sm"
@@ -221,6 +226,37 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                           </span>
                         </Show>
                       </div>
+                      <Show when={change}>
+                        {(c) => (
+                          <ul class="pol-diags" aria-label={`What importing ${row.name ?? ""} changes`}>
+                            <For each={c().added}>
+                              {(e) => (
+                                <li class="pol-diag-warn">
+                                  <Icon icon="plus" size={12} />
+                                  <span>
+                                    adds <span class="mono">{e}</span>
+                                  </span>
+                                </li>
+                              )}
+                            </For>
+                            <For each={c().removed}>
+                              {(e) => (
+                                <li>
+                                  <Icon icon="minus" size={12} />
+                                  <span>
+                                    removes <span class="mono">{e}</span>
+                                  </span>
+                                </li>
+                              )}
+                            </For>
+                            <Show when={c().added.length === 0 && c().removed.length === 0}>
+                              <li>
+                                <span>same entries; other fields change</span>
+                              </li>
+                            </Show>
+                          </ul>
+                        )}
+                      </Show>
                       <Show when={row.diagnostics.length > 0}>
                         <ul class="pol-diags" aria-label={`Problems with ${row.name ?? `document ${row.index + 1}`}`}>
                           <For each={row.diagnostics}>

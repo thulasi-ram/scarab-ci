@@ -211,8 +211,14 @@ test("Import YAML previews each document and imports the ones it can", async ({ 
   // No mode is enforce.
   await expect(row("no-fork-deploys")).toContainText("enforce");
   await expect(row("no-fork-deploys")).toContainText("changes an enforced policy");
-  // An enforced list has no editor here: the import saves it, with a passkey.
-  await expect(row("approved-libraries")).toContainText("changes an enforced list: importing it asks for a passkey");
+  // An enforced list changed into the same kind of list is saved by the
+  // import, which first shows what it adds and removes.
+  await expect(row("approved-libraries")).toContainText(
+    "changes an enforced list: saving it needs a passkey, unless a step-up window is open",
+  );
+  await expect(row("approved-libraries").getByRole("list", { name: /What importing/ })).toContainText(
+    "removes github.com/thulasi-ram/*",
+  );
   await expect(row("approved-libraries").getByRole("button", { name: "Open in editor" })).toHaveCount(0);
   await expect(row("broken")).toContainText("has no field `nope`");
   // A warning is listed too, and does not stop the import.
@@ -237,6 +243,34 @@ test("Import YAML previews each document and imports the ones it can", async ({ 
   // The change to an enforced policy opens in its editor, unsaved.
   await row("no-fork-deploys").getByRole("button", { name: "Open in editor" }).click();
   await expect(page).toHaveURL(/\/orgs\/acme\/settings\/policies\/pol-1$/);
+  await expect(page.getByRole("textbox", { name: "Policy YAML" })).toHaveValue(/when: trigger\.fork\n/);
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+test("CEL rules over an enforced list are not imported: they open in that Policy's editor", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/orgs/acme/settings/policies");
+  await page.getByRole("button", { name: "Import YAML" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("textbox", { name: "Policy YAML" })
+    .fill(
+      [
+        "kind: policy",
+        "name: approved-libraries",
+        "checkpoint: run.create",
+        "rules:",
+        "  - when: trigger.fork",
+        "    effect: deny",
+        '    message: "No forks."',
+      ].join("\n"),
+    );
+  await dialog.getByRole("button", { name: "Preview" }).click();
+  await expect(dialog).toContainText("changes an enforced policy: review it in the editor");
+  await expect(dialog.getByRole("button", { name: "Import 0 policies" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Open in editor" }).click();
+  await expect(page).toHaveURL(/\/orgs\/acme\/settings\/policies\/pol-3$/);
   await expect(page.getByRole("textbox", { name: "Policy YAML" })).toHaveValue(/when: trigger\.fork\n/);
   await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
   expect(errors).toEqual([]);

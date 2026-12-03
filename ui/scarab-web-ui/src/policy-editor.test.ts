@@ -186,6 +186,18 @@ describe("policyYaml", () => {
     // The escapes read back as the same string.
     expect(JSON.parse(/message: (.*)\n/.exec(yaml)![1]!)).toBe(odd);
   });
+
+  it("escapes the byte order mark and the noncharacters U+FFFE and U+FFFF", () => {
+    const odd = "a\ufeffb\ufffec\uffffd";
+    const yaml = policyYaml({
+      name: "odd",
+      checkpoint: "run.create",
+      rules: [{ when: "x", effect: "deny", message: `${odd}\nsecond line` }],
+    });
+    expect(yaml).toContain('    message: "a\\ufeffb\\ufffec\\uffffd\\nsecond line"\n');
+    expect(yaml).not.toMatch(/[\ufeff\ufffe\uffff]/);
+    expect(JSON.parse(/message: (.*)\n/.exec(yaml)![1]!)).toBe(`${odd}\nsecond line`);
+  });
 });
 
 describe("counts and replay in words", () => {

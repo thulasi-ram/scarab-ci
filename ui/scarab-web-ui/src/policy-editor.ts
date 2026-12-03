@@ -333,8 +333,9 @@ export function applyCompletion(text: string, from: number, cursor: number, labe
 // ── YAML ─────────────────────────────────────────────────────────────────────
 
 /** Characters JSON leaves raw that YAML reads as a line break (NEL, LS,
- *  PS) or refuses (DEL and the C1 controls). */
-const RAW_IN_JSON = /[\u007f-\u009f\u2028\u2029]/g;
+ *  PS), refuses (DEL, the C1 controls, U+FFFE and U+FFFF), or may drop
+ *  where a document starts (U+FEFF, the byte order mark). */
+const RAW_IN_JSON = /[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g;
 
 /** A scalar as YAML: a string double-quoted (JSON's quoting is YAML's),
  *  anything else as JSON, which is YAML's flow style. JSON escapes the C0
@@ -346,7 +347,7 @@ const scalar = (v: unknown) =>
 /** Characters a literal block cannot hold as written: controls other than
  *  tab and newline (CR included, which YAML reads as a line end), and the
  *  ones `RAW_IN_JSON` escapes. */
-const NOT_IN_BLOCK = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+const NOT_IN_BLOCK = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/;
 
 /** A string over several lines as a literal block at `indent`, when it can
  *  be one; else quoted. */
