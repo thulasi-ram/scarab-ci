@@ -81,6 +81,7 @@ fn admitted_grants_are_applied_as_exceptions() {
         uses: vec![],
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let pod = build_pod(
         "scarab-x",

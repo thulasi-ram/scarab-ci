@@ -339,6 +339,7 @@ async fn run_detail_exposes_attempt_list_for_reruns() {
             // SERVED since ADR-0064 s2 — this test is what proves the serve.
             failure_detail: Some("cold tier refused: connection refused".into()),
             outcome: AttemptOutcome::Failed,
+            exit_code: None,
         },
     )
     .await
@@ -352,6 +353,7 @@ async fn run_detail_exposes_attempt_list_for_reruns() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
+            exit_code: None,
         },
     )
     .await
@@ -416,6 +418,7 @@ async fn run_detail_attempt_finished_at_is_null_until_the_attempt_ends() {
                 failure: None,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
+                exit_code: None,
             },
         )
         .await
@@ -454,6 +457,8 @@ async fn run_detail_attempt_finished_at_is_null_until_the_attempt_ends() {
             attempt: a1.clone(),
             failure: None,
             cause: None,
+            exit_code: None,
+            allowed_failure: false,
         },
         131_000,
     ))
@@ -506,6 +511,7 @@ async fn step_logs_scope_by_attempt() {
             failure: Some(FailureKind::Step),
             failure_detail: None,
             outcome: AttemptOutcome::Failed,
+            exit_code: None,
         },
     )
     .await
@@ -519,6 +525,7 @@ async fn step_logs_scope_by_attempt() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
+            exit_code: None,
         },
     )
     .await
@@ -601,6 +608,7 @@ async fn step_logs_error_when_indexed_chunks_will_not_read() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
+            exit_code: None,
         },
     )
     .await
@@ -662,6 +670,7 @@ async fn step_logs_with_no_indexed_chunks_stay_a_truthful_empty_pane() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Succeeded,
+            exit_code: None,
         },
     )
     .await

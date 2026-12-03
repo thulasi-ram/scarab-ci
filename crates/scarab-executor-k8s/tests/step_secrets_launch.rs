@@ -185,6 +185,7 @@ fn step() -> StepRun {
         attempts: vec![],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     }
 }
 
@@ -242,6 +243,7 @@ fn spec() -> StepSpec {
         forge_token: None,
         sandbox: None,
         registry_auth: None,
+        allow_failure: None,
     }
 }
 

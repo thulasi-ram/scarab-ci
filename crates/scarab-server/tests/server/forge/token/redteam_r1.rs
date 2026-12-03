@@ -847,6 +847,7 @@ async fn rt_a_re_drive_revokes_the_token_it_replaces() {
         failure: None,
         failure_detail: None,
         outcome: scarab_engine::AttemptOutcome::Running,
+        exit_code: None,
     });
     let spec = db.step_spec(&run, &step.step).await.unwrap().unwrap();
     exec.launch(&step, &spec).await.unwrap();

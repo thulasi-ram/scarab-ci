@@ -187,9 +187,11 @@ fn step_run_of(unit: &LogStreamId) -> StepRun {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     }
 }
 

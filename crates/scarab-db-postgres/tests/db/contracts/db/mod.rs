@@ -74,6 +74,7 @@ fn attempt(id: &str, started_at: i64) -> Attempt {
         failure: None,
         failure_detail: None,
         outcome: AttemptOutcome::Running,
+        exit_code: None,
     }
 }
 
@@ -212,6 +213,7 @@ async fn recorded_evidence_is_never_downgraded(db: &dyn Db) {
         &AttemptId("a1".into()),
         FailureKind::Step,
         Some("exit 1: tests failed"),
+        Some(1),
     )
     .await
     .unwrap();
@@ -229,6 +231,11 @@ async fn recorded_evidence_is_never_downgraded(db: &dyn Db) {
         attempts[0].failure_detail.as_deref(),
         Some("exit 1: tests failed")
     );
+    assert_eq!(
+        attempts[0].exit_code,
+        Some(1),
+        "the exit code survives the re-drive too (ADR-0088)"
+    );
 
     // a2: cancelled on purpose; its dying Pod's self-inflicted `Lost` (and any
     // later weaker outcome) must not clobber the intent verdict.
@@ -245,6 +252,7 @@ async fn recorded_evidence_is_never_downgraded(db: &dyn Db) {
         &a2,
         FailureKind::Lost,
         Some("self-inflicted teardown"),
+        None,
     )
     .await
     .unwrap();
@@ -270,6 +278,107 @@ async fn recorded_evidence_is_never_downgraded(db: &dyn Db) {
 }
 
 contract_test!(attempt_non_downgrade, recorded_evidence_is_never_downgraded);
+
+// ---------------------------------------------------------------------------
+// Allowed failures (ADR-0088): the mark lands only with the `Running → Failed`
+// commit whose stamp allows it, reads back on every step read, and any later
+// status change clears it. The attempt's exit code is kept when the stamp
+// carries none.
+// ---------------------------------------------------------------------------
+
+async fn allowed_failure_mark_and_exit_code(db: &dyn Db) {
+    let run = RunId("allowed-run".into());
+    let (lint, test) = (StepId("lint".into()), StepId("test".into()));
+    db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    for step in [&lint, &test] {
+        db.create_step_run(&run, step, None, &[], Timestamp(0))
+            .await
+            .unwrap();
+        db.record_step_transition(&run, step, StepStatus::Pending, StepStatus::Running)
+            .await
+            .unwrap();
+        db.record_attempt(&run, step, &attempt("a1", 1))
+            .await
+            .unwrap();
+    }
+    let a1 = AttemptId("a1".into());
+    db.set_attempt_failure(&run, &lint, &a1, FailureKind::Step, None, Some(3))
+        .await
+        .unwrap();
+    let fail = |step: &StepId, allowed: bool| {
+        let stamp = scarab_engine::AttemptStamp::Failure {
+            kind: FailureKind::Step,
+            detail: None,
+            exit_code: None,
+            allowed,
+        };
+        let (run, step, a1) = (run.clone(), step.clone(), a1.clone());
+        async move {
+            db.commit_step_transition(
+                &run,
+                &step,
+                StepStatus::Running,
+                StepStatus::Failed,
+                scarab_engine::AttemptFrontier::Is(Some(&a1)),
+                Some((&a1, &stamp)),
+                &[],
+                &[],
+            )
+            .await
+            .unwrap();
+        }
+    };
+    fail(&lint, true).await;
+    fail(&test, false).await;
+
+    let steps = db.steps_of_run(&run).await.unwrap();
+    let mark = |id: &StepId| {
+        steps
+            .iter()
+            .find(|s| &s.step == id)
+            .unwrap()
+            .allowed_failure
+    };
+    assert!(mark(&lint), "the allowed stamp marks the step");
+    assert!(!mark(&test), "an ordinary failure has no mark");
+    assert_eq!(
+        db.allowed_failures_of_run(&run).await.unwrap(),
+        vec![lint.clone()]
+    );
+    let lint_attempts = db.attempts_of_step(&run, &lint).await.unwrap();
+    assert_eq!(
+        lint_attempts[0].exit_code,
+        Some(3),
+        "a stamp with no exit code keeps the recorded one"
+    );
+    assert_eq!(
+        db.attempts_of_step(&run, &test).await.unwrap()[0].exit_code,
+        None
+    );
+    let batched = db.steps_of_runs(std::slice::from_ref(&run)).await.unwrap();
+    assert!(batched[&run]
+        .iter()
+        .any(|s| s.step == lint && s.allowed_failure));
+
+    // Re-armed (a Retry or a Rerun moves it back to Pending): the mark goes.
+    db.commit_step_transition(
+        &run,
+        &lint,
+        StepStatus::Failed,
+        StepStatus::Pending,
+        scarab_engine::AttemptFrontier::Any,
+        None,
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+    let steps = db.steps_of_run(&run).await.unwrap();
+    assert!(!steps.iter().any(|s| s.allowed_failure));
+    assert!(db.allowed_failures_of_run(&run).await.unwrap().is_empty());
+}
+
+contract_test!(allowed_failure_mark, allowed_failure_mark_and_exit_code);
 
 // ---------------------------------------------------------------------------
 // 4. Lease semantics: grant; no takeover while held; the holder's renewal

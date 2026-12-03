@@ -1236,7 +1236,7 @@ async fn seed_chain(db: &PostgresDb, cas: &Arc<dyn Cas>, run: &RunId) -> Vec<Str
             .find(|s| s.step == step)
             .unwrap()
             .needs;
-        let sig = scarab_engine::input_signature(&needs, None, &output_of);
+        let sig = scarab_engine::input_signature(&needs, None, &output_of, &Default::default());
         db.set_step_input(run, &step, Some(&sig)).await.unwrap();
         // `step_output_identity`, not `step_output` — admission signs each
         // upstream's content IDENTITY, not its snapshot root (ADR-0061 s8). A

@@ -240,6 +240,7 @@ fn step() -> StepRun {
         attempts: vec![],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     }
 }
 
@@ -277,6 +278,7 @@ fn build_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

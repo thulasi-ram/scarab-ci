@@ -824,6 +824,7 @@ fn secret_step() -> (StepRun, StepSpec) {
         attempts: vec![],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox".into(),
@@ -853,6 +854,7 @@ fn secret_step() -> (StepRun, StepSpec) {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     (step, spec)
 }

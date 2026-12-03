@@ -44,6 +44,7 @@ fn spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 
@@ -86,6 +87,7 @@ async fn rerun_supersedes_in_flight_descendant_pod() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
@@ -501,6 +503,7 @@ async fn same_tick_supersessions_get_distinct_outbox_keys() {
                 failure: None,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
+                exit_code: None,
             },
         )
         .await
@@ -584,6 +587,7 @@ async fn superseded_attempt_survives_teardown_induced_lost() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
@@ -611,6 +615,7 @@ async fn superseded_attempt_survives_teardown_induced_lost() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
@@ -719,6 +724,7 @@ async fn cancelled_attempt_survives_teardown_induced_lost() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
@@ -837,6 +843,7 @@ async fn attempts_order_by_mint_sequence_on_started_at_tie() {
         failure: None,
         failure_detail: None,
         outcome: AttemptOutcome::Running,
+        exit_code: None,
     };
     db.record_attempt(&run, &step, &running("a2"))
         .await
@@ -907,6 +914,7 @@ async fn record_attempt_never_downgrades_recorded_evidence() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
@@ -914,7 +922,7 @@ async fn record_attempt_never_downgrades_recorded_evidence() {
 
     // Evidence recorded: the attempt failed (failure + Failed outcome move
     // together — ADR-0056 amendment).
-    db.set_attempt_failure(&run, &step, &a1, FailureKind::Step, None)
+    db.set_attempt_failure(&run, &step, &a1, FailureKind::Step, None, None)
         .await
         .unwrap();
 
@@ -929,6 +937,7 @@ async fn record_attempt_never_downgrades_recorded_evidence() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
@@ -986,6 +995,7 @@ async fn seed_supersede_teardown(db: &InMemoryDb, run_name: &str) -> (RunId, Str
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await

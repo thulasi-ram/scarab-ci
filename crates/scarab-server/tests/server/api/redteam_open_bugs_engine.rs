@@ -736,6 +736,7 @@ async fn attempts_order_by_number_alone_everywhere(w: World) {
                 failure: None,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
+                exit_code: None,
             },
         )
         .await

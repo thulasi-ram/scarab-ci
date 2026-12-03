@@ -135,9 +135,11 @@ fn step_run(run: &str, id: &str) -> StepRun {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     }
 }
 

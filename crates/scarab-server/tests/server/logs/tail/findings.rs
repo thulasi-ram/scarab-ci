@@ -424,6 +424,7 @@ async fn a_gate_attempt_gets_no_log_marker() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await

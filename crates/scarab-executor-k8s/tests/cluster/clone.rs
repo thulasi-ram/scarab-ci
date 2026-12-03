@@ -46,9 +46,11 @@ async fn clone_step_produces_a_source_workspace() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     };
     let spec = StepSpec {
         image: clone_image.clone(),
@@ -78,6 +80,7 @@ async fn clone_step_produces_a_source_workspace() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     let h = exec.launch(&step, &spec).await.expect("launch clone");
@@ -127,9 +130,11 @@ async fn clone_step_produces_a_source_workspace() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![StepId("checkout".into())],
         gate_kind: None,
+        allowed_failure: false,
     };
     let build_spec = StepSpec {
         image: clone_image.clone(), // has git; entrypoint overridden by command
@@ -174,6 +179,7 @@ async fn clone_step_produces_a_source_workspace() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let bh = exec
         .launch(&build, &build_spec)
@@ -221,9 +227,11 @@ async fn clone_depth_full_exposes_history() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     };
     let spec = StepSpec {
         image: clone_image.clone(),
@@ -253,6 +261,7 @@ async fn clone_depth_full_exposes_history() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch full clone");
     let terminal = poll_to_terminal(&exec, &h, 180).await;
@@ -274,9 +283,11 @@ async fn clone_depth_full_exposes_history() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![StepId("checkout".into())],
         gate_kind: None,
+        allowed_failure: false,
     };
     let count_spec = StepSpec {
         image: clone_image.clone(),
@@ -313,6 +324,7 @@ async fn clone_depth_full_exposes_history() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let ch = exec
         .launch(&count, &count_spec)
@@ -359,9 +371,11 @@ async fn clone_vanished_sha_fails_fast_with_source_unavailable() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     };
     let spec = StepSpec {
         image: clone_image.clone(),
@@ -391,6 +405,7 @@ async fn clone_vanished_sha_fails_fast_with_source_unavailable() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
 
     let started = std::time::Instant::now();

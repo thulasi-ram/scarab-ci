@@ -75,9 +75,11 @@ async fn results_sidecar_captures_a_named_result_end_to_end() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:latest".into(),
@@ -111,6 +113,7 @@ async fn results_sidecar_captures_a_named_result_end_to_end() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
     let terminal = poll_to_terminal(&exec, &h, 120).await;
@@ -289,9 +292,11 @@ async fn artifacts_are_harvested_post_step() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     };
     let spec = StepSpec {
         image: "busybox:latest".into(),
@@ -328,6 +333,7 @@ async fn artifacts_are_harvested_post_step() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
     let terminal = poll_to_terminal(&exec, &h, 120).await;
@@ -417,6 +423,7 @@ async fn artifacts_are_harvested_from_a_failed_step() {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     };
     let h = exec.launch(&step, &spec).await.expect("launch");
     let terminal = poll_to_terminal(&exec, &h, 120).await;

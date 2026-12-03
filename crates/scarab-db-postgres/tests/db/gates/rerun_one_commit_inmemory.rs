@@ -543,11 +543,12 @@ async fn a_rerun_inside_a_dead_letter_keeps_the_run_going() {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         },
     )
     .await
     .unwrap();
-    w.db.set_attempt_failure(&run, &id("test"), &a1, FailureKind::Lost, None)
+    w.db.set_attempt_failure(&run, &id("test"), &a1, FailureKind::Lost, None, None)
         .await
         .unwrap();
     w.inside("commit_run_transition", |d, c, _| async move {

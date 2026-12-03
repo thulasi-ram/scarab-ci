@@ -119,9 +119,11 @@ fn step() -> StepRun {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     }
 }
 
@@ -156,6 +158,7 @@ fn overlay_spec() -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 

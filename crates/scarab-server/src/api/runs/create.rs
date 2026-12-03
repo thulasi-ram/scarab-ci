@@ -323,6 +323,7 @@ pub(crate) async fn create_run(
             // matrix expansion), so there is never a coordinate here.
             matrix_values: Default::default(),
             scope: None,
+            allow_failure: None,
         };
         let needs: Vec<StepId> = step.needs.iter().map(|n| StepId(n.clone())).collect();
         admitted_steps.push((StepId(step.id.clone()), spec, needs));

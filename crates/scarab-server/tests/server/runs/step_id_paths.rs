@@ -57,6 +57,7 @@ async fn seed(db: &InMemoryDb) {
                 failure: None,
                 failure_detail: None,
                 outcome: AttemptOutcome::Running,
+                exit_code: None,
             },
         )
         .await

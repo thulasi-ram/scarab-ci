@@ -30,9 +30,11 @@ fn step_run(id: &str) -> StepRun {
             failure: None,
             failure_detail: None,
             outcome: AttemptOutcome::Running,
+            exit_code: None,
         }],
         needs: vec![],
         gate_kind: None,
+        allowed_failure: false,
     }
 }
 
@@ -125,6 +127,7 @@ fn token_spec(access: ForgeToken) -> StepSpec {
         uses: Vec::new(),
         matrix_values: Default::default(),
         scope: None,
+        allow_failure: None,
     }
 }
 
