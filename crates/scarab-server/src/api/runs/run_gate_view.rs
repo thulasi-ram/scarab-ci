@@ -36,32 +36,26 @@ pub(crate) struct StepGateView {
     pub gate_note: Option<crate::api::runs::run_gate_view::GateNoteDto>,
 }
 
-/// A gate step whose wait is open: `Pending`, every need `Succeeded`, and its
+/// A gate step whose wait is open: `Pending`, every need met
+/// ([`StepRun::meets_needs`]: `Succeeded` or an allowed failure), and its
 /// latest Attempt still `Running` (the engine's "waiting gate").
-fn is_waiting_gate(s: &StepRun, status_of: &HashMap<&str, StepStatus>) -> bool {
+fn is_waiting_gate(s: &StepRun, by_id: &HashMap<&str, &StepRun>) -> bool {
     s.is_gate()
         && s.status == StepStatus::Pending
-        && needs_met(s, status_of)
+        && s.needs
+            .iter()
+            .all(|n| by_id.get(n.0.as_str()).is_some_and(|n| n.meets_needs()))
         && s.attempts.last().map(|a| a.outcome) == Some(AttemptOutcome::Running)
 }
 
 /// The waiting gates of a run's `steps` ([`is_waiting_gate`]), in step order
 /// — what the run list says a Run waits on (git-bug `c489346`).
 pub(crate) fn waiting_gates(steps: &[StepRun]) -> Vec<&StepRun> {
-    let status_of: HashMap<&str, StepStatus> = steps
-        .iter()
-        .map(|s| (s.step.0.as_str(), s.status))
-        .collect();
+    let by_id: HashMap<&str, &StepRun> = steps.iter().map(|s| (s.step.0.as_str(), s)).collect();
     steps
         .iter()
-        .filter(|s| is_waiting_gate(s, &status_of))
+        .filter(|s| is_waiting_gate(s, &by_id))
         .collect()
-}
-
-fn needs_met(s: &StepRun, status_of: &HashMap<&str, StepStatus>) -> bool {
-    s.needs
-        .iter()
-        .all(|n| status_of.get(n.0.as_str()) == Some(&StepStatus::Succeeded))
 }
 
 /// The gate view of every step that has one, by step id. `events` is the run's
@@ -248,4 +242,72 @@ pub struct GateResolutionDto {
     /// Absent for a rejection from the person's own session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<DelegationTrailDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use scarab_engine::{
+        Attempt, AttemptId, AttemptOutcome, FailureKind, RunId, StepId, StepRun, StepStatus,
+        Timestamp,
+    };
+
+    fn step(id: &str, status: StepStatus, needs: &[&str]) -> StepRun {
+        StepRun {
+            run: RunId("r1".into()),
+            step: StepId(id.into()),
+            status,
+            attempts: Vec::new(),
+            needs: needs.iter().map(|n| StepId((*n).into())).collect(),
+            gate_kind: None,
+            key: None,
+        }
+    }
+
+    fn attempt(outcome: AttemptOutcome) -> Attempt {
+        Attempt {
+            id: AttemptId("a1".into()),
+            started_at: Timestamp(1),
+            failure: None,
+            failure_detail: None,
+            outcome,
+            exit_code: None,
+            allowed_failure: false,
+        }
+    }
+
+    /// `lint` (an allowed failure) -> `approve` (a manual gate): the engine
+    /// opens the wait, so the runs list and the gates inbox list it too.
+    #[test]
+    fn a_gate_behind_an_allowed_failure_is_a_waiting_gate() {
+        let mut lint = step("lint", StepStatus::Failed, &[]);
+        lint.attempts.push(Attempt {
+            failure: Some(FailureKind::Step),
+            exit_code: Some(1),
+            allowed_failure: true,
+            ..attempt(AttemptOutcome::Failed)
+        });
+        let mut hard = step("hard", StepStatus::Failed, &[]);
+        hard.attempts.push(Attempt {
+            failure: Some(FailureKind::Step),
+            exit_code: Some(1),
+            ..attempt(AttemptOutcome::Failed)
+        });
+        let gate = |id: &str, need: &str| {
+            let mut g = step(id, StepStatus::Pending, &[need]);
+            g.gate_kind = Some("manual".into());
+            g.attempts.push(attempt(AttemptOutcome::Running)); // the open wait
+            g
+        };
+        let steps = vec![
+            lint,
+            hard,
+            gate("approve", "lint"),
+            gate("after-hard", "hard"),
+        ];
+        let waiting: Vec<&str> = super::waiting_gates(&steps)
+            .into_iter()
+            .map(|s| s.step.0.as_str())
+            .collect();
+        assert_eq!(waiting, vec!["approve"]);
+    }
 }

@@ -221,7 +221,8 @@ pub struct RunSummaryDto {
     /// its Steps, is marked `deploy: true`. Independent of `environment`.
     pub deploy: bool,
     /// The run's **waiting gates** (git-bug `c489346`): gate steps that are
-    /// `Pending`, reached (every need `Succeeded`) and have an open Attempt —
+    /// `Pending`, reached (every need `Succeeded` or an allowed failure) and
+    /// have an open Attempt —
     /// the engine's "waiting gate". Since a waiting gate holds only its
     /// dependents, a Run with one can still be `running` while
     /// independent steps run, so this — not `status == suspended` — is what
