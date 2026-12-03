@@ -1720,8 +1720,10 @@ compile error.
 
 - **Retry and Rerun** work on an allowed failure as on any failed step. A Retry of an allowed
   failure reopens the Run, which had succeeded.
-- **Policies.** At `step.admit` a Policy sees the step's `allow_failure` (null when the step has
-  none), so an org can refuse it, for example on Runs of `main`. See
+- **Policies.** At `step.admit` a Policy sees the step's `allow_failure` as `{any, exit_codes}`,
+  where `exit_codes` lists every allowed code (1 to 127 for `any`), and absent when the step has
+  none: `has(step.allow_failure) && 1 in step.allow_failure.exit_codes`. An org can refuse it,
+  for example on Runs of `main`. See
   [Policies](/scarab-ci/usage/policies/#where-a-policy-is-checked).
 
 ## References
