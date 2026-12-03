@@ -15689,60 +15689,7 @@
           }
         }
       },
-      "PolicyImportExistingDto": {
-        "type": "object",
-        "description": "The live org Policy an imported document has the name of.",
-        "required": [
-          "id",
-          "version",
-          "mode"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string",
-            "description": "`enforce` or `audit`. Changing an enforced Policy needs a step-up."
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Send as `expected_version` to update it.",
-            "minimum": 0
-          }
-        }
-      },
-      "PolicyImportPlanDto": {
-        "type": "object",
-        "description": "What importing the file would do, one row per document, in file order.",
-        "required": [
-          "documents"
-        ],
-        "properties": {
-          "documents": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PolicyImportRowDto"
-            }
-          }
-        }
-      },
-      "PolicyImportPlanRequest": {
-        "type": "object",
-        "description": "`POST …/policies/import/plan`.",
-        "required": [
-          "yaml"
-        ],
-        "properties": {
-          "yaml": {
-            "type": "string",
-            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents."
-          }
-        },
-        "additionalProperties": false
-      },
-      "PolicyImportRowDto": {
+      "PolicyImportDocumentDto": {
         "type": "object",
         "description": "One document of the file.",
         "required": [
@@ -15804,13 +15751,66 @@
           },
           "status": {
             "type": "string",
-            "description": "`new` (no live org Policy has its name), `unchanged` (one has, with\nthe same Policy and the same YAML), `changed` (one has, and differs),\nor `error` (it cannot be saved as it is: see `diagnostics`)."
+            "description": "`new` (no live org Policy has its name), `unchanged` (one has, with\nthe same Policy and the same YAML, line endings and trailing line\nbreaks aside; for one saved as JSON, the same Policy and no `#`\nanywhere in the document), `changed` (one has, and differs), or\n`error` (it cannot be saved as it is: see `diagnostics`)."
           },
           "yaml": {
             "type": "string",
             "description": "The document's own text, comments included, without the `---`\nlines: what to send as `yaml` to create or update it."
           }
         }
+      },
+      "PolicyImportExistingDto": {
+        "type": "object",
+        "description": "The live org Policy an imported document has the name of.",
+        "required": [
+          "id",
+          "version",
+          "mode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "`enforce` or `audit`. Changing an enforced Policy needs a step-up."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Send as `expected_version` to update it.",
+            "minimum": 0
+          }
+        }
+      },
+      "PolicyImportPlanDto": {
+        "type": "object",
+        "description": "What importing the file would do, one row per document, in file order.",
+        "required": [
+          "documents"
+        ],
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyImportDocumentDto"
+            }
+          }
+        }
+      },
+      "PolicyImportPlanRequest": {
+        "type": "object",
+        "description": "`POST …/policies/import/plan`.",
+        "required": [
+          "yaml"
+        ],
+        "properties": {
+          "yaml": {
+            "type": "string",
+            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents."
+          }
+        },
+        "additionalProperties": false
       },
       "PolicyReadsDto": {
         "type": "object",

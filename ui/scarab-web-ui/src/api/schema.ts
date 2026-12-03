@@ -5789,31 +5789,8 @@ export interface components {
              */
             yaml?: string | null;
         };
-        /** @description The live org Policy an imported document has the name of. */
-        PolicyImportExistingDto: {
-            id: string;
-            /** @description `enforce` or `audit`. Changing an enforced Policy needs a step-up. */
-            mode: string;
-            /**
-             * Format: int64
-             * @description Send as `expected_version` to update it.
-             */
-            version: number;
-        };
-        /** @description What importing the file would do, one row per document, in file order. */
-        PolicyImportPlanDto: {
-            documents: components["schemas"]["PolicyImportRowDto"][];
-        };
-        /** @description `POST …/policies/import/plan`. */
-        PolicyImportPlanRequest: {
-            /**
-             * @description The file: one or more Policies, each its own YAML document, cut at
-             *     lines that start with `---`. At most 256 KiB and 256 documents.
-             */
-            yaml: string;
-        };
         /** @description One document of the file. */
-        PolicyImportRowDto: {
+        PolicyImportDocumentDto: {
             /** @description Errors first, then warnings, as `…/policies/check` answers them. */
             diagnostics: components["schemas"]["PolicyDiagnosticDto"][];
             existing?: null | components["schemas"]["PolicyImportExistingDto"];
@@ -5835,13 +5812,38 @@ export interface components {
             policy?: Record<string, never> | null;
             /**
              * @description `new` (no live org Policy has its name), `unchanged` (one has, with
-             *     the same Policy and the same YAML), `changed` (one has, and differs),
-             *     or `error` (it cannot be saved as it is: see `diagnostics`).
+             *     the same Policy and the same YAML, line endings and trailing line
+             *     breaks aside; for one saved as JSON, the same Policy and no `#`
+             *     anywhere in the document), `changed` (one has, and differs), or
+             *     `error` (it cannot be saved as it is: see `diagnostics`).
              */
             status: string;
             /**
              * @description The document's own text, comments included, without the `---`
              *     lines: what to send as `yaml` to create or update it.
+             */
+            yaml: string;
+        };
+        /** @description The live org Policy an imported document has the name of. */
+        PolicyImportExistingDto: {
+            id: string;
+            /** @description `enforce` or `audit`. Changing an enforced Policy needs a step-up. */
+            mode: string;
+            /**
+             * Format: int64
+             * @description Send as `expected_version` to update it.
+             */
+            version: number;
+        };
+        /** @description What importing the file would do, one row per document, in file order. */
+        PolicyImportPlanDto: {
+            documents: components["schemas"]["PolicyImportDocumentDto"][];
+        };
+        /** @description `POST …/policies/import/plan`. */
+        PolicyImportPlanRequest: {
+            /**
+             * @description The file: one or more Policies, each its own YAML document, cut at
+             *     lines that start with `---`. At most 256 KiB and 256 documents.
              */
             yaml: string;
         };
