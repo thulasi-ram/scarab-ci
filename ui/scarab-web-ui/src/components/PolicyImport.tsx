@@ -1,0 +1,218 @@
+// Settings › Policies › Import YAML: a file of org Policies, pasted or
+// chosen, one `kind: policy` document each, separated by `---` lines.
+//
+// Preview asks the server what importing would do with each document (new,
+// unchanged, changed, or an error) and lists it with its name and mode.
+// Import then saves the documents one at a time, each from its own YAML so
+// its comments are kept: a new Policy is added, a change to an audit-mode
+// Policy is saved over it, an unchanged one is skipped, and one that cannot
+// be saved is left out. A change to an enforced Policy is not applied here:
+// its row opens that Policy's editor with the document as an unsaved draft,
+// where the passkey a change to it needs is asked for. Adding an enforced
+// plugin list asks for a passkey during the import. Nothing is all or
+// nothing: each row shows its own result, and importing the same file again
+// skips what landed.
+import { For, Show, createSignal } from "solid-js";
+import { useNavigate } from "@solidjs/router";
+import { createPolicy, planPolicyImport, updatePolicy, type PolicyImportRow } from "../api/client";
+import { policyEditHref } from "../policy-editor";
+import { diagnosticWithPath, importAction, importStatusLabel } from "../policy-yaml";
+import Modal, { ModalMessage } from "./Modal";
+import { Field, Input, Textarea } from "./Field";
+import Pill from "./Pill";
+
+type RowResult = { ok: boolean; text: string };
+
+export default function PolicyImportDialog(props: { org: string; onClose: () => void; onImported: () => void }) {
+  const nav = useNavigate();
+  const [yaml, setYaml] = createSignal("");
+  const [reason, setReason] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const [plan, setPlan] = createSignal<PolicyImportRow[] | null>(null);
+  const [results, setResults] = createSignal<Record<number, RowResult>>({});
+  // A plan is applied once: its versions are stale after.
+  const [applied, setApplied] = createSignal(false);
+
+  const setText = (text: string) => {
+    setYaml(text);
+    setPlan(null);
+    setResults({});
+    setApplied(false);
+    setError(null);
+  };
+  const choose = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      setText(await file.text());
+    } catch {
+      setError(`Could not read ${file.name}.`);
+    }
+  };
+
+  const preview = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setPlan((await planPolicyImport(props.org, yaml())).documents);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The server refused it.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toApply = () => (plan() ?? []).filter((r) => {
+    const k = importAction(r).kind;
+    return k === "create" || k === "update";
+  });
+
+  const apply = async () => {
+    setBusy(true);
+    setError(null);
+    for (const row of toApply()) {
+      const action = importAction(row);
+      try {
+        if (action.kind === "create") {
+          await createPolicy({ org: props.org }, { yaml: row.yaml }, reason());
+          setResults((r) => ({ ...r, [row.index]: { ok: true, text: "added" } }));
+        } else if (action.kind === "update") {
+          const saved = await updatePolicy({ org: props.org }, action.id, { yaml: row.yaml }, action.version, reason());
+          setResults((r) => ({ ...r, [row.index]: { ok: true, text: `saved as version ${saved.version}` } }));
+        }
+      } catch (e) {
+        const text = e instanceof Error ? e.message : "The server refused it.";
+        setResults((r) => ({ ...r, [row.index]: { ok: false, text } }));
+      }
+    }
+    setApplied(true);
+    setBusy(false);
+    props.onImported();
+  };
+
+  // The document in the editor, unsaved: a new one on `…/new`, a change to
+  // an enforced one on that Policy's page.
+  const open = (row: PolicyImportRow, id?: string) =>
+    nav(policyEditHref(props.org, id), { state: { draft: row.policy, yaml: row.yaml } });
+
+  return (
+    <Modal
+      size="wide"
+      eyebrow={`${props.org} · policies`}
+      title="Import YAML"
+      purpose="Policies from a file, one kind: policy document each, separated by --- lines. Preview shows what each would do before anything is saved."
+      busy={busy()}
+      onClose={props.onClose}
+      footer={
+        <>
+          <Show when={error()}>
+            <ModalMessage>{error()}</ModalMessage>
+          </Show>
+          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
+            {applied() ? "Close" : "Cancel"}
+          </button>
+          <Show
+            when={plan()}
+            fallback={
+              <button class="btn btn-primary" type="button" onClick={preview} disabled={busy() || yaml().trim() === ""}>
+                {busy() ? "Reading…" : "Preview"}
+              </button>
+            }
+          >
+            <button
+              class="btn btn-primary"
+              type="button"
+              onClick={apply}
+              disabled={busy() || applied() || toApply().length === 0}
+            >
+              {busy() ? "Importing…" : `Import ${toApply().length} ${toApply().length === 1 ? "policy" : "policies"}`}
+            </button>
+          </Show>
+        </>
+      }
+    >
+      <Field label="Policy YAML" help="Paste the file, or choose one.">
+        <Textarea
+          mono
+          rows={10}
+          autofocus
+          value={yaml()}
+          onValue={setText}
+          disabled={busy()}
+          placeholder={"kind: policy\nname: no-fork-deploys\ncheckpoint: run.create\nmode: audit\nrules:\n  - when: trigger.fork && pipeline.deploy\n    effect: deny\n    message: A fork may not deploy.\n---\nkind: policy\nname: …"}
+        />
+      </Field>
+      <div>
+        <label class="btn btn-ghost btn-sm">
+          Choose a file
+          <input
+            type="file"
+            accept=".yaml,.yml"
+            hidden
+            disabled={busy()}
+            onChange={(e) => void choose(e.currentTarget.files?.[0])}
+          />
+        </label>
+      </div>
+      <Show when={plan()}>
+        {(rows) => (
+          <>
+            <ul class="tok-list" aria-label="Documents in the file">
+              <For each={rows()}>
+                {(row) => {
+                  const action = importAction(row);
+                  const result = () => results()[row.index];
+                  return (
+                    <li class="tok">
+                      <div class="tok-head">
+                        <span class="tok-name mono">{row.name ?? `document ${row.index + 1}`}</span>
+                        <Show when={row.mode === "enforce"}>
+                          <Pill tone="danger" title="Enforced: what it matches and a rule holds for is refused">
+                            enforce
+                          </Pill>
+                        </Show>
+                        <Show when={row.mode === "audit"}>
+                          <Pill tone="copper" title="Its denies are recorded, not enforced">
+                            audit
+                          </Pill>
+                        </Show>
+                        <span class="subtle">
+                          line {row.line} · {importStatusLabel(action)}
+                        </span>
+                        <Show when={result()}>
+                          {(r) => <span class={r().ok ? "" : "error"}>{r().text}</span>}
+                        </Show>
+                        <Show when={(action.kind === "open" || action.kind === "create") && row.policy}>
+                          <span class="oenv-actions">
+                            <button
+                              class="btn btn-ghost btn-sm"
+                              type="button"
+                              disabled={busy()}
+                              onClick={() => open(row, action.kind === "open" ? action.id : undefined)}
+                            >
+                              Open in editor
+                            </button>
+                          </span>
+                        </Show>
+                      </div>
+                      <Show when={action.kind === "error" && row.diagnostics.length > 0}>
+                        <ul class="pol-diags" aria-label={`Problems with ${row.name ?? `document ${row.index + 1}`}`}>
+                          <For each={row.diagnostics.filter((d) => d.severity === "error")}>
+                            {(d) => <li class="pol-diag-error">{diagnosticWithPath(d)}</li>}
+                          </For>
+                        </ul>
+                      </Show>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
+            <Field label="Reason" help="Recorded with each policy this import saves.">
+              <Input value={reason()} onValue={setReason} disabled={busy() || applied()} />
+            </Field>
+          </>
+        )}
+      </Show>
+    </Modal>
+  );
+}

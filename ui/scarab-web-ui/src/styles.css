@@ -1728,6 +1728,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .rl-seg:hover { color: var(--soft-white); }
 .rl-seg.on { background: var(--emerald-surface); color: var(--soft-white); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16); }
+.rl-seg:disabled { cursor: not-allowed; opacity: 0.5; }
 .rl-count { font: var(--t-mono); color: var(--muted-sage); font-variant-numeric: tabular-nums; }
 .rl-count.bad { color: var(--danger); }
 .rl-seg:focus-visible, .rl-fbtn:focus-visible, .rl-chip-x:focus-visible, .rl-linkbtn:focus-visible,
@@ -4860,11 +4861,11 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .cel-opt { color: var(--copper); }
 .cel-doc { flex-basis: 100%; color: var(--muted-sage); }
 .pol-replay { display: flex; flex-direction: column; gap: 8px; }
-.pol-yaml summary, .pol-diff summary {
+.pol-diff summary {
   cursor: pointer; width: max-content; font: var(--t-mono); color: var(--muted-sage);
 }
-.pol-yaml summary:hover, .pol-diff summary:hover { color: var(--emerald); }
-.pol-yaml pre, .pol-diff pre {
+.pol-diff summary:hover { color: var(--emerald); }
+.pol-diff pre {
   margin: 6px 0 0; padding: 10px 12px; overflow: auto; max-height: 420px;
   background: var(--pine-deep); border-radius: var(--radius-sm);
 }

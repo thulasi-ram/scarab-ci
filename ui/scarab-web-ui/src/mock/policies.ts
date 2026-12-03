@@ -11,8 +11,9 @@
 // The checkpoint schemas are the server's own `GET /v1/policy-checkpoints`
 // answer, captured once. The mock does not evaluate CEL: its checker finds
 // unknown fields and unguarded optional ones by pattern, and "Try it" marks
-// the newest decisions at the draft's checkpoint as changed. Writes are kept
-// for the page load.
+// the newest decisions at the draft's checkpoint as changed. A Policy saved
+// from YAML keeps its text (release-from-main was), and an import is planned
+// by name against these Policies. Writes are kept for the page load.
 import checkpoints from "./policy-checkpoints.json";
 
 const now = Date.now();
@@ -43,6 +44,7 @@ type MockPolicy = {
   created_at: number;
   updated_at: number;
   deleted: boolean;
+  yaml?: string;
 };
 
 type MockVersion = {
@@ -54,6 +56,7 @@ type MockVersion = {
   step_up_ref: string | null;
   deleted: boolean;
   at: number;
+  yaml?: string;
 };
 
 const EMPTY_MATCH: Record<string, string[]> = { projects: [], except_projects: [], environments: [], trigger_kinds: [] };
@@ -96,19 +99,37 @@ const history: Record<string, MockVersion[]> = {
     ),
   ],
   "pol-2": [
-    version(
-      1,
-      cel(
-        "release-from-main",
-        "run.create",
-        "audit",
-        "pipeline.deploy && has(trigger.ref) && trigger.ref != 'refs/heads/main'",
-        "Deploy from main.",
-        { projects: ["orders-*", "inventory-*"], except_projects: ["inventory-legacy"] },
+    {
+      ...version(
+        1,
+        cel(
+          "release-from-main",
+          "run.create",
+          "audit",
+          "pipeline.deploy && has(trigger.ref) && trigger.ref != 'refs/heads/main'",
+          "Deploy from main.",
+          { projects: ["orders-*", "inventory-*"], except_projects: ["inventory-legacy"] },
+        ),
+        5,
+        "see who deploys from branches",
       ),
-      5,
-      "see who deploys from branches",
-    ),
+      yaml: [
+        "# Deploys come from main. In audit mode until the release team has looked",
+        "# at who deploys from a branch.",
+        "kind: policy",
+        "name: release-from-main",
+        "checkpoint: run.create",
+        "mode: audit",
+        "match:",
+        '  projects: ["orders-*", "inventory-*"]',
+        '  except_projects: ["inventory-legacy"]  # retired, deploys from a branch',
+        "rules:",
+        "  - when: pipeline.deploy && has(trigger.ref) && trigger.ref != 'refs/heads/main'",
+        "    effect: deny",
+        '    message: "Deploy from main."',
+        "",
+      ].join("\n"),
+    },
   ],
   "pol-3": [
     version(
@@ -160,6 +181,7 @@ const policies: MockPolicy[] = Object.entries(history).map(([id, vs]) => {
     created_at: vs[0]!.at,
     updated_at: last.at,
     deleted: last.deleted,
+    ...(last.yaml ? { yaml: last.yaml } : {}),
   };
 });
 
@@ -403,7 +425,106 @@ function check(body: Body | null): unknown {
   });
   if (body.setting) reads.push({ index: 0, predicate: "typed", reads: [] });
   const errors = out.filter((d) => d.severity === "error");
-  return { ok: errors.length === 0, policy: body, diagnostics: [...errors, ...warnings], rules: reads };
+  return { ok: errors.length === 0, policy: normalize(body), diagnostics: [...errors, ...warnings], rules: reads };
+}
+
+/** A body as the server returns one: every `match` list, and `mode`, which
+ *  is `enforce` when the author left it out. */
+function normalize(body: Body): Body {
+  const { kind: _kind, ...rest } = body as Body & { kind?: unknown };
+  return { ...rest, match: { ...EMPTY_MATCH, ...(body.match ?? {}) }, mode: body.mode ?? "enforce" };
+}
+
+/** Key-order-free JSON, to compare two bodies. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/** `line` without a trailing `# comment` outside quotes. */
+function stripComment(line: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]!))) {
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line;
+}
+
+/** The body a create or update names, `yaml` as the text kept with it, or a
+ *  refusal. */
+function authored(b: Record<string, unknown>): { body: Body; yaml?: string } | Response {
+  if (typeof b.yaml === "string") {
+    const parsed = readYaml(b.yaml);
+    if (!parsed) return new Response("the YAML does not parse", { status: 400 });
+    return { body: normalize(parsed), yaml: b.yaml };
+  }
+  if (b.policy && typeof b.policy === "object") return { body: normalize(b.policy as Body) };
+  return new Response("name exactly one of `policy` and `yaml`", { status: 400 });
+}
+
+/** The import plan: the file cut at column-0 `---` lines, each document
+ *  read, checked, and matched by name against the org's live Policies. */
+function importPlan(file: string): unknown {
+  const docs: { line: number; text: string }[] = [];
+  let current = { line: 1, text: "" };
+  // Each line with its newline, as the server cuts the file.
+  (file.match(/[^\n]*\n|[^\n]+$/g) ?? []).forEach((line, i) => {
+    if (/^---(\s|$)/.test(line)) {
+      docs.push(current);
+      current = { line: i + 2, text: "" };
+    } else {
+      current.text += line;
+    }
+  });
+  docs.push(current);
+  const rows = docs
+    .filter((d) => d.text.split("\n").some((l) => l.trim() !== "" && !l.trim().startsWith("#")))
+    .map((d, index) => {
+      const text = d.text;
+      const parsed = readYaml(text);
+      const checked = parsed
+        ? (check(parsed) as { ok: boolean; policy: Body | null; diagnostics: Diag[] })
+        : { ok: false, policy: null, diagnostics: [diag("error", "", "the YAML does not parse")] };
+      const body = checked.policy;
+      const live = body ? policies.find((x) => !x.project && !x.deleted && x.name === body.name) : undefined;
+      const status = !checked.ok
+        ? "error"
+        : !live
+          ? "new"
+          : canonical(live.policy) === canonical(body) && live.yaml === text
+            ? "unchanged"
+            : "changed";
+      return {
+        index,
+        line: d.line,
+        status,
+        ...(body ? { name: body.name, mode: body.mode, policy: body } : {}),
+        diagnostics: checked.diagnostics,
+        ...(live ? { existing: { id: live.id, version: live.version, mode: live.policy.mode } } : {}),
+        yaml: text,
+      };
+    });
+  // Two documents with one name are both errors.
+  for (const r of rows) {
+    if (r.name && rows.filter((x) => x.name === r.name).length > 1) {
+      r.status = "error";
+      r.diagnostics = [diag("error", "name", `another document in the file is named \`${r.name}\``), ...r.diagnostics];
+    }
+  }
+  return { documents: rows };
 }
 
 /** A `kind: policy` YAML file of the shape the editor's Copy YAML writes:
@@ -429,7 +550,7 @@ function readYaml(text: string): Body | null {
   let section: "match" | "rules" | "setting" | null = null;
   let settingKind = "";
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
+    const line = stripComment(lines[i]!);
     if (line.trim() === "" || line.trim().startsWith("#")) continue;
     const top = /^([a-z_]+):\s*(.*)$/.exec(line);
     if (top) {
@@ -500,18 +621,21 @@ function counts(since: number) {
 
 let nextId = 6;
 
-function save(p: MockPolicy, body: Body, reason: string, deleted = false) {
+function save(p: MockPolicy, body: Body, yaml: string | undefined, reason: string, deleted = false) {
   const enforced = p.policy.mode === "enforce";
   p.version += 1;
   p.policy = body;
   p.name = body.name;
   p.updated_at = Date.now();
   p.deleted = deleted;
+  if (yaml === undefined) delete p.yaml;
+  else p.yaml = yaml;
   (history[p.id] ??= []).push({
     ...version(p.version, body, 0, reason),
     at: Date.now(),
     deleted,
     step_up_ref: enforced ? `conf-${p.version}` : null,
+    ...(yaml === undefined ? {} : { yaml }),
   });
 }
 
@@ -562,6 +686,10 @@ export function policyRoute(
     return json({ decisions: page, next: null });
   }
 
+  if (/^\/v1\/orgs\/[^/]+\/policies\/import\/plan$/.test(p) && method === "POST") {
+    const b = read();
+    return json(importPlan(typeof b.yaml === "string" ? b.yaml : ""));
+  }
   if (/^\/v1\/orgs\/[^/]+\/policies\/check$/.test(p) && method === "POST") {
     const b = read();
     if (typeof b.yaml === "string") {
@@ -631,8 +759,9 @@ function crud(
   const here = (x: MockPolicy) => x.project === project;
   if (!id) {
     if (method === "POST") {
-      const b = read();
-      const policy = b.policy as Body;
+      const a = authored(read());
+      if (a instanceof Response) return a;
+      const policy = a.body;
       const checked = check(policy) as { ok: boolean; diagnostics: Diag[] };
       if (!checked.ok) {
         return new Response(
@@ -655,9 +784,12 @@ function crud(
         created_at: Date.now(),
         updated_at: Date.now(),
         deleted: false,
+        ...(a.yaml === undefined ? {} : { yaml: a.yaml }),
       };
       policies.push(created);
-      history[created.id] = [{ ...version(1, policy, 0, String(b.reason ?? "")), at: Date.now() }];
+      history[created.id] = [
+        { ...version(1, policy, 0, String(read().reason ?? "")), at: Date.now(), ...(a.yaml === undefined ? {} : { yaml: a.yaml }) },
+      ];
       return json(created, { status: 201 });
     }
     return json(policies.filter((x) => here(x) && !x.deleted).sort((a, b) => (a.name < b.name ? -1 : 1)));
@@ -669,11 +801,16 @@ function crud(
     if (b.expected_version !== p.version) {
       return new Response(`the policy is at version ${p.version}, not ${String(b.expected_version)}`, { status: 409 });
     }
-    save(p, b.policy as Body, String(b.reason ?? ""));
+    const a = authored(b);
+    if (a instanceof Response) return a;
+    if (canonical(a.body) === canonical(p.policy) && a.yaml === p.yaml) {
+      return new Response("nothing changed: the Policy and its YAML are the stored ones", { status: 409 });
+    }
+    save(p, a.body, a.yaml, String(b.reason ?? ""));
     return json(p);
   }
   if (method === "DELETE") {
-    save(p, p.policy, q?.get("reason") ?? "", true);
+    save(p, p.policy, p.yaml, q?.get("reason") ?? "", true);
     return json(p);
   }
   return json(p);

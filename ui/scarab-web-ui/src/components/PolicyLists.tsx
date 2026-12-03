@@ -330,10 +330,10 @@ function ListDialog(props: {
     try {
       const body = settingBody(form(), props.level);
       if (props.record) {
-        await updatePolicy(props.scope, props.record.id, body, props.record.version);
+        await updatePolicy(props.scope, props.record.id, { policy: body }, props.record.version);
         props.onSaved(`${body.name} is saved.`);
       } else {
-        await createPolicy(props.scope, body);
+        await createPolicy(props.scope, { policy: body });
         props.onSaved(`${body.name} is added${body.mode === "audit" ? " in audit mode" : ""}.`);
       }
     } catch (e) {

@@ -4,23 +4,16 @@
 // applies to, how many Runs or Steps it denied (or, in audit mode, would have
 // denied) in the last 7 days, and its version. An audit-mode Policy can be
 // enforced from its row; Manage opens its page, with its editor, its history
-// and its decisions. At the right of the header, Paste YAML reads a
-// `kind: policy` file into the editor and New policy opens the editor on its
-// own page.
+// and its decisions. At the right of the header, Export YAML downloads every
+// org Policy as one file, Import YAML reads such a file back (see
+// PolicyImport.tsx), and New policy opens the editor on its own page.
 //
 // Rules with a form of their own are edited next to what they govern, not
 // here: library and plugin policies on Libraries and Plugins, an
 // Environment's rules on its page, a token's scope when it is minted.
 import { For, Show, createResource, createSignal } from "solid-js";
-import { A, useNavigate } from "@solidjs/router";
-import {
-  checkPolicy,
-  listOrgPolicies,
-  policyDecisionCounts,
-  updatePolicy,
-  type PolicyCheckResult,
-  type PolicyRecord,
-} from "../api/client";
+import { A } from "@solidjs/router";
+import { listOrgPolicies, policyDecisionCounts, updatePolicy, type PolicyRecord } from "../api/client";
 import {
   appliesToEnvironments,
   appliesToProjects,
@@ -28,12 +21,13 @@ import {
   type PolicyBody,
   type StoredPolicyLike,
 } from "../policies";
-import { diagnosticText, policyEditHref, windowCountLabel, type WindowCounts } from "../policy-editor";
+import { policyEditHref, windowCountLabel, type WindowCounts } from "../policy-editor";
+import { exportYaml, hasYamlComments, withMode } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
-import { Field, Textarea } from "./Field";
 import Pill from "./Pill";
+import PolicyImportDialog from "./PolicyImport";
 
 /** The window the list's counts cover. */
 const WINDOW_DAYS = 7;
@@ -54,12 +48,22 @@ export default function OrgPolicies(props: { org: string }) {
     (k) => policyDecisionCounts(k.org, Date.now() - WINDOW_DAYS * 86_400_000).catch(() => null),
   );
   const [enforcing, setEnforcing] = createSignal<StoredPolicyLike | null>(null);
-  const [pasting, setPasting] = createSignal(false);
+  const [importing, setImporting] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(null);
 
   const stored = () => asStored(policies() ?? []);
   const cel = () => stored().filter(isCelPolicy).sort((a, b) => a.name.localeCompare(b.name));
   const countOf = (id: string): WindowCounts | undefined => counts()?.policies.find((c) => c.policy_id === id);
+  // Every live org Policy, CEL and typed settings alike, as one file.
+  const download = () => {
+    const live = stored().filter((p) => !p.deleted && p.level === "org");
+    const url = URL.createObjectURL(new Blob([exportYaml(live)], { type: "text/yaml" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "policies.yaml";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
   // `null` is the server answering "no policy store here".
   const available = () => !policies.error && policies.latest !== null && policies.latest !== undefined;
 
@@ -75,8 +79,17 @@ export default function OrgPolicies(props: { org: string }) {
           </span>
           <Show when={available()}>
             <span class="oenv-actions">
-              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setPasting(true)}>
-                Paste YAML
+              <button
+                class="btn btn-ghost btn-sm"
+                type="button"
+                disabled={stored().length === 0}
+                onClick={download}
+                title="Every org policy as one file, policies.yaml"
+              >
+                Export YAML
+              </button>
+              <button class="btn btn-ghost btn-sm" type="button" onClick={() => setImporting(true)}>
+                Import YAML
               </button>
               <A class="btn btn-primary btn-sm" href={policyEditHref(props.org)}>
                 <Icon icon="plus" size={14} /> New policy
@@ -177,15 +190,20 @@ export default function OrgPolicies(props: { org: string }) {
           />
         )}
       </Show>
-      <Show when={pasting()}>
-        <PasteDialog org={props.org} onClose={() => setPasting(false)} />
+      <Show when={importing()}>
+        <PolicyImportDialog
+          org={props.org}
+          onClose={() => setImporting(false)}
+          onImported={() => setEpoch((n) => n + 1)}
+        />
       </Show>
     </>
   );
 }
 
 /** Enforce an audit-mode Policy. Moving to enforce tightens, so it needs no
- *  passkey. */
+ *  passkey. A Policy saved from YAML is saved from its YAML with the mode
+ *  line changed, so its comments stay. */
 function EnforceDialog(props: {
   org: string;
   policy: StoredPolicyLike;
@@ -195,14 +213,18 @@ function EnforceDialog(props: {
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const yaml = () => (props.policy.yaml ? withMode(props.policy.yaml, "enforce") : null);
+  // YAML whose mode line cannot be found is saved as JSON, which drops it.
+  const dropsComments = () => yaml() === null && hasYamlComments(props.policy.yaml);
   const go = async () => {
     setBusy(true);
     setError(null);
+    const text = yaml();
     try {
       await updatePolicy(
         { org: props.org },
         props.policy.id,
-        { ...props.policy.policy, mode: "enforce" },
+        text !== null ? { yaml: text } : { policy: { ...props.policy.policy, mode: "enforce" } },
         props.policy.version,
         "enforce",
       );
@@ -239,68 +261,9 @@ function EnforceDialog(props: {
         {(props.counts?.would_deny ?? 0) === 1 ? "" : "s"}. Moving it back to audit later asks for a
         passkey.
       </p>
-    </Modal>
-  );
-}
-
-/** Paste a `kind: policy` YAML file: the server parses and checks it, and a
- *  Policy opens in the editor, unsaved. */
-function PasteDialog(props: { org: string; onClose: () => void }) {
-  const nav = useNavigate();
-  const [yaml, setYaml] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  const [result, setResult] = createSignal<PolicyCheckResult | null>(null);
-  const go = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await checkPolicy(props.org, { yaml: yaml() });
-      if (r.policy) {
-        nav(policyEditHref(props.org), { state: { draft: r.policy } });
-        return;
-      }
-      setResult(r);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "The server refused it.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      eyebrow={`${props.org} · policies`}
-      title="Paste YAML"
-      purpose="A kind: policy file opens in the editor. Nothing is saved until you save it there."
-      busy={busy()}
-      onClose={props.onClose}
-      footer={
-        <>
-          <Show when={error()}>
-            <ModalMessage>{error()}</ModalMessage>
-          </Show>
-          <Show when={result() && !result()!.policy}>
-            <ModalMessage>{result()!.diagnostics.map(diagnosticText).join(" · ")}</ModalMessage>
-          </Show>
-          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
-            Cancel
-          </button>
-          <button class="btn btn-primary" type="button" onClick={go} disabled={busy() || yaml().trim() === ""}>
-            {busy() ? "Reading…" : "Open in editor"}
-          </button>
-        </>
-      }
-    >
-      <Field label="Policy YAML">
-        <Textarea
-          mono
-          rows={12}
-          autofocus
-          value={yaml()}
-          onValue={setYaml}
-          placeholder={"kind: policy\nname: no-fork-deploys\ncheckpoint: run.create\nrules:\n  - when: trigger.fork && pipeline.deploy\n    effect: deny\n    message: A fork may not deploy."}
-        />
-      </Field>
+      <Show when={dropsComments()}>
+        <p class="subtle">Its YAML has no single mode line to change, so it is saved without its comments.</p>
+      </Show>
     </Modal>
   );
 }
