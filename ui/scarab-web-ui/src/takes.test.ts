@@ -216,6 +216,27 @@ describe("replayTake", () => {
     const rows = versionRows(evs, ts, [{ status: "running" }, { status: "failed" }], null, 1000);
     expect(rows[0].summary).toMatchObject({ allowed: 1, failed: 1 });
   });
+
+  // The server clears the mark when the step fails again without a new try
+  // (a shared service that never became ready): a hard failure.
+  it("drops the mark on a later status change of the step", () => {
+    const evs = [
+      started(1000, "lint", "a1"),
+      finished(2000, "lint", "a1", "step", true),
+      transitioned(2100, "lint", "Running", "Failed"),
+      retryRequested(2500, "lint", []),
+      transitioned(2600, "lint", "Failed", "Pending"),
+      transitioned(2700, "lint", "Pending", "Failed"),
+      rerun(3000, "lint", [], "a.kim"),
+      started(4000, "lint", "a2"),
+    ];
+    const first = evs.slice(0, 3);
+    expect(replayTake(first, deriveTakes(first), deriveTakes(first)[0]).allowed).toEqual({ lint: true });
+    const ts = deriveTakes(evs);
+    const view = replayTake(evs, ts, ts[0]);
+    expect(view.status.lint).toBe("failed");
+    expect(view.allowed).toEqual({});
+  });
 });
 
 describe("attemptCauses", () => {

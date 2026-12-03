@@ -78,10 +78,10 @@ export type TakeView = {
    * boundary, earlier Takes included: what existed as of then. A step this
    * Take reused keeps the attempt an earlier Take ran. */
   asOf: Record<string, string>;
-  /** Per-step: its latest attempt up to this Take's boundary ended a failure
-   * its author allowed (`AttemptFinished.allowed_failure`). Absent: not
-   * allowed. Read with the status: a mark on a step that did not fail means
-   * nothing. */
+  /** Per-step: up to this Take's boundary, the step's last status change was
+   * the failure its author allowed (`AttemptFinished.allowed_failure`, then
+   * its transition). Any later status change of the step drops the mark, as
+   * the server does. Absent: not allowed. */
   allowed: Record<string, boolean>;
 };
 
@@ -94,6 +94,9 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
   const windowAttempts: Record<string, string[]> = {};
   const asOf: Record<string, string> = {};
   const allowed: Record<string, boolean> = {};
+  // An allowed `AttemptFinished` whose transition has not been read yet: the
+  // engine journals the two together, the attempt first.
+  const allowedNext: Record<string, boolean> = {};
   const inFlight = new Map<string, string>(); // step -> attempt currently running
 
   // This Take's window opens at the previous Take's closing boundary (0 for
@@ -110,7 +113,12 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
     const inWindow = i >= startIdx;
     switch (k.tag) {
       case "StepTransitioned":
-        if (step) status[step] = eventStatus(k.v.to);
+        if (step) {
+          status[step] = eventStatus(k.v.to);
+          if (allowedNext[step] && status[step] === "failed") allowed[step] = true;
+          else delete allowed[step];
+          delete allowedNext[step];
+        }
         break;
       case "AttemptStarted":
         if (step) {
@@ -122,6 +130,7 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
           }
           asOf[step] = attempt;
           delete allowed[step];
+          delete allowedNext[step];
           inFlight.set(step, attempt);
           // Admission's ready→running claim is not a logged transition — the
           // attempt start IS the "running" fact; the verdict arrives as a
@@ -132,7 +141,8 @@ export function replayTake(events: RunEvent[], takes: Take[], take: Take): TakeV
       case "AttemptFinished":
         if (step) {
           inFlight.delete(step);
-          if (k.v.allowed_failure === true) allowed[step] = true;
+          if (k.v.allowed_failure === true) allowedNext[step] = true;
+          else delete allowedNext[step];
         }
         break;
     }
