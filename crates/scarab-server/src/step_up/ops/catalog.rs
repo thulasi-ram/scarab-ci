@@ -1117,8 +1117,8 @@ pub static POLICY_CREATE: Op = op(
     "Add an org Policy",
     Class::Conditional {
         mode: W,
-        rule: "ADR-0075 §10: an enforced Policy that grants (a plugins_allowed setting); \
-               none for any other, since adding a Policy tightens",
+        rule: "an enforced Policy that grants (a plugins_allowed setting); none for any \
+               other, since adding a Policy tightens",
     },
     "ADR-0075 §10",
     ADMIN,
@@ -1163,8 +1163,8 @@ pub static PROJECT_POLICY_CREATE: Op = op(
     "Add a Project typed setting",
     Class::Conditional {
         mode: W,
-        rule: "ADR-0075 §10: an enforced plugins_allowed setting, as at the org; none for \
-               any other, since adding a Policy tightens",
+        rule: "an enforced plugins_allowed setting, as at the org; none for any other, \
+               since adding a Policy tightens",
     },
     "ADR-0075 §10",
     ADMIN,

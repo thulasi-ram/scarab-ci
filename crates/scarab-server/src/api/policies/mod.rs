@@ -783,7 +783,7 @@ pub(crate) async fn list_org_policies(
     responses(
         (status = 201, body = PolicyDto),
         (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes"),
-        (status = 403, description = "not an org admin, or `step_up_required` for an enforced plugins_allowed setting"),
+        (status = 403, description = "not an org admin"),
         (status = 404, description = "policies not configured"),
         (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
     )
@@ -837,7 +837,7 @@ pub(crate) async fn get_org_policy(
     responses(
         (status = 200, body = PolicyDto),
         (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes"),
-        (status = 403, description = "not an org admin, or `step_up_required`"),
+        (status = 403, description = "not an org admin"),
         (status = 404, description = "no such live Policy in this org, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)")
     )
@@ -947,7 +947,7 @@ pub(crate) async fn list_project_policies(
     responses(
         (status = 201, body = PolicyDto),
         (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"),
-        (status = 403, description = "not a Project admin, or `step_up_required` for an enforced plugins_allowed setting"),
+        (status = 403, description = "not a Project admin"),
         (status = 404, description = "policies not configured"),
         (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
     )
@@ -1001,7 +1001,7 @@ pub(crate) async fn get_project_policy(
     responses(
         (status = 200, body = PolicyDto),
         (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"),
-        (status = 403, description = "not a Project admin, or `step_up_required`"),
+        (status = 403, description = "not a Project admin"),
         (status = 404, description = "no such live Policy in this Project, or not configured"),
         (status = 409, description = "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)")
     )

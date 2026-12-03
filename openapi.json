@@ -5461,16 +5461,26 @@
             }
           },
           "400": {
-            "description": "not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile (its checkpoint is not yet consulted, a CEL error, an effect the checkpoint does not allow), or `reason` is over 2,000 bytes"
           },
           "403": {
-            "description": "not an org admin"
+            "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
           },
           "404": {
             "description": "policies not configured"
           },
           "409": {
             "description": "a live Policy here has that name, or the scope holds its 256 Policies"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
           }
         },
         "security": [
@@ -5527,6 +5537,65 @@
           },
           "403": {
             "description": "not an org admin"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/policies/import/plan": {
+      "post": {
+        "tags": [
+          "Policies"
+        ],
+        "summary": "Plan an import of org Policies from YAML",
+        "operationId": "plan_org_policy_import",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyImportPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyImportPlanDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`yaml` over 256 KiB, or more than 256 documents"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "policies not configured"
           }
         },
         "security": [
@@ -5641,7 +5710,7 @@
             }
           },
           "400": {
-            "description": "not a Policy, or it does not compile, or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a Policy, or it does not compile, or `reason` is over 2,000 bytes"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -5657,7 +5726,7 @@
             "description": "no such live Policy in this org, or not configured"
           },
           "409": {
-            "description": "`expected_version` is not the stored version, or the name is taken"
+            "description": "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -6241,16 +6310,26 @@
             }
           },
           "400": {
-            "description": "not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"
           },
           "403": {
-            "description": "not a Project admin"
+            "description": "not a Project admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpRefusal"
+                }
+              }
+            }
           },
           "404": {
             "description": "policies not configured"
           },
           "409": {
             "description": "a live Policy here has that name, or the scope holds its 256 Policies"
+          },
+          "429": {
+            "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
           }
         },
         "security": [
@@ -6383,7 +6462,7 @@
             }
           },
           "400": {
-            "description": "not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"
+            "description": "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes"
           },
           "403": {
             "description": "not a Project admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -6399,7 +6478,7 @@
             "description": "no such live Policy in this Project, or not configured"
           },
           "409": {
-            "description": "`expected_version` is not the stored version, or the name is taken"
+            "description": "`expected_version` is not the stored version, the name is taken, or nothing changed (the text starts `nothing changed`)"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -11615,14 +11694,14 @@
       },
       "CreatePolicyRequest": {
         "type": "object",
-        "description": "`POST …/policies`.",
-        "required": [
-          "policy"
-        ],
+        "description": "`POST …/policies`: name exactly one of `policy` and `yaml`.",
         "properties": {
           "policy": {
-            "type": "object",
-            "description": "The authored Policy. At the Project level it must be a\ntyped `setting`."
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The authored Policy as JSON. At the Project level it must be a\ntyped `setting`. No YAML is stored."
           },
           "reason": {
             "type": [
@@ -11630,6 +11709,13 @@
               "null"
             ],
             "description": "Why, recorded on the PolicyVersion. At most 2,000 bytes."
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The authored Policy as YAML, stored as sent so its comments come\nback. At most 64 KiB, one document, with no anchors, aliases,\nduplicate keys or tags."
           }
         },
         "additionalProperties": false
@@ -15275,7 +15361,7 @@
               "string",
               "null"
             ],
-            "description": "The draft as YAML, such as a `kind: policy` file pasted into the\neditor. At most 64 KiB."
+            "description": "The draft as YAML, such as a `kind: policy` file pasted into the\neditor. At most 64 KiB, one document, with no anchors, aliases,\nduplicate keys or tags."
           }
         },
         "additionalProperties": false
@@ -15593,6 +15679,136 @@
             "format": "int64",
             "description": "1 on create; each save, the delete included, adds one. A PUT or\nDELETE names it as `expected_version`.",
             "minimum": 0
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The YAML the Policy was saved from, comments included, exactly as\nsent. Absent when it was saved as JSON."
+          }
+        }
+      },
+      "PolicyImportExistingDto": {
+        "type": "object",
+        "description": "The live org Policy an imported document has the name of.",
+        "required": [
+          "id",
+          "version",
+          "mode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "`enforce` or `audit`. Changing an enforced Policy needs a step-up."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Send as `expected_version` to update it.",
+            "minimum": 0
+          }
+        }
+      },
+      "PolicyImportPlanDto": {
+        "type": "object",
+        "description": "What importing the file would do, one row per document, in file order.",
+        "required": [
+          "documents"
+        ],
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyImportRowDto"
+            }
+          }
+        }
+      },
+      "PolicyImportPlanRequest": {
+        "type": "object",
+        "description": "`POST …/policies/import/plan`.",
+        "required": [
+          "yaml"
+        ],
+        "properties": {
+          "yaml": {
+            "type": "string",
+            "description": "The file: one or more Policies, each its own YAML document, cut at\nlines that start with `---`. At most 256 KiB and 256 documents."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyImportRowDto": {
+        "type": "object",
+        "description": "One document of the file.",
+        "required": [
+          "index",
+          "line",
+          "status",
+          "diagnostics",
+          "yaml"
+        ],
+        "properties": {
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyDiagnosticDto"
+            },
+            "description": "Errors first, then warnings, as `…/policies/check` answers them."
+          },
+          "existing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PolicyImportExistingDto",
+                "description": "The live org Policy with this name, when there is one."
+              }
+            ]
+          },
+          "index": {
+            "type": "integer",
+            "description": "0-based position among the file's documents.",
+            "minimum": 0
+          },
+          "line": {
+            "type": "integer",
+            "description": "1-based line of the file where the document's text starts.",
+            "minimum": 0
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`enforce` or `audit`; a document with no `mode` is `enforce`.\nAbsent when the document is not a Policy."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Policy's `name`, when the document is a Policy."
+          },
+          "policy": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The document as `POST …/policies` takes it as JSON, when it is a\nPolicy."
+          },
+          "status": {
+            "type": "string",
+            "description": "`new` (no live org Policy has its name), `unchanged` (one has, with\nthe same Policy and the same YAML), `changed` (one has, and differs),\nor `error` (it cannot be saved as it is: see `diagnostics`)."
+          },
+          "yaml": {
+            "type": "string",
+            "description": "The document's own text, comments included, without the `---`\nlines: what to send as `yaml` to create or update it."
           }
         }
       },
@@ -15948,6 +16164,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The YAML this version was saved from; absent when it was saved as\nJSON."
           }
         }
       },
@@ -18353,9 +18576,8 @@
       },
       "UpdatePolicyRequest": {
         "type": "object",
-        "description": "`PUT …/policies/{id}`: the whole Policy, replaced.",
+        "description": "`PUT …/policies/{id}`: the whole Policy, replaced. Name exactly one of\n`policy` and `yaml`; a `policy` save drops the stored YAML.",
         "required": [
-          "policy",
           "expected_version"
         ],
         "properties": {
@@ -18366,13 +18588,23 @@
             "minimum": 0
           },
           "policy": {
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "reason": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As in `POST …/policies`."
           }
         },
         "additionalProperties": false
