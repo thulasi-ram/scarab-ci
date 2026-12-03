@@ -642,9 +642,8 @@ request's push step exit 0 before this check.
   [Build steps and user namespaces](/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces)).
   The build step's Pod then runs in its own user namespace and the build container gets an
   unmasked `/proc`, so BuildKit runs each `RUN` in its own PID namespace and `/proc`, where it
-  cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 64535, so a base image
-  with files owned by a higher id (65532, 65534) is expected to fail to unpack (not measured
-  yet). Scarab tells the
+  cannot see buildkitd or buildctl; ids inside BuildKit then run 0 to 65534, so only a base
+  image with files owned by 65535 is expected to fail to unpack. Scarab tells the
   build step which Pod it is in with `SCARAB_BUILDKIT_PROCESS_SANDBOX`, which no Pipeline,
   library or `k8s_overlay` may set. The build library uses the sandbox from the commit that reads that variable
   on; an earlier commit keeps BuildKit's process sandbox off. Only a step from an installed library whose source

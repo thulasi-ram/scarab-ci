@@ -100,9 +100,9 @@ scarab:
     # UserNamespacesSupport and ProcMountType feature gates on), containerd 2.0
     # or later with runc 1.2 or later, and Linux 6.3 or later on the nodes. On
     # a cluster without them a build Step fails with a message naming this
-    # value. With it on, ids inside BuildKit run 0 to 64535, so a layer with
-    # files owned by a higher id (65532 in distroless images, 65534 nobody) is
-    # expected to fail to unpack (not measured yet). See docs: Build steps and
+    # value. With it on, ids inside BuildKit run 0 to 65534 (65532 in
+    # distroless images and 65534 nobody work); a layer with files owned by
+    # 65535 is expected to fail to unpack. See docs: Build steps and
     # user namespaces. Before you set true, move each org's installed build
     # library to a commit that reads SCARAB_BUILDKIT_PROCESS_SANDBOX: an older
     # one keeps --oci-worker-no-process-sandbox. Either way the step namespace

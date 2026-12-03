@@ -151,7 +151,7 @@ EOF
   if [ "$aa" != - ] || [ "$sub" = downward ]; then
     echo "  annotations:"
     [ "$aa" = - ] || echo "    container.apparmor.security.beta.kubernetes.io/step: $aa"
-    [ "$sub" != downward ] || echo '    scarab.io/buildkit-subid: "user:1001:64535"'
+    [ "$sub" != downward ] || echo '    scarab.io/buildkit-subid: "1000:1:999\n1000:1001:64535"'
   fi
   cat <<EOF
 spec:

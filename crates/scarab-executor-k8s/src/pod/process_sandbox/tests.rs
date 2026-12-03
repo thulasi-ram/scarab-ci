@@ -67,7 +67,7 @@ fn step_env(pod: &k8s_openapi::api::core::v1::Pod, name: &str) -> Option<String>
 /// git-bug dfa1b5f: with BuildKit's process sandbox, a sandboxed Step's Pod
 /// runs in its own user namespace (`hostUsers: false`) and only the build
 /// container gets an unmasked `/proc` and the subordinate ids inside the
-/// Pod's 65536 (`user:1001:64535`, from an annotation through a downward
+/// Pod's 65536 ([`BUILDKIT_SUBID`], from an annotation through a downward
 /// API volume, read-only over `/etc/subuid` and `/etc/subgid`). The rest of
 /// the sandbox stays: uid 1000, not privileged, privilege escalation on for
 /// newuidmap, seccomp and AppArmor unconfined. The Step is told `true`.
@@ -586,5 +586,35 @@ fn the_process_sandbox_survives_placement_and_an_author_cannot_undo_it() {
         let why = process_sandbox_refusal(&pod, SandboxCheck::Placed)
             .unwrap_or_else(|| panic!("{baseline}: refused"));
         assert!(why.contains("No Pod was created"), "{why}");
+    }
+}
+
+/// git-bug dfa1b5f: the ids BuildKit gets from [`BUILDKIT_SUBID`], as
+/// rootlesskit maps them: BuildKit's 0 is the build user's own uid (1000),
+/// then each range in order. Every range lies inside the Pod's 65536 ids,
+/// none maps Pod root, the build user or an id twice, and BuildKit's ids run
+/// 0 to 65534, so `nonroot` (65532) and `nobody` (65534) have a mapping. One
+/// range, `user:1001:64535`, stopped at 64535, and `COPY --chown=65534`
+/// failed on EKS with `lchown: invalid argument`.
+#[test]
+fn the_subordinate_ids_give_buildkit_every_id_up_to_65534() {
+    let mut outer: Vec<u64> = vec![1000];
+    for line in BUILDKIT_SUBID.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        assert_eq!(fields.len(), 3, "{line:?}");
+        assert_eq!(fields[0], "1000", "names the build user by uid: {line:?}");
+        let start: u64 = fields[1].parse().unwrap();
+        let count: u64 = fields[2].parse().unwrap();
+        outer.extend(start..start + count);
+    }
+    let inner_max = outer.len() as u64 - 1;
+    assert_eq!(inner_max, 65534, "BuildKit's highest id");
+    assert!(outer.iter().all(|&id| (1..=65535).contains(&id)), "inside the Pod, not root");
+    let mut sorted = outer.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), outer.len(), "no Pod id is mapped twice");
+    for id in [65532u64, 65534] {
+        assert!(id <= inner_max, "{id} has a mapping");
     }
 }

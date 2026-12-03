@@ -1005,7 +1005,7 @@ mod user_namespace_sandbox {
                 annotations: made.then(|| {
                     [(
                         ANNOTATION_BUILDKIT_SUBID.to_string(),
-                        "user:1001:64535".to_string(),
+                        "1000:1:999\n1000:1001:64535".to_string(),
                     )]
                     .into()
                 }),
