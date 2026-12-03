@@ -628,6 +628,14 @@ fn bind(
                             let mut entry = Map::new();
                             entry.insert("matrix".into(), coordinate(&i.matrix));
                             entry.insert("results".into(), Value::Object(results));
+                            // `failed` tells an allowed failure, which
+                            // publishes no results, from an instance that
+                            // published none (ADR-0088).
+                            if let Some(status) =
+                                launched.and_then(|(_, statuses)| statuses.get(&i.step))
+                            {
+                                entry.insert("status".into(), Value::String(status.clone()));
+                            }
                             Value::Object(entry)
                         })
                         .collect();

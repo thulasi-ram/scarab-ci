@@ -442,7 +442,7 @@ pub(crate) fn validate_output_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
                                 diagnostics.push(format!(
                                     "step `{reader}`: reads `outputs.{name}.{field}`, but \
                                      `{name}` is a matrix Step, so `outputs.{name}` is a list \
-                                     of its instances, each `{{matrix, results}}`; read \
+                                     of its instances, each `{{matrix, results, status}}`; read \
                                      `outputs.{name}.map(i, i.results.{field})`"
                                 ));
                                 continue;

@@ -8,7 +8,7 @@ use crate::compile::limits::{MAX_COMPILED_STEPS, MAX_INLINE_DIAGNOSTICS};
 use crate::compile::{check_installed_library, compile_with_libraries, lists_instances, Libraries};
 use crate::ir::{PipelineIr, IR_VERSION, IR_VERSION_INSTANCES, IR_VERSION_SCOPED};
 use crate::render;
-use crate::render::{Facts, Results, Templates};
+use crate::render::{Facts, Results, StepStatuses, Templates};
 use crate::scope::{OutputSource, Scope};
 use crate::validate::checks::split_invoke_prefix;
 use serde_json::json;
@@ -708,7 +708,7 @@ fn a_field_of_an_instance_list_is_refused() {
     assert!(
         errs.iter().any(|e| e.contains(
             "reads `outputs.build.image`, but `build` is a matrix Step, so `outputs.build` is \
-             a list of its instances, each `{matrix, results}`; read \
+             a list of its instances, each `{matrix, results, status}`; read \
              `outputs.build.map(i, i.results.image)`"
         )),
         "{errs:?}"
@@ -783,6 +783,51 @@ fn nested_instance_lists_are_namespaced() {
     )
     .unwrap();
     assert_eq!(rendered.env, vec![("L".to_string(), "x=1,y=2".to_string())]);
+}
+
+/// Each instance in `outputs.<matrix>` carries its status, so a reader can
+/// tell an allowed failure, which publishes no results, from an instance
+/// that published none.
+#[test]
+fn an_instance_list_carries_each_instance_status() {
+    let libraries = Libraries {
+        installed: installed(&[(
+            "acme/b",
+            "github.com/acme/libs//b.yaml@0",
+            "steps:\n  - id: build\n    image: alpine\n    command: [echo]\n    matrix: { dimensions: { arch: [x, y] } }\n  - id: push\n    image: alpine\n    command: [echo]\n    needs: [build]\n    env: [[L, '${{ outputs.build.map(i, i.matrix.arch + \"=\" + i.status).join(\",\") }}']]\n",
+        )]),
+        ..Default::default()
+    };
+    let ir = compile_with_libraries("steps: [{ id: b, invoke: lib:acme/b }]", &libraries).unwrap();
+    let push = ir.steps.iter().find(|s| s.id == "b/push").unwrap();
+    let results: Results =
+        serde_json::from_value(json!({ "b/build[arch=x]": { "r": "1" } })).unwrap();
+    let statuses: StepStatuses = serde_json::from_value(json!({
+        "b/build[arch=x]": "succeeded",
+        "b/build[arch=y]": "failed",
+    }))
+    .unwrap();
+    let rendered = render(
+        Templates {
+            image: &push.image,
+            command: &push.command,
+            env: &push.env,
+        },
+        push.scope.as_ref(),
+        &push.matrix_values,
+        Facts::Launch {
+            params: &BTreeMap::new(),
+            declared: &[],
+            results: &results,
+            statuses: &statuses,
+            event: &serde_json::Map::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rendered.env,
+        vec![("L".to_string(), "x=succeeded,y=failed".to_string())]
+    );
 }
 
 /// An inlined Step's id splits at its last `/` outside a matrix leg's
