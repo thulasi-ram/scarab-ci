@@ -18,6 +18,19 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **With BuildKit's process sandbox on, a build can give files to 65532 or 65534.**
+  The build container's `/etc/subuid` and `/etc/subgid` held one range, `user:1001:64535`, so
+  ids 64536 to 65535 had no mapping inside BuildKit, and a layer or `COPY --chown` with such an
+  owner failed with `lchown: invalid argument` (measured on EKS 1.35, dfa1b5f). They now hold two
+  ranges, `1000:1:999` and `1000:1001:64535`, so ids 0 to 65534 have a mapping, `nonroot` (65532)
+  and `nobody` (65534) included; on EKS a `COPY --chown=65534:65534` and a `RUN chown` to 65532
+  and 65534 then worked. A file owned by 65535 is expected to fail to unpack. The lines name
+  the build user by uid, so an image that gives uid 1000 another name still matches. The
+  sandbox is still off by default; see
+  [Build steps and user namespaces](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#build-steps-and-user-namespaces).
+
 ## [0.11.2] - 2026-12-03
 
 ### Features

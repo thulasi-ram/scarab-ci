@@ -22,24 +22,25 @@ const BUILDKIT_SUBID_VOLUME: &str = "scarab-buildkit-subid";
 /// The file in [`BUILDKIT_SUBID_VOLUME`].
 const BUILDKIT_SUBID_FILE: &str = "subid";
 
-/// The subordinate ids of the build user (`user`, uid 1000, in
-/// `moby/buildkit:rootless`) in a Pod with `hostUsers: false`, for both
-/// `/etc/subuid` and `/etc/subgid`. The kubelet maps 65536 ids into such a
-/// Pod, 0 to 65535. rootlesskit maps uid 1000 to root in BuildKit's user
-/// namespace and these 64535 ids, 1001 to 65535, to the rest. The image's own
-/// `user:100000:65536` lies outside the Pod's ids, and newuidmap refuses it
-/// ("write to uid_map failed: Operation not permitted", measured on EKS 1.35,
-/// git-bug dfa1b5f).
+/// The subordinate ids of the build user (uid 1000 in `moby/buildkit:rootless`)
+/// in a Pod with `hostUsers: false`, for both `/etc/subuid` and `/etc/subgid`.
+/// The kubelet maps 65536 ids into such a Pod, 0 to 65535. rootlesskit maps
+/// uid 1000 to root in BuildKit's user namespace and these two ranges to the
+/// rest, in order: Pod ids 1 to 999 become BuildKit's 1 to 999, and Pod ids
+/// 1001 to 65535 become BuildKit's 1000 to 65534. So every id a base image
+/// commonly uses, 65532 (`nonroot`) and 65534 (`nobody`) included, has a
+/// mapping; only 65535 has none. Pod root (0) is not mapped.
 ///
-/// Not final: an EKS probe decides the value, and the sandbox is off by
-/// default until it has run. Two changes are open. Ids
-/// 64536 to 65535 inside BuildKit are unmapped with this one line, which an
-/// image owning files as 65532 or 65534 may need (candidate: two lines,
-/// `user:1:999` and `user:1001:64535`). And the line names the user `user`,
-/// which an image whose uid 1000 has another name does not match (candidate:
-/// the numeric `1000:1001:64535`). The file is this one string: change it
-/// here, and the tests that read it follow.
-pub(crate) const BUILDKIT_SUBID: &str = "user:1001:64535";
+/// Measured on EKS 1.35 (git-bug dfa1b5f): the image's own `user:100000:65536`
+/// lies outside the Pod's ids and newuidmap refuses it; the one range
+/// `user:1001:64535` left 64536 to 65535 unmapped, and a `COPY
+/// --chown=65534` failed with `lchown: invalid argument`; these two ranges
+/// build, and a chown to 65532 and 65534 works. The lines name the user by
+/// uid, so an image whose uid 1000 has another name still matches. In a Pod
+/// in the node's user namespace these ranges would be node ids, the system
+/// accounts 1 to 999 included, which is why [`process_sandbox_refusal`]
+/// refuses such a Pod before and after it is created.
+pub(crate) const BUILDKIT_SUBID: &str = "1000:1:999\n1000:1001:64535";
 
 /// A `rootless-buildkit` Step's Pod with BuildKit's process sandbox when `on`
 /// (the operator opted in with `SCARAB_BUILDKIT_PROCESS_SANDBOX=true`), or as
@@ -163,7 +164,8 @@ pub(crate) enum SandboxCheck {
 /// (it may add only emptyDir volumes, and no `scarab.io/` annotation) nor an
 /// env value can make an ordinary step's Pod one. The hazard is that subid
 /// mount in a Pod that is not in a user namespace of its own: the setuid
-/// newuidmap would map node uids 1001 to 65535 into BuildKit.
+/// newuidmap would map node uids 1 to 999 and 1001 to 65535 (every id but
+/// root and the build user) into BuildKit.
 ///
 /// Refused:
 /// - no `hostUsers: false` on the Pod, or no `procMount: Unmasked` on the

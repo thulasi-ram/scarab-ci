@@ -627,18 +627,20 @@ stored. The library's check is the last one.
 
 Inside a Pod with its own user namespace the kubelet maps 65536 ids, 0 to 65535: the kubelet's
 default, which its `userNamespaces.idsPerPod` setting can raise. The image's `/etc/subuid`
-(`user:100000:65536`) lies outside them. So Scarab mounts `user:1001:64535` over the build
-container's `/etc/subuid` and `/etc/subgid`, read from a Pod annotation
-(`scarab.io/buildkit-subid`) through a downward API volume. It creates no other object for this
-and needs no more RBAC. The line is the same with a larger `idsPerPod`.
+(`user:100000:65536`) lies outside them. So Scarab mounts two ranges, `1000:1:999` and
+`1000:1001:64535`, over the build container's `/etc/subuid` and `/etc/subgid`, read from a Pod
+annotation (`scarab.io/buildkit-subid`) through a downward API volume. It creates no other
+object for this and needs no more RBAC. The ranges are the same with a larger `idsPerPod`.
 
-That range limits the ids a build can use, whichever build library commit the org runs, as
-Scarab mounts the file. Inside BuildKit, uids and gids run from 0 to 64535. A base image with
-files owned by a higher id, such as 65532 (`nonroot` in distroless and Chainguard images) or
-65534 (`nobody`), is expected to fail to unpack, and a `COPY --chown` or a `RUN chown` to such an
-id is expected to fail. We have not measured this yet: an EKS probe of these cases is pending, and
-the default stays `false` until it has run. With the sandbox off, BuildKit uses the image's own
-`/etc/subuid`, as in 0.11.1.
+The ranges limit the ids a build can use, whichever build library commit the org runs, as
+Scarab mounts the file. Inside BuildKit, uids and gids run from 0 to 65534: Pod ids 1 to 999
+become BuildKit's 1 to 999, and Pod ids 1001 to 65535 become BuildKit's 1000 to 65534. So
+65532 (`nonroot` in distroless and Chainguard images) and 65534 (`nobody`) have a mapping, and a
+file owned by 65535 is expected to fail to unpack. Measured on EKS 1.35: with the single range
+`user:1001:64535` of 0.11.2, a `COPY --chown=65534:65534` failed with `lchown: invalid argument`;
+with the two ranges it built, and a `RUN chown` to 65532 and 65534 worked. Unpacking a base image
+whose files are owned by those ids was not part of the measurement. With
+the sandbox off, BuildKit uses the image's own `/etc/subuid`, as in 0.11.1.
 
 Pod Security: the step namespace needs the `privileged` level for build steps, as before.
 `restricted` refuses `procMount: Unmasked`, and `baseline` admits it only with the default
