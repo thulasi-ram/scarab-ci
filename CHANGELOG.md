@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-04
+
 ### Breaking changes
 
 - **Finish the upgrade before a pipeline uses `allow_failure`.** An older server cannot read the
@@ -65,6 +67,10 @@ release.yml uses that version's section as the GitHub Release text. See
   [Import and export](https://thulasi-ram.github.io/scarab-ci/usage/policies/#import-and-export).
 
 ### Bug Fixes
+
+- **A refused trigger's reason is on hover.** In the runs list, the reason a trigger was refused,
+  its fix and any other errors open in the card on the Refused word instead of a line under the
+  row, and the row highlights on hover like the others.
 
 - **A NUL character in a Policy or in a Policy change's `reason` is a `400`.** On Postgres it
   failed the save with a `500`; the in-memory store accepted it.
@@ -3487,7 +3493,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.3...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.3...v0.12.0
 [0.11.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.0...v0.11.1
