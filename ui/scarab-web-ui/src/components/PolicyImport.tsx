@@ -162,6 +162,13 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                 {(row) => {
                   const action = importAction(row);
                   const result = () => results()[row.index];
+                  // A library or plugin list has a form of its own, which
+                  // the policy editor does not open.
+                  const isList = !!(row.policy as { setting?: unknown } | null | undefined)?.setting;
+                  const status =
+                    action.kind === "open" && isList
+                      ? "changes an enforced list: change it under Libraries or Plugins"
+                      : importStatusLabel(action);
                   return (
                     <li class="tok">
                       <div class="tok-head">
@@ -177,12 +184,12 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
                           </Pill>
                         </Show>
                         <span class="subtle">
-                          line {row.line} · {importStatusLabel(action)}
+                          line {row.line} · {status}
                         </span>
                         <Show when={result()}>
                           {(r) => <span class={r().ok ? "" : "error"}>{r().text}</span>}
                         </Show>
-                        <Show when={(action.kind === "open" || action.kind === "create") && row.policy}>
+                        <Show when={(action.kind === "open" || action.kind === "create") && row.policy && !isList}>
                           <span class="oenv-actions">
                             <button
                               class="btn btn-ghost btn-sm"
