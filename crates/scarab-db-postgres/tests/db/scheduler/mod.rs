@@ -1,3 +1,4 @@
+mod allowed_failure_inmemory;
 mod concurrency;
 mod dag;
 mod dispatch;
