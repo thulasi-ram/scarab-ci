@@ -441,3 +441,60 @@ async fn reading_an_allowed_failures_output_fails_the_reader() {
     );
     assert_eq!(db.run_status(&run).await.unwrap(), Some(RunStatus::Failed));
 }
+
+/// Skip-if-unchanged never turns an allowed failure green. `lint` succeeds
+/// (Take 1), then fails with an allowed code on a Rerun (Take 2), keeping
+/// its Take 1 output. A Rerun of `clone` that makes the same tree re-arms
+/// `lint` with an unchanged input signature: it runs again, because its last
+/// Attempt failed, and is still an allowed failure.
+#[tokio::test]
+async fn an_unchanged_input_does_not_skip_a_step_whose_last_attempt_failed() {
+    let db = InMemoryDb::new();
+    let run = RunId("r-skip".into());
+    seed(
+        &db,
+        &run,
+        vec![
+            ("clone", vec![], spec(None)),
+            (
+                "lint",
+                vec!["clone"],
+                spec(Some(serde_json::json!({ "exit_codes": [1] }))),
+            ),
+            ("test", vec!["lint"], spec(None)),
+        ],
+    )
+    .await;
+    let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+    exec.set_output("clone", "root-clone");
+    exec.set_output("lint", "root-lint");
+    exec.set_output("test", "root-test");
+    for _ in 0..3 {
+        exec.script_outcome(ExecState::Succeeded);
+    }
+    ticks(&db, &clock, &exec, &run, 12).await;
+    assert_eq!(step(&db, &run, "lint").await.status, StepStatus::Succeeded);
+
+    scarab_engine::rerun_step(&db, &clock, &run, &id("lint"), None)
+        .await
+        .expect("rerun lint");
+    exec.script_outcome(exit(1));
+    exec.script_outcome(ExecState::Succeeded);
+    ticks(&db, &clock, &exec, &run, 12).await;
+    assert!(step(&db, &run, "lint").await.is_allowed_failure());
+
+    scarab_engine::rerun_step(&db, &clock, &run, &id("clone"), None)
+        .await
+        .expect("rerun clone");
+    exec.script_outcome(ExecState::Succeeded);
+    exec.script_outcome(exit(1));
+    exec.script_outcome(ExecState::Succeeded);
+    ticks(&db, &clock, &exec, &run, 12).await;
+    let lint = step(&db, &run, "lint").await;
+    assert_eq!(lint.attempts.len(), 3, "lint ran again: {:?}", lint.status);
+    assert!(lint.is_allowed_failure());
+    assert_eq!(
+        db.run_status(&run).await.unwrap(),
+        Some(RunStatus::Succeeded)
+    );
+}

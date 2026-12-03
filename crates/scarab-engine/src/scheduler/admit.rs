@@ -323,7 +323,8 @@ impl<'a> Scheduler<'a> {
                     }
                 }
                 // Skip-if-unchanged (ADR-0027): a re-armed step whose input
-                // signature matches the one it last consumed, and which produced
+                // signature matches the one it last consumed, whose latest
+                // Attempt succeeded, and which produced
                 // a content-addressed output, is skipped — its prior output is
                 // carried forward rather than recomputed. The explicit restart
                 // target has its stored signature cleared, so it always re-runs;
@@ -343,8 +344,17 @@ impl<'a> Scheduler<'a> {
                     through.as_ref().unwrap_or(&no_pass_through),
                 );
                 let prev = self.db.step_input(run, &step.step).await?;
-                let unchanged =
-                    signature_of.contains_key(&step.step) && prev.as_deref() == Some(cur.as_str());
+                // Only a step whose latest Attempt succeeded: a step whose
+                // last run failed (an allowed failure among them) holds the
+                // output of an earlier success, which is not what its last
+                // run made.
+                let last_succeeded = step
+                    .attempts
+                    .last()
+                    .is_some_and(|a| a.outcome == AttemptOutcome::Succeeded);
+                let unchanged = last_succeeded
+                    && signature_of.contains_key(&step.step)
+                    && prev.as_deref() == Some(cur.as_str());
                 if let Some(prev) = prev.as_deref().filter(|_| unchanged) {
                     self.skip_unchanged(leader, run, &step.step, prev).await?;
                 } else {
