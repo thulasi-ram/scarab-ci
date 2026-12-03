@@ -230,7 +230,7 @@ impl Scope {
     }
 }
 
-/// What a read of the template root `run` names (ADR-0088): the Step id in
+/// What a read of the template root `run` names: the Step id in
 /// `run.steps.<id>.status`, the only value `run` has, or why the read is not
 /// of that form. `None` for a read of any other root.
 pub(crate) fn status_read(r: &cel::Read) -> Option<Result<&str, String>> {

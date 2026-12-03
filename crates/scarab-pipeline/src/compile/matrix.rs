@@ -298,7 +298,7 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
             }
         }
     }
-    // Which kept combinations keep `allow_failure` (ADR-0088): those where
+    // Which kept combinations keep `allow_failure`: those where
     // its `when` holds, decided here as `exclude` is.
     let allowed = match allow_when {
         Some(pred) => Some(

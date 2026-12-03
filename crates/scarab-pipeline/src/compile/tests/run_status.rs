@@ -1,4 +1,4 @@
-//! `${{ run.steps.<id>.status }}` (ADR-0088): which Steps a template may
+//! `${{ run.steps.<id>.status }}`: which Steps a template may
 //! read the status of, how a library's names resolve, and how it renders.
 
 use super::{compile, compile_with, errors, errors_with, launch, launch_with_statuses, libs};

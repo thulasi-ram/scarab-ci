@@ -417,7 +417,7 @@ fn reads_late_inputs(template: &str, late: &BTreeSet<String>) -> bool {
     })
 }
 
-/// Whether a template reads the root `run` (ADR-0088).
+/// Whether a template reads the root `run`.
 fn reads_run(template: &str) -> bool {
     cel::scan_interpolations(template).0.iter().any(|i| {
         cel::reads(template[i.inner.clone()].trim())
@@ -425,7 +425,7 @@ fn reads_run(template: &str) -> bool {
     })
 }
 
-/// The `run.steps` view of templates written at a library level (ADR-0088):
+/// The `run.steps` view of templates written at a library level:
 /// each Step id read as `run.steps.<id>.status`, mapped to itself as the
 /// library names it, and namespaced with the library's other ids as it is
 /// inlined ([`namespace_view`]). A library reads only its own Steps, so a

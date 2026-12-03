@@ -138,7 +138,7 @@ fn ancestors(steps: &[StepSpec], index: &BTreeMap<&str, usize>) -> Option<Vec<Ve
 }
 
 /// Every `${{ run.steps.<id>.status }}` a compiled Step renders names one
-/// Step upstream of it (ADR-0088): not a matrix Step's own id, which names
+/// Step upstream of it: not a matrix Step's own id, which names
 /// several, nor an invoke Step's, which names none. A library Step's names
 /// resolve through its scope to its library's own Steps. Any other read of
 /// `run` is refused, since `run` holds only Step statuses.
@@ -220,7 +220,7 @@ pub(crate) fn validate_status_reads(ir: &PipelineIr, diagnostics: &mut Vec<Strin
     }
 }
 
-/// No `when:` reads `run` (ADR-0088): a Step's `when`, the `when` of each
+/// No `when:` reads `run`: a Step's `when`, the `when` of each
 /// invoke Step it was inlined through, and a trigger's `when` are decided
 /// before any Step has run.
 pub(crate) fn refuse_status_in_guards(ir: &PipelineIr, diagnostics: &mut Vec<String>) {

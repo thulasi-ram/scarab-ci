@@ -28,7 +28,7 @@ pub(crate) fn split_invoke_prefix(id: &str) -> Option<(&str, &str)> {
     at.map(|i| (&id[..i], &id[i + 1..]))
 }
 
-/// Check a Step's `allow_failure` (ADR-0088): at least one exit code, each
+/// Check a Step's `allow_failure`: at least one exit code, each
 /// from 1 to [`MAX_ALLOWED_EXIT_CODE`]; not on a gate, which has no exit
 /// code, nor on a `deploy: true` Step, whose failure must not post green;
 /// and `when` only on a matrix Step. Run before the matrix expands (an

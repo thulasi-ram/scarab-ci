@@ -1,4 +1,4 @@
-//! `allow_failure:` (ADR-0088): the exit codes with which a Step's failure
+//! `allow_failure:`: the exit codes with which a Step's failure
 //! does not fail its Run, where it may be set, and how a matrix and a
 //! library carry it.
 
