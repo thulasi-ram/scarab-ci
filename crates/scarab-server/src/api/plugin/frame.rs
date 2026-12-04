@@ -392,7 +392,14 @@ async fn forward(
         Ok(resp) => resp,
         Err(e) => {
             tracing::warn!(installation = %installation_id, %request_id, error = %e, "plugin frame: no answer passed on");
-            refused(StatusCode::BAD_GATEWAY, "plugin_frame_unanswered", e)
+            // The cause names the plugin's address inside the cluster: it
+            // stays in the log.
+            refused(
+                StatusCode::BAD_GATEWAY,
+                "plugin_frame_unanswered",
+                "the plugin could not be reached, or answered with something a frame does \
+                 not pass on",
+            )
         }
     }
 }
@@ -627,7 +634,15 @@ pub(crate) async fn plugin_frame(
     headers: HeaderMap,
 ) -> Response {
     let Some((installation_id, raw_path)) = frame_path(&uri) else {
-        return StatusCode::NOT_FOUND.into_response();
+        // No installation to build a CSP for; the frame can still read it.
+        let mut resp = StatusCode::NOT_FOUND.into_response();
+        resp.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return resp;
     };
     let installation_id = installation_id.to_string();
     let (mut resp, caching) = serve_frame(&st, &installation_id, raw_path, &uri, &headers).await;
@@ -678,17 +693,41 @@ async fn serve_frame(
         Ok(q) => q,
         Err(resp) => return refusal(resp),
     };
-    if path == "/api" || path.starts_with("/api/") {
+    if is_data_path(&path) {
         (
             data_call(st, installation_id, &path, query, headers).await,
             FrameCaching::NoStore,
         )
+    } else if names_data_path(&path) {
+        // `/Api/...` or `/api;x/...` goes out with no token, and a plugin
+        // server that routes without case or strips `;` parameters would
+        // take it for a data call.
+        refusal(refused(
+            StatusCode::BAD_REQUEST,
+            "plugin_frame_path_refused",
+            "a data call's path starts with `api/`, exactly",
+        ))
     } else {
         (
             static_file(st, installation_id, &path, query, headers).await,
             FrameCaching::Revalidate,
         )
     }
+}
+
+/// Is canonical `path` a data call's: `/api` or under `/api/`?
+fn is_data_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+/// Could a plugin server read canonical `path` as a data call's: its first
+/// segment, cut at a `;` parameter, is `api` in any case?
+fn names_data_path(path: &str) -> bool {
+    path.trim_start_matches('/')
+        .split('/')
+        .next()
+        .and_then(|first| first.split(';').next())
+        .is_some_and(|first| first.eq_ignore_ascii_case("api"))
 }
 
 /// The browser's CORS preflight for a frame's data call: any origin, the
@@ -739,5 +778,17 @@ mod tests {
         assert_eq!(frame_path(&uri), None);
         let uri: Uri = "/v1/plugin-frames/NOT-AN-ID/step.html".parse().unwrap();
         assert_eq!(frame_path(&uri), None);
+    }
+
+    #[test]
+    fn only_an_exact_api_prefix_is_a_data_call_and_a_near_one_is_neither() {
+        assert!(is_data_path("/api/data"));
+        assert!(is_data_path("/api"));
+        assert!(!is_data_path("/apis/x"));
+        for near in ["/Api/data", "/API", "/api;x/data", "/aPi;v=1"] {
+            assert!(!is_data_path(near) && names_data_path(near), "{near}");
+        }
+        assert!(!names_data_path("/apis/x"));
+        assert!(!names_data_path("/step.html"));
     }
 }

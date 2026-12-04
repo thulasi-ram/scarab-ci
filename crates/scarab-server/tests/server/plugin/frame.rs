@@ -149,6 +149,7 @@ fn state(pg: &Arc<PostgresDb>, clock: &Arc<FakeClock>, upstream: &str) -> AppSta
                 trusted_publishers: Vec::new(),
             },
         )
+        .with_api_tokens(pg.clone())
         .with_frame_sessions(pg.clone())
         .with_public_url(PUBLIC)
         .with_plugin_endpoint_upstream(upstream)
@@ -446,6 +447,21 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
         .mint(&[("authorization", bearer.as_str())], live.clone())
         .await;
     assert_eq!(a.status, StatusCode::FORBIDDEN, "{:?}", a.json());
+    // Nor is an API token.
+    let minted = call(
+        &w.app,
+        "POST",
+        "/v1/me/tokens",
+        &[("authorization", bearer.as_str())],
+        Some(json!({ "org": "acme", "name": "ci", "role": "member", "expires_in_days": 1 })),
+    )
+    .await;
+    assert_eq!(minted.status, StatusCode::CREATED, "{:?}", minted.json());
+    let pat = format!("Bearer {}", minted.json()["token"].as_str().unwrap());
+    let a = w
+        .mint(&[("authorization", pat.as_str())], live.clone())
+        .await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN, "{:?}", a.json());
     // A cookie without its CSRF token is refused.
     let a = w.mint(&ada[..1], live.clone()).await;
     assert_eq!(a.status, StatusCode::FORBIDDEN);
@@ -681,6 +697,8 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
     for (path, want) in [
         ("a/%2e%2e/step.html", StatusCode::BAD_REQUEST),
         ("a%2Fb.html", StatusCode::BAD_REQUEST),
+        ("Api/data", StatusCode::BAD_REQUEST),
+        ("api;x/data", StatusCode::BAD_REQUEST),
         ("plain.txt", StatusCode::BAD_GATEWAY),
         ("moved.html", StatusCode::BAD_GATEWAY),
     ] {
@@ -695,6 +713,16 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
         assert_eq!(a.status, want, "{path}");
     }
     assert!(w.plugin_saw().iter().all(|(p, _)| !p.contains("..")));
+
+    // A refusal the frame can read: no such installation, or no id at all.
+    for uri in [
+        "/v1/plugin-frames/ffffffffff/step.html",
+        "/v1/plugin-frames/not-an-id/step.html",
+    ] {
+        let a = call(&w.app, "GET", uri, &[], None).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(a.header("access-control-allow-origin"), Some("*"), "{uri}");
+    }
 
     // The CORS preflight of a data call.
     let a = call(
