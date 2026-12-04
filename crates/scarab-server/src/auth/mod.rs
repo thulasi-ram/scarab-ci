@@ -219,7 +219,7 @@ pub(crate) async fn login_session_may<S: AuthState + ?Sized>(
         return Ok(false);
     };
     let Some(session) = sessions
-        .get_by_id_hash(id_hash)
+        .binding_by_id_hash(id_hash)
         .await
         .map_err(|_| ApiError::Unauthorized)?
     else {

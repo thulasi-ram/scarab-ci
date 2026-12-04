@@ -361,6 +361,22 @@ impl Session {
     }
 }
 
+/// What a record bound to a login session by its id's hash learns of it
+/// ([`SessionStore::binding_by_id_hash`]): who signed in, and until when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBinding {
+    pub principal: Principal,
+    /// Unix ms; the session ends then.
+    pub expires_at: i64,
+}
+
+impl SessionBinding {
+    /// Is the session still valid at `now_ms`, as [`Session::is_valid`]?
+    pub fn is_valid(&self, now_ms: i64) -> bool {
+        now_ms < self.expires_at
+    }
+}
+
 /// Durable store of login sessions (ADR-0032). A session id (an opaque,
 /// unguessable token) maps to its [`Session`].
 ///
@@ -372,11 +388,14 @@ impl Session {
 pub trait SessionStore: Send + Sync {
     async fn put(&self, session: &Session) -> Result<(), IdentityError>;
     async fn get(&self, id: &str) -> Result<Option<Session>, IdentityError>;
-    /// The session whose id hashes to `id_hash` ([`session_id_hash`]), for a
-    /// record that holds only the hash (a frame session is bound to the
-    /// viewer's login session this way). The returned session's `id` is
-    /// empty: the store never holds the id itself.
-    async fn get_by_id_hash(&self, id_hash: &str) -> Result<Option<Session>, IdentityError>;
+    /// Who is signed in with the session whose id hashes to `id_hash`
+    /// ([`session_id_hash`]), and until when: what a record that holds only
+    /// the hash (a frame session is bound to the viewer's login session this
+    /// way) may learn of it. Never the CSRF token's hash.
+    async fn binding_by_id_hash(
+        &self,
+        id_hash: &str,
+    ) -> Result<Option<SessionBinding>, IdentityError>;
     /// Revoke a session (logout). Deleting an unknown id is a no-op.
     async fn delete(&self, id: &str) -> Result<(), IdentityError>;
 }
