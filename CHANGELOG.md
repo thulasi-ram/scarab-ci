@@ -18,6 +18,13 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Enhancement
+
+- **A button that starts a request shows that it is running.** From the click until the request
+  ends, the button shows a spinner and its label in the "-ing" form ("Enabling…", "Saving…"), keeps
+  its width, and is disabled, so a second click sends nothing. On the org page, Enable runs per
+  repository and its result shows in the repository's row.
+
 ## [0.13.1] - 2026-12-04
 
 ### Security
