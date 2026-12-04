@@ -356,8 +356,7 @@ impl PluginEndpointLimits {
         // Past this many live windows a request that needs a new one is
         // refused, so callers inventing keys (a client address per request)
         // cannot grow the map without bound within one minute.
-        if windows.len() >= MAX_LIVE_WINDOWS
-            && limits.iter().any(|l| !windows.contains_key(&l.key))
+        if windows.len() >= MAX_LIVE_WINDOWS && limits.iter().any(|l| !windows.contains_key(&l.key))
         {
             return Err("too many callers at once on this server: try again in a minute");
         }
