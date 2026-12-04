@@ -13,8 +13,9 @@
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::State;
-use axum::http::{HeaderMap, Request, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine;
@@ -28,6 +29,7 @@ use scarab_engine::{Clock, RunId, Scheduler, StepId};
 use scarab_forge::{Event, RepoRef};
 use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
 use scarab_plugin::{InstallationState, PluginStore, RuntimeStatus};
+use scarab_server::config::ClientAddresses;
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::{
     manifest_sha256, StaticFetcher, ARGOCD_MANIFEST, ARGOCD_MANIFEST_SOURCE,
@@ -275,6 +277,8 @@ struct World {
     ada: Login,
     /// `argocd-prod` in `acme`, which releases `live`.
     prod: String,
+    /// `argocd-stage` in `acme`, which releases `stage`.
+    stage: String,
     /// `argocd-prod` in org `other`.
     other_org_prod: String,
 }
@@ -483,7 +487,7 @@ async fn world() -> Option<World> {
     let app = router(state(&pg, &clock, &upstream, true));
     let ada = login(&app, "ada-code").await;
     let prod = install(&app, &ada, "acme", "argocd-prod").await;
-    install(&app, &ada, "acme", "argocd-stage").await;
+    let stage = install(&app, &ada, "acme", "argocd-stage").await;
     let other_org_prod = install(&app, &ada, "other", "argocd-prod").await;
 
     let forge = FakeForge::new()
@@ -520,6 +524,7 @@ async fn world() -> Option<World> {
         run: out.runs[0].clone(),
         ada,
         prod,
+        stage,
         other_org_prod,
     })
 }
@@ -1285,15 +1290,20 @@ async fn a_frame_session_is_limited_per_minute() {
     w.cleanup().await;
 }
 
-/// A login session holds at most 256 live frame sessions; once they idle
-/// out, it mints again.
+/// A login session holds at most 64 live frame sessions of one
+/// installation; another installation still mints, and once they idle out
+/// it mints again.
 #[tokio::test]
-async fn a_login_session_holds_a_bounded_number_of_frame_sessions() {
+async fn a_login_session_holds_a_bounded_number_of_frame_sessions_per_installation() {
     let Some(w) = world().await else { return };
     let cookie = w.ada.cookie();
     let ada: Vec<(&str, &str)> = cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let body = json!({ "installation_id": w.prod, "point": "run_panel" });
-    for i in 0..scarab_plugin::MAX_LIVE_FRAME_SESSIONS_PER_LOGIN {
+    assert_eq!(
+        scarab_plugin::MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
+        64
+    );
+    for i in 0..scarab_plugin::MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION {
         assert_eq!(
             w.mint(&ada, body.clone()).await.status,
             StatusCode::OK,
@@ -1303,7 +1313,67 @@ async fn a_login_session_holds_a_bounded_number_of_frame_sessions() {
     let a = w.mint(&ada, body.clone()).await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(a.json()["code"], "plugin_frame_sessions_full");
+    // `argocd-stage` has its own count.
+    let stage = json!({ "installation_id": w.stage, "point": "run_panel" });
+    assert_eq!(w.mint(&ada, stage).await.status, StatusCode::OK);
     w.clock.advance(10 * 60 * 1000);
     assert_eq!(w.mint(&ada, body).await.status, StatusCode::OK);
+    w.cleanup().await;
+}
+
+/// A static file request from `peer` to `app`, with `X-Real-IP: real_ip`.
+async fn file_from(app: &Router, installation: &str, peer: &str, real_ip: &str) -> Answer {
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/plugin-frames/{installation}/step.html"))
+        .header("x-real-ip", real_ip)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(
+        format!("{peer}:40000")
+            .parse::<std::net::SocketAddr>()
+            .unwrap(),
+    ));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    Answer {
+        status: resp.status(),
+        headers: resp.headers().clone(),
+        body: Vec::new(),
+    }
+}
+
+/// With `SCARAB_CLIENT_IP_HEADER` unset, every request from one peer (a
+/// proxy) shares one address count, whatever header it carries. With it
+/// set to `X-Real-IP`, the header's last entry is the address: the entries
+/// before it do not split the count, and another address has its own.
+#[tokio::test]
+async fn the_address_limit_counts_the_client_ip_header_only_when_set() {
+    let Some(w) = world().await else { return };
+    let proxy = "10.0.0.7";
+    let per_minute = scarab_server::plugin::frame::FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE;
+
+    for i in 0..per_minute {
+        let a = file_from(&w.app, &w.prod, proxy, &format!("203.0.113.{}", i % 200)).await;
+        assert_eq!(a.status, StatusCode::OK, "{i}");
+    }
+    let a = file_from(&w.app, &w.prod, proxy, "198.51.100.1").await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.header("retry-after"), Some("10"));
+
+    let app = router(
+        state(&w.pg, &w.clock, &w.upstream, true).with_client_addresses(
+            ClientAddresses::from_header(HeaderName::from_static("x-real-ip")),
+        ),
+    );
+    for i in 0..per_minute {
+        let spoofed = format!("192.0.2.{}, 203.0.113.1", i % 200);
+        let a = file_from(&app, &w.prod, proxy, &spoofed).await;
+        assert_eq!(a.status, StatusCode::OK, "{i}");
+    }
+    let a = file_from(&app, &w.prod, proxy, "192.0.2.250, 203.0.113.1").await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    let a = file_from(&app, &w.prod, proxy, "203.0.113.2").await;
+    assert_eq!(a.status, StatusCode::OK);
+    w.plugin_saw();
     w.cleanup().await;
 }

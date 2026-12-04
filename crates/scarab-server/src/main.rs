@@ -1138,6 +1138,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(f) => state = state.with_library_fetcher(Arc::new(f)),
         Err(e) => tracing::warn!(error = %e, "anonymous library fetches are off"),
     }
+    // Which header the proxy writes the client's address into
+    // (SCARAB_CLIENT_IP_HEADER); unset, per-client limits count the peer IP.
+    state = state.with_client_addresses(config.client_addresses.clone());
     // Where Plugin frames are served from (SCARAB_PLUGIN_FRAME_ORIGIN); unset,
     // the UI's own origin.
     if let Some(origin) = config.plugins.frame_origin.clone() {
@@ -1561,7 +1564,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // in-flight connections (incl. SSE), then stops the driver — no torn
     // work on a rollout (safety still rests on crash-idempotency).
     // The peer address reaches the handlers: the Plugin frame routes count
-    // requests per client address.
+    // requests per client address, the peer's unless SCARAB_CLIENT_IP_HEADER
+    // names a header.
     let served = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),

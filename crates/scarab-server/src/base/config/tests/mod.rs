@@ -1,3 +1,4 @@
+mod client_address;
 mod connections;
 mod keys;
 mod login;

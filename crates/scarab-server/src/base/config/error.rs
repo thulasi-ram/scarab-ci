@@ -182,6 +182,13 @@ pub enum ConfigError {
     InvalidProjectRunCap(String),
 
     #[error(
+        "SCARAB_CLIENT_IP_HEADER is set but is not an HTTP header name (got {0:?}). Want \
+         the header your proxy writes the client's address into, e.g. `X-Real-IP` or \
+         `X-Forwarded-For`, or leave it unset to count requests by the connection's address."
+    )]
+    InvalidClientIpHeader(String),
+
+    #[error(
         "SCARAB_UNSCHEDULABLE_GRACE_SECS is set but invalid (got {0:?}) — want 0 to 1800: \
          the seconds a k8s step Pod the scheduler calls Unschedulable waits for a node \
          before it fails; 0 fails it at once. The engine fails an attempt that has not \

@@ -18,10 +18,7 @@
 //! refusals name no installation and no installation state: anyone can call
 //! them.
 
-use std::net::SocketAddr;
-
 use axum::body::Body;
-use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -33,8 +30,8 @@ use scarab_engine::{RunId, StepId};
 use scarab_identity::Action;
 use scarab_plugin::{
     PluginFrameSession, PluginInstallation, UiExtensionPoint, UiPageUnavailable, UiPath,
-    FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
-    PLUGIN_FRAME_CONTEXT_HEADER,
+    FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS,
+    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION, PLUGIN_FRAME_CONTEXT_HEADER,
 };
 
 use crate::api::plugin::endpoint::refused;
@@ -164,7 +161,7 @@ async fn link_origins(st: &PluginState, installation_id: &str) -> Result<Vec<Str
         (status = 401, description = "not signed in"),
         (status = 403, description = "not a browser session, or the viewer cannot read the Run"),
         (status = 404, description = "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"),
-        (status = 429, description = "the viewer's login session holds as many live frame sessions as it may (`plugin_frame_sessions_full`)"),
+        (status = 429, description = "the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`)"),
         (status = 503, description = "the installation is killed (`plugin_killed`) or held by the plugin runtime (`plugin_held`)")
     )
 )]
@@ -261,8 +258,8 @@ pub(crate) async fn mint_plugin_frame(
             status: StatusCode::TOO_MANY_REQUESTS,
             code: "plugin_frame_sessions_full",
             message: format!(
-                "this sign-in holds {MAX_LIVE_FRAME_SESSIONS_PER_LOGIN} live plugin frame \
-                 sessions; one ends 10 minutes after its last use"
+                "this sign-in holds {MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION} live frame \
+                 sessions of this plugin; one ends 10 minutes after its last use"
             ),
         });
     };
@@ -621,7 +618,7 @@ pub(crate) async fn plugin_frame(
         return resp;
     };
     let installation_id = installation_id.to_string();
-    let address = client_address(&extensions);
+    let address = st.client_addresses.of(&headers, &extensions);
     let (mut resp, caching) =
         serve_frame(&st, &address, &installation_id, raw_path, &uri, &headers).await;
     let caching = if resp.status().is_success() || resp.status() == StatusCode::NOT_MODIFIED {
@@ -633,15 +630,6 @@ pub(crate) async fn plugin_frame(
         .origins()
         .set_headers(resp.headers_mut(), &installation_id, caching);
     resp
-}
-
-/// The client address a frame request is counted against: the connection's
-/// peer IP. `unknown` when the server was not started with it (a test).
-fn client_address(extensions: &Extensions) -> String {
-    extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(
-        || "unknown".to_string(),
-        |ConnectInfo(a)| a.ip().to_string(),
-    )
 }
 
 /// [`plugin_frame`] before core's headers are set, with how long a browser

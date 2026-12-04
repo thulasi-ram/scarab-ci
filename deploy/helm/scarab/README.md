@@ -1129,6 +1129,7 @@ DNS, which must be the usual `kube-system` Pods labelled `k8s-app=kube-dns`.
 | `scarab.oidcIssuer` | `""` = off | the issuer URL of step OIDC tokens; needs `SCARAB_OIDC_SIGNING_KEY_FILE` (above) |
 | `scarab.oidcTokenMaxTtlSecs` | `""` = 3600 | the longest a step OIDC token lives; a token lives for its step's timeout, at most this long |
 | `scarab.oidcPublicKeys` | `[]` | further public keys the issuer's JWKS lists: the previous and next key of a key change (above) |
+| `scarab.clientIpHeader` | `""` = the connection's address | a header your proxy writes the client's address into (`SCARAB_CLIENT_IP_HEADER`), e.g. `X-Real-IP` or `X-Forwarded-For`; per-client limits (the plugin frame routes) read its last entry. Only name a header your proxy overwrites or appends to, with every request reaching the server through that proxy. Empty: behind a proxy every viewer shares one count |
 | `scarab.devInsecure` | `false` | ⚠ dev/eval only — no auth; mutually exclusive with `scarab.oauth` |
 | `secrets.*` / `secrets.existingSecret` | — | sensitive `SCARAB_*` env |
 | `secrets.oauthClientSecret.name` / `.key` | — / `oauth-client-secret` | OAuth client secret by reference from your own Secret (above) |

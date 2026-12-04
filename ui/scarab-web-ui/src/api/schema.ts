@@ -14634,7 +14634,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the viewer's login session holds as many live frame sessions as it may (`plugin_frame_sessions_full`) */
+            /** @description the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`) */
             429: {
                 headers: {
                     [name: string]: unknown;

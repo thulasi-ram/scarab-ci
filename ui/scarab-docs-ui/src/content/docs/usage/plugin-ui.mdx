@@ -249,12 +249,26 @@ Each server replica counts the requests to the frame routes per minute and at on
 | frame session (token) | | 120 a minute, 8 at once |
 
 A request over a limit gets 429 with `Retry-After: 10` and the code `plugin_frame_rate_limited`;
-it never reaches your plugin. The client address is the address the connection to Scarab comes
-from. Behind a load balancer or ingress that is the proxy's address, so every viewer shares one
-address count. Scarab does not read `X-Forwarded-For`.
+it never reaches your plugin.
 
-A viewer's sign-in holds at most 256 live frame sessions. A mint past that gets 429 with the code
-`plugin_frame_sessions_full`; a session stops counting 10 minutes after its last use.
+By default the client address is the address the connection to Scarab comes from. Behind a load
+balancer or ingress that is the proxy's address, so every viewer behind it shares one address
+count. To count each viewer apart, set `scarab.clientIpHeader` in the chart
+(`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, for
+example `X-Real-IP` from ingress-nginx or `X-Forwarded-For`. Scarab then reads the last entry of
+that header: the one the proxy nearest to Scarab added. Entries before it can come from the
+client and are not read. When the header is missing, or its last entry is not an IP address, the
+connection's address is used.
+
+Only name a header your proxy overwrites or appends to, and only when every request reaches
+Scarab through that proxy. A client that can reach Scarab directly, or a proxy that passes the
+header on unchanged, lets a client choose its own address. Behind two proxies that both append to
+`X-Forwarded-For`, the last entry is the outer proxy's address, not the viewer's.
+
+A viewer's sign-in holds at most 64 live frame sessions of each plugin installation. A mint past
+that gets 429 with the code `plugin_frame_sessions_full`; a session stops counting 10 minutes
+after its last use. Each installation is counted apart, so one plugin's pages do not stop
+another's from loading.
 
 A refusal on the frame routes is JSON `{code, message}`. It names no installation and no
 installation state, since anyone can call these routes: an installation that is turned off or

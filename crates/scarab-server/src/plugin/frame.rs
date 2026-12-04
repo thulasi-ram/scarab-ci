@@ -31,7 +31,7 @@ use utoipa::ToSchema;
 use scarab_engine::{Db, DbError, EventKind, RunId, StepId, StepRun};
 use scarab_plugin::{
     PluginFrameSession, PluginFrameSessionStore, PluginStore, PluginStoreError, UiExtensionPoint,
-    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
+    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
 use crate::plugin::endpoint::{EndpointAdmission, PluginEndpointLimits, RequestLimit};
@@ -54,9 +54,12 @@ const MAX_KEPT_FRAME_CHECKS: usize = 10_000;
 // session too. Static files and data calls count apart, so a flood of the
 // files nobody needs a credential for cannot use up the data calls.
 //
-// The client address is the connection's peer. Behind a proxy or an
-// ingress that is the proxy's address, so every viewer behind it shares
-// one address limit.
+// The client address is the connection's peer, or the address in the
+// header `SCARAB_CLIENT_IP_HEADER` names ([`ClientAddresses`]). Behind a
+// proxy or an ingress with no header named, the peer is the proxy, so every
+// viewer behind it shares one address limit.
+//
+// [`ClientAddresses`]: crate::base::config::ClientAddresses
 
 /// Static file requests from one client address.
 pub const FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE: u32 = 600;
@@ -294,7 +297,8 @@ impl Frames {
 
     /// Store `session`, freshly minted, under a new token, and return the
     /// token. `None` when the viewer's login session already holds
-    /// [`MAX_LIVE_FRAME_SESSIONS_PER_LOGIN`] live sessions.
+    /// [`MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION`] live sessions of
+    /// the same installation.
     pub(crate) async fn mint(
         &self,
         session: &PluginFrameSession,
@@ -309,7 +313,7 @@ impl Frames {
             .put_frame_session(
                 session,
                 &frame_token_hash(&token),
-                MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
+                MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
             )
             .await?;
         Ok(stored.then_some(token))

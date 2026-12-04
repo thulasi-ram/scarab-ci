@@ -167,6 +167,10 @@ impl Config {
                 "log redaction tables: at most {} MiB built at once",
                 self.log_automata_budget_mib
             ),
+            format!(
+                "client address (per-client limits): {}",
+                self.client_addresses
+            ),
             format!("public url: {} (run deep-links, ADR-0046)", self.public_url),
             if self.ui_url == self.public_url.trim_end_matches('/') {
                 "ui url: the public url (login callback, passkeys, confirmation links)".to_string()

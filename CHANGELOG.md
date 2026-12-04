@@ -30,6 +30,17 @@ release.yml uses that version's section as the GitHub Release text. See
   installation's version history, has a `ui` list: uninstall those plugins first, which deletes
   their history.
 
+### Features
+
+- **Count plugin frame requests per viewer behind a proxy.** Set `scarab.clientIpHeader`
+  (`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, such as
+  `X-Real-IP` from ingress-nginx or `X-Forwarded-For`. The frame routes' per-address limits then
+  count the last entry of that header, and the connection's address when it is missing or is not
+  an IP address. Unset, the default, they count the connection's address, so every viewer behind
+  a proxy shares one count. Only name a header your proxy overwrites or appends to. A value that is
+  not a header name stops the server from starting. See
+  [Limits and refusals](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/#limits-and-refusals).
+
 ## [0.12.0] - 2026-12-04
 
 ### Breaking changes

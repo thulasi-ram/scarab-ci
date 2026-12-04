@@ -15,6 +15,7 @@ use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretProvider;
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
+use crate::base::config::ClientAddresses;
 use crate::base::library_fetch::AnonymousFetcher;
 use crate::govern::libraries::LibrarySources;
 use crate::plugin::endpoint::PluginEndpointLimits;
@@ -37,6 +38,8 @@ pub(crate) struct PluginState {
     pub(crate) plugin_api_tokens: Option<Arc<dyn PluginTokenVerifier>>,
     pub(crate) delegated_calls: Option<Arc<dyn DelegatedCallStore>>,
     pub(crate) plugin_endpoint_limits: Arc<PluginEndpointLimits>,
+    /// What the frame routes' per-client limits count a request against.
+    pub(crate) client_addresses: ClientAddresses,
     /// Where every installation's own HTTP server is reached.
     pub(crate) upstream: PluginUpstream,
     /// The framed UI's origins, sessions, checks and limits.

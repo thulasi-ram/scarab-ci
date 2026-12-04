@@ -131,6 +131,9 @@ pub struct AppState {
     /// Plugin frame sessions. `None`: no frame can be minted, and every
     /// frame data call is a 401.
     pub frame_sessions: Option<Arc<dyn scarab_plugin::PluginFrameSessionStore>>,
+    /// What per-client limits count a request against: the connection's
+    /// peer IP, or the header named by `SCARAB_CLIENT_IP_HEADER`.
+    pub client_addresses: crate::base::config::ClientAddresses,
     /// `SCARAB_PLUGIN_FRAME_ORIGIN`: where Plugin frames are served from.
     /// `None`: the web UI's origin.
     pub plugin_frame_origin: Option<String>,
@@ -357,6 +360,7 @@ impl AppState {
             broker_upstream_loopback_allowed: false,
             plugin_endpoint_limits: Arc::default(),
             frame_sessions: None,
+            client_addresses: Default::default(),
             plugin_frame_origin: None,
             plugin_frames: None,
             plugin_endpoint_upstream_override: None,
@@ -660,6 +664,16 @@ impl AppState {
         store: Arc<dyn scarab_plugin::PluginFrameSessionStore>,
     ) -> Self {
         self.frame_sessions = Some(store);
+        self
+    }
+
+    /// Count per-client limits against the client address `addresses`
+    /// reads (`SCARAB_CLIENT_IP_HEADER`) instead of the connection's peer IP.
+    pub fn with_client_addresses(
+        mut self,
+        addresses: crate::base::config::ClientAddresses,
+    ) -> Self {
+        self.client_addresses = addresses;
         self
     }
 
@@ -1032,6 +1046,7 @@ impl FromRef<AppState> for PluginState {
             plugin_api_tokens: st.plugin_api_tokens.clone(),
             delegated_calls: st.delegated_calls.clone(),
             plugin_endpoint_limits: st.plugin_endpoint_limits.clone(),
+            client_addresses: st.client_addresses.clone(),
             upstream: plugin::upstream::PluginUpstream::new(
                 st.plugin_endpoint_upstream_override.clone(),
                 st.plugin_policy.namespace.clone(),

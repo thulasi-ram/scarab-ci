@@ -86,6 +86,9 @@ data:
   {{- with .Values.scarab.uiUrl }}
   SCARAB_UI_URL: {{ . | quote }}
   {{- end }}
+  {{- with .Values.scarab.clientIpHeader }}
+  SCARAB_CLIENT_IP_HEADER: {{ . | quote }}
+  {{- end }}
   {{- with .Values.scarab.stepTimeoutSecs }}
   SCARAB_STEP_TIMEOUT_SECS: {{ . | quote }}
   {{- end }}

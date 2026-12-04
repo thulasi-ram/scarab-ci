@@ -9169,7 +9169,7 @@
             "description": "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"
           },
           "429": {
-            "description": "the viewer's login session holds as many live frame sessions as it may (`plugin_frame_sessions_full`)"
+            "description": "the viewer's login session holds as many live frame sessions of this installation as it may (`plugin_frame_sessions_full`)"
           },
           "503": {
             "description": "the installation is killed (`plugin_killed`) or held by the plugin runtime (`plugin_held`)"
