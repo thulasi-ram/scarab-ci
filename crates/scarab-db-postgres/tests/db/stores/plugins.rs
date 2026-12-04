@@ -15,7 +15,7 @@ use crate::common::fresh_db;
 use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     ConnectionSlot, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
-    DelegatedCallerHandle, InstallationState, PluginCapability, PluginConnection,
+    DelegatedCallerHandle, InstallationState, LinkSlotState, PluginCapability, PluginConnection,
     PluginConnectionAuthScheme, PluginInstallation, PluginLinkBinding, PluginManifest,
     PluginStorage, PluginStore, PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus,
 };
@@ -1015,9 +1015,12 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         .await
         .unwrap();
     let id = "0000000001";
-    db.put_link_binding(&link_binding(id, "dashboard", "https://argo.example"))
-        .await
-        .unwrap();
+    db.put_link_binding(
+        &link_binding(id, "dashboard", "https://argo.example"),
+        &LinkSlotState::NeverSet,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         db.link_bindings(id).await.unwrap(),
         vec![link_binding(id, "dashboard", "https://argo.example")]
@@ -1033,7 +1036,9 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
             "no such installation",
         ),
     ] {
-        let got = db.put_link_binding(&binding).await;
+        let got = db
+            .put_link_binding(&binding, &LinkSlotState::NeverSet)
+            .await;
         assert!(
             matches!(got, Err(PluginStoreError::NotFound)),
             "{why}: {got:?}"
@@ -1044,7 +1049,9 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         (link_binding(id, "dashboard", "ftp://argo.example"), "ftp"),
         (link_binding(id, "dashboard", "argo.example"), "no scheme"),
     ] {
-        let got = db.put_link_binding(&binding).await;
+        let got = db
+            .put_link_binding(&binding, &LinkSlotState::NeverSet)
+            .await;
         assert!(
             matches!(got, Err(PluginStoreError::Invalid(_))),
             "{why}: {got:?}"
@@ -1057,11 +1064,10 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         .await
         .unwrap();
     let got = db
-        .put_link_binding(&link_binding(
-            "0000000002",
-            "dashboard",
-            "https://argo.example",
-        ))
+        .put_link_binding(
+            &link_binding("0000000002", "dashboard", "https://argo.example"),
+            &LinkSlotState::NeverSet,
+        )
         .await;
     assert!(matches!(got, Err(PluginStoreError::NotFound)), "{got:?}");
 
@@ -1079,6 +1085,96 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         Some(link_binding(id, "logs", "https://logs.example"))
     );
     assert_eq!(db.delete_link_binding(id, "logs").await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// A set is written only over the slot as the caller read it: set, cleared
+/// or never set, and its base URL. A stale read (a slot set, changed or
+/// cleared since) is `Changed` and stores nothing. A clear keeps the slot's
+/// last base URL, so the slot stands as cleared, not never set.
+#[tokio::test]
+async fn a_link_binding_is_written_only_over_the_slot_the_caller_read() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&linked_installation("acme", "rollouts", "0000000001"))
+        .await
+        .unwrap();
+    let id = "0000000001";
+    let a = link_binding(id, "dashboard", "https://a.example");
+    let b = link_binding(id, "dashboard", "https://b.example");
+    let set = |b: &PluginLinkBinding| LinkSlotState::Set(b.clone());
+    let cleared = |url: &str| LinkSlotState::Cleared {
+        last_base_url: url.into(),
+    };
+    let state = || async {
+        db.link_slot_states(id)
+            .await
+            .unwrap()
+            .remove("dashboard")
+            .unwrap_or(LinkSlotState::NeverSet)
+    };
+    assert_eq!(state().await, LinkSlotState::NeverSet);
+    db.put_link_binding(&a, &LinkSlotState::NeverSet)
+        .await
+        .unwrap();
+    assert_eq!(state().await, set(&a));
+
+    // Read as never set, but set since; read with another URL; read as
+    // cleared.
+    for expected in [
+        LinkSlotState::NeverSet,
+        set(&b),
+        cleared("https://a.example"),
+    ] {
+        let got = db.put_link_binding(&b, &expected).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::Changed(_))),
+            "{expected:?}: {got:?}"
+        );
+    }
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![a.clone()]);
+
+    // Read as it is: written. Who set it, and when, do not count.
+    let read = LinkSlotState::Set(PluginLinkBinding {
+        updated_by: "someone".into(),
+        updated_at: 9,
+        ..a.clone()
+    });
+    db.put_link_binding(&b, &read).await.unwrap();
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![b.clone()]);
+
+    // A clear keeps the last base URL: the slot stands as cleared.
+    assert_eq!(
+        db.delete_link_binding(id, "dashboard").await.unwrap(),
+        Some(b.clone())
+    );
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![]);
+    assert_eq!(state().await, cleared("https://b.example"));
+    for expected in [LinkSlotState::NeverSet, set(&b)] {
+        let got = db.put_link_binding(&a, &expected).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::Changed(_))),
+            "{expected:?}: {got:?}"
+        );
+    }
+    db.put_link_binding(&a, &cleared("https://b.example"))
+        .await
+        .unwrap();
+    assert_eq!(state().await, set(&a));
+
+    // An uninstall takes the last base URLs with it.
+    db.delete_link_binding(id, "dashboard").await.unwrap();
+    assert!(db
+        .uninstall("acme", "rollouts", "ada", 2)
+        .await
+        .unwrap()
+        .is_some());
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM plugin_link_last_base_urls")
+        .fetch_one(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
     tdb.cleanup().await;
 }
 
@@ -1104,7 +1200,7 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
             .unwrap()
         }
     };
-    let refuses = |why: &'static str| {
+    let refuses_with = |why: &'static str, said: &'static str| {
         let pool = tdb.pool.clone();
         async move {
             let mut conn = pool.acquire().await.unwrap();
@@ -1112,14 +1208,22 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
                 .execute(&mut *conn)
                 .await
                 .expect_err(why);
-            assert!(
-                err.to_string()
-                    .contains("uninstall it before reverting 0122"),
-                "{why}: {err}"
-            );
+            assert!(err.to_string().contains(said), "{why}: {err}");
             sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
         }
     };
+    let refuses = |why: &'static str| refuses_with(why, "uninstall it before reverting 0122");
+
+    // Newest first: 0123 keeps the links' last base URLs, and its revert
+    // runs before this one.
+    refuses_with(
+        "the revert must refuse while 0123 is applied",
+        "run 0123_revert.sql before reverting 0122",
+    )
+    .await;
+    assert!(table().await.is_some());
+    sqlx::raw_sql(REVERT_0123).execute(&tdb.pool).await.unwrap();
+
     refuses("the revert must refuse while a plugin declares links").await;
     assert!(table().await.is_some());
 
@@ -1160,4 +1264,75 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
     tdb.cleanup().await;
 }
 
+async fn last_base_urls(pool: &sqlx::PgPool) -> Option<Vec<(String, String, String)>> {
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('plugin_link_last_base_urls')::text")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    exists?;
+    Some(
+        sqlx::query_as(
+            "SELECT installation_id, slot, base_url FROM plugin_link_last_base_urls
+              ORDER BY installation_id, slot",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap(),
+    )
+}
+
+/// The revert drops the table and runs twice; a link bound while the
+/// database is back at 0122 (as a 0.13.0 server binds it) gets its last base
+/// URL when the migrator runs 0123 again, so a clear after the upgrade keeps
+/// it.
+#[tokio::test]
+async fn migration_0123_remembers_the_links_bound_before_it_and_its_revert_runs_twice() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    assert_eq!(last_base_urls(&pool).await, Some(vec![]));
+    sqlx::raw_sql(REVERT_0123).execute(&pool).await.unwrap();
+    sqlx::raw_sql(REVERT_0123)
+        .execute(&pool)
+        .await
+        .expect("the revert runs twice");
+    assert_eq!(last_base_urls(&pool).await, None);
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 123")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 0);
+
+    for statement in [
+        "INSERT INTO plugin_installation_names (org, name, installation_id, installed_at)
+         VALUES ('acme', 'argocd', '0000000001', 0)",
+        "INSERT INTO plugin_installations
+             (org, name, id, plugin, image, manifest, manifest_sha256, state, approved_by,
+              approved_at)
+         VALUES ('acme', 'argocd', '0000000001', 'argocd', 'test@sha256:0', '{}', '0',
+                 'enabled', 'ada', 0)",
+        "INSERT INTO plugin_link_bindings (installation_id, slot, base_url, updated_by, updated_at)
+         VALUES ('0000000001', 'dashboard', 'https://argo.example', 'ada', 1)",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    db.migrate().await.unwrap();
+    assert_eq!(
+        last_base_urls(&pool).await,
+        Some(vec![(
+            "0000000001".to_string(),
+            "dashboard".to_string(),
+            "https://argo.example".to_string(),
+        )])
+    );
+    tdb.cleanup().await;
+}
+
 const REVERT_0122: &str = include_str!("../../../rollback/0122_revert.sql");
+const REVERT_0123: &str = include_str!("../../../rollback/0123_revert.sql");

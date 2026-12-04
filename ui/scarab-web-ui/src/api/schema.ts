@@ -1554,7 +1554,14 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Bind a plugin link slot to a base URL */
+        /**
+         * Bind a plugin link slot to a base URL
+         * @description Setting a slot that was never set, or to the base URL it has or had last
+         *     (compared as normalized), needs no step-up; any other base URL needs one
+         *     of its own (action). Saving the base URL a slot has writes nothing. The
+         *     write lands only over the slot as this request read it, so a slot set,
+         *     changed or cleared between the server's check and its write is 409.
+         */
         put: operations["put_plugin_link"];
         post?: never;
         /** Clear a plugin link slot's base URL */
@@ -4913,9 +4920,10 @@ export interface components {
             /** @description The image repository the manifest names. */
             image: components["schemas"]["ManifestDiffGroupDto"];
             /**
-             * @description Link slot names. A removed slot's binding is deleted when the
-             *     upgrade applies. Never asks for a step-up: a slot opens nothing until
-             *     an org admin binds it.
+             * @description Link slot names. An added slot asks for a step-up: the first base
+             *     URL set on a slot that was never set needs no passkey. A removed
+             *     slot's binding is deleted when the upgrade applies, and its last base
+             *     URL is kept.
              */
             links: components["schemas"]["ManifestDiffGroupDto"];
             /**
@@ -5760,6 +5768,13 @@ export interface components {
             binding?: null | components["schemas"]["PluginLinkBindingDto"];
             /** @description What the link opens, as the manifest says. */
             description: string;
+            /**
+             * @description The base URL the slot had last, when it has none now: it was
+             *     cleared, or an upgrade dropped the slot. Setting it to this one again
+             *     needs no step-up; any other base URL does. `null` when the slot is
+             *     set, or was never set.
+             */
+            last_base_url?: string | null;
             /**
              * @description A connection slot whose base URL the bind form offers as the value.
              *     Nothing is bound from it.
@@ -11949,15 +11964,31 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin */
+            /** @description not an org admin, or a step-up is required — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such installation or link slot, or plugins not configured */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description no such installation or link slot, or plugins not configured */
-            404: {
+            /** @description the slot was set, changed or cleared between the server's check and its write */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

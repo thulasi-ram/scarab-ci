@@ -1311,14 +1311,24 @@ impl scarab_plugin::PluginStore for HeldJournal {
     async fn put_link_binding(
         &self,
         binding: &scarab_plugin::PluginLinkBinding,
+        expected: &scarab_plugin::LinkSlotState,
     ) -> Result<(), scarab_plugin::PluginStoreError> {
-        self.inner.put_link_binding(binding).await
+        self.inner.put_link_binding(binding, expected).await
     }
     async fn link_bindings(
         &self,
         installation_id: &str,
     ) -> Result<Vec<scarab_plugin::PluginLinkBinding>, scarab_plugin::PluginStoreError> {
         self.inner.link_bindings(installation_id).await
+    }
+    async fn link_slot_states(
+        &self,
+        installation_id: &str,
+    ) -> Result<
+        std::collections::BTreeMap<String, scarab_plugin::LinkSlotState>,
+        scarab_plugin::PluginStoreError,
+    > {
+        self.inner.link_slot_states(installation_id).await
     }
     async fn delete_link_binding(
         &self,

@@ -1,10 +1,12 @@
 //! The persistence port for PluginInstallations, their PluginConnections and
 //! link bindings, and the broker journal (ADR-0072 §5, §10).
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 
 use crate::{
-    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, InstallationState,
+    BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, InstallationState, LinkSlotState,
     PluginConnection, PluginInstallation, PluginLinkBinding, PluginManifest, PluginStorage,
     RuntimeStatus,
 };
@@ -177,7 +179,8 @@ pub trait PluginStore: Send + Sync {
     /// otherwise; nothing is written). In one transaction: the version it
     /// replaces is recorded ([`Self::installation_versions`]); config keys,
     /// connection slots and link bindings the new manifest does not declare
-    /// are dropped;
+    /// are dropped (a dropped link slot keeps its last base URL, as a clear
+    /// does: [`LinkSlotState::Cleared`]);
     /// the state version is bumped and the runtime record reset to `pending`
     /// with no probe, so the runtime proves isolation again before the new
     /// image starts and a status decided for the old one never lands.
@@ -259,12 +262,20 @@ pub trait PluginStore: Send + Sync {
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
 
     /// Bind (or re-bind) a link slot to its base URL, replacing the slot's
-    /// previous binding. [`PluginStoreError::NotFound`] if the installation
-    /// is gone, or its manifest (read under the installation's lock, so an
-    /// upgrade that drops the slot is seen) does not declare the slot;
-    /// nothing is stored then. [`PluginStoreError::Invalid`] for an empty
-    /// slot or a base URL that is not `http(s)://`.
-    async fn put_link_binding(&self, binding: &PluginLinkBinding) -> Result<(), PluginStoreError>;
+    /// previous binding, and remember it as the slot's last base URL —
+    /// **only if the slot still stands as `expected`**
+    /// ([`LinkSlotState::same_as`]), what the caller read and judged the
+    /// change against; [`PluginStoreError::Changed`] otherwise, read under
+    /// the same locks as the write. [`PluginStoreError::NotFound`] if the
+    /// installation is gone, or its manifest (read under the installation's
+    /// lock, so an upgrade that drops the slot is seen) does not declare the
+    /// slot. [`PluginStoreError::Invalid`] for an empty slot or a base URL
+    /// that is not `http(s)://`. Nothing is stored on an error.
+    async fn put_link_binding(
+        &self,
+        binding: &PluginLinkBinding,
+        expected: &LinkSlotState,
+    ) -> Result<(), PluginStoreError>;
 
     /// The installation's link bindings, by slot.
     async fn link_bindings(
@@ -272,9 +283,18 @@ pub trait PluginStore: Send + Sync {
         installation_id: &str,
     ) -> Result<Vec<PluginLinkBinding>, PluginStoreError>;
 
+    /// Where each link slot of the installation stands that was ever set:
+    /// set, or cleared with its last base URL. A slot missing from the map
+    /// was never set. Slots the manifest no longer declares are included.
+    async fn link_slot_states(
+        &self,
+        installation_id: &str,
+    ) -> Result<BTreeMap<String, LinkSlotState>, PluginStoreError>;
+
     /// Clear a link slot's binding, whether or not the manifest still
-    /// declares the slot. Returns the removed binding; `None` if it was not
-    /// bound.
+    /// declares the slot; the slot keeps the removed base URL as its last
+    /// ([`LinkSlotState::Cleared`]). Returns the removed binding; `None` if
+    /// it was not bound.
     async fn delete_link_binding(
         &self,
         installation_id: &str,

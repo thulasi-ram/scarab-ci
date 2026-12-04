@@ -4,22 +4,31 @@
 //! URL with the path, only for a bound slot. A mint hands the page the
 //! bound slots ([`crate::api::plugin::frame`]).
 //!
-//! No step-up: a link opens a page in the viewer's own browser, and the
-//! plugin never calls it. Administer on the Org, as for the installation's
-//! other settings. Every bind and clear is logged at WARN, as connection
-//! binds are: the row keeps only the current binding.
+//! Setting a base URL other than the one a slot has, or had last, needs a
+//! step-up of its own (action), as a connection's destination does: it
+//! sends everyone who clicks the plugin's link somewhere else, and the
+//! viewer cannot tell. A clear, and an upgrade that drops the slot, keep its
+//! last base URL ([`LinkSlotState::Cleared`]), so clearing and setting again
+//! is a change too. Setting a slot that was never set, setting it to the
+//! base URL it has or had last, and clearing it need none. Administer on the
+//! Org, as for the installation's other settings. Every bind and clear is
+//! logged at WARN with the base URL, as connection binds are.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use scarab_plugin::{LinkSlot, PluginInstallation, PluginLinkBinding};
+use scarab_plugin::{
+    LinkSlot, LinkSlotState, PluginInstallation, PluginLinkBinding, PluginStoreError,
+};
 
 use crate::base::error::ApiError;
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
+use crate::step_up::ops::url_lines;
+use crate::step_up::GuardCtx;
 
 use super::{normalize_connection_base_url, org_admin, store};
 
@@ -37,6 +46,11 @@ pub struct PluginLinkDto {
     /// The binding; `null` until an org admin binds the slot, and the
     /// plugin's page shows no link there until then.
     pub binding: Option<PluginLinkBindingDto>,
+    /// The base URL the slot had last, when it has none now: it was
+    /// cleared, or an upgrade dropped the slot. Setting it to this one again
+    /// needs no step-up; any other base URL does. `null` when the slot is
+    /// set, or was never set.
+    pub last_base_url: Option<String>,
 }
 
 /// A link slot's base URL, and who bound it when.
@@ -59,17 +73,38 @@ pub struct PutPluginLinkRequest {
     pub base_url: String,
 }
 
-fn link_dto(name: &str, slot: &LinkSlot, bound: Option<&PluginLinkBinding>) -> PluginLinkDto {
+fn link_dto(name: &str, slot: &LinkSlot, state: Option<&LinkSlotState>) -> PluginLinkDto {
+    let (binding, last_base_url) = match state {
+        Some(LinkSlotState::Set(b)) => (Some(b), None),
+        Some(LinkSlotState::Cleared { last_base_url }) => (None, Some(last_base_url.clone())),
+        Some(LinkSlotState::NeverSet) | None => (None, None),
+    };
     PluginLinkDto {
         slot: name.to_string(),
         description: slot.description.clone(),
         prefill_from_connection: slot.prefill_from_connection.clone(),
-        binding: bound.map(|b| PluginLinkBindingDto {
+        binding: binding.map(|b| PluginLinkBindingDto {
             base_url: b.base_url.clone(),
             updated_by: b.updated_by.clone(),
             updated_at: b.updated_at,
         }),
+        last_base_url,
     }
+}
+
+/// What the human confirms for a change of a slot's base URL: the new one
+/// with its host, then the one it replaces with its host (`was`, or `was
+/// (cleared)` for a slot that has none now), each rendered the same way.
+fn change_lines(base_url: &str, state: &LinkSlotState) -> Vec<String> {
+    let mut lines = url_lines("base_url", base_url);
+    match state {
+        LinkSlotState::Set(b) => lines.extend(url_lines("was", &b.base_url)),
+        LinkSlotState::Cleared { last_base_url } => {
+            lines.extend(url_lines("was (cleared)", last_base_url))
+        }
+        LinkSlotState::NeverSet => {}
+    }
+    lines
 }
 
 impl crate::base::people::ShowsPeople for PluginLinkDto {
@@ -136,15 +171,15 @@ pub(crate) async fn list_plugin_links(
 ) -> Result<Json<Vec<PluginLinkDto>>, ApiError> {
     org_admin(&st, &headers, &org).await?;
     let installation = installation(&st, &org, &name).await?;
-    let bound = store(&st)?
-        .link_bindings(&installation.id)
+    let states = store(&st)?
+        .link_slot_states(&installation.id)
         .await
         .map_err(plugin_store_api_error)?;
     let dtos: Vec<PluginLinkDto> = installation
         .manifest
         .links
         .iter()
-        .map(|(slot, def)| link_dto(slot, def, bound.iter().find(|b| &b.slot == slot)))
+        .map(|(slot, def)| link_dto(slot, def, states.get(slot)))
         .collect();
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dtos).await,
@@ -153,7 +188,13 @@ pub(crate) async fn list_plugin_links(
 
 /// Bind a link slot to a base URL, replacing any earlier one. Everyone who
 /// views a Run with the plugin's page can then open links under it.
-/// Administer on the Org; no step-up.
+/// Administer on the Org.
+///
+/// Setting a slot that was never set, or to the base URL it has or had last
+/// (compared as normalized), needs no step-up; any other base URL needs one
+/// of its own (action). Saving the base URL a slot has writes nothing. The
+/// write lands only over the slot as this request read it, so a slot set,
+/// changed or cleared between the server's check and its write is 409.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/plugins/{name}/links/{slot}",
@@ -167,12 +208,14 @@ pub(crate) async fn list_plugin_links(
     responses(
         (status = 200, body = PluginLinkDto),
         (status = 400, description = "a malformed base URL"),
-        (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation or link slot, or plugins not configured")
+        (status = 403, description = "not an org admin, or a step-up is required"),
+        (status = 404, description = "no such installation or link slot, or plugins not configured"),
+        (status = 409, description = "the slot was set, changed or cleared between the server's check and its write")
     )
 )]
 pub(crate) async fn put_plugin_link(
     State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name, slot)): Path<(String, String, String)>,
     Json(body): Json<PutPluginLinkRequest>,
@@ -180,37 +223,80 @@ pub(crate) async fn put_plugin_link(
     let by = org_admin(&st, &headers, &org).await?;
     let installation = installation(&st, &org, &name).await?;
     let def = declared(&installation, &slot)?;
+    let base_url = normalize_connection_base_url(&body.base_url)?;
+    let store = store(&st)?;
+    let state = store
+        .link_slot_states(&installation.id)
+        .await
+        .map_err(plugin_store_api_error)?
+        .remove(&slot)
+        .unwrap_or(LinkSlotState::NeverSet);
+    // Compared as normalized; a stored value that no longer normalizes
+    // (written behind the API's back, or by an older rule) counts as
+    // another URL.
+    let same = state
+        .last_base_url()
+        .is_some_and(|last| normalize_connection_base_url(last).ok().as_ref() == Some(&base_url));
+    match &state {
+        LinkSlotState::Set(_) if same => {
+            // Nothing changes, so nothing is written: who set it, and when,
+            // stay as they are.
+            guard.exempt("unchanged");
+            let dto = link_dto(&slot, def, Some(&state));
+            return Ok(Json(
+                crate::base::people::shown(st.identities.as_deref(), dto).await,
+            ));
+        }
+        LinkSlotState::Cleared { .. } if same => {
+            guard.exempt("sets a cleared link slot to its last base URL")
+        }
+        LinkSlotState::NeverSet => guard.exempt("sets a link slot that was never set"),
+        LinkSlotState::Set(_) | LinkSlotState::Cleared { .. } => {
+            guard.require(change_lines(&base_url, &state)).await?
+        }
+    }
     let binding = PluginLinkBinding {
         installation_id: installation.id.clone(),
         slot: slot.clone(),
-        base_url: normalize_connection_base_url(&body.base_url)?,
+        base_url,
         updated_by: by.clone(),
         updated_at: st.clock.now().await.0,
     };
-    store(&st)?
-        .put_link_binding(&binding)
+    store
+        .put_link_binding(&binding, &state)
         .await
-        .map_err(plugin_store_api_error)?;
-    // WARN: the row keeps only the current binding, so this line is the only
-    // record of an earlier one, and must survive `RUST_LOG=warn`.
+        .map_err(|e| match e {
+            PluginStoreError::Changed(_) => ApiError::Conflict(format!(
+                "the `{slot}` link of plugin installation `{}` was set, changed or cleared \
+                 by someone else after this request read it; nothing was saved. Read the \
+                 links again before you save",
+                installation.name
+            )),
+            e => plugin_store_api_error(e),
+        })?;
+    // WARN: the rows keep only the current and the last base URL, so this
+    // line is the only record of earlier ones, and must survive
+    // `RUST_LOG=warn`.
     tracing::warn!(
         org,
         installation = %installation.name,
         slot,
         base_url = %binding.base_url,
+        was = state.last_base_url().unwrap_or("(never set)"),
         by,
         "plugin link bound"
     );
-    let dto = link_dto(&slot, def, Some(&binding));
+    let dto = link_dto(&slot, def, Some(&LinkSlotState::Set(binding)));
     Ok(Json(
         crate::base::people::shown(st.identities.as_deref(), dto).await,
     ))
 }
 
 /// Clear a link slot's base URL: the plugin's page shows no link there from
-/// the next mint on. A binding is cleared even when the manifest no longer
-/// declares its slot, so a row left behind can always be removed. Administer
-/// on the Org.
+/// the next mint on. The slot keeps the base URL as its last, so setting it
+/// to another later needs a step-up. A binding is cleared even when the
+/// manifest no longer declares its slot, so a row left behind can always be
+/// removed. Administer on the Org; no step-up.
 #[utoipa::path(
     delete,
     path = "/v1/orgs/{org}/plugins/{name}/links/{slot}",
@@ -233,7 +319,7 @@ pub(crate) async fn delete_plugin_link(
 ) -> Result<StatusCode, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let installation = installation(&st, &org, &name).await?;
-    store(&st)?
+    let removed = store(&st)?
         .delete_link_binding(&installation.id, &slot)
         .await
         .map_err(plugin_store_api_error)?
@@ -243,12 +329,13 @@ pub(crate) async fn delete_plugin_link(
                 installation.name
             ))
         })?;
-    // WARN: the row is gone, so this line is the only record of who cleared
-    // it.
+    // WARN: the binding is gone, so this line is the only record of who
+    // cleared it.
     tracing::warn!(
         org,
         installation = %installation.name,
         slot,
+        base_url = %removed.base_url,
         by,
         "plugin link cleared"
     );

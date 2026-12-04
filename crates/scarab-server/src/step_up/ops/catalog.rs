@@ -796,22 +796,6 @@ pub static PLUGIN_FRAME_PREFLIGHT: Op = op(
     &[],
 );
 
-// A plugin link slot's base URL: what the plugin's page may ask the Run page
-// to open.
-pub static PLUGIN_LINK_PUT: Op = op(
-    "plugin_link.put",
-    "Set a plugin link",
-    Class::NotGoverned(
-        "a link opens a page in the viewer's own browser; the plugin never calls it and gets \
-         no credential",
-    ),
-    "framed plugin UI",
-    ADMIN,
-    OrgOf::Path("org"),
-    &[],
-    &["path:org", "path:name", "path:slot"],
-);
-
 // The OAuth authorization server (ADR-0086 §7).
 pub static OAUTH_AUTHORIZATION_REQUEST: Op = op(
     "oauth.authorization_request",
@@ -1059,8 +1043,9 @@ pub static PLUGIN_UPGRADE: Op = op(
     Class::Conditional {
         mode: A,
         rule: "the image is not the installed one (a new digest is new code), or the new \
-               manifest asks for a capability, connection slot, auth scheme, read rule or gate \
-               the installed one did not, or stops naming its image or names another; a \
+               manifest asks for a capability, connection slot, auth scheme, read rule, gate, \
+               endpoint operation, UI contribution or link slot the installed one did not, or \
+               stops naming its image or names another; a \
                same-or-narrower manifest on the installed image is exempt",
     },
     "§3 plugin upgrade (ADR-0072 §8, §10: a new digest is new code; only a narrowing on the \
@@ -1084,6 +1069,28 @@ pub static PLUGIN_STORAGE_PUT: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:name", "body:/claim"],
+);
+
+// A plugin link slot's base URL: what the plugin's page may ask the Run page
+// to open, for everyone who views a Run. Re-aiming a slot that is or was set
+// sends every viewer who clicks the plugin's link somewhere else. Each
+// change asks for its own confirmation, as a plugin connection's
+// destination does.
+pub static PLUGIN_LINK_PUT: Op = op(
+    "plugin_link.put",
+    "Set a plugin link",
+    Class::Conditional {
+        mode: A,
+        rule: "sets a base URL other than the one the slot has, or had last (a clear, or an \
+               upgrade that dropped the slot, keeps it); setting a slot that was never set, \
+               or to the base URL it has or had last, is exempt",
+    },
+    "framed plugin UI (as plugin_connection.put: a link is a destination every viewer \
+     follows)",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot"],
 );
 
 pub static PASSKEY_ADD: Op = op(
@@ -1463,7 +1470,6 @@ pub static ALL: [&Op; 110] = [
     &PLUGIN_ENDPOINT,
     &PLUGIN_FRAME_MINT,
     &PLUGIN_FRAME_PREFLIGHT,
-    &PLUGIN_LINK_PUT,
     &OAUTH_AUTHORIZATION_REQUEST,
     &OAUTH_CONSENT,
     &OAUTH_TOKEN,
@@ -1485,6 +1491,7 @@ pub static ALL: [&Op; 110] = [
     &PRIVILEGE_GRANT_PUT,
     &PLUGIN_UPGRADE,
     &PLUGIN_STORAGE_PUT,
+    &PLUGIN_LINK_PUT,
     &PASSKEY_ADD,
     &PASSKEY_REGISTRATION,
     &STEP_UP_OPTIONS,

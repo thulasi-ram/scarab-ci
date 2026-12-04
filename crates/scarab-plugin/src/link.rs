@@ -42,6 +42,49 @@ pub struct PluginLinkBinding {
     pub updated_at: i64,
 }
 
+/// Where a link slot stands: what a change of its base URL is judged
+/// against. A slot that was set and then cleared, or whose slot an upgrade
+/// dropped, remembers its last base URL until the installation is
+/// uninstalled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkSlotState {
+    /// No base URL was ever set for the slot.
+    NeverSet,
+    /// The slot opens under this binding's base URL.
+    Set(PluginLinkBinding),
+    /// No base URL now; this was the last one.
+    Cleared { last_base_url: String },
+}
+
+impl LinkSlotState {
+    /// From the slot's binding, if it has one, and the last base URL it
+    /// had, if any.
+    pub fn of(binding: Option<PluginLinkBinding>, last_base_url: Option<String>) -> Self {
+        match (binding, last_base_url) {
+            (Some(b), _) => Self::Set(b),
+            (None, Some(last_base_url)) => Self::Cleared { last_base_url },
+            (None, None) => Self::NeverSet,
+        }
+    }
+
+    /// The base URL the slot has, or had last; `None` if it was never set.
+    pub fn last_base_url(&self) -> Option<&str> {
+        match self {
+            Self::NeverSet => None,
+            Self::Set(b) => Some(&b.base_url),
+            Self::Cleared { last_base_url } => Some(last_base_url),
+        }
+    }
+
+    /// Set, cleared or never set alike, with the same base URL: the
+    /// precondition of a conditional write. Who set it, and when, do not
+    /// count.
+    pub fn same_as(&self, other: &Self) -> bool {
+        matches!(self, Self::Set(_)) == matches!(other, Self::Set(_))
+            && self.last_base_url() == other.last_base_url()
+    }
+}
+
 /// A manifest's `links`: each name a DNS-1123 label, at most
 /// [`MAX_LINK_SLOTS`], each description one line of 1 to
 /// [`MAX_LINK_DESCRIPTION_CHARS`] characters, and a `prefill_from_connection`
