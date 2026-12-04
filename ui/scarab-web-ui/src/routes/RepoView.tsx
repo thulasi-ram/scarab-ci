@@ -91,6 +91,7 @@ import {
 import { allowedFailuresText, statusWord } from "../run-page";
 import { OriginLine, RowStatus, RowTitle, SkeletonRow, StatusMark } from "../components/RunRow";
 import RunNumber from "../components/RunNumber";
+import BusyButton, { useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import SearchSelect, { type SelectOption } from "../components/SearchSelect";
@@ -364,10 +365,8 @@ export default function RepoView() {
     clearInterval(pollTimer);
     document.removeEventListener("visibilitychange", onVisible);
   });
-  const retry = () => {
-    refetch();
-    refetchRefused();
-  };
+  // Try again waits for both lists, so its button shows the reads running.
+  const retry = useAction(() => Promise.all([refetch(), refetchRefused()]));
 
   // The Project's Environments, for the Environment picker's options — the
   // loaded rows are already one Environment's once the filter is on. A caller
@@ -673,9 +672,15 @@ export default function RepoView() {
                 </Show>
               </span>
               <span class="rl-spacer" />
-              <button type="button" class="btn btn-ghost btn-sm" onClick={retry}>
+              <BusyButton
+                type="button"
+                class="btn btn-ghost btn-sm"
+                busy={retry.busy()}
+                busyLabel="Trying again…"
+                onClick={() => void retry.run()}
+              >
                 <Icon icon="rotate-cw" size={13} /> Try again
-              </button>
+              </BusyButton>
             </div>
           )}
         </Show>
@@ -1100,8 +1105,6 @@ function EnvDialog(props: {
   const [allowedRefs, setAllowedRefs] = createSignal(blank.allowedRefs);
   const [waitTimer, setWaitTimer] = createSignal(blank.waitTimerS);
   const [requireReason, setRequireReason] = createSignal(blank.requireReason);
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
 
   // Prefill from the picked Environment's overlay once the list is in (and
   // again on every pick): editing starts from what is stored, never blank.
@@ -1123,20 +1126,16 @@ function EnvDialog(props: {
     });
   const problem = () => (picked() ? (built().error ?? null) : "Pick an environment.");
 
-  const save = async () => {
+  const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
+    await putEnvironmentOverlay(props.org, picked(), props.repo, body);
+    props.onSaved();
+    props.onClose();
+  });
+  const saving = saveAction.busy;
+  const error = saveAction.failure;
+  const save = () => {
     const body = built().body;
-    if (!body || problem() || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await putEnvironmentOverlay(props.org, picked(), props.repo, body);
-      props.onSaved();
-      props.onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not save the overlay.");
-    } finally {
-      setSaving(false);
-    }
+    if (body && !problem()) void saveAction.run(body);
   };
 
   const pickedEnv = () => (envs() ?? []).find((e) => e.name === picked());
@@ -1169,9 +1168,16 @@ function EnvDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" disabled={!!problem() || saving()} onClick={save}>
-            <Icon icon="shield-check" size={14} /> {saving() ? "Saving…" : "Save overlay"}
-          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={saving()}
+            busyLabel="Saving overlay…"
+            disabled={!!problem()}
+            onClick={save}
+          >
+            <Icon icon="shield-check" size={14} /> Save overlay
+          </BusyButton>
         </>
       }
     >

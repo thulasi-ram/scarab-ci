@@ -22,6 +22,7 @@ import { orgPageHref } from "../org-page";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { Section } from "./LibraryManage";
+import BusyButton, { useAction } from "../components/BusyButton";
 import Chips from "../components/Chips";
 import Icon from "../components/Icon";
 import { AppPreflight, manageUrl, RemoveConnection } from "../components/Connections";
@@ -109,20 +110,17 @@ function Details(props: {
   onRemoved: () => void;
 }) {
   const c = () => props.conn;
-  const [syncing, setSyncing] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
   const editable = () => !c().managed_by_config;
 
-  const resync = async () => {
-    setSyncing(true);
+  // Its result shows just above the toolbar the button sits in.
+  const resync = useAction(async () => {
     try {
       props.onNotice(resyncNote(await resyncConnection(c().id)));
     } catch (e) {
       props.onError(e instanceof Error ? e.message : "Re-sync failed.");
-    } finally {
-      setSyncing(false);
     }
-  };
+  });
 
   return (
     <>
@@ -131,14 +129,15 @@ function Details(props: {
           Manage repositories
         </A>
         <Show when={c().supports_resync && editable()}>
-          <button
+          <BusyButton
             class="btn btn-ghost btn-sm"
-            disabled={syncing()}
+            busy={resync.busy()}
+            busyLabel="Re-syncing…"
             title="Ask the forge which repositories this connection reaches and list the ones not enabled"
-            onClick={() => void resync()}
+            onClick={() => void resync.run()}
           >
-            <Icon icon="rotate-cw" size={13} /> {syncing() ? "Re-syncing…" : "Re-sync"}
-          </button>
+            <Icon icon="rotate-cw" size={13} /> Re-sync
+          </BusyButton>
         </Show>
         <Show when={manageUrl(c())}>
           {(href) => (

@@ -24,6 +24,7 @@ import {
 import { policyEditHref, windowCountLabel, type WindowCounts } from "../policy-editor";
 import { exportYaml, hasYamlComments, withMode } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import Pill from "./Pill";
@@ -215,7 +216,6 @@ function EnforceDialog(props: {
   onSaved: () => void;
   onDone: () => void;
 }) {
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   // A version was saved that is not enforced: this dialog's version is
   // stale, so it cannot save again.
@@ -223,8 +223,7 @@ function EnforceDialog(props: {
   const yaml = () => (props.policy.yaml ? withMode(props.policy.yaml, "enforce") : null);
   // YAML whose mode line cannot be found is saved as JSON, which drops it.
   const dropsComments = () => yaml() === null && hasYamlComments(props.policy.yaml);
-  const go = async () => {
-    setBusy(true);
+  const enforce = useAction(async () => {
     setError(null);
     const text = yaml();
     try {
@@ -241,15 +240,14 @@ function EnforceDialog(props: {
         setError(
           `Saved as version ${saved.version}, but its YAML still reads as audit mode. Set its mode in the policy's YAML view.`,
         );
-        setBusy(false);
         return;
       }
       props.onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The server refused it.");
-      setBusy(false);
     }
-  };
+  });
+  const busy = enforce.busy;
   return (
     <Modal
       size="narrow"
@@ -266,9 +264,16 @@ function EnforceDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" onClick={go} disabled={busy() || stale()}>
-            {busy() ? "Enforcing…" : "Enforce"}
-          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={busy()}
+            busyLabel="Enforcing…"
+            disabled={stale()}
+            onClick={() => void enforce.run()}
+          >
+            Enforce
+          </BusyButton>
         </>
       }
     >

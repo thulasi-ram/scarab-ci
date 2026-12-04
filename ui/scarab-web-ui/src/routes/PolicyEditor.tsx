@@ -89,6 +89,7 @@ import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
 import FormSection from "../components/FormSection";
+import BusyButton, { useAction } from "../components/BusyButton";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import Icon from "../components/Icon";
 import { Checkbox, Field, Input, Select, Textarea } from "../components/Field";
@@ -235,18 +236,18 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   const [yamlText, setYamlText] = createSignal(arrived?.yaml ?? draftYaml(form(), source()));
   const [touched, setTouched] = createSignal(!!props.stored || !!arrived?.draft);
   const [reason, setReason] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   // The server found nothing to save in a draft the page took for a change.
   const [refusedUnchanged, setRefusedUnchanged] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(arrived?.notice ?? null);
+  // What the last save did, shown beside the Save button.
+  const [saved, setSaved] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
   const [check, setCheck] = createSignal<PolicyCheckResult | null>(null);
   // The YAML text the last check read; `null` when it read the form.
   const [checkedText, setCheckedText] = createSignal<string | null>(null);
   const [checkError, setCheckError] = createSignal<string | null>(null);
   const [replay, setReplay] = createSignal<PolicyReplayResult | null>(null);
-  const [replaying, setReplaying] = createSignal(false);
   const [replayError, setReplayError] = createSignal<string | null>(null);
   const [checkpoints] = createResource(() => listPolicyCheckpoints().catch(() => [] as PolicyCheckpointInfo[]));
 
@@ -335,20 +336,19 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
   const formDropsComments = () =>
     view() === "form" && (hasYamlComments(source()?.text) || hasYamlComments(props.stored?.yaml));
 
-  const save = async () => {
-    if (saving()) return;
-    setSaving(true);
+  const saveAction = useAction(async () => {
     setError(null);
     setNotice(null);
+    setSaved(null);
     const fromYaml = view() === "yaml";
     const draft: PolicyDraft = fromYaml ? { yaml: yamlText() } : { policy: body() };
     try {
       if (props.stored) {
-        const saved = await updatePolicy({ org: props.org }, props.stored.id, draft, props.stored.version, reason());
+        const next = await updatePolicy({ org: props.org }, props.stored.id, draft, props.stored.version, reason());
         setReason("");
         // A form save keeps no YAML: the view renders the saved body from now.
         if (!fromYaml) setSource(null);
-        setNotice(`Saved as version ${saved.version}.`);
+        setSaved(`Saved as version ${next.version}.`);
         props.onSaved();
       } else {
         const created = await createPolicy({ org: props.org }, draft, reason());
@@ -361,28 +361,24 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
       const message = e instanceof Error ? e.message : "The server refused it.";
       if (isNothingChanged(message)) setRefusedUnchanged(true);
       else setError(message);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
+  const saving = saveAction.busy;
 
   // The draft "Try it" runs: in the YAML view the body its text parsed to,
   // which a list's setting never reaches the form with.
   const tryBody = () => (view() === "yaml" ? parsedYaml() : body());
-  const tryIt = async () => {
+  const tryAction = useAction(async () => {
     const draft = tryBody();
     if (!draft) return;
-    setReplaying(true);
     setReplayError(null);
     try {
       setReplay(await replayPolicy(props.org, draft, props.stored?.id));
     } catch (e) {
       setReplayError(e instanceof Error ? e.message : "Could not try the policy.");
       setReplay(null);
-    } finally {
-      setReplaying(false);
     }
-  };
+  });
 
   const copyYaml = async () => {
     try {
@@ -629,14 +625,16 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
             note="Runs this draft over the newest recorded decisions at its checkpoint, without enforcing or recording anything, and lists the ones whose outcome would change."
           >
             <div>
-              <button
+              <BusyButton
                 class="btn btn-ghost btn-sm"
                 type="button"
-                disabled={replaying() || !checked() || !tryBody() || hasErrors(diagnostics())}
-                onClick={tryIt}
+                busy={tryAction.busy()}
+                busyLabel="Trying it on recent decisions…"
+                disabled={!checked() || !tryBody() || hasErrors(diagnostics())}
+                onClick={() => void tryAction.run()}
               >
-                <Icon icon="play" size={13} /> {replaying() ? "Trying…" : "Try it on recent decisions"}
-              </button>
+                <Icon icon="play" size={13} /> Try it on recent decisions
+              </BusyButton>
             </div>
             <Show when={replayError()}>
               <p class="error">{replayError()}</p>
@@ -651,6 +649,9 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
           </FormSection>
         </div>
         <div class="modal-foot">
+          <Show when={saved()}>
+            <p class="notice-ok" role="status">{saved()}</p>
+          </Show>
           <Show when={error()}>
             <p class="error">{error()}</p>
           </Show>
@@ -672,9 +673,15 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
             </p>
           </Show>
           <div class="modal-actions">
-            <button class="btn btn-primary" disabled={!canSave()} onClick={save}>
-              {saving() ? "Saving…" : props.stored ? "Save" : "Add policy"}
-            </button>
+            <BusyButton
+              class="btn btn-primary"
+              busy={saving()}
+              busyLabel={props.stored ? "Saving…" : "Adding policy…"}
+              disabled={!canSave()}
+              onClick={() => void saveAction.run()}
+            >
+              {props.stored ? "Save" : "Add policy"}
+            </BusyButton>
             <A href={orgHref(props.org, "policies")} class="btn btn-ghost">
               Cancel
             </A>

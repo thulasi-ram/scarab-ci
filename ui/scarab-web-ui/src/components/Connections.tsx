@@ -74,6 +74,7 @@ import { orgPageHref } from "../org-page";
 import { me, refetchMe } from "../session";
 import { FIRST_ORG_SECTION, orgHref } from "../settings-nav";
 import { refetchWaiting, waitingConnections } from "../waiting-connections";
+import BusyButton, { useAction } from "./BusyButton";
 import Chips from "./Chips";
 import FormSection from "./FormSection";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
@@ -207,21 +208,15 @@ export function NewOrgConnection() {
   // The orgs the caller had when the page opened: an installation that
   // created an org shows up as one more, once `/v1/me` is asked again.
   const before = new Set(me()?.admin_orgs ?? []);
-  const [checking, setChecking] = createSignal(false);
   const [notYet, setNotYet] = createSignal(false);
-  const check = async () => {
-    setChecking(true);
+  const check = useAction(async () => {
     setNotYet(false);
-    try {
-      await refetchMe();
-      void refetchWaiting();
-      const added = (me()?.admin_orgs ?? []).filter((o) => !before.has(o));
-      if (added.length === 1) nav(orgHref(added[0]!, FIRST_ORG_SECTION));
-      else setNotYet(true);
-    } finally {
-      setChecking(false);
-    }
-  };
+    await refetchMe();
+    void refetchWaiting();
+    const added = (me()?.admin_orgs ?? []).filter((o) => !before.has(o));
+    if (added.length === 1) nav(orgHref(added[0]!, FIRST_ORG_SECTION));
+    else setNotYet(true);
+  });
   const fj = forgejoForm({
     first: 2,
     Sec: FormSection,
@@ -266,9 +261,15 @@ export function NewOrgConnection() {
               <a class="btn btn-ghost" href={CONNECTIONS_DOCS} target="_blank" rel="noreferrer">
                 Docs
               </a>
-              <button class="btn btn-primary" type="button" disabled={checking()} onClick={() => void check()}>
-                {checking() ? "Checking…" : "Check for the organization"}
-              </button>
+              <BusyButton
+                class="btn btn-primary"
+                type="button"
+                busy={check.busy()}
+                busyLabel="Checking for the organization…"
+                onClick={() => void check.run()}
+              >
+                Check for the organization
+              </BusyButton>
             </div>
           </Show>
         </div>
@@ -489,32 +490,23 @@ function forgejoForm(props: {
   const [newOrg, setNewOrg] = createSignal("");
   const [baseUrl, setBaseUrl] = createSignal("");
   const [token, setToken] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
 
   const org = () => props.org ?? newOrg().trim();
   const orgProblem = () => (props.org ? null : orgNameProblem(newOrg()));
   const ready = () =>
     orgProblem() == null && baseUrl().trim().length > 0 && token().trim().length > 0;
 
-  const save = async () => {
-    if (!ready() || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await createConnection({
-        kind: "forgejo",
-        org: org(),
-        base_url: baseUrl().trim(),
-        credential: token().trim(),
-      });
-      await props.onSaved(org());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not create the connection.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const adding = useAction(async () => {
+    await createConnection({
+      kind: "forgejo",
+      org: org(),
+      base_url: baseUrl().trim(),
+      credential: token().trim(),
+    });
+    await props.onSaved(org());
+  });
+  const saving = adding.busy;
+  const error = adding.failure;
 
   const Sec = props.Sec;
   // The org section is asked only for a new org; the rest number on from it.
@@ -551,9 +543,16 @@ function forgejoForm(props: {
     </>
   );
   const add = (
-    <button class="btn btn-primary" type="button" disabled={saving() || !ready()} onClick={save}>
-      <Icon icon="plus" size={14} /> {saving() ? "Connecting…" : "Add connection"}
-    </button>
+    <BusyButton
+      class="btn btn-primary"
+      type="button"
+      busy={saving()}
+      busyLabel="Adding connection…"
+      disabled={!ready()}
+      onClick={() => void adding.run()}
+    >
+      <Icon icon="plus" size={14} /> Add connection
+    </BusyButton>
   );
   return { sections, add, saving, error };
 }
@@ -744,21 +743,11 @@ function AssignConnection(props: {
   const [org, setOrg] = createSignal(
     login != null && props.orgs.includes(login) ? login : (props.orgs[0] ?? ""),
   );
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  const save = async () => {
-    if (org() === "" || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await assignConnectionOrg(props.conn.id, org());
-      await props.onAssigned(org());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not assign the connection.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const assign = useAction(async () => {
+    await assignConnectionOrg(props.conn.id, org());
+    await props.onAssigned(org());
+  });
+  const error = assign.failure;
   return (
     <div class="typed-confirm">
       <Field
@@ -773,9 +762,15 @@ function AssignConnection(props: {
         <p class="error">{error()}</p>
       </Show>
       <div class="modal-actions">
-        <button class="btn btn-primary btn-sm" disabled={saving() || org() === ""} onClick={() => void save()}>
-          {saving() ? "Assigning…" : "Assign"}
-        </button>
+        <BusyButton
+          class="btn btn-primary btn-sm"
+          busy={assign.busy()}
+          busyLabel="Assigning…"
+          disabled={org() === ""}
+          onClick={() => void assign.run()}
+        >
+          Assign
+        </BusyButton>
         <button class="btn btn-ghost btn-sm" onClick={() => props.onCancel()}>
           Cancel
         </button>
@@ -797,22 +792,15 @@ function CreateOrgFromConnection(props: {
   onCancel: () => void;
 }) {
   const [name, setName] = createSignal(props.conn.account_login ?? "");
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
   const problem = () => newOrgNameProblem(name(), props.orgs);
-  const save = async () => {
-    if (problem() != null || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const org = name().trim();
-      await assignConnectionOrg(props.conn.id, org);
-      await props.onCreated(org);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not create the organization.");
-    } finally {
-      setSaving(false);
-    }
+  const creating = useAction(async () => {
+    const org = name().trim();
+    await assignConnectionOrg(props.conn.id, org);
+    await props.onCreated(org);
+  });
+  const error = creating.failure;
+  const save = () => {
+    if (problem() == null) void creating.run();
   };
   return (
     <div class="typed-confirm">
@@ -828,7 +816,7 @@ function CreateOrgFromConnection(props: {
           value={name()}
           onValue={setName}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void save();
+            if (e.key === "Enter") save();
           }}
           autofocus
         />
@@ -837,9 +825,15 @@ function CreateOrgFromConnection(props: {
         <p class="error">{error()}</p>
       </Show>
       <div class="modal-actions">
-        <button class="btn btn-primary btn-sm" disabled={saving() || problem() != null} onClick={() => void save()}>
-          {saving() ? "Creating…" : "Create organization"}
-        </button>
+        <BusyButton
+          class="btn btn-primary btn-sm"
+          busy={creating.busy()}
+          busyLabel="Creating organization…"
+          disabled={problem() != null}
+          onClick={save}
+        >
+          Create organization
+        </BusyButton>
         <button class="btn btn-ghost btn-sm" onClick={() => props.onCancel()}>
           Cancel
         </button>
