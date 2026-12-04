@@ -225,13 +225,15 @@ export const pluginConnections: Record<string, PluginConnectionDto[]> = {
     }),
   ],
 };
-// Link slots: `argocd`'s `dashboard` is bound; `argocd-us`'s is not, so its
-// form offers the `argocd` connection's base URL.
-export const pluginLink = (slot: string, base_url: string | null): PluginLinkDto => ({
+// Link slots: `argocd`'s `dashboard` is bound; `argocd-us`'s was never set,
+// so its form offers the `argocd` connection's base URL. A cleared slot
+// keeps its last base URL (`last`).
+export const pluginLink = (slot: string, base_url: string | null, last: string | null = null): PluginLinkDto => ({
   slot,
   description: "The Application in Argo CD",
   prefill_from_connection: "argocd",
   binding: base_url ? { base_url, updated_by: "a.kim", updated_at: ago(3 * 24 * 60 * min) } : null,
+  last_base_url: base_url ? null : last,
 });
 export const pluginLinks: Record<string, PluginLinkDto[]> = {
   argocd: [pluginLink("dashboard", "https://argocd.acme.example")],

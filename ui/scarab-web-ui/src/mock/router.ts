@@ -617,31 +617,39 @@ export function route(pathname: string, search: string, method: string, body = "
     // until the page reloads.
     const i = list.findIndex((l) => l.slot === slot);
     if (method === "DELETE") {
-      if (!list[i]!.binding) {
+      const removed = list[i]!.binding;
+      if (!removed) {
         return new Response(`plugin installation \`${found.name}\` has no base URL set for link slot \`${slot}\``, {
           status: 404,
         });
       }
-      list[i] = pluginLink(slot, null);
+      // A clear keeps the last base URL, as on the server.
+      list[i] = pluginLink(slot, null, removed.base_url);
       return new Response(null, { status: 204 });
     }
     const req = JSON.parse(body || "{}") as { base_url?: string };
     const base = (req.base_url ?? "").trim().replace(/\/+$/, "");
-    const was = list[i]!.binding?.base_url;
-    // Changing a set base URL needs a step-up, as on the server: answer with
-    // the refusal so the step-up dialog can be eyeballed (Cancel returns the
-    // 403 to the page). Setting a slot that has none, or the same URL, does not.
+    const bound = list[i]!.binding?.base_url;
+    const was = bound ?? list[i]!.last_base_url;
+    // As on the server: a base URL other than the one the slot has, or had
+    // last before a clear, needs a passkey every time. Answer with the
+    // refusal so the step-up dialog can be eyeballed (Cancel returns the 403
+    // to the page). A slot never set, or the same URL, needs none.
     if (was && was !== base) {
+      const lines = (key: string, url: string) => {
+        const u = new URL(url);
+        return [`${key} = ${u.href}`, `${key} host = ${u.hostname}`];
+      };
       return json(
         {
           code: "step_up_required",
           message: "This needs a step-up confirmation: confirm with your passkey.",
-          mode: "window",
+          mode: "action",
           op: "plugin_link.put",
           summary: {
             operation: "Set a plugin link",
             target: `acme/${found.name}/${slot}`,
-            changes: [`base_url = ${base}/`, `base_url was = ${was}`],
+            changes: [...lines("base_url", base), ...lines(bound ? "was" : "was (cleared)", was)],
           },
           challenge: {
             id: "mock-challenge",

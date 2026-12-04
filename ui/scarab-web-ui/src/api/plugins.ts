@@ -366,14 +366,28 @@ export async function listPluginLinks(org: string, name: string): Promise<Plugin
   return data;
 }
 
+/** A save of a link slot that someone else set, changed or cleared between
+ *  the server's check and its write (a 409): nothing was saved, and the
+ *  page reads the links again. */
+export class LinkChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LinkChangedError";
+  }
+}
+
 /** Bind a link slot to a base URL, replacing any earlier one
- *  (`PUT …/links/{slot}`). Changing the base URL of a slot that has one
- *  asks for a step-up; a 409 when it changed meanwhile. */
+ *  (`PUT …/links/{slot}`). A base URL other than the one the slot has, or
+ *  had last before a clear, asks for a step-up every time; a slot never set,
+ *  or the same URL, does not. Throws [`LinkChangedError`] on a 409. */
 export async function putPluginLink(org: string, name: string, slot: string, base_url: string): Promise<PluginLink> {
   const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
     params: { path: { org, name, slot } },
     body: { base_url },
   });
+  if (response.status === 409) {
+    throw new LinkChangedError(errorText(error) || `the ${slot} link changed while you saved it`);
+  }
   if (error || !data) {
     throw new Error(errorText(error) || `could not set the ${slot} link (${response.status})`);
   }

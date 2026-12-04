@@ -20,9 +20,11 @@
 // plugin's page on the Run page asks to open a slot and a path; the page
 // opens the path under the bound URL, and shows no link for a slot that is
 // not set. A slot can name a connection whose base URL fills the form; it
-// is bound only when an admin saves it. Changing the base URL of a slot that
-// has one asks for a step-up; setting a slot that has none, saving the same
-// URL again, or clearing one does not.
+// is bound only when an admin saves it. A cleared slot keeps its last base
+// URL, and its form starts from it. Setting a base URL other than the one a
+// slot has, or had last, asks for a passkey every time; setting a slot never
+// set, saving the same URL again, or clearing one does not. A save that
+// someone else's change beat (409) reads the list again.
 //
 // "Broker journal" lists the requests the plugin sent to the broker in the
 // last 14 days, newest first: what was forwarded, what was refused and why.
@@ -53,6 +55,7 @@ import {
   killPlugin,
   listPluginConnections,
   listPluginLinks,
+  LinkChangedError,
   putPluginConnection,
   putPluginLink,
   putPluginStorage,
@@ -906,6 +909,13 @@ function Links(props: {
     setNotice(msg);
     setEpoch((e) => e + 1);
   };
+  // Someone else's change beat a save: say so and show the links as they
+  // are now.
+  const stale = (msg: string) => {
+    setNotice(null);
+    setError(msg);
+    setEpoch((e) => e + 1);
+  };
 
   return (
     <div class="plg-body">
@@ -925,6 +935,7 @@ function Links(props: {
                 link={l}
                 prefill={prefillOf(l)}
                 onChanged={changed}
+                onStale={stale}
                 onError={(msg) => {
                   setNotice(null);
                   setError(msg);
@@ -952,13 +963,16 @@ function LinkRow(props: {
   /** The named connection's base URL, when the slot names one that is bound. */
   prefill: { connection: string; url: string } | null;
   onChanged: (msg: string) => void;
+  /** Someone else's change beat a save (409): the list is read again. */
+  onStale: (msg: string) => void;
   onError: (msg: string) => void;
 }) {
   const l = () => props.link;
   const [editing, setEditing] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
-  // An unset slot's form starts from the named connection's base URL.
-  const start = () => l().binding?.base_url ?? props.prefill?.url ?? "";
+  // A cleared slot's form starts from its last base URL (saving it again
+  // needs no passkey); a slot never set, from the named connection's.
+  const start = () => l().binding?.base_url ?? l().last_base_url ?? props.prefill?.url ?? "";
   const [url, setUrl] = createSignal(start());
   // Set once the admin types in the field: a connection read later no
   // longer fills it.
@@ -967,7 +981,7 @@ function LinkRow(props: {
     on(
       () => props.prefill?.url ?? null,
       (prefill) => {
-        const v = linkFieldRefill({ bound: !!l().binding, touched: touched(), prefill });
+        const v = linkFieldRefill({ bound: !!(l().binding || l().last_base_url), touched: touched(), prefill });
         if (v != null) setUrl(v);
       },
     ),
@@ -983,7 +997,8 @@ function LinkRow(props: {
       setEditing(false);
       props.onChanged(linkSavedNotice(l().slot, set.binding?.base_url ?? base));
     } catch (e) {
-      props.onError(e instanceof Error ? e.message : `Could not set the ${l().slot} link.`);
+      if (e instanceof LinkChangedError) props.onStale(e.message);
+      else props.onError(e instanceof Error ? e.message : `Could not set the ${l().slot} link.`);
     } finally {
       setSaving(false);
     }
@@ -1020,7 +1035,21 @@ function LinkRow(props: {
         </span>
       </div>
       <p class="plg-link-text">{l().description}</p>
-      <Show when={l().binding} fallback={<p class="plg-link-text subtle">Not set — the page shows no link</p>}>
+      <Show
+        when={l().binding}
+        fallback={
+          <>
+            <p class="plg-link-text subtle">Not set — the page shows no link</p>
+            <Show when={l().last_base_url}>
+              {(last) => (
+                <p class="plg-link-text subtle">
+                  Last set to <span class="mono">{last()}</span>
+                </p>
+              )}
+            </Show>
+          </>
+        }
+      >
         {(b) => (
           <p class="plg-link-text mono" title="The plugin's page opens paths under this URL.">
             {b().base_url}
@@ -1035,7 +1064,7 @@ function LinkRow(props: {
             error={problem()}
             help={
               <>
-                <Show when={!l().binding && props.prefill}>
+                <Show when={!l().binding && !l().last_base_url && props.prefill}>
                   {(from) => (
                     <>
                       The form starts from the base URL of the <span class="mono">{from().connection}</span>{" "}
@@ -1045,7 +1074,11 @@ function LinkRow(props: {
                 </Show>
                 Everyone who can view a Run of this org can see this address, and the plugin's page can
                 open links under it.
-                <Show when={l().binding}> Changing it asks you to confirm with your passkey.</Show>
+                <Show when={l().binding || l().last_base_url}>
+                  {" "}
+                  {l().binding ? "Changing it" : "Setting a URL other than the last one"} asks you to confirm with
+                  your passkey, each time.
+                </Show>
               </>
             }
           >

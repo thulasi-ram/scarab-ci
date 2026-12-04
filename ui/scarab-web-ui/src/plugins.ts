@@ -424,8 +424,9 @@ export function linkClearedNotice(slot: string, removed: boolean): string {
 
 /** What a link slot's base-URL field becomes when the connection its form
  *  starts from is read (or read again): that connection's base URL, while
- *  the slot is not set and the admin has not typed in the field; `null`
- *  (keep what it holds) otherwise. */
+ *  the slot has no base URL and had none (`bound` is false: never set) and
+ *  the admin has not typed in the field; `null` (keep what it holds)
+ *  otherwise. */
 export function linkFieldRefill(s: { bound: boolean; touched: boolean; prefill: string | null }): string | null {
   return !s.bound && !s.touched && s.prefill ? s.prefill : null;
 }
