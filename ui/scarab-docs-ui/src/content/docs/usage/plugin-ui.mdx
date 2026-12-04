@@ -92,8 +92,11 @@ the context below, for up to 5 seconds per token, so a logout, a lost role or a 
 takes effect within 5 seconds. A token lasts at most 8 hours from its mint, used or not, and stops
 answering after 10 minutes without a call.
 
-A call with a token that no longer answers gets 401. Send `{type: "scarab:token-refused", v: 1}`
-to the Run page (below): it mints a new token at once and sends it in a new `scarab:context`.
+A call with a token that no longer answers gets 401 with the JSON body
+`{"code": "plugin_frame_session", ...}`. Send `{type: "scarab:token-refused", v: 1}` to the Run
+page (below): it mints a new token at once and sends it in a new `scarab:context`. Send it only
+for that `code`: a 401 your own backend answers is passed on to your page too, and a new token
+does not change it.
 
 Answer JSON only. A 2xx or 4xx JSON answer is passed on as it is; a 4xx with another body is
 replaced by the line `the plugin answered <status>`, as on the files route. Data answers carry
@@ -138,8 +141,8 @@ not `open`.
   `inputs` out and sets `"inputs_omitted": true` in that gate's `gate` object, next to `state`.
   The key is absent otherwise. Read the inputs from your own backend then.
 - A `run_panel` context has `gates` instead of `step`, `attempt` and `gate`: one entry
-  `{step, attempt, gate: {state, resolved_at, inputs?, inputs_omitted?}}` for each of your gates in
-  the Run.
+  `{step, attempt, state, resolved_at, inputs?, inputs_omitted?}` for each of your gates in the
+  Run, with the gate's fields beside `step` rather than under `gate`.
 
 Read the gate's inputs from this header, not from the page: the header comes from Scarab, the
 page's messages come from the browser.
@@ -155,7 +158,7 @@ ignores a message of another version or of a type it does not know.
 | Run page | `{type: "scarab:context", v: 1, context}` | Sent on `ready`, on load, and again whenever something in it changes. |
 | your page | `{type: "scarab:resize", v: 1, height}` | Sets the frame's height, held to the point's range. The Run page scrolls, the frame does not. |
 | your page | `{type: "scarab:open-link", v: 1, url}` | Opens `url` in a new tab, without an opener or referrer, only if its origin is exactly the origin of one of your connections' base URLs. Anything else is ignored. |
-| your page | `{type: "scarab:token-refused", v: 1}` | Send it when a data call gets 401. The Run page mints a new token at once and sends a new `scarab:context`; after that, at most once every 10 seconds per frame. |
+| your page | `{type: "scarab:token-refused", v: 1}` | Send it when a data call gets 401 with `code` `plugin_frame_session`. The Run page mints a new token at once and sends a new `scarab:context`; after that, at most once every 10 seconds per frame. |
 
 The context:
 

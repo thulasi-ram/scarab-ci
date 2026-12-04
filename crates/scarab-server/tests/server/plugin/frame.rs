@@ -1139,7 +1139,8 @@ async fn the_gate_state_follows_the_wait_to_passed_and_expired() {
     assert_eq!(gates.len(), 1, "{ctx}");
     assert_eq!(gates[0]["step"], "live");
     assert!(gates[0]["attempt"].is_string());
-    assert_eq!(gates[0]["gate"]["state"], "passed");
+    assert_eq!(gates[0]["state"], "passed");
+    assert_eq!(gates[0]["inputs"]["image"], IMAGE);
     w.cleanup().await;
 }
 
@@ -1169,7 +1170,7 @@ async fn the_gate_state_follows_the_wait_to_failed_and_cancelled() {
     assert_eq!(ctx["gate"]["state"], "failed");
     assert!(ctx["gate"]["resolved_at"].is_i64(), "{ctx}");
 
-    scarab_engine::cancel_run_request(
+    let cancelled = scarab_engine::cancel_run_request(
         w.pg.as_ref(),
         w.clock.as_ref(),
         &w.run,
@@ -1178,6 +1179,7 @@ async fn the_gate_state_follows_the_wait_to_failed_and_cancelled() {
     )
     .await
     .unwrap();
+    assert!(cancelled, "the Run settled before the cancel");
     w.tick().await;
     assert_eq!(w.gate_state("stage").await, "cancelled");
     assert_eq!(w.gate_state("live").await, "failed");
