@@ -150,7 +150,7 @@ Check `ev.source === parent` before you act on a message.
 ## What your page runs under
 
 The iframe has `sandbox="allow-scripts"` and nothing more, `referrerpolicy="no-referrer"` and
-`allow=""`. Each answer from both routes carries:
+`allow=""`. Each answer from the files route carries:
 
 ```
 Content-Security-Policy: sandbox allow-scripts; default-src 'none';
@@ -164,7 +164,9 @@ Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   clipboard-read=(), clipboard-write=(), display-capture=(), fullscreen=()
 ```
 
-`<base>` is `<frame origin>/v1/plugin-frames/<installation id>/`. Load scripts, styles, images and
+`<base>` is `<frame origin>/v1/plugin-frames/<installation id>/`. The data route answers its
+preflight with `Access-Control-Allow-Origin: *` and `Access-Control-Allow-Headers: authorization`,
+and never allows credentials. Load scripts, styles, images and
 fonts from your own files; inline `<script>` does not run, inline styles do. The Scarab UI's own
 pages allow frames only from `<frame origin>/v1/plugin-frames/`.
 

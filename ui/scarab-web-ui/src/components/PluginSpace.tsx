@@ -47,6 +47,9 @@ export default function PluginSpace(props: {
   gone: FrameDownState | null;
 }) {
   const cacheKey = () => `${props.runId}|${frameKey(props.frame)}`;
+  // Why the frame shows no page, if the Run detail stopped listing it. A
+  // memo, so a poll that leaves the answer the same changes nothing.
+  const gone = createMemo(() => props.gone);
   const [phase, setPhase] = createSignal<Phase>("minting");
   const [session, setSession] = createSignal<MintPluginFrameResponse | null>(null);
   const [height, setHeight] = createSignal(clampHeight(props.frame.point, props.frame.height) ?? 80);
@@ -55,6 +58,8 @@ export default function PluginSpace(props: {
   let readyTimer: ReturnType<typeof setTimeout> | undefined;
   let remintTimer: ReturnType<typeof setTimeout> | undefined;
   let remintWhenVisible = false;
+  // Set on unmount: a mint still in flight then only fills the cache.
+  let disposed = false;
 
   const clearTimers = () => {
     clearTimeout(readyTimer);
@@ -80,10 +85,11 @@ export default function PluginSpace(props: {
       point: props.frame.point,
       ...(props.frame.step != null ? { step: props.frame.step } : {}),
     };
+    const key = cacheKey();
     const res = await mintPluginFrame(props.runId, body);
-    if (props.gone) return;
+    if (res.ok) sessions.set(key, res.frame);
+    if (disposed || gone()) return;
     if (res.ok) {
-      sessions.set(cacheKey(), res.frame);
       setSession(res.frame);
       if (!again) setPhase("loading");
       scheduleRemint(res.frame);
@@ -162,7 +168,7 @@ export default function PluginSpace(props: {
       const s = session();
       if (!s || phase() === "ready") return;
       const status = await probePluginFrame(s.frame_url);
-      if (phase() === "ready") return;
+      if (disposed || phase() === "ready") return;
       setPhase(status === 503 ? "off" : "error");
     }, READY_TIMEOUT_MS);
   };
@@ -204,6 +210,7 @@ export default function PluginSpace(props: {
     document.addEventListener("visibilitychange", onVisible);
   });
   onCleanup(() => {
+    disposed = true;
     window.removeEventListener("message", onMessage);
     document.removeEventListener("visibilitychange", onVisible);
     clearTimers();
@@ -213,7 +220,7 @@ export default function PluginSpace(props: {
   // again if it lists it again.
   createEffect(
     on(
-      () => props.gone,
+      gone,
       (gone) => {
         if (gone) {
           clearTimers();
@@ -231,7 +238,7 @@ export default function PluginSpace(props: {
     ),
   );
 
-  const down = () => props.gone ?? (phase() === "off" ? "off" : null);
+  const down = () => gone() ?? (phase() === "off" ? "off" : null);
 
   return (
     <section

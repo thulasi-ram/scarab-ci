@@ -317,12 +317,24 @@ export default function RunDetail() {
   // Plugin frames: every frame the Run detail has listed while this page is
   // open, by key. A frame the detail stops listing keeps its space, which
   // then says the plugin is turned off or uninstalled.
-  const [seenFrames, setSeenFrames] = createSignal<Record<string, PluginFrameDto>>({});
+  // The page may be reused for another Run, so the memory names its Run.
+  const [frameMemory, setFrameMemory] = createSignal<{ run: string; frames: Record<string, PluginFrameDto> }>({
+    run: "",
+    frames: {},
+  });
+  const seenFrames = () => {
+    const m = frameMemory();
+    return m.run === run()?.id ? m.frames : {};
+  };
   createEffect(() => {
-    const listed = pluginFramesOf(run());
-    const seen = untrack(seenFrames);
-    const fresh = listed.filter((f) => !seen[frameKey(f)]);
-    if (fresh.length > 0) setSeenFrames({ ...seen, ...Object.fromEntries(fresh.map((f) => [frameKey(f), f])) });
+    const r = run();
+    if (!r) return;
+    const m = untrack(frameMemory);
+    const seen = m.run === r.id ? m.frames : {};
+    const fresh = pluginFramesOf(r).filter((f) => !seen[frameKey(f)]);
+    if (fresh.length > 0 || m.run !== r.id) {
+      setFrameMemory({ run: r.id, frames: { ...seen, ...Object.fromEntries(fresh.map((f) => [frameKey(f), f])) } });
+    }
   });
   const frameGone = (key: string): FrameDownState | null => {
     if (pluginFramesOf(run()).some((f) => frameKey(f) === key)) return null;

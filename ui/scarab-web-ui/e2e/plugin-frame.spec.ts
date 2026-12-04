@@ -122,3 +122,26 @@ test("a hostile plugin page cannot reach Scarab, leave its frame, or open what i
 
   expect(errors).toEqual([]);
 });
+
+test("a new token reaches the page before the old one ends, without reloading it", async ({ page }) => {
+  // The token ends 62 s after the mint, so the page mints again after 2 s.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    (window as unknown as { __scarabMockFrame: unknown }).__scarabMockFrame = { expiresInMs: 62_000 };
+  });
+  const loads: string[] = [];
+  const tokens: string[] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith("/step.html")) loads.push(req.url());
+    if (url.pathname.endsWith("/api/data") && req.method() === "GET") {
+      void req.headerValue("authorization").then((a) => a && tokens.push(a));
+    }
+  });
+  await page.goto(RUN);
+  await expect(page.frameLocator(".pspace iframe").getByText("Progressing")).toBeVisible();
+  // The page's data calls move to the new token on the next context.
+  await expect.poll(() => tokens.at(-1), { timeout: 10_000 }).toBe("Bearer mock-token-2");
+  expect(tokens[0]).toBe("Bearer mock-token-1");
+  expect(loads).toHaveLength(1);
+});
