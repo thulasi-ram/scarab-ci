@@ -14,8 +14,13 @@ export default function RunMoreMenu(props: {
   onNewRun: () => void;
   /** The retention promise; null hides the pin item. */
   retention: RetentionInfo | null;
+  /** While the pin request runs: the item shows a spinner and the menu
+   * stays open until it ends. */
   pinning: boolean;
-  onTogglePin: () => void;
+  /** The server's refusal of the last pin request, shown in the item. */
+  pinError: string | null;
+  /** Sends the pin request; true when it went through. */
+  onTogglePin: () => Promise<boolean>;
 }) {
   const [open, setOpen] = createSignal(false);
   let button: HTMLButtonElement | undefined;
@@ -28,6 +33,7 @@ export default function RunMoreMenu(props: {
     queueMicrotask(() => items()[0]?.focus());
   };
   const close = (refocus = true) => {
+    if (props.pinning) return;
     setOpen(false);
     if (refocus) button?.focus();
   };
@@ -84,24 +90,53 @@ export default function RunMoreMenu(props: {
           </button>
           <Show when={props.retention}>
             {(r) => (
+              // A menu item, laid out on the menu's grid, so it draws the
+              // busy rule itself rather than through BusyButton: the spinner
+              // takes the icon's place and the label its "-ing" form
+              // (`btn-act` gives it the busy look).
               <button
                 type="button"
                 role="menuitem"
-                class="rmenu-item"
+                class="rmenu-item btn-act"
                 disabled={props.pinning}
+                aria-disabled={props.pinning ? "true" : undefined}
+                aria-busy={props.pinning ? "true" : undefined}
                 title={pinTitle(r())}
-                onClick={() => {
-                  props.onTogglePin();
-                  close();
+                onClick={async () => {
+                  if (await props.onTogglePin()) close();
                 }}
               >
-                <Icon icon={r().pinned ? "pin-off" : "pin"} size={14} class="rmenu-ico" />
-                <span class="rmenu-lbl">{props.pinning ? "…" : pinLabel(r())}</span>
-                <small>
-                  {r().pinned
-                    ? "Snapshots are kept. Return them to the retention window."
-                    : "Keep this run's workspaces past the retention window."}
-                </small>
+                <Show
+                  when={props.pinning}
+                  fallback={<Icon icon={r().pinned ? "pin-off" : "pin"} size={14} class="rmenu-ico" />}
+                >
+                  <span class="rmenu-ico">
+                    <span class="btn-spin" aria-hidden="true" />
+                  </span>
+                </Show>
+                <span class="rmenu-lbl">
+                  {props.pinning
+                    ? r().pinned
+                      ? "Stopping…"
+                      : "Keeping workspace snapshots…"
+                    : pinLabel(r())}
+                </span>
+                <Show
+                  when={props.pinError}
+                  fallback={
+                    <small>
+                      {r().pinned
+                        ? "Snapshots are kept. Return them to the retention window."
+                        : "Keep this run's workspaces past the retention window."}
+                    </small>
+                  }
+                >
+                  {(msg) => (
+                    <small role="alert">
+                      <span class="error">{msg()}</span>
+                    </small>
+                  )}
+                </Show>
               </button>
             )}
           </Show>

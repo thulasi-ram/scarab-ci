@@ -5,13 +5,19 @@
 // closes it without cancelling. It opens with focus on "Keep running", the
 // choice that changes nothing, and gives focus back to the button that opened
 // it when it closes.
-import { createEffect, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
+import BusyButton from "./BusyButton";
+import { ModalMessage } from "./Modal";
 
 export default function CancelRunConfirm(props: {
   /** Viewport-fixed anchor (the trigger button's rect bottom edge). */
   anchor: { top: number; left: number };
+  /** While the request it sent runs: its button shows it, and Escape or a
+   * click outside does not close it. */
   busy: boolean;
+  /** The server's refusal of the last confirm. */
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -30,9 +36,9 @@ export default function CancelRunConfirm(props: {
   });
 
   createEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && props.onCancel();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !props.busy && props.onCancel();
     const onDown = (e: PointerEvent) => {
-      if (popEl?.contains(e.target as Node)) return;
+      if (popEl?.contains(e.target as Node) || props.busy) return;
       props.onCancel();
     };
     const onShift = () => props.onCancel();
@@ -65,18 +71,28 @@ export default function CancelRunConfirm(props: {
           Running steps are stopped and their Pods torn down. Steps that have not started will not
           run.
         </p>
+        <Show when={props.error}>
+          {(msg) => <ModalMessage>{msg()}</ModalMessage>}
+        </Show>
         <div class="rc-actions">
-          <button type="button" class="btn btn-ghost btn-sm" ref={keepBtn} onClick={() => props.onCancel()}>
-            Keep running
-          </button>
           <button
             type="button"
-            class="btn btn-danger btn-sm"
+            class="btn btn-ghost btn-sm"
+            ref={keepBtn}
             disabled={props.busy}
+            onClick={() => props.onCancel()}
+          >
+            Keep running
+          </button>
+          <BusyButton
+            type="button"
+            class="btn btn-danger btn-sm"
+            busy={props.busy}
+            busyLabel="Cancelling run…"
             onClick={() => props.onConfirm()}
           >
-            {props.busy ? "cancelling…" : "Cancel run"}
-          </button>
+            Cancel run
+          </BusyButton>
         </div>
       </div>
     </Portal>
