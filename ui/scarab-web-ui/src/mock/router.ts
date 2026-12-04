@@ -613,9 +613,21 @@ export function route(pathname: string, search: string, method: string, body = "
     if (!list.some((l) => l.slot === slot)) {
       return new Response(`plugin installation \`${found.name}\` declares no link slot \`${slot}\``, { status: 404 });
     }
-    if (method === "DELETE") return new Response(null, { status: 204 });
+    // Bindings are kept in memory, so the list shows a save or a clear
+    // until the page reloads.
+    const i = list.findIndex((l) => l.slot === slot);
+    if (method === "DELETE") {
+      if (!list[i]!.binding) {
+        return new Response(`plugin installation \`${found.name}\` has no base URL set for link slot \`${slot}\``, {
+          status: 404,
+        });
+      }
+      list[i] = pluginLink(slot, null);
+      return new Response(null, { status: 204 });
+    }
     const req = JSON.parse(body || "{}") as { base_url?: string };
-    return json(pluginLink(slot, (req.base_url ?? "").replace(/\/+$/, "")));
+    list[i] = pluginLink(slot, (req.base_url ?? "").replace(/\/+$/, ""));
+    return json(list[i]);
   }
   if ((m = p.match(/^\/v1\/orgs\/[^/]+\/plugin-installations\/([^/]+)$/))) {
     const found = plugins.find((x) => x.id === decodeURIComponent(m![1]!));

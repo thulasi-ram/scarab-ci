@@ -713,7 +713,7 @@ test("a plugin installation's manage page holds its state, config, kill and unin
   await expect(nav.getByRole("link", { name: "Plugins", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Plugins\s*argocd-us$/);
   await expect(page.getByRole("button", { name: "Enable" })).toBeVisible();
-  await expect(page.getByText("ARGOCD_UI_URL", { exact: true })).toBeVisible();
+  await expect(page.getByText("OWNER_ANNOTATION", { exact: true })).toBeVisible();
   await expect(page.getByText("wait-live", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Uninstall plugin" }).click();
@@ -741,23 +741,33 @@ test("a plugin's link slots are set from its manage page, prefilled from a conne
   await links.getByRole("button", { name: "set" }).click();
   const field = links.getByRole("textbox", { name: "Base URL" });
   await expect(field).toHaveValue("http://argocd-server.argocd.svc:80");
-  await expect(links).toContainText("Filled in from the base URL of the argocd connection.");
-  await expect(links).toContainText("everyone who views a Run with this plugin's page");
+  await expect(links).toContainText("The form starts from the base URL of the argocd connection.");
+  const visible = "Everyone who can view a Run of this org can see this address";
+  await expect(links).toContainText(visible);
   await field.fill("https://u:p@argocd.acme.example");
   await expect(links.getByRole("button", { name: "Save" })).toBeDisabled();
+  // Typed over the connection's value, the form still says who sees it.
   await field.fill("https://argocd.acme.example/");
+  await expect(links).toContainText(visible);
   await links.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("dashboard now opens under https://argocd.acme.example.")).toBeVisible();
+  await expect(
+    page.getByText(
+      "dashboard now opens under https://argocd.acme.example. Run pages already open pick up the change within about 10 minutes.",
+    ),
+  ).toBeVisible();
+  await expect(links.locator(".plg-link-text.mono")).toHaveText("https://argocd.acme.example");
+  await expect(links).not.toContainText("Not set");
 
-  // argocd: set; Clear asks first.
-  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");
-  const bound = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
-  await expect(bound.locator(".mono")).toHaveText("https://argocd.acme.example");
-  await bound.getByRole("button", { name: "clear" }).click();
+  // Clear asks first; the row then says it is not set.
+  await links.getByRole("button", { name: "clear" }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Run pages already open pick up the change within about 10 minutes.");
   await dialog.getByRole("textbox").fill("dashboard");
   await dialog.getByRole("button", { name: "Clear link" }).click();
-  await expect(page.getByText("dashboard is cleared: the plugin's page shows no link there.")).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(/^dashboard is cleared: the plugin's page shows no link there\./)).toBeVisible();
+  await expect(links).toContainText("Not set — the page shows no link");
+  await expect(links.locator(".plg-link-text.mono")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

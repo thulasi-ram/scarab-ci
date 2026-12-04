@@ -43,7 +43,7 @@ const argocdManifest: PluginManifestDto = {
       ],
     },
   ],
-  config_keys: ["ARGOCD_UI_URL", "OWNER_ANNOTATION"],
+  config_keys: ["OWNER_ANNOTATION"],
   gates: [
     {
       name: "wait-live",
@@ -153,7 +153,7 @@ export const pluginInstallation = (
   manifest_sha256: ARGOCD_MANIFEST_SHA,
   source: `${ARGOCD_SOURCE_PATH}@6e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d`,
   source_connection: null,
-  config: { ARGOCD_UI_URL: "https://argocd.acme.example" },
+  config: {},
   state: "enabled",
   runtime_status: "running",
   runtime_message: "",
