@@ -226,6 +226,7 @@ export default function Libraries(props: { org: string }) {
             title="Stop trusting this source?"
             purpose={<span class="mono">{t().source}</span>}
             confirmLabel="Stop trusting"
+            busyLabel="Stopping trust…"
             danger
             onConfirm={async () => {
               await untrustLibrarySource(props.org, t().source, t().grant);

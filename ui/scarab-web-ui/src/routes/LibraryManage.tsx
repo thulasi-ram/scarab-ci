@@ -418,6 +418,7 @@ function Installation(props: {
           purpose="Pipelines that invoke it stop compiling until it is installed again."
           name={libraryId(l())}
           confirmLabel="Remove library"
+          busyLabel="Removing library…"
           onConfirm={async () => {
             await removeLibrary(props.org, l());
             props.onRemoved();
@@ -434,6 +435,7 @@ function Installation(props: {
             title={`Trust this source with ${grantLabel(grant())}?`}
             purpose={<span class="mono">{trustKey(l().source)}</span>}
             confirmLabel="Trust source"
+            busyLabel="Trusting source…"
             onConfirm={async () => {
               await trustLibrarySource(props.org, trustKey(l().source), grant());
               props.onDone(`${trustKey(l().source)} is trusted with ${grantLabel(grant())}.`);
@@ -481,6 +483,7 @@ function Installation(props: {
             title="Stop trusting this source?"
             purpose={<span class="mono">{trustKey(l().source)}</span>}
             confirmLabel="Stop trusting"
+            busyLabel="Stopping trust…"
             danger
             onConfirm={async () => {
               await untrustLibrarySource(props.org, trustKey(l().source), grant());

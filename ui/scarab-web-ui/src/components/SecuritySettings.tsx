@@ -305,6 +305,7 @@ export default function SecuritySettings() {
               purpose="It can no longer confirm anything."
               name={p().label}
               confirmLabel="Remove passkey"
+              busyLabel="Removing passkey…"
               onConfirm={() => remove(p())}
               onClose={() => setRemoving(null)}
             >

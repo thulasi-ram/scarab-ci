@@ -621,6 +621,8 @@ function TypedConfirm(props: {
   purpose: string;
   /** What the confirming button says. */
   confirm: string;
+  /** What it says while it runs. */
+  confirming: string;
   run: () => Promise<void>;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -635,6 +637,7 @@ function TypedConfirm(props: {
           purpose={props.purpose}
           name={props.name}
           confirmLabel={props.confirm}
+          busyLabel={props.confirming}
           onConfirm={props.run}
           onClose={() => setOpen(false)}
         />
@@ -714,6 +717,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
                 title={`Withdraw ${p.project}'s privilege grant on ${props.env}?`}
                 purpose={`${p.project}'s steps here can no longer use the privileges it gave.`}
                 confirm="Withdraw grant"
+                confirming="Withdrawing grant…"
                 run={async () => {
                   await deletePrivilegeGrant(props.org, props.env, p.project);
                   props.onChanged();
@@ -850,6 +854,7 @@ function DeleteSection(props: { org: string; name: string }) {
               purpose={purpose()}
               name={props.name}
               confirmLabel={blockers() ? cascadeDeleteLabel(blockers()!) : "Delete environment"}
+              busyLabel="Deleting…"
               onConfirm={run}
               onClose={close}
             >

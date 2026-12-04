@@ -403,6 +403,7 @@ function Installation(props: {
           title={`Kill ${p().name}?`}
           purpose="Nothing is uninstalled: Enable brings it back."
           confirmLabel="Kill plugin"
+          busyLabel="Killing plugin…"
           danger
           onConfirm={async () => {
             await killPlugin(props.org, p().name);
@@ -423,6 +424,7 @@ function Installation(props: {
           purpose={`The name ${p().name} is retired forever: it can never be installed again.`}
           name={p().name}
           confirmLabel="Uninstall plugin"
+          busyLabel="Uninstalling plugin…"
           onConfirm={async () => {
             await uninstallPlugin(props.org, p().name);
             props.onUninstalled();
@@ -532,6 +534,7 @@ function StorageEditor(props: {
             title={`Stop mounting ${s().claim} in ${props.plugin.name}?`}
             purpose="The plugin restarts without it."
             confirmLabel="Stop mounting"
+            busyLabel="Stopping mount…"
             onConfirm={remove}
             onClose={() => setRemoving(false)}
           >
@@ -872,6 +875,7 @@ function ConnectionRow(props: {
           purpose="Its credential is deleted, and the plugin's requests on it are refused from now on."
           name={c().slot}
           confirmLabel="Unbind connection"
+          busyLabel="Unbinding connection…"
           onConfirm={unbind}
           onClose={() => setUnbinding(false)}
         >
@@ -1113,6 +1117,7 @@ function LinkRow(props: {
           purpose="The plugin's page shows no link there. Run pages already open pick up the change within about 10 minutes."
           name={l().slot}
           confirmLabel="Clear link"
+          busyLabel="Clearing link…"
           onConfirm={clear}
           onClose={() => setClearing(false)}
         />

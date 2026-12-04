@@ -709,6 +709,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
                   }
                   name={p().name}
                   confirmLabel="Delete policy"
+                  busyLabel="Deleting policy…"
                   onConfirm={async () => {
                     await deletePolicy({ org: props.org }, p().id, p().version);
                     nav(orgHref(props.org, "policies"));

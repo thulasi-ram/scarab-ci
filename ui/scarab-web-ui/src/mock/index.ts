@@ -103,11 +103,26 @@ export function installMock() {
     const method = methodOf(input, init);
     // A body is read only for the writes the fixture records.
     const reads = method === "POST" || method === "PUT";
-    return bodyOf(input, init, reads).then((body) => {
+    const slow = slowFor(method, pathname);
+    return bodyOf(input, init, reads).then(async (body) => {
+      if (slow) await new Promise((r) => setTimeout(r, slow.delayMs));
       const res = route(pathname, search, method, body);
       return res ?? realFetch(input as RequestInfo, init);
     });
   }) as typeof window.fetch;
+
+  // A spec can hold back the answer to one kind of request, to see what a
+  // button shows while its request runs, by setting `window.__scarabMockSlow`
+  // before the app boots: requests with `method` whose path matches `path`
+  // (a regular expression) are answered `delayMs` late, and counted in
+  // `seen`.
+  type MockSlowKnobs = { method: string; path: string; delayMs: number; seen?: number };
+  function slowFor(method: string, pathname: string): MockSlowKnobs | null {
+    const k = (window as unknown as { __scarabMockSlow?: MockSlowKnobs }).__scarabMockSlow;
+    if (!k || k.method.toUpperCase() !== method || !new RegExp(k.path).test(pathname)) return null;
+    k.seen = (k.seen ?? 0) + 1;
+    return k;
+  }
 
   // EventSource — step/service log streams. Replays the fixture's chunks
   // (`mockLogEvents`) then idles.

@@ -244,6 +244,7 @@ export default function LinkedAccounts() {
                 purpose="You will no longer be able to sign in with it."
                 name={u().handle}
                 confirmLabel="Unlink account"
+                busyLabel="Unlinking account…"
                 onConfirm={() => unlink(u().provider)}
                 onClose={() => setUnlinking(null)}
               >

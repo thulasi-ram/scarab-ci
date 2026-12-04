@@ -1054,6 +1054,7 @@ function EnvRow(props: {
           purpose="Its deploys there fall back to the org baseline."
           name={props.env.name}
           confirmLabel="Remove rules"
+          busyLabel="Removing rules…"
           onConfirm={async () => {
             await deleteEnvironmentOverlay(props.org, props.env.name, props.repo);
             props.onChanged();

@@ -142,6 +142,7 @@ export default function OrgSecurity(props: { org: string }) {
             purpose="They can no longer confirm anything until they enroll a new passkey from a fresh login."
             name={handle()}
             confirmLabel="Reset passkeys"
+            busyLabel="Resetting passkeys…"
             onConfirm={reset}
             // Cancel goes back to the member list; after a reset the dialog is closed.
             onClose={() => setStep((s) => (s === "confirm" ? "pick" : s))}

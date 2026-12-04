@@ -574,6 +574,7 @@ export function RemoveConnection(props: {
       purpose={<span class="mono">{props.conn.base_url}</span>}
       name={props.conn.id}
       confirmLabel="Remove connection"
+      busyLabel="Removing connection…"
       onConfirm={props.onConfirm}
       onClose={props.onClose}
     >

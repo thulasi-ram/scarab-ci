@@ -284,6 +284,7 @@ function RevokeToken(props: { token: ApiToken; onConfirm: () => Promise<void>; o
       purpose="The next request that presents it is refused."
       name={props.token.name}
       confirmLabel="Revoke token"
+      busyLabel="Revoking token…"
       onConfirm={props.onConfirm}
       onClose={props.onClose}
     >

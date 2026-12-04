@@ -378,6 +378,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
             purpose="A revoke made here is kept: a later forge re-sync does not give the role back. An org role they hold still applies."
             name={s().handle}
             confirmLabel="Revoke role"
+            busyLabel="Revoking role…"
             onConfirm={() => revoke(s().id)}
             onClose={() => setRevoking(null)}
           />

@@ -246,6 +246,7 @@ function Member(props: {
           purpose="Their roles on single repositories stay. A revoke made here is kept: a later forge re-sync does not give the role back."
           name={r().handle}
           confirmLabel="Revoke role"
+          busyLabel="Revoking role…"
           onConfirm={async () => {
             await revokeRole(props.org, r().id);
             // With no repository role left they are no longer a member: back

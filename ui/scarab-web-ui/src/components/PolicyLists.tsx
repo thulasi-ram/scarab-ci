@@ -221,6 +221,7 @@ export default function PolicyLists(props: {
             }
             name={p.name}
             confirmLabel="Delete list"
+            busyLabel="Deleting list…"
             onConfirm={async () => {
               await deletePolicy(scope(), p.id, p.version);
               done(`${p.name} is deleted; its history stays.`);
