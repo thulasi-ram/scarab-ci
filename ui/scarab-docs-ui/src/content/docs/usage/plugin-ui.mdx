@@ -1,0 +1,197 @@
+---
+title: Plugin UI (framed)
+description: Show your plugin's own page on the Run page, below its gate steps or below the step graph, in a sandboxed frame that cannot act as the viewer or read Scarab.
+---
+
+A plugin that releases gates can show its own page on the Run page: a canary's traffic split
+below the gate that waits for it, or the state of every gate it holds below the step graph. Scarab
+draws a bordered space labelled `<installation> · plugin` and loads your page into a sandboxed
+iframe inside it. Your page runs its own script and reads its own backend. It cannot act as the
+person looking at it, read Scarab's API, or change the page around it.
+
+This page is for plugin authors. It covers the manifest entry, the two routes your page is served
+through, the messages your page and the Run page exchange, and the rules the page runs under.
+
+## Declare it in the manifest
+
+Add a `ui` list to the manifest and the `contribute_ui` capability. A manifest with one and not
+the other is refused.
+
+```json
+{
+  "plugin": "argo-rollouts",
+  "capabilities": ["use_connection", "resolve_gates", "contribute_ui"],
+  "ui": [{ "point": "step_panel", "entry": "step.html", "height": 300 }]
+}
+```
+
+| Field | What it is |
+|---|---|
+| `point` | Where the page shows: `step_panel` or `run_panel` (below). |
+| `entry` | The page to load, relative to your `/ui/` directory: 1-128 characters, segments of `a-z 0-9 . _ -`, no `..`, no leading `/`, ending in `.html`. |
+| `height` | The first height in CSS pixels, before your page reports its own. It must be in the point's range. |
+| `tier` | `framed`, the default and only value. |
+
+A manifest has at most 8 entries and at most one per point. An admin sees each entry when they
+review the install or an upgrade, with the line "Adds UI below the panel of its gate steps. It runs
+sandboxed: it cannot act as you or read Scarab." An upgrade that adds or changes an entry is
+listed as wider, as a new capability is.
+
+## Where it shows
+
+| Point | Shown | Height range |
+|---|---|---|
+| `step_panel` | below the pane of a selected step that is one of your gates (its releaser is `plugin:<installation>`) | 80-1200 px |
+| `run_panel` | below the step graph of a Run that has at least one of your gates; one frame per installation | 48-480 px |
+
+A frame shows only while the installation is enabled. When an admin turns it off or uninstalls
+it, the space stays and says so.
+
+## How your page is served
+
+Your plugin serves its files under `/ui/` on the port its endpoint uses. Scarab forwards two
+routes to it. Neither forwards the viewer's cookie or `Authorization` header to you.
+
+**Files: `GET /v1/plugin-frames/<installation id>/<path>`**, forwarded to your `/ui/<path>`.
+This route carries no credential and sends you no context: the files are the same for every
+viewer and Run. Anyone who knows the installation id can read them, so never put a secret in a
+static file.
+
+- Allowed types: `text/html`, `text/css`, `text/javascript` or `application/javascript`,
+  `application/json`, `image/svg+xml`, `image/png`, `font/woff2`.
+- A body of at most 4 MiB. Answer 200, 304 or 4xx; a 3xx, a 5xx or another type reaches the
+  browser as 502.
+- Scarab keeps your `content-type` and `etag` and drops your other headers.
+- A request for a top-level document (`Sec-Fetch-Dest: document`) is refused: the page loads only
+  inside the frame.
+
+**Data: `GET /v1/plugin-frames/<installation id>/api/<path>`**, forwarded to your
+`/ui/api/<path>` with its query. Your page calls it with the token the Run page sends it:
+
+```js
+const res = await fetch("api/data", { headers: { Authorization: `Bearer ${token}` } });
+```
+
+The token is the only credential, and it works only for your installation. Scarab checks on each
+call that the token is live, that the viewer is still signed in and can still read the Run, and
+that the installation is enabled. A token lasts at most 8 hours and stops answering after 10
+minutes without a call. A call with a token that no longer answers gets 401: wait for the next
+`scarab:context`, which carries a new one. Answer JSON only.
+
+Scarab adds the header `x-scarab-frame-context` to each data call: base64url of this JSON.
+
+```json
+{
+  "v": 1,
+  "org": "acme",
+  "project": "payments-api",
+  "run": "0190f8a2000071fb8c00a0760422cccc",
+  "point": "step_panel",
+  "step": "live",
+  "attempt": "a1",
+  "gate": { "state": "open", "resolved_at": null, "inputs": { "namespace": "payments", "rollout": "api" } }
+}
+```
+
+- `gate.state` is `open`, `passed`, `failed`, `expired` or `not_reached`.
+- `gate.inputs` appear only once the gate is reached, never before.
+- A `run_panel` context has `gates` instead of `step` and `gate`: one entry
+  `{step, attempt, state, resolved_at, inputs?}` for each of your gates in the Run.
+
+Read the gate's inputs from this header, not from the page: the header comes from Scarab, the
+page's messages come from the browser.
+
+## Messages between your page and the Run page
+
+The page and the frame talk with `postMessage`. Every message carries `v: 1`; the Run page
+ignores a message of another version or of a type it does not know.
+
+| From | Message | What it does |
+|---|---|---|
+| your page | `{type: "scarab:ready", v: 1}` | Send it first, when your script starts. |
+| Run page | `{type: "scarab:context", v: 1, context}` | Sent on `ready`, on load, and again whenever something in it changes. |
+| your page | `{type: "scarab:resize", v: 1, height}` | Sets the frame's height, held to the point's range. The Run page scrolls, the frame does not. |
+| your page | `{type: "scarab:open-link", v: 1, url}` | Opens `url` in a new tab, without an opener or referrer, only if its origin is exactly the origin of one of your connections' base URLs. Anything else is ignored. |
+
+The context:
+
+```json
+{
+  "point": "step_panel",
+  "run": { "id": "0190f8a2000071fb8c00a0760422cccc", "status": "suspended" },
+  "step": { "id": "live", "status": "pending", "gate_state": "open" },
+  "theme": { "mode": "dark", "palette": "emerald", "tokens": { "--emerald": "#2ea77f", "--emerald-surface": "#14261d" } },
+  "token": "…",
+  "token_expires_at": 1796360879968
+}
+```
+
+A `run_panel` context has `gates: [{id, status, gate_state}]` instead of `step`. The Run page
+sends a new context when the theme or palette changes, when a gate's state changes, and a minute
+before the token ends (with a new token). It does not reload your page to do so.
+
+Style your page from `theme.tokens`, the design tokens of the Scarab UI (`--emerald-surface`,
+`--soft-white`, `--border`, `--t-body`, `--t-mono` and the rest), so it matches the page in
+light, dark and mono:
+
+```js
+window.addEventListener("message", (ev) => {
+  if (ev.source !== parent || ev.data?.v !== 1 || ev.data.type !== "scarab:context") return;
+  const { theme, token } = ev.data.context;
+  for (const [k, v] of Object.entries(theme.tokens)) document.documentElement.style.setProperty(k, v);
+  // keep `token` for the next data call
+});
+parent.postMessage({ type: "scarab:ready", v: 1 }, "*");
+```
+
+The Run page posts to your frame with target origin `*`, because your page's origin is opaque.
+Check `ev.source === parent` before you act on a message.
+
+## What your page runs under
+
+The iframe has `sandbox="allow-scripts"` and nothing more, `referrerpolicy="no-referrer"` and
+`allow=""`. Each answer from both routes carries:
+
+```
+Content-Security-Policy: sandbox allow-scripts; default-src 'none';
+  script-src <base>; style-src <base> 'unsafe-inline'; img-src <base> data:;
+  font-src <base>; connect-src <base>; frame-ancestors 'self';
+  base-uri 'none'; form-action 'none'
+Access-Control-Allow-Origin: *
+Referrer-Policy: no-referrer
+X-Content-Type-Options: nosniff
+Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(),
+  clipboard-read=(), clipboard-write=(), display-capture=(), fullscreen=()
+```
+
+`<base>` is `<frame origin>/v1/plugin-frames/<installation id>/`. Load scripts, styles, images and
+fonts from your own files; inline `<script>` does not run, inline styles do. The Scarab UI's own
+pages allow frames only from `<frame origin>/v1/plugin-frames/`.
+
+Your page can:
+
+- run script, in an opaque origin;
+- fetch only under its own `<base>`;
+- show what your backend returns;
+- ask the Run page to open a link to one of your connection hosts;
+- learn the context it is sent, and when someone looks at it.
+
+Your page cannot:
+
+- read Scarab's API or act as the viewer: the CSP blocks other URLs, an opaque origin sends no
+  cookies, and no route allows credentials;
+- read or set cookies, `localStorage` or `IndexedDB`;
+- navigate the Run page, navigate its own frame to another URL, or open a popup;
+- submit a form;
+- use the camera, microphone, location, clipboard, payment or fullscreen.
+
+## Known limits
+
+- WebRTC and DNS prefetch can still carry data out of the viewer's browser; a CSP does not cover
+  them. Scarab does not claim your page cannot reach the network.
+- Your page learns when someone looks at a Run, though not who.
+- An upgraded plugin shows its new page on Runs made before the upgrade.
+- After a gate resolves, your page shows what your plugin returns. To show the state at
+  resolution, keep a snapshot in the plugin.
+- If your page never sends `scarab:ready`, the Run page shows "Could not load the plugin's page"
+  in its space after 10 seconds.
