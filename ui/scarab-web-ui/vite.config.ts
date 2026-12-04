@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
+import { mockFrames } from "./mock-frames/serve";
 
 // Dev server for local UI testing. The typed client calls the
 // API at `/` (see src/api/http.ts), so in dev we proxy `/v1` (+ `/healthz`)
@@ -33,8 +34,25 @@ export default defineConfig(({ command }) => {
       "/healthz": { target: apiTarget, changeOrigin: true },
     };
   }
+  // Mock mode also serves the plugin frame pages in mock-frames/, with the
+  // headers the server sets (see mock-frames/serve.ts).
+  const mock = command === "serve" && process.env.VITE_SCARAB_MOCK === "1";
   return {
-    plugins: [solid()],
+    plugins: [
+      solid(),
+      ...(mock
+        ? [
+            {
+              name: "scarab-mock-frames",
+              // A block body: a function returned from here would run as a
+              // post hook.
+              configureServer(server: { middlewares: { use: (f: typeof mockFrames) => unknown } }) {
+                server.middlewares.use(mockFrames);
+              },
+            },
+          ]
+        : []),
+    ],
     server: {
       // Baked ASCII scenes are imported from ../brand/ascii/generated (the
       // canonical committed output — not copied per-app); allow the parent.
