@@ -2,7 +2,8 @@
 // server only (vite.config.ts adds it when VITE_SCARAB_MOCK=1). It serves the
 // pages in this directory the way the server serves a Plugin's UI, with the
 // same headers, so `just ui mock` and the Playwright spec see a frame under
-// the rules a real one lives under:
+// the rules a real one lives under. The CSP comes from frame-csp.fixture.txt,
+// the template the server's own tests compare its CSP to:
 //
 //   GET|HEAD /v1/plugin-frames/<installation>/<file>   a file of this directory
 //   GET      /v1/plugin-frames/<installation>/api/data JSON, with a bearer token
@@ -25,22 +26,26 @@ const TYPES: Record<string, string> = {
   svg: "image/svg+xml",
 };
 
-/** The headers the server sets on every frame answer. */
+/** The CSP the server sets on every frame answer, as a template: `{base}`
+ *  is the installation's frame path and `{ui}` the web UI's origin. The
+ *  server's tests check that its CSP is this template filled in, so the
+ *  mock cannot drift from it. */
+const CSP_TEMPLATE = readFileSync(new URL("./frame-csp.fixture.txt", import.meta.url), "utf8").trim();
+
+/** The server's frame CSP for installation frame path `base`, embeddable by
+ *  the web UI at `ui`. */
+export function frameCsp(base: string, ui: string): string {
+  const csp = CSP_TEMPLATE.replaceAll("{base}", base).replaceAll("{ui}", ui);
+  if (/[{}]/.test(csp)) throw new Error(`frame-csp.fixture.txt has a placeholder the mock does not fill: ${csp}`);
+  return csp;
+}
+
+/** The headers the server sets on every frame answer. Here the frames and
+ *  the web UI share one origin, as they do when no separate frame origin is
+ *  set. */
 function frameHeaders(origin: string, installation: string): Record<string, string> {
-  const base = `${origin}${PREFIX}${installation}/`;
   return {
-    "content-security-policy": [
-      "sandbox allow-scripts",
-      "default-src 'none'",
-      `script-src ${base}`,
-      `style-src ${base} 'unsafe-inline'`,
-      `img-src ${base} data:`,
-      `font-src ${base}`,
-      `connect-src ${base}`,
-      "frame-ancestors 'self'",
-      "base-uri 'none'",
-      "form-action 'none'",
-    ].join("; "),
+    "content-security-policy": frameCsp(`${origin}${PREFIX}${installation}/`, origin),
     "access-control-allow-origin": "*",
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
@@ -104,7 +109,7 @@ export function mockFrames(req: IncomingMessage, res: ServerResponse, next: () =
   const type = ext ? TYPES[ext] : undefined;
   let body: string;
   try {
-    if (!type || path === "serve.ts") throw new Error("not served");
+    if (!type) throw new Error("not served");
     body = readFileSync(new URL(path, DIR), "utf8");
   } catch {
     send(res, 404, { ...headers, "content-type": "text/plain" }, "not found", head);

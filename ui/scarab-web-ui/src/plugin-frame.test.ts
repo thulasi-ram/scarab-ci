@@ -2,7 +2,12 @@
 // tall it lets the frame be, which links it opens, and what it tells it.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { errorCode } from "./api/pluginFrames";
 import {
+  FrameSessionCache,
+  REMINT_BACKOFF_CAP_MS,
+  REMINT_FLOOR_MS,
+  REMINT_MAX_FAILURES,
   THEME_TOKENS,
   acceptFrameMessage,
   clampHeight,
@@ -10,9 +15,12 @@ import {
   frameGateState,
   goneState,
   linkTarget,
+  mintRefusal,
   parseFrameMessage,
-  probeVerdict,
+  refusedRemintDelay,
   remintDelay,
+  remintRetryDelay,
+  sessionUsable,
   themeTokens,
   uiContributionLine,
 } from "./plugin-frame";
@@ -55,6 +63,14 @@ describe("messages from a frame", () => {
       type: "scarab:open-link",
       url: "https://a.test/",
     });
+    expect(parseFrameMessage({ type: "scarab:token-refused", v: 1 })).toEqual({ type: "scarab:token-refused" });
+    expect(parseFrameMessage({ type: "scarab:token-refused", v: 2 })).toBeNull();
+  });
+
+  it("a refused token is taken only from the frame's own window", () => {
+    const data = { type: "scarab:token-refused", v: 1 };
+    expect(acceptFrameMessage({ source: frame, data }, frame)).toEqual({ type: "scarab:token-refused" });
+    expect(acceptFrameMessage({ source: other, data }, frame)).toBeNull();
   });
 });
 
@@ -69,9 +85,10 @@ describe("a frame's height", () => {
     expect(clampHeight("run_panel", 120)).toBe(120);
   });
 
-  it("is not changed by something that is not a number", () => {
+  it("is not changed by something that is not a number, or at a point the page does not know", () => {
     expect(clampHeight("step_panel", "300")).toBeNull();
     expect(clampHeight("step_panel", Number.NaN)).toBeNull();
+    expect(clampHeight("org_tab", 300)).toBeNull();
   });
 });
 
@@ -144,29 +161,30 @@ describe("the theme a frame is sent", () => {
 });
 
 describe("the context a frame is sent", () => {
-  const gate = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
+  const gate = (id: string, status: string, gate_state: string | null = "open") => ({
     id,
     status,
-    plugin_gate: { releaser: "plugin:argocd-prod", plugin_state: "enabled", waiting_since: 1000 },
-    ...extra,
+    plugin_gate: { releaser: "plugin:argocd-prod", plugin_state: "enabled", gate_state },
   });
   const theme = { mode: "dark", palette: "emerald", tokens: { "--emerald": "#2ea77f" } };
   const session = { token: "tok-1", expires_at: 600_000 };
 
-  it("says where a gate stands", () => {
-    expect(frameGateState(gate("live", "pending"))).toBe("open");
-    expect(frameGateState({ ...gate("live", "pending"), plugin_gate: { releaser: "plugin:argocd-prod", waiting_since: null } })).toBe(
-      "not_reached",
-    );
-    expect(frameGateState(gate("live", "succeeded", { gate_resolution: { passed: true } }))).toBe("passed");
-    expect(frameGateState(gate("live", "failed", { gate_resolution: { passed: false, reason: "rolled back" } }))).toBe("failed");
+  it("says where a gate stands in the server's words, as sent", () => {
+    for (const state of ["not_reached", "open", "passed", "failed", "expired", "cancelled", "a-state-added-later"]) {
+      expect(frameGateState(gate("live", "pending", state))).toBe(state);
+    }
+    expect(frameGateState(gate("live", "pending", null))).toBeNull();
+    expect(frameGateState({ id: "live", status: "pending" })).toBeNull();
+    // The step's own status does not change it: the server's value stands.
+    expect(frameGateState(gate("live", "failed", "cancelled"))).toBe("cancelled");
   });
 
   it("names the step for a step frame, and only the installation's gates for a run frame", () => {
     const steps = [
       gate("live", "pending"),
       { id: "build", status: "succeeded" },
-      { ...gate("other", "pending"), plugin_gate: { releaser: "plugin:someone-else", waiting_since: 1 } },
+      { id: "other", status: "pending", plugin_gate: { releaser: "plugin:someone-else", gate_state: "open" } },
+      gate("again", "failed", "expired"),
     ];
     const run = { id: "r1", status: "suspended", steps };
     const step = frameContext({ point: "step_panel", name: "argocd-prod", run, step: steps[0]!, theme, session });
@@ -179,7 +197,10 @@ describe("the context a frame is sent", () => {
       token_expires_at: 600_000,
     });
     const all = frameContext({ point: "run_panel", name: "argocd-prod", run, step: null, theme, session });
-    expect(all.gates).toEqual([{ id: "live", status: "pending", gate_state: "open" }]);
+    expect(all.gates).toEqual([
+      { id: "live", status: "pending", gate_state: "open" },
+      { id: "again", status: "failed", gate_state: "expired" },
+    ]);
     expect(all.step).toBeUndefined();
     // Nothing the page does not show: no inputs, no outputs, no notes.
     expect(JSON.stringify(step)).not.toContain("plugin_gate");
@@ -187,25 +208,94 @@ describe("the context a frame is sent", () => {
 });
 
 describe("a frame's session", () => {
-  it("is re-minted a minute before its token ends, never in the past", () => {
+  it("is re-minted a minute before its token ends, never sooner than the floor", () => {
     expect(remintDelay(600_000, 0)).toBe(540_000);
-    expect(remintDelay(30_000, 0)).toBe(0);
-    expect(remintDelay(0, 10_000)).toBe(0);
+    expect(remintDelay(30_000, 0)).toBe(REMINT_FLOOR_MS);
+    expect(remintDelay(0, 10_000)).toBe(REMINT_FLOOR_MS);
+    // A clock far ahead of the server's does not make it mint in a loop.
+    expect(remintDelay(600_000, 10_000_000)).toBe(REMINT_FLOOR_MS);
   });
 
-  it("reads a probe of a frame that never said it was ready", () => {
-    expect(probeVerdict(404)).toBe("error");
-    expect(probeVerdict(503)).toBe("off");
-    expect(probeVerdict(200)).toBe("error");
-    expect(probeVerdict(502)).toBe("error");
-    expect(probeVerdict(0)).toBe("error");
+  it("is reused only while more than a minute is left", () => {
+    expect(sessionUsable(600_000, 0)).toBe(true);
+    expect(sessionUsable(60_000, 0)).toBe(false);
+    expect(sessionUsable(30_000, 0)).toBe(false);
   });
 
-  it("is uninstalled once its gate names no installation state, else turned off", () => {
+  it("tries a failing re-mint again later each time, up to a cap, then stops", () => {
+    const waits: (number | null)[] = [];
+    for (let n = 1; n <= REMINT_MAX_FAILURES + 1; n++) waits.push(remintRetryDelay(n));
+    expect(waits[0]).toBe(REMINT_FLOOR_MS);
+    expect(waits[1]).toBe(2 * REMINT_FLOOR_MS);
+    for (let i = 1; i < REMINT_MAX_FAILURES; i++) expect(waits[i]!).toBeGreaterThanOrEqual(waits[i - 1]!);
+    for (const w of waits.slice(0, REMINT_MAX_FAILURES)) expect(w!).toBeLessThanOrEqual(REMINT_BACKOFF_CAP_MS);
+    expect(waits[REMINT_MAX_FAILURES]).toBeNull();
+  });
+
+  it("re-mints for a refused token at once, then at most once every 10 seconds", () => {
+    expect(refusedRemintDelay(null, 50_000)).toBe(0);
+    expect(refusedRemintDelay(50_000, 50_000)).toBe(10_000);
+    expect(refusedRemintDelay(50_000, 57_000)).toBe(3_000);
+    expect(refusedRemintDelay(50_000, 70_000)).toBe(0);
+  });
+
+  it("reads a refused mint", () => {
+    // No browser login session: dev-insecure auth, or a session that ended.
+    expect(mintRefusal(401, null)).toBe("signin");
+    expect(mintRefusal(403, null)).toBe("signin");
+    expect(mintRefusal(503, "plugin_held")).toBe("held");
+    expect(mintRefusal(503, "plugin_killed")).toBe("off");
+    // A 503 that names no reason, a limit, a server error or no answer may pass.
+    expect(mintRefusal(503, null)).toBe("retry");
+    expect(mintRefusal(429, null)).toBe("retry");
+    expect(mintRefusal(500, null)).toBe("retry");
+    expect(mintRefusal(0, null)).toBe("retry");
+    expect(mintRefusal(404, null)).toBe("error");
+    expect(mintRefusal(400, null)).toBe("error");
+  });
+
+  it("reads the code of a JSON refusal, and none from plain text", () => {
+    expect(errorCode('{"code":"plugin_held","message":"held"}')).toBe("plugin_held");
+    expect(errorCode("plugin installation is killed")).toBeNull();
+    expect(errorCode('{"code":7}')).toBeNull();
+    expect(errorCode("")).toBeNull();
+  });
+
+  it("is uninstalled once its gate names no installation state, off when killed, held when still enabled", () => {
     expect(goneState(null, true)).toBe("uninstalled");
     expect(goneState("killed", true)).toBe("off");
-    expect(goneState("enabled", true)).toBe("off");
+    expect(goneState("enabled", true)).toBe("held");
     expect(goneState(null, false)).toBe("off");
+  });
+});
+
+describe("the frame session cache", () => {
+  it("hands a session back only to the viewer who minted it", () => {
+    const c = new FrameSessionCache<string>();
+    c.set("ann", "r1|f", "ann-session");
+    expect(c.get("ann", "r1|f")).toBe("ann-session");
+    expect(c.get("bob", "r1|f")).toBeUndefined();
+    expect(c.get(null, "r1|f")).toBeUndefined();
+  });
+
+  it("forgets the last viewer's sessions when another viewer mints", () => {
+    const c = new FrameSessionCache<string>();
+    c.set("ann", "r1|f", "ann-session");
+    c.set("bob", "r1|g", "bob-session");
+    expect(c.get("ann", "r1|f")).toBeUndefined();
+    expect(c.get("bob", "r1|f")).toBeUndefined();
+    expect(c.size).toBe(1);
+  });
+
+  it("keeps nothing for a viewer who is not known, and forgets everything on clear", () => {
+    const c = new FrameSessionCache<string>();
+    c.set(null, "r1|f", "s");
+    c.set("", "r1|f", "s");
+    expect(c.size).toBe(0);
+    c.set("ann", "r1|f", "s");
+    c.clear();
+    expect(c.size).toBe(0);
+    expect(c.get("ann", "r1|f")).toBeUndefined();
   });
 });
 

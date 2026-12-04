@@ -2,7 +2,6 @@
 // Run page words them. Pure: the page and its tests agree.
 import { idSegments, type OriginLink } from "./dag-layout";
 import { shortHash } from "./libraries";
-import { isGateExpiry } from "./gates";
 
 /** One part of the origin line under the step pane's stamp. */
 export type OriginPart =
@@ -30,22 +29,35 @@ export function originParts(pipeline: string | null | undefined, s: { id: string
   return out;
 }
 
-/** Where a plugin gate's wait stands. */
-export type PluginGateState = "waiting" | "killed" | "released" | "expired" | "rejected";
+/** Where a plugin gate's wait stands, as the Run page words it. `killed`
+ *  is a waiting gate whose plugin an org admin turned off; `unknown` is a
+ *  state the server sent that this page does not know, or none. */
+export type PluginGateState = "waiting" | "killed" | "released" | "expired" | "rejected" | "cancelled" | "unknown";
 
 export type PluginGateLike = {
-  status: string;
-  plugin_gate?: { plugin_state?: string | null } | null;
-  gate_resolution?: { passed: boolean; reason?: string | null; by?: string | null } | null;
+  plugin_gate?: { plugin_state?: string | null; gate_state?: string | null } | null;
 };
 
+/** The server's state of the gate's latest wait (`plugin_gate.gate_state`)
+ *  in the page's words. The page never works the state out itself: the
+ *  server reads it from the same record that resolves the gate. */
 export function pluginGateState(s: PluginGateLike): PluginGateState {
-  const open = s.status === "pending" || s.status === "ready" || s.status === "waiting";
-  if (open) return s.plugin_gate?.plugin_state === "killed" ? "killed" : "waiting";
-  const r = s.gate_resolution;
-  if (r?.passed || s.status === "succeeded") return "released";
-  if (r && isGateExpiry(r.reason)) return "expired";
-  return "rejected";
+  const g = s.plugin_gate;
+  switch (g?.gate_state) {
+    case "not_reached":
+    case "open":
+      return g.plugin_state === "killed" ? "killed" : "waiting";
+    case "passed":
+      return "released";
+    case "failed":
+      return "rejected";
+    case "expired":
+      return "expired";
+    case "cancelled":
+      return "cancelled";
+    default:
+      return "unknown";
+  }
 }
 
 /** `m:ss`, or `h:mm:ss` from an hour, of a duration in ms (never negative). */

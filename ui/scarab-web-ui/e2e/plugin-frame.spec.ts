@@ -2,11 +2,13 @@
 // the gate step's pane, and a hostile page stays inside its sandbox.
 //
 // The frame pages and the headers they are served with come from
-// mock-frames/ (mock-frames/serve.ts), which copies the headers the server
-// sets on its plugin frame routes and the `frame-src` it sets on the app's
-// pages. This spec checks what a browser does under those headers and the
-// iframe's sandbox attributes; the server's own tests check that it sends
-// them. Every check is made from outside the frame: the requests the browser
+// mock-frames/ (mock-frames/serve.ts). Its CSP is read from
+// mock-frames/frame-csp.fixture.txt, the template the server's own tests
+// compare the server's CSP to, so this spec runs under the server's string.
+// The other headers and the `frame-src` on the app's pages are copied from
+// the server. This spec checks what a browser does under those headers and
+// the iframe's sandbox attributes; the server's own tests check that it
+// sends them. Every check is made from outside the frame: the requests the browser
 // made, the page's URL, the iframe's size and the links the page opened.
 import { test, expect, type Page } from "@playwright/test";
 
@@ -123,11 +125,24 @@ test("a hostile plugin page cannot reach Scarab, leave its frame, or open what i
   expect(errors).toEqual([]);
 });
 
+test("a plugin's page is embeddable only by the web UI", async ({ page }) => {
+  const csp: string[] = [];
+  page.on("response", (res) => {
+    if (new URL(res.url()).pathname.endsWith("/step.html")) csp.push(res.headers()["content-security-policy"] ?? "");
+  });
+  await page.goto(RUN);
+  await expect(page.frameLocator(".pspace iframe").getByText("Progressing")).toBeVisible();
+  const origin = new URL(page.url()).origin;
+  expect(csp[0]).toContain(`frame-ancestors ${origin};`);
+  expect(csp[0]).not.toContain("'self'");
+});
+
 test("a new token reaches the page before the old one ends, without reloading it", async ({ page }) => {
-  // The token ends 62 s after the mint, so the page mints again after 2 s.
+  // The token ends 65 s after the mint, so the page mints again after 5 s
+  // (a minute before the end, and never sooner than 5 s).
   await page.addInitScript(() => {
     if (window !== window.top) return;
-    (window as unknown as { __scarabMockFrame: unknown }).__scarabMockFrame = { expiresInMs: 62_000 };
+    (window as unknown as { __scarabMockFrame: unknown }).__scarabMockFrame = { expiresInMs: 65_000 };
   });
   const loads: string[] = [];
   const tokens: string[] = [];
@@ -141,7 +156,63 @@ test("a new token reaches the page before the old one ends, without reloading it
   await page.goto(RUN);
   await expect(page.frameLocator(".pspace iframe").getByText("Progressing")).toBeVisible();
   // The page's data calls move to the new token on the next context.
-  await expect.poll(() => tokens.at(-1), { timeout: 10_000 }).toBe("Bearer mock-token-2");
+  await expect.poll(() => tokens.at(-1), { timeout: 15_000 }).toBe("Bearer mock-token-2");
   expect(tokens[0]).toBe("Bearer mock-token-1");
   expect(loads).toHaveLength(1);
+});
+
+test("a refused token is replaced at once, without reloading the page", async ({ page }) => {
+  // The first token is one the data route refuses: the frame says so, and
+  // the page mints a new one and sends it in the next context.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    (window as unknown as { __scarabMockFrame: unknown }).__scarabMockFrame = { refuseFirstToken: true };
+  });
+  const loads: string[] = [];
+  const tokens: string[] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith("/step.html")) loads.push(req.url());
+    if (url.pathname.endsWith("/api/data") && req.method() === "GET") {
+      void req.headerValue("authorization").then((a) => a && tokens.push(a));
+    }
+  });
+  await page.goto(RUN);
+  await expect(page.frameLocator(".pspace iframe").getByText("Progressing")).toBeVisible({ timeout: 10_000 });
+  expect(tokens[0]).toBe("Bearer refused-token-1");
+  expect(tokens).toContain("Bearer mock-token-2");
+  expect(loads).toHaveLength(1);
+});
+
+for (const [name, refuse, text] of [
+  ["no browser login session", { status: 403 }, "Sign in to see this panel."],
+  ["a held plugin", { status: 503, code: "plugin_held" }, "Held: the plugin runtime is not running this plugin."],
+  ["a killed plugin", { status: 503, code: "plugin_killed" }, "Turned off: an org admin turned this plugin off."],
+] as const) {
+  test(`a mint refused for ${name} shows a plain line in the space`, async ({ page }) => {
+    await page.addInitScript((r) => {
+      if (window !== window.top) return;
+      (window as unknown as { __scarabMockFrame: unknown }).__scarabMockFrame = { refuse: r };
+    }, refuse);
+    await page.goto(RUN);
+    const space = page.getByRole("region", { name: "argocd-prod plugin" });
+    await expect(space).toContainText(text);
+    await expect(space.locator("iframe")).toHaveCount(0);
+    await expect(space).not.toContainText("loading…");
+  });
+}
+
+test("a page that never says it is ready shows the error after 15 seconds", async ({ page }) => {
+  // No such file: the frame loads the 404 answer, which speaks no bridge.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    (window as unknown as { __scarabMockFrame: unknown }).__scarabMockFrame = { entry: "missing.html" };
+  });
+  await page.goto(RUN);
+  const space = page.getByRole("region", { name: "argocd-prod plugin" });
+  await expect(space).toContainText("loading…");
+  // The clock starts once the space is on screen.
+  await space.scrollIntoViewIfNeeded();
+  await expect(space).toContainText("Could not load the plugin's page.", { timeout: 25_000 });
+  await expect(space.getByRole("button", { name: "Try again" })).toBeVisible();
 });

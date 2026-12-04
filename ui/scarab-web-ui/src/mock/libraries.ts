@@ -352,6 +352,21 @@ const yankRun: RunStatusDto = {
 function pluginRun(): RunStatusDto {
   const v = page().get("gate") ?? "wait";
   const reached = ago(6 * min - 19_000);
+  // `gate_state` is the server's word for the latest wait; the page shows it
+  // as sent.
+  const pluginGate = {
+    releaser: "plugin:argocd-prod",
+    installation: "argocd-prod",
+    gate: "wait-live",
+    plugin_state: v === "kill" ? "killed" : "enabled",
+    ...(v === "kill" ? { killed_by: "a.kim", killed_at: ago(3 * min) } : {}),
+    expires_after: 1800,
+    waiting_since: v === "exp" ? ago(31 * min) : reached,
+    expires_at: (v === "exp" ? ago(31 * min) : reached) + 1800 * 1000,
+    inputs: { app: "payments-api", image: "ghcr.io/acme/payments-api:1.8.2@sha256:9f2c41ab" } as never,
+    outputs: [{ name: "revision", type: "string", ...(v === "pass" ? { value: "4c1d9e2a7b30f68e5d1c" as never } : {}) }],
+    gate_state: v === "pass" ? "passed" : v === "exp" ? "expired" : "open",
+  };
   const gateStep = step({
     id: "live",
     gate: "plugin",
@@ -359,18 +374,7 @@ function pluginRun(): RunStatusDto {
     status: v === "pass" ? "succeeded" : v === "exp" ? "failed" : "pending",
     origin: [{ kind: "plugin", name: "argocd-prod/wait-live", content_hash: h("e40b7c19d2a6") }],
     attempt_list: [{ id: "a1", started_at: reached, finished_at: v === "pass" || v === "exp" ? reached + 40_000 : null, failed: v === "exp", outcome: v === "pass" ? "succeeded" : v === "exp" ? "failed" : "running", ...(v === "exp" ? { failure: "gate", failure_detail: "not released within 1800s of its needs finishing" } : {}) }],
-    plugin_gate: {
-      releaser: "plugin:argocd-prod",
-      installation: "argocd-prod",
-      gate: "wait-live",
-      plugin_state: v === "kill" ? "killed" : "enabled",
-      ...(v === "kill" ? { killed_by: "a.kim", killed_at: ago(3 * min) } : {}),
-      expires_after: 1800,
-      waiting_since: v === "exp" ? ago(31 * min) : reached,
-      expires_at: (v === "exp" ? ago(31 * min) : reached) + 1800 * 1000,
-      inputs: { app: "payments-api", image: "ghcr.io/acme/payments-api:1.8.2@sha256:9f2c41ab" } as never,
-      outputs: [{ name: "revision", type: "string", ...(v === "pass" ? { value: "4c1d9e2a7b30f68e5d1c" as never } : {}) }],
-    },
+    plugin_gate: pluginGate,
     ...(v === "pass"
       ? { gate_resolution: { passed: true, reason: "released by plugin:argocd-prod", at: ago(2 * min), attempt: "a1", by: "plugin:argocd-prod" } }
       : v === "exp"

@@ -1,57 +1,63 @@
 // A Plugin's own page, shown in a sandboxed frame on the Run page: where the
-// Run detail says one may show, and the call that mints the frame's URL.
-//
-// Written by hand until the generated client (schema.ts) carries these
-// types; the shapes follow the server's Run detail and mint answers.
+// Run detail says one may show, and the call that mints the frame's session.
+import type { components } from "./schema";
 import { csrfToken } from "./http";
 
-/** A place on the Run page where a Plugin's frame may show. */
-export type PluginFramePoint = "step_panel" | "run_panel";
+type S = components["schemas"];
 
 /** One frame the Run page may show: an enabled installation whose gate this
  *  Run has. `step` names the gate step for `step_panel`, and is echoed into
  *  the mint as given. `height` is the manifest's initial height in CSS
  *  pixels. */
-export type PluginFrameDto = {
-  installation_id: string;
-  installation_name: string;
-  point: PluginFramePoint;
-  step?: string | null;
-  height: number;
-};
+export type PluginFrameDto = S["PluginFrameDto"];
 
 /** `POST /v1/runs/{run}/plugin-frames`. */
-export type MintPluginFrameRequest = {
-  installation_id: string;
-  point: PluginFramePoint;
-  step?: string;
-};
+export type MintPluginFrameRequest = S["MintPluginFrameRequest"];
 
 /** The frame's page (no credential in it), the token its page sends on
  *  each data call, when that token stops answering (Unix ms), and the
  *  origins the frame may ask the page to open a link to. The token comes in
  *  the body only; the page hands it to the frame in `scarab:context`. */
-export type MintPluginFrameResponse = {
-  frame_url: string;
-  token: string;
-  expires_at: number;
-  link_origins: string[];
-};
+export type MintPluginFrameResponse = S["MintPluginFrameResponse"];
+
+/** The places on the Run page this page knows how to show a frame at. The
+ *  server may name others; a frame at one of them is not shown. */
+export type PluginFramePoint = "step_panel" | "run_panel";
 
 /** The frames a Run detail lists; none when the server sends no list. */
-export function pluginFramesOf(run: unknown): PluginFrameDto[] {
-  const frames = (run as { plugin_frames?: PluginFrameDto[] | null } | null)?.plugin_frames;
+export function pluginFramesOf(run: { plugin_frames?: PluginFrameDto[] | null } | null | undefined): PluginFrameDto[] {
+  const frames = run?.plugin_frames;
   return Array.isArray(frames) ? frames : [];
 }
 
-/** What a mint answered: the session, or the status it was refused with. */
+/** What a mint answered: the session, or the status it was refused with and
+ *  the `code` of its JSON body, if it had one. */
 export type MintResult =
   | { ok: true; frame: MintPluginFrameResponse }
-  | { ok: false; status: number; message: string };
+  | { ok: false; status: number; code: string | null; message: string };
+
+/** How long a mint may take before it counts as a network failure. */
+const MINT_TIMEOUT_MS = 15_000;
+
+/** The `code` of an error body such as `{"code":"plugin_held","message":…}`,
+ *  or `null` when the body is not one. */
+export function errorCode(text: string): string | null {
+  try {
+    const v = JSON.parse(text) as unknown;
+    if (v && typeof v === "object" && typeof (v as { code?: unknown }).code === "string") {
+      return (v as { code: string }).code;
+    }
+  } catch {
+    // Not JSON: a plain-text refusal.
+  }
+  return null;
+}
 
 /** Mint a frame session for `body` on Run `runId`. A refusal is returned,
  *  not thrown: the frame shows it in its own space. Only a browser session
- *  can mint, so this rides the session cookie and the CSRF header. */
+ *  can mint, so this rides the session cookie and the CSRF header. It uses
+ *  plain `fetch`, not the API client, so a 401 here shows in the frame's
+ *  space instead of switching the whole app to its sign-in screen. */
 export async function mintPluginFrame(runId: string, body: MintPluginFrameRequest): Promise<MintResult> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   const csrf = csrfToken();
@@ -62,30 +68,18 @@ export async function mintPluginFrame(runId: string, body: MintPluginFrameReques
       method: "POST",
       headers,
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(MINT_TIMEOUT_MS),
     });
   } catch {
-    return { ok: false, status: 0, message: "network error" };
+    return { ok: false, status: 0, code: null, message: "network error" };
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    return { ok: false, status: res.status, message: text };
+    return { ok: false, status: res.status, code: errorCode(text), message: text };
   }
   try {
     return { ok: true, frame: (await res.json()) as MintPluginFrameResponse };
   } catch {
-    return { ok: false, status: res.status, message: "unreadable answer" };
-  }
-}
-
-/** The status a frame's page answers now, read without credentials, so a
- *  frame that never said it was ready can be told apart: turned off, or
- *  broken. The page is static and needs no credential. `0` when the
- *  request failed. */
-export async function probePluginFrame(url: string): Promise<number> {
-  try {
-    const res = await fetch(url, { method: "HEAD", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
-    return res.status;
-  } catch {
-    return 0;
+    return { ok: false, status: res.status, code: null, message: "unreadable answer" };
   }
 }

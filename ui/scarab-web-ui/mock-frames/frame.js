@@ -1,7 +1,8 @@
 // A mock plugin page for `just ui mock`. It speaks the scarab-frame/1
 // bridge: says it is ready, takes the context (theme and data token), reads
-// its own data route with the token, reports its height, and asks the page
-// to open a link to its connection host.
+// its own data route with the token, reports its height, asks the page to
+// open a link to its connection host, and tells the page when its data route
+// refused the token.
 (function () {
   "use strict";
   var ctx = null;
@@ -58,7 +59,13 @@
   function load() {
     if (!ctx || ctx.point !== "step_panel") return;
     fetch("api/data", { headers: { Authorization: "Bearer " + ctx.token } })
-      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (r) {
+        // A refused token: ask the page for a new one, and wait for the
+        // context that carries it.
+        if (r.status === 401) send({ type: "scarab:token-refused" });
+        if (!r.ok) throw new Error(String(r.status));
+        return r.json();
+      })
       .then(function (d) { data = d; failed = false; render(); })
       .catch(function () { failed = true; render(); });
   }

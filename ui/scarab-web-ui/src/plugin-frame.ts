@@ -8,14 +8,16 @@
 //   frame → page   {type:"scarab:ready", v:1}
 //                  {type:"scarab:resize", v:1, height}
 //                  {type:"scarab:open-link", v:1, url}
+//                  {type:"scarab:token-refused", v:1}
 //   page → frame   {type:"scarab:context", v:1, context}
 //
 // The page sends what its viewer already sees on the page, and the token the
 // frame's own page sends on each call to its data route
 // (`Authorization: Bearer <token>`). Before the token ends the page mints
-// another and sends the context again; the frame is not reloaded.
+// another and sends the context again; the frame is not reloaded. When the
+// data route refuses the token (401), the frame sends `scarab:token-refused`
+// and the page mints a new one at once, at most once every 10 seconds.
 import type { PluginFramePoint } from "./api/pluginFrames";
-import { pluginGateState, type PluginGateLike } from "./run-origin";
 
 /** The bridge version every message carries. A message with another
  *  version is ignored. */
@@ -28,9 +30,10 @@ export const HEIGHT_RANGE: Record<PluginFramePoint, readonly [number, number]> =
 };
 
 /** `height` held to the range of `point`, rounded; `null` when it is not a
- *  finite number. */
-export function clampHeight(point: PluginFramePoint, height: unknown): number | null {
+ *  finite number, or `point` is not one this page knows. */
+export function clampHeight(point: string, height: unknown): number | null {
   if (typeof height !== "number" || !Number.isFinite(height)) return null;
+  if (point !== "step_panel" && point !== "run_panel") return null;
   const [lo, hi] = HEIGHT_RANGE[point];
   return Math.min(hi, Math.max(lo, Math.round(height)));
 }
@@ -39,7 +42,8 @@ export function clampHeight(point: PluginFramePoint, height: unknown): number | 
 export type FrameMessage =
   | { type: "scarab:ready" }
   | { type: "scarab:resize"; height: number }
-  | { type: "scarab:open-link"; url: string };
+  | { type: "scarab:open-link"; url: string }
+  | { type: "scarab:token-refused" };
 
 /** `data` as a bridge message, or `null` for anything else: another
  *  version, an unknown type, or a field of the wrong type. */
@@ -56,6 +60,8 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
         : null;
     case "scarab:open-link":
       return typeof m.url === "string" ? { type: "scarab:open-link", url: m.url } : null;
+    case "scarab:token-refused":
+      return { type: "scarab:token-refused" };
     default:
       return null;
   }
@@ -161,30 +167,24 @@ export function themeTokens(read: (name: string) => string): Record<string, stri
   return out;
 }
 
-/** Where a plugin gate stands, in the words a frame is told. */
-export type FrameGateState = "open" | "passed" | "failed" | "expired" | "not_reached";
+/** Where a plugin gate's latest wait stands, as the server says it
+ *  (`plugin_gate.gate_state` on the Run detail): `not_reached`, `open`,
+ *  `passed`, `failed`, `expired` or `cancelled`. The page passes the value on
+ *  as it came, a state it does not know included; `null` when the server
+ *  sent none. */
+export type FrameGateState = string | null;
 
 /** A gate step as the frame context needs it. */
-export type FrameStepLike = PluginGateLike & {
+export type FrameStepLike = {
   id: string;
   key?: string | null;
-  plugin_gate?: (PluginGateLike["plugin_gate"] & { waiting_since?: number | null; releaser?: string }) | null;
+  status: string;
+  plugin_gate?: { releaser?: string; gate_state?: string | null; plugin_state?: string | null } | null;
 };
 
-/** Where gate step `s` stands: `not_reached` while it waits for its needs,
- *  `open` while it waits for its plugin. */
+/** The server's word for where gate step `s` stands. */
 export function frameGateState(s: FrameStepLike): FrameGateState {
-  switch (pluginGateState(s)) {
-    case "waiting":
-    case "killed":
-      return s.plugin_gate?.waiting_since == null ? "not_reached" : "open";
-    case "released":
-      return "passed";
-    case "expired":
-      return "expired";
-    case "rejected":
-      return "failed";
-  }
+  return s.plugin_gate?.gate_state ?? null;
 }
 
 /** One step as a frame is told about it. */
@@ -192,7 +192,7 @@ export type FrameStepContext = { id: string; status: string; gate_state: FrameGa
 
 /** What the page tells a frame. */
 export type FrameContext = {
-  point: PluginFramePoint;
+  point: string;
   run: { id: string; status: string };
   /** `step_panel`: the gate step the frame sits under. */
   step?: FrameStepContext;
@@ -211,7 +211,7 @@ export function gatesOf<T extends FrameStepLike>(steps: readonly T[], name: stri
 
 /** The context for a frame of installation `name` at `point`. */
 export function frameContext(args: {
-  point: PluginFramePoint;
+  point: string;
   name: string;
   run: { id: string; status: string; steps: readonly FrameStepLike[] };
   step: FrameStepLike | null;
@@ -249,28 +249,113 @@ export function namesStep(step: string | null | undefined, s: { id: string; key?
 
 /** How long before its session ends the page re-mints a frame. */
 export const REMINT_LEAD_MS = 60_000;
+/** The shortest wait before any re-mint: a session that ends sooner than
+ *  the lead, or a clock that runs ahead of the server's, never makes the
+ *  page mint in a loop. */
+export const REMINT_FLOOR_MS = 5_000;
+/** The longest wait between two tries of a failing re-mint. */
+export const REMINT_BACKOFF_CAP_MS = 5 * 60_000;
+/** How many re-mints in a row may fail before the frame shows its error. */
+export const REMINT_MAX_FAILURES = 6;
+/** The shortest time between two re-mints a frame asks for with
+ *  `scarab:token-refused`. */
+export const REFUSED_REMINT_EVERY_MS = 10_000;
 
-/** Milliseconds from `now` until the frame whose session ends at
- *  `expiresAt` is re-minted: a minute before, and never in the past. */
-export function remintDelay(expiresAt: number, now: number): number {
-  return Math.max(0, expiresAt - REMINT_LEAD_MS - now);
+/** Is a session that ends at `expiresAt` still worth using at `now`: more
+ *  than the lead away from its end? */
+export function sessionUsable(expiresAt: number, now: number): boolean {
+  return expiresAt - REMINT_LEAD_MS > now;
 }
 
-/** Why a frame shows no page. */
-export type FrameDownState = "off" | "uninstalled";
+/** Milliseconds from `now` until the frame whose session ends at
+ *  `expiresAt` is re-minted: a minute before, and never sooner than the
+ *  floor. */
+export function remintDelay(expiresAt: number, now: number): number {
+  return Math.max(REMINT_FLOOR_MS, expiresAt - REMINT_LEAD_MS - now);
+}
 
-/** A frame the Run detail listed and no longer lists: its installation is
- *  turned off, unless its gate says it is gone. `pluginState` is the gate's
- *  `plugin_state` (`enabled`, `killed`, or absent once uninstalled). */
+/** The wait before trying again after `failures` re-mints in a row failed
+ *  (1 for the first): from the floor, doubling, up to the cap. `null` once
+ *  too many failed: the frame then shows its error. */
+export function remintRetryDelay(failures: number): number | null {
+  if (failures < 1) return REMINT_FLOOR_MS;
+  if (failures > REMINT_MAX_FAILURES) return null;
+  return Math.min(REMINT_BACKOFF_CAP_MS, REMINT_FLOOR_MS * 2 ** (failures - 1));
+}
+
+/** The wait before the re-mint a frame asked for with
+ *  `scarab:token-refused` at `now`, when its last such re-mint was at
+ *  `last` (`null`: never). At once, unless one ran in the last 10 seconds. */
+export function refusedRemintDelay(last: number | null, now: number): number {
+  if (last == null) return 0;
+  return Math.max(0, last + REFUSED_REMINT_EVERY_MS - now);
+}
+
+/** Why a frame shows no page:
+ *  - `off`: an org admin turned the plugin off;
+ *  - `held`: the plugin runtime holds the plugin and does not run it;
+ *  - `uninstalled`: the plugin is no longer installed in the org;
+ *  - `signin`: the viewer has no browser login session, so no frame can be
+ *    minted for them. */
+export type FrameDownState = "off" | "held" | "uninstalled" | "signin";
+
+/** A frame the Run detail listed and no longer lists. `pluginState` is its
+ *  gate's `plugin_state`: `killed` is turned off, absent once uninstalled.
+ *  An installation still `enabled` that shows no page is held by the plugin
+ *  runtime: an enabled installation's frame is listed unless it is held. */
 export function goneState(pluginState: string | null | undefined, hasGate: boolean): FrameDownState {
   if (hasGate && (pluginState == null || pluginState === "")) return "uninstalled";
+  if (hasGate && pluginState === "enabled") return "held";
   return "off";
 }
 
-/** The status a frame's page answered, when the frame never said it was
- *  ready: turned off on 503, else broken. */
-export function probeVerdict(status: number): "off" | "error" {
-  return status === 503 ? "off" : "error";
+/** What a refused mint means for the frame: a state it shows in place of
+ *  its page, or `retry` for a failure that may pass (a network error, a
+ *  limit, a server error), which a re-mint tries again. `status` is the
+ *  answer's HTTP status (`0` when the request failed); `code` is the `code`
+ *  of a JSON error body. */
+export function mintRefusal(status: number, code: string | null): FrameDownState | "retry" | "error" {
+  if (status === 401 || status === 403) return "signin";
+  if (status === 503) return code === "plugin_held" ? "held" : code === "plugin_killed" ? "off" : "retry";
+  if (status === 0 || status === 429 || status >= 500) return "retry";
+  return "error";
+}
+
+/** A frame's sessions, kept across remounts (switching steps or run tabs)
+ *  for the viewer who minted them. A session is read back only for the same
+ *  viewer; a session minted for one viewer is never handed to another, and
+ *  nothing is kept for a viewer who is not known. */
+export class FrameSessionCache<T> {
+  private owner: string | null = null;
+  private readonly entries = new Map<string, T>();
+
+  get(viewer: string | null | undefined, key: string): T | undefined {
+    if (!viewer || viewer !== this.owner) return undefined;
+    return this.entries.get(key);
+  }
+
+  set(viewer: string | null | undefined, key: string, value: T): void {
+    if (!viewer) return;
+    if (viewer !== this.owner) {
+      this.entries.clear();
+      this.owner = viewer;
+    }
+    this.entries.set(key, value);
+  }
+
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+
+  /** Forget every session: on sign-out, or when the session ends. */
+  clear(): void {
+    this.entries.clear();
+    this.owner = null;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
 }
 
 /** What the install and upgrade review say about a UI contribution. */

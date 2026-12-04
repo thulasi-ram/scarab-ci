@@ -5,37 +5,57 @@
 // scripts and nothing else: no same-origin, popups, forms, top navigation,
 // modals or downloads. It sends no referrer and is granted no browser feature.
 // The page and the frame talk only through the bridge in plugin-frame.ts.
-import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
-import {
-  type MintPluginFrameResponse,
-  type PluginFrameDto,
-  mintPluginFrame,
-  probePluginFrame,
-} from "../api/pluginFrames";
+import { Match, Show, Switch, createEffect, createMemo, createRoot, createSignal, on, onCleanup, onMount } from "solid-js";
+import { type MintPluginFrameResponse, type PluginFrameDto, mintPluginFrame } from "../api/pluginFrames";
+import { unauthenticated } from "../api/http";
+import { me } from "../session";
 import {
   type FrameDownState,
   type FrameStepLike,
+  FrameSessionCache,
   acceptFrameMessage,
   clampHeight,
   contextMessage,
   frameContext,
   frameKey,
   linkTarget,
+  mintRefusal,
+  refusedRemintDelay,
   remintDelay,
+  remintRetryDelay,
+  sessionUsable,
   themeTokens,
 } from "../plugin-frame";
 import { palette, theme } from "../theme";
 
-/** How long a frame has to say it is ready after its page loads. */
-const READY_TIMEOUT_MS = 10_000;
-/** How long to wait before trying a failed re-mint again. */
-const REMINT_RETRY_MS = 30_000;
+/** How long a frame on screen may take, from its mint to saying it is
+ *  ready, before it shows the error state. */
+const LOAD_TIMEOUT_MS = 15_000;
 
-/** Minted sessions, kept across remounts (switching steps or run tabs) and
- *  reused until a minute before their token ends. */
-const sessions = new Map<string, MintPluginFrameResponse>();
+/** Minted sessions, kept across remounts (switching steps or run tabs) for
+ *  the viewer who minted them, and reused until a minute before their token
+ *  ends. */
+const sessions = new FrameSessionCache<MintPluginFrameResponse>();
+/** When each frame last re-minted because it said its token was refused. */
+const refusedAt = new Map<string, number>();
 
-type Phase = "minting" | "loading" | "ready" | "error" | "off";
+// Signing out, or a session that ended, forgets every frame session.
+createRoot(() => {
+  createEffect(() => {
+    if (unauthenticated()) {
+      sessions.clear();
+      refusedAt.clear();
+    }
+  });
+});
+
+/** The signed-in viewer's id, or `null` while it is not known. */
+function viewer(): string | null {
+  if (unauthenticated()) return null;
+  return me.state === "ready" || me.state === "refreshing" ? (me()?.id ?? null) : null;
+}
+
+type Phase = "minting" | "loading" | "ready" | "error";
 
 export default function PluginSpace(props: {
   runId: string;
@@ -51,24 +71,44 @@ export default function PluginSpace(props: {
   // memo, so a poll that leaves the answer the same changes nothing.
   const gone = createMemo(() => props.gone);
   const [phase, setPhase] = createSignal<Phase>("minting");
+  // Why the frame shows no page, if a mint was refused for good.
+  const [refused, setRefused] = createSignal<FrameDownState | null>(null);
   const [session, setSession] = createSignal<MintPluginFrameResponse | null>(null);
   const [height, setHeight] = createSignal(clampHeight(props.frame.point, props.frame.height) ?? 80);
   const [loaded, setLoaded] = createSignal(false);
+  // Set once the space has been on screen: the iframe loads lazily, so the
+  // load timeout starts only then.
+  const [onScreen, setOnScreen] = createSignal(typeof IntersectionObserver === "undefined");
+  let section: HTMLElement | undefined;
   let iframe: HTMLIFrameElement | undefined;
-  let readyTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadTimer: ReturnType<typeof setTimeout> | undefined;
   let remintTimer: ReturnType<typeof setTimeout> | undefined;
+  let refusedTimer: ReturnType<typeof setTimeout> | undefined;
   let remintWhenVisible = false;
+  // Re-mints in a row that failed.
+  let failures = 0;
+  // Bumped by every fresh start: an answer to an older one is ignored.
+  let generation = 0;
   // Set on unmount: a mint still in flight then only fills the cache.
   let disposed = false;
 
+  const down = () => gone() ?? refused();
+
   const clearTimers = () => {
-    clearTimeout(readyTimer);
+    clearTimeout(loadTimer);
     clearTimeout(remintTimer);
-    readyTimer = remintTimer = undefined;
+    clearTimeout(refusedTimer);
+    loadTimer = remintTimer = refusedTimer = undefined;
     remintWhenVisible = false;
   };
 
-  const scheduleRemint = (s: MintPluginFrameResponse, delay = remintDelay(s.expires_at, Date.now())) => {
+  const mintBody = () => ({
+    installation_id: props.frame.installation_id,
+    point: props.frame.point,
+    ...(props.frame.step != null ? { step: props.frame.step } : {}),
+  });
+
+  const scheduleRemint = (delay: number) => {
     clearTimeout(remintTimer);
     remintTimer = setTimeout(() => {
       if (document.visibilityState === "visible") void mint(true);
@@ -76,44 +116,60 @@ export default function PluginSpace(props: {
     }, delay);
   };
 
+  /** Show `why` in place of the page, and stop. */
+  const stop = (why: FrameDownState) => {
+    clearTimers();
+    sessions.delete(cacheKey());
+    // No login session: no other frame's session works either.
+    if (why === "signin") sessions.clear();
+    setRefused(why);
+  };
+
   /** Mint a session. A re-mint keeps the page: the frame gets the new token
    *  in the next context. */
   const mint = async (again: boolean) => {
-    if (!again) setPhase("minting");
-    const body = {
-      installation_id: props.frame.installation_id,
-      point: props.frame.point,
-      ...(props.frame.step != null ? { step: props.frame.step } : {}),
-    };
+    const gen = again ? generation : ++generation;
+    if (!again) {
+      setRefused(null);
+      setPhase("minting");
+    }
     const key = cacheKey();
-    const res = await mintPluginFrame(props.runId, body);
-    if (res.ok) sessions.set(key, res.frame);
-    if (disposed || gone()) return;
+    const who = viewer();
+    const res = await mintPluginFrame(props.runId, mintBody());
+    if (res.ok && who != null && who === viewer()) sessions.set(who, key, res.frame);
+    if (disposed || gone() || gen !== generation) return;
     if (res.ok) {
+      failures = 0;
       setSession(res.frame);
       if (!again) setPhase("loading");
-      scheduleRemint(res.frame);
+      scheduleRemint(remintDelay(res.frame.expires_at, Date.now()));
       return;
     }
-    if (res.status === 503) {
-      setPhase("off");
+    const why = mintRefusal(res.status, res.code);
+    if (why !== "retry" && why !== "error") {
+      stop(why);
       return;
     }
-    const s = session();
-    if (again && s && s.expires_at > Date.now()) {
-      // The token still works for a while: try again before it ends.
-      scheduleRemint(s, Math.min(REMINT_RETRY_MS, Math.max(0, s.expires_at - Date.now())));
-      return;
+    if (again) {
+      // The frame keeps its page and its current token while this tries
+      // again: later each time, and not for ever.
+      failures += 1;
+      const wait = remintRetryDelay(failures);
+      if (wait != null) {
+        scheduleRemint(wait);
+        return;
+      }
     }
+    clearTimers();
     setPhase("error");
   };
 
   const start = () => {
-    const cached = sessions.get(cacheKey());
-    if (cached && remintDelay(cached.expires_at, Date.now()) > 0) {
+    const cached = sessions.get(viewer(), cacheKey());
+    if (cached && sessionUsable(cached.expires_at, Date.now())) {
       setSession(cached);
       setPhase("loading");
-      scheduleRemint(cached);
+      scheduleRemint(remintDelay(cached.expires_at, Date.now()));
     } else {
       void mint(false);
     }
@@ -162,22 +218,61 @@ export default function PluginSpace(props: {
   const onLoad = () => {
     setLoaded(true);
     post();
-    clearTimeout(readyTimer);
-    if (phase() === "ready") return;
-    readyTimer = setTimeout(async () => {
-      const s = session();
-      if (!s || phase() === "ready") return;
-      const status = await probePluginFrame(s.frame_url);
-      if (disposed || phase() === "ready") return;
-      setPhase(status === 503 ? "off" : "error");
-    }, READY_TIMEOUT_MS);
+  };
+
+  /** The frame on screen did not say it was ready in time. Ask the mint
+   *  why: a refusal names the reason (turned off, held, signed out); a
+   *  session means the page itself is broken. */
+  const loadTimedOut = async () => {
+    loadTimer = undefined;
+    if (phase() === "ready" || down()) return;
+    const gen = ++generation;
+    if (phase() === "minting" || !session()) {
+      clearTimers();
+      setPhase("error");
+      return;
+    }
+    const res = await mintPluginFrame(props.runId, mintBody());
+    if (disposed || gen !== generation || gone() || phase() === "ready") return;
+    const why = res.ok ? "error" : mintRefusal(res.status, res.code);
+    if (why !== "retry" && why !== "error") {
+      stop(why);
+      return;
+    }
+    clearTimers();
+    setPhase("error");
+  };
+
+  // The load timeout runs while the space is on screen and its page is not
+  // ready; it starts once, not again when the mint turns into the load.
+  const waiting = createMemo(() => onScreen() && !down() && (phase() === "minting" || phase() === "loading"));
+  createEffect(
+    on(waiting, (w) => {
+      clearTimeout(loadTimer);
+      loadTimer = w ? setTimeout(() => void loadTimedOut(), LOAD_TIMEOUT_MS) : undefined;
+    }),
+  );
+
+  /** The frame's data route refused its token: mint a new one at once, at
+   *  most once every 10 seconds per frame. The new token goes to the frame
+   *  in the next context. */
+  const onTokenRefused = () => {
+    if (refusedTimer !== undefined || !session() || down() || phase() === "error") return;
+    const key = cacheKey();
+    refusedTimer = setTimeout(
+      () => {
+        refusedTimer = undefined;
+        refusedAt.set(key, Date.now());
+        void mint(true);
+      },
+      refusedRemintDelay(refusedAt.get(key) ?? null, Date.now()),
+    );
   };
 
   const onMessage = (ev: MessageEvent) => {
     const m = acceptFrameMessage(ev, iframe?.contentWindow ?? null);
     if (!m) return;
     if (m.type === "scarab:ready") {
-      clearTimeout(readyTimer);
       setPhase("ready");
       post();
     } else if (m.type === "scarab:resize") {
@@ -186,6 +281,8 @@ export default function PluginSpace(props: {
     } else if (m.type === "scarab:open-link") {
       const target = linkTarget(m.url, session()?.link_origins ?? []);
       if (target) window.open(target, "_blank", "noopener,noreferrer");
+    } else if (m.type === "scarab:token-refused") {
+      onTokenRefused();
     }
   };
 
@@ -200,6 +297,7 @@ export default function PluginSpace(props: {
   const retry = async () => {
     clearTimers();
     sessions.delete(cacheKey());
+    failures = 0;
     setLoaded(false);
     // The error state removed the iframe; the new session mounts a new one.
     await mint(false);
@@ -208,6 +306,16 @@ export default function PluginSpace(props: {
   onMount(() => {
     window.addEventListener("message", onMessage);
     document.addEventListener("visibilitychange", onVisible);
+    if (typeof IntersectionObserver !== "undefined" && section) {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setOnScreen(true);
+          io.disconnect();
+        }
+      });
+      io.observe(section);
+      onCleanup(() => io.disconnect());
+    }
   });
   onCleanup(() => {
     disposed = true;
@@ -219,29 +327,25 @@ export default function PluginSpace(props: {
   // Start; stop when the Run detail stops listing the frame, and start
   // again if it lists it again.
   createEffect(
-    on(
-      gone,
-      (gone) => {
-        if (gone) {
-          clearTimers();
-          return;
-        }
-        const s = session();
-        if (!s) {
-          start();
-          return;
-        }
-        setLoaded(false);
-        setPhase("loading");
-        scheduleRemint(s);
-      },
-    ),
+    on(gone, (gone) => {
+      if (gone) {
+        clearTimers();
+        return;
+      }
+      const s = session();
+      if (!s || refused()) {
+        start();
+        return;
+      }
+      setLoaded(false);
+      setPhase("loading");
+      scheduleRemint(remintDelay(s.expires_at, Date.now()));
+    }),
   );
-
-  const down = () => gone() ?? (phase() === "off" ? "off" : null);
 
   return (
     <section
+      ref={section}
       class="pspace"
       classList={{ "pspace-run": props.frame.point === "run_panel" }}
       aria-label={`${props.frame.installation_name} plugin`}
@@ -258,6 +362,15 @@ export default function PluginSpace(props: {
         </Match>
         <Match when={down() === "off"}>
           <p class="pspace-msg">Turned off: an org admin turned this plugin off.</p>
+        </Match>
+        <Match when={down() === "held"}>
+          <p class="pspace-msg">
+            Held: the plugin runtime is not running this plugin. An org admin can see why in the org's plugin
+            settings.
+          </p>
+        </Match>
+        <Match when={down() === "signin"}>
+          <p class="pspace-msg">Sign in to see this panel.</p>
         </Match>
         <Match when={phase() === "error"}>
           <p class="pspace-msg">

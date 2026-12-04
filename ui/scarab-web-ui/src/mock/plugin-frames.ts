@@ -9,20 +9,30 @@
 //   /acme/edge-gateway/runs/<PLUGIN>?frames=none   none
 //
 // A Playwright spec can point the mint at another page, list other link
-// origins, or shorten the token's life by setting `window.__scarabMockFrame`
-// before the app boots: `{ entry, linkOrigins, expiresInMs }`.
+// origins, shorten the token's life, refuse the mint, or make the first
+// token one the frame's data route refuses, by setting
+// `window.__scarabMockFrame` before the app boots:
+// `{ entry, linkOrigins, expiresInMs, refuse: {status, code?}, refuseFirstToken }`.
 import type { PluginFrameDto } from "../api/pluginFrames";
 
 /** The mock's `argocd-prod` installation, the releaser of the plugin gate. */
 export const MOCK_FRAME_INSTALLATION = "5c3e8a1d07";
 const NAME = "argocd-prod";
 
-type MockFrameKnobs = { entry?: string; linkOrigins?: string[]; expiresInMs?: number };
+type MockFrameKnobs = {
+  entry?: string;
+  linkOrigins?: string[];
+  expiresInMs?: number;
+  /** Refuse every mint with this status, and `code` in a JSON body. */
+  refuse?: { status: number; code?: string };
+  /** Give out a first token the mock data route refuses (401). */
+  refuseFirstToken?: boolean;
+};
 const knobs = (): MockFrameKnobs =>
   (window as unknown as { __scarabMockFrame?: MockFrameKnobs }).__scarabMockFrame ?? {};
 
-/** The frames the plugin gate Run lists, by the page's `?frames=`. A held
- *  (killed) installation lists none, as the server does. */
+/** The frames the plugin gate Run lists, by the page's `?frames=`. A killed
+ *  installation lists none, as the server does. */
 export function mockPluginFrames(killed: boolean): PluginFrameDto[] {
   if (killed) return [];
   const which = new URLSearchParams(window.location.search).get("frames") ?? "step";
@@ -64,11 +74,16 @@ export function pluginFrameRoute(
     return new Response("no such installation in this org", { status: 404 });
   }
   const k = knobs();
+  if (k.refuse) {
+    const { status, code } = k.refuse;
+    return code ? json({ code, message: `refused: ${code}` }, { status }) : new Response("refused", { status });
+  }
   const entry = k.entry ?? (req.point === "run_panel" ? "run.html" : "step.html");
   minted += 1;
   return json({
     frame_url: `${window.location.origin}/v1/plugin-frames/${MOCK_FRAME_INSTALLATION}/${entry}`,
-    token: `mock-token-${minted}`,
+    // The mock data route (mock-frames/serve.ts) takes `mock-token-<n>` only.
+    token: k.refuseFirstToken && minted === 1 ? "refused-token-1" : `mock-token-${minted}`,
     expires_at: Date.now() + (k.expiresInMs ?? 10 * 60_000),
     link_origins: k.linkOrigins ?? ["https://argocd.acme.example"],
   });

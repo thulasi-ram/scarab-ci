@@ -1,0 +1,1 @@
+sandbox allow-scripts; default-src 'none'; script-src {base}; style-src {base} 'unsafe-inline'; img-src {base} data:; font-src {base}; connect-src {base}; frame-ancestors {ui}; base-uri 'none'; form-action 'none'
