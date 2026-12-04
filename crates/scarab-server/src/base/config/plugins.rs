@@ -46,6 +46,11 @@ pub struct PluginsConfig {
     /// `trusted_service` Plugin may run from, compared whole. Empty (the
     /// default): no Plugin with an endpoint can be installed.
     pub trusted_publishers: Vec<String>,
+    /// `SCARAB_PLUGIN_FRAME_ORIGIN`: the origin (`https://host[:port]`) a
+    /// Plugin's framed UI pages are served from. Every frame URL, the
+    /// frame's CSP and the web UI's `frame-src` are built from it. `None`
+    /// (the default): the web UI's own origin.
+    pub frame_origin: Option<String>,
 }
 
 impl PluginsConfig {
@@ -211,6 +216,15 @@ impl PluginsConfig {
                 publishers
             }
         };
+        let frame_origin = match set("SCARAB_PLUGIN_FRAME_ORIGIN") {
+            None => None,
+            Some(raw) => Some(bare_origin(&raw).ok_or_else(|| {
+                invalid(format!(
+                    "SCARAB_PLUGIN_FRAME_ORIGIN must be an origin, `http(s)://host[:port]` with \
+                     no path, query or credentials, got {raw:?}"
+                ))
+            })?),
+        };
         Ok(PluginsConfig {
             enabled,
             broker_addr,
@@ -223,6 +237,7 @@ impl PluginsConfig {
             dev_allow_tag,
             dev_tokens,
             trusted_publishers,
+            frame_origin,
         })
     }
 
@@ -240,8 +255,24 @@ impl PluginsConfig {
             dev_allow_tag: false,
             dev_tokens: Vec::new(),
             trusted_publishers: Vec::new(),
+            frame_origin: None,
         }
     }
+}
+
+/// `raw` as an origin (`scheme://host[:port]`, no trailing `/`), if it is
+/// an `http` or `https` URL with nothing but an origin: no credentials,
+/// path, query or fragment.
+fn bare_origin(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    let bare = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    bare.then(|| url.origin().ascii_serialization())
 }
 
 /// Whether the broker's address and the API's would bind the same socket.

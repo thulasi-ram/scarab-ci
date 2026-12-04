@@ -86,6 +86,12 @@ data:
   {{- with .Values.scarab.uiUrl }}
   SCARAB_UI_URL: {{ . | quote }}
   {{- end }}
+  {{- with .Values.scarab.clientIpHeader }}
+  SCARAB_CLIENT_IP_HEADER: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.scarab.trustedProxies }}
+  SCARAB_TRUSTED_PROXIES: {{ (kindIs "slice" .) | ternary (join "," .) (toString .) | quote }}
+  {{- end }}
   {{- with .Values.scarab.stepTimeoutSecs }}
   SCARAB_STEP_TIMEOUT_SECS: {{ . | quote }}
   {{- end }}
@@ -199,6 +205,9 @@ data:
   {{- end }}
   {{- with .Values.plugins.trustedPublishers }}
   SCARAB_PLUGIN_TRUSTED_PUBLISHERS: {{ join "," . | quote }}
+  {{- end }}
+  {{- with .Values.plugins.frameOrigin }}
+  SCARAB_PLUGIN_FRAME_ORIGIN: {{ . | quote }}
   {{- end }}
   {{- if or .Values.plugins.tolerations .Values.plugins.nodeSelector }}
   SCARAB_PLUGIN_PLACEMENT: {{ dict "tolerations" (.Values.plugins.tolerations | default list) "nodeSelector" (.Values.plugins.nodeSelector | default dict) | toJson | quote }}

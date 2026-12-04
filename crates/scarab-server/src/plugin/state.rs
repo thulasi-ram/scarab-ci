@@ -1,7 +1,8 @@
 //! What the Plugin handlers read: the installation registry and its policy,
-//! PluginApi's handles, the endpoint limits, the OAuth authorization
-//! server's records, and what installing reads a manifest and a gate
-//! release checks with. The state layer builds it from the server's state.
+//! PluginApi's handles, the endpoint limits, the framed UI's handle, the
+//! OAuth authorization server's records, and what installing reads a
+//! manifest and a gate release checks with. The state layer builds it from
+//! the server's state.
 
 use std::sync::Arc;
 
@@ -14,10 +15,13 @@ use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretProvider;
 
 use crate::auth::{AuthPorts, AuthState, AuthStores};
+use crate::base::config::ClientAddresses;
 use crate::base::library_fetch::AnonymousFetcher;
 use crate::govern::libraries::LibrarySources;
 use crate::plugin::endpoint::PluginEndpointLimits;
+use crate::plugin::frame::Frames;
 use crate::plugin::policy::PluginPolicy;
+use crate::plugin::upstream::PluginUpstream;
 
 /// The Plugin slice of the server's state.
 #[derive(Clone)]
@@ -34,7 +38,12 @@ pub(crate) struct PluginState {
     pub(crate) plugin_api_tokens: Option<Arc<dyn PluginTokenVerifier>>,
     pub(crate) delegated_calls: Option<Arc<dyn DelegatedCallStore>>,
     pub(crate) plugin_endpoint_limits: Arc<PluginEndpointLimits>,
-    pub(crate) plugin_endpoint_upstream_override: Option<String>,
+    /// What the frame routes' per-client limits count a request against.
+    pub(crate) client_addresses: ClientAddresses,
+    /// Where every installation's own HTTP server is reached.
+    pub(crate) upstream: PluginUpstream,
+    /// The framed UI's origins, sessions, checks and limits.
+    pub(crate) frames: Arc<Frames>,
     pub(crate) oauth: Option<Arc<dyn OAuthStore>>,
     pub(crate) oauth_refresh_key: Option<Arc<Vec<u8>>>,
     /// Where a manifest or a client document is read from.

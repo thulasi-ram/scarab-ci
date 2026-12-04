@@ -13,6 +13,14 @@ use sqlx::Row;
 // session.
 // ---------------------------------------------------------------------------
 
+/// The `principal` column of a `sessions` row.
+fn stored_principal(
+    row: &sqlx::postgres::PgRow,
+) -> Result<scarab_identity::Principal, scarab_identity::IdentityError> {
+    serde_json::from_value(row.get::<serde_json::Value, _>("principal"))
+        .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))
+}
+
 #[async_trait]
 impl scarab_identity::SessionStore for PostgresDb {
     async fn put(
@@ -51,22 +59,35 @@ impl scarab_identity::SessionStore for PostgresDb {
             "SELECT principal, csrf, expires_at, created_at, login_kind FROM sessions WHERE id = $1",
         )
         .bind(scarab_identity::session_id_hash(id))
-            .fetch_optional(self.pool())
-            .await
-            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
         let Some(row) = row else { return Ok(None) };
-        let principal: scarab_identity::Principal =
-            serde_json::from_value(row.get::<serde_json::Value, _>("principal"))
-                .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
         Ok(Some(scarab_identity::Session {
             id: id.to_string(),
-            principal,
+            principal: stored_principal(&row)?,
             csrf_hash: row.get::<String, _>("csrf"),
             expires_at: row.get::<i64, _>("expires_at"),
             created_at: row.get::<i64, _>("created_at"),
             login_kind: scarab_identity::LoginKind::from_stored(
                 &row.get::<String, _>("login_kind"),
             ),
+        }))
+    }
+
+    async fn binding_by_id_hash(
+        &self,
+        id_hash: &str,
+    ) -> Result<Option<scarab_identity::SessionBinding>, scarab_identity::IdentityError> {
+        let row = sqlx::query("SELECT principal, expires_at FROM sessions WHERE id = $1")
+            .bind(id_hash)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        let Some(row) = row else { return Ok(None) };
+        Ok(Some(scarab_identity::SessionBinding {
+            principal: stored_principal(&row)?,
+            expires_at: row.get::<i64, _>("expires_at"),
         }))
     }
 

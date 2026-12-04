@@ -121,6 +121,16 @@ impl Routes {
         self.add(Method::DELETE, path, op, axum::routing::delete(h))
     }
 
+    /// An OPTIONS route: a CORS preflight a route of the same path answers
+    /// itself.
+    fn options<H, T>(self, path: &'static str, op: &'static Op, h: H) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        self.add(Method::OPTIONS, path, op, axum::routing::options(h))
+    }
+
     /// The main API router: every route of the list.
     pub(crate) fn main_router() -> Router<AppState> {
         route_list(Self::new()).router
@@ -871,6 +881,24 @@ fn route_list(routes: Routes) -> Routes {
             &ops::SETTINGS_READ,
             crate::api::plugin::admin::get_plugin,
         )
+        // Framed plugin UI: the web UI mints a frame session; the frame's
+        // static files carry no credential, its data calls (`api/...`) the
+        // session's token as a Bearer, never a cookie.
+        .post(
+            "/v1/runs/{id}/plugin-frames",
+            &ops::PLUGIN_FRAME_MINT,
+            crate::api::plugin::frame::mint_plugin_frame,
+        )
+        .get(
+            "/v1/plugin-frames/{installation_id}/{*path}",
+            &ops::SERVER_READ,
+            crate::api::plugin::frame::plugin_frame,
+        )
+        .options(
+            "/v1/plugin-frames/{installation_id}/{*path}",
+            &ops::PLUGIN_FRAME_PREFLIGHT,
+            crate::api::plugin::frame::plugin_frame_preflight,
+        )
         // ADR-0086 §1: a plugin's endpoint, authenticated by the caller's
         // `oauth` token for it (`plugin_endpoint`).
         .post_limited(
@@ -938,6 +966,21 @@ fn route_list(routes: Routes) -> Routes {
             "/v1/orgs/{org}/plugins/{name}/connections/{slot}",
             &ops::PLUGIN_CONNECTION_DELETE,
             crate::api::plugin::admin::delete_plugin_connection,
+        )
+        .get(
+            "/v1/orgs/{org}/plugins/{name}/links",
+            &ops::SETTINGS_READ,
+            crate::api::plugin::admin::links::list_plugin_links,
+        )
+        .put(
+            "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+            &ops::PLUGIN_LINK_PUT,
+            crate::api::plugin::admin::links::put_plugin_link,
+        )
+        .delete(
+            "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+            &ops::PLUGIN_LINK_DELETE,
+            crate::api::plugin::admin::links::delete_plugin_link,
         )
         .get("/v1/connections", &ops::SETTINGS_READ, list_connections)
         .post(

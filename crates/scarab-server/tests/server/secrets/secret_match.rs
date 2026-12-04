@@ -287,6 +287,8 @@ async fn plugin(pg: &PostgresDb, secrets: &FakeSecrets, org: &str, id: &str, val
                 config_keys: vec![],
                 gates: Default::default(),
                 extensions: Vec::new(),
+                ui: Vec::new(),
+                links: Default::default(),
             },
             manifest_sha256: "0".repeat(64),
             source: None,

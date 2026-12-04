@@ -11,6 +11,7 @@
 // disagree the server wins.
 import { pinnedSourceError } from "./libraries";
 import { orgHref } from "./settings-nav";
+import { uiContributionLine } from "./plugin-frame";
 
 /** A PluginInstallation name: a DNS-1123 label, as the server checks it. */
 const DNS1123_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -162,7 +163,7 @@ const CAPABILITY: Record<string, string> = {
   report_deployments: "report deployments",
   subscribe_events: "subscribe to events",
   offer_actions: "offer actions",
-  contribute_ui: "contribute UI",
+  contribute_ui: "show its own pages on the Run page, sandboxed",
 };
 
 /** A gate input or output: `name: type`, `?` when a Pipeline may omit it. */
@@ -185,6 +186,12 @@ export type ManifestReview = {
   endpointOperations: string[];
   /** `trusted_service` when it registers an endpoint, else `null`. */
   trustTier: string | null;
+  /** Each page it shows on the Run page: where, which file, how tall at
+   *  first, and what that lets it do. */
+  ui: { point: string; entry: string; height: number; line: string }[];
+  /** Each link slot its pages may name: an org admin binds it to a base
+   *  URL after the install, and the page shows no link there until then. */
+  links: { name: string; description: string; prefill: string | null }[];
   installed: InstalledView[];
 };
 
@@ -208,6 +215,8 @@ export function manifestReview(fetched: {
     }[];
     endpoint_operations?: readonly string[];
     trust_tier?: string | null;
+    ui?: readonly { point: string; entry: string; height: number }[] | null;
+    links?: readonly { name: string; description: string; prefill_from_connection?: string | null }[] | null;
   };
   manifest_sha256: string;
   installed: readonly { name: string; image: string; manifest_sha256: string }[];
@@ -230,6 +239,12 @@ export function manifestReview(fetched: {
     })),
     endpointOperations: [...(m.endpoint_operations ?? [])],
     trustTier: m.trust_tier ?? null,
+    ui: (m.ui ?? []).map((u) => ({ point: u.point, entry: u.entry, height: u.height, line: uiContributionLine(u.point) })),
+    links: (m.links ?? []).map((l) => ({
+      name: l.name,
+      description: l.description,
+      prefill: l.prefill_from_connection ?? null,
+    })),
     installed: fetched.installed.map((i) => ({
       name: i.name,
       image: i.image,
@@ -382,17 +397,88 @@ const DIFF_GROUPS: [string, string][] = [
   ["read_rules", "Read rules"],
   ["gates", "Gates"],
   ["endpoint_operations", "Endpoint operations"],
+  ["ui", "UI"],
+  ["links", "Links"],
   ["config_keys", "Config keys"],
   ["image", "Named image"],
 ];
 
+/** How long a Run page already open may show a link slot's old base URL:
+ *  its frame session's 10 idle minutes, after which it mints again and gets
+ *  the slot's current one. */
+const OPEN_PAGES_CATCH_UP = "Run pages already open pick up the change within about 10 minutes.";
+
+/** The notice after an org admin set link slot `slot` to `baseUrl`. */
+export function linkSavedNotice(slot: string, baseUrl: string): string {
+  return `${slot} now opens under ${baseUrl}. ${OPEN_PAGES_CATCH_UP}`;
+}
+
+/** The notice after a clear of link slot `slot`: `removed` is false when
+ *  it had no base URL to clear (someone cleared it first), which counts as
+ *  cleared too. */
+export function linkClearedNotice(slot: string, removed: boolean): string {
+  return removed
+    ? `${slot} is cleared: the plugin's page shows no link there. ${OPEN_PAGES_CATCH_UP}`
+    : `${slot} was already cleared: the plugin's page shows no link there.`;
+}
+
+/** What a link slot's base-URL field becomes when the connection its form
+ *  starts from is read (or read again): that connection's base URL, while
+ *  the slot is not set and the admin has not typed in the field; `null`
+ *  (keep what it holds) otherwise. */
+export function linkFieldRefill(s: { bound: boolean; touched: boolean; prefill: string | null }): string | null {
+  return !s.bound && !s.touched && s.prefill ? s.prefill : null;
+}
+
+/** A link slot both manifests declare whose description or prefill
+ *  connection changed, as the server sends it. */
+export type LinkSlotChange = {
+  name: string;
+  old_description: string;
+  new_description: string;
+  old_prefill_from_connection?: string | null;
+  new_prefill_from_connection?: string | null;
+};
+
+/** What the upgrade dialog says about a kept link slot that changed: its
+ *  old and new description, and the connection its form starts from before
+ *  and after. Its base URL is kept. */
+export function linkSlotChangeLine(c: LinkSlotChange): string {
+  const parts: string[] = [];
+  if (c.old_description !== c.new_description) {
+    parts.push(`its description was "${c.old_description}", now "${c.new_description}"`);
+  }
+  const was = c.old_prefill_from_connection ?? null;
+  const now = c.new_prefill_from_connection ?? null;
+  if (was !== now) {
+    parts.push(`the connection its form starts from was ${was ?? "none"}, now ${now ?? "none"}`);
+  }
+  return `${c.name}: ${parts.length ? `${parts.join("; ")}. ` : ""}Its base URL is kept.`;
+}
+
 /** The upgrade's diff as the dialog lists it: every group that has
- *  anything, in a fixed order. */
-export function upgradeDiffView(diff: Record<string, DiffGroup>): DiffGroupView[] {
+ *  anything, in a fixed order. A UI contribution, which the server names by
+ *  its point, also says what it lets the plugin do. A removed link slot
+ *  says that its base URL is cleared; a kept one that changed
+ *  (`links_changed`) gives its old and new description. */
+export function upgradeDiffView(diff: {
+  [key: string]: DiffGroup | readonly LinkSlotChange[] | undefined;
+  links_changed?: readonly LinkSlotChange[];
+}): DiffGroupView[] {
+  const changedLinks = diff.links_changed ?? [];
   return DIFF_GROUPS.flatMap(([key, title]) => {
     const g = diff[key];
-    if (!g || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
-    return [{ key, title, added: [...g.added], removed: [...g.removed], unchanged: [...g.unchanged] }];
+    if (!g || !("added" in g) || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
+    const say = key === "ui" ? (p: string) => `${p}: ${uiContributionLine(p)}` : (x: string) => x;
+    const removed = key === "links" ? (x: string) => `${x}: its base URL is cleared` : say;
+    const kept =
+      key === "links"
+        ? (x: string) => {
+            const c = changedLinks.find((l) => l.name === x);
+            return c ? linkSlotChangeLine(c) : x;
+          }
+        : say;
+    return [{ key, title, added: g.added.map(say), removed: g.removed.map(removed), unchanged: g.unchanged.map(kept) }];
   });
 }
 

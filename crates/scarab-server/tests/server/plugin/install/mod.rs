@@ -434,7 +434,6 @@ async fn a_manifest_asking_for_a_capability_not_admitted_is_refused_at_fetch_and
         "report_deployments",
         "subscribe_events",
         "offer_actions",
-        "contribute_ui",
     ] {
         let mut m: Value = serde_json::from_str(ARGOCD_MANIFEST).unwrap();
         m["capabilities"]
@@ -467,6 +466,40 @@ async fn a_manifest_asking_for_a_capability_not_admitted_is_refused_at_fetch_and
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{capability}: {body}");
+    }
+
+    // `contribute_ui` is admitted with the pages it shows, and refused,
+    // naming it, without one.
+    for (ui, admitted) in [
+        (None, false),
+        (
+            Some(json!([{ "point": "step_panel", "entry": "step.html", "height": 300 }])),
+            true,
+        ),
+    ] {
+        let mut m: Value = serde_json::from_str(ARGOCD_MANIFEST).unwrap();
+        m["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("contribute_ui"));
+        if let Some(ui) = ui {
+            m["ui"] = ui;
+        }
+        let source = format!(
+            "github.com/someone-else/plugins//ui-{admitted}.json@{}",
+            "c".repeat(40)
+        );
+        fetcher.serve(&source, &m.to_string());
+        let (status, body) = fetch(&apps.public, "acme", &source).await;
+        if admitted {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["manifest"]["ui"][0]["point"], "step_panel", "{body}");
+            assert_eq!(body["manifest"]["trust_tier"], Value::Null, "{body}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(body.to_string().contains("cannot be installed"), "{body}");
+            assert!(body.to_string().contains("contribute_ui"), "{body}");
+        }
     }
 
     let mut m: Value = serde_json::from_str(ARGOCD_MANIFEST).unwrap();

@@ -63,7 +63,8 @@ mod oauth;
 /// `OrgEnvironmentStore` (ADR-0071): the org-level Environment.
 mod org_environments;
 /// `PluginStore` (ADR-0072): PluginInstallations, the kill switch, their
-/// PluginConnections and the broker journal.
+/// PluginConnections and the broker journal; and `PluginFrameSessionStore`,
+/// the sessions a browser shows a Plugin's UI page in a frame with.
 mod plugins;
 /// `PolicyStore` (ADR-0075): Policies, their versions, and PolicyDecisions.
 mod policies;

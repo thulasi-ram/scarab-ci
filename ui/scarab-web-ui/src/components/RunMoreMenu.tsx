@@ -1,7 +1,7 @@
 // The run header's ⋯ menu: New run with these inputs (the run form for this
 // run's pipeline, filled in with this run's inputs) and Keep workspace
 // snapshots (pin or unpin this run's snapshots past the retention window). The
-// run ID is copied from the crumb line above the title. Keyboard reachable:
+// run ID is copied from its fact in the header. Keyboard reachable:
 // Enter or Space opens it on its first enabled item, the arrow keys move
 // between enabled items, Escape closes and returns focus to the button.
 import { createSignal, onCleanup, onMount, Show } from "solid-js";

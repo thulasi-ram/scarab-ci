@@ -18,6 +18,60 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-04
+
+### Breaking changes
+
+- **Finish the upgrade before you install a plugin with a page.** An older server cannot read an
+  installation whose manifest has a `ui` list: during a rolling upgrade, an old replica's reads of
+  that org's plugins fail with a store error, and so do its checks of the gates that plugin
+  releases. The chart's default `strategy: Recreate` stops
+  every old replica first; with `RollingUpdate`, finish the rollout before you install or upgrade
+  to a plugin with `ui`. Migration 0121 runs on start and adds the frame sessions table. Its
+  revert (`rollback/0121_revert.sql`) refuses while any installation, or any entry of an
+  installation's version history, has a `ui` list: uninstall those plugins first, which deletes
+  their history. An older server cannot read a manifest with `links` either: finish the rolling
+  upgrade before you install or upgrade to a plugin whose manifest has `links`. Migration 0122
+  adds the table of link slot base URLs. To roll the binary back, run its revert
+  (`rollback/0122_revert.sql`) first; it refuses the same way while any manifest, current or in
+  the history, has `links`. Run it before 0121's.
+
+### Features
+
+- **A plugin can show its own page on the Run page.** A plugin whose manifest lists `ui` pages
+  shows them in a sandboxed frame below the step it releases a gate for (`step_panel`) or below
+  the step graph (`run_panel`), and only on Runs that use it. The frame gets a short-lived token
+  for the plugin's data calls and cannot act as the viewer or read Scarab. Installing one asks an
+  org admin, as any plugin does. The page opens links only through the link slots its manifest
+  declares (`links`), and only right after the viewer clicks in it: it names a slot and a path,
+  and an org admin sets each slot's base URL on the plugin's settings page. See
+  [Plugin UI (framed)](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/).
+- **Count plugin frame requests per viewer behind a proxy.** Set `scarab.clientIpHeader`
+  (`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, such as
+  `X-Real-IP` from ingress-nginx or `X-Forwarded-For`, and `scarab.trustedProxies`
+  (`SCARAB_TRUSTED_PROXIES`) to the CIDR ranges your ingress controller connects from. On a
+  connection from those ranges the frame routes' per-address limits count the last entry of that
+  header, with a port and IPv6 brackets removed, and the connection's address when it is missing
+  or is not an IP address; any other connection counts as its own address. List the ingress
+  controller's range only: a range that also holds step Pods lets a step write the header and
+  choose its own address. Unset, the default, the limits count the connection's address, so every
+  viewer behind a proxy shares one count. A data call with a live frame session counts against
+  its session and installation only, never its address. Only name a header your proxy overwrites
+  or appends to; `Forwarded:` is not read. A value that is not a header name, or a header without
+  trusted proxies, stops the server from starting. See
+  [Limits and refusals](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/#limits-and-refusals).
+
+### Enhancement
+
+- **The dashboard's "Waiting on you" rows read as lines from one left edge**: the repository and
+  the Run's number, then the pipeline and the title, then the gates. The "approve" pill left the
+  rows; rejected and expired gates use the same lines.
+- **The Run page's header reads repository, number, pipeline, then title**, each on its own line,
+  with the status and actions on the first line. Trigger, commit, author, Environment, start,
+  duration and the Run's ID sit in one row of labelled facts. Waiting gates and the Policies line
+  share one card, and a Run with neither has no empty space for them. On a phone the pipeline
+  now shows and long names wrap.
+
 ## [0.12.0] - 2026-12-04
 
 ### Breaking changes
@@ -3493,7 +3547,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.3...v0.12.0
 [0.11.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.1...v0.11.2

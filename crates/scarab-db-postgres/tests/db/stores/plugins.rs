@@ -16,8 +16,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     ConnectionSlot, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
     DelegatedCallerHandle, InstallationState, PluginCapability, PluginConnection,
-    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, PluginStorage, PluginStore,
-    PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus,
+    PluginConnectionAuthScheme, PluginInstallation, PluginLinkBinding, PluginManifest,
+    PluginStorage, PluginStore, PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -47,6 +47,8 @@ fn manifest() -> PluginManifest {
         config_keys: vec![],
         gates: Default::default(),
         extensions: Vec::new(),
+        ui: Vec::new(),
+        links: Default::default(),
     }
 }
 
@@ -768,3 +770,394 @@ async fn the_0112_revert_refuses_while_an_endpoint_plugin_is_installed() {
 }
 
 const REVERT_0112: &str = include_str!("../../../rollback/0112_revert.sql");
+
+fn frame_session(installation_id: &str, created_at: i64) -> scarab_plugin::PluginFrameSession {
+    scarab_plugin::PluginFrameSession {
+        installation_id: installation_id.into(),
+        org: "acme".into(),
+        run_id: "r1".into(),
+        step: Some("deploy".into()),
+        point: scarab_plugin::UiExtensionPoint::StepPanel,
+        principal: "amy".into(),
+        browser_session: "b".repeat(64),
+        created_at,
+        last_used_at: created_at,
+        expires_at: created_at + scarab_plugin::FRAME_SESSION_MAX_LIFETIME_MS,
+    }
+}
+
+/// A frame session reads back as stored, slides on use while live and not
+/// after, and goes with the sweep once idle or past its lifetime, and with
+/// its installation's uninstall.
+#[tokio::test]
+async fn a_frame_session_slides_on_use_and_is_swept_once_idle() {
+    use scarab_plugin::{PluginFrameSessionStore, FRAME_SESSION_IDLE_MS};
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let s = frame_session("0000000001", 1_000);
+    assert!(db.put_frame_session(&s, "t1", 8).await.unwrap());
+    assert!(db
+        .put_frame_session(&frame_session("0000000002", 1_000), "t2", 8)
+        .await
+        .unwrap());
+    assert_eq!(db.frame_session("t1").await.unwrap(), Some(s.clone()));
+    assert_eq!(db.frame_session("nope").await.unwrap(), None);
+
+    let used = 1_000 + FRAME_SESSION_IDLE_MS - 1;
+    assert!(db.touch_frame_session("t1", used).await.unwrap());
+    assert_eq!(
+        db.frame_session("t1").await.unwrap().unwrap().last_used_at,
+        used
+    );
+    // t2 went idle: a use no longer revives it, and the sweep takes it.
+    assert!(!db
+        .touch_frame_session("t2", 1_000 + FRAME_SESSION_IDLE_MS)
+        .await
+        .unwrap());
+    assert_eq!(
+        db.delete_expired_frame_sessions(1_000 + FRAME_SESSION_IDLE_MS)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.frame_session("t2").await.unwrap(), None);
+    assert!(db.frame_session("t1").await.unwrap().is_some());
+
+    assert_eq!(
+        db.delete_installation_frame_sessions("0000000001")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.frame_session("t1").await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// One login session holds at most `max_live` live frame sessions of one
+/// installation: a mint past it stores nothing, another installation and
+/// another login session are counted apart, and one that went idle leaves
+/// room again.
+#[tokio::test]
+async fn a_login_session_holds_a_bounded_number_of_live_frame_sessions_per_installation() {
+    use scarab_plugin::{PluginFrameSessionStore, FRAME_SESSION_IDLE_MS};
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    for n in 0..3 {
+        assert!(db
+            .put_frame_session(&frame_session("0000000001", 1_000), &format!("t{n}"), 3)
+            .await
+            .unwrap());
+    }
+    assert!(!db
+        .put_frame_session(&frame_session("0000000001", 1_000), "t3", 3)
+        .await
+        .unwrap());
+    assert_eq!(db.frame_session("t3").await.unwrap(), None);
+    // Another login session is counted apart.
+    let other = scarab_plugin::PluginFrameSession {
+        browser_session: "c".repeat(64),
+        ..frame_session("0000000001", 1_000)
+    };
+    assert!(db.put_frame_session(&other, "t4", 3).await.unwrap());
+    // Another installation of the same login session is counted apart.
+    assert!(db
+        .put_frame_session(&frame_session("0000000002", 1_000), "t6", 3)
+        .await
+        .unwrap());
+    // Idle sessions do not count.
+    let later = 1_000 + FRAME_SESSION_IDLE_MS;
+    assert!(db
+        .put_frame_session(&frame_session("0000000001", later), "t5", 3)
+        .await
+        .unwrap());
+    tdb.cleanup().await;
+}
+
+/// The 0121 revert refuses while an installation's manifest, or a manifest
+/// of its upgrade history, has `ui` (a server before it could not read
+/// either), then drops the table once none does, and runs twice.
+#[tokio::test]
+async fn the_0121_revert_refuses_while_a_plugin_declares_ui() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let mut framed = installation("acme", "rollouts", "0000000001");
+    framed
+        .manifest
+        .capabilities
+        .push(PluginCapability::ContributeUi);
+    framed.manifest.ui = vec![scarab_plugin::PluginUiContribution {
+        point: scarab_plugin::UiExtensionPoint::StepPanel,
+        tier: scarab_plugin::PluginUiTrustTier::Framed,
+        entry: "step.html".into(),
+        height: 300,
+    }];
+    db.install(&framed).await.unwrap();
+    let table = || {
+        let pool = tdb.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT to_regclass('plugin_frame_sessions')::text",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let mut conn = tdb.pool.acquire().await.unwrap();
+    let refused = sqlx::raw_sql(REVERT_0121).execute(&mut *conn).await;
+    let err = refused.expect_err("the revert must refuse while a plugin declares ui");
+    assert!(
+        err.to_string()
+            .contains("uninstall it before reverting 0121"),
+        "{err}"
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    assert!(table().await.is_some());
+
+    // An upgrade history row with `ui` refuses it too.
+    let manifest_with_ui: serde_json::Value =
+        sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = '0000000001'")
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE plugin_installations SET manifest = manifest - 'ui'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plugin_installation_versions
+             (installation_id, image, manifest, manifest_sha256, approved_by, approved_at,
+              replaced_by, replaced_at)
+         VALUES ('0000000001', 'img', $1, $2, 'ada', 1, 'ada', 2)",
+    )
+    .bind(&manifest_with_ui)
+    .bind("0".repeat(64))
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    let mut conn = tdb.pool.acquire().await.unwrap();
+    let err = sqlx::raw_sql(REVERT_0121)
+        .execute(&mut *conn)
+        .await
+        .expect_err("the revert must refuse while a past manifest declares ui");
+    assert!(
+        err.to_string()
+            .contains("uninstall it before reverting 0121"),
+        "{err}"
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    assert!(table().await.is_some());
+    sqlx::query("DELETE FROM plugin_installation_versions WHERE installation_id = '0000000001'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(REVERT_0121).execute(&tdb.pool).await.unwrap();
+    sqlx::raw_sql(REVERT_0121)
+        .execute(&tdb.pool)
+        .await
+        .expect("the revert runs twice");
+    assert_eq!(table().await, None);
+    tdb.cleanup().await;
+}
+
+const REVERT_0121: &str = include_str!("../../../rollback/0121_revert.sql");
+
+/// `installation(org, name, id)` with a page and one link slot,
+/// `dashboard`.
+fn linked_installation(org: &str, name: &str, id: &str) -> PluginInstallation {
+    let mut linked = installation(org, name, id);
+    linked
+        .manifest
+        .capabilities
+        .push(PluginCapability::ContributeUi);
+    linked.manifest.ui = vec![scarab_plugin::PluginUiContribution {
+        point: scarab_plugin::UiExtensionPoint::StepPanel,
+        tier: scarab_plugin::PluginUiTrustTier::Framed,
+        entry: "step.html".into(),
+        height: 300,
+    }];
+    linked.manifest.links.insert(
+        "dashboard".into(),
+        scarab_plugin::LinkSlot {
+            description: "The rollout".into(),
+            prefill_from_connection: None,
+        },
+    );
+    linked
+}
+
+fn link_binding(installation_id: &str, slot: &str, base_url: &str) -> PluginLinkBinding {
+    PluginLinkBinding {
+        installation_id: installation_id.into(),
+        slot: slot.into(),
+        base_url: base_url.into(),
+        updated_by: "ada".into(),
+        updated_at: 1,
+    }
+}
+
+/// A link binding is stored only for a slot the installation's manifest
+/// declares, read under the installation's lock: an undeclared slot and a
+/// missing installation store nothing (`NotFound`), and an empty slot or a
+/// base URL that is not http(s) is `Invalid`. A clear removes a row whether
+/// or not its slot is still declared.
+#[tokio::test]
+async fn a_link_binding_is_stored_only_for_a_declared_slot() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&linked_installation("acme", "rollouts", "0000000001"))
+        .await
+        .unwrap();
+    let id = "0000000001";
+    db.put_link_binding(&link_binding(id, "dashboard", "https://argo.example"))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.link_bindings(id).await.unwrap(),
+        vec![link_binding(id, "dashboard", "https://argo.example")]
+    );
+
+    for (binding, why) in [
+        (
+            link_binding(id, "logs", "https://argo.example"),
+            "undeclared slot",
+        ),
+        (
+            link_binding("0000000009", "dashboard", "https://argo.example"),
+            "no such installation",
+        ),
+    ] {
+        let got = db.put_link_binding(&binding).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::NotFound)),
+            "{why}: {got:?}"
+        );
+    }
+    for (binding, why) in [
+        (link_binding(id, "", "https://argo.example"), "empty slot"),
+        (link_binding(id, "dashboard", "ftp://argo.example"), "ftp"),
+        (link_binding(id, "dashboard", "argo.example"), "no scheme"),
+    ] {
+        let got = db.put_link_binding(&binding).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::Invalid(_))),
+            "{why}: {got:?}"
+        );
+    }
+    assert_eq!(db.link_bindings(id).await.unwrap().len(), 1);
+
+    // A manifest without `links` declares no slot.
+    db.install(&installation("acme", "plain", "0000000002"))
+        .await
+        .unwrap();
+    let got = db
+        .put_link_binding(&link_binding(
+            "0000000002",
+            "dashboard",
+            "https://argo.example",
+        ))
+        .await;
+    assert!(matches!(got, Err(PluginStoreError::NotFound)), "{got:?}");
+
+    // A row whose slot is no longer declared is still cleared.
+    sqlx::query(
+        "INSERT INTO plugin_link_bindings (installation_id, slot, base_url, updated_by, updated_at)
+         VALUES ($1, 'logs', 'https://logs.example', 'ada', 1)",
+    )
+    .bind(id)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        db.delete_link_binding(id, "logs").await.unwrap(),
+        Some(link_binding(id, "logs", "https://logs.example"))
+    );
+    assert_eq!(db.delete_link_binding(id, "logs").await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// The 0122 revert refuses while an installation's manifest, or a manifest
+/// of its upgrade history, has `links` (a server before it could not read
+/// either), then drops the bindings table once none does, and runs twice.
+#[tokio::test]
+async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&linked_installation("acme", "rollouts", "0000000001"))
+        .await
+        .unwrap();
+    let table = || {
+        let pool = tdb.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT to_regclass('plugin_link_bindings')::text",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let refuses = |why: &'static str| {
+        let pool = tdb.pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            let err = sqlx::raw_sql(REVERT_0122)
+                .execute(&mut *conn)
+                .await
+                .expect_err(why);
+            assert!(
+                err.to_string()
+                    .contains("uninstall it before reverting 0122"),
+                "{why}: {err}"
+            );
+            sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+        }
+    };
+    refuses("the revert must refuse while a plugin declares links").await;
+    assert!(table().await.is_some());
+
+    // An upgrade history row with `links` refuses it too.
+    let manifest_with_links: serde_json::Value =
+        sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = '0000000001'")
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE plugin_installations SET manifest = manifest - 'links'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plugin_installation_versions
+             (installation_id, image, manifest, manifest_sha256, approved_by, approved_at,
+              replaced_by, replaced_at)
+         VALUES ('0000000001', 'img', $1, $2, 'ada', 1, 'ada', 2)",
+    )
+    .bind(&manifest_with_links)
+    .bind("0".repeat(64))
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    refuses("the revert must refuse while a past manifest declares links").await;
+    assert!(table().await.is_some());
+
+    sqlx::query("DELETE FROM plugin_installation_versions WHERE installation_id = '0000000001'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(REVERT_0122).execute(&tdb.pool).await.unwrap();
+    sqlx::raw_sql(REVERT_0122)
+        .execute(&tdb.pool)
+        .await
+        .expect("the revert runs twice");
+    assert_eq!(table().await, None);
+    tdb.cleanup().await;
+}
+
+const REVERT_0122: &str = include_str!("../../../rollback/0122_revert.sql");

@@ -22,10 +22,13 @@
 //                                                deploy-helm at the ref and
 //                                                commit installed
 //   /acme/edge-gateway/runs/<PLUGIN>?gate=pass | exp | kill
+//                                                (`&frames=` picks its plugin
+//                                                frames: plugin-frames.ts)
 //   /acme/orders-api/run                         the compile errors (pick release)
 //   /acme/orders-api?status=refused              refused rows
 import type { components } from "../api/schema";
 import { mockStepId, mockStepKey } from "./step-keys";
+import { mockPluginFrames, pluginFrameRoute } from "./plugin-frames";
 
 type S = components["schemas"];
 type RunStatusDto = S["RunStatusResponse"];
@@ -349,12 +352,16 @@ const yankRun: RunStatusDto = {
 function pluginRun(): RunStatusDto {
   const v = page().get("gate") ?? "wait";
   const reached = ago(6 * min - 19_000);
+  // The server's word for where the gate's current wait stands; the page
+  // shows it as sent.
+  const gateState = { gate_state: (v === "pass" ? "passed" : v === "exp" ? "expired" : "open") as components["schemas"]["GateStateDto"] };
   const gateStep = step({
     id: "live",
     gate: "plugin",
     needs: ["bump"],
     status: v === "pass" ? "succeeded" : v === "exp" ? "failed" : "pending",
     origin: [{ kind: "plugin", name: "argocd-prod/wait-live", content_hash: h("e40b7c19d2a6") }],
+    ...gateState,
     attempt_list: [{ id: "a1", started_at: reached, finished_at: v === "pass" || v === "exp" ? reached + 40_000 : null, failed: v === "exp", outcome: v === "pass" ? "succeeded" : v === "exp" ? "failed" : "running", ...(v === "exp" ? { failure: "gate", failure_detail: "not released within 1800s of its needs finishing" } : {}) }],
     plugin_gate: {
       releaser: "plugin:argocd-prod",
@@ -374,7 +381,7 @@ function pluginRun(): RunStatusDto {
         ? { gate_resolution: { passed: false, reason: "not released within 1800s of its needs finishing", at: ago(min), attempt: "a1" } }
         : {}),
   });
-  return runBase(PLUGIN_RUN_ID, 422, v === "exp" ? "failed" : "running", "deploy-prod", "Deploy 1.8.2 to production", [
+  const run = runBase(PLUGIN_RUN_ID, 422, v === "exp" ? "failed" : "running", "deploy-prod", "Deploy 1.8.2 to production", [
     step({ id: "checkout/git", status: "succeeded", origin: cloneO(), attempt_list: [attempt(9)] }),
     step({ id: "build", status: "succeeded", needs: ["checkout/git"], attempt_list: [attempt(8)] }),
     step({ id: "bump", status: "succeeded", deploy: true, needs: ["build"], attempt_list: [attempt(7)] }),
@@ -382,6 +389,8 @@ function pluginRun(): RunStatusDto {
     step({ id: "sign-off", gate: "manual", status: "pending", needs: ["bump"], attempt_list: [{ id: "a1", started_at: reached, finished_at: null, failed: false, outcome: "running" }] }),
     step({ id: "announce", status: "pending", needs: ["live", "sign-off"] }),
   ]);
+  // The plugin's own page below the gate's pane (plugin-frames.ts).
+  return Object.assign(run, { plugin_frames: mockPluginFrames(v === "kill") });
 }
 
 function stepOrigin(run: string, stepId: string): S["StepOriginDto"] | null {
@@ -580,6 +589,8 @@ export function libraryRoute(
     if (p === `/v1/runs/${r.id}/events`) return new Response(eventsOf(r), { headers: { "content-type": "text/event-stream" } });
   }
   if (p === `/v1/runs/${PLUGIN_RUN_ID}`) return json(pluginRun());
+  const frame = pluginFrameRoute(p, method, body, PLUGIN_RUN_ID, json);
+  if (frame) return frame;
   if (p === `/v1/runs/${PLUGIN_RUN_ID}/events`) {
     return new Response(eventsOf(pluginRun()), { headers: { "content-type": "text/event-stream" } });
   }

@@ -840,11 +840,10 @@ export default function StepPane(props: {
                 </div>
               )}
             </Show>
-            <Show when={!props.gateStatus && isPluginGate() && pluginGateState(s()) !== "released"}>
-              <div
-                class={`gate-status ${pluginGateState(s()) === "expired" || pluginGateState(s()) === "rejected" ? "failed" : ""}`}
-                role="status"
-              >
+            <Show
+              when={!props.gateStatus && isPluginGate() && (pluginGateState(s()) === "waiting" || pluginGateState(s()) === "killed")}
+            >
+              <div class="gate-status" role="status">
                 {pluginGateState(s()) === "killed"
                   ? "waiting for its plugin · the plugin is killed"
                   : pluginGateWaitText(s())}
@@ -1506,15 +1505,13 @@ export default function StepPane(props: {
                           fallback={<div class="gp-line">The wait has not started: the gate is not reached yet.</div>}
                         >
                           <div
-                            class={`gp-big ${state() === "released" ? "good" : state() === "expired" || state() === "rejected" ? "bad" : "warn"}`}
+                            class={`gp-big ${state() === "released" ? "good" : state() === "expired" || state() === "rejected" ? "bad" : state() === "waiting" || state() === "killed" ? "warn" : ""}`}
                           >
-                            {state() === "released"
-                              ? "released"
-                              : state() === "expired"
-                                ? "expired"
-                                : state() === "rejected"
-                                  ? "rejected"
-                                  : `${clock(left()!)} left`}
+                            {state() === "waiting" || state() === "killed"
+                              ? `${clock(left()!)} left`
+                              : state() === "unknown"
+                                ? "—"
+                                : state()}
                           </div>
                           <div class="bar">
                             <i
@@ -1529,7 +1526,7 @@ export default function StepPane(props: {
                             <span class="mono">gate_expires_after: {g().expires_after}</span>
                             {state() === "waiting" || state() === "killed"
                               ? ` · fails at ${absTime(g().expires_at!)} if not released`
-                              : s().gate_resolution
+                              : s().gate_resolution && state() !== "unknown"
                                 ? ` · ${state()} ${absTime(s().gate_resolution!.at)}`
                                 : ""}
                           </div>

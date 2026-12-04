@@ -30,8 +30,11 @@ mod admission;
 mod connection;
 mod delegation;
 mod extension;
+mod frame;
+mod link;
 mod storage;
 mod store;
+mod ui;
 mod upgrade;
 
 pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, TrustRefusal};
@@ -58,6 +61,13 @@ pub use extension::{
     MAX_ENDPOINT_OPERATION_WRITES, MAX_EXTENSION_REGISTRATIONS,
 };
 
+pub use frame::{
+    PluginFrameSession, PluginFrameSessionStore, FRAME_SESSION_IDLE_MS,
+    FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
+};
+
+pub use link::{LinkSlot, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS};
+
 pub use storage::{
     storage_owner, validate_storage_claim, validate_storage_mount_path, PluginStorage,
     DEFAULT_PLUGIN_STORAGE_MOUNT_PATH, MAX_STORAGE_CLAIM_CHARS, MAX_STORAGE_MOUNT_PATH_CHARS,
@@ -69,7 +79,12 @@ pub use store::{
     PluginUpgraded, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
-pub use upgrade::{ManifestDiff, SetDiff};
+pub use ui::{
+    read_ui_path, PluginUiContribution, PluginUiTrustTier, UiExtensionPoint, UiPageUnavailable,
+    UiPath, MAX_UI_CONTRIBUTIONS, MAX_UI_ENTRY_CHARS, UI_DATA_SEGMENT, UI_PATH_PREFIX,
+};
+
+pub use upgrade::{LinkSlotChange, ManifestDiff, SetDiff};
 
 /// The longest installation or plugin name: a DNS-1123 label. Both name
 /// Kubernetes objects in slice (d2).
@@ -120,11 +135,18 @@ pub const PLUGIN_ENV_API_TOKEN_FILE: &str = "SCARAB_API_TOKEN_FILE";
 /// and a NetworkPolicy admits the Scarab server to it and nothing else.
 pub const PLUGIN_ENDPOINT_PORT: u16 = 8080;
 
-/// The variable a Plugin that registers an endpoint reads its port from
-/// ([`PLUGIN_ENDPOINT_PORT`]). Core sends it a POST to `/<path>` for each
-/// request of a registered endpoint `path`, with the request's JSON body and
-/// the [`PLUGIN_DELEGATED_CALLER_HANDLE_HEADER`]; never the caller's token.
+/// The variable a Plugin that registers an endpoint or declares UI pages
+/// reads its port from ([`PLUGIN_ENDPOINT_PORT`]). Core sends it a POST to
+/// `/<path>` for each request of a registered endpoint `path`, with the
+/// request's JSON body and the [`PLUGIN_DELEGATED_CALLER_HANDLE_HEADER`],
+/// never the caller's token; and a GET to `/ui/<page>` for each request of
+/// one of its frames, with the [`PLUGIN_FRAME_CONTEXT_HEADER`].
 pub const PLUGIN_ENV_ENDPOINT_PORT: &str = "SCARAB_ENDPOINT_PORT";
+
+/// The header core passes a Plugin's UI pages their context in: base64url
+/// (no padding) of a JSON object naming the Run, the place and, for a gate,
+/// its state.
+pub const PLUGIN_FRAME_CONTEXT_HEADER: &str = "x-scarab-frame-context";
 
 /// The header core passes a Plugin's endpoint the DelegatedCallerHandle in,
 /// and the Plugin presents it back in on PluginApi.
@@ -202,12 +224,14 @@ impl fmt::Display for PluginCapability {
 }
 
 /// The capabilities this release can run (ADR-0072, MMP horizon; ADR-0076
-/// §8): connections with **read** rules only, and resolving the plugin's
-/// own gates. Everything else is refused at install, by name, rather than
-/// accepted and ignored.
-pub const MMP_ADMITTED_CAPABILITIES: [PluginCapability; 2] = [
+/// §8): connections with **read** rules only, resolving the plugin's own
+/// gates, and pages shown in a sandboxed frame ([`PluginManifest::ui`]).
+/// Everything else is refused at install, by name, rather than accepted and
+/// ignored.
+pub const MMP_ADMITTED_CAPABILITIES: [PluginCapability; 3] = [
     PluginCapability::UseConnection,
     PluginCapability::ResolveGates,
+    PluginCapability::ContributeUi,
 ];
 
 /// The most gate definitions a manifest may declare, and the most inputs
@@ -303,6 +327,20 @@ pub struct PluginManifest {
     /// extensions existed does not change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<PluginExtensionRegistration>,
+    /// The pages it shows on the Run page, each in a sandboxed frame
+    /// ([`PluginUiContribution`]). Declared exactly when it asks for
+    /// `contribute_ui`. Absent from a manifest that has none, so the SHA-256
+    /// of a manifest approved before UI contributions existed does not
+    /// change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui: Vec<PluginUiContribution>,
+    /// The places its UI pages may link to, by slot name ([`LinkSlot`]):
+    /// an org admin binds each to a base URL, and a page asks to open a
+    /// slot and a path under it. Declared only with `contribute_ui`. Absent
+    /// from a manifest that has none, so the SHA-256 of a manifest approved
+    /// before link slots existed does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, LinkSlot>,
 }
 
 impl PluginManifest {
@@ -319,6 +357,11 @@ impl PluginManifest {
             .iter()
             .any(|r| r.point == PluginExtensionPoint::Endpoint)
             .then_some(PluginTrustTier::TrustedService)
+    }
+
+    /// Its UI contribution at `point`, if it declares one.
+    pub fn ui_at(&self, point: UiExtensionPoint) -> Option<&PluginUiContribution> {
+        self.ui.iter().find(|c| c.point == point)
     }
 
     /// Every endpoint operation it declares, as `<path>/<operation>` with
@@ -405,6 +448,23 @@ impl PluginManifest {
             }
             _ => {}
         }
+        // A page without the capability is UI nobody approved by name; the
+        // capability without one names nothing to show.
+        match (self.has(PluginCapability::ContributeUi), self.ui.is_empty()) {
+            (true, true) => return invalid("`contribute_ui` needs at least one `ui` entry".into()),
+            (false, false) => {
+                return invalid("`ui` entries need the `contribute_ui` capability".into())
+            }
+            _ => {}
+        }
+        ui::validate_contributions(&self.ui)?;
+        // A link opens from a page: without one there is nothing to open it.
+        if !self.links.is_empty() && !self.has(PluginCapability::ContributeUi) {
+            return invalid("`links` need the `contribute_ui` capability".into());
+        }
+        let connection_slots: Vec<&str> =
+            self.connections.iter().map(|c| c.name.as_str()).collect();
+        link::validate_links(&self.links, &connection_slots)?;
         if self.gates.len() > MAX_GATE_DEFINITIONS {
             return invalid(format!(
                 "at most {MAX_GATE_DEFINITIONS} gate definitions, got {}",
@@ -974,7 +1034,7 @@ pub fn installation_id_of_service_account(service_account: &str) -> Option<&str>
         .filter(|id| is_installation_id(id))
 }
 
-fn is_dns1123_label(s: &str) -> bool {
+pub(crate) fn is_dns1123_label(s: &str) -> bool {
     let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     !s.is_empty()
         && s.len() <= MAX_INSTALLATION_NAME_CHARS
@@ -1032,8 +1092,8 @@ pub enum PluginError {
     ImageNotNamed { image: String, named: String },
     #[error(
         "this Scarab release cannot run plugins that ask for: {0} (only read-only \
-         use_connection and resolve_gates are available, ADR-0072, ADR-0076 §8; \
-         report_deployments was removed by ADR-0074)"
+         use_connection, resolve_gates and contribute_ui are available, ADR-0072, \
+         ADR-0076 §8; report_deployments was removed by ADR-0074)"
     )]
     CapabilityNotAdmitted(String),
 }
@@ -1090,6 +1150,8 @@ mod tests {
             config_keys: vec!["ARGOCD_UI_URL".into()],
             gates: BTreeMap::new(),
             extensions: Vec::new(),
+            ui: Vec::new(),
+            links: Default::default(),
         }
     }
 
@@ -1206,7 +1268,6 @@ mod tests {
             PluginCapability::ReportDeployments,
             PluginCapability::SubscribeEvents,
             PluginCapability::OfferActions,
-            PluginCapability::ContributeUi,
             PluginCapability::ApproveGates,
         ] {
             let mut m = argo_like();
@@ -1446,6 +1507,113 @@ mod tests {
         // empty must not change it.
         let json = serde_json::to_value(argo_like()).unwrap();
         assert!(json.get("gates").is_none(), "{json}");
+    }
+
+    /// [`with_wait_live`] with a frame below its gate steps: the shape of a
+    /// plugin that both resolves gates and shows their progress.
+    fn with_step_panel() -> PluginManifest {
+        let mut m = with_wait_live();
+        m.capabilities.push(PluginCapability::ContributeUi);
+        m.ui = vec![PluginUiContribution {
+            point: UiExtensionPoint::StepPanel,
+            tier: PluginUiTrustTier::Framed,
+            entry: "step.html".into(),
+            height: 300,
+        }];
+        m
+    }
+
+    /// The SHA-256 an install records is over what serde writes: a manifest
+    /// without `ui` writes exactly the bytes it wrote before the field
+    /// existed, so every stored hash still matches.
+    #[test]
+    fn a_manifest_without_ui_writes_the_bytes_it_wrote_before() {
+        let json = r#"{"plugin":"p","capabilities":["use_connection"],"connections":[{"name":"api","auth_schemes":["bearer"],"read_rules":[{"method":"GET","path":"/version"}]}],"config_keys":["X"]}"#;
+        let m: PluginManifest = serde_json::from_str(json).unwrap();
+        assert!(m.ui.is_empty());
+        assert_eq!(serde_json::to_string(&m).unwrap(), json);
+    }
+
+    /// `contribute_ui` and its `ui` entries come together, and are admitted
+    /// beside `resolve_gates` (a `ui` entry is not an extension
+    /// registration). Neither the capability nor an entry makes the plugin
+    /// `trusted_service`.
+    #[test]
+    fn contribute_ui_is_admitted_with_its_ui_entries() {
+        let m = with_step_panel();
+        assert_eq!(admit_for_mmp(&m), Ok(()));
+        assert_eq!(m.trust_tier(), None);
+        assert!(m.ui_at(UiExtensionPoint::StepPanel).is_some());
+        assert!(m.ui_at(UiExtensionPoint::RunPanel).is_none());
+
+        let mut no_ui = with_step_panel();
+        no_ui.ui.clear();
+        assert!(matches!(
+            admit_for_mmp(&no_ui),
+            Err(PluginError::InvalidManifest(msg)) if msg.contains("contribute_ui")
+        ));
+        let mut no_capability = with_step_panel();
+        no_capability
+            .capabilities
+            .retain(|c| *c != PluginCapability::ContributeUi);
+        assert!(matches!(
+            admit_for_mmp(&no_capability),
+            Err(PluginError::InvalidManifest(msg)) if msg.contains("contribute_ui")
+        ));
+        for (what, mutate) in [
+            (
+                "entry",
+                Box::new(|c: &mut PluginUiContribution| c.entry = "../x.html".into())
+                    as Box<dyn Fn(&mut PluginUiContribution)>,
+            ),
+            (
+                "height",
+                Box::new(|c: &mut PluginUiContribution| c.height = 1201),
+            ),
+            (
+                "run_panel height",
+                Box::new(|c: &mut PluginUiContribution| {
+                    c.point = UiExtensionPoint::RunPanel;
+                    c.height = 481;
+                }),
+            ),
+        ] {
+            let mut m = with_step_panel();
+            mutate(&mut m.ui[0]);
+            assert!(
+                matches!(m.validate(), Err(PluginError::InvalidManifest(_))),
+                "{what}"
+            );
+        }
+        let mut twice = with_step_panel();
+        twice.ui.push(twice.ui[0].clone());
+        assert!(matches!(
+            twice.validate(),
+            Err(PluginError::InvalidManifest(_))
+        ));
+    }
+
+    /// The plugin's UI pages are served under `/ui/` on the endpoint's
+    /// port: no endpoint may register `ui` or a path under it.
+    #[test]
+    fn the_ui_endpoint_path_is_reserved() {
+        for (path, ok) in [
+            ("ui", false),
+            ("ui/x", false),
+            ("uix", true),
+            ("mcp/ui", true),
+        ] {
+            let mut m = argo_like();
+            m.extensions = vec![serde_json::from_value(serde_json::json!({
+                "point": "endpoint",
+                "path": path,
+                "operations": {
+                    "ping": { "match": { "method": "POST", "json": { "/method": "ping" } }, "may": [] }
+                }
+            }))
+            .unwrap()];
+            assert_eq!(m.validate().is_ok(), ok, "{path}");
+        }
     }
 
     #[test]

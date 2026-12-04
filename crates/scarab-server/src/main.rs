@@ -607,6 +607,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(pg.clone() as Arc<dyn scarab_plugin::PluginStore>),
             // PluginApi's expired handles and its journal (ADR-0086 §4).
             Some(pg.clone() as Arc<dyn scarab_plugin::DelegatedCallStore>),
+            // Plugin frame sessions no longer live.
+            Some(pg.clone() as Arc<dyn scarab_plugin::PluginFrameSessionStore>),
             // Orphaned PluginConnection credentials (git-bug 4711823).
             Some(secrets.clone()),
             // Step-up rows (ADR-0073): expired challenges and confirmations,
@@ -1091,6 +1093,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // DelegatedCallerHandles (ADR-0086 §3): minted on the main pool for
         // the requests an endpoint forwards; the broker reads them on its own.
         .with_delegated_calls(pg.clone())
+        // Plugin frame sessions: what a framed Plugin page's data calls
+        // present.
+        .with_frame_sessions(pg.clone())
         // The ForgeConnection registry (ADR-0046): RepoRef→Project resolution,
         // installation auto-registration, webhook replay dedup.
         .with_forge_connections(pg.clone())
@@ -1132,6 +1137,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match scarab_server::library_fetch::HttpsFetcher::new() {
         Ok(f) => state = state.with_library_fetcher(Arc::new(f)),
         Err(e) => tracing::warn!(error = %e, "anonymous library fetches are off"),
+    }
+    // Which header the proxy writes the client's address into
+    // (SCARAB_CLIENT_IP_HEADER), read from SCARAB_TRUSTED_PROXIES peers only;
+    // unset, per-client limits count the peer IP.
+    state = state.with_client_addresses(config.client_addresses.clone());
+    // Where Plugin frames are served from (SCARAB_PLUGIN_FRAME_ORIGIN); unset,
+    // the UI's own origin.
+    if let Some(origin) = config.plugins.frame_origin.clone() {
+        state = state.with_plugin_frame_origin(origin);
     }
     if let Some(health) = driver_health.clone() {
         state = state.with_driver_health(health);
@@ -1537,6 +1551,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         scarab_server::followups::spawn(state.launch_ports(), replica_id.clone());
         tracing::info!("upstream: follow-up loop started");
     }
+    // The framed Plugin UI's handle, built once from the settings above: an
+    // origin it cannot build frames from refuses to start.
+    let state = state
+        .seal_plugin_frames()
+        .map_err(|e| format!("plugin frames: {e}"))?;
     let deliveries_state = state.clone();
     let app = router(state);
 
@@ -1545,9 +1564,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Graceful shutdown (ADR-0053): SIGTERM/ctrl-c stops accepting, drains
     // in-flight connections (incl. SSE), then stops the driver — no torn
     // work on a rollout (safety still rests on crash-idempotency).
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    // The peer address reaches the handlers: the Plugin frame routes count
+    // requests per client address, the peer's unless SCARAB_CLIENT_IP_HEADER
+    // names a header and the peer is a SCARAB_TRUSTED_PROXIES proxy.
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
     // A webhook delivery whose forge stopped waiting runs in a task no
     // connection waits for, with its id already recorded: wait for those
     // (git-bug 23e3a09). 20 s leaves room in the Pod's 30 s grace period

@@ -443,7 +443,8 @@ mod tests {
     }
 
     /// The operations a machine caller may never raise a request for: the
-    /// browser-only flows (the leak check and its limits among them), token
+    /// browser-only flows (the leak check and its limits, and a plugin frame's
+    /// session, among them), token
     /// minting for a token (git-bug ff7a014), the
     /// personal token revoke (its handler refuses a token), and assigning a
     /// connection's org, which only a global admin may do and a token never
@@ -470,6 +471,7 @@ mod tests {
                 "oauth.authorization_request",
                 "oauth.consent",
                 "passkey.add",
+                "plugin.frame.mint",
                 "secret.match",
                 "secret.match_limits",
                 "step.attach",

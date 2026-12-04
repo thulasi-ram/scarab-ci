@@ -40,6 +40,15 @@ pub async fn request_id_middleware(
 
 /// Build the HTTP router bound to `state`.
 pub fn router(state: AppState) -> Router {
+    // One framed Plugin UI handle for every request: its check cache and
+    // limits are shared. The server binary seals it at boot, where a bad
+    // origin refuses to start.
+    let state = match state.plugin_frames {
+        Some(_) => state,
+        None => state
+            .seal_plugin_frames()
+            .unwrap_or_else(|e| panic!("plugin frames: {e}")),
+    };
     router_inner(state)
 }
 
@@ -82,7 +91,8 @@ fn router_inner(state: AppState) -> Router {
 ///
 /// Every answer forbids framing (`frame-ancestors 'none'`, `X-Frame-Options:
 /// DENY`): the step-up confirm page is a human's last look at what a token
-/// asked to run, and a framed one could be click-jacked (ADR-0073 §6).
+/// asked to run, and a framed one could be click-jacked (ADR-0073 §6). The
+/// web UI itself frames Plugin pages only (`frame-src`).
 async fn serve_ui(
     State(st): State<AppState>,
     method: axum::http::Method,
@@ -95,10 +105,19 @@ async fn serve_ui(
     } else {
         serve_ui_file(&st, &uri).await
     };
+    // The web UI embeds Plugin frames, and nothing else: without
+    // `frame-src`, a frame's script could navigate its own frame to any
+    // site.
+    let csp = format!(
+        "frame-ancestors 'none'; frame-src {}",
+        st.plugin_frames().origins().frame_src()
+    );
     let headers = resp.headers_mut();
     headers.insert(
         axum::http::header::CONTENT_SECURITY_POLICY,
-        axum::http::HeaderValue::from_static("frame-ancestors 'none'"),
+        axum::http::HeaderValue::from_str(&csp).unwrap_or_else(|_| {
+            axum::http::HeaderValue::from_static("frame-ancestors 'none'; frame-src 'none'")
+        }),
     );
     headers.insert(
         axum::http::header::X_FRAME_OPTIONS,

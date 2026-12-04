@@ -263,17 +263,33 @@ pub fn match_read_request<'a>(
         })
         .ok_or_else(|| ReadRequestRefusal::NoRuleMatches(slot.name.clone()))?;
     let upstream_query = canonical_query(rule, raw_query)?;
-    let mut upstream_path = String::with_capacity(raw_path.len());
-    for segment in &segments {
-        upstream_path.push('/');
-        upstream_path.push_str(&encode_path_segment(segment));
-    }
     Ok(ReadRequestMatch {
         rule,
         rule_label: rule_label(rule),
-        upstream_path,
+        upstream_path: encode_segments(&segments),
         upstream_query,
     })
+}
+
+/// `raw_path` as core forwards it to a server it does not trust to read a
+/// path the way core does: decoded, refused unless it reads one way only
+/// (the rules [`match_read_request`] applies: no empty, `.` or `..`
+/// segment, no encoded `/` or `\`, no double encoding, control character or
+/// character that is not ASCII), and encoded again segment by segment.
+/// `raw_path` is still percent-encoded and starts with `/`; so does the
+/// answer.
+pub(crate) fn canonical_forward_path(raw_path: &str) -> Result<String, ReadRequestRefusal> {
+    Ok(encode_segments(&decode_path(raw_path)?))
+}
+
+/// `segments`, each encoded ([`encode_path_segment`]) after a `/`.
+fn encode_segments(segments: &[String]) -> String {
+    let mut out = String::new();
+    for segment in segments {
+        out.push('/');
+        out.push_str(&encode_path_segment(segment));
+    }
+    out
 }
 
 /// The query re-encoded canonically, if `rule` admits every parameter of
@@ -827,5 +843,31 @@ mod tests {
         );
         assert_eq!(PluginConnectionAuthScheme::Bearer.as_str(), "bearer");
         assert_eq!(PluginConnectionAuthScheme::parse("basic"), None);
+    }
+
+    #[test]
+    fn a_forwarded_path_is_read_one_way_only() {
+        assert_eq!(
+            canonical_forward_path("/%61pi/data").as_deref(),
+            Ok("/api/data")
+        );
+        assert_eq!(
+            canonical_forward_path("/assets/app.js").as_deref(),
+            Ok("/assets/app.js")
+        );
+        for bad in [
+            "/a//b",
+            "/a/",
+            "/../x",
+            "/a/%2e%2e/x",
+            "/a%2Fb",
+            "/a%5Cb",
+            "/a%252e%252e",
+            "/caf%C3%A9",
+            "/a%00b",
+            "no-slash",
+        ] {
+            assert!(canonical_forward_path(bad).is_err(), "{bad}");
+        }
     }
 }

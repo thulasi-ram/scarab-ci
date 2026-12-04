@@ -162,6 +162,28 @@ pub async fn sweep_delegated_calls(
         .map_err(|e| e.to_string())
 }
 
+/// Delete the Plugin frame sessions no longer live: past their whole life,
+/// or unused for [`scarab_plugin::FRAME_SESSION_IDLE_MS`]. Under the same
+/// leader lease as the log sweep. Returns how many went.
+pub async fn sweep_frame_sessions(
+    db: &dyn LeaseStore,
+    store: &dyn scarab_plugin::PluginFrameSessionStore,
+    clock: &Arc<dyn Clock>,
+    owner: &str,
+) -> Result<u64, String> {
+    let lease = db
+        .lease(RETENTION_LEASE, owner, RETENTION_LEASE_TTL_MS)
+        .await
+        .map_err(|e| e.to_string())?;
+    if lease.owner != owner {
+        return Ok(0);
+    }
+    store
+        .delete_expired_frame_sessions(clock.now().await.0)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Delete expired OAuth authorization codes (ADR-0086 §7): a code lives two
 /// minutes and is never read after, spent or not.
 pub async fn sweep_oauth_authorization_codes(
@@ -915,6 +937,7 @@ pub fn spawn_sweeper(
     depot: Option<Arc<dyn DepotDurableIndex>>,
     plugins: Option<Arc<dyn scarab_plugin::PluginStore>>,
     delegated_calls: Option<Arc<dyn scarab_plugin::DelegatedCallStore>>,
+    frame_sessions: Option<Arc<dyn scarab_plugin::PluginFrameSessionStore>>,
     connection_secrets: Option<Arc<dyn scarab_secrets::SecretProvider>>,
     step_up: Option<StepUpStores>,
     step_pods: Option<crate::exec::step_pods::StepPodSweep>,
@@ -941,6 +964,15 @@ pub fn spawn_sweeper(
                     Ok(0) => {}
                     Ok(n) => tracing::info!(rows = n, "retention: pruned delegated calls"),
                     Err(e) => tracing::warn!(error = %e, "delegated call prune failed"),
+                }
+            }
+            if let Some(frames) = &frame_sessions {
+                match sweep_frame_sessions(db.as_ref(), frames.as_ref(), &clock, &owner).await {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::info!(sessions = n, "retention: pruned plugin frame sessions")
+                    }
+                    Err(e) => tracing::warn!(error = %e, "plugin frame session prune failed"),
                 }
             }
             if let Some(oauth) = &oauth {

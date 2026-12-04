@@ -1,0 +1,15 @@
+/* A mock plugin page. It styles itself only from the theme tokens the page
+   sends in scarab:context. */
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--emerald-surface); color: var(--soft-white); font: var(--t-body); }
+body { padding: 12px 14px 14px; }
+.muted { color: var(--muted-sage); margin: 0; }
+.row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin: 0 0 8px; }
+.mono { font: var(--t-mono); }
+.bar { height: 10px; border-radius: var(--radius-sm); background: var(--pine-deep); overflow: hidden; margin: 6px 0 10px; }
+.bar i { display: block; height: 100%; background: var(--running); }
+.steps { display: flex; gap: 4px; margin: 0 0 10px; }
+.steps span { flex: 1; height: 6px; border-radius: 2px; background: var(--border); }
+.steps span.done { background: var(--ok); }
+.steps span.now { background: var(--run); }
+button.link { all: unset; color: var(--emerald); cursor: pointer; font: var(--t-label); }

@@ -1,11 +1,12 @@
 // Plugins in the mock: the Argo CD installation, its manifest and upgrade,
-// its connections and its broker journal.
+// its connections, its link slots and its broker journal.
 import {
   type BrokerJournalEntryDto,
   type FetchedPluginManifestDto,
   type FetchedPluginUpgradeDto,
   type PluginConnectionDto,
   type PluginInstallationDto,
+  type PluginLinkDto,
   type PluginManifestDto,
   ago,
   min,
@@ -24,7 +25,7 @@ const ARGOCD_REPO = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
 const argocdManifest: PluginManifestDto = {
   plugin: "argocd",
   image: ARGOCD_REPO,
-  capabilities: ["use_connection", "resolve_gates"],
+  capabilities: ["use_connection", "resolve_gates", "contribute_ui"],
   connections: [
     {
       name: "argocd",
@@ -42,7 +43,7 @@ const argocdManifest: PluginManifestDto = {
       ],
     },
   ],
-  config_keys: ["ARGOCD_UI_URL", "OWNER_ANNOTATION"],
+  config_keys: ["OWNER_ANNOTATION"],
   gates: [
     {
       name: "wait-live",
@@ -56,6 +57,14 @@ const argocdManifest: PluginManifestDto = {
     },
   ],
   endpoint_operations: [],
+  ui: [{ point: "step_panel", tier: "framed", entry: "step.html", height: 300 }],
+  links: [
+    {
+      name: "dashboard",
+      description: "The Application in Argo CD",
+      prefill_from_connection: "argocd",
+    },
+  ],
 };
 const ARGOCD_MANIFEST_SHA = "b7e3".padEnd(64, "9");
 export const ARGOCD_SOURCE_PATH = "github.com/acme/scarab-plugin-argocd//manifest.json";
@@ -102,6 +111,9 @@ export const fetchedPluginUpgrade = (
       gates: group(wider ? ["wait-synced"] : [], [], ["wait-live"]),
       image: group([], [], [ARGOCD_REPO]),
       endpoint_operations: group([], [], []),
+      ui: group([], [], ["step_panel"]),
+      links: group([], [], ["dashboard"]),
+      links_changed: [],
     },
     ...(() => {
       const reasons = [
@@ -141,7 +153,7 @@ export const pluginInstallation = (
   manifest_sha256: ARGOCD_MANIFEST_SHA,
   source: `${ARGOCD_SOURCE_PATH}@6e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d`,
   source_connection: null,
-  config: { ARGOCD_UI_URL: "https://argocd.acme.example" },
+  config: {},
   state: "enabled",
   runtime_status: "running",
   runtime_message: "",
@@ -212,6 +224,18 @@ export const pluginConnections: Record<string, PluginConnectionDto[]> = {
       updated_by: "j.lee",
     }),
   ],
+};
+// Link slots: `argocd`'s `dashboard` is bound; `argocd-us`'s is not, so its
+// form offers the `argocd` connection's base URL.
+export const pluginLink = (slot: string, base_url: string | null): PluginLinkDto => ({
+  slot,
+  description: "The Application in Argo CD",
+  prefill_from_connection: "argocd",
+  binding: base_url ? { base_url, updated_by: "a.kim", updated_at: ago(3 * 24 * 60 * min) } : null,
+});
+export const pluginLinks: Record<string, PluginLinkDto[]> = {
+  argocd: [pluginLink("dashboard", "https://argocd.acme.example")],
+  "argocd-us": [pluginLink("dashboard", null)],
 };
 // Broker journal: `argocd`'s last few hours, newest first —
 // application reads (a `head` and an `end` row each), a watch stream cut by a

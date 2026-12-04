@@ -78,9 +78,21 @@ const stop = (e: MouseEvent) => e.stopPropagation();
  *  trigger in its cell, with no column gap. On a phone it flows as one
  *  wrapped line, the group wrapping as a unit. */
 export function OriginLine(props: OriginProps) {
-  // `kind · subject`: the subject is what the trigger was about. A pull
-  // request's number and head branch are one subject (`#131 feat/x`); a
-  // tag's is its name; a push names its branch, a schedule its expression.
+  return (
+    <div class="rr-l2">
+      <TriggerFrom kind={props.kind} line={props.line} prUrl={props.prUrl} class="rr-from" />
+      {/* A break opportunity on a phone; a grid drops it. */}{" "}
+      <RunMeta sha={props.sha} author={props.author} commitUrl={props.commitUrl} deploy={props.deploy} />
+    </div>
+  );
+}
+
+/** The trigger behind its icon, then what it was about: `kind · subject`.
+ *  A pull request's number and head branch are one subject (`#131 feat/x`);
+ *  a tag's is its name; a push names its branch, a schedule its expression.
+ *  Line 2 of a runs list row starts with it; the Run page's Trigger fact is
+ *  it. */
+export function TriggerFrom(props: Pick<OriginProps, "kind" | "line" | "prUrl"> & { class: string }) {
   const subject = (): PhrasePart[] => {
     const { kind } = props.line;
     const where = props.line.where;
@@ -88,24 +100,20 @@ export function OriginLine(props: OriginProps) {
     return where.length ? [kind.token, { t: "text", text: " " }, ...where] : [kind.token];
   };
   return (
-    <div class="rr-l2">
-      <span class="rr-from">
-        <Icon icon={triggerIcon(props.kind)} size={13} />
-        <span class="rr-kword" classList={{ muted: props.line.kind.muted }}>
-          {props.line.kind.word}
-        </span>
-        <Show when={subject().length > 0}>
-          <span class="rr-dot" aria-hidden="true">
-            ·
-          </span>
-          <span class="rr-where">
-            <WhereParts parts={subject()} prUrl={props.prUrl} />
-          </span>
-        </Show>
+    <span class={props.class}>
+      <Icon icon={triggerIcon(props.kind)} size={13} />
+      <span class="rr-kword" classList={{ muted: props.line.kind.muted }}>
+        {props.line.kind.word}
       </span>
-      {/* A break opportunity on a phone; a grid drops it. */}{" "}
-      <RunMeta sha={props.sha} author={props.author} commitUrl={props.commitUrl} deploy={props.deploy} />
-    </div>
+      <Show when={subject().length > 0}>
+        <span class="rr-dot" aria-hidden="true">
+          ·
+        </span>
+        <span class="rr-where">
+          <WhereParts parts={subject()} prUrl={props.prUrl} />
+        </span>
+      </Show>
+    </span>
   );
 }
 

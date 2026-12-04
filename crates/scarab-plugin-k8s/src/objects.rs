@@ -42,9 +42,10 @@ pub const PROBE_CANARY_INGRESS_POLICY: &str = "isolation-probe-canary-ingress";
 /// Plugin's endpoint port (ADR-0086 §1).
 pub const PLUGIN_ENDPOINT_INGRESS_POLICY: &str = "plugin-endpoint-ingress";
 
-/// The label on the Pods of an installation that registers an endpoint:
-/// what [`PLUGIN_ENDPOINT_INGRESS_POLICY`] selects. Only those Pods take
-/// any ingress at all; every other Plugin Pod keeps `default-deny`'s none.
+/// The label on the Pods of an installation that serves HTTP to the server
+/// ([`serves_http`]: an endpoint, UI pages, or both): what
+/// [`PLUGIN_ENDPOINT_INGRESS_POLICY`] selects. Only those Pods take any
+/// ingress at all; every other Plugin Pod keeps `default-deny`'s none.
 pub const LABEL_PLUGIN_ENDPOINT: &str = "scarab.io/plugin-endpoint";
 
 /// The prefix of an installation's endpoint Service: `<prefix><id>`.
@@ -319,8 +320,8 @@ pub fn probe_canary_ingress_policy(namespace: &str) -> NetworkPolicy {
     }
 }
 
-/// `plugin-endpoint-ingress`: the Pods of an installation that registers an
-/// endpoint ([`LABEL_PLUGIN_ENDPOINT`]) accept connections on
+/// `plugin-endpoint-ingress`: the Pods of an installation that serves HTTP
+/// ([`LABEL_PLUGIN_ENDPOINT`]) accept connections on
 /// [`PLUGIN_ENDPOINT_PORT`] from the Scarab server's Pods (the broker peer,
 /// which is the server) and from nothing else: not another Plugin, not a
 /// step Pod, not the internet. The Pod's egress stays `plugin-egress`.
@@ -360,7 +361,8 @@ pub fn endpoint_service_name(installation_id: &str) -> String {
     format!("{ENDPOINT_SERVICE_PREFIX}{installation_id}")
 }
 
-/// The endpoint Service of an installation that registers one: a ClusterIP
+/// The endpoint Service of an installation that serves HTTP ([`serves_http`]):
+/// a ClusterIP
 /// on [`PLUGIN_ENDPOINT_PORT`], selecting that installation's Pods by their
 /// id label and nothing else. The server reaches the Plugin through it by
 /// a name it builds from the installation id; no caller chooses it.
@@ -390,14 +392,24 @@ pub fn endpoint_service(namespace: &str, installation: &PluginInstallation) -> S
     }
 }
 
-/// Does `installation` serve an endpoint (its manifest registers one)?
+/// Does `installation` serve an endpoint (its manifest registers one)? Such
+/// a Plugin is `trusted_service`.
 pub fn serves_endpoint(installation: &PluginInstallation) -> bool {
     installation.manifest.trust_tier().is_some()
 }
 
-/// Was `service_account` applied for an installation that serves an
-/// endpoint: it carries [`LABEL_PLUGIN_ENDPOINT`]?
-pub fn service_account_serves_endpoint(service_account: &ServiceAccount) -> bool {
+/// Does `installation` take HTTP requests from the server on
+/// [`PLUGIN_ENDPOINT_PORT`]: an endpoint ([`serves_endpoint`]) or UI pages
+/// (its manifest's `ui`, served under `/ui/`)? Such a Plugin gets the
+/// endpoint Service, the port and [`LABEL_PLUGIN_ENDPOINT`]; it is not made
+/// `trusted_service` by UI pages alone.
+pub fn serves_http(installation: &PluginInstallation) -> bool {
+    serves_endpoint(installation) || !installation.manifest.ui.is_empty()
+}
+
+/// Was `service_account` applied for an installation that serves HTTP: it
+/// carries [`LABEL_PLUGIN_ENDPOINT`]?
+pub fn service_account_serves_http(service_account: &ServiceAccount) -> bool {
     service_account
         .metadata
         .labels
@@ -406,9 +418,9 @@ pub fn service_account_serves_endpoint(service_account: &ServiceAccount) -> bool
         .is_some_and(|v| v == "true")
 }
 
-/// Was `deployment` applied for an installation that serves an endpoint: its
-/// Pod template carries [`LABEL_PLUGIN_ENDPOINT`]?
-pub fn deployment_serves_endpoint(deployment: &Deployment) -> bool {
+/// Was `deployment` applied for an installation that serves HTTP: its Pod
+/// template carries [`LABEL_PLUGIN_ENDPOINT`]?
+pub fn deployment_serves_http(deployment: &Deployment) -> bool {
     deployment
         .spec
         .as_ref()
@@ -467,7 +479,7 @@ pub fn service_account(namespace: &str, installation: &PluginInstallation) -> Se
     let mut labels = installation_labels(&installation.id);
     // Read by uninstall when no Deployment is left to say whether an
     // endpoint Service may exist (a rename deleted it first).
-    if serves_endpoint(installation) {
+    if serves_http(installation) {
         labels.insert(LABEL_PLUGIN_ENDPOINT.to_string(), "true".to_string());
     }
     ServiceAccount {
@@ -504,7 +516,7 @@ fn plugin_env(installation: &PluginInstallation, broker_url: &str) -> Vec<EnvVar
             &format!("{BROKER_TOKEN_DIR}/{API_TOKEN_FILE}"),
         ));
     }
-    if serves_endpoint(installation) {
+    if serves_http(installation) {
         vars.push(env(
             PLUGIN_ENV_ENDPOINT_PORT,
             &PLUGIN_ENDPOINT_PORT.to_string(),
@@ -542,8 +554,8 @@ pub fn deployment(
     let name = deployment_name(installation);
     let mut pod_labels = installation_labels(&installation.id);
     pod_labels.insert(LABEL_PLUGIN_WORKLOAD.to_string(), "true".to_string());
-    // Only an endpoint Pod is selected by `plugin-endpoint-ingress`.
-    if serves_endpoint(installation) {
+    // Only a Pod that serves HTTP is selected by `plugin-endpoint-ingress`.
+    if serves_http(installation) {
         pod_labels.insert(LABEL_PLUGIN_ENDPOINT.to_string(), "true".to_string());
     }
     let mut annotations = BTreeMap::from([
@@ -642,7 +654,7 @@ pub fn deployment(
             image: Some(installation.image.clone()),
             image_pull_policy: Some("IfNotPresent".to_string()),
             env: Some(plugin_env(installation, broker_url)),
-            ports: serves_endpoint(installation).then(|| {
+            ports: serves_http(installation).then(|| {
                 vec![ContainerPort {
                     name: Some("endpoint".to_string()),
                     container_port: i32::from(PLUGIN_ENDPOINT_PORT),
@@ -855,6 +867,8 @@ mod tests {
                 config_keys: vec!["ARGOCD_UI_URL".into()],
                 gates: Default::default(),
                 extensions: Vec::new(),
+                ui: Vec::new(),
+                links: Default::default(),
             },
             manifest_sha256: "f".repeat(64),
             source: None,
@@ -1467,7 +1481,7 @@ mod tests {
     #[test]
     fn only_an_endpoint_installations_deployment_reads_as_serving_one() {
         let plain = deployment("scarab-plugins", &installation(), BROKER_URL, PROBE_IMAGE);
-        assert!(!deployment_serves_endpoint(&plain));
+        assert!(!deployment_serves_http(&plain));
         let mut inst = installation();
         inst.manifest.extensions = vec![serde_json::from_value(serde_json::json!({
             "point": "endpoint",
@@ -1478,15 +1492,41 @@ mod tests {
         }))
         .unwrap()];
         let served = deployment("scarab-plugins", &inst, BROKER_URL, PROBE_IMAGE);
-        assert!(deployment_serves_endpoint(&served));
-        assert!(!deployment_serves_endpoint(&Deployment::default()));
-        assert!(service_account_serves_endpoint(&service_account(
+        assert!(deployment_serves_http(&served));
+        assert!(!deployment_serves_http(&Deployment::default()));
+        assert!(service_account_serves_http(&service_account(
             "scarab-plugins",
             &inst
         )));
-        assert!(!service_account_serves_endpoint(&service_account(
+        assert!(!service_account_serves_http(&service_account(
             "scarab-plugins",
             &installation()
         )));
+    }
+
+    /// A plugin with UI pages and no endpoint serves HTTP: it gets the
+    /// label `plugin-endpoint-ingress` selects, the port and its variable,
+    /// and the Service; it is not `trusted_service` and gets no `scarab-api`
+    /// token for it.
+    #[test]
+    fn ui_pages_alone_serve_http_without_trusted_service() {
+        let mut inst = installation();
+        inst.manifest.ui = vec![scarab_plugin::PluginUiContribution {
+            point: scarab_plugin::UiExtensionPoint::StepPanel,
+            tier: scarab_plugin::PluginUiTrustTier::Framed,
+            entry: "step.html".into(),
+            height: 300,
+        }];
+        assert!(serves_http(&inst) && !serves_endpoint(&inst));
+        assert!(!serves_http(&installation()));
+        let d = deployment("scarab-plugins", &inst, BROKER_URL, PROBE_IMAGE);
+        assert!(deployment_serves_http(&d));
+        let container = &d.spec.unwrap().template.spec.unwrap().containers[0];
+        assert!(container.ports.is_some());
+        let env = container.env.as_ref().unwrap();
+        assert!(env.iter().any(|e| e.name == PLUGIN_ENV_ENDPOINT_PORT));
+        assert!(!env
+            .iter()
+            .any(|e| e.name == scarab_plugin::PLUGIN_ENV_API_TOKEN_FILE));
     }
 }

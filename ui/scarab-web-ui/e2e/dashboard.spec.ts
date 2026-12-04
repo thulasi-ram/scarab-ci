@@ -26,16 +26,18 @@ test("the inbox lists Runs with their waiting gates, then the rejected-or-expire
   const runs = inbox(page).locator(".inbox-row");
   await expect(runs).toHaveCount(3);
 
-  // The newest Run: two gates under one row, each with its kind chip, step
-  // and what it waits for.
+  // The newest Run, a line per item: repository and number, pipeline,
+  // headline, then its two gates, each with its kind chip, step (it waits on
+  // two) and what it waits for.
   const first = runs.first();
-  await expect(first.locator(".inbox-msg")).toContainText("acme/scarab#152·deploy/Deploy 7c1e2d4 to production");
-  await expect(first.locator(".inbox-verb")).toHaveText("approve");
+  await expect(first.locator(".gi-repo")).toHaveText("acme / scarab#152");
+  await expect(first.locator(".gi-pipe")).toHaveText("deploy");
+  await expect(first.locator(".gi-title")).toHaveText("Deploy 7c1e2d4 to production");
   const gates = first.locator(".gi-gate");
   await expect(gates).toHaveCount(2);
   await expect(gates.nth(0)).toContainText("Environment approval");
   await expect(gates.nth(0)).toContainText("environment-approval");
-  await expect(gates.nth(0)).toContainText("production · 1 of 2 approvals");
+  await expect(gates.nth(0).locator(".gi-what")).toHaveText(["production", "1 of 2 approvals"]);
   await expect(gates.nth(1)).toContainText("manual");
   await expect(gates.nth(1)).toContainText("qa");
   await expect(first.getByRole("button", { name: "Review" })).toBeVisible();
@@ -47,10 +49,9 @@ test("the inbox lists Runs with their waiting gates, then the rejected-or-expire
   await expect(runs).toHaveCount(5);
   await expect(inbox(page).getByRole("button", { name: /more Runs/ })).toHaveCount(0);
   await expect(runs.nth(2)).toContainText("pull request from a fork by octo-contrib");
-  await expect(runs.nth(3)).toContainText("production · 1 of 3 approvals");
-  await expect(runs.nth(4)).toContainText("production · 0 of 2 approvals");
+  await expect(runs.nth(3).locator(".gi-what")).toHaveText(["production", "1 of 3 approvals"]);
+  await expect(runs.nth(4).locator(".gi-what")).toHaveText(["production", "0 of 2 approvals"]);
   for (let i = 0; i < 5; i++) {
-    await expect(runs.nth(i).locator(".inbox-verb")).toHaveText("approve");
     await expect(runs.nth(i).getByRole("button", { name: "Review" })).toBeVisible();
   }
 
@@ -61,7 +62,8 @@ test("the inbox lists Runs with their waiting gates, then the rejected-or-expire
   );
   await expect(inbox(page).locator(".gi-rj")).toHaveCount(0);
 
-  // Show opens five rows in the card, each with its outcome, then "4 more".
+  // Show opens five rows in the card, each with its outcome on the gate's
+  // line, then "4 more".
   await line.getByRole("button", { name: "Show" }).click();
   const failed = inbox(page).locator(".gi-rj");
   await expect(failed).toHaveCount(5);

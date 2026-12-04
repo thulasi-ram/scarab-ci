@@ -44,7 +44,9 @@ use crate::api::runs::read::{
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
-use crate::api::runs::run_gate_view::{DelegationTrailDto, GateNoteDto, GateResolutionDto};
+use crate::api::runs::run_gate_view::{
+    DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto,
+};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secret_match;
@@ -89,8 +91,9 @@ const TAG_GROUPS: &[(&str, &str)] = &[
         "Plugins",
         "PluginInstallations: fetch a manifest to review, install \
          and uninstall, the kill switch, the PluginConnections the \
-         CredentialBroker proxies to, and its journal of what each plugin \
-         asked for.",
+         CredentialBroker proxies to and its journal of what each plugin \
+         asked for, the base URLs of the links a plugin's page may open, and \
+         the sessions of plugin pages on the Run page.",
     ),
     (
         "Libraries",
@@ -166,6 +169,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
     } else if path.contains("/plugins")
         || path.contains("/plugin-fetch")
         || path.contains("/plugin-installations")
+        || path.contains("/plugin-frames")
         || path == "/v1/orgs/{org}/gates"
     {
         "Plugins"
@@ -415,6 +419,9 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::tokens::list_api_tokens,
         api::auth::tokens::revoke_api_token,
         api::plugin::endpoint::plugin_endpoint,
+        api::plugin::frame::mint_plugin_frame,
+        api::plugin::frame::plugin_frame,
+        api::plugin::frame::plugin_frame_preflight,
         api::plugin::oauth_server::authorization_server_metadata,
         api::plugin::oauth_server::protected_resource_metadata,
         api::plugin::oauth_server::describe_authorization_request,
@@ -507,6 +514,9 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::plugin_broker_journal,
         api::plugin::admin::put_plugin_connection,
         api::plugin::admin::delete_plugin_connection,
+        api::plugin::admin::links::list_plugin_links,
+        api::plugin::admin::links::put_plugin_link,
+        api::plugin::admin::links::delete_plugin_link,
         api::secrets::secret_matrix,
         api::secrets::org_secret_matrix,
         secret_match::org_secret_match,
@@ -606,6 +616,7 @@ impl utoipa::Modify for StepUpResponses {
         ExpiredInputDto,
         StepStatusDto,
         GateResolutionDto,
+        GateStateDto,
         GateNoteDto,
         DelegationTrailDto,
         GateRunDto,
@@ -771,6 +782,10 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::RequestRuleDto,
         api::plugin::admin::ConnectionSlotDto,
         api::plugin::admin::PluginManifestDto,
+        api::plugin::admin::PluginUiContributionDto,
+        api::plugin::frame::MintPluginFrameRequest,
+        api::plugin::frame::MintPluginFrameResponse,
+        crate::plugin::frame::PluginFrameDto,
         api::plugin::admin::GateDefinitionDto,
         api::plugin::admin::GateFieldDto,
         api::plugin::admin::FetchPluginManifestRequest,
@@ -789,6 +804,11 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::InstallPluginRequest,
         api::plugin::admin::UninstalledPluginDto,
         api::plugin::admin::PluginConnectionDto,
+        api::plugin::admin::PluginLinkDto,
+        api::plugin::admin::PluginLinkBindingDto,
+        api::plugin::admin::PutPluginLinkRequest,
+        api::plugin::admin::LinkSlotDto,
+        api::plugin::admin::LinkSlotChangeDto,
         api::plugin::admin::PutPluginConnectionRequest,
         api::plugin::admin::BrokerJournalPhaseDto,
         api::plugin::admin::BrokerJournalEntryDto,

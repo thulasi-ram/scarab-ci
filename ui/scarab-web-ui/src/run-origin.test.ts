@@ -37,12 +37,23 @@ describe("origin line", () => {
 });
 
 describe("plugin gate", () => {
-  it("reads the four states", () => {
-    expect(pluginGateState({ status: "pending", plugin_gate: { plugin_state: "enabled" } })).toBe("waiting");
-    expect(pluginGateState({ status: "pending", plugin_gate: { plugin_state: "killed" } })).toBe("killed");
-    expect(pluginGateState({ status: "succeeded", gate_resolution: { passed: true } })).toBe("released");
-    expect(pluginGateState({ status: "failed", gate_resolution: { passed: false, reason: "not released within 1800s of its needs finishing" } })).toBe("expired");
-    expect(pluginGateState({ status: "failed", gate_resolution: { passed: false, reason: "bad image" } })).toBe("rejected");
+  it("reads the server's state of the latest wait", () => {
+    const g = (gate_state: string | null, plugin_state = "enabled") => ({ gate_state, plugin_gate: { plugin_state } });
+    expect(pluginGateState(g("open"))).toBe("waiting");
+    expect(pluginGateState(g("not_reached"))).toBe("waiting");
+    expect(pluginGateState(g("open", "killed"))).toBe("killed");
+    expect(pluginGateState(g("passed"))).toBe("released");
+    expect(pluginGateState(g("failed"))).toBe("rejected");
+    expect(pluginGateState(g("expired"))).toBe("expired");
+    expect(pluginGateState(g("cancelled"))).toBe("cancelled");
+    expect(pluginGateState(g("skipped"))).toBe("skipped");
+  });
+  it("shows a state it does not know, or none, as unknown", () => {
+    expect(pluginGateState({ gate_state: "paused", plugin_gate: { plugin_state: "enabled" } })).toBe("unknown");
+    expect(pluginGateState({ plugin_gate: { plugin_state: "enabled" } })).toBe("unknown");
+    expect(pluginGateState({})).toBe("unknown");
+    // A killed plugin does not make a decided gate look open again.
+    expect(pluginGateState({ gate_state: "passed", plugin_gate: { plugin_state: "killed" } })).toBe("released");
   });
   it("counts down and fills its bar", () => {
     expect(clock(23 * 60_000 + 41_000)).toBe("23:41");

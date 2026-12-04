@@ -161,10 +161,18 @@ async fn the_0104_revert_runs_twice_and_the_migrator_upgrades_again() {
     .unwrap();
 
     // The migrator ran the newer migrations too: back past the
-    // Policy source columns, the allowed-failure columns, then the Run intervention counter, then the gate list
+    // link bindings, the frame sessions, the Policy source columns, the allowed-failure columns, then the Run intervention counter, then the gate list
     // indexes, then the forge org memberships, then the Fork Run approval setting, then the OAuth and
     // delegated-call tables, then to
     // 0.8.3, then 0.8.2, then 0.7.5, then 0.7.2.
+    sqlx::raw_sql(include_str!("../../../rollback/0122_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../rollback/0121_revert.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../rollback/0120_revert.sql"))
         .execute(&pool)
         .await

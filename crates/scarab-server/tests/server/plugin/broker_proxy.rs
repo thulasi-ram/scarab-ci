@@ -1308,6 +1308,25 @@ impl scarab_plugin::PluginStore for HeldJournal {
     ) -> Result<Option<scarab_plugin::PluginConnection>, scarab_plugin::PluginStoreError> {
         self.inner.delete_connection(installation_id, slot).await
     }
+    async fn put_link_binding(
+        &self,
+        binding: &scarab_plugin::PluginLinkBinding,
+    ) -> Result<(), scarab_plugin::PluginStoreError> {
+        self.inner.put_link_binding(binding).await
+    }
+    async fn link_bindings(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<scarab_plugin::PluginLinkBinding>, scarab_plugin::PluginStoreError> {
+        self.inner.link_bindings(installation_id).await
+    }
+    async fn delete_link_binding(
+        &self,
+        installation_id: &str,
+        slot: &str,
+    ) -> Result<Option<scarab_plugin::PluginLinkBinding>, scarab_plugin::PluginStoreError> {
+        self.inner.delete_link_binding(installation_id, slot).await
+    }
     async fn append_broker_journal(
         &self,
         entries: &[BrokerJournalEntry],

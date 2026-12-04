@@ -81,6 +81,21 @@ impl SessionStore for InMemorySessions {
             }))
     }
 
+    async fn binding_by_id_hash(
+        &self,
+        id_hash: &str,
+    ) -> Result<Option<scarab_identity::SessionBinding>, IdentityError> {
+        Ok(self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id_hash)
+            .map(|s| scarab_identity::SessionBinding {
+                principal: s.principal.clone(),
+                expires_at: s.expires_at,
+            }))
+    }
+
     async fn delete(&self, id: &str) -> Result<(), IdentityError> {
         self.sessions
             .lock()

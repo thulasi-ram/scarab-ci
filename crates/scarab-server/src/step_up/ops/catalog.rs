@@ -407,6 +407,17 @@ pub static PLUGIN_CONNECTION_DELETE: Op = op(
     &["path:org", "path:name", "path:slot"],
 );
 
+pub static PLUGIN_LINK_DELETE: Op = op(
+    "plugin_link.delete",
+    "Clear a plugin link",
+    Class::Exempt("the plugin's page loses a link"),
+    "§3 not on the list",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot"],
+);
+
 pub static PLUGIN_STORAGE_DELETE: Op = op(
     "plugin.storage.delete",
     "Stop mounting a plugin's storage",
@@ -755,6 +766,50 @@ pub static PLUGIN_ENDPOINT: Op = op(
     OrgOf::Path("org"),
     &[],
     &["path:org", "path:id", "path:endpoint_path"],
+);
+
+// Framed Plugin UI: the web UI mints a frame session for the viewer's own
+// browser, and the frame's data calls answer a CORS preflight.
+pub static PLUGIN_FRAME_MINT: Op = op(
+    "plugin.frame.mint",
+    "Open a plugin's page on a Run page",
+    Class::NotGoverned(
+        "a session to show a plugin's page for a Run the viewer can already read; it \
+         grants the plugin nothing and the viewer nothing new",
+    ),
+    "framed plugin UI",
+    VIEWER,
+    OrgOf::Run,
+    &[],
+    &["path:id", "body:/installation_id", "body:/point"],
+)
+.browser_only();
+
+pub static PLUGIN_FRAME_PREFLIGHT: Op = op(
+    "plugin.frame.preflight",
+    "Answer a plugin frame's CORS preflight",
+    Class::NotGoverned("a CORS preflight: it reads and grants nothing"),
+    "framed plugin UI",
+    ANYONE,
+    OrgOf::None,
+    &[],
+    &[],
+);
+
+// A plugin link slot's base URL: what the plugin's page may ask the Run page
+// to open.
+pub static PLUGIN_LINK_PUT: Op = op(
+    "plugin_link.put",
+    "Set a plugin link",
+    Class::NotGoverned(
+        "a link opens a page in the viewer's own browser; the plugin never calls it and gets \
+         no credential",
+    ),
+    "framed plugin UI",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot"],
 );
 
 // The OAuth authorization server (ADR-0086 §7).
@@ -1342,7 +1397,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 106] = [
+pub static ALL: [&Op; 110] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1379,6 +1434,7 @@ pub static ALL: [&Op; 106] = [
     &PLUGIN_UNINSTALL,
     &PLUGIN_KILL,
     &PLUGIN_CONNECTION_DELETE,
+    &PLUGIN_LINK_DELETE,
     &PLUGIN_STORAGE_DELETE,
     &IDENTITY_LINK,
     &IDENTITY_UNLINK,
@@ -1405,6 +1461,9 @@ pub static ALL: [&Op; 106] = [
     &TOKEN_MINT,
     &TOKEN_MINT_OWN,
     &PLUGIN_ENDPOINT,
+    &PLUGIN_FRAME_MINT,
+    &PLUGIN_FRAME_PREFLIGHT,
+    &PLUGIN_LINK_PUT,
     &OAUTH_AUTHORIZATION_REQUEST,
     &OAUTH_CONSENT,
     &OAUTH_TOKEN,

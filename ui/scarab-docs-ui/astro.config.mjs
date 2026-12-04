@@ -127,6 +127,7 @@ export default defineConfig({
             { label: 'Deploying with Argo CD', slug: 'usage/deploying-with-argo-cd' },
             { label: 'Assuming an AWS role', slug: 'usage/aws-roles' },
             { label: 'Using Scarab from Claude', slug: 'usage/mcp-plugin' },
+            { label: 'Plugin UI (framed)', slug: 'usage/plugin-ui' },
             { label: 'Pushing to Amazon ECR', slug: 'usage/pushing-to-ecr' },
             { label: 'Environment Variables', slug: 'usage/environment-variables' },
           ],

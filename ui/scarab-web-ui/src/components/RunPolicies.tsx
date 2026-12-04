@@ -1,11 +1,14 @@
-// The Run page's Policies strip: every recorded decision of the Run that a
-// Policy's `match` selected, oldest first. Each names the checkpoint (and the
-// Step and attempt for a launch), each Policy's outcome with its message, and
-// opens the input the rules saw. A Run no Policy applied to shows nothing.
+// The Run page's Policies row, a line in the header's notices card: every
+// recorded decision of the Run that a Policy's `match` selected, oldest first.
+// Closed, it is one line ("Policies  4 decisions · 1 denied", then Show); open,
+// each decision names the checkpoint (and the Step and attempt for a launch),
+// each Policy's outcome with its message, and opens the input the rules saw.
+// It opens by itself when a decision denied. A Run no Policy applied to shows
+// no row.
 //
 // While the Run is live, the list is read again every 10 seconds: each Step
 // launch records a decision.
-import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
 import { listRunPolicyDecisions } from "../api/client";
 import {
   RUN_OUTCOME_LABEL,
@@ -15,35 +18,49 @@ import {
   type RunDecisionView,
 } from "../policies";
 import { absTime, relTime } from "../fmt";
+import Icon from "./Icon";
 import Pill from "./Pill";
 
-export default function RunPolicies(props: { runId: string; live: boolean }) {
+/** The Run's policy decisions, read again every 10 seconds while it is live.
+ *  The notices card reads them to know whether it has a Policies row. */
+export function useRunPolicyDecisions(runId: Accessor<string>, live: Accessor<boolean>): Accessor<RunDecisionView[]> {
   const [tick, setTick] = createSignal(0);
   createEffect(() => {
-    if (!props.live) return;
+    if (!live()) return;
     const t = setInterval(() => setTick((n) => n + 1), 10_000);
     onCleanup(() => clearInterval(t));
   });
-  // A Run whose decisions cannot be read shows no strip: the rest of the page
+  // A Run whose decisions cannot be read shows no row: the rest of the page
   // does not depend on them.
   const [decisions] = createResource(
-    () => [props.runId, tick()] as const,
+    () => [runId(), tick()] as const,
     ([id]) => listRunPolicyDecisions(id).catch(() => []),
   );
-  const views = () =>
+  return () =>
     runDecisionViews(
       (decisions.latest ?? []).map((d) => ({ ...d, decision: d.decision as unknown as DecisionRecordLike["decision"] })),
     );
+}
 
+export default function RunPolicies(props: { views: RunDecisionView[] }) {
+  const [open, setOpen] = createSignal(false);
   return (
-    <Show when={views().length > 0}>
-      <details class="panel run-policies" open={views().some((v) => v.verdict === "denied")}>
-        <summary class="panel-h">
-          <span>Policies</span>
-          <span class="subtle">{runPolicySummary(views())}</span>
+    <Show when={props.views.length > 0}>
+      <details
+        class="rh-pol"
+        open={props.views.some((v) => v.verdict === "denied")}
+        onToggle={(e) => setOpen(e.currentTarget.open)}
+      >
+        <summary class="rh-pol-row">
+          <span class="rh-pol-lbl">Policies</span>
+          <span class="rh-pol-sum">{runPolicySummary(props.views)}</span>
+          <span class="rh-pol-show">
+            {open() ? "Hide" : "Show"}
+            <Icon icon="chevron-down" size={14} />
+          </span>
         </summary>
         <ul class="tok-list run-pol-list" aria-label="Policy decisions">
-          <For each={views()}>{(v) => <DecisionRow view={v} />}</For>
+          <For each={props.views}>{(v) => <DecisionRow view={v} />}</For>
         </ul>
       </details>
     </Show>

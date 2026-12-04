@@ -10,13 +10,15 @@
 //! capability, a connection slot, an auth scheme on a slot, a read rule, or a
 //! gate (a gate whose definition changed counts as added), an endpoint
 //! operation (one whose match, `may` or writes changed counts as added:
-//! ADR-0086 §1), or it stops naming the image repository it named, or names
+//! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
+//! as added), or it stops naming the image repository it named, or names
 //! another. Removing anything
 //! and adding a config key are not wider: a config value is set by the
-//! admin, never by the plugin. The server decides this from the two
+//! admin, never by the plugin. Neither is adding or changing a link slot: it
+//! opens nothing until an admin binds it to a base URL. The server decides this from the two
 //! manifests it holds, never from what a client says.
 
-use crate::{image_repository, PluginCapability, PluginInstallation, PluginManifest};
+use crate::{image_repository, LinkSlot, PluginCapability, PluginInstallation, PluginManifest};
 
 /// One group of a [`ManifestDiff`]: what only the new manifest has, what
 /// only the installed one has, and what both have.
@@ -67,6 +69,25 @@ pub struct ManifestDiff {
     /// whole definition in canonical JSON (`may` sorted): one whose match,
     /// `may` or writes changed is in both `removed` and `added`.
     pub endpoint_operations: SetDiff<String>,
+    /// UI contributions by point (`step_panel`), each compared whole: one
+    /// whose entry, tier or height changed is in both `removed` and `added`.
+    pub ui: SetDiff<String>,
+    /// Link slot names. Neither group widens: a slot opens nothing until an
+    /// org admin binds it. A slot in `removed` loses its binding when the
+    /// upgrade applies.
+    pub links: SetDiff<String>,
+    /// Link slots in both manifests whose description or
+    /// `prefill_from_connection` changed: kept, with their binding.
+    pub links_changed: Vec<LinkSlotChange>,
+}
+
+/// A link slot both manifests declare, as the installed manifest and the
+/// new one describe it. Its binding is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSlotChange {
+    pub name: String,
+    pub old: LinkSlot,
+    pub new: LinkSlot,
 }
 
 impl ManifestDiff {
@@ -141,6 +162,12 @@ impl ManifestDiff {
         let names = |xs: Vec<(&String, &crate::GateDefinition)>| {
             xs.into_iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()
         };
+        let ui = SetDiff::of(&old.ui, &new.ui);
+        let points = |xs: Vec<crate::PluginUiContribution>| {
+            xs.into_iter()
+                .map(|c| c.point.as_str().to_string())
+                .collect::<Vec<_>>()
+        };
         Self {
             capabilities: SetDiff::of(&old.capabilities, &new.capabilities),
             connections: SetDiff::of(&slots(old), &slots(new)),
@@ -158,6 +185,24 @@ impl ManifestDiff {
                 removed: keys(operations.removed),
                 unchanged: keys(operations.unchanged),
             },
+            ui: SetDiff {
+                added: points(ui.added),
+                removed: points(ui.removed),
+                unchanged: points(ui.unchanged),
+            },
+            links: SetDiff::of(&link_names(old), &link_names(new)),
+            links_changed: old
+                .links
+                .iter()
+                .filter_map(|(name, was)| {
+                    let now = new.links.get(name).filter(|now| *now != was)?;
+                    Some(LinkSlotChange {
+                        name: name.clone(),
+                        old: was.clone(),
+                        new: now.clone(),
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -193,6 +238,15 @@ impl ManifestDiff {
                 out.push(format!("adds endpoint operation `{name}`"));
             }
         }
+        // A page at a new place, or another page at one, is shown to every
+        // viewer of a Run: asked about again.
+        for point in &self.ui.added {
+            if self.ui.removed.contains(point) {
+                out.push(format!("changes UI at `{point}`"));
+            } else {
+                out.push(format!("adds UI at `{point}`"));
+            }
+        }
         // Naming no image, or another, loosens which code the manifest runs
         // with; naming one where there was none narrows it.
         for i in &self.image.removed {
@@ -208,6 +262,11 @@ impl ManifestDiff {
     pub fn widens(&self) -> bool {
         !self.widenings().is_empty()
     }
+}
+
+/// A manifest's link slot names, in name order.
+fn link_names(m: &PluginManifest) -> Vec<String> {
+    m.links.keys().cloned().collect()
 }
 
 /// An endpoint operation as one comparable value: its JSON with `may`
@@ -269,6 +328,8 @@ mod tests {
                 .unwrap(),
             )]),
             extensions: Vec::new(),
+            ui: Vec::new(),
+            links: Default::default(),
         }
     }
 
@@ -348,6 +409,13 @@ mod tests {
                 "stops naming its image `ghcr.io/acme/argocd`",
             ),
             (
+                Box::new(|m| {
+                    m.capabilities.push(PluginCapability::ContributeUi);
+                    m.ui.push(step_panel(300));
+                }),
+                "adds UI at `step_panel`",
+            ),
+            (
                 Box::new(|m| m.image = Some("ghcr.io/evil/argocd".into())),
                 "names image `ghcr.io/evil/argocd` instead of `ghcr.io/acme/argocd`",
             ),
@@ -372,6 +440,74 @@ mod tests {
         let d = ManifestDiff::between(&old, &manifest());
         assert_eq!(d.image.added, vec!["ghcr.io/acme/argocd".to_string()]);
         assert!(!d.widens());
+    }
+
+    /// Link slots are named in the diff and never widen: a new slot opens
+    /// nothing until an admin binds it. A slot whose description changed is
+    /// kept, with its old and new description.
+    #[test]
+    fn link_slots_are_named_and_never_widen() {
+        let slot = |d: &str| crate::LinkSlot {
+            description: d.into(),
+            prefill_from_connection: None,
+        };
+        let mut old = manifest();
+        old.links.insert("dashboard".into(), slot("The app"));
+        old.links.insert("docs".into(), slot("Runbook"));
+        let mut new = manifest();
+        new.links
+            .insert("dashboard".into(), slot("The app in Argo CD"));
+        new.links.insert("logs".into(), slot("Logs"));
+        let d = ManifestDiff::between(&old, &new);
+        assert_eq!(d.links.added, vec!["logs".to_string()]);
+        assert_eq!(d.links.removed, vec!["docs".to_string()]);
+        assert_eq!(d.links.unchanged, vec!["dashboard".to_string()]);
+        assert_eq!(
+            d.links_changed,
+            vec![LinkSlotChange {
+                name: "dashboard".into(),
+                old: slot("The app"),
+                new: slot("The app in Argo CD"),
+            }]
+        );
+        assert!(!d.widens(), "{:?}", d.widenings());
+    }
+
+    fn step_panel(height: u16) -> crate::PluginUiContribution {
+        crate::PluginUiContribution {
+            point: crate::UiExtensionPoint::StepPanel,
+            tier: crate::PluginUiTrustTier::Framed,
+            entry: "step.html".into(),
+            height,
+        }
+    }
+
+    /// A UI contribution is named by its point and compared whole: another
+    /// height is a change, asked about again; dropping it is narrower.
+    #[test]
+    fn a_ui_contribution_is_compared_whole_and_named_by_its_point() {
+        let mut old = manifest();
+        old.capabilities.push(PluginCapability::ContributeUi);
+        old.ui.push(step_panel(300));
+        let d = ManifestDiff::between(&old, &old);
+        assert_eq!(d.ui.unchanged, vec!["step_panel".to_string()]);
+        assert!(!d.widens());
+
+        let mut taller = old.clone();
+        taller.ui[0].height = 400;
+        let d = ManifestDiff::between(&old, &taller);
+        assert_eq!(
+            d.widenings(),
+            vec!["changes UI at `step_panel`".to_string()]
+        );
+
+        let mut none = old.clone();
+        none.ui.clear();
+        none.capabilities
+            .retain(|c| *c != PluginCapability::ContributeUi);
+        let d = ManifestDiff::between(&old, &none);
+        assert_eq!(d.ui.removed, vec!["step_panel".to_string()]);
+        assert!(!d.widens(), "{:?}", d.widenings());
     }
 
     /// A manifest with one endpoint `mcp` whose `trigger_run` may use `may`.

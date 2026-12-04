@@ -811,15 +811,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   margin-bottom: 20px;
 }
 
-/* Gates awaiting a decision. One row per gate — a run can suspend on
-   several — so the emphasis sits on WHICH gate, not on a single verb. */
-/* The approval row's slot: one row's height, kept with or without a gate. */
-.gate-slot { min-height: 48px; margin: 28px 0; }
-.gate-bar {
-  border: 1px solid color-mix(in srgb, var(--emerald) 35%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--emerald) 6%, transparent);
-}
+/* Gates awaiting a decision, the first rows of the run header's notices
+   card. One row per gate — a run can suspend on several — so the emphasis
+   sits on WHICH gate, not on a single verb. */
+.gate-bar { background: color-mix(in srgb, var(--emerald) 6%, transparent); }
 .gate-row {
   display: flex;
   align-items: center;
@@ -831,12 +826,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .gate-row:last-child { border-bottom: none; }
 /* Pending for the OTHER reason: upstream unfinished, so not yet your turn. */
 .gate-row.blocked { opacity: 0.6; }
+.gate-ico { flex: none; color: var(--ok-ink); }
 .gate-hint {
-  color: var(--muted);
+  color: var(--muted-sage);
   font: var(--t-body);
 }
 .gate-note {
-  color: var(--muted);
+  color: var(--muted-sage);
   font-variant-numeric: tabular-nums;
 }
 /* Push the actions to the trailing edge, matching .run-toolbar's alignment. */
@@ -2367,23 +2363,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 /* ---- action inbox ---- */
 .inbox { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--emerald-surface); }
+/* A Run row: one left edge, one line per item (repository and number,
+   pipeline, headline, then each gate), age and Review at the right. */
 .inbox-row {
-  display: grid; grid-template-columns: 84px 1fr auto auto; gap: 14px; align-items: center;
-  padding: 13px 16px; border-bottom: 1px solid var(--border-soft); cursor: pointer;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px;
+  padding: 18px 22px; border-bottom: 1px solid var(--border-soft); cursor: pointer;
 }
 .inbox-row:last-child { border-bottom: none; }
 .inbox-row:hover { background: color-mix(in srgb, var(--emerald) 7%, transparent); }
-.inbox-verb { justify-self: start; }
-.inbox-what { display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
-.inbox-msg { font: var(--t-body); color: var(--soft-white); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inbox-msg .repo { color: var(--sage); }
-.inbox-age { font: var(--t-mono); color: var(--muted-sage); }
-/* A phone: what the row is about takes the first line at full width; the
-   verb, the age and the action share the second. */
-@media (max-width: 560px) {
-  .inbox-row { grid-template-columns: auto 1fr auto; gap: 8px 12px; }
-  .inbox-what { grid-column: 1 / -1; grid-row: 1; }
-}
+.inbox-age { font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
 
 /* ---- all-clear (calm state) ---- */
 .allclear {
@@ -2418,25 +2406,42 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .allclear .ac-sub { font: var(--t-body); color: var(--muted-sage); margin-top: 2px; }
 
 /* ---- the inbox's gates: waiting, grouped by Run, and rejected recently ---- */
-/* A Run row's gates, one line each, under the Run's own line. */
-.gi-gates { display: flex; flex-direction: column; gap: 3px; margin-top: 3px; min-width: 0; }
-.gi-gate { display: block; min-width: 0; font: var(--t-mono); color: var(--muted-sage); overflow-wrap: anywhere; }
-.gi-gate .pill { margin-right: 7px; }
-.gi-gate .gi-step { color: var(--sage); margin-right: 7px; overflow-wrap: anywhere; min-width: 0; }
-.gi-gate .what { overflow-wrap: anywhere; min-width: 0; }
-.gi-gate .val { color: var(--sage); }
-.inbox-msg .pipe { font: var(--t-mono); color: var(--sage); }
-.inbox-msg .sep { color: var(--muted-sage); margin: 0 5px; }
-.inbox-msg .num { font: var(--t-mono); color: var(--muted-sage); margin-left: 6px; }
-/* Long names: the Run's line wraps to two lines, then ellipsizes, so the repo
-   and number are not lost behind a long pipeline name. */
-.inbox-msg.gi-msg { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* The lines of a row, waiting or failed. The pipeline sits 10px under the
+   repository; the headline sits tight under the pipeline; the gates 16px
+   below, 8px apart. */
+.gi-main { display: flex; flex-direction: column; min-width: 0; }
+.gi-repo { font: var(--t-label); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
+.gi-num { font: var(--t-label); color: var(--sage); white-space: nowrap; margin-left: 8px; }
+.gi-pipe { font: var(--t-mono); color: var(--sage); min-width: 0; overflow-wrap: anywhere; margin-top: 10px; }
+.gi-title {
+  font: var(--t-body); color: var(--muted-sage); min-width: 0; margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.gi-repo + .gi-title { margin-top: 10px; }
+.gi-gates { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; min-width: 0; }
+/* A gate's line: its kind chip, the step when the Run waits on two or more,
+   then what it waits for. The items wrap as wholes. */
+.gi-gate {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; min-width: 0;
+  font: var(--t-body); color: var(--muted-sage);
+}
+.gi-gate .pill { align-self: center; }
+.gi-gate .gi-step { font: var(--t-mono); color: var(--sage); min-width: 0; overflow-wrap: anywhere; }
+.gi-gate .gi-what { min-width: 0; overflow-wrap: anywhere; }
+.gi-gate .val, .gi-gate .mono { color: var(--sage); }
+.gi-gate .who { color: var(--soft-white); }
+/* A plugin's note: its own line under its gate, two lines at most. */
+.gi-note {
+  color: var(--muted-sage); min-width: 0; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.gi-side { display: flex; align-items: center; justify-content: flex-end; gap: 14px; align-self: start; margin-top: -5px; }
 
 /* "N more Runs": opens the rest in place. */
 .gi-more {
   display: flex; align-items: center; gap: 6px; width: 100%;
   background: none; border: 0; border-bottom: 1px solid var(--border-soft);
-  padding: 9px 16px; color: var(--sage); cursor: pointer; text-align: left; font: var(--t-body);
+  padding: 10px 22px; color: var(--sage); cursor: pointer; text-align: left; font: var(--t-body);
 }
 .gi-more:last-child { border-bottom: 0; }
 .gi-more:hover { color: var(--soft-white); background: color-mix(in srgb, var(--emerald) 5%, transparent); }
@@ -2445,7 +2450,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* The rejected-recently line at the foot of the card. Two lines at most; the
    rows below carry the full text. */
 .gi-sum {
-  display: flex; align-items: center; gap: 10px; padding: 10px 16px; min-width: 0;
+  display: flex; align-items: center; gap: 10px; padding: 12px 22px; min-width: 0;
   border-top: 1px solid var(--border); background: color-mix(in srgb, var(--pine-deep) 55%, transparent);
 }
 .inbox > .gi-sum:first-child { border-top: 0; }
@@ -2468,46 +2473,36 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: var(--radius-sm);
 }
 
-/* A rejected gate, compact: what, where, who, why. */
+/* A rejected or expired gate, in a Run row's order: repository and number,
+   pipeline, the gate and its outcome, then why. Age at the right. */
 .gi-rj {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 14px;
-  padding: 10px 16px 11px; border-top: 1px solid var(--border-soft); cursor: pointer;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px;
+  padding: 14px 22px 15px; border-top: 1px solid var(--border-soft); cursor: pointer;
 }
 .gi-rj:hover { background: color-mix(in srgb, var(--emerald) 5%, transparent); }
-.gi-rj-l1 { min-width: 0; overflow-wrap: anywhere; }
-.gi-rj-l1 .pill { margin-right: 7px; }
-.gi-rj-l1 .gi-step { font: var(--t-mono); color: var(--soft-white); overflow-wrap: anywhere; min-width: 0; }
-.gi-rj-age { font: var(--t-mono); color: var(--muted-sage); white-space: nowrap; }
-.gi-rj-run { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; color: var(--sage); }
-.gi-rj-run .num { font: var(--t-mono); color: var(--muted-sage); margin: 0 6px; }
-.gi-rj-run .pipe { font: var(--t-mono); }
-.gi-rj-run .sep { color: var(--muted-sage); margin-right: 6px; }
-.gi-rj-by { grid-column: 1 / -1; color: var(--sage); min-width: 0; overflow-wrap: anywhere; }
-.gi-rj-by .pill { margin-right: 6px; }
-.gi-rj-by .who { color: var(--soft-white); overflow-wrap: anywhere; }
-.gi-rj-by .mono { overflow-wrap: anywhere; min-width: 0; }
-.gi-rj-reason { grid-column: 1 / -1; color: var(--muted-sage); overflow-wrap: anywhere; min-width: 0; }
+.gi-rj > .inbox-age { align-self: start; }
+.gi-rj-by { color: var(--sage); }
+.gi-rj-reason { margin-top: 2px; color: var(--muted-sage); overflow-wrap: anywhere; min-width: 0; }
 .gi-rj-reason .txt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .gi-rj-reason.open .txt { display: block; -webkit-line-clamp: none; }
 .gi-reason-more { background: none; border: 0; padding: 0; color: var(--emerald); cursor: pointer; font: var(--t-body); }
 /* An agent's rejection: a caution edge, so it reads apart from a person's. */
 .gi-rj-agent { box-shadow: inset 2px 0 0 var(--warn); }
-.gi-older { padding: 9px 16px; border-top: 1px solid var(--border-soft); color: var(--muted-sage); font: var(--t-body); }
+.gi-older { padding: 9px 22px; border-top: 1px solid var(--border-soft); color: var(--muted-sage); font: var(--t-body); }
 
 /* Errors and loading inside the card. */
-.gi-err { display: flex; align-items: center; gap: 10px; padding: 12px 16px; color: var(--danger); border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
+.gi-err { display: flex; align-items: center; gap: 10px; padding: 12px 22px; color: var(--danger); border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
 .inbox > .gi-err:first-child { border-top: 0; }
 .gi-err svg { flex: none; }
 .gi-err .msg { flex: 1 1 14em; min-width: 0; }
 .gi-err .msg .mono { color: var(--muted-sage); }
-.gi-skel { display: grid; grid-template-columns: 84px 1fr 60px; gap: 14px; align-items: center; padding: 18px 16px; border-bottom: 1px solid var(--border-soft); }
+.gi-skel { display: grid; grid-template-columns: 1fr 60px; gap: 28px; align-items: center; padding: 18px 22px; border-bottom: 1px solid var(--border-soft); }
 .gi-skel:last-child { border-bottom: 0; }
 .gi-skel i {
   display: block; height: 11px; border-radius: 6px;
   background: linear-gradient(90deg, var(--pine-deep) 0%, var(--border-soft) 50%, var(--pine-deep) 100%);
   background-size: 200% 100%; animation: rl-shimmer 1.4s linear infinite;
 }
-.gi-skel i.gi-skel-verb { width: 60px; height: 18px; border-radius: 4px; }
 .gi-skel i.gi-skel-age { width: 52px; }
 .gi-skel .col { display: flex; flex-direction: column; gap: 9px; }
 
@@ -2517,6 +2512,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .gi-sum.gi-arrived { animation: gi-arrive-sum 2.6s var(--ease-out); }
 @keyframes gi-arrive-sum { from { background: color-mix(in srgb, var(--warn) 16%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .gi-arrived, .gi-skel i { animation: none; } }
+/* A phone: a row's lines take the full width, the headline wraps to two lines,
+   and the age and Review share the row's last line. */
+@media (max-width: 640px) {
+  .inbox-row { grid-template-columns: minmax(0, 1fr); row-gap: 12px; padding: 16px; }
+  .gi-side { margin-top: 0; justify-content: space-between; }
+  .gi-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .gi-rj { padding: 14px 16px; column-gap: 12px; }
+  .gi-sum, .gi-more, .gi-older, .gi-err, .gi-skel { padding-left: 16px; padding-right: 16px; }
+}
 
 /* cross-repo activity: the repo prefix on the commit message */
 .rr-repo { color: var(--sage); font: var(--t-label); margin-right: 5px; }
@@ -3348,6 +3352,16 @@ a.lgtog { text-decoration: none; }
 .svc-logs { margin: 4px 0 2px; max-height: 180px; overflow: auto; border-radius: var(--radius-sm); }
 .sdot.starting { background: var(--muted-sage); }
 .sdot.torn-down { background: color-mix(in srgb, var(--muted-sage) 55%, transparent); }
+/* The plugin space: a Plugin's own page in a sandboxed frame. Scarab draws
+   the border and the label; the frame draws inside. Below the step pane for a
+   gate step, and at the foot of the pipeline panel for the whole Run. */
+.pspace { margin: 14px 0 0; border: 1px dashed var(--border-copper); border-radius: var(--radius-lg); background: var(--emerald-surface); }
+.pspace.pspace-run { margin: 0; border-width: 1px 0 0; border-radius: 0; }
+.pspace-label { display: flex; justify-content: space-between; gap: 10px; padding: 4px 10px; border-bottom: 1px dashed var(--border-copper); font: var(--t-mono); color: var(--copper); }
+.pspace-note { color: var(--muted-sage); }
+.pspace iframe { display: block; width: 100%; border: 0; background: transparent; transition: height 0.2s var(--ease-out); }
+.pspace-msg { margin: 0; padding: 10px 12px; font: var(--t-body); color: var(--sage); }
+@media (prefers-reduced-motion: reduce) { .pspace iframe { transition: none; } }
 /* The step pane, below the Pipeline panel: its own card. The selected tab
    fills a comfortable height and scrolls in place, so logs are readable
    without stretching the page. */
@@ -3574,67 +3588,107 @@ a.lgtog { text-decoration: none; }
    Run page: header, notice slot, summary line, Graph | List, step header
    ════════════════════════════════════════════════════════════════════════ */
 
-/* Run header: breadcrumb with `#N` and the title, status, actions. */
+/* Run header: stacked lines from one left edge. Line 1 is the page's one
+   Title line (the crumbs to `#N`, then the status, Live and a kept mark);
+   the actions sit at its right. Then the pipeline (Mono, ink) and the
+   headline (Body, secondary ink, up to two lines), grouped tight, and the
+   labelled facts under a hairline. */
 /* Its own layer above the pipeline panel, whose toolbar sets z-index 6: the ⋯
    menu opens downward over it and must take the clicks. */
-.rh { position: relative; z-index: 20; display: flex; flex-direction: column; gap: 10px; }
-.rh-row { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
-/* Above phone width the title shrinks (and ends in an ellipsis) before the
-   version picker, the badge or the actions wrap to a line of their own. */
-@media (min-width: 641px) {
-  .rh-row { flex-wrap: nowrap; }
+.rh {
+  position: relative; z-index: 20;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "l1 actions" "ident ident" "facts facts";
+  column-gap: 24px; margin-bottom: 24px;
 }
-.rh-row .grow1 { flex: 1; }
-/* Line 1, the crumbs, at the Title size as on every page. */
-.rh-crumbs { min-width: 0; flex: 0 1 auto; max-width: 100%; }
+.rh-l1 { grid-area: l1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+/* Long org and repository names wrap (after the slash first) instead of
+   running past the page edge. */
+.rh-crumbs { min-width: 0; flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; row-gap: 0; }
+.rh .crumb-repo { display: block; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .rh-num { flex: none; color: var(--display-ink); }
-/* The run ID, small (Mono), copied on click; its text sits on the run
-   number's baseline, not centred on the row. */
-.rh-id {
-  display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px;
-  align-self: flex-end;
-  padding: 1px 6px; background: none; border: 1px solid transparent; border-radius: var(--radius-sm);
-  color: var(--muted-sage); cursor: pointer;
-}
-.rh-id .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rh-id svg { flex: none; }
-.rh-id:hover { color: var(--sage); border-color: var(--border); }
-.rh-id:focus-visible { outline: 2px solid var(--emerald); outline-offset: 0; }
-/* Line 2, the title: as the runs list's line 1, the pipeline (mono, muted),
-   a slash, the headline, which ends in an ellipsis before the badge wraps. */
-.rh-headline {
-  display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 0 1 auto; margin: 0;
-  font: var(--t-title);
-}
-.rh-title { color: var(--display-ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rh-pipe { font: var(--t-mono); color: var(--sage); flex: none; }
-.rh-slash { font: var(--t-body); color: var(--muted-sage); flex: none; }
-/* On a phone the title keeps the row; the pipeline is on the runs list. */
-@media (max-width: 640px) {
-  .rh-pipe, .rh-slash { display: none; }
-  .run-tabs-row { flex-wrap: wrap; }
-  .rd-attn { margin-left: 0; padding: 6px 0 8px; }
-}
-.rh-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.rh-state { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
+.rh-actions { grid-area: actions; align-self: start; display: inline-flex; align-items: center; gap: 8px; }
 .rh-actions .btn-sm { display: inline-flex; align-items: center; gap: 6px; }
-/* Line 2, as the runs list's line 2 (the same OriginLine), then the kept
-   mark and the times at the right edge, under the actions. */
-.rh-prov { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 20px; color: var(--sage); min-width: 0; }
-.rh-prov .rr-l2 { display: flex; gap: 0 22px; max-width: none; flex: 0 1 auto; }
-.rh-prov .grow1 { flex: 1; }
+/* The page's h1: the pipeline, then the headline. */
+.rh-ident { grid-area: ident; display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 10px 0 0; font: var(--t-body); }
+.rh-pipe { font: var(--t-mono); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
+.rh-title {
+  font: var(--t-body); color: var(--sage); min-width: 0; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+/* The facts: a label (Body, muted) over its value (Mono). They wrap as
+   whole facts; a long value wraps inside its own. */
+.rh-facts {
+  grid-area: facts; display: flex; flex-wrap: wrap; gap: 12px 40px; min-width: 0;
+  margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--border-soft);
+}
+.rh-fact { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
+.rh-fact dt { font: var(--t-body); color: var(--muted-sage); }
+.rh-fact dd { margin: 0; font: var(--t-mono); color: var(--sage); min-width: 0; overflow-wrap: anywhere; }
+.rh-fact dd * { font: var(--t-mono); }
+.rh-fact dd svg { vertical-align: -2px; margin-right: 6px; color: var(--muted-sage); }
+.rh-fact dd.live { color: var(--running-ink); }
+.rh-fact .sha { color: var(--copper); }
+.rh-fact a { color: inherit; text-decoration: none; }
+.rh-fact a.sha { color: var(--copper); }
+.rh-fact a:hover { color: var(--emerald); text-decoration: underline; }
+.rh-fact .rh-env, .rh-fact .rh-env svg { color: var(--copper); }
+/* The Run ID, copied on click; the copy icon after it. */
+.rh-id {
+  all: unset; cursor: pointer; overflow-wrap: anywhere; border-radius: var(--radius-sm);
+  font: var(--t-mono); color: var(--muted-sage);
+}
+.rh-fact dd .rh-id svg { margin: 0 0 0 6px; }
+.rh-id:hover, .rh-id:hover svg { color: var(--sage); }
+.rh-id:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; }
+.rh-trig .rr-where { white-space: normal; overflow: visible; }
+.rh-trig .rr-dot { margin: 0 6px; }
+.rh-trig .muted, .rh-trig .sep { color: var(--muted-sage); }
 .rh-keep {
   display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--muted-sage);
   border-bottom: 1px dotted var(--muted-sage); cursor: help;
 }
-.rh-time { font: var(--t-body); color: var(--sage); flex: none; white-space: nowrap; }
 /* The runs list row's "● 2 allowed": the dot in the caution ink. */
 .af-dot { color: var(--warn); }
 /* The status badge of a Run that succeeded with allowed failures, as a
    button to the first of them. */
 .rh-status-btn { all: unset; flex: none; cursor: pointer; line-height: 0; }
 .rh-status-btn:focus-visible { outline: 2px solid var(--emerald); outline-offset: 2px; border-radius: 4px; }
-.rh-time .mono { font: var(--t-mono); }
-.rh-time.live .mono { color: var(--running-ink); }
+/* The notices card under the header: the waiting gates, then the Policies
+   line. With neither there is no card. */
+.rh-notices {
+  margin: 24px 0 20px; border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--emerald-surface); overflow: hidden;
+}
+.rh-notices.reserved { visibility: hidden; }
+.rh-notices .gate-bar + .rh-pol { border-top: 1px solid var(--border-soft); }
+.rh-pol > summary { list-style: none; cursor: pointer; }
+.rh-pol > summary::-webkit-details-marker { display: none; }
+.rh-pol[open] > summary { border-bottom: 1px solid var(--border-soft); }
+.rh-pol-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 40px; padding: 7px 12px; }
+.rh-pol-row:hover { background: color-mix(in srgb, var(--emerald) 5%, transparent); }
+.rh-pol-row:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
+.rh-pol-lbl { font: var(--t-label); color: var(--soft-white); }
+.rh-pol-sum { font: var(--t-body); color: var(--muted-sage); min-width: 0; }
+.rh-pol-show { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font: var(--t-body); color: var(--sage); }
+.rh-pol[open] .rh-pol-show svg { transform: rotate(180deg); }
+/* A phone: one column, the actions last, under the facts; the facts in two
+   columns. The ⋯ menu opens from the left edge, where its button now is. */
+@media (max-width: 640px) {
+  .rh { grid-template-columns: minmax(0, 1fr); grid-template-areas: "l1" "ident" "facts" "actions"; }
+  .rh-actions { position: relative; margin-top: 16px; justify-self: start; }
+  .rh-actions .rmenu { position: static; }
+  .rh-actions .rmenu-pop { left: 0; right: auto; max-width: calc(100vw - 32px); }
+  .rh-actions > .btn-danger:first-child { margin-left: -12px; }
+  /* Two columns; the trigger and the Environment, which run long, take both. */
+  .rh-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; gap: 12px 20px; }
+  .rh-fact.wide { grid-column: 1 / -1; }
+  /* The Policies line: the label and Show on one line, the counts under them. */
+  .rh-pol-sum { order: 1; flex-basis: 100%; }
+  .run-tabs-row { flex-wrap: wrap; }
+  .rd-attn { margin-left: 0; padding: 6px 0 8px; }
+}
 
 /* The ⋯ menu. */
 .rmenu { position: relative; display: inline-flex; }
@@ -3887,7 +3941,6 @@ a.lgtog { text-decoration: none; }
 .tstrip-l2 { color: var(--muted-sage); }
 
 @media (max-width: 640px) {
-  .rh-actions { margin-left: 0; }
   .slist-row, .slist-try { grid-template-columns: 16px minmax(0, 1fr) 64px; }
   .slist-words { display: none; }
   .art-row { grid-template-columns: minmax(0, 1fr) auto auto; }
@@ -4097,6 +4150,13 @@ a.lgtog { text-decoration: none; }
 /* A long destination or credential note wraps inside the row on a phone. */
 .plg-conn-row > * { min-width: 0; overflow-wrap: anywhere; }
 .plg-slot { color: var(--soft-white); }
+.plg-body .plg-link-row + .plg-link-row { padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.plg-link-row { display: grid; gap: 4px; }
+.plg-link-row > * { min-width: 0; overflow-wrap: anywhere; }
+.plg-link-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.plg-link-name { font: var(--t-label); color: var(--soft-white); }
+.plg-link-text { margin: 0; font: var(--t-body); }
+.plg-link-text.mono { font: var(--t-mono); }
 .plg-caps { display: flex; gap: 6px; flex-wrap: wrap; }
 .plg-review { display: grid; gap: 8px; }
 .plg-review .kv { padding: 0; }
@@ -4496,7 +4556,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .yk-impact .runs a:hover { text-decoration: underline; }
 .lib-toast { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
 .lib-toast .btn { margin-left: auto; flex: none; }
-.rd-yank { position: static; max-width: none; width: auto; display: flex; align-items: center; gap: 8px; margin: 10px 0; box-shadow: none; }
+.rd-yank { position: static; max-width: none; width: auto; display: flex; align-items: center; gap: 8px; margin: 20px 0; box-shadow: none; }
 .rd-yank .btn { margin-left: auto; flex: none; }
 .lib-table td.lib-src { font: var(--t-mono); }
 .lib-table td { font: var(--t-body); }
@@ -4766,7 +4826,7 @@ code.c { font: var(--t-mono); color: var(--copper); }
 .env-warn { margin: 0 0 12px; }
 
 /* An Environment approval gate: its label on the gate bar and the step pane. */
-.gate-env { color: var(--copper); white-space: nowrap; }
+.gate-env { color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
 .gate-status.gate-env-line { color: var(--copper); }
 
 /* Settings › Policies */
@@ -4820,11 +4880,7 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .repo-disable { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
 .repo-disable .repo-unreachable-note { margin: 0; }
 
-/* The Run page's Policies strip: a collapsible panel of decisions. */
-.run-policies { margin-bottom: 14px; }
-.run-policies > summary { cursor: pointer; list-style: none; }
-.run-policies > summary::-webkit-details-marker { display: none; }
-.run-policies[open] > summary { border-bottom: 1px solid var(--border-soft); }
+/* The Run page's Policies decisions, opened from the notices card. */
 .run-pol-list { padding: 12px 14px; }
 .run-pol-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .run-pol-results li { display: flex; gap: 9px; flex-wrap: wrap; align-items: baseline; }

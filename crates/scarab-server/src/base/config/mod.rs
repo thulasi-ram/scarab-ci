@@ -55,6 +55,8 @@
 //! | `SCARAB_DRIVER_STALLED_AFTER_SECS` | env | seconds the scheduler driver may go without progress before `/livez` fails, so Kubernetes restarts the Pod; default 90 (or the cutoff plus 30 when that is more), at least the cutoff plus 30, at most 3600 |
 //! | `SCARAB_LOG_AUTOMATA_BUDGET_MIB` | env | MiB of log redaction tables (ADR-0082 §3) the server keeps built at once; a log read that does not fit waits for another to end. Default 128, from 16 to 65536 |
 //! | `SCARAB_PROJECT_RUN_CAP` | env | how many of one project's Runs may be `Running` at once; the rest wait `Pending` (ADR-0011). Unset or `0` = no cap (default). A Run waiting on a gate is not counted |
+//! | `SCARAB_CLIENT_IP_HEADER` | env | a header the proxy in front of the server writes the client's address into (`X-Real-IP`, `X-Forwarded-For`). Set, per-client limits (the Plugin frame routes) count a request from a `SCARAB_TRUSTED_PROXIES` peer against the last entry of that header's last line (a port and IPv6 brackets stripped), or the peer IP when that entry is missing or is not an IP; any other peer counts as itself. Unset (default) = the peer IP, and the header is never read: behind a proxy every client then shares the proxy's address. Only a header the proxy overwrites or appends to is safe. `Forwarded:` is not read. An invalid name, or a name without `SCARAB_TRUSTED_PROXIES`, refuses boot |
+//! | `SCARAB_TRUSTED_PROXIES` | env | comma-separated CIDR ranges (or single addresses) of the proxy or ingress controller: `SCARAB_CLIENT_IP_HEADER` is read only on a connection from one of them. A range that also holds step Pods lets a step write the header. A value that is not CIDR refuses boot; unused without `SCARAB_CLIENT_IP_HEADER` |
 //! | `SCARAB_PUBLIC_URL` | env | Scarab's public base URL — the run deep-link every forge status carries (ADR-0046); default `http://localhost:8080` (dev) |
 //! | `SCARAB_UI_URL` | env | the URL people open the web UI at, when it is not `SCARAB_PUBLIC_URL` (a staging stack whose public hostname serves only `/webhooks/`). Three things are built from it: the OAuth callback (`{ui_url}/v1/auth/callback`), the passkey (WebAuthn) origin, and the step-up confirmation link. Webhook URLs and forge status links stay on `SCARAB_PUBLIC_URL`. Default `SCARAB_PUBLIC_URL`. An `http(s)` URL with no query or fragment; with step-up enforced it must be `https` or loopback `http`. Browsers refuse passkeys on an IP literal, so a local one is `http://localhost:<port>` |
 //! | `SCARAB_PLACEMENT_CONFIG_FILE` | env | path to the operator placement config (ADR-0055): cluster baseline + PlacementProfile registry (YAML/JSON, gitops-managed); a bad path/parse is a boot failure |
@@ -96,6 +98,7 @@
 //! `SCARAB_SERVER`/`SCARAB_TOKEN` belong to `scarab` (the CLI client).
 
 mod cli;
+mod client_address;
 mod connections;
 mod error;
 mod oauth;
@@ -104,6 +107,7 @@ mod report;
 mod stores;
 
 pub use cli::{AdminCommand, Cli, ExecutorKind, Role, ServerCommand};
+pub use client_address::ClientAddresses;
 pub use connections::{connections_from_env, ConnectionSpec};
 pub use error::ConfigError;
 pub use oauth::{OAuthConfig, OAuthServerConfig, MIN_OAUTH_REFRESH_KEY_BYTES};
@@ -286,6 +290,11 @@ pub struct Config {
     /// `SCARAB_PROJECT_RUN_CAP`: the most Runs of one project that may be
     /// `Running` at once (ADR-0011). `None` (unset or `0`) = no cap.
     pub project_run_cap: Option<u32>,
+    /// `SCARAB_CLIENT_IP_HEADER` and `SCARAB_TRUSTED_PROXIES`: what
+    /// per-client limits count a request against, the connection's peer IP
+    /// (unset or blank) or, on a connection from a trusted proxy, the
+    /// header that proxy writes the client's address into.
+    pub client_addresses: ClientAddresses,
     /// Scarab's public base URL (ADR-0046): the run deep-link every forge
     /// status carries (`{public_url}/<org>/<repo>/runs/{id}`). Dev default
     /// `http://localhost:8080`.
@@ -734,6 +743,11 @@ impl Config {
             None => None,
         };
 
+        let client_addresses = ClientAddresses::resolve(
+            env("SCARAB_CLIENT_IP_HEADER"),
+            env("SCARAB_TRUSTED_PROXIES"),
+        )?;
+
         // ADR-0061 s2's CAS-leg parallelism. Read here, not in the adapter: an
         // ambient env read there could neither fail the boot nor be reported.
         let cas_concurrency =
@@ -875,6 +889,7 @@ impl Config {
             driver_stalled_after_secs,
             log_automata_budget_mib,
             project_run_cap,
+            client_addresses,
             public_url,
             ui_url,
             github_app_id: env("SCARAB_GITHUB_APP_ID").filter(|v| !v.is_empty()),

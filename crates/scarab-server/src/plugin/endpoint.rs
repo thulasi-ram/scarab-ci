@@ -56,6 +56,10 @@ use serde_json::Value;
 
 use scarab_plugin::{PluginEndpointJsonCheck, PluginExtensionRegistration};
 
+/// The most request windows kept at once: past it, a request that needs a
+/// new client-address window is refused (see `admit_all`).
+const MAX_LIVE_WINDOWS: usize = 200_000;
+
 /// The largest request body the endpoint takes.
 pub const MAX_ENDPOINT_REQUEST_BYTES: usize = 1024 * 1024;
 /// The largest answer a Plugin may give.
@@ -239,17 +243,91 @@ struct EndpointWindow {
     in_flight: u32,
 }
 
-/// The endpoint's request limits on this replica: per caller per
-/// installation, and per installation.
+/// The plugin request limits on this replica: a minute window and an
+/// in-flight count per key. The endpoint counts per caller per installation
+/// and per installation ([`PluginEndpointLimits::admit`]); a frame counts
+/// under its own keys ([`PluginEndpointLimits::admit_all`]).
 #[derive(Debug, Default)]
 pub struct PluginEndpointLimits {
     windows: Mutex<HashMap<String, EndpointWindow>>,
+    /// When idle windows were last forgotten: at most once a second, so a
+    /// large map is not scanned on every request.
+    pruned_at: Mutex<Option<Instant>>,
+}
+
+/// One limit a request is counted against: its key, how many requests a
+/// minute and at once, and what a refusal says.
+pub(crate) struct RequestLimit {
+    key: String,
+    per_minute: u32,
+    concurrent: u32,
+    refusal: &'static str,
+    /// Keyed by a client address, which a caller can pick a new one of for
+    /// each request: a new window of it is refused past
+    /// [`MAX_LIVE_WINDOWS`]. Other keys (a session, an installation, a
+    /// signed-in caller) need a credential or an install to make, so they
+    /// are never refused by the ceiling.
+    by_address: bool,
+}
+
+impl RequestLimit {
+    /// A limit keyed by something a caller cannot make up per request.
+    pub(crate) fn new(
+        key: String,
+        per_minute: u32,
+        concurrent: u32,
+        refusal: &'static str,
+    ) -> Self {
+        Self {
+            key,
+            per_minute,
+            concurrent,
+            refusal,
+            by_address: false,
+        }
+    }
+
+    /// A limit keyed by a client address.
+    pub(crate) fn by_address(
+        key: String,
+        per_minute: u32,
+        concurrent: u32,
+        refusal: &'static str,
+    ) -> Self {
+        Self {
+            by_address: true,
+            ..Self::new(key, per_minute, concurrent, refusal)
+        }
+    }
 }
 
 /// One admitted request; its in-flight counts drop with it.
 pub(crate) struct EndpointAdmission {
     limits: Arc<PluginEndpointLimits>,
-    keys: [String; 2],
+    keys: Vec<String>,
+    /// When it was counted: [`EndpointAdmission::refund`] takes the count
+    /// back only from the window that holds it.
+    counted_at: Instant,
+}
+
+impl EndpointAdmission {
+    /// Take back this request's count in each of its windows still holding
+    /// it (a window started again since has not counted it), as if it had
+    /// not been made; its in-flight counts drop with it.
+    pub(crate) fn refund(self) {
+        let mut windows = self
+            .limits
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for key in &self.keys {
+            if let Some(w) = windows.get_mut(key) {
+                if w.started <= self.counted_at {
+                    w.count = w.count.saturating_sub(1);
+                }
+            }
+        }
+    }
 }
 
 impl Drop for EndpointAdmission {
@@ -268,54 +346,82 @@ impl Drop for EndpointAdmission {
 }
 
 impl PluginEndpointLimits {
-    /// Admit one request of `caller` to `installation_id`, or say which
-    /// limit refused it. Both keys are checked before either is counted.
+    /// Admit one request of `caller` to `installation_id`'s endpoint, or say
+    /// which limit refused it.
     pub(crate) fn admit(
         self: &Arc<Self>,
         installation_id: &str,
         caller: &str,
         now: Instant,
     ) -> Result<EndpointAdmission, &'static str> {
-        let installation_key = format!("installation:{installation_id}");
-        let caller_key = format!("caller:{installation_id}:{caller}");
+        self.admit_all(
+            &[
+                RequestLimit::new(
+                    format!("installation:{installation_id}"),
+                    INSTALLATION_REQUESTS_PER_MINUTE,
+                    INSTALLATION_CONCURRENT_REQUESTS,
+                    "the plugin's endpoint is at its request limit",
+                ),
+                RequestLimit::new(
+                    format!("caller:{installation_id}:{caller}"),
+                    CALLER_REQUESTS_PER_MINUTE,
+                    CALLER_CONCURRENT_REQUESTS,
+                    "you are at your request limit for this plugin's endpoint",
+                ),
+            ],
+            now,
+        )
+    }
+
+    /// Admit one request counted against every limit of `limits`, or say
+    /// which refused it. Every limit is checked before any is counted.
+    pub(crate) fn admit_all(
+        self: &Arc<Self>,
+        limits: &[RequestLimit],
+        now: Instant,
+    ) -> Result<EndpointAdmission, &'static str> {
         let mut windows = self
             .windows
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Forget idle windows once the map is large, so callers who stop
-        // calling do not keep memory.
+        // Forget idle windows once the map is large, at most once a second,
+        // so callers who stop calling do not keep memory.
         if windows.len() > 10_000 {
-            windows.retain(|_, w| {
-                w.in_flight > 0 || now.duration_since(w.started) < Duration::from_secs(60)
-            });
+            let mut pruned_at = self
+                .pruned_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if pruned_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+                *pruned_at = Some(now);
+                windows.retain(|_, w| {
+                    w.in_flight > 0 || now.duration_since(w.started) < Duration::from_secs(60)
+                });
+            }
         }
-        let checks = [
-            (
-                installation_key.as_str(),
-                INSTALLATION_REQUESTS_PER_MINUTE,
-                INSTALLATION_CONCURRENT_REQUESTS,
-                "the plugin's endpoint is at its request limit",
-            ),
-            (
-                caller_key.as_str(),
-                CALLER_REQUESTS_PER_MINUTE,
-                CALLER_CONCURRENT_REQUESTS,
-                "you are at your request limit for this plugin's endpoint",
-            ),
-        ];
-        for (key, per_minute, concurrent, why) in checks {
-            if let Some(w) = windows.get_mut(key) {
+        // Past this many live windows a request that needs a new
+        // client-address window is refused, so callers inventing addresses
+        // cannot grow the map without bound within one minute. Windows of
+        // other keys are still made.
+        if windows.len() >= MAX_LIVE_WINDOWS
+            && limits
+                .iter()
+                .any(|l| l.by_address && !windows.contains_key(&l.key))
+        {
+            return Err("too many callers at once on this server: try again in a minute");
+        }
+        for limit in limits {
+            if let Some(w) = windows.get_mut(&limit.key) {
                 if now.duration_since(w.started) >= Duration::from_secs(60) {
                     w.started = now;
                     w.count = 0;
                 }
-                if w.count >= per_minute || w.in_flight >= concurrent {
-                    return Err(why);
+                if w.count >= limit.per_minute || w.in_flight >= limit.concurrent {
+                    return Err(limit.refusal);
                 }
             }
         }
-        for (key, ..) in checks {
-            let w = windows.entry(key.to_string()).or_insert(EndpointWindow {
+        for limit in limits {
+            let w = windows.entry(limit.key.clone()).or_insert(EndpointWindow {
                 started: now,
                 count: 0,
                 in_flight: 0,
@@ -325,8 +431,18 @@ impl PluginEndpointLimits {
         }
         Ok(EndpointAdmission {
             limits: Arc::clone(self),
-            keys: [installation_key, caller_key],
+            keys: limits.iter().map(|l| l.key.clone()).collect(),
+            counted_at: now,
         })
+    }
+
+    /// How many windows this replica keeps.
+    #[cfg(test)]
+    pub(crate) fn live_windows(&self) -> usize {
+        self.windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 }
 
@@ -404,5 +520,67 @@ mod tests {
         assert!(limits.admit("i1", "bob", now).is_ok());
         drop(held);
         assert!(limits.admit("i1", "alice", now).is_ok());
+    }
+
+    #[test]
+    fn past_the_window_ceiling_only_new_address_windows_are_refused() {
+        let limits = Arc::new(PluginEndpointLimits::default());
+        let now = Instant::now();
+        let one = |key: String| [RequestLimit::by_address(key, 600, 32, "limit")];
+        for n in 0..MAX_LIVE_WINDOWS {
+            drop(limits.admit_all(&one(format!("addr:{n}")), now).unwrap());
+        }
+        // A new address is refused within the minute; a known one still
+        // counts.
+        assert!(limits.admit_all(&one("addr:new".into()), now).is_err());
+        assert!(limits.admit_all(&one("addr:7".into()), now).is_ok());
+        // A session or an installation is never refused by the ceiling,
+        // alone or with a known address.
+        let session = || RequestLimit::new("session:new".into(), 120, 8, "limit");
+        let installation = || RequestLimit::new("installation:new".into(), 1200, 32, "limit");
+        assert!(limits.admit_all(&[session(), installation()], now).is_ok());
+        assert!(limits
+            .admit_all(
+                &[
+                    RequestLimit::by_address("addr:7".into(), 600, 32, "limit"),
+                    RequestLimit::new("session:other".into(), 120, 8, "limit"),
+                ],
+                now
+            )
+            .is_ok());
+        assert!(limits.admit("i1", "a-caller-not-seen-yet", now).is_ok());
+        // A minute on, idle windows are forgotten and new keys are admitted.
+        let later = now + Duration::from_secs(61);
+        assert!(limits.admit_all(&one("addr:new".into()), later).is_ok());
+    }
+
+    #[test]
+    fn a_refund_takes_back_the_count_of_its_own_window_only() {
+        let limits = Arc::new(PluginEndpointLimits::default());
+        let now = Instant::now();
+        let limit = || {
+            [RequestLimit::by_address(
+                "refused:a".into(),
+                2,
+                u32::MAX,
+                "limit",
+            )]
+        };
+        // Two reservations spend the minute; a third is refused until one
+        // is refunded.
+        let first = limits.admit_all(&limit(), now).unwrap();
+        let second = limits.admit_all(&limit(), now).unwrap();
+        assert_eq!(limits.admit_all(&limit(), now).err(), Some("limit"));
+        first.refund();
+        let third = limits.admit_all(&limit(), now).unwrap();
+        assert!(limits.admit_all(&limit(), now).is_err());
+        // A refund after the window started again takes nothing back from
+        // the new one.
+        let later = now + Duration::from_secs(61);
+        drop(limits.admit_all(&limit(), later).unwrap());
+        second.refund();
+        assert!(limits.admit_all(&limit(), later).is_ok());
+        assert!(limits.admit_all(&limit(), later).is_err());
+        drop(third);
     }
 }

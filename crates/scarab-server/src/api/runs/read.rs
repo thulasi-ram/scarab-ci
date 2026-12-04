@@ -73,6 +73,13 @@ pub struct RunStatusResponse {
     /// its display name. Absent for a Run that names none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<run_origin::RunEnvironmentDto>,
+    /// The Plugin pages the Run page may show in a sandboxed frame: one per
+    /// gate step an enabled installation releases (`step_panel`), and one
+    /// per such installation below the step graph (`run_panel`), where its
+    /// manifest has a page for that place. Empty when none, and on a server
+    /// where no frame can be minted (no sign-in).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_frames: Vec<crate::plugin::frame::PluginFrameDto>,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -314,7 +321,7 @@ async fn run_summaries(
         let mut dto = RunSummaryDto::from(r);
         if active {
             let steps = steps_by_run.remove(&run).unwrap_or_default();
-            dto.waiting_gates = run_gate_view::waiting_gates(&steps)
+            dto.waiting_gates = scarab_engine::waiting_gates(&steps)
                 .into_iter()
                 .filter_map(|s| {
                     Some(WaitingGateDto {
@@ -413,10 +420,15 @@ pub struct StepStatusDto {
     /// How this gate's latest wait resolved — its latest `GateResolved` in
     /// the run's journal, never re-derived. Absent for a step that is not a
     /// gate or a gate that has never resolved. A gate re-armed since (a
-    /// retry or rerun) keeps showing the old verdict here; compare `attempt`
-    /// with the latest of `attempt_list` to tell.
+    /// retry or rerun) keeps showing the old verdict here; `gate_state`
+    /// says where its current wait stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_resolution: Option<GateResolutionDto>,
+    /// For a gate step: where its current wait stands. The same value a
+    /// Plugin's frame gets as `gate.state` in its context. Absent for a step
+    /// that is not a gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_state: Option<run_gate_view::GateStateDto>,
     /// Co-located sidecar services this step declares — rendered as
     /// sidecar nodes attached to the step, each with its own log stream (fetched
     /// via `?sidecar=<index>` on the step-logs endpoint). Empty for a step with
@@ -787,6 +799,22 @@ pub(crate) async fn get_run(
     // both come from it.
     let events = st.db.events(&run).await?;
     let mut gate_views = run_gate_view::step_gate_views(&st, &steps, &events).await;
+    // Only frames a viewer can mint: without login sessions (the
+    // dev-insecure posture) or frame sessions, none would load.
+    let plugin_frames = match (st.plugins.as_deref(), scope.as_ref()) {
+        (Some(plugins), Some(scarab_identity::Scope::Project { org, .. }))
+            if st.plugin_frames().mintable() =>
+        {
+            crate::plugin::frame::run_plugin_frames(plugins, st.db.as_ref(), &run, org, &steps)
+                .await
+                // A part of the page: the Run renders without its frames.
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, run = %run.0, "listing a Run's plugin frames");
+                    Vec::new()
+                })
+        }
+        _ => Vec::new(),
+    };
     let run_origin::StepViews {
         views: mut origin_views,
         yanked: yanked_libraries,
@@ -831,6 +859,7 @@ pub(crate) async fn get_run(
             needs: s.needs.into_iter().map(|n| n.0).collect(),
             gate: s.gate_kind,
             gate_resolution: view.gate_resolution,
+            gate_state: view.gate_state,
             services,
             uses,
             deploy,
@@ -854,6 +883,7 @@ pub(crate) async fn get_run(
         snapshot_retention,
         yanked_libraries,
         environment,
+        plugin_frames,
     }))
 }
 

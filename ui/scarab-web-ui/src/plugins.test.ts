@@ -34,6 +34,10 @@ import {
   toUpgradeFetchBody,
   upgradeDiffCounts,
   upgradeDiffView,
+  linkSlotChangeLine,
+  linkClearedNotice,
+  linkFieldRefill,
+  linkSavedNotice,
   upgradeStepUpLine,
   imageChangesTheAnswer,
 } from "./plugins";
@@ -198,6 +202,40 @@ describe("manifestReview", () => {
         inputs: ["app: string", "timeout: number?"],
         outputs: ["revision: string"],
       },
+    ]);
+  });
+
+  it("lists each UI contribution with where it shows and what it cannot do", () => {
+    expect(manifestReview(fetched).ui).toEqual([]);
+    const r = manifestReview({
+      ...fetched,
+      manifest: { ...fetched.manifest, ui: [{ point: "step_panel", entry: "step.html", height: 300 }] },
+    });
+    expect(r.ui).toEqual([
+      {
+        point: "step_panel",
+        entry: "step.html",
+        height: 300,
+        line: "Adds UI below the panel of its gate steps. It runs sandboxed: it cannot act as you or read Scarab.",
+      },
+    ]);
+  });
+
+  it("lists each link slot, with the connection its form starts from", () => {
+    expect(manifestReview(fetched).links).toEqual([]);
+    const r = manifestReview({
+      ...fetched,
+      manifest: {
+        ...fetched.manifest,
+        links: [
+          { name: "dashboard", description: "The Application in Argo CD", prefill_from_connection: "argocd" },
+          { name: "docs", description: "The runbook", prefill_from_connection: null },
+        ],
+      },
+    });
+    expect(r.links).toEqual([
+      { name: "dashboard", description: "The Application in Argo CD", prefill: "argocd" },
+      { name: "docs", description: "The runbook", prefill: null },
     ]);
   });
 
@@ -485,6 +523,57 @@ describe("the upgrade dialog", () => {
     });
     expect(upgradeDiffCounts(groups)).toEqual({ added: 1, removed: 1, unchanged: 3 });
   });
+  it("says what a UI contribution in the diff lets the plugin do", () => {
+    const [ui] = upgradeDiffView({ ui: { added: ["run_panel"], removed: [], unchanged: ["step_panel"] } });
+    expect(ui!.title).toBe("UI");
+    expect(ui!.added).toEqual([
+      "run_panel: Adds UI below the step graph of Runs that use its gates. It runs sandboxed: it cannot act as you or read Scarab.",
+    ]);
+    expect(ui!.unchanged[0]).toMatch(/^step_panel: Adds UI below the panel of its gate steps\./);
+  });
+  it("says what an upgrade does to each link slot's base URL", () => {
+    const [links] = upgradeDiffView({
+      links: { added: ["logs"], removed: ["docs"], unchanged: ["dashboard", "status"] },
+      links_changed: [
+        {
+          name: "dashboard",
+          old_description: "The app",
+          new_description: "The app in Argo CD",
+          old_prefill_from_connection: "argocd",
+          new_prefill_from_connection: "argocd",
+        },
+        {
+          name: "status",
+          old_description: "Status",
+          new_description: "Status",
+          old_prefill_from_connection: null,
+          new_prefill_from_connection: "argocd",
+        },
+      ],
+    });
+    expect(links).toEqual({
+      key: "links",
+      title: "Links",
+      added: ["logs"],
+      removed: ["docs: its base URL is cleared"],
+      unchanged: [
+        'dashboard: its description was "The app", now "The app in Argo CD". Its base URL is kept.',
+        "status: the connection its form starts from was none, now argocd. Its base URL is kept.",
+      ],
+    });
+    expect(links!.unchanged.join(" ")).not.toMatch(/prefill/);
+  });
+  it("gives a changed link slot's old and new description and form connection together", () => {
+    expect(
+      linkSlotChangeLine({
+        name: "dashboard",
+        old_description: "a",
+        new_description: "b",
+        old_prefill_from_connection: "argocd",
+        new_prefill_from_connection: null,
+      }),
+    ).toBe('dashboard: its description was "a", now "b"; the connection its form starts from was argocd, now none. Its base URL is kept.');
+  });
   it("says whether a passkey is needed from the server's answer", () => {
     expect(upgradeStepUpLine({ needs_step_up: true })).toMatch(/confirm with your passkey/);
     expect(upgradeStepUpLine({ needs_step_up: false })).toMatch(/keeps the installed image .* no passkey/);
@@ -496,5 +585,29 @@ describe("the upgrade dialog", () => {
     expect(imageChangesTheAnswer(` ${judged} `, judged)).toBe(false);
     expect(imageChangesTheAnswer("ghcr.io/acme/argocd@sha256:bb", judged)).toBe(false);
     expect(imageChangesTheAnswer("", judged)).toBe(false);
+  });
+});
+
+describe("a link slot's form", () => {
+  it("is filled from its connection when that arrives, while the slot is not set and the field untouched", () => {
+    expect(linkFieldRefill({ bound: false, touched: false, prefill: "https://argo.example" })).toBe("https://argo.example");
+    expect(linkFieldRefill({ bound: true, touched: false, prefill: "https://argo.example" })).toBeNull();
+    expect(linkFieldRefill({ bound: false, touched: true, prefill: "https://argo.example" })).toBeNull();
+    expect(linkFieldRefill({ bound: false, touched: false, prefill: null })).toBeNull();
+  });
+
+  it("says that Run pages already open catch up within about 10 minutes", () => {
+    expect(linkSavedNotice("dashboard", "https://argo.example")).toBe(
+      "dashboard now opens under https://argo.example. Run pages already open pick up the change within about 10 minutes.",
+    );
+    expect(linkClearedNotice("dashboard", true)).toMatch(
+      /^dashboard is cleared: .* Run pages already open pick up the change within about 10 minutes\.$/,
+    );
+  });
+
+  it("treats a clear of a slot someone already cleared as cleared", () => {
+    expect(linkClearedNotice("dashboard", false)).toBe(
+      "dashboard was already cleared: the plugin's page shows no link there.",
+    );
   });
 });

@@ -126,8 +126,22 @@ pub struct AppState {
     /// bound destination that is or resolves to loopback is refused. Only a
     /// test whose fake upstream listens on 127.0.0.1 turns it on.
     pub broker_upstream_loopback_allowed: bool,
-    /// The endpoint's request limits on this replica (ADR-0086 §4).
+    /// The request limits of Plugin endpoints on this replica (ADR-0086 §4).
     pub plugin_endpoint_limits: Arc<plugin::endpoint::PluginEndpointLimits>,
+    /// Plugin frame sessions. `None`: no frame can be minted, and every
+    /// frame data call is a 401.
+    pub frame_sessions: Option<Arc<dyn scarab_plugin::PluginFrameSessionStore>>,
+    /// What per-client limits count a request against: the connection's
+    /// peer IP, or, from a `SCARAB_TRUSTED_PROXIES` peer, the header named
+    /// by `SCARAB_CLIENT_IP_HEADER`.
+    pub client_addresses: crate::base::config::ClientAddresses,
+    /// `SCARAB_PLUGIN_FRAME_ORIGIN`: where Plugin frames are served from.
+    /// `None`: the web UI's origin.
+    pub plugin_frame_origin: Option<String>,
+    /// The framed Plugin UI's handle, built once from the fields above, the
+    /// UI URL and the login session store ([`AppState::seal_plugin_frames`]).
+    /// The router builds it when the server binary has not.
+    pub(crate) plugin_frames: Option<Arc<plugin::frame::Frames>>,
     /// Tests only: the base URL every installation's endpoint Service is
     /// reached at, instead of its Service in the plugin namespace. Never set
     /// from configuration.
@@ -346,6 +360,10 @@ impl AppState {
             broker_journal_queue: plugin::broker_proxy::JOURNAL_QUEUE,
             broker_upstream_loopback_allowed: false,
             plugin_endpoint_limits: Arc::default(),
+            frame_sessions: None,
+            client_addresses: Default::default(),
+            plugin_frame_origin: None,
+            plugin_frames: None,
             plugin_endpoint_upstream_override: None,
             oauth: None,
             oauth_refresh_key: None,
@@ -639,6 +657,65 @@ impl AppState {
     pub fn with_plugin_endpoint_upstream(mut self, base: impl Into<String>) -> Self {
         self.plugin_endpoint_upstream_override = Some(base.into());
         self
+    }
+
+    /// Keep Plugin frame sessions in `store`.
+    pub fn with_frame_sessions(
+        mut self,
+        store: Arc<dyn scarab_plugin::PluginFrameSessionStore>,
+    ) -> Self {
+        self.frame_sessions = Some(store);
+        self
+    }
+
+    /// Count per-client limits against the client address `addresses`
+    /// reads (`SCARAB_CLIENT_IP_HEADER` from a `SCARAB_TRUSTED_PROXIES`
+    /// peer) instead of the connection's peer IP.
+    pub fn with_client_addresses(
+        mut self,
+        addresses: crate::base::config::ClientAddresses,
+    ) -> Self {
+        self.client_addresses = addresses;
+        self
+    }
+
+    /// Serve Plugin frames from `origin` (a bare `scheme://host[:port]`)
+    /// instead of the web UI's origin.
+    pub fn with_plugin_frame_origin(mut self, origin: impl Into<String>) -> Self {
+        self.plugin_frame_origin = Some(origin.into());
+        self
+    }
+
+    /// Build the framed Plugin UI's handle from what is set now: where
+    /// frames are served from, the UI URL, the frame session store and the
+    /// login session store. Call it after every other builder. `Err` when
+    /// the UI URL or the frame origin is not an `http(s)` origin: the
+    /// server binary does not start then.
+    pub fn seal_plugin_frames(mut self) -> Result<Self, String> {
+        self.plugin_frames = Some(Arc::new(self.build_plugin_frames()?));
+        Ok(self)
+    }
+
+    fn build_plugin_frames(&self) -> Result<plugin::frame::Frames, String> {
+        let origins =
+            plugin::frame::FrameOrigins::new(self.plugin_frame_origin.as_deref(), self.ui_url())?;
+        Ok(plugin::frame::Frames::new(
+            origins,
+            self.frame_sessions.clone(),
+            self.sessions.is_some(),
+        ))
+    }
+
+    /// The framed Plugin UI's handle. A state no one sealed (a test that
+    /// calls a handler without the router) gets one built now.
+    pub(crate) fn plugin_frames(&self) -> Arc<plugin::frame::Frames> {
+        match &self.plugin_frames {
+            Some(frames) => frames.clone(),
+            None => Arc::new(
+                self.build_plugin_frames()
+                    .unwrap_or_else(|e| panic!("plugin frames: {e}")),
+            ),
+        }
     }
 
     /// Serve PluginApi's handles and journal from `store` (ADR-0086 §4).
@@ -971,7 +1048,12 @@ impl FromRef<AppState> for PluginState {
             plugin_api_tokens: st.plugin_api_tokens.clone(),
             delegated_calls: st.delegated_calls.clone(),
             plugin_endpoint_limits: st.plugin_endpoint_limits.clone(),
-            plugin_endpoint_upstream_override: st.plugin_endpoint_upstream_override.clone(),
+            client_addresses: st.client_addresses.clone(),
+            upstream: plugin::upstream::PluginUpstream::new(
+                st.plugin_endpoint_upstream_override.clone(),
+                st.plugin_policy.namespace.clone(),
+            ),
+            frames: st.plugin_frames(),
             oauth: st.oauth.clone(),
             oauth_refresh_key: st.oauth_refresh_key.clone(),
             connections: st.connections.clone(),

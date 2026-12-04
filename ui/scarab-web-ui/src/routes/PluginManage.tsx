@@ -16,6 +16,12 @@
 // and is typed again on every save, so a destination never inherits a
 // credential entered for another. Plain http is allowed but always flagged.
 //
+// "Links" binds each link slot the manifest declares to a base URL. The
+// plugin's page on the Run page asks to open a slot and a path; the page
+// opens the path under the bound URL, and shows no link for a slot that is
+// not set. A slot can name a connection whose base URL fills the form; it
+// is bound only when an admin saves it.
+//
 // "Broker journal" lists the requests the plugin sent to the broker in the
 // last 14 days, newest first: what was forwarded, what was refused and why.
 // Query values are never shown, only the parameter names.
@@ -28,14 +34,15 @@
 // "Upgrade" reads a new manifest (by default the recorded source's file at a
 // new commit), shows what it adds, removes and keeps against the installed
 // one, and applies it with a new image. The installation keeps its name, id,
-// config, storage and connections. The server decides whether it needs a
+// config, storage, connections and links. The server decides whether it needs a
 // passkey: a new image digest is new code and always does, as an install
 // does, and so does a manifest that asks for more; only a narrower manifest
 // on the installed image needs none.
-import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, Show, type Resource } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import {
   deletePluginConnection,
+  deletePluginLink,
   deletePluginStorage,
   enablePlugin,
   fetchPluginUpgrade,
@@ -43,7 +50,9 @@ import {
   getPluginInstallation,
   killPlugin,
   listPluginConnections,
+  listPluginLinks,
   putPluginConnection,
+  putPluginLink,
   putPluginStorage,
   uninstallPlugin,
   upgradePlugin,
@@ -51,6 +60,7 @@ import {
   type FetchedPluginUpgrade,
   type PluginConnection,
   type PluginInstallation,
+  type PluginLink,
 } from "../api/client";
 import {
   appendJournalPage,
@@ -84,6 +94,9 @@ import {
   upgradeDiffCounts,
   upgradeDiffView,
   upgradeStepUpLine,
+  linkClearedNotice,
+  linkFieldRefill,
+  linkSavedNotice,
   type DiffGroupView,
   type UpgradeFetchForm,
 } from "../plugins";
@@ -187,6 +200,15 @@ function Installation(props: {
   const [upgrading, setUpgrading] = createSignal(false);
   const [uninstalling, setUninstalling] = createSignal(false);
   const configKeys = () => [...new Set([...p().manifest.config_keys, ...Object.keys(p().config)])];
+  // The connections, read once for both the Connections section and the
+  // Links forms that start from a connection's base URL; a bind or unbind
+  // reads them again for both.
+  const [connectionsEpoch, setConnectionsEpoch] = createSignal(0);
+  const [connections] = createResource(
+    () =>
+      p().manifest.connections.length > 0 ? { org: props.org, name: p().name, epoch: connectionsEpoch() } : false,
+    (k) => listPluginConnections(k.org, k.name),
+  );
 
   const enable = async () => {
     try {
@@ -324,7 +346,22 @@ function Installation(props: {
 
       <Show when={p().manifest.connections.length > 0}>
         <Section title="Connections">
-          <Connections org={props.org} installation={p().name} />
+          <Connections
+            org={props.org}
+            installation={p().name}
+            connections={connections}
+            onChanged={() => setConnectionsEpoch((e) => e + 1)}
+          />
+        </Section>
+      </Show>
+
+      <Show when={(p().manifest.links ?? []).length > 0}>
+        <Section title="Links">
+          <Links
+            org={props.org}
+            installation={p().name}
+            connections={() => (connections.error ? [] : (connections() ?? []))}
+          />
         </Section>
       </Show>
 
@@ -627,18 +664,21 @@ function BrokerJournal(props: { org: string; installation: string }) {
 
 /** An installation's connection slots: where the broker sends each one's
  *  reads, and whether its credential is set. */
-function Connections(props: { org: string; installation: string }) {
-  const [epoch, setEpoch] = createSignal(0);
-  const [connections] = createResource(
-    () => ({ org: props.org, name: props.installation, epoch: epoch() }),
-    (k) => listPluginConnections(k.org, k.name),
-  );
+function Connections(props: {
+  org: string;
+  installation: string;
+  /** The installation's connections, read by the page. */
+  connections: Resource<PluginConnection[] | undefined>;
+  /** A slot was bound or unbound: read them again. */
+  onChanged: () => void;
+}) {
+  const connections = props.connections;
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const changed = (msg: string) => {
     setError(null);
     setNotice(msg);
-    setEpoch((e) => e + 1);
+    props.onChanged();
   };
 
   return (
@@ -837,6 +877,214 @@ function ConnectionRow(props: {
   );
 }
 
+/** An installation's link slots: the base URL each one opens under, set by
+ *  an org admin. */
+function Links(props: {
+  org: string;
+  installation: string;
+  /** The installation's connections, as the Connections section has them
+   *  now (empty while they load or when they could not be read). */
+  connections: () => readonly PluginConnection[];
+}) {
+  const [epoch, setEpoch] = createSignal(0);
+  const [links] = createResource(
+    () => ({ org: props.org, name: props.installation, epoch: epoch() }),
+    (k) => listPluginLinks(k.org, k.name),
+  );
+  // The named connection's base URL, to fill a slot's form from.
+  const prefillOf = (l: PluginLink) => {
+    const from = l.prefill_from_connection;
+    const url = from ? props.connections().find((c) => c.slot === from)?.base_url : null;
+    return from && url ? { connection: from, url } : null;
+  };
+  const [error, setError] = createSignal<string | null>(null);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  const changed = (msg: string) => {
+    setError(null);
+    setNotice(msg);
+    setEpoch((e) => e + 1);
+  };
+
+  return (
+    <div class="plg-body">
+      <Show when={error()}>
+        <p class="error">{error()}</p>
+      </Show>
+      <Show when={notice()}>
+        <p class="notice-ok">{notice()}</p>
+      </Show>
+      <Show when={!links.loading} fallback={<p class="empty">loading…</p>}>
+        <Show when={!links.error} fallback={<p class="error">Could not load the links.</p>}>
+          <For each={links() ?? []} fallback={<p class="empty">This plugin declares no links.</p>}>
+            {(l) => (
+              <LinkRow
+                org={props.org}
+                installation={props.installation}
+                link={l}
+                prefill={prefillOf(l)}
+                onChanged={changed}
+                onError={(msg) => {
+                  setNotice(null);
+                  setError(msg);
+                }}
+              />
+            )}
+          </For>
+          <p class="subtle">
+            <small>
+              The plugin's page names a link and a path; the Run page opens the path under the URL
+              set here, in a new tab. The plugin itself never calls it.
+            </small>
+          </p>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+/** One link slot: what it opens, its base URL, and the form that sets it. */
+function LinkRow(props: {
+  org: string;
+  installation: string;
+  link: PluginLink;
+  /** The named connection's base URL, when the slot names one that is bound. */
+  prefill: { connection: string; url: string } | null;
+  onChanged: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const l = () => props.link;
+  const [editing, setEditing] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  // An unset slot's form starts from the named connection's base URL.
+  const start = () => l().binding?.base_url ?? props.prefill?.url ?? "";
+  const [url, setUrl] = createSignal(start());
+  // Set once the admin types in the field: a connection read later no
+  // longer fills it.
+  const [touched, setTouched] = createSignal(false);
+  createEffect(
+    on(
+      () => props.prefill?.url ?? null,
+      (prefill) => {
+        const v = linkFieldRefill({ bound: !!l().binding, touched: touched(), prefill });
+        if (v != null) setUrl(v);
+      },
+    ),
+  );
+  const problem = () => connectionBaseUrlError(url());
+
+  const save = async () => {
+    const base = url().trim();
+    if (!base || problem() || saving()) return;
+    setSaving(true);
+    try {
+      const set = await putPluginLink(props.org, props.installation, l().slot, base);
+      setEditing(false);
+      props.onChanged(linkSavedNotice(l().slot, set.binding?.base_url ?? base));
+    } catch (e) {
+      props.onError(e instanceof Error ? e.message : `Could not set the ${l().slot} link.`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Clearing asks first; a refusal shows in that dialog. A slot someone
+  // already cleared counts as cleared.
+  const [clearing, setClearing] = createSignal(false);
+  const clear = async () => {
+    const removed = await deletePluginLink(props.org, props.installation, l().slot);
+    props.onChanged(linkClearedNotice(l().slot, removed));
+  };
+
+  return (
+    <div class="plg-link-row">
+      <div class="plg-link-head">
+        <span class="plg-link-name">{l().slot}</span>
+        <span class="oenv-actions">
+          <button
+            class="btn btn-ghost btn-sm"
+            onClick={() => {
+              setUrl(start());
+              setTouched(false);
+              setEditing((e) => !e);
+            }}
+          >
+            {l().binding ? "change" : "set"}
+          </button>
+          <Show when={l().binding}>
+            <button class="btn btn-ghost btn-sm" onClick={() => setClearing(true)}>
+              clear
+            </button>
+          </Show>
+        </span>
+      </div>
+      <p class="plg-link-text">{l().description}</p>
+      <Show when={l().binding} fallback={<p class="plg-link-text subtle">Not set — the page shows no link</p>}>
+        {(b) => (
+          <p class="plg-link-text mono" title="The plugin's page opens paths under this URL.">
+            {b().base_url}
+          </p>
+        )}
+      </Show>
+
+      <Show when={editing()}>
+        <div class="token-form">
+          <Field
+            label="Base URL"
+            error={problem()}
+            help={
+              <>
+                <Show when={!l().binding && props.prefill}>
+                  {(from) => (
+                    <>
+                      The form starts from the base URL of the <span class="mono">{from().connection}</span>{" "}
+                      connection.{" "}
+                    </>
+                  )}
+                </Show>
+                Everyone who can view a Run of this org can see this address, and the plugin's page can
+                open links under it.
+              </>
+            }
+          >
+            <Input
+              mono
+              placeholder="https://argocd.example.com"
+              value={url()}
+              onValue={(v) => {
+                setTouched(true);
+                setUrl(v);
+              }}
+            />
+          </Field>
+          <div class="modal-actions">
+            <button
+              class="btn btn-primary btn-sm"
+              disabled={!url().trim() || !!problem() || saving()}
+              onClick={() => void save()}
+            >
+              {saving() ? "Saving…" : "Save"}
+            </button>
+            <button class="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      </Show>
+      <Show when={clearing()}>
+        <ConfirmDestructive
+          eyebrow={`${props.org} · ${props.installation}`}
+          title={`Clear the ${l().slot} link?`}
+          purpose="The plugin's page shows no link there. Run pages already open pick up the change within about 10 minutes."
+          name={l().slot}
+          confirmLabel="Clear link"
+          onConfirm={clear}
+          onClose={() => setClearing(false)}
+        />
+      </Show>
+    </div>
+  );
+}
+
 /** Upgrade an installation: read the new manifest, review what it adds,
  *  removes and keeps against the installed one, and apply it with a new
  *  image. The server says whether it needs a passkey, and decides it again
@@ -911,7 +1159,7 @@ function UpgradeDialog(props: {
       purpose="Read the new manifest, review what changes, and run it with a new image."
       busy={busy() !== ""}
       onClose={props.onClose}
-      after={{ label: "Kept", value: "the name, id, config, storage, state and connections" }}
+      after={{ label: "Kept", value: "the name, id, config, storage, state, connections and links" }}
       footer={
         <>
           <Show when={error()}>

@@ -175,13 +175,18 @@ test("an environment approval gate says so, names who added it, and its wait tim
   await expect(added).toContainText("added by Production");
   await expect(page.getByRole("button", { name: /^qa/ })).toContainText("gate · manual");
 
-  // The gate cards: the approval gate names the environment; the plain one
-  // says nothing of its approvers.
-  const bar = page.locator(".gate-bar");
-  const approvalRow = bar.locator(".gate-row", { hasText: "environment-approval" });
-  const qaRow = bar.locator(".gate-row", { hasText: /^\s*qa/ });
-  await expect(approvalRow).toContainText("Environment approval gate · added by Production (production)");
+  // The gate rows in the header's notices card: each starts with its kind's
+  // chip; two gates wait, so each names its step. The approval gate names
+  // the environment that added it; the plain one says nothing of approvers.
+  const bar = page.locator(".rh-notices .gate-bar");
+  const rowOf = (step: string) =>
+    bar.locator(".gate-row").filter({ has: page.locator(".gate-step", { hasText: new RegExp(`^${step}$`) }) });
+  const approvalRow = rowOf("environment-approval");
+  const qaRow = rowOf("qa");
+  await expect(approvalRow.locator(".pill")).toHaveText("Environment approval");
+  await expect(approvalRow.locator(".gate-env")).toHaveText("added by Production (production)");
   await expect(approvalRow).toContainText("waiting for the environment's approvers");
+  await expect(qaRow.locator(".pill")).toHaveText("manual");
   await expect(qaRow).toContainText("waiting for a decision");
   await expect(qaRow).not.toContainText(/approver|Environment/);
 
@@ -197,13 +202,27 @@ test("an environment approval gate says so, names who added it, and its wait tim
   await expect(page.locator(".gate-env-line")).toContainText("Environment approval gate · added by Production (production)");
 });
 
+// The header on a phone: one column, the pipeline shown, the actions after
+// the facts, and nothing past the right edge.
+test("on a phone the run header stacks and keeps the pipeline", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/acme/scarab/runs/${ENV_GATE_RUN_ID}`);
+  await expect(page.locator(".rh-pipe")).toBeVisible();
+  const factsBottom = await page.locator(".rh-facts").evaluate((el) => el.getBoundingClientRect().bottom);
+  const actionsTop = await page.locator(".rh-actions").evaluate((el) => el.getBoundingClientRect().top);
+  expect(actionsTop).toBeGreaterThan(factsBottom);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 // A Run a Policy refused a Step of (src/mock/policies.ts).
 const POLICY_RUN_ID = "0190f8a2000071fb8c00b01c7e0a5e11";
 
 test("the Run page lists the Run's policy decisions with the input each rule saw", async ({ page }) => {
   await page.goto(`/acme/orders-api/runs/${POLICY_RUN_ID}`);
   const decisions = page.getByRole("list", { name: "Policy decisions" });
-  // The strip opens by itself when a decision denied.
+  // The Policies line in the notices card opens by itself when a decision
+  // denied.
+  await expect(page.locator(".rh-notices .rh-pol-row")).toContainText("3 decisions · 1 denied");
   await expect(decisions).toBeVisible();
   await expect(decisions.getByRole("listitem").filter({ hasText: "run.create" })).toContainText(
     "would deny (audit)",
@@ -216,7 +235,7 @@ test("the Run page lists the Run's policy decisions with the input each rule saw
   await expect(launch).toContainText("ghcr.io/acme/deployer:latest");
 });
 
-test("a Run no Policy applied to shows no Policies strip", async ({ page }) => {
+test("a Run no Policy applied to shows no Policies line", async ({ page }) => {
   await page.goto(`/acme/scarab/runs/${RICH_RUN_ID}`);
   await expect(page.getByText("Wire shared postgres into the integration suite")).toBeVisible();
   await expect(page.getByRole("list", { name: "Policy decisions" })).toHaveCount(0);
@@ -352,7 +371,7 @@ test("a large service log offers Load full log and Download", async ({ page }) =
   await expect(last.locator(".lgln")).toHaveText("30005");
 });
 
-test("the run ID copies from the crumb line, and the ⋯ menu keeps snapshots", async ({ page, context }) => {
+test("the run ID copies from its fact in the header, and the ⋯ menu keeps snapshots", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
   await page.getByRole("button", { name: `Copy run ID ${MATRIX_RUN_ID}` }).click();
