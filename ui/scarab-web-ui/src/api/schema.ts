@@ -13605,7 +13605,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such installation, or it shows no page */
+            /** @description a static file: no such installation, no page, the installation is killed or held, or the plugin could not be reached, all with the same answer; a data call: the installation shows no page there */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -13619,14 +13619,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the plugin could not be reached, or answered with something a frame does not pass on */
+            /** @description the plugin answered with something a frame does not pass on; for a data call, also: the plugin could not be reached */
             502: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description the installation is killed or held by the plugin runtime */
+            /** @description a data call: the installation is killed or held by the plugin runtime */
             503: {
                 headers: {
                     [name: string]: unknown;

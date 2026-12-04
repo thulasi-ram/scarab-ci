@@ -904,7 +904,7 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
         assert_eq!(a.status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(a.header("access-control-allow-origin"), Some("*"), "{uri}");
     }
-    let a = call(
+    let unknown = call(
         &w.app,
         "GET",
         "/v1/plugin-frames/ffffffffff/step.html",
@@ -912,7 +912,12 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
         None,
     )
     .await;
-    assert_eq!(a.json()["code"], "plugin_frame_unavailable");
+    assert_eq!(unknown.json()["code"], "plugin_frame_unavailable");
+    // A plugin that cannot be reached is the same 404, with the same body.
+    let unreachable = router(state(&w.pg, &w.clock, "http://127.0.0.1:1", true));
+    let a = call(&unreachable, "GET", &page, &[], None).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    assert_eq!(a.json(), unknown.json());
 
     // The CORS preflight of a data call.
     let a = call(
@@ -939,8 +944,9 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
     w.cleanup().await;
 }
 
-/// A kill answers 503 to every frame request, with one body that names
-/// nothing; a logout and an idle session end the data calls.
+/// A kill answers a data call 503 and a static file 404, the answer of an
+/// id that names nothing, with one body that names nothing; a logout and an
+/// idle session end the data calls.
 #[tokio::test]
 async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     let Some(w) = world().await else { return };
@@ -969,7 +975,8 @@ async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     )
     .await;
     assert_eq!(data.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(file.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(file.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
     // The same body as for an id that names nothing: no name, no state.
     assert_eq!(data.json(), unknown.json());
     assert_eq!(file.json(), unknown.json());
@@ -1016,19 +1023,23 @@ async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     w.cleanup().await;
 }
 
-/// A held installation is refused like a killed one on the frame routes;
-/// the mint, for a signed-in viewer of the Run, tells held apart.
+/// A held installation is refused like a killed one on the frame routes: a
+/// data call 503, a static file the 404 of an id that names nothing; the
+/// mint, for a signed-in viewer of the Run, tells held apart.
 #[tokio::test]
 async fn a_held_installation_serves_no_frame() {
     let Some(w) = world().await else { return };
     let token = w.ada_live_token().await;
     w.hold_prod().await;
     w.clock.advance(5_000);
-    for a in [
-        w.data(&token, "data").await,
-        w.file("GET", "step.html", &[]).await,
+    for (a, want) in [
+        (
+            w.data(&token, "data").await,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (w.file("GET", "step.html", &[]).await, StatusCode::NOT_FOUND),
     ] {
-        assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(a.status, want);
         assert_eq!(a.json()["code"], "plugin_frame_unavailable");
         assert!(!String::from_utf8_lossy(&a.body).contains("held"));
     }
@@ -1343,11 +1354,14 @@ async fn file_from(app: &Router, installation: &str, peer: &str, real_ip: &str) 
 }
 
 /// With `SCARAB_CLIENT_IP_HEADER` unset, every request from one peer (a
-/// proxy) shares one address count, whatever header it carries. With it
-/// set to `X-Real-IP`, the header's last entry is the address: the entries
-/// before it do not split the count, and another address has its own.
+/// proxy) shares one address count per installation id, whatever header it
+/// carries; another installation id has its own. With it set to
+/// `X-Real-IP` and the proxy trusted, the header's last entry is the
+/// address: the entries before it do not split the count, and another
+/// address has its own. A peer outside the trusted ranges (a step Pod)
+/// counts as itself, whatever it writes.
 #[tokio::test]
-async fn the_address_limit_counts_the_client_ip_header_only_when_set() {
+async fn the_address_limit_counts_the_client_ip_header_only_from_a_trusted_proxy() {
     let Some(w) = world().await else { return };
     let proxy = "10.0.0.7";
     let per_minute = scarab_server::plugin::frame::FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE;
@@ -1359,6 +1373,9 @@ async fn the_address_limit_counts_the_client_ip_header_only_when_set() {
     let a = file_from(&w.app, &w.prod, proxy, "198.51.100.1").await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(a.header("retry-after"), Some("10"));
+    // The flood starves only the installation it names.
+    let a = file_from(&w.app, &w.stage, proxy, "198.51.100.1").await;
+    assert_eq!(a.status, StatusCode::OK);
 
     let app = router(
         state(&w.pg, &w.clock, &w.upstream, true).with_client_addresses(
@@ -1375,6 +1392,106 @@ async fn the_address_limit_counts_the_client_ip_header_only_when_set() {
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     let a = file_from(&app, &w.prod, proxy, "203.0.113.2").await;
     assert_eq!(a.status, StatusCode::OK);
+
+    // A peer outside 10.0.0.0/8 that writes the header counts as itself:
+    // it cannot spend 203.0.113.2's count, nor escape its own by writing
+    // another address. (`argocd-stage`: `argocd-prod` is near its own
+    // installation limit.)
+    let pod = "192.168.7.7";
+    for i in 0..per_minute {
+        let a = file_from(&app, &w.stage, pod, "203.0.113.2").await;
+        assert_eq!(a.status, StatusCode::OK, "{i}");
+    }
+    let a = file_from(&app, &w.stage, pod, "198.51.100.250").await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    let a = file_from(&app, &w.stage, proxy, "203.0.113.2").await;
+    assert_eq!(a.status, StatusCode::OK);
     w.plugin_saw();
+    w.cleanup().await;
+}
+
+/// A data call from `app` with `authorization` (none if `None`); every call
+/// comes from the same address.
+async fn data_with(app: &Router, installation: &str, authorization: Option<&str>) -> Answer {
+    let headers: Vec<(&str, &str)> = authorization
+        .map(|a| vec![("authorization", a)])
+        .unwrap_or_default();
+    call(
+        app,
+        "GET",
+        &format!("/v1/plugin-frames/{installation}/api/data"),
+        &headers,
+        None,
+    )
+    .await
+}
+
+/// A data call with a live session counts against its session and
+/// installation only: a flood of calls with no token, or with a token core
+/// never minted, from the same address does not refuse it.
+#[tokio::test]
+async fn a_live_session_is_not_counted_against_its_address() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    let bearer = format!("Bearer {token}");
+    let per_minute = scarab_server::plugin::frame::FRAME_DATA_ADDRESS_REQUESTS_PER_MINUTE;
+    for i in 0..per_minute {
+        let auth = if i % 2 == 0 {
+            None
+        } else {
+            Some("Bearer not-a-frame-token")
+        };
+        let a = data_with(&w.app, &w.prod, auth).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{i}");
+    }
+    let a = data_with(&w.app, &w.prod, None).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.json()["code"], "plugin_frame_rate_limited");
+    let a = data_with(&w.app, &w.prod, Some(bearer.as_str())).await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+
+    // Refused tokens spent: a session checked in the last few seconds is
+    // still served, since no session is read for it.
+    let refused = scarab_server::plugin::frame::FRAME_REFUSED_TOKENS_PER_ADDRESS_PER_MINUTE;
+    for i in 0..refused {
+        let junk = format!("Bearer {}", "A".repeat(42) + &format!("{}", i % 10));
+        let a = data_with(&w.app, &w.prod, Some(junk.as_str())).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{i}");
+    }
+    let a = data_with(&w.app, &w.prod, Some(bearer.as_str())).await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    w.plugin_saw();
+    w.cleanup().await;
+}
+
+/// Tokens of the form core mints that find no session count against their
+/// address; once that count is spent, a token not checked in the last few
+/// seconds is refused before its session is read.
+#[tokio::test]
+async fn refused_tokens_from_an_address_refuse_its_next_lookup() {
+    let Some(w) = world().await else { return };
+    let unused = w.ada_live_token().await;
+    let refused = scarab_server::plugin::frame::FRAME_REFUSED_TOKENS_PER_ADDRESS_PER_MINUTE;
+    for i in 0..refused {
+        let junk = format!("Bearer {}", "A".repeat(42) + &format!("{}", i % 10));
+        let a = data_with(&w.app, &w.prod, Some(junk.as_str())).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{i}");
+        assert_eq!(a.json()["code"], "plugin_frame_session");
+    }
+    // A read would slide the session's `last_used_at` past its mint.
+    w.clock.advance(1);
+    let bearer = format!("Bearer {unused}");
+    let a = data_with(&w.app, &w.prod, Some(bearer.as_str())).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.json()["code"], "plugin_frame_rate_limited");
+    assert!(w.plugin_saw().is_empty());
+    // The session was not read: it never slid, and still answers.
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM plugin_frame_sessions WHERE last_used_at > created_at",
+    )
+    .fetch_one(&w.tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 0);
     w.cleanup().await;
 }

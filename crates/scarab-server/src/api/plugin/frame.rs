@@ -16,7 +16,9 @@
 //! Neither frame route reads a cookie, logs a header, or passes on a header
 //! of the request but `If-None-Match`. Each mints its own request id. Their
 //! refusals name no installation and no installation state: anyone can call
-//! them.
+//! them. A static file has one refusal for every reason the installation
+//! serves none (no such id, no page, killed, held, the plugin not reached):
+//! 404, with the reason in the server log only.
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -105,18 +107,29 @@ fn unavailable(why: UiPageUnavailable, installation: &PluginInstallation) -> Api
     }
 }
 
-/// Why an installation shows no frame, as the frame routes answer it: one
-/// body whatever the cause, with no name and no state. A killed or held
-/// installation is a 503, any other a 404.
-fn frame_unavailable(why: Option<UiPageUnavailable>) -> Response {
+/// Why an installation shows no frame, as a data call, which holds a
+/// session, gets it: one body whatever the cause, with no name and no
+/// state. A killed or held installation is a 503, one with no page there a
+/// 404.
+fn frame_unavailable(why: UiPageUnavailable) -> Response {
     let status = match why {
-        Some(UiPageUnavailable::Killed | UiPageUnavailable::Held) => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-        Some(UiPageUnavailable::NoPage) | None => StatusCode::NOT_FOUND,
+        UiPageUnavailable::Killed | UiPageUnavailable::Held => StatusCode::SERVICE_UNAVAILABLE,
+        UiPageUnavailable::NoPage => StatusCode::NOT_FOUND,
     };
     refused(
         status,
+        "plugin_frame_unavailable",
+        "no plugin page is served here now",
+    )
+}
+
+/// Why installation id `installation_id` serves no static file, as anyone
+/// gets it: 404 with the body of [`frame_unavailable`], whatever `reason`,
+/// which goes to the server log only.
+fn no_static_file(installation_id: &str, reason: &str) -> Response {
+    tracing::debug!(installation = %installation_id, reason, "plugin frame: no static file served");
+    refused(
+        StatusCode::NOT_FOUND,
         "plugin_frame_unavailable",
         "no plugin page is served here now",
     )
@@ -358,9 +371,26 @@ fn passed_on(answer: UpstreamAnswer, data: bool) -> Result<Response, String> {
     Ok(resp)
 }
 
+/// Why a forwarded frame request has no answer to pass on. The cause names
+/// the plugin's address inside the cluster: it is logged, never answered.
+enum Unanswered {
+    /// The plugin was not reached, or gave no whole answer.
+    NotReached,
+    /// The plugin answered with something a frame does not pass on.
+    NotPassedOn,
+}
+
+/// The data call's answer when the plugin's is not passed on: 502.
+fn unanswered() -> Response {
+    refused(
+        StatusCode::BAD_GATEWAY,
+        "plugin_frame_unanswered",
+        "the plugin could not be reached, or answered with something a frame does not pass on",
+    )
+}
+
 /// Forward a frame request to `ui_path` (`ui/...`) of `installation_id`
-/// with `headers` and a fresh request id, and pass the answer on (502 when
-/// a frame does not pass it on).
+/// with `headers` and a fresh request id, and the answer to pass on.
 async fn forward(
     st: &PluginState,
     installation_id: &str,
@@ -368,7 +398,7 @@ async fn forward(
     query: Option<&str>,
     mut headers: HeaderMap,
     data: bool,
-) -> Response {
+) -> Result<Response, Unanswered> {
     let request_id = uuid::Uuid::new_v4().to_string();
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         headers.insert("x-request-id", v);
@@ -388,20 +418,15 @@ async fn forward(
             MAX_FRAME_RESPONSE_BYTES,
         )
         .await;
-    match answer.and_then(|a| passed_on(a, data)) {
-        Ok(resp) => resp,
-        Err(e) => {
-            // The cause names the plugin's address inside the cluster: it
-            // stays in the log.
-            tracing::warn!(installation = %installation_id, %request_id, error = %e, "plugin frame: no answer passed on");
-            refused(
-                StatusCode::BAD_GATEWAY,
-                "plugin_frame_unanswered",
-                "the plugin could not be reached, or answered with something a frame does \
-                 not pass on",
-            )
-        }
-    }
+    let (error, why) = match answer {
+        Err(e) => (e, Unanswered::NotReached),
+        Ok(a) => match passed_on(a, data) {
+            Ok(resp) => return Ok(resp),
+            Err(e) => (e, Unanswered::NotPassedOn),
+        },
+    };
+    tracing::warn!(installation = %installation_id, %request_id, %error, "plugin frame: no answer passed on");
+    Err(why)
 }
 
 /// A limit refusal: 429 with `Retry-After`.
@@ -417,7 +442,10 @@ fn rate_limited(why: &'static str) -> Response {
 }
 
 /// A static file of `installation_id`'s `/ui/`: no credential, no context.
-/// Counted against the client `address` before the installation is read.
+/// Counted against the client `address` and the id before the installation
+/// is read. Every reason the installation serves none is one 404
+/// ([`no_static_file`]); an answer of the plugin's a frame does not pass on
+/// is a 502.
 async fn static_file(
     st: &PluginState,
     address: &str,
@@ -426,16 +454,17 @@ async fn static_file(
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> Response {
-    let _by_address = match st.frames.admit_static_address(address) {
+    let _by_address = match st.frames.admit_static_address(address, installation_id) {
         Ok(a) => a,
         Err(why) => return rate_limited(why),
     };
     let Some(plugins) = st.plugins.as_deref() else {
-        return frame_unavailable(None);
+        return no_static_file(installation_id, "plugins are off on this server");
     };
     let installation = match plugins.installation_by_id(installation_id).await {
         Ok(Some(i)) if !i.manifest.ui.is_empty() => i,
-        Ok(_) => return frame_unavailable(None),
+        Ok(Some(_)) => return no_static_file(installation_id, "the plugin has no pages"),
+        Ok(None) => return no_static_file(installation_id, "no such installation"),
         Err(e) => return plugin_store_api_error(e).into_response(),
     };
     let shows_anywhere = UiExtensionPoint::ALL
@@ -443,9 +472,14 @@ async fn static_file(
         .map(|p| installation.ui_page(p))
         .find(|r| !matches!(r, Err(UiPageUnavailable::NoPage)));
     match shows_anywhere {
-        None => return frame_unavailable(None),
-        Some(Err(why)) => return frame_unavailable(Some(why)),
-        Some(Ok(_)) => {}
+        None => return no_static_file(installation_id, "the plugin shows no page"),
+        Some(Err(UiPageUnavailable::Killed)) => {
+            return no_static_file(installation_id, "the installation is killed")
+        }
+        Some(Err(UiPageUnavailable::Held)) => {
+            return no_static_file(installation_id, "the plugin runtime holds the installation")
+        }
+        Some(Err(UiPageUnavailable::NoPage)) | Some(Ok(_)) => {}
     }
     let _admission = match st.frames.admit_static(installation_id) {
         Ok(a) => a,
@@ -458,7 +492,7 @@ async fn static_file(
     {
         forwarded.insert(header::IF_NONE_MATCH, v.clone());
     }
-    forward(
+    match forward(
         st,
         installation_id,
         &format!("ui{path}"),
@@ -467,6 +501,13 @@ async fn static_file(
         false,
     )
     .await
+    {
+        Ok(resp) => resp,
+        Err(Unanswered::NotReached) => {
+            no_static_file(installation_id, "the plugin could not be reached")
+        }
+        Err(Unanswered::NotPassedOn) => unanswered(),
+    }
 }
 
 /// A 401 for a data call whose token is missing or no longer good.
@@ -505,7 +546,7 @@ async fn session_still_stands(
         Err(e) => return Err(plugin_store_api_error(e).into_response()),
     };
     if let Err(why) = installation.ui_page(session.point) {
-        return Err(frame_unavailable(Some(why)));
+        return Err(frame_unavailable(why));
     }
     match frame_context(st.db.as_ref(), &session, &installation.name).await {
         Ok(c) => Ok(c),
@@ -521,7 +562,8 @@ async fn session_still_stands(
 
 /// A data call: `Authorization: Bearer <frame session token>` only,
 /// forwarded to the Plugin's `/ui/api/...` with the Run's context. Counted
-/// against the client `address` before the session is read.
+/// against its session and installation, or against the client `address`
+/// when it has no session ([`crate::plugin::frame::Frames::admit_data_call`]).
 async fn data_call(
     st: &PluginState,
     address: &str,
@@ -530,38 +572,27 @@ async fn data_call(
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> Response {
-    let _by_address = match st.frames.admit_data_address(address) {
-        Ok(a) => a,
-        Err(why) => return rate_limited(why),
-    };
-    let Some(token) = headers
+    let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|t| !t.is_empty())
-    else {
-        return no_session();
-    };
+        .and_then(|v| v.strip_prefix("Bearer "));
     let now = st.clock.now().await.0;
-    let checked = match st
+    let admitted = match st
         .frames
-        .checked(token, installation_id, now, |session| {
+        .admit_data_call(bearer, address, installation_id, now, |session| {
             session_still_stands(st, installation_id, session)
         })
         .await
     {
         Ok(c) => c,
         Err(SessionRefusal::NoSession) => return no_session(),
+        Err(SessionRefusal::Limited(why)) => return rate_limited(why),
         Err(SessionRefusal::Store(e)) => return plugin_store_api_error(e).into_response(),
         Err(SessionRefusal::Check(resp)) => return resp,
     };
-    let _admission = match st.frames.admit_data(installation_id, &checked) {
-        Ok(a) => a,
-        Err(why) => return rate_limited(why),
-    };
     let mut forwarded = HeaderMap::new();
     forwarded.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-    match HeaderValue::from_str(checked.context()) {
+    match HeaderValue::from_str(admitted.context()) {
         Ok(v) => {
             forwarded.insert(PLUGIN_FRAME_CONTEXT_HEADER, v);
         }
@@ -576,6 +607,7 @@ async fn data_call(
         true,
     )
     .await
+    .unwrap_or_else(|_| unanswered())
 }
 
 /// A frame request: a static file of the Plugin's `/ui/`, or, under
@@ -594,10 +626,10 @@ async fn data_call(
         (status = 400, description = "a path or query that cannot be read one way only"),
         (status = 401, description = "a data call without a live frame session for this installation"),
         (status = 403, description = "loaded as a page of its own (`Sec-Fetch-Dest: document`), not in a frame"),
-        (status = 404, description = "no such installation, or it shows no page"),
+        (status = 404, description = "a static file: no such installation, no page, the installation is killed or held, or the plugin could not be reached, all with the same answer; a data call: the installation shows no page there"),
         (status = 429, description = "the client address, the frame or the installation is at its request limit"),
-        (status = 502, description = "the plugin could not be reached, or answered with something a frame does not pass on"),
-        (status = 503, description = "the installation is killed or held by the plugin runtime")
+        (status = 502, description = "the plugin answered with something a frame does not pass on; for a data call, also: the plugin could not be reached"),
+        (status = 503, description = "a data call: the installation is killed or held by the plugin runtime")
     )
 )]
 pub(crate) async fn plugin_frame(
