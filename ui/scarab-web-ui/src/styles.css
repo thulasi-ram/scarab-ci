@@ -5022,3 +5022,6 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .rpd-fail { display: flex; flex-direction: column; gap: 8px; }
 .rpd-fail .error { margin: 0; overflow-wrap: anywhere; }
 .dlg-b:not(:has(> .dlg-sec)) > .rpd-notice { padding: 0; }
+
+/* The Run page's notice that the Run's steps get no secrets (fork code). */
+.rd-withheld { margin: 20px 0; }

@@ -19,7 +19,9 @@ import {
   gatesEventsBody,
   gatesRunStatus,
   mockCatalog,
+  mockDispatch,
   mockInputs,
+  mockMovedSha,
   projects,
   repoRuns,
   runManifests,
@@ -300,7 +302,8 @@ export function route(pathname: string, search: string, method: string, body = "
     const name = decodeURIComponent(m[1]!);
     // A ref the forge does not know (a deleted branch) fails as GitHub's
     // commits API answers it, wrapped as the server wraps it.
-    const ref = new URLSearchParams(search).get("ref") ?? "";
+    // A branch or tag may be named in full, as the Run dialog reads it again.
+    const ref = (new URLSearchParams(search).get("ref") ?? "").replace(/^refs\/(heads|tags)\//, "");
     if (ref && !/^[0-9a-f]{7,40}$/.test(ref) && ref !== "HEAD" && !MOCK_REFS.some((r) => r.name === ref)) {
       return new Response(
         `pipeline failed to compile: forge api error: 422 Unprocessable Entity: {"message":"No commit found for SHA: ${ref}","status":"422"}`,
@@ -309,10 +312,11 @@ export function route(pathname: string, search: string, method: string, body = "
     }
     const entry = mockCatalog.find((c) => c.name === name);
     if (!entry || entry.error) return new Response(`no pipeline "${name}"`, { status: 404 });
-    return json({ sha: MOCK_PIPELINE_SHA, manual: entry.manual, api: entry.api, inputs: mockInputs[name] ?? [] });
+    const sha = (!/^[0-9a-f]{7,40}$/.test(ref) && mockMovedSha()) || MOCK_PIPELINE_SHA;
+    return json({ sha, manual: entry.manual, api: entry.api, inputs: mockInputs[name] ?? [] });
   }
   if (/^\/v1\/repos\/[^/]+\/[^/]+\/dispatch$/.test(p) && method === "POST") {
-    return json({ id: RICH_RUN_ID });
+    return mockDispatch(body);
   }
 
   // API tokens (git-bug a4cb94f): your own under /v1/me/tokens, every token in

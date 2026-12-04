@@ -158,8 +158,16 @@ pub struct CreateRunResponse {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct DispatchRequest {
     /// The ref to dispatch at (branch/tag/sha). Resolved to a concrete commit;
-    /// the run pins to that commit.
+    /// the run pins to that commit. A branch or tag is recorded as
+    /// `refs/heads/<name>` or `refs/tags/<name>`, which Environment
+    /// `allowed_refs` match; a commit SHA is recorded as itself and matches
+    /// no branch or tag pattern.
     pub r#ref: String,
+    /// The commit the caller read the pipeline's form at: 40 lowercase hex
+    /// characters. When given and `ref` now resolves to another commit, the
+    /// dispatch is refused with 409 and no run is created. Absent = no check.
+    #[serde(default)]
+    pub sha: Option<String>,
     /// The pipeline to run — a `.scarab` name (e.g. `deploy`) or a full
     /// `.scarab/*.yaml` path.
     pub pipeline: String,
@@ -443,7 +451,8 @@ async fn refuse_unreachable_repo(st: &AppState, owner: &str, name: &str) -> Resu
     request_body = DispatchRequest,
     responses(
         (status = 201, description = "Run created", body = CreateRunResponse),
-        (status = 409, description = "the repository is unreachable: its forge connection no longer covers it"),
+        (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"),
+        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at; the body says which. No run is created"),
         (status = 403, description = "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created")
     )
 )]
@@ -460,6 +469,7 @@ pub(crate) async fn dispatch(
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, Some(&scope)).await?;
     let principal = caller.principal.clone();
     refuse_nul_reason(req.reason.as_deref())?;
+    refuse_mismatched_sha(&req.r#ref, req.sha.as_deref())?;
     refuse_unreachable_repo(&st, &org, &repo).await?;
 
     // Dispatch rides the read-at-ref machinery, so a forge must be wired.
@@ -487,6 +497,7 @@ pub(crate) async fn dispatch(
         req.reason,
         // How the dispatch arrived (ADR-0086 §6): the token, when one made it.
         caller.delegation_trail(),
+        req.sha.as_deref(),
     )
     .await
     .map_err(ApiError::from)?;
@@ -498,4 +509,29 @@ pub(crate) async fn dispatch(
             status: run_status_name(RunStatus::Pending).to_string(),
         }),
     ))
+}
+
+/// Refuse a dispatch `sha` that is not a full commit SHA (40 lowercase hex
+/// characters), and a `ref` that is itself a commit SHA other than `sha`:
+/// either is a malformed request, not a ref that moved.
+fn refuse_mismatched_sha(r#ref: &str, sha: Option<&str>) -> Result<(), ApiError> {
+    let Some(sha) = sha else {
+        return Ok(());
+    };
+    let full_sha =
+        |s: &str| s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !full_sha(sha) {
+        return Err(ApiError::BadRequest(
+            "`sha` must be a full commit SHA: 40 lowercase hex characters".into(),
+        ));
+    }
+    let r#ref = r#ref.trim();
+    if full_sha(r#ref) && r#ref != sha {
+        return Err(ApiError::BadRequest(format!(
+            "`ref` is commit {} but `sha` is {}: pass the same commit, or a branch or tag as `ref`",
+            &r#ref[..7],
+            &sha[..7]
+        )));
+    }
+    Ok(())
 }

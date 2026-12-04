@@ -3,6 +3,7 @@ mod catalog;
 mod changed_paths;
 mod cron;
 mod dispatch;
+mod dispatch_contract;
 mod params;
 mod trigger;
 mod upstream;

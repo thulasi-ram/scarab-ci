@@ -316,6 +316,9 @@ export async function dispatchRun(
   repo: string,
   body: {
     ref: string;
+    /** The commit the form was read at: the server refuses with 409 when
+     * `ref` has moved since. */
+    sha?: string;
     pipeline: string;
     params: Record<string, unknown>;
     kind?: DispatchKind;

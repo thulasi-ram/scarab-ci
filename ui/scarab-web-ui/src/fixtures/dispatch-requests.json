@@ -1,0 +1,39 @@
+{
+  "about": "The bodies the Run dialog sends to POST /v1/repos/{org}/{repo}/dispatch, one per kind of ref the form was read at. src/dispatch-request.test.ts checks the dialog builds exactly these; crates/scarab-server/tests/server/triggers/dispatch_contract.rs posts them to the server. Change both sides together.",
+  "sha": "1234567890abcdef1234567890abcdef12345678",
+  "cases": [
+    {
+      "name": "branch",
+      "at": { "kind": "branch", "name": "main" },
+      "body": {
+        "ref": "refs/heads/main",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "tag",
+      "at": { "kind": "tag", "name": "v1.0.0" },
+      "body": {
+        "ref": "refs/tags/v1.0.0",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "commit",
+      "at": { "kind": "commit" },
+      "body": {
+        "ref": "1234567890abcdef1234567890abcdef12345678",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    }
+  ]
+}

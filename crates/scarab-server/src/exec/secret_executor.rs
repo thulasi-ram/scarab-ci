@@ -1040,6 +1040,18 @@ impl Executor for SecretInjectingExecutor {
         // Resolve (with inheritance), register each value with the redactor, and
         // honor the fork-PR lockout — all inside `resolve_step_secrets`.
         let keys: Vec<String> = spec.secrets.iter().map(|s| s.name.clone()).collect();
+        // The Run page shows the same fact (`secrets_withheld`); the log says
+        // it where an operator reads launches (git-bug b60d54e: a manual run
+        // got no secrets and nothing said so).
+        if ctx.locked_out {
+            tracing::warn!(
+                run = %step.run.0,
+                step = %step.step.0,
+                secrets = ?keys,
+                "secrets withheld: the run is treated as code from a fork, so the step \
+                 gets none of the secrets it declares"
+            );
+        }
         let resolved = resolve_step_secrets(self.secrets.as_ref(), &scope, &keys, ctx.locked_out)
             .await
             .map_err(|e| ExecError::Other(e.to_string()))?;

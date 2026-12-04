@@ -56,8 +56,23 @@ pub enum DispatchError {
     Params(scarab_pipeline::PipelineError),
     /// The dispatch ref is not permitted by the target Environment's allowed-refs
     /// (ADR-0043 §6) — the same guardrail a webhook deploy hits, fail-closed.
-    #[error("ref `{0}` is not allowed to deploy to this environment")]
+    /// A commit recorded as the ref matches no branch or tag pattern, so the
+    /// message then says to dispatch a branch or tag.
+    #[error("{}", ref_not_allowed(.0))]
     RefNotAllowed(String),
+    /// The caller read the form at `read`, and the ref now points at `now`
+    /// (git-bug b60d54e). Refused rather than run: the inputs the caller
+    /// filled in were read from the Pipeline at `read`.
+    #[error(
+        "`{name}` moved to {} since the form was read at {}; read the form again",
+        short(.now),
+        short(.read)
+    )]
+    RefMoved {
+        name: String,
+        now: String,
+        read: String,
+    },
     /// A target Environment requires a reason for human dispatches (ADR-0057 §3)
     /// and none was supplied — the same admission guardrail a `require_reason`
     /// environment applies, fail-closed. Surfaces the violation to the dispatcher.
@@ -118,6 +133,9 @@ impl From<DispatchError> for ApiError {
             // ADR-0071 §2, §10: the caller may dispatch, but the Environment
             // does not let this Project deploy — a policy refusal (403) with
             // the actionable text, not a malformed request.
+            // The ref moved since the caller read the form: a conflict with
+            // the repository's state now, not a malformed request.
+            moved @ DispatchError::RefMoved { .. } => ApiError::Conflict(moved.to_string()),
             refused @ (DispatchError::UnknownEnvironment { .. }
             | DispatchError::NotEligible { .. }
             | DispatchError::PolicyDenied { .. }
@@ -140,6 +158,33 @@ impl From<TriggerError> for DispatchError {
             TriggerError::Db(d) => DispatchError::Db(d),
         }
     }
+}
+
+/// The refusal text for a ref `allowed_refs` does not admit. A recorded ref
+/// that is not a `refs/` ref is a commit (the UI sent one before git-bug
+/// b60d54e), and a commit matches no branch or tag pattern.
+fn ref_not_allowed(sym: &str) -> String {
+    let mut text = format!("ref `{sym}` is not allowed to deploy to this environment");
+    if !sym.starts_with("refs/") {
+        text.push_str(
+            ": a commit matches no branch or tag pattern, so dispatch the branch or tag \
+             instead",
+        );
+    }
+    text
+}
+
+/// A commit SHA's first 7 characters, as the forge and the UI show it.
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+/// The ref as the person named it: a branch or tag without its `refs/heads/`
+/// or `refs/tags/` prefix.
+fn ref_display_name(sym: &str) -> &str {
+    sym.strip_prefix("refs/heads/")
+        .or_else(|| sym.strip_prefix("refs/tags/"))
+        .unwrap_or(sym)
 }
 
 /// What a dispatch's typed ref resolved to ([`resolve_dispatch_ref`]).
@@ -403,13 +448,18 @@ pub async fn dispatch_run(
     reason: Option<String>,
 ) -> Result<RunId, DispatchError> {
     dispatch_run_via(
-        forge, db, clock, ports, actor, repo, r#ref, pipeline, params, kind, reason, None,
+        forge, db, clock, ports, actor, repo, r#ref, pipeline, params, kind, reason, None, None,
     )
     .await
 }
 
 /// [`dispatch_run`], recording `via`, how the dispatch arrived when a
 /// PrincipalToken made it (ADR-0086 §6), on the dispatch event and the Run.
+///
+/// `read_at` is the commit the caller read the Pipeline's form at, when it
+/// says: a ref that resolves to any other commit is refused
+/// ([`DispatchError::RefMoved`]) before anything is read or recorded, so the
+/// inputs filled in from that form never run against other config.
 #[allow(clippy::too_many_arguments)] // the dispatch coordinates are irreducible
 pub async fn dispatch_run_via(
     forge: &dyn scarab_forge::ForgePort,
@@ -424,6 +474,7 @@ pub async fn dispatch_run_via(
     kind: DispatchKind,
     reason: Option<String>,
     via: Option<scarab_engine::DelegationTrail>,
+    read_at: Option<&str>,
 ) -> Result<RunId, DispatchError> {
     // Resolve the dispatch ref to the symbolic ref the Run records and a
     // concrete commit, both from the same ref — the form and the run see
@@ -437,6 +488,13 @@ pub async fn dispatch_run_via(
         return Err(DispatchError::Forge(scarab_forge::ForgeError::Api(
             "the forge resolved the ref to a value that is not a commit SHA".into(),
         )));
+    }
+    if let Some(read) = read_at.filter(|read| *read != sha) {
+        return Err(DispatchError::RefMoved {
+            name: ref_display_name(&sym).to_string(),
+            now: sha,
+            read: read.to_string(),
+        });
     }
     let dispatched_sha = sha.clone();
     // Fork code (ADR-0086 §9): decided on the resolved commit, before anything

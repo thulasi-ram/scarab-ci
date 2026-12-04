@@ -145,6 +145,7 @@ import RunActivity from "../components/RunActivity";
 import RunManifest from "../components/RunManifest";
 import RunInputs from "../components/RunInputs";
 import RunPipelineDialog from "../components/RunPipelineDialog";
+import { formRefOfRun, type FormRef } from "../dispatch-request";
 
 const POLL_MS = 1200;
 
@@ -1008,6 +1009,7 @@ export default function RunDetail() {
     pipeline: string;
     gitRef: string;
     refName: string | null;
+    at: FormRef;
     branchMayBeGone: boolean;
     params: Record<string, unknown>;
   } | null>(null);
@@ -1016,11 +1018,13 @@ export default function RunDetail() {
     const t = triggerInfo();
     if (r?.pipeline && t?.sha) {
       const branch = headBranch(t);
+      const at = formRefOfRun(t);
       setRelaunch({
         pipeline: r.pipeline,
         gitRef: branch ?? t.sha,
         refName: branch,
-        branchMayBeGone: !!branch,
+        at,
+        branchMayBeGone: at.kind === "branch",
         params: runParams(r),
       });
     } else {
@@ -1435,6 +1439,18 @@ export default function RunDetail() {
                 </Show>
                 <RunPolicies views={policyViews()} />
               </div>
+            </Show>
+            {/* The Run is treated as code from a fork, and steps of it that
+                declare secrets get none: say so, and what to start instead. */}
+            <Show when={r().secrets_withheld}>
+              <p class="rp-notice rd-withheld" role="status">
+                <Icon icon="key-round" size={13} />
+                <span>
+                  Secrets withheld: this run is treated as code from a fork, so its steps get no secrets.
+                  A run of a fork's pull request, or of a commit no branch or tag points at, is treated
+                  this way. To give a run its secrets, start it from a branch or tag of this repository.
+                </span>
+              </p>
             </Show>
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
@@ -1937,6 +1953,7 @@ export default function RunDetail() {
                   pipeline={rl().pipeline}
                   gitRef={rl().gitRef}
                   refName={rl().refName}
+                  at={rl().at}
                   branchMayBeGone={rl().branchMayBeGone}
                   prefill={rl().params}
                   onClose={() => setRelaunch(null)}
