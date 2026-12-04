@@ -776,6 +776,13 @@ plugins:
   #   trustedPublishers:
   #     - ghcr.io/scarab-ci/plugin-mcp
   trustedPublishers: []
+  # The origin (`https://host[:port]`, no path) plugin pages are served from
+  # in their sandboxed frames on the Run page (SCARAB_PLUGIN_FRAME_ORIGIN).
+  # Every frame URL, the frame's Content-Security-Policy and the web UI's
+  # `frame-src` are built from it. "" (the default) serves them from the web
+  # UI's origin (`scarab.uiUrl`, else `scarab.publicUrl`). Set it when frames
+  # are served from a host of their own that reaches this server's API.
+  frameOrigin: ""
   # Where plugin Pods and the isolation probe's Pods schedule
   # (SCARAB_PLUGIN_PLACEMENT). On a cluster whose every node is tainted this
   # is REQUIRED: without a matching toleration the probe's Pods stay Pending,

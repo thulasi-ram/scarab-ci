@@ -200,6 +200,9 @@ data:
   {{- with .Values.plugins.trustedPublishers }}
   SCARAB_PLUGIN_TRUSTED_PUBLISHERS: {{ join "," . | quote }}
   {{- end }}
+  {{- with .Values.plugins.frameOrigin }}
+  SCARAB_PLUGIN_FRAME_ORIGIN: {{ . | quote }}
+  {{- end }}
   {{- if or .Values.plugins.tolerations .Values.plugins.nodeSelector }}
   SCARAB_PLUGIN_PLACEMENT: {{ dict "tolerations" (.Values.plugins.tolerations | default list) "nodeSelector" (.Values.plugins.nodeSelector | default dict) | toJson | quote }}
   {{- end }}
