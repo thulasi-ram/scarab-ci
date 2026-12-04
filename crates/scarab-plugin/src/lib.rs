@@ -30,6 +30,7 @@ mod admission;
 mod connection;
 mod delegation;
 mod extension;
+mod frame;
 mod storage;
 mod store;
 mod ui;
@@ -57,6 +58,11 @@ pub use extension::{
     PluginEndpointRequestRule, PluginExtensionPoint, PluginExtensionRegistration, PluginTrustTier,
     MAX_ENDPOINT_JSON_CHECKS, MAX_ENDPOINT_MAY_OPERATIONS, MAX_ENDPOINT_OPERATIONS,
     MAX_ENDPOINT_OPERATION_WRITES, MAX_EXTENSION_REGISTRATIONS,
+};
+
+pub use frame::{
+    PluginFrameSession, PluginFrameSessionStore, FRAME_SESSION_IDLE_MS,
+    FRAME_SESSION_MAX_LIFETIME_MS,
 };
 
 pub use storage::{

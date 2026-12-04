@@ -769,3 +769,123 @@ async fn the_0112_revert_refuses_while_an_endpoint_plugin_is_installed() {
 }
 
 const REVERT_0112: &str = include_str!("../../../rollback/0112_revert.sql");
+
+fn frame_session(installation_id: &str, created_at: i64) -> scarab_plugin::PluginFrameSession {
+    scarab_plugin::PluginFrameSession {
+        installation_id: installation_id.into(),
+        org: "acme".into(),
+        run_id: "r1".into(),
+        step: Some("deploy".into()),
+        point: scarab_plugin::UiExtensionPoint::StepPanel,
+        principal: "amy".into(),
+        browser_session: "b".repeat(64),
+        created_at,
+        last_used_at: created_at,
+        expires_at: created_at + scarab_plugin::FRAME_SESSION_MAX_LIFETIME_MS,
+    }
+}
+
+/// A frame session reads back as stored, slides on use while live and not
+/// after, and goes with the sweep once idle or past its lifetime, and with
+/// its installation's uninstall.
+#[tokio::test]
+async fn a_frame_session_slides_on_use_and_is_swept_once_idle() {
+    use scarab_plugin::{PluginFrameSessionStore, FRAME_SESSION_IDLE_MS};
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let s = frame_session("0000000001", 1_000);
+    db.put_frame_session(&s, "t1").await.unwrap();
+    db.put_frame_session(&frame_session("0000000002", 1_000), "t2")
+        .await
+        .unwrap();
+    assert_eq!(db.frame_session("t1").await.unwrap(), Some(s.clone()));
+    assert_eq!(db.frame_session("nope").await.unwrap(), None);
+
+    let used = 1_000 + FRAME_SESSION_IDLE_MS - 1;
+    assert!(db.touch_frame_session("t1", used).await.unwrap());
+    assert_eq!(
+        db.frame_session("t1").await.unwrap().unwrap().last_used_at,
+        used
+    );
+    // t2 went idle: a use no longer revives it, and the sweep takes it.
+    assert!(!db
+        .touch_frame_session("t2", 1_000 + FRAME_SESSION_IDLE_MS)
+        .await
+        .unwrap());
+    assert_eq!(
+        db.delete_expired_frame_sessions(1_000 + FRAME_SESSION_IDLE_MS)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.frame_session("t2").await.unwrap(), None);
+    assert!(db.frame_session("t1").await.unwrap().is_some());
+
+    assert_eq!(
+        db.delete_installation_frame_sessions("0000000001")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.frame_session("t1").await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// The 0121 revert refuses while an installation's manifest has `ui` (a
+/// server before it could not read that installation), then drops the
+/// table once none does, and runs twice.
+#[tokio::test]
+async fn the_0121_revert_refuses_while_a_plugin_declares_ui() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let mut framed = installation("acme", "rollouts", "0000000001");
+    framed
+        .manifest
+        .capabilities
+        .push(PluginCapability::ContributeUi);
+    framed.manifest.ui = vec![scarab_plugin::PluginUiContribution {
+        point: scarab_plugin::UiExtensionPoint::StepPanel,
+        tier: scarab_plugin::PluginUiTrustTier::Framed,
+        entry: "step.html".into(),
+        height: 300,
+    }];
+    db.install(&framed).await.unwrap();
+    let table = || {
+        let pool = tdb.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT to_regclass('plugin_frame_sessions')::text",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let mut conn = tdb.pool.acquire().await.unwrap();
+    let refused = sqlx::raw_sql(REVERT_0121).execute(&mut *conn).await;
+    let err = refused.expect_err("the revert must refuse while a plugin declares ui");
+    assert!(
+        err.to_string()
+            .contains("uninstall it before reverting 0121"),
+        "{err}"
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    assert!(table().await.is_some());
+
+    sqlx::query("UPDATE plugin_installations SET manifest = manifest - 'ui'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(REVERT_0121).execute(&tdb.pool).await.unwrap();
+    sqlx::raw_sql(REVERT_0121)
+        .execute(&tdb.pool)
+        .await
+        .expect("the revert runs twice");
+    assert_eq!(table().await, None);
+    tdb.cleanup().await;
+}
+
+const REVERT_0121: &str = include_str!("../../../rollback/0121_revert.sql");

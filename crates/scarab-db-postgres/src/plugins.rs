@@ -34,7 +34,7 @@ const LOCK_NOT_AVAILABLE: &str = "55P03";
 /// and a lock wait past `lock_timeout` are [`PluginStoreError::Busy`] —
 /// transient, nothing recorded — so the broker can answer 503 + Retry-After
 /// instead of a 500 that reads like a bug.
-fn plugin_store_err(e: sqlx::Error) -> PluginStoreError {
+pub(crate) fn plugin_store_err(e: sqlx::Error) -> PluginStoreError {
     match &e {
         sqlx::Error::PoolTimedOut => {
             PluginStoreError::Busy("no database connection was free in time".into())

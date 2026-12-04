@@ -62,6 +62,9 @@ mod libraries;
 mod oauth;
 /// `OrgEnvironmentStore` (ADR-0071): the org-level Environment.
 mod org_environments;
+/// `PluginFrameSessionStore`: the sessions a browser loads a Plugin's UI
+/// page in a frame with.
+mod plugin_frames;
 /// `PluginStore` (ADR-0072): PluginInstallations, the kill switch, their
 /// PluginConnections and the broker journal.
 mod plugins;

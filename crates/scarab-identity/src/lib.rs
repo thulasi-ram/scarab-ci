@@ -372,6 +372,11 @@ impl Session {
 pub trait SessionStore: Send + Sync {
     async fn put(&self, session: &Session) -> Result<(), IdentityError>;
     async fn get(&self, id: &str) -> Result<Option<Session>, IdentityError>;
+    /// The session whose id hashes to `id_hash` ([`session_id_hash`]), for a
+    /// record that holds only the hash (a frame session is bound to the
+    /// viewer's login session this way). The returned session's `id` is
+    /// empty: the store never holds the id itself.
+    async fn get_by_id_hash(&self, id_hash: &str) -> Result<Option<Session>, IdentityError>;
     /// Revoke a session (logout). Deleting an unknown id is a no-op.
     async fn delete(&self, id: &str) -> Result<(), IdentityError>;
 }

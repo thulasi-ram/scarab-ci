@@ -81,6 +81,10 @@ impl SessionStore for InMemorySessions {
             }))
     }
 
+    async fn get_by_id_hash(&self, id_hash: &str) -> Result<Option<Session>, IdentityError> {
+        Ok(self.sessions.lock().unwrap().get(id_hash).cloned())
+    }
+
     async fn delete(&self, id: &str) -> Result<(), IdentityError> {
         self.sessions
             .lock()

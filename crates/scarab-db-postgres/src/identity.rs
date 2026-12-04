@@ -47,19 +47,32 @@ impl scarab_identity::SessionStore for PostgresDb {
         &self,
         id: &str,
     ) -> Result<Option<scarab_identity::Session>, scarab_identity::IdentityError> {
+        let hash = scarab_identity::session_id_hash(id);
+        Ok(scarab_identity::SessionStore::get_by_id_hash(self, &hash)
+            .await?
+            .map(|s| scarab_identity::Session {
+                id: id.to_string(),
+                ..s
+            }))
+    }
+
+    async fn get_by_id_hash(
+        &self,
+        id_hash: &str,
+    ) -> Result<Option<scarab_identity::Session>, scarab_identity::IdentityError> {
         let row = sqlx::query(
             "SELECT principal, csrf, expires_at, created_at, login_kind FROM sessions WHERE id = $1",
         )
-        .bind(scarab_identity::session_id_hash(id))
-            .fetch_optional(self.pool())
-            .await
-            .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
+        .bind(id_hash)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
         let Some(row) = row else { return Ok(None) };
         let principal: scarab_identity::Principal =
             serde_json::from_value(row.get::<serde_json::Value, _>("principal"))
                 .map_err(|e| scarab_identity::IdentityError::Issuance(e.to_string()))?;
         Ok(Some(scarab_identity::Session {
-            id: id.to_string(),
+            id: String::new(),
             principal,
             csrf_hash: row.get::<String, _>("csrf"),
             expires_at: row.get::<i64, _>("expires_at"),
