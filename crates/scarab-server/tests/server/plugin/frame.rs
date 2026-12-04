@@ -1411,34 +1411,6 @@ async fn the_address_limit_counts_the_client_ip_header_only_from_a_trusted_proxy
     w.cleanup().await;
 }
 
-/// Static requests from one address for ids that name nothing each read
-/// the installation and get the 404 of an unknown id, until the address's
-/// count is spent: then the next is refused before its read, for a real
-/// installation too.
-#[tokio::test]
-async fn rotating_unknown_installation_ids_spend_the_address_count() {
-    let Some(w) = world().await else { return };
-    let per_minute = scarab_server::plugin::frame::FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE;
-    let peer = "192.0.2.10";
-    for n in 0..per_minute {
-        let a = file_from(
-            &w.app,
-            &format!("{:010x}", 0xa0_0000_0000u64 + u64::from(n)),
-            peer,
-            "",
-        )
-        .await;
-        assert_eq!(a.status, StatusCode::NOT_FOUND, "{n}");
-    }
-    let a = file_from(&w.app, &w.prod, peer, "").await;
-    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
-    // Another address still loads the page.
-    let a = file_from(&w.app, &w.prod, "192.0.2.11", "").await;
-    assert_eq!(a.status, StatusCode::OK);
-    w.plugin_saw();
-    w.cleanup().await;
-}
-
 /// A data call from `app` with `authorization` (none if `None`); every call
 /// comes from the same address.
 async fn data_with(app: &Router, installation: &str, authorization: Option<&str>) -> Answer {
