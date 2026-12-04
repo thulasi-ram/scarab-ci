@@ -26,7 +26,7 @@ use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
 use scarab_engine::{Clock, RunId, Scheduler};
 use scarab_forge::{Event, RepoRef};
-use scarab_identity::{Principal, Role};
+use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::{
     manifest_sha256, StaticFetcher, ARGOCD_MANIFEST, ARGOCD_MANIFEST_SOURCE,
@@ -150,6 +150,7 @@ fn state(pg: &Arc<PostgresDb>, clock: &Arc<FakeClock>, upstream: &str) -> AppSta
             },
         )
         .with_api_tokens(pg.clone())
+        .with_rbac(pg.clone())
         .with_frame_sessions(pg.clone())
         .with_public_url(PUBLIC)
         .with_plugin_endpoint_upstream(upstream)
@@ -447,7 +448,17 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
         .mint(&[("authorization", bearer.as_str())], live.clone())
         .await;
     assert_eq!(a.status, StatusCode::FORBIDDEN, "{:?}", a.json());
-    // Nor is an API token.
+    // Nor is an API token. Minting one needs a role binding in the org.
+    w.pg.grant(
+        &Binding {
+            subject: "ada".into(),
+            scope: Scope::Org("acme".into()),
+            role: Role::Owner,
+        },
+        BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
     let minted = call(
         &w.app,
         "POST",
