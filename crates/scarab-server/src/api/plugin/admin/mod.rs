@@ -505,7 +505,7 @@ pub(crate) async fn uninstall_plugin(
         .ok_or(ApiError::NotFound)?;
     if let Some(id) = &installation_id {
         delete_delegated_caller_handles(&st, id, "uninstalled").await;
-        delete_frame_sessions(&st, id).await;
+        st.frames.forget_installation(id).await;
         // Every connected app's grant for its endpoints goes with it.
         crate::api::plugin::oauth_server::revoke_installation_grants(&st, id).await;
     }
@@ -620,20 +620,6 @@ async fn delete_delegated_caller_handles(st: &PluginState, id: &str, why: &str) 
         Err(e) => {
             tracing::warn!(installation = id, why, error = %e, "delegated caller handles not deleted")
         }
-    }
-}
-
-/// Delete every frame session of uninstalled installation `id`. Best-effort:
-/// a frame's data call finds no installation and is refused anyway, and the
-/// sweeper deletes a session that is no longer live.
-async fn delete_frame_sessions(st: &PluginState, id: &str) {
-    let Some(store) = st.frame_sessions.as_deref() else {
-        return;
-    };
-    match store.delete_installation_frame_sessions(id).await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(installation = id, sessions = n, "frame sessions deleted"),
-        Err(e) => tracing::warn!(installation = id, error = %e, "frame sessions not deleted"),
     }
 }
 

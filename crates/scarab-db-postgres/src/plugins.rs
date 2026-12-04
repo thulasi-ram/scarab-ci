@@ -1155,7 +1155,29 @@ impl PluginFrameSessionStore for PostgresDb {
         &self,
         session: &PluginFrameSession,
         token_hash: &str,
-    ) -> Result<(), PluginStoreError> {
+        max_live: u32,
+    ) -> Result<bool, PluginStoreError> {
+        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
+        // Mints of one login session run one after the other, so the count
+        // below holds until the insert.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("scarab:frame-sessions:{}", session.browser_session))
+            .execute(&mut *tx)
+            .await
+            .map_err(plugin_store_err)?;
+        let live: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM plugin_frame_sessions
+              WHERE browser_session = $1 AND expires_at > $2 AND last_used_at > $2 - $3",
+        )
+        .bind(&session.browser_session)
+        .bind(session.created_at)
+        .bind(FRAME_SESSION_IDLE_MS)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        if live >= i64::from(max_live) {
+            return Ok(false);
+        }
         // No upsert: a token is minted fresh, so a conflict is a CSPRNG
         // collision or a bug, and overwriting a live session is never the
         // answer.
@@ -1174,10 +1196,11 @@ impl PluginFrameSessionStore for PostgresDb {
         .bind(session.created_at)
         .bind(session.last_used_at)
         .bind(session.expires_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(plugin_store_err)?;
-        Ok(())
+        tx.commit().await.map_err(plugin_store_err)?;
+        Ok(true)
     }
 
     async fn frame_session(

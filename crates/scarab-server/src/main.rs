@@ -1547,6 +1547,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         scarab_server::followups::spawn(state.launch_ports(), replica_id.clone());
         tracing::info!("upstream: follow-up loop started");
     }
+    // The framed Plugin UI's handle, built once from the settings above: an
+    // origin it cannot build frames from refuses to start.
+    let state = state
+        .seal_plugin_frames()
+        .map_err(|e| format!("plugin frames: {e}"))?;
     let deliveries_state = state.clone();
     let app = router(state);
 
@@ -1555,9 +1560,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Graceful shutdown (ADR-0053): SIGTERM/ctrl-c stops accepting, drains
     // in-flight connections (incl. SSE), then stops the driver — no torn
     // work on a rollout (safety still rests on crash-idempotency).
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    // The peer address reaches the handlers: the Plugin frame routes count
+    // requests per client address.
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
     // A webhook delivery whose forge stopped waiting runs in a task no
     // connection waits for, with its id already recorded: wait for those
     // (git-bug 23e3a09). 20 s leaves room in the Pod's 30 s grace period

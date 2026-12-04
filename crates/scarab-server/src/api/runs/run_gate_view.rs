@@ -9,6 +9,10 @@
 //! - **`gate_note`** — a waiting plugin gate's progress note: why its plugin
 //!   has not answered yet, as the plugin last posted it on the open wait.
 //!
+//! - **`gate_state`** — where the gate's current wait stands
+//!   ([`scarab_engine::current_gate_wait`]): the same answer a Plugin's
+//!   frame gets in its context.
+//!
 //! A rejection a token or a plugin installation made for a person carries
 //! its **DelegationTrail** ([`DelegationTrailDto`]), the same shape the gate
 //! lists (`GET /v1/gates/failed`) use.
@@ -20,7 +24,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use utoipa::ToSchema;
 
-use scarab_engine::{AttemptOutcome, EventKind, EventPayload, StepRun, StepStatus};
+use scarab_engine::{EventKind, EventPayload, GateWaitState, StepRun, StepStatus};
 
 use crate::state::AppState;
 
@@ -29,33 +33,13 @@ use crate::state::AppState;
 #[derive(Default)]
 pub(crate) struct StepGateView {
     pub gate_resolution: Option<GateResolutionDto>,
+    /// Where a gate's current wait stands.
+    pub gate_state: Option<GateStateDto>,
     /// A waiting Environment approval gate whose approvals are in: when its
     /// wait timer runs out and the scheduler releases it (Unix ms).
     pub approval_release_at: Option<i64>,
     /// A waiting plugin gate's note on its open wait.
     pub gate_note: Option<crate::api::runs::run_gate_view::GateNoteDto>,
-}
-
-/// A gate step whose wait is open: `Pending`, every need met
-/// ([`StepRun::meets_needs`]: `Succeeded` or an allowed failure), and its
-/// latest Attempt still `Running` (the engine's "waiting gate").
-fn is_waiting_gate(s: &StepRun, by_id: &HashMap<&str, &StepRun>) -> bool {
-    s.is_gate()
-        && s.status == StepStatus::Pending
-        && s.needs
-            .iter()
-            .all(|n| by_id.get(n.0.as_str()).is_some_and(|n| n.meets_needs()))
-        && s.attempts.last().map(|a| a.outcome) == Some(AttemptOutcome::Running)
-}
-
-/// The waiting gates of a run's `steps` ([`is_waiting_gate`]), in step order
-/// — what the run list says a Run waits on (git-bug `c489346`).
-pub(crate) fn waiting_gates(steps: &[StepRun]) -> Vec<&StepRun> {
-    let by_id: HashMap<&str, &StepRun> = steps.iter().map(|s| (s.step.0.as_str(), s)).collect();
-    steps
-        .iter()
-        .filter(|s| is_waiting_gate(s, &by_id))
-        .collect()
 }
 
 /// The gate view of every step that has one, by step id. `events` is the run's
@@ -68,6 +52,10 @@ pub(crate) async fn step_gate_views(
     let mut views: HashMap<String, StepGateView> = HashMap::new();
     if !steps.iter().any(StepRun::is_gate) {
         return views;
+    }
+    for gate in steps.iter().filter(|s| s.is_gate()) {
+        let wait = scarab_engine::current_gate_wait(gate, steps, events);
+        views.entry(gate.step.0.clone()).or_default().gate_state = Some(wait.state.into());
     }
     // Who resolved a gate shows by handle (ADR-0080 §3).
     let events = crate::base::people::shown(st.identities.as_deref(), events.to_vec()).await;
@@ -83,7 +71,7 @@ pub(crate) async fn step_gate_views(
         }
     }
     // One read per waiting plugin gate, of its open wait's note.
-    for gate in waiting_gates(steps)
+    for gate in scarab_engine::waiting_gates(steps)
         .into_iter()
         .filter(|s| s.gate_kind.as_deref() == Some("plugin"))
     {
@@ -244,70 +232,38 @@ pub struct GateResolutionDto {
     pub via: Option<DelegationTrailDto>,
 }
 
-#[cfg(test)]
-mod tests {
-    use scarab_engine::{
-        Attempt, AttemptId, AttemptOutcome, FailureKind, RunId, StepId, StepRun, StepStatus,
-        Timestamp,
-    };
+/// Where a gate's current wait stands. A Retry or a Rerun re-arms a resolved
+/// gate: it is `not_reached` again until its new wait opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStateDto {
+    /// No wait is open: a need has not finished, or the gate was re-armed and
+    /// its new wait has not opened.
+    NotReached,
+    /// The wait is open.
+    Open,
+    /// Released.
+    Passed,
+    /// Rejected, or failed by its releaser.
+    Failed,
+    /// Failed because its `gate_expires_after` deadline passed.
+    Expired,
+    /// The Run was cancelled before the wait resolved.
+    Cancelled,
+    /// A need failed, so the gate does not run in this Run.
+    Skipped,
+}
 
-    fn step(id: &str, status: StepStatus, needs: &[&str]) -> StepRun {
-        StepRun {
-            run: RunId("r1".into()),
-            step: StepId(id.into()),
-            status,
-            attempts: Vec::new(),
-            needs: needs.iter().map(|n| StepId((*n).into())).collect(),
-            gate_kind: None,
-            key: None,
+impl From<GateWaitState> for GateStateDto {
+    fn from(state: GateWaitState) -> Self {
+        match state {
+            GateWaitState::NotReached => GateStateDto::NotReached,
+            GateWaitState::Open => GateStateDto::Open,
+            GateWaitState::Passed => GateStateDto::Passed,
+            GateWaitState::Failed => GateStateDto::Failed,
+            GateWaitState::Expired => GateStateDto::Expired,
+            GateWaitState::Cancelled => GateStateDto::Cancelled,
+            GateWaitState::Skipped => GateStateDto::Skipped,
         }
-    }
-
-    fn attempt(outcome: AttemptOutcome) -> Attempt {
-        Attempt {
-            id: AttemptId("a1".into()),
-            started_at: Timestamp(1),
-            failure: None,
-            failure_detail: None,
-            outcome,
-            exit_code: None,
-            allowed_failure: false,
-        }
-    }
-
-    /// `lint` (an allowed failure) -> `approve` (a manual gate): the engine
-    /// opens the wait, so the runs list and the gates inbox list it too.
-    #[test]
-    fn a_gate_behind_an_allowed_failure_is_a_waiting_gate() {
-        let mut lint = step("lint", StepStatus::Failed, &[]);
-        lint.attempts.push(Attempt {
-            failure: Some(FailureKind::Step),
-            exit_code: Some(1),
-            allowed_failure: true,
-            ..attempt(AttemptOutcome::Failed)
-        });
-        let mut hard = step("hard", StepStatus::Failed, &[]);
-        hard.attempts.push(Attempt {
-            failure: Some(FailureKind::Step),
-            exit_code: Some(1),
-            ..attempt(AttemptOutcome::Failed)
-        });
-        let gate = |id: &str, need: &str| {
-            let mut g = step(id, StepStatus::Pending, &[need]);
-            g.gate_kind = Some("manual".into());
-            g.attempts.push(attempt(AttemptOutcome::Running)); // the open wait
-            g
-        };
-        let steps = vec![
-            lint,
-            hard,
-            gate("approve", "lint"),
-            gate("after-hard", "hard"),
-        ];
-        let waiting: Vec<&str> = super::waiting_gates(&steps)
-            .into_iter()
-            .map(|s| s.step.0.as_str())
-            .collect();
-        assert_eq!(waiting, vec!["approve"]);
     }
 }

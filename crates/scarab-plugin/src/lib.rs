@@ -39,11 +39,11 @@ mod upgrade;
 pub use admission::{AdmissionRefusal, AdmittedManifest, ImageToRun, PluginImage, TrustRefusal};
 
 pub use connection::{
-    canonical_forward_path, match_read_request, BrokerJournalEntry, BrokerJournalFilter,
-    BrokerJournalPhase, BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme,
-    ReadRequestMatch, ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS,
-    MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
-    MAX_PROXY_PATH_CHARS, MAX_PROXY_PATH_SEGMENTS, MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
+    match_read_request, BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase,
+    BrokerJournalRecord, PluginConnection, PluginConnectionAuthScheme, ReadRequestMatch,
+    ReadRequestRefusal, BROKER_JOURNAL_RETENTION_MS, MAX_CONNECTION_BASE_URL_CHARS,
+    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES, MAX_PROXY_PATH_CHARS,
+    MAX_PROXY_PATH_SEGMENTS, MAX_PROXY_QUERY_CHARS, MAX_PROXY_QUERY_PARAMS,
 };
 
 pub use delegation::{
@@ -62,7 +62,7 @@ pub use extension::{
 
 pub use frame::{
     PluginFrameSession, PluginFrameSessionStore, FRAME_SESSION_IDLE_MS,
-    FRAME_SESSION_MAX_LIFETIME_MS,
+    FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
 };
 
 pub use storage::{
@@ -77,8 +77,8 @@ pub use store::{
 };
 
 pub use ui::{
-    PluginUiContribution, PluginUiTrustTier, UiExtensionPoint, MAX_UI_CONTRIBUTIONS,
-    MAX_UI_ENTRY_CHARS, UI_PATH_PREFIX,
+    read_ui_path, PluginUiContribution, PluginUiTrustTier, UiExtensionPoint, UiPageUnavailable,
+    UiPath, MAX_UI_CONTRIBUTIONS, MAX_UI_ENTRY_CHARS, UI_DATA_SEGMENT, UI_PATH_PREFIX,
 };
 
 pub use upgrade::{ManifestDiff, SetDiff};

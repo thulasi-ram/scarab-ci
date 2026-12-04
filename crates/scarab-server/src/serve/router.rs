@@ -40,6 +40,15 @@ pub async fn request_id_middleware(
 
 /// Build the HTTP router bound to `state`.
 pub fn router(state: AppState) -> Router {
+    // One framed Plugin UI handle for every request: its check cache and
+    // limits are shared. The server binary seals it at boot, where a bad
+    // origin refuses to start.
+    let state = match state.plugin_frames {
+        Some(_) => state,
+        None => state
+            .seal_plugin_frames()
+            .unwrap_or_else(|e| panic!("plugin frames: {e}")),
+    };
     router_inner(state)
 }
 
@@ -101,7 +110,7 @@ async fn serve_ui(
     // site.
     let csp = format!(
         "frame-ancestors 'none'; frame-src {}",
-        st.plugin_frame_origins().frame_src()
+        st.plugin_frames().origins().frame_src()
     );
     let headers = resp.headers_mut();
     headers.insert(

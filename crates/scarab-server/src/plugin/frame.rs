@@ -18,7 +18,8 @@
 //! frame in a message.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::http::{header, HeaderMap, HeaderValue};
 use base64::Engine;
@@ -27,13 +28,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use scarab_engine::{
-    AttemptOutcome, Db, DbError, EventKind, EventPayload, RunId, StepId, StepRun, StepStatus,
-};
+use scarab_engine::{Db, DbError, EventKind, RunId, StepId, StepRun};
 use scarab_plugin::{
-    InstallationState, PluginCapability, PluginFrameSession, PluginInstallation, PluginStore,
-    PluginUiContribution, UiExtensionPoint,
+    PluginFrameSession, PluginFrameSessionStore, PluginStore, PluginStoreError, UiExtensionPoint,
+    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
 };
+
+use crate::plugin::endpoint::{EndpointAdmission, PluginEndpointLimits, RequestLimit};
 
 /// The path every frame request is under.
 pub const PLUGIN_FRAMES_PATH: &str = "/v1/plugin-frames";
@@ -44,14 +45,38 @@ pub const MAX_FRAME_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// How long a data call's checks stand for the next calls of the same
 /// session: a kill, a logout or a lost role reaches a frame within it.
 pub const FRAME_CHECK_TTL_MS: i64 = 5_000;
-/// Data calls one frame session may make, per minute and at once, on one
-/// replica.
+/// The most sessions whose checks one replica keeps at once.
+const MAX_KEPT_FRAME_CHECKS: usize = 10_000;
+
+// The request limits, each per minute and at once, on one replica. A
+// request is counted against its client address before anything is read
+// for it, then against its installation, and a data call against its
+// session too. Static files and data calls count apart, so a flood of the
+// files nobody needs a credential for cannot use up the data calls.
+//
+// The client address is the connection's peer. Behind a proxy or an
+// ingress that is the proxy's address, so every viewer behind it shares
+// one address limit.
+
+/// Static file requests from one client address.
+pub const FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE: u32 = 600;
+pub const FRAME_STATIC_ADDRESS_CONCURRENT_REQUESTS: u32 = 32;
+/// Static file requests to one installation.
+pub const FRAME_STATIC_INSTALLATION_REQUESTS_PER_MINUTE: u32 = 1200;
+pub const FRAME_STATIC_INSTALLATION_CONCURRENT_REQUESTS: u32 = 32;
+/// Data calls from one client address.
+pub const FRAME_DATA_ADDRESS_REQUESTS_PER_MINUTE: u32 = 600;
+pub const FRAME_DATA_ADDRESS_CONCURRENT_REQUESTS: u32 = 32;
+/// Data calls to one installation.
+pub const FRAME_DATA_INSTALLATION_REQUESTS_PER_MINUTE: u32 = 1200;
+pub const FRAME_DATA_INSTALLATION_CONCURRENT_REQUESTS: u32 = 32;
+/// Data calls of one frame session.
 pub const FRAME_SESSION_REQUESTS_PER_MINUTE: u32 = 120;
 pub const FRAME_SESSION_CONCURRENT_REQUESTS: u32 = 8;
-/// Frame requests, static and data, one installation takes, per minute and
-/// at once, on one replica.
-pub const FRAME_INSTALLATION_REQUESTS_PER_MINUTE: u32 = 1200;
-pub const FRAME_INSTALLATION_CONCURRENT_REQUESTS: u32 = 32;
+
+/// The CSP of a frame answer whose own CSP cannot be written: nothing runs,
+/// loads or embeds it.
+const CLOSED_CSP: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
 
 /// The media types a static frame answer may have. A data answer is
 /// `application/json` only.
@@ -79,7 +104,7 @@ pub fn frame_token_hash(token: &str) -> String {
 }
 
 /// A fresh frame session token: 32 random bytes, base64url.
-pub(crate) fn new_frame_token() -> String {
+fn new_frame_token() -> String {
     use rand::RngCore;
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
@@ -94,6 +119,8 @@ pub(crate) fn new_frame_token() -> String {
 /// embeds them. Every frame URL, the frame's CSP and the web UI's
 /// `frame-src` are built from these two, so a deployment can move frames to
 /// a domain of their own with one setting (`SCARAB_PLUGIN_FRAME_ORIGIN`).
+///
+/// Both come from configuration only, never from a request's `Host`.
 #[derive(Debug, Clone)]
 pub(crate) struct FrameOrigins {
     frame: String,
@@ -111,14 +138,29 @@ pub(crate) enum FrameCaching {
 }
 
 impl FrameOrigins {
-    /// `configured` (`SCARAB_PLUGIN_FRAME_ORIGIN`, already a bare origin),
-    /// else the origin of the web UI at `ui_url`.
-    pub(crate) fn new(configured: Option<&str>, ui_url: &str) -> Self {
-        let ui = origin_of(ui_url);
-        Self {
-            frame: configured.map(str::to_string).unwrap_or_else(|| ui.clone()),
-            ui,
+    /// `configured` (`SCARAB_PLUGIN_FRAME_ORIGIN`), else the origin of the
+    /// web UI at `ui_url`. `Err` when either is not an `http(s)` URL with a
+    /// host, or the headers built from them could not be sent: the server
+    /// does not start then.
+    pub(crate) fn new(configured: Option<&str>, ui_url: &str) -> Result<Self, String> {
+        let ui = http_origin(ui_url).ok_or_else(|| {
+            format!(
+                "the web UI's URL {ui_url:?} (SCARAB_UI_URL, else SCARAB_PUBLIC_URL) is not an \
+                 http(s) URL with a host"
+            )
+        })?;
+        let frame = match configured {
+            None => ui.clone(),
+            Some(raw) => http_origin(raw).ok_or_else(|| {
+                format!("SCARAB_PLUGIN_FRAME_ORIGIN {raw:?} is not an http(s) origin")
+            })?,
+        };
+        let origins = Self { frame, ui };
+        for built in [origins.csp("0000000000"), origins.frame_src()] {
+            HeaderValue::from_str(&built)
+                .map_err(|e| format!("a frame header could not be built ({built:?}): {e}"))?;
         }
+        Ok(origins)
     }
 
     /// Where installation `installation_id`'s frame files are: the CSP's
@@ -155,16 +197,20 @@ impl FrameOrigins {
     /// included. A frame's fetch is cross-origin from an opaque origin, so
     /// `Access-Control-Allow-Origin: *` lets it read the answer; it never
     /// carries credentials. No `Cross-Origin-Resource-Policy`: a frame's
-    /// own script, style and images load from this path.
+    /// own script, style and images load from this path. A CSP that cannot
+    /// be written (never, for an installation id) is replaced by one that
+    /// lets nothing run.
     pub(crate) fn set_headers(
         &self,
         h: &mut HeaderMap,
         installation_id: &str,
         caching: FrameCaching,
     ) {
-        if let Ok(v) = HeaderValue::from_str(&self.csp(installation_id)) {
-            h.insert(header::CONTENT_SECURITY_POLICY, v);
-        }
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_str(&self.csp(installation_id))
+                .unwrap_or_else(|_| HeaderValue::from_static(CLOSED_CSP)),
+        );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
             HeaderValue::from_static("*"),
@@ -194,12 +240,231 @@ impl FrameOrigins {
     }
 }
 
-/// The origin (`scheme://host[:port]`) of `url`; `url` without its
-/// trailing `/` when it does not parse.
-fn origin_of(url: &str) -> String {
-    reqwest::Url::parse(url)
-        .map(|u| u.origin().ascii_serialization())
-        .unwrap_or_else(|_| url.trim_end_matches('/').to_string())
+/// The origin (`scheme://host[:port]`) of `url`, if it is an `http(s)` URL
+/// with a host.
+fn http_origin(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .then(|| url.origin().ascii_serialization())
+}
+
+// ---------------------------------------------------------------------------
+// The frame handle: where frames are served from, their sessions, checks
+// and limits
+// ---------------------------------------------------------------------------
+
+/// Everything the frame handlers share, built once when the server starts.
+pub(crate) struct Frames {
+    origins: FrameOrigins,
+    /// Frame sessions. `None`: no frame can be minted, and every data call
+    /// is a 401.
+    sessions: Option<Arc<dyn PluginFrameSessionStore>>,
+    /// People sign in (a login session store is wired). Without it (the
+    /// dev-insecure posture) nobody has a browser session to mint with.
+    login_sessions: bool,
+    checks: FrameChecks,
+    limits: Arc<PluginEndpointLimits>,
+}
+
+impl Frames {
+    pub(crate) fn new(
+        origins: FrameOrigins,
+        sessions: Option<Arc<dyn PluginFrameSessionStore>>,
+        login_sessions: bool,
+    ) -> Self {
+        Self {
+            origins,
+            sessions,
+            login_sessions,
+            checks: FrameChecks::default(),
+            limits: Arc::default(),
+        }
+    }
+
+    pub(crate) fn origins(&self) -> &FrameOrigins {
+        &self.origins
+    }
+
+    /// Can a viewer mint a frame on this server: frame sessions are kept
+    /// and people sign in? When not, the Run page lists no frame, since
+    /// none could load.
+    pub(crate) fn mintable(&self) -> bool {
+        self.sessions.is_some() && self.login_sessions
+    }
+
+    /// Store `session`, freshly minted, under a new token, and return the
+    /// token. `None` when the viewer's login session already holds
+    /// [`MAX_LIVE_FRAME_SESSIONS_PER_LOGIN`] live sessions.
+    pub(crate) async fn mint(
+        &self,
+        session: &PluginFrameSession,
+    ) -> Result<Option<String>, PluginStoreError> {
+        let Some(sessions) = self.sessions.as_deref() else {
+            return Err(PluginStoreError::Store(
+                "no frame session store is wired".into(),
+            ));
+        };
+        let token = new_frame_token();
+        let stored = sessions
+            .put_frame_session(
+                session,
+                &frame_token_hash(&token),
+                MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
+            )
+            .await?;
+        Ok(stored.then_some(token))
+    }
+
+    /// The checks of a data call with `token` for `installation_id` at
+    /// `now`: the session is live and of that installation, and `check`
+    /// (what else must hold: the viewer, the installation, the Run) passes
+    /// and gives the context to send. Made at most every
+    /// [`FRAME_CHECK_TTL_MS`] per session on this replica; each check
+    /// slides the session's idle expiry.
+    pub(crate) async fn checked<E, F, Fut>(
+        &self,
+        token: &str,
+        installation_id: &str,
+        now: i64,
+        check: F,
+    ) -> Result<CheckedFrame, SessionRefusal<E>>
+    where
+        F: FnOnce(PluginFrameSession) -> Fut,
+        Fut: std::future::Future<Output = Result<String, E>>,
+    {
+        let token_hash = frame_token_hash(token);
+        if let Some(checked) = self.checks.fresh(&token_hash, now) {
+            if checked.session.installation_id == installation_id {
+                return Ok(checked);
+            }
+            return Err(SessionRefusal::NoSession);
+        }
+        let Some(sessions) = self.sessions.as_deref() else {
+            return Err(SessionRefusal::NoSession);
+        };
+        let session = match sessions.frame_session(&token_hash).await {
+            Ok(Some(s)) if s.installation_id == installation_id && s.is_live(now) => s,
+            Ok(_) => return Err(SessionRefusal::NoSession),
+            Err(e) => return Err(SessionRefusal::Store(e)),
+        };
+        let context = check(session.clone())
+            .await
+            .map_err(SessionRefusal::Check)?;
+        match sessions.touch_frame_session(&token_hash, now).await {
+            Ok(true) => {}
+            Ok(false) => return Err(SessionRefusal::NoSession),
+            Err(e) => return Err(SessionRefusal::Store(e)),
+        }
+        let checked = CheckedFrame {
+            token_hash: token_hash.clone(),
+            session,
+            context,
+        };
+        self.checks.keep(&token_hash, now, checked.clone());
+        Ok(checked)
+    }
+
+    /// Delete every frame session of uninstalled installation
+    /// `installation_id`. Best-effort: a data call then finds no
+    /// installation and is refused anyway, and the sweeper deletes a
+    /// session that is no longer live.
+    pub(crate) async fn forget_installation(&self, installation_id: &str) {
+        let Some(sessions) = self.sessions.as_deref() else {
+            return;
+        };
+        match sessions
+            .delete_installation_frame_sessions(installation_id)
+            .await
+        {
+            Ok(0) => {}
+            Ok(n) => {
+                tracing::info!(
+                    installation = installation_id,
+                    sessions = n,
+                    "frame sessions deleted"
+                )
+            }
+            Err(e) => {
+                tracing::warn!(installation = installation_id, error = %e, "frame sessions not deleted")
+            }
+        }
+    }
+
+    /// Admit a static file request from `address` before anything is read
+    /// for it.
+    pub(crate) fn admit_static_address(
+        &self,
+        address: &str,
+    ) -> Result<EndpointAdmission, &'static str> {
+        self.limits.admit_all(
+            &[RequestLimit::new(
+                format!("frame-static-address:{address}"),
+                FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE,
+                FRAME_STATIC_ADDRESS_CONCURRENT_REQUESTS,
+                "too many plugin frame requests from this address",
+            )],
+            Instant::now(),
+        )
+    }
+
+    /// Admit a static file request to installation `installation_id`.
+    pub(crate) fn admit_static(
+        &self,
+        installation_id: &str,
+    ) -> Result<EndpointAdmission, &'static str> {
+        self.limits.admit_all(
+            &[RequestLimit::new(
+                format!("frame-static:{installation_id}"),
+                FRAME_STATIC_INSTALLATION_REQUESTS_PER_MINUTE,
+                FRAME_STATIC_INSTALLATION_CONCURRENT_REQUESTS,
+                "the plugin's frames are at their request limit",
+            )],
+            Instant::now(),
+        )
+    }
+
+    /// Admit a data call from `address` before its session is read.
+    pub(crate) fn admit_data_address(
+        &self,
+        address: &str,
+    ) -> Result<EndpointAdmission, &'static str> {
+        self.limits.admit_all(
+            &[RequestLimit::new(
+                format!("frame-data-address:{address}"),
+                FRAME_DATA_ADDRESS_REQUESTS_PER_MINUTE,
+                FRAME_DATA_ADDRESS_CONCURRENT_REQUESTS,
+                "too many plugin frame requests from this address",
+            )],
+            Instant::now(),
+        )
+    }
+
+    /// Admit a data call of the `checked` session to installation
+    /// `installation_id`.
+    pub(crate) fn admit_data(
+        &self,
+        installation_id: &str,
+        checked: &CheckedFrame,
+    ) -> Result<EndpointAdmission, &'static str> {
+        let token_hash = &checked.token_hash;
+        self.limits.admit_all(
+            &[
+                RequestLimit::new(
+                    format!("frame-data:{installation_id}"),
+                    FRAME_DATA_INSTALLATION_REQUESTS_PER_MINUTE,
+                    FRAME_DATA_INSTALLATION_CONCURRENT_REQUESTS,
+                    "the plugin's frames are at their request limit",
+                ),
+                RequestLimit::new(
+                    format!("frame-session:{token_hash}"),
+                    FRAME_SESSION_REQUESTS_PER_MINUTE,
+                    FRAME_SESSION_CONCURRENT_REQUESTS,
+                    "this frame is at its request limit",
+                ),
+            ],
+            Instant::now(),
+        )
+    }
 }
 
 /// May a frame answer have `content_type`: a media type of
@@ -224,40 +489,6 @@ pub(crate) fn passable_content_type(content_type: &str, data: bool) -> bool {
 // ---------------------------------------------------------------------------
 // Where a frame shows
 // ---------------------------------------------------------------------------
-
-/// Why an installation shows no frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameUnavailable {
-    /// It shows no page at that place: no `contribute_ui`, or no `ui`
-    /// entry for it.
-    NoPage,
-    /// Killed by an admin.
-    Killed,
-    /// Held by the plugin runtime.
-    Held,
-}
-
-/// The page `installation` shows at `point`, if it may show one now:
-/// enabled, not held, holding `contribute_ui` with a `ui` entry there.
-pub(crate) fn page_at(
-    installation: &PluginInstallation,
-    point: UiExtensionPoint,
-) -> Result<&PluginUiContribution, FrameUnavailable> {
-    let page = installation
-        .manifest
-        .capabilities
-        .contains(&PluginCapability::ContributeUi)
-        .then(|| installation.manifest.ui_at(point))
-        .flatten()
-        .ok_or(FrameUnavailable::NoPage)?;
-    if installation.state != InstallationState::Enabled {
-        return Err(FrameUnavailable::Killed);
-    }
-    if installation.held_by_the_runtime() {
-        return Err(FrameUnavailable::Held);
-    }
-    Ok(page)
-}
 
 /// The gates of kind `plugin` of one Run, each with the releaser it names.
 pub(crate) struct RunPluginGates<'a> {
@@ -335,7 +566,8 @@ pub struct PluginFrameDto {
 }
 
 /// The frames the Run page of a Run in `org` with `steps` may show: for
-/// each installation of `org` that may show a page now ([`page_at`]), one
+/// each installation of `org` that may show a page now
+/// ([`scarab_plugin::PluginInstallation::ui_page`]), one
 /// `step_panel` frame per gate it releases and one `run_panel` frame.
 pub(crate) async fn run_plugin_frames(
     plugins: &dyn PluginStore,
@@ -361,7 +593,7 @@ pub(crate) async fn run_plugin_frames(
     for installation in &installations {
         let released = gates.released_by(&installation.name);
         for point in UiExtensionPoint::ALL {
-            let Ok(page) = page_at(installation, point) else {
+            let Ok(page) = installation.ui_page(point) else {
                 continue;
             };
             let places: Vec<Option<&StepId>> = match point {
@@ -391,14 +623,28 @@ pub(crate) async fn run_plugin_frames(
 /// A gate as the frame context shows it.
 #[derive(Debug, Serialize)]
 struct GateContext {
-    /// `open`, `passed`, `failed`, `expired` or `not_reached`.
+    /// Where its current wait stands ([`scarab_engine::GateWaitState`]):
+    /// `not_reached`, `open`, `passed`, `failed`, `expired`, `cancelled` or
+    /// `skipped`. The Run page's `gate_state` is the same value.
     state: &'static str,
-    /// When its latest wait resolved (Unix ms).
+    /// When its current wait ended (Unix ms): its verdict or a cancel.
     resolved_at: Option<i64>,
-    /// The inputs its latest wait was reached with. Absent before the gate
-    /// is reached.
+    /// The inputs its current wait was reached with. Absent before the
+    /// wait is reached, and when the context would be too large with them.
     #[serde(skip_serializing_if = "Option::is_none")]
     inputs: Option<Value>,
+    /// `true` when its inputs were left out to keep the context within
+    /// [`MAX_FRAME_CONTEXT_BYTES`]. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    inputs_omitted: bool,
+}
+
+impl GateContext {
+    fn drop_inputs(&mut self) {
+        if self.inputs.take().is_some() {
+            self.inputs_omitted = true;
+        }
+    }
 }
 
 /// One gate of a `run_panel` frame's Run.
@@ -439,76 +685,38 @@ struct FrameContext<'a> {
 impl PlaceContext {
     fn drop_inputs(&mut self) {
         match self {
-            PlaceContext::Step { gate, .. } => gate.inputs = None,
+            PlaceContext::Step { gate, .. } => gate.drop_inputs(),
             PlaceContext::Run { gates } => {
                 for g in gates {
-                    g.gate.inputs = None;
+                    g.gate.drop_inputs();
                 }
             }
         }
     }
 }
 
-/// The state of `gate`'s latest wait and when it resolved: the verdict the
-/// journal recorded for that wait (`expired` when an expiry closed it),
-/// else `open` while it waits, else `not_reached`.
-fn gate_state(gate: &StepRun, events: &[EventKind]) -> (&'static str, Option<i64>) {
-    let Some(latest) = gate.attempts.last() else {
-        return ("not_reached", None);
-    };
-    let mut expired = false;
-    let mut verdict = None;
-    for e in events {
-        match &e.kind {
-            EventPayload::GateExpired { step } if step == &gate.step => expired = true,
-            EventPayload::GateResolved {
-                step,
-                attempt,
-                passed,
-                ..
-            } if step == &gate.step => {
-                if attempt == &latest.id {
-                    let state = match (expired, *passed) {
-                        (true, _) => "expired",
-                        (false, true) => "passed",
-                        (false, false) => "failed",
-                    };
-                    verdict = Some((state, e.at.0));
-                }
-                expired = false;
-            }
-            _ => {}
-        }
-    }
-    match verdict {
-        Some((state, at)) => (state, Some(at)),
-        None if gate.status == StepStatus::Pending && latest.outcome == AttemptOutcome::Running => {
-            ("open", None)
-        }
-        None => ("not_reached", None),
-    }
-}
-
-/// `gate` as the context shows it: its latest wait's attempt, state, and
-/// the inputs that wait was reached with, if it was.
+/// `gate` as the context shows it: its current wait's Attempt and state
+/// ([`scarab_engine::current_gate_wait`]), and the inputs that wait was
+/// reached with, if it was. `steps` are the Run's steps.
 async fn gate_context(
     db: &dyn Db,
     run: &RunId,
     gate: &StepRun,
+    steps: &[StepRun],
     events: &[EventKind],
 ) -> Result<(Option<String>, GateContext), DbError> {
-    let (state, resolved_at) = gate_state(gate, events);
-    let latest = gate.attempts.last();
-    let inputs = match latest {
-        Some(a) => db.gate_wait_inputs(run, &gate.step, &a.id).await?,
+    let wait = scarab_engine::current_gate_wait(gate, steps, events);
+    let inputs = match &wait.attempt {
+        Some(attempt) => db.gate_wait_inputs(run, &gate.step, attempt).await?,
         None => None,
     };
     Ok((
-        latest.map(|a| a.id.0.clone()),
+        wait.attempt.map(|a| a.0),
         GateContext {
-            state,
-            resolved_at,
+            state: wait.state.as_str(),
+            resolved_at: wait.resolved_at.map(|t| t.0),
             inputs,
+            inputs_omitted: false,
         },
     ))
 }
@@ -533,7 +741,8 @@ impl From<DbError> for FrameContextError {
 /// base64url of the context JSON, at most [`MAX_FRAME_CONTEXT_BYTES`]. A
 /// `step_panel` session's gate, or every gate of the Run its installation
 /// (named `installation_name`) releases for a `run_panel` one. When the
-/// context with inputs is too large, it is sent without them.
+/// context with inputs is too large, it is sent without them, each gate
+/// that had some marked `inputs_omitted: true`.
 pub(crate) async fn frame_context(
     db: &dyn Db,
     session: &PluginFrameSession,
@@ -552,7 +761,7 @@ pub(crate) async fn frame_context(
                 .iter()
                 .find(|g| g.step.0 == step)
                 .ok_or(FrameContextError::Gone)?;
-            let (attempt, gate) = gate_context(db, &run, gate, &events).await?;
+            let (attempt, gate) = gate_context(db, &run, gate, &steps, &events).await?;
             PlaceContext::Step {
                 step: step.to_string(),
                 attempt,
@@ -562,7 +771,7 @@ pub(crate) async fn frame_context(
         UiExtensionPoint::RunPanel => {
             let mut out = Vec::with_capacity(released.len());
             for g in &released {
-                let (attempt, gate) = gate_context(db, &run, g, &events).await?;
+                let (attempt, gate) = gate_context(db, &run, g, &steps, &events).await?;
                 out.push(RunGateContext {
                     step: g.step.0.clone(),
                     attempt,
@@ -607,42 +816,90 @@ pub(crate) async fn frame_context(
 /// A data call's checks as they stood: the session and the context to send.
 #[derive(Debug, Clone)]
 pub(crate) struct CheckedFrame {
-    pub(crate) session: PluginFrameSession,
-    pub(crate) context: String,
+    token_hash: String,
+    session: PluginFrameSession,
+    context: String,
+}
+
+impl CheckedFrame {
+    /// The `x-scarab-frame-context` value to send.
+    pub(crate) fn context(&self) -> &str {
+        &self.context
+    }
+}
+
+/// Why a data call's frame session does not stand ([`Frames::checked`]).
+#[derive(Debug)]
+pub(crate) enum SessionRefusal<E> {
+    /// No live session of this installation has the token.
+    NoSession,
+    Store(PluginStoreError),
+    /// What the caller's own check refused.
+    Check(E),
 }
 
 /// The data call checks of each frame session for [`FRAME_CHECK_TTL_MS`],
-/// on this replica, by token hash.
+/// on this replica, by token hash. Checks past their time are dropped at
+/// most once per [`FRAME_CHECK_TTL_MS`], and all of them if the replica
+/// holds [`MAX_KEPT_FRAME_CHECKS`] fresh ones: they are only a cache.
 #[derive(Debug, Default)]
-pub(crate) struct FrameChecks {
-    checked: Mutex<HashMap<String, (i64, CheckedFrame)>>,
+struct FrameChecks {
+    kept: Mutex<KeptChecks>,
+}
+
+#[derive(Debug, Default)]
+struct KeptChecks {
+    by_token_hash: HashMap<String, (i64, CheckedFrame)>,
+    /// When stale checks were last dropped (Unix ms).
+    pruned_at: i64,
 }
 
 impl FrameChecks {
     /// The checks of the session whose token hashes to `token_hash`, if
     /// they were made less than [`FRAME_CHECK_TTL_MS`] before `now_ms`.
-    pub(crate) fn fresh(&self, token_hash: &str, now_ms: i64) -> Option<CheckedFrame> {
-        let checked = self
-            .checked
+    fn fresh(&self, token_hash: &str, now_ms: i64) -> Option<CheckedFrame> {
+        let kept = self
+            .kept
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        checked
+        kept.by_token_hash
             .get(token_hash)
-            .filter(|(at, _)| now_ms - at < FRAME_CHECK_TTL_MS && now_ms >= *at)
+            .filter(|(at, _)| is_fresh(*at, now_ms))
             .map(|(_, c)| c.clone())
     }
 
     /// Keep `checks`, made at `now_ms`.
-    pub(crate) fn keep(&self, token_hash: &str, now_ms: i64, checks: CheckedFrame) {
-        let mut checked = self
-            .checked
+    fn keep(&self, token_hash: &str, now_ms: i64, checks: CheckedFrame) {
+        let mut kept = self
+            .kept
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if checked.len() > 10_000 {
-            checked.retain(|_, (at, _)| now_ms - *at < FRAME_CHECK_TTL_MS);
+        if now_ms - kept.pruned_at >= FRAME_CHECK_TTL_MS || now_ms < kept.pruned_at {
+            kept.by_token_hash
+                .retain(|_, (at, _)| is_fresh(*at, now_ms));
+            kept.pruned_at = now_ms;
         }
-        checked.insert(token_hash.to_string(), (now_ms, checks));
+        if kept.by_token_hash.len() >= MAX_KEPT_FRAME_CHECKS {
+            kept.by_token_hash.clear();
+        }
+        kept.by_token_hash
+            .insert(token_hash.to_string(), (now_ms, checks));
     }
+
+    /// How many checks this replica holds.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .by_token_hash
+            .len()
+    }
+}
+
+/// Do checks made at `at` still stand at `now_ms`?
+fn is_fresh(at: i64, now_ms: i64) -> bool {
+    now_ms >= at && now_ms - at < FRAME_CHECK_TTL_MS
 }
 
 #[cfg(test)]
@@ -651,7 +908,7 @@ mod tests {
 
     #[test]
     fn the_csp_allows_only_the_installation_path_and_the_web_ui_as_embedder() {
-        let o = FrameOrigins::new(None, "https://ci.example.com/");
+        let o = FrameOrigins::new(None, "https://ci.example.com/").unwrap();
         let csp = o.csp("0000000001");
         let base = "https://ci.example.com/v1/plugin-frames/0000000001/";
         assert!(csp.starts_with("sandbox allow-scripts; default-src 'none';"));
@@ -671,7 +928,8 @@ mod tests {
         );
         assert_eq!(o.frame_src(), "https://ci.example.com/v1/plugin-frames/");
 
-        let apart = FrameOrigins::new(Some("https://frames.example.net"), "https://ci.example.com");
+        let apart = FrameOrigins::new(Some("https://frames.example.net"), "https://ci.example.com")
+            .unwrap();
         assert_eq!(
             apart.frame_src(),
             "https://frames.example.net/v1/plugin-frames/"
@@ -730,6 +988,7 @@ mod tests {
             "t",
             1_000,
             CheckedFrame {
+                token_hash: "t".into(),
                 session,
                 context: "c".into(),
             },
@@ -737,5 +996,67 @@ mod tests {
         assert!(checks.fresh("t", 1_000 + FRAME_CHECK_TTL_MS - 1).is_some());
         assert!(checks.fresh("t", 1_000 + FRAME_CHECK_TTL_MS).is_none());
         assert!(checks.fresh("other", 1_000).is_none());
+
+        // A stale check is dropped by the next keep after its time.
+        let session = checks.fresh("t", 1_000).unwrap().session;
+        checks.keep(
+            "u",
+            1_000 + FRAME_CHECK_TTL_MS,
+            CheckedFrame {
+                token_hash: "t".into(),
+                session,
+                context: "c".into(),
+            },
+        );
+        assert_eq!(checks.len(), 1);
+        assert!(checks.fresh("u", 1_000 + FRAME_CHECK_TTL_MS).is_some());
+    }
+
+    #[test]
+    fn the_server_refuses_origins_it_cannot_build_frames_from() {
+        for (configured, ui) in [
+            (None, "not a url"),
+            (None, "ftp://ci.example.com"),
+            (None, "unix:/run/scarab.sock"),
+            (Some("frames.example.net"), "https://ci.example.com"),
+        ] {
+            assert!(
+                FrameOrigins::new(configured, ui).is_err(),
+                "{configured:?} {ui}"
+            );
+        }
+    }
+
+    /// The CSP core sets on a frame answer is the one checked in for the
+    /// web UI's mock frames (`ui/scarab-web-ui/mock-frames/`), which read
+    /// it, with its placeholders `{base}` (the installation's frame path)
+    /// and `{ui}` (the web UI's origin) filled.
+    #[test]
+    fn the_frame_csp_is_the_checked_in_fixture() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../ui/scarab-web-ui/mock-frames/frame-csp.fixture.txt"
+        );
+        let fixture = std::fs::read_to_string(path).expect("the fixture is there");
+        let origins = FrameOrigins::new(
+            Some("https://frames.example.net"),
+            "https://ci.example.com/app",
+        )
+        .unwrap();
+        let want = fixture
+            .trim()
+            .replace(
+                "{base}",
+                "https://frames.example.net/v1/plugin-frames/0123456789/",
+            )
+            .replace("{ui}", "https://ci.example.com");
+        let mut built = HeaderMap::new();
+        origins.set_headers(&mut built, "0123456789", FrameCaching::Revalidate);
+        assert_eq!(
+            built
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(want.as_str())
+        );
     }
 }

@@ -23,3 +23,6 @@ pub mod runtime;
 /// What the Plugin handlers read of the server's state.
 pub(crate) mod state;
 pub mod store;
+/// How core reaches an installation's own HTTP server, for its endpoint
+/// and its framed UI.
+pub(crate) mod upstream;

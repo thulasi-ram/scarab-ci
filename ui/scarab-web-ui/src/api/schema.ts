@@ -4490,6 +4490,12 @@ export interface components {
              */
             run_title?: string | null;
         };
+        /**
+         * @description Where a gate's current wait stands. A Retry or a Rerun re-arms a resolved
+         *     gate: it is `not_reached` again until its new wait opens.
+         * @enum {string}
+         */
+        GateStateDto: "not_reached" | "open" | "passed" | "failed" | "expired" | "cancelled" | "skipped";
         /** @description One gate waiting on the caller's approval. */
         GateWaitDto: components["schemas"]["GateRunDto"] & {
             /** @description The approvals so far, and how many release the gate. */
@@ -6650,7 +6656,8 @@ export interface components {
              * @description The Plugin pages the Run page may show in a sandboxed frame: one per
              *     gate step an enabled installation releases (`step_panel`), and one
              *     per such installation below the step graph (`run_panel`), where its
-             *     manifest has a page for that place. Empty when none.
+             *     manifest has a page for that place. Empty when none, and on a server
+             *     where no frame can be minted (no sign-in).
              */
             plugin_frames?: components["schemas"]["PluginFrameDto"][];
             /**
@@ -7310,6 +7317,7 @@ export interface components {
             gate?: string | null;
             gate_note?: null | components["schemas"]["GateNoteDto"];
             gate_resolution?: null | components["schemas"]["GateResolutionDto"];
+            gate_state?: null | components["schemas"]["GateStateDto"];
             id: string;
             /**
              * @description The step's key: 12 random characters of lowercase base32, unique
@@ -13604,7 +13612,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the frame or the installation is at its request limit */
+            /** @description the client address, the frame or the installation is at its request limit */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -14619,14 +14627,21 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such Run, no such installation in the Run's org, no page at that place, or no gate of this Run the installation releases there */
+            /** @description no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description the installation is killed or held by the plugin runtime */
+            /** @description the viewer's login session holds as many live frame sessions as it may (`plugin_frame_sessions_full`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the installation is killed (`plugin_killed`) or held by the plugin runtime (`plugin_held`) */
             503: {
                 headers: {
                     [name: string]: unknown;

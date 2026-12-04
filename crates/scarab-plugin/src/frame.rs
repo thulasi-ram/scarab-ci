@@ -19,6 +19,13 @@ pub const FRAME_SESSION_IDLE_MS: i64 = 10 * 60 * 1000;
 /// The longest a frame session lives, however often it is used.
 pub const FRAME_SESSION_MAX_LIFETIME_MS: i64 = 8 * 60 * 60 * 1000;
 
+/// The most frame sessions one login session may hold live at once. A Run
+/// page mints one per frame and again before each expires, and a closed
+/// page's sessions stay live until they go idle, so this leaves room for
+/// many open pages and reloads; it bounds what one signed-in browser can
+/// store.
+pub const MAX_LIVE_FRAME_SESSIONS_PER_LOGIN: u32 = 256;
+
 /// One frame session as stored. The token is not here: the store keys the
 /// row by its SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,12 +64,16 @@ impl PluginFrameSession {
 #[async_trait]
 pub trait PluginFrameSessionStore: Send + Sync {
     /// Store a freshly minted session; `token_hash` is the SHA-256 (hex) of
-    /// the token handed to the browser.
+    /// the token handed to the browser. `false`, and nothing stored, when
+    /// its login session already holds `max_live` sessions live at
+    /// `session.created_at`. The count and the insert are one step: two
+    /// mints of one login session at once cannot both pass the cap.
     async fn put_frame_session(
         &self,
         session: &PluginFrameSession,
         token_hash: &str,
-    ) -> Result<(), PluginStoreError>;
+        max_live: u32,
+    ) -> Result<bool, PluginStoreError>;
 
     /// The session a presented token hashes to, live or not.
     async fn frame_session(

@@ -14,13 +14,16 @@
 //!   data call.
 //!
 //! Neither frame route reads a cookie, logs a header, or passes on a header
-//! of the request but `If-None-Match`. Each mints its own request id.
+//! of the request but `If-None-Match`. Each mints its own request id. Their
+//! refusals name no installation and no installation state: anyone can call
+//! them.
 
-use std::time::Instant;
+use std::net::SocketAddr;
 
 use axum::body::Body;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -29,24 +32,22 @@ use utoipa::ToSchema;
 use scarab_engine::{RunId, StepId};
 use scarab_identity::Action;
 use scarab_plugin::{
-    PluginFrameSession, PluginInstallation, UiExtensionPoint, FRAME_SESSION_IDLE_MS,
-    FRAME_SESSION_MAX_LIFETIME_MS, PLUGIN_FRAME_CONTEXT_HEADER,
+    PluginFrameSession, PluginInstallation, UiExtensionPoint, UiPageUnavailable, UiPath,
+    FRAME_SESSION_IDLE_MS, FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
+    PLUGIN_FRAME_CONTEXT_HEADER,
 };
 
-use crate::api::plugin::endpoint::{refused, upstream_client, upstream_url};
+use crate::api::plugin::endpoint::refused;
 use crate::auth::{authenticate, login_session_may};
 use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
-use crate::plugin::endpoint::RequestLimit;
 use crate::plugin::frame::{
-    frame_context, frame_shows, frame_token_hash, new_frame_token, page_at, passable_content_type,
-    CheckedFrame, FrameCaching, FrameContextError, FrameUnavailable, RunPluginGates,
-    FRAME_INSTALLATION_CONCURRENT_REQUESTS, FRAME_INSTALLATION_REQUESTS_PER_MINUTE,
-    FRAME_SESSION_CONCURRENT_REQUESTS, FRAME_SESSION_REQUESTS_PER_MINUTE, MAX_FRAME_RESPONSE_BYTES,
-    PLUGIN_FRAMES_PATH,
+    frame_context, frame_shows, passable_content_type, FrameCaching, FrameContextError,
+    RunPluginGates, SessionRefusal, MAX_FRAME_RESPONSE_BYTES, PLUGIN_FRAMES_PATH,
 };
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
+use crate::plugin::upstream::UpstreamAnswer;
 
 /// The longest `If-None-Match` passed on to the Plugin.
 const MAX_IF_NONE_MATCH_CHARS: usize = 1024;
@@ -86,24 +87,42 @@ pub struct MintPluginFrameResponse {
     pub link_origins: Vec<String>,
 }
 
-/// Why an installation shows no frame, as the API answers it.
-fn unavailable(why: FrameUnavailable, installation: &PluginInstallation) -> ApiError {
+/// Why an installation shows no frame, as the mint answers it: to a signed-in
+/// viewer of the Run, by name, and `plugin_held` apart from `plugin_killed`.
+fn unavailable(why: UiPageUnavailable, installation: &PluginInstallation) -> ApiError {
     let name = &installation.name;
     match why {
-        FrameUnavailable::NoPage => ApiError::NotFoundWith(format!(
+        UiPageUnavailable::NoPage => ApiError::NotFoundWith(format!(
             "plugin installation `{name}` shows no page at that place"
         )),
-        FrameUnavailable::Killed => ApiError::Ceremony {
+        UiPageUnavailable::Killed => ApiError::Ceremony {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "plugin_killed",
             message: format!("plugin installation `{name}` is killed"),
         },
-        FrameUnavailable::Held => ApiError::Ceremony {
+        UiPageUnavailable::Held => ApiError::Ceremony {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "plugin_held",
             message: format!("plugin installation `{name}` is held by the plugin runtime"),
         },
     }
+}
+
+/// Why an installation shows no frame, as the frame routes answer it: one
+/// body whatever the cause, with no name and no state. A killed or held
+/// installation is a 503, any other a 404.
+fn frame_unavailable(why: Option<UiPageUnavailable>) -> Response {
+    let status = match why {
+        Some(UiPageUnavailable::Killed | UiPageUnavailable::Held) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        Some(UiPageUnavailable::NoPage) | None => StatusCode::NOT_FOUND,
+    };
+    refused(
+        status,
+        "plugin_frame_unavailable",
+        "no plugin page is served here now",
+    )
 }
 
 /// The origins of `installation_id`'s connections, each once.
@@ -144,8 +163,9 @@ async fn link_origins(st: &PluginState, installation_id: &str) -> Result<Vec<Str
         (status = 400, description = "an unknown place, or a step given for `run_panel` or missing for `step_panel`"),
         (status = 401, description = "not signed in"),
         (status = 403, description = "not a browser session, or the viewer cannot read the Run"),
-        (status = 404, description = "no such Run, no such installation in the Run's org, no page at that place, or no gate of this Run the installation releases there"),
-        (status = 503, description = "the installation is killed or held by the plugin runtime")
+        (status = 404, description = "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"),
+        (status = 429, description = "the viewer's login session holds as many live frame sessions as it may (`plugin_frame_sessions_full`)"),
+        (status = 503, description = "the installation is killed (`plugin_killed`) or held by the plugin runtime (`plugin_held`)")
     )
 )]
 pub(crate) async fn mint_plugin_frame(
@@ -180,8 +200,7 @@ pub(crate) async fn mint_plugin_frame(
             body.point
         ))
     })?;
-    let (Some(plugins), Some(sessions)) = (st.plugins.as_deref(), st.frame_sessions.as_deref())
-    else {
+    let (Some(plugins), true) = (st.plugins.as_deref(), st.frames.mintable()) else {
         return Err(ApiError::NotFound);
     };
     let installation = match plugins
@@ -192,7 +211,9 @@ pub(crate) async fn mint_plugin_frame(
         Some(i) if &i.org == org => i,
         _ => return Err(ApiError::NotFound),
     };
-    let page = page_at(&installation, point).map_err(|why| unavailable(why, &installation))?;
+    let page = installation
+        .ui_page(point)
+        .map_err(|why| unavailable(why, &installation))?;
     let steps = st.db.steps_of_run(&run).await?;
     let step = match (point, body.step) {
         (UiExtensionPoint::StepPanel, Some(step)) => {
@@ -218,7 +239,6 @@ pub(crate) async fn mint_plugin_frame(
         )));
     }
     let now = st.clock.now().await.0;
-    let token = new_frame_token();
     let frame_session = PluginFrameSession {
         installation_id: installation.id.clone(),
         org: org.clone(),
@@ -231,12 +251,23 @@ pub(crate) async fn mint_plugin_frame(
         last_used_at: now,
         expires_at: now + FRAME_SESSION_MAX_LIFETIME_MS,
     };
-    sessions
-        .put_frame_session(&frame_session, &frame_token_hash(&token))
+    let Some(token) = st
+        .frames
+        .mint(&frame_session)
         .await
-        .map_err(plugin_store_api_error)?;
+        .map_err(plugin_store_api_error)?
+    else {
+        return Err(ApiError::Ceremony {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "plugin_frame_sessions_full",
+            message: format!(
+                "this sign-in holds {MAX_LIVE_FRAME_SESSIONS_PER_LOGIN} live plugin frame \
+                 sessions; one ends 10 minutes after its last use"
+            ),
+        });
+    };
     Ok(Json(MintPluginFrameResponse {
-        frame_url: st.frame_origins.page_url(&installation.id, &page.entry),
+        frame_url: st.frames.origins().page_url(&installation.id, &page.entry),
         token,
         expires_at: (now + FRAME_SESSION_IDLE_MS).min(frame_session.expires_at),
         link_origins: link_origins(&st, &installation.id).await?,
@@ -278,91 +309,53 @@ fn passable_query(uri: &Uri) -> Result<Option<&str>, Response> {
     }
 }
 
-/// What the Plugin answered a frame request, read within the cap.
-struct FrameAnswer {
-    status: StatusCode,
-    content_type: Option<HeaderValue>,
-    etag: Option<HeaderValue>,
-    body: Vec<u8>,
-}
-
-/// GET `url` with `headers` and read the answer within
-/// [`MAX_FRAME_RESPONSE_BYTES`].
-async fn fetch(url: &str, headers: HeaderMap) -> Result<FrameAnswer, String> {
-    let client = upstream_client()?;
-    let mut resp = client
-        .get(url)
-        .headers(headers)
-        .send()
-        .await
-        .map_err(|e| format!("the plugin could not be reached: {e}"))?;
-    let too_large = || "the plugin's answer is larger than a frame passes on".to_string();
-    if resp
-        .content_length()
-        .is_some_and(|n| n > MAX_FRAME_RESPONSE_BYTES as u64)
-    {
-        return Err(too_large());
-    }
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let kept = |name: &str| {
-        resp.headers()
-            .get(name)
-            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok())
-    };
-    let content_type = kept("content-type");
-    let etag = kept("etag");
-    let mut body = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("reading the plugin's answer: {e}"))?
-    {
-        if body.len() + chunk.len() > MAX_FRAME_RESPONSE_BYTES {
-            return Err(too_large());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(FrameAnswer {
-        status,
-        content_type,
-        etag,
-        body,
-    })
-}
-
 /// The Plugin's answer as a frame answer, if a frame passes it on: a 2xx
 /// (200 or 304 for a static file) or a 4xx, with a body only of a listed
 /// media type (`application/json` only, for `data`), and only its
-/// `content-type` and `etag`.
-fn passed_on(answer: FrameAnswer, data: bool) -> Result<Response, String> {
+/// `content-type` and `etag`. A 4xx whose body a frame does not pass on
+/// goes with a fixed `text/plain` body instead.
+fn passed_on(answer: UpstreamAnswer, data: bool) -> Result<Response, String> {
+    let status = answer.status();
     let status_ok = if data {
-        answer.status.is_success() || answer.status.is_client_error()
+        status.is_success() || status.is_client_error()
     } else {
-        matches!(answer.status.as_u16(), 200 | 304) || answer.status.is_client_error()
+        matches!(status.as_u16(), 200 | 304) || status.is_client_error()
     };
     if !status_ok {
         return Err(format!(
             "the plugin answered {}, which a frame does not pass on",
-            answer.status.as_u16()
+            status.as_u16()
         ));
     }
-    let typed = answer
-        .content_type
+    let content_type = answer.header("content-type");
+    let typed = content_type
         .as_ref()
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| passable_content_type(ct, data));
-    if !answer.body.is_empty() && !typed {
-        return Err("the plugin answered with a content type a frame does not pass on".into());
-    }
-    let mut resp = Response::new(Body::from(answer.body));
-    *resp.status_mut() = answer.status;
-    let h = resp.headers_mut();
-    if typed {
-        if let Some(ct) = answer.content_type {
-            h.insert(header::CONTENT_TYPE, ct);
+    let etag = answer.header("etag").filter(|v| v.to_str().is_ok());
+    let body = answer.into_body();
+    if !body.is_empty() && !typed {
+        if !status.is_client_error() {
+            return Err("the plugin answered with a content type a frame does not pass on".into());
         }
+        let mut resp = Response::new(Body::from(format!(
+            "the plugin answered {}",
+            status.as_u16()
+        )));
+        *resp.status_mut() = status;
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        return Ok(resp);
     }
-    if let Some(etag) = answer.etag.filter(|v| v.to_str().is_ok()) {
+    let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = status;
+    let h = resp.headers_mut();
+    if let Some(ct) = content_type.filter(|_| typed) {
+        h.insert(header::CONTENT_TYPE, ct);
+    }
+    if let Some(etag) = etag {
         h.insert(header::ETAG, etag);
     }
     Ok(resp)
@@ -383,17 +376,27 @@ async fn forward(
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         headers.insert("x-request-id", v);
     }
-    let mut url = upstream_url(st, installation_id, ui_path);
-    if let Some(q) = query {
-        url.push('?');
-        url.push_str(q);
-    }
-    match fetch(&url, headers).await.and_then(|a| passed_on(a, data)) {
+    let path_and_query = match query {
+        Some(q) => format!("{ui_path}?{q}"),
+        None => ui_path.to_string(),
+    };
+    let answer = st
+        .upstream
+        .call(
+            Method::GET,
+            installation_id,
+            &path_and_query,
+            headers,
+            None,
+            MAX_FRAME_RESPONSE_BYTES,
+        )
+        .await;
+    match answer.and_then(|a| passed_on(a, data)) {
         Ok(resp) => resp,
         Err(e) => {
-            tracing::warn!(installation = %installation_id, %request_id, error = %e, "plugin frame: no answer passed on");
             // The cause names the plugin's address inside the cluster: it
             // stays in the log.
+            tracing::warn!(installation = %installation_id, %request_id, error = %e, "plugin frame: no answer passed on");
             refused(
                 StatusCode::BAD_GATEWAY,
                 "plugin_frame_unanswered",
@@ -416,45 +419,38 @@ fn rate_limited(why: &'static str) -> Response {
     resp
 }
 
-/// The installation-wide limit of frame requests.
-fn installation_limit(installation_id: &str) -> RequestLimit {
-    RequestLimit::new(
-        format!("frame-installation:{installation_id}"),
-        FRAME_INSTALLATION_REQUESTS_PER_MINUTE,
-        FRAME_INSTALLATION_CONCURRENT_REQUESTS,
-        "the plugin's frames are at their request limit",
-    )
-}
-
 /// A static file of `installation_id`'s `/ui/`: no credential, no context.
+/// Counted against the client `address` before the installation is read.
 async fn static_file(
     st: &PluginState,
+    address: &str,
     installation_id: &str,
     path: &str,
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> Response {
+    let _by_address = match st.frames.admit_static_address(address) {
+        Ok(a) => a,
+        Err(why) => return rate_limited(why),
+    };
     let Some(plugins) = st.plugins.as_deref() else {
-        return StatusCode::NOT_FOUND.into_response();
+        return frame_unavailable(None);
     };
     let installation = match plugins.installation_by_id(installation_id).await {
         Ok(Some(i)) if !i.manifest.ui.is_empty() => i,
-        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => return frame_unavailable(None),
         Err(e) => return plugin_store_api_error(e).into_response(),
     };
     let shows_anywhere = UiExtensionPoint::ALL
         .into_iter()
-        .map(|p| page_at(&installation, p))
-        .find(|r| !matches!(r, Err(FrameUnavailable::NoPage)));
+        .map(|p| installation.ui_page(p))
+        .find(|r| !matches!(r, Err(UiPageUnavailable::NoPage)));
     match shows_anywhere {
-        None => return StatusCode::NOT_FOUND.into_response(),
-        Some(Err(why)) => return unavailable(why, &installation).into_response(),
+        None => return frame_unavailable(None),
+        Some(Err(why)) => return frame_unavailable(Some(why)),
         Some(Ok(_)) => {}
     }
-    let _admission = match st
-        .plugin_endpoint_limits
-        .admit_all(&[installation_limit(installation_id)], Instant::now())
-    {
+    let _admission = match st.frames.admit_static(installation_id) {
         Ok(a) => a,
         Err(why) => return rate_limited(why),
     };
@@ -485,31 +481,17 @@ fn no_session() -> Response {
     )
 }
 
-/// The checks of a data call of the session whose token hashes to
-/// `token_hash`, for `installation_id`: the session is live, the viewer's
-/// login session is live and may still read the Run, the installation still
-/// shows a page there. Made at most every [`crate::plugin::frame::FRAME_CHECK_TTL_MS`]
-/// per session; each check slides the session's idle expiry.
-async fn checked_session(
+/// What must still hold for a data call of `session` to `installation_id`,
+/// besides the session itself: the viewer's login session is live and may
+/// still read the Run, and the installation still shows a page there. The
+/// context to send when it does.
+async fn session_still_stands(
     st: &PluginState,
     installation_id: &str,
-    token_hash: &str,
-) -> Result<CheckedFrame, Response> {
-    let now = st.clock.now().await.0;
-    if let Some(checked) = st.frame_checks.fresh(token_hash, now) {
-        if checked.session.installation_id == installation_id {
-            return Ok(checked);
-        }
+    session: PluginFrameSession,
+) -> Result<String, Response> {
+    let Some(plugins) = st.plugins.as_deref() else {
         return Err(no_session());
-    }
-    let (Some(sessions), Some(plugins)) = (st.frame_sessions.as_deref(), st.plugins.as_deref())
-    else {
-        return Err(no_session());
-    };
-    let session = match sessions.frame_session(token_hash).await {
-        Ok(Some(s)) if s.installation_id == installation_id && s.is_live(now) => s,
-        Ok(_) => return Err(no_session()),
-        Err(e) => return Err(plugin_store_api_error(e).into_response()),
     };
     let run = RunId(session.run_id.clone());
     let Some(scope) = run_scope(st.db.as_ref(), &run).await else {
@@ -525,40 +507,36 @@ async fn checked_session(
         Ok(_) => return Err(no_session()),
         Err(e) => return Err(plugin_store_api_error(e).into_response()),
     };
-    if let Err(why) = page_at(&installation, session.point) {
-        return Err(unavailable(why, &installation).into_response());
+    if let Err(why) = installation.ui_page(session.point) {
+        return Err(frame_unavailable(Some(why)));
     }
-    let context = match frame_context(st.db.as_ref(), &session, &installation.name).await {
-        Ok(c) => c,
-        Err(FrameContextError::Gone) => return Err(no_session()),
-        Err(FrameContextError::Db(e)) => return Err(ApiError::from(e).into_response()),
-        Err(FrameContextError::TooLarge) => {
-            return Err(refused(
-                StatusCode::BAD_GATEWAY,
-                "plugin_frame_context_too_large",
-                "this Run's frame context is larger than core sends, even without inputs",
-            ))
-        }
-    };
-    match sessions.touch_frame_session(token_hash, now).await {
-        Ok(true) => {}
-        Ok(false) => return Err(no_session()),
-        Err(e) => return Err(plugin_store_api_error(e).into_response()),
+    match frame_context(st.db.as_ref(), &session, &installation.name).await {
+        Ok(c) => Ok(c),
+        Err(FrameContextError::Gone) => Err(no_session()),
+        Err(FrameContextError::Db(e)) => Err(ApiError::from(e).into_response()),
+        Err(FrameContextError::TooLarge) => Err(refused(
+            StatusCode::BAD_GATEWAY,
+            "plugin_frame_context_too_large",
+            "this Run's frame context is larger than core sends, even without inputs",
+        )),
     }
-    let checked = CheckedFrame { session, context };
-    st.frame_checks.keep(token_hash, now, checked.clone());
-    Ok(checked)
 }
 
 /// A data call: `Authorization: Bearer <frame session token>` only,
-/// forwarded to the Plugin's `/ui/api/...` with the Run's context.
+/// forwarded to the Plugin's `/ui/api/...` with the Run's context. Counted
+/// against the client `address` before the session is read.
 async fn data_call(
     st: &PluginState,
+    address: &str,
     installation_id: &str,
     path: &str,
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> Response {
+    let _by_address = match st.frames.admit_data_address(address) {
+        Ok(a) => a,
+        Err(why) => return rate_limited(why),
+    };
     let Some(token) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -567,29 +545,26 @@ async fn data_call(
     else {
         return no_session();
     };
-    let token_hash = frame_token_hash(token);
-    let checked = match checked_session(st, installation_id, &token_hash).await {
+    let now = st.clock.now().await.0;
+    let checked = match st
+        .frames
+        .checked(token, installation_id, now, |session| {
+            session_still_stands(st, installation_id, session)
+        })
+        .await
+    {
         Ok(c) => c,
-        Err(resp) => return resp,
+        Err(SessionRefusal::NoSession) => return no_session(),
+        Err(SessionRefusal::Store(e)) => return plugin_store_api_error(e).into_response(),
+        Err(SessionRefusal::Check(resp)) => return resp,
     };
-    let _admission = match st.plugin_endpoint_limits.admit_all(
-        &[
-            installation_limit(installation_id),
-            RequestLimit::new(
-                format!("frame-session:{token_hash}"),
-                FRAME_SESSION_REQUESTS_PER_MINUTE,
-                FRAME_SESSION_CONCURRENT_REQUESTS,
-                "this frame is at its request limit",
-            ),
-        ],
-        Instant::now(),
-    ) {
+    let _admission = match st.frames.admit_data(installation_id, &checked) {
         Ok(a) => a,
         Err(why) => return rate_limited(why),
     };
     let mut forwarded = HeaderMap::new();
     forwarded.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-    match HeaderValue::from_str(&checked.context) {
+    match HeaderValue::from_str(checked.context()) {
         Ok(v) => {
             forwarded.insert(PLUGIN_FRAME_CONTEXT_HEADER, v);
         }
@@ -623,13 +598,14 @@ async fn data_call(
         (status = 401, description = "a data call without a live frame session for this installation"),
         (status = 403, description = "loaded as a page of its own (`Sec-Fetch-Dest: document`), not in a frame"),
         (status = 404, description = "no such installation, or it shows no page"),
-        (status = 429, description = "the frame or the installation is at its request limit"),
+        (status = 429, description = "the client address, the frame or the installation is at its request limit"),
         (status = 502, description = "the plugin could not be reached, or answered with something a frame does not pass on"),
         (status = 503, description = "the installation is killed or held by the plugin runtime")
     )
 )]
 pub(crate) async fn plugin_frame(
     State(st): State<PluginState>,
+    extensions: Extensions,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -645,21 +621,34 @@ pub(crate) async fn plugin_frame(
         return resp;
     };
     let installation_id = installation_id.to_string();
-    let (mut resp, caching) = serve_frame(&st, &installation_id, raw_path, &uri, &headers).await;
+    let address = client_address(&extensions);
+    let (mut resp, caching) =
+        serve_frame(&st, &address, &installation_id, raw_path, &uri, &headers).await;
     let caching = if resp.status().is_success() || resp.status() == StatusCode::NOT_MODIFIED {
         caching
     } else {
         FrameCaching::NoStore
     };
-    st.frame_origins
+    st.frames
+        .origins()
         .set_headers(resp.headers_mut(), &installation_id, caching);
     resp
+}
+
+/// The client address a frame request is counted against: the connection's
+/// peer IP. `unknown` when the server was not started with it (a test).
+fn client_address(extensions: &Extensions) -> String {
+    extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(
+        || "unknown".to_string(),
+        |ConnectInfo(a)| a.ip().to_string(),
+    )
 }
 
 /// [`plugin_frame`] before core's headers are set, with how long a browser
 /// may keep the answer.
 async fn serve_frame(
     st: &PluginState,
+    address: &str,
     installation_id: &str,
     raw_path: &str,
     uri: &Uri,
@@ -679,7 +668,10 @@ async fn serve_frame(
             "a plugin's page loads only in its frame on a Run page",
         ));
     }
-    let path = match scarab_plugin::canonical_forward_path(raw_path) {
+    // A path that reads two ways, or one a plugin server could take for a
+    // data call though it is not exactly one (`/Api/...`, `/api./...`),
+    // is refused: it would go out with no token.
+    let path = match scarab_plugin::read_ui_path(raw_path) {
         Ok(p) => p,
         Err(e) => {
             return refusal(refused(
@@ -693,41 +685,16 @@ async fn serve_frame(
         Ok(q) => q,
         Err(resp) => return refusal(resp),
     };
-    if is_data_path(&path) {
-        (
-            data_call(st, installation_id, &path, query, headers).await,
+    match path {
+        UiPath::Data(path) => (
+            data_call(st, address, installation_id, &path, query, headers).await,
             FrameCaching::NoStore,
-        )
-    } else if names_data_path(&path) {
-        // `/Api/...` or `/api;x/...` goes out with no token, and a plugin
-        // server that routes without case or strips `;` parameters would
-        // take it for a data call.
-        refusal(refused(
-            StatusCode::BAD_REQUEST,
-            "plugin_frame_path_refused",
-            "a data call's path starts with `api/`, exactly",
-        ))
-    } else {
-        (
-            static_file(st, installation_id, &path, query, headers).await,
+        ),
+        UiPath::File(path) => (
+            static_file(st, address, installation_id, &path, query, headers).await,
             FrameCaching::Revalidate,
-        )
+        ),
     }
-}
-
-/// Is canonical `path` a data call's: `/api` or under `/api/`?
-fn is_data_path(path: &str) -> bool {
-    path == "/api" || path.starts_with("/api/")
-}
-
-/// Could a plugin server read canonical `path` as a data call's: its first
-/// segment, cut at a `;` parameter, is `api` in any case?
-fn names_data_path(path: &str) -> bool {
-    path.trim_start_matches('/')
-        .split('/')
-        .next()
-        .and_then(|first| first.split(';').next())
-        .is_some_and(|first| first.eq_ignore_ascii_case("api"))
 }
 
 /// The browser's CORS preflight for a frame's data call: any origin, the
@@ -778,17 +745,5 @@ mod tests {
         assert_eq!(frame_path(&uri), None);
         let uri: Uri = "/v1/plugin-frames/NOT-AN-ID/step.html".parse().unwrap();
         assert_eq!(frame_path(&uri), None);
-    }
-
-    #[test]
-    fn only_an_exact_api_prefix_is_a_data_call_and_a_near_one_is_neither() {
-        assert!(is_data_path("/api/data"));
-        assert!(is_data_path("/api"));
-        assert!(!is_data_path("/apis/x"));
-        for near in ["/Api/data", "/API", "/api;x/data", "/aPi;v=1"] {
-            assert!(!is_data_path(near) && names_data_path(near), "{near}");
-        }
-        assert!(!names_data_path("/apis/x"));
-        assert!(!names_data_path("/step.html"));
     }
 }

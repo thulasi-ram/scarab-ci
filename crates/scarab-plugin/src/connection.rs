@@ -278,7 +278,7 @@ pub fn match_read_request<'a>(
 /// character that is not ASCII), and encoded again segment by segment.
 /// `raw_path` is still percent-encoded and starts with `/`; so does the
 /// answer.
-pub fn canonical_forward_path(raw_path: &str) -> Result<String, ReadRequestRefusal> {
+pub(crate) fn canonical_forward_path(raw_path: &str) -> Result<String, ReadRequestRefusal> {
     Ok(encode_segments(&decode_path(raw_path)?))
 }
 

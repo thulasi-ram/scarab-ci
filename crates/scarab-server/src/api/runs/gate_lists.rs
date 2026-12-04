@@ -52,7 +52,7 @@ use scarab_identity::{Action, Scope};
 use scarab_pipeline::{PipelineIr, StepSpec};
 
 use crate::api::runs::gates::is_environment_approval_gate;
-use crate::api::runs::run_gate_view::{self, DelegationTrailDto, GateNoteDto, TrailNames};
+use crate::api::runs::run_gate_view::{DelegationTrailDto, GateNoteDto, TrailNames};
 use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;
@@ -538,7 +538,7 @@ async fn readable_reached(
     let steps = st.db.steps_of_runs(&runs).await?;
     let waiting: HashSet<(String, String)> = steps
         .values()
-        .flat_map(|steps| run_gate_view::waiting_gates(steps))
+        .flat_map(|steps| scarab_engine::waiting_gates(steps))
         .map(|s| (s.run.0.clone(), s.step.0.clone()))
         .collect();
     readable.retain(|w| waiting.contains(&(w.run.0.clone(), w.step.0.clone())));

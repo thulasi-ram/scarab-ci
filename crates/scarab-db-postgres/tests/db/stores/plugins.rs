@@ -795,10 +795,11 @@ async fn a_frame_session_slides_on_use_and_is_swept_once_idle() {
         return;
     };
     let s = frame_session("0000000001", 1_000);
-    db.put_frame_session(&s, "t1").await.unwrap();
-    db.put_frame_session(&frame_session("0000000002", 1_000), "t2")
+    assert!(db.put_frame_session(&s, "t1", 8).await.unwrap());
+    assert!(db
+        .put_frame_session(&frame_session("0000000002", 1_000), "t2", 8)
         .await
-        .unwrap();
+        .unwrap());
     assert_eq!(db.frame_session("t1").await.unwrap(), Some(s.clone()));
     assert_eq!(db.frame_session("nope").await.unwrap(), None);
 
@@ -832,9 +833,43 @@ async fn a_frame_session_slides_on_use_and_is_swept_once_idle() {
     tdb.cleanup().await;
 }
 
-/// The 0121 revert refuses while an installation's manifest has `ui` (a
-/// server before it could not read that installation), then drops the
-/// table once none does, and runs twice.
+/// One login session holds at most `max_live` live frame sessions: a mint
+/// past it stores nothing, and one that went idle leaves room again.
+#[tokio::test]
+async fn a_login_session_holds_a_bounded_number_of_live_frame_sessions() {
+    use scarab_plugin::{PluginFrameSessionStore, FRAME_SESSION_IDLE_MS};
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    for n in 0..3 {
+        assert!(db
+            .put_frame_session(&frame_session("0000000001", 1_000), &format!("t{n}"), 3)
+            .await
+            .unwrap());
+    }
+    assert!(!db
+        .put_frame_session(&frame_session("0000000001", 1_000), "t3", 3)
+        .await
+        .unwrap());
+    assert_eq!(db.frame_session("t3").await.unwrap(), None);
+    // Another login session is counted apart.
+    let other = scarab_plugin::PluginFrameSession {
+        browser_session: "c".repeat(64),
+        ..frame_session("0000000001", 1_000)
+    };
+    assert!(db.put_frame_session(&other, "t4", 3).await.unwrap());
+    // Idle sessions do not count.
+    let later = 1_000 + FRAME_SESSION_IDLE_MS;
+    assert!(db
+        .put_frame_session(&frame_session("0000000001", later), "t5", 3)
+        .await
+        .unwrap());
+    tdb.cleanup().await;
+}
+
+/// The 0121 revert refuses while an installation's manifest, or a manifest
+/// of its upgrade history, has `ui` (a server before it could not read
+/// either), then drops the table once none does, and runs twice.
 #[tokio::test]
 async fn the_0121_revert_refuses_while_a_plugin_declares_ui() {
     let Some((tdb, db)) = migrated().await else {
@@ -875,7 +910,41 @@ async fn the_0121_revert_refuses_while_a_plugin_declares_ui() {
     drop(conn);
     assert!(table().await.is_some());
 
+    // An upgrade history row with `ui` refuses it too.
+    let manifest_with_ui: serde_json::Value =
+        sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = '0000000001'")
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap();
     sqlx::query("UPDATE plugin_installations SET manifest = manifest - 'ui'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plugin_installation_versions
+             (installation_id, image, manifest, manifest_sha256, approved_by, approved_at,
+              replaced_by, replaced_at)
+         VALUES ('0000000001', 'img', $1, $2, 'ada', 1, 'ada', 2)",
+    )
+    .bind(&manifest_with_ui)
+    .bind("0".repeat(64))
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    let mut conn = tdb.pool.acquire().await.unwrap();
+    let err = sqlx::raw_sql(REVERT_0121)
+        .execute(&mut *conn)
+        .await
+        .expect_err("the revert must refuse while a past manifest declares ui");
+    assert!(
+        err.to_string()
+            .contains("uninstall it before reverting 0121"),
+        "{err}"
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    assert!(table().await.is_some());
+    sqlx::query("DELETE FROM plugin_installation_versions WHERE installation_id = '0000000001'")
         .execute(&tdb.pool)
         .await
         .unwrap();

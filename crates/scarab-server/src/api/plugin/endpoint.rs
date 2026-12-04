@@ -2,12 +2,12 @@
 //! outside request to a Plugin's endpoint, steps 0 to 8 of
 //! [`crate::plugin::endpoint`]'s notes.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use scarab_identity::{PrincipalToken, PrincipalTokenKind};
@@ -16,44 +16,11 @@ use scarab_plugin::InstallationState;
 use crate::base::error::ApiError;
 use crate::plugin::endpoint::{
     matched_endpoint_operations, parse_json_without_duplicate_keys,
-    protected_resource_metadata_url, ENDPOINT_CONNECT_TIMEOUT, ENDPOINT_REQUEST_TIMEOUT,
-    HANDLE_HEARTBEAT_INTERVAL, MAX_ENDPOINT_REQUEST_BYTES, MAX_ENDPOINT_RESPONSE_BYTES,
+    protected_resource_metadata_url, HANDLE_HEARTBEAT_INTERVAL, MAX_ENDPOINT_REQUEST_BYTES,
+    MAX_ENDPOINT_RESPONSE_BYTES,
 };
 use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::plugin::state::PluginState;
-
-/// The client every endpoint and frame request goes through: no redirects,
-/// no proxy, bounded connect and request time.
-pub(super) fn upstream_client() -> Result<&'static reqwest::Client, String> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .connect_timeout(ENDPOINT_CONNECT_TIMEOUT)
-                .timeout(ENDPOINT_REQUEST_TIMEOUT)
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|e| format!("the endpoint client could not be built: {e}"))
-}
-
-/// Where the installation's endpoint `path` (a frame's `ui/...` path
-/// included) is reached: its Service in the plugin namespace, or, in a
-/// test, the base URL it set.
-pub(super) fn upstream_url(st: &PluginState, installation_id: &str, path: &str) -> String {
-    match &st.plugin_endpoint_upstream_override {
-        Some(base) => format!("{}/{path}", base.trim_end_matches('/')),
-        None => format!(
-            "http://{}.{}.svc:{}/{path}",
-            scarab_plugin_k8s::objects::endpoint_service_name(installation_id),
-            st.plugin_policy.namespace,
-            scarab_plugin::PLUGIN_ENDPOINT_PORT
-        ),
-    }
-}
 
 /// A 401 naming where the caller learns how to get a token (RFC 9728).
 fn unauthorized(metadata_url: &str, invalid_token: bool) -> Response {
@@ -152,65 +119,6 @@ impl Drop for HandleCleanup {
             }
         });
     }
-}
-
-/// What the Plugin answered, read within the caps.
-struct PluginAnswer {
-    status: StatusCode,
-    json: bool,
-    body: Vec<u8>,
-}
-
-/// POST `body` to `url` with the handle and read the answer within the caps.
-async fn forward(
-    url: &str,
-    handle_value: &str,
-    request_id: &str,
-    body: Vec<u8>,
-) -> Result<PluginAnswer, String> {
-    let client = upstream_client()?;
-    let mut resp = client
-        .post(url)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json")
-        .header(
-            scarab_plugin::PLUGIN_DELEGATED_CALLER_HANDLE_HEADER,
-            handle_value,
-        )
-        .header("x-request-id", request_id)
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| format!("the plugin could not be reached: {e}"))?;
-    let status = resp.status();
-    let json = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"));
-    if resp
-        .content_length()
-        .is_some_and(|n| n > MAX_ENDPOINT_RESPONSE_BYTES as u64)
-    {
-        return Err("the plugin's answer is larger than the endpoint passes on".into());
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("reading the plugin's answer: {e}"))?
-    {
-        if out.len() + chunk.len() > MAX_ENDPOINT_RESPONSE_BYTES {
-            return Err("the plugin's answer is larger than the endpoint passes on".into());
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(PluginAnswer {
-        status: StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-        json,
-        body: out,
-    })
 }
 
 /// Forward one outside request to the endpoint `endpoint_path` of
@@ -375,8 +283,34 @@ pub(crate) async fn plugin_endpoint(
     };
     // 7. Forward, heartbeating the handle while the Plugin works.
     let request_id = uuid::Uuid::new_v4().to_string();
-    let url = upstream_url(&st, &installation.id, &endpoint_path);
-    let call = forward(&url, &handle_value, &request_id, forwarded);
+    let mut forwarded_headers = HeaderMap::new();
+    forwarded_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    forwarded_headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    for (name, value) in [
+        (
+            scarab_plugin::PLUGIN_DELEGATED_CALLER_HANDLE_HEADER,
+            handle_value.as_str(),
+        ),
+        ("x-request-id", request_id.as_str()),
+    ] {
+        match HeaderValue::from_str(value) {
+            Ok(v) => {
+                forwarded_headers.insert(name, v);
+            }
+            Err(e) => return ApiError::Internal(e.to_string()).into_response(),
+        }
+    }
+    let call = st.upstream.call(
+        Method::POST,
+        &installation.id,
+        &endpoint_path,
+        forwarded_headers,
+        Some(forwarded),
+        MAX_ENDPOINT_RESPONSE_BYTES,
+    );
     tokio::pin!(call);
     let mut heartbeat = tokio::time::interval(HANDLE_HEARTBEAT_INTERVAL);
     heartbeat.tick().await;
@@ -397,18 +331,25 @@ pub(crate) async fn plugin_endpoint(
     let answer = match answer {
         Ok(a) => a,
         Err(e) => {
+            // The cause names the plugin's address inside the cluster: it
+            // stays in the log.
             tracing::warn!(installation = %installation.id, %request_id, error = %e, "plugin endpoint: no answer");
-            return refused(StatusCode::BAD_GATEWAY, "plugin_unanswered", e);
+            return refused(
+                StatusCode::BAD_GATEWAY,
+                "plugin_unanswered",
+                "the plugin could not be reached, or answered with more than the endpoint passes on",
+            );
         }
     };
-    let passable = (answer.status.is_success() || answer.status.is_client_error())
-        && (answer.body.is_empty() || answer.json);
+    let json = answer.is_media_type("application/json");
+    let passable = (answer.status().is_success() || answer.status().is_client_error())
+        && (answer.body().is_empty() || json);
     if !passable {
         tracing::warn!(
             installation = %installation.id,
             %request_id,
-            status = answer.status.as_u16(),
-            json = answer.json,
+            status = answer.status().as_u16(),
+            json,
             "plugin endpoint: an answer the endpoint does not pass on"
         );
         return refused(
@@ -417,10 +358,13 @@ pub(crate) async fn plugin_endpoint(
             "the plugin answered with a status or content type the endpoint does not pass on",
         );
     }
-    let mut resp = Response::new(Body::from(answer.body.clone()));
-    *resp.status_mut() = answer.status;
+    let status = answer.status();
+    let body = answer.into_body();
+    let has_body = !body.is_empty();
+    let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = status;
     let h = resp.headers_mut();
-    if !answer.body.is_empty() {
+    if has_body {
         h.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),

@@ -7577,7 +7577,7 @@
             "description": "no such installation, or it shows no page"
           },
           "429": {
-            "description": "the frame or the installation is at its request limit"
+            "description": "the client address, the frame or the installation is at its request limit"
           },
           "502": {
             "description": "the plugin could not be reached, or answered with something a frame does not pass on"
@@ -9166,10 +9166,13 @@
             "description": "not a browser session, or the viewer cannot read the Run"
           },
           "404": {
-            "description": "no such Run, no such installation in the Run's org, no page at that place, or no gate of this Run the installation releases there"
+            "description": "no such Run, no such installation in the Run's org, no page at that place, no gate of this Run the installation releases there, or frames cannot be minted on this server"
+          },
+          "429": {
+            "description": "the viewer's login session holds as many live frame sessions as it may (`plugin_frame_sessions_full`)"
           },
           "503": {
-            "description": "the installation is killed or held by the plugin runtime"
+            "description": "the installation is killed (`plugin_killed`) or held by the plugin runtime (`plugin_held`)"
           }
         },
         "security": [
@@ -13227,6 +13230,19 @@
             "description": "The Run's Headline: a commit subject, a pull request title, a\ndispatch reason."
           }
         }
+      },
+      "GateStateDto": {
+        "type": "string",
+        "description": "Where a gate's current wait stands. A Retry or a Rerun re-arms a resolved\ngate: it is `not_reached` again until its new wait opens.",
+        "enum": [
+          "not_reached",
+          "open",
+          "passed",
+          "failed",
+          "expired",
+          "cancelled",
+          "skipped"
+        ]
       },
       "GateWaitDto": {
         "allOf": [
@@ -17369,7 +17385,7 @@
             "items": {
               "$ref": "#/components/schemas/PluginFrameDto"
             },
-            "description": "The Plugin pages the Run page may show in a sandboxed frame: one per\ngate step an enabled installation releases (`step_panel`), and one\nper such installation below the step graph (`run_panel`), where its\nmanifest has a page for that place. Empty when none."
+            "description": "The Plugin pages the Run page may show in a sandboxed frame: one per\ngate step an enabled installation releases (`step_panel`), and one\nper such installation below the step graph (`run_panel`), where its\nmanifest has a page for that place. Empty when none, and on a server\nwhere no frame can be minted (no sign-in)."
           },
           "run_number": {
             "type": [
@@ -18505,7 +18521,18 @@
               },
               {
                 "$ref": "#/components/schemas/GateResolutionDto",
-                "description": "How this gate's latest wait resolved — its latest `GateResolved` in\nthe run's journal, never re-derived. Absent for a step that is not a\ngate or a gate that has never resolved. A gate re-armed since (a\nretry or rerun) keeps showing the old verdict here; compare `attempt`\nwith the latest of `attempt_list` to tell."
+                "description": "How this gate's latest wait resolved — its latest `GateResolved` in\nthe run's journal, never re-derived. Absent for a step that is not a\ngate or a gate that has never resolved. A gate re-armed since (a\nretry or rerun) keeps showing the old verdict here; `gate_state`\nsays where its current wait stands."
+              }
+            ]
+          },
+          "gate_state": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GateStateDto",
+                "description": "For a gate step: where its current wait stands. The same value a\nPlugin's frame gets as `gate.state` in its context. Absent for a step\nthat is not a gate."
               }
             ]
           },

@@ -44,7 +44,9 @@ use crate::api::runs::read::{
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
-use crate::api::runs::run_gate_view::{DelegationTrailDto, GateNoteDto, GateResolutionDto};
+use crate::api::runs::run_gate_view::{
+    DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto,
+};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secret_match;
@@ -609,6 +611,7 @@ impl utoipa::Modify for StepUpResponses {
         ExpiredInputDto,
         StepStatusDto,
         GateResolutionDto,
+        GateStateDto,
         GateNoteDto,
         DelegationTrailDto,
         GateRunDto,
