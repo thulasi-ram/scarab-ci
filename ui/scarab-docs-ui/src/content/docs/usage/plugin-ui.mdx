@@ -46,7 +46,7 @@ map from slot name to what the link opens:
 
 ```json
 {
-  "plugin": "argo-rollouts",
+  "plugin": "argocd",
   "capabilities": ["use_connection", "resolve_gates", "contribute_ui"],
   "connections": [{ "name": "argocd", "auth_schemes": ["bearer"] }],
   "ui": [{ "point": "step_panel", "entry": "step.html", "height": 300 }],
@@ -59,7 +59,7 @@ map from slot name to what the link opens:
 | Field | What it is |
 |---|---|
 | the key | The slot name your page sends: a DNS-1123 label (lowercase letters, digits and `-`, at most 63). |
-| `description` | What the link opens, as the admin reads it: one line of 1-200 characters. |
+| `description` | What the link opens, as the admin reads it: one line of 1-200 characters, with no control character, no line or paragraph separator and no Unicode format character (zero-width characters, bidi marks and overrides, soft hyphen, BOM, tag characters). |
 | `prefill_from_connection` | Optional. One of your connection slots. When the link slot is not set, the form that sets it starts from that connection's base URL. Nothing is set from it until the admin saves. |
 
 `links` needs `contribute_ui`, and a manifest has at most 8 slots. The install review lists each
@@ -69,9 +69,12 @@ opens nothing until an admin sets it. An upgrade that removes a slot clears its 
 An org admin sets each slot on the plugin's page under Settings > Plugins > Links, or with
 `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}` and `{"base_url": "https://argocd.example.com"}`.
 The base URL follows the rules of a connection's: `http` or `https`, a host, an optional port and
-path prefix, no user, password, query or fragment; a trailing `/` is dropped. Once it is set,
-everyone who views a Run with your page can open links under it. Setting or clearing a slot needs
-no passkey: the link opens in the viewer's browser, and your plugin never calls it.
+path prefix, no user, password, query or fragment; a trailing `/` is dropped. Everyone who can
+view a Run of the org can see the base URL once it is set: the Run page receives it to build the
+links. Run pages already open pick up a new or cleared base URL within about 10 minutes, when they
+next mint their frame session. Setting or clearing a slot needs no passkey: the link opens in the
+viewer's browser, and your plugin never calls it. Clearing works on any slot that has a base URL,
+including one a newer manifest no longer declares.
 
 ## Where it shows
 
@@ -193,7 +196,7 @@ ignores a message of another version or of a type it does not know.
 | your page | `{type: "scarab:ready", v: 1}` | Send it first, when your script starts. |
 | Run page | `{type: "scarab:context", v: 1, context}` | Sent on `ready`, on load, and again whenever something in it changes. |
 | your page | `{type: "scarab:resize", v: 1, height}` | Sets the frame's height, held to the point's range. The Run page scrolls, the frame does not. |
-| your page | `{type: "scarab:open-link", v: 1, link, path}` | Opens `path` under the base URL of link slot `link` in a new tab, without an opener or referrer (rules below). A slot that is not set, or that you did not declare, is ignored. |
+| your page | `{type: "scarab:open-link", v: 1, link, path}` | Opens `path` under the base URL of link slot `link` in a new tab, without an opener or referrer, right after the viewer clicks in your frame (rules below). A slot that is not set, or that you did not declare, is ignored. |
 | your page | `{type: "scarab:token-refused", v: 1}` | Send it when a data call gets 401 with `code` `plugin_frame_session`. The Run page mints a new token at once and sends a new `scarab:context`; after that, at most once every 10 seconds per frame. |
 
 The context:
@@ -239,16 +242,28 @@ To open a link:
 parent.postMessage({ type: "scarab:open-link", v: 1, link: "dashboard", path: "/applications/payments?view=tree" }, "*");
 ```
 
-The Run page opens `<base URL><path>`, here
-`https://argocd.example.com/applications/payments?view=tree`, and ignores the message unless:
+Send it from a click handler. The Run page opens `<base URL><path>`, here
+`https://argocd.example.com/applications/payments?view=tree`, and ignores the message, without
+telling your page, unless:
 
+- your page sent `scarab:ready` first;
+- the viewer has just clicked in your frame: the browser reports a user activation (where it
+  reports one) and your frame has focus. A message sent at load or from a timer opens nothing;
+- your frame opened no other link in the last second;
 - `path` is a string of at most 2048 characters that starts with one `/` (not `//`);
 - `path` holds no control character, no whitespace and no `\`;
+- the part of `path` before its first `?` or `#` holds no `;` and no `%2f`, `%5c`, `%2e` or `%25`
+  in any case (an encoded `/`, `\`, `.` or `%`). Encode other characters as you need;
 - the URL it builds is `http` or `https`, on the base URL's origin, with no user or password, and
-  under the base URL's path. A `..`, `%2e%2e` or anything else that would leave the path prefix
-  is ignored.
+  under the base URL's path.
 
-A query and a fragment in `path` are kept.
+A query and a fragment in `path` are kept, and may hold `;` and those encodings.
+
+What this guarantees: the URL that opens has the base URL's origin, and its path starts with the
+base URL's path prefix, as the browser parses it. A literal `..` that would climb out of the prefix
+is ignored, and encoded separators and dots are refused, so a server behind the base URL
+that decodes them again cannot be led out of the prefix either. Inside the prefix, any path your
+page sends opens.
 
 ## What your page runs under
 
@@ -282,7 +297,7 @@ Your page can:
 - run script, in an opaque origin;
 - fetch only under its own `<base>`;
 - show what your backend returns;
-- ask the Run page to open a path under a link slot an admin set;
+- ask the Run page, when the viewer clicks in it, to open a path under a link slot an admin set;
 - learn the context it is sent, and when someone looks at it.
 
 Your page cannot:

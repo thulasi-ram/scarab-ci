@@ -41,8 +41,8 @@ release.yml uses that version's section as the GitHub Release text. See
   the step graph (`run_panel`), and only on Runs that use it. The frame gets a short-lived token
   for the plugin's data calls and cannot act as the viewer or read Scarab. Installing one asks an
   org admin, as any plugin does. The page opens links only through the link slots its manifest
-  declares (`links`): it names a slot and a path, and an org admin sets each slot's base URL on the
-  plugin's settings page. See
+  declares (`links`), and only right after the viewer clicks in it: it names a slot and a path,
+  and an org admin sets each slot's base URL on the plugin's settings page. See
   [Plugin UI (framed)](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/).
 - **Count plugin frame requests per viewer behind a proxy.** Set `scarab.clientIpHeader`
   (`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, such as
