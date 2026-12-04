@@ -97,7 +97,7 @@ function StepUpModal(props: {
               class="btn btn-primary"
               type="button"
               busy={busy()}
-              busyLabel="Waiting for passkey…"
+              busyLabel="Confirming with passkey…"
               onClick={() => void confirming.run()}
               autofocus
             >

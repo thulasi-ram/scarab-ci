@@ -166,7 +166,7 @@ export default function ConfirmRequest() {
                   <BusyButton
                     class="btn btn-primary"
                     busy={confirming.busy()}
-                    busyLabel="Waiting for passkey…"
+                    busyLabel="Confirming with passkey…"
                     onClick={() => void confirming.run()}
                   >
                     <Icon icon="key-round" size={14} /> Confirm with passkey

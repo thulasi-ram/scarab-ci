@@ -140,7 +140,7 @@ export default function LinkedAccounts() {
                     <BusyButton
                       class="btn btn-primary btn-sm"
                       busy={work.busy("merge")}
-                      busyLabel="Waiting for passkey…"
+                      busyLabel="Confirming with passkey…"
                       onClick={confirmMerge}
                     >
                       <Icon icon="shield-check" size={14} /> Confirm with a passkey of {m().from}
@@ -242,7 +242,7 @@ export default function LinkedAccounts() {
                       class="btn btn-ghost"
                       type="button"
                       busy={work.busy(linkKey(p.id))}
-                      busyLabel={`${p.name}…`}
+                      busyLabel={`Linking ${p.name}…`}
                       disabled={busy()}
                       onClick={() => link(p.id)}
                     >

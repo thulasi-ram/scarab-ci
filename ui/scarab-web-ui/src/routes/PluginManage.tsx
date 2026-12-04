@@ -142,11 +142,11 @@ function Manage(props: { org: string; id: string }) {
   const [error, setError] = createSignal<string | null>(null);
   /** After a change: the page notice says `msg` (none when the change
    *  shows its result beside its own button), and the installation is read
-   *  again. */
-  const done = (msg: string | null) => {
+   *  again; what it returns settles once it has been. */
+  const done = (msg: string | null): Promise<unknown> => {
     setError(null);
     setNotice(msg);
-    void refetch();
+    return Promise.resolve(refetch());
   };
 
   return (
@@ -198,7 +198,7 @@ function Manage(props: { org: string; id: string }) {
 function Installation(props: {
   org: string;
   plugin: PluginInstallation;
-  onDone: (msg: string | null) => void;
+  onDone: (msg: string | null) => Promise<unknown>;
   onError: (msg: string) => void;
   onUninstalled: () => void;
 }) {
@@ -222,7 +222,9 @@ function Installation(props: {
   const enabling = useAction(async () => {
     try {
       await enablePlugin(props.org, p().name);
-      props.onDone(`${p().name} is enabled again.`);
+      // Busy until the page has read the installation again, so Enable is
+      // not offered for a plugin that is already enabled.
+      await props.onDone(`${p().name} is enabled again.`);
     } catch (e) {
       props.onError(e instanceof Error ? e.message : `Could not enable ${p().name}.`);
     }

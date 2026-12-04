@@ -611,7 +611,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .btn-act-off { visibility: hidden; }
 .btn-spin {
-  flex: none;
+  display: inline-block; flex: none;
   width: 11px; height: 11px;
   border: 1.5px solid currentColor;
   border-right-color: transparent;
