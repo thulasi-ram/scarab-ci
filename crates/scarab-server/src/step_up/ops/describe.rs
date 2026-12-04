@@ -120,6 +120,17 @@ pub fn describe_secret_match(op: &Op, input: &OpInput) -> OpSummary {
     }
 }
 
+/// The summary lines of URL `url` under `key`, as a request body's URL
+/// field gets them: the URL in full, never cut, escaped, then a line with
+/// its host (noting userinfo or an internationalized host). For a handler
+/// that names a URL it read from its state, such as the base URL a change
+/// replaces.
+pub fn url_lines(key: &str, url: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    leaf_lines(key, url, &mut out);
+    out
+}
+
 /// One line per leaf of `map`, keys sorted, under `prefix`.
 fn flatten(map: &serde_json::Map<String, Value>, prefix: &str, out: &mut Vec<String>) {
     let mut keys: Vec<&String> = map.keys().collect();

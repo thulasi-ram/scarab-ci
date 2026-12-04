@@ -66,7 +66,9 @@ pub use frame::{
     FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
-pub use link::{LinkSlot, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS};
+pub use link::{
+    LinkSlot, LinkSlotState, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS,
+};
 
 pub use storage::{
     storage_owner, validate_storage_claim, validate_storage_mount_path, PluginStorage,

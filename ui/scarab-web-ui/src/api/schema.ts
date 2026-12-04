@@ -1556,10 +1556,11 @@ export interface paths {
         get?: never;
         /**
          * Bind a plugin link slot to a base URL
-         * @description Setting a slot that has no base URL, or saving the one it has (as
-         *     normalized), needs no step-up; changing it to another does (window). The
-         *     write lands only over the base URL this was decided against, so one that
-         *     changed meanwhile is 409.
+         * @description Setting a slot that was never set, or to the base URL it has or had last
+         *     (compared as normalized), needs no step-up; any other base URL needs one
+         *     of its own (action). Saving the base URL a slot has writes nothing. The
+         *     write lands only over the slot as this request read it, so a slot set,
+         *     changed or cleared between the server's check and its write is 409.
          */
         put: operations["put_plugin_link"];
         post?: never;
@@ -5766,6 +5767,13 @@ export interface components {
             binding?: null | components["schemas"]["PluginLinkBindingDto"];
             /** @description What the link opens, as the manifest says. */
             description: string;
+            /**
+             * @description The base URL the slot had last, when it has none now: it was
+             *     cleared, or an upgrade dropped the slot. Setting it to this one again
+             *     needs no step-up; any other base URL does. `null` when the slot is
+             *     set, or was never set.
+             */
+            last_base_url?: string | null;
             /**
              * @description A connection slot whose base URL the bind form offers as the value.
              *     Nothing is bound from it.
@@ -11971,7 +11979,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the slot's base URL changed meanwhile */
+            /** @description the slot was set, changed or cleared between the server's check and its write */
             409: {
                 headers: {
                     [name: string]: unknown;

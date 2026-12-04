@@ -5150,7 +5150,7 @@
           "Plugins"
         ],
         "summary": "Bind a plugin link slot to a base URL",
-        "description": "Setting a slot that has no base URL, or saving the one it has (as\nnormalized), needs no step-up; changing it to another does (window). The\nwrite lands only over the base URL this was decided against, so one that\nchanged meanwhile is 409.",
+        "description": "Setting a slot that was never set, or to the base URL it has or had last\n(compared as normalized), needs no step-up; any other base URL needs one\nof its own (action). Saving the base URL a slot has writes nothing. The\nwrite lands only over the slot as this request read it, so a slot set,\nchanged or cleared between the server's check and its write is 409.",
         "operationId": "put_plugin_link",
         "parameters": [
           {
@@ -5219,7 +5219,7 @@
             "description": "no such installation or link slot, or plugins not configured"
           },
           "409": {
-            "description": "the slot's base URL changed meanwhile"
+            "description": "the slot was set, changed or cleared between the server's check and its write"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -15842,6 +15842,13 @@
           "description": {
             "type": "string",
             "description": "What the link opens, as the manifest says."
+          },
+          "last_base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The base URL the slot had last, when it has none now: it was\ncleared, or an upgrade dropped the slot. Setting it to this one again\nneeds no step-up; any other base URL does. `null` when the slot is\nset, or was never set."
           },
           "prefill_from_connection": {
             "type": [

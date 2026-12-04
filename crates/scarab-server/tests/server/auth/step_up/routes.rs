@@ -704,7 +704,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "PUT",
         "/v1/orgs/{org}/plugins/{name}/links/{slot}",
         "plugin_link.put",
-        "COND-W",
+        "COND-A",
     ),
     (
         "DELETE",
