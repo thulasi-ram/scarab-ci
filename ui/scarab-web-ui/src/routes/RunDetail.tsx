@@ -771,11 +771,19 @@ export default function RunDetail() {
   // endpoint last returned.
   const retention = (): RetentionInfo | null => pinState() ?? run()?.snapshot_retention ?? null;
 
-  const pin = useAction(async () => {
-    const r = retention();
-    if (!r) return;
-    setPinState(r.pinned ? await unpinSnapshots(id()) : await pinSnapshots(id()));
-  });
+  // Keyed by run: a request, and its refusal, belong to the run it was sent
+  // for, so another run's menu shows neither.
+  const pin = useBusy();
+  const togglePin = async (): Promise<string | null> => {
+    const forRun = id();
+    const out = await pin.run(forRun, async () => {
+      const r = retention();
+      if (!r) return;
+      const next = r.pinned ? await unpinSnapshots(forRun) : await pinSnapshots(forRun);
+      if (id() === forRun) setPinState(next);
+    });
+    return out.kind === "failed" ? failureText(out.error) : null;
+  };
   // A different run drops the local overlay.
   createEffect(() => {
     void id();
@@ -841,18 +849,30 @@ export default function RunDetail() {
       setConfirming(null);
     }
   });
-  const [againKind, setAgainKind] = createSignal<ConfirmKind | null>(null);
+  // What the running request is for: its button shows it running only while
+  // that step is the one selected.
+  const [againFor, setAgainFor] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
   // The refusal shown in the popover; opening it again clears it.
   const [againError, setAgainError] = createSignal<string | null>(null);
   const runAgain = async (kind: ConfirmKind, step: string) => {
     if (againAct.busy()) return;
-    setAgainKind(kind);
+    setAgainFor({ kind, step });
     setAgainError(null);
     const out = await againAct.run(kind, step);
-    if (out.kind === "failed") setAgainError(failureText(out.error));
+    if (out.kind !== "failed") return;
+    const msg = failureText(out.error);
+    // In the popover when it is still open for this request; otherwise it
+    // was closed meanwhile, and the refusal shows as a toast.
+    const c = confirming();
+    if (c && c.kind === kind && c.step === step) setAgainError(msg);
+    else showToast(msg);
   };
-  /** Whether a `kind` request runs and no popover shows it. */
-  const againBusyOutside = (kind: ConfirmKind) => againAct.busy() && againKind() === kind && !confirming();
+  /** Whether a `kind` request for the selected step runs and no popover
+   *  shows it. */
+  const againBusyOutside = (kind: ConfirmKind) => {
+    const f = againFor();
+    return againAct.busy() && f?.kind === kind && f.step === sel() && !confirming();
+  };
 
   // --- Gate approval ---
   // A manual gate holds StepStatus::Pending until release flips it to
@@ -1229,7 +1249,7 @@ export default function RunDetail() {
                     }}
                     busy={cancelAct.busy() && !confirmingCancel()}
                     busyLabel="Cancelling run…"
-                    disabled={cancelAct.busy()}
+                    disabled={cancelAct.busy() && !!confirmingCancel()}
                     title="Cancel this run and tear down its steps"
                   >
                     Cancel run
@@ -1238,9 +1258,10 @@ export default function RunDetail() {
                 <RunMoreMenu
                   onNewRun={newRunWithInputs}
                   retention={retention()}
-                  pinning={pin.busy()}
-                  pinError={pin.failure()}
-                  onTogglePin={async () => (await pin.run()).kind === "done"}
+                  pinning={pin.busy(id())}
+                  pinError={pin.failure(id())}
+                  onTogglePin={togglePin}
+                  onClosedRefusal={showToast}
                 />
               </span>
 
@@ -1774,7 +1795,7 @@ export default function RunDetail() {
                             busy={againBusyOutside("retry")}
                             busyLabel="Retrying step…"
                             disabled={
-                              againAct.busy() ||
+                              (againAct.busy() && !againBusyOutside("retry")) ||
                               !!prereqBlocker(sel()) ||
                               !!rerunBlockedByYank()
                             }
@@ -1799,7 +1820,7 @@ export default function RunDetail() {
                           busy={againBusyOutside("rerun")}
                           busyLabel="Rerunning…"
                           disabled={
-                            againAct.busy() ||
+                            (againAct.busy() && !againBusyOutside("rerun")) ||
                             !sel() ||
                             timeTraveling() ||
                             !!prereqBlocker(sel()) ||

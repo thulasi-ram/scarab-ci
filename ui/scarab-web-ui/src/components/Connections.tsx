@@ -257,6 +257,13 @@ export function NewOrgConnection() {
                 connection is listed under Waiting for an organization, assign it there.
               </p>
             </Show>
+            <Show when={check.failure()}>
+              {(msg) => (
+                <p class="error" role="alert">
+                  {msg()}
+                </p>
+              )}
+            </Show>
             <div class="modal-actions">
               <a class="btn btn-ghost" href={CONNECTIONS_DOCS} target="_blank" rel="noreferrer">
                 Docs

@@ -16,7 +16,7 @@ import {
   listAuthProviders,
   unlinkIdentity,
 } from "../api/client";
-import BusyButton, { useBusy } from "./BusyButton";
+import BusyButton, { untilShownAgain, useBusy } from "./BusyButton";
 import Icon from "./Icon";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Modal from "./Modal";
@@ -81,8 +81,8 @@ export default function LinkedAccounts() {
         return;
       }
       // The browser is leaving for the forge: the button stays busy until
-      // the page goes.
-      await new Promise(() => {});
+      // the page goes, or until Back shows this page again.
+      await untilShownAgain();
     });
   const linkingAny = () => linkable(providers() ?? [], identities()).some((p) => work.busy(linkKey(p.id)));
 
@@ -133,8 +133,8 @@ export default function LinkedAccounts() {
                     Its history, roles and tokens become yours. Its passkeys are deleted; add one of
                     yours under Security if you want to use that device here.
                   </p>
-                  <Show when={mergeError()}>
-                    <p class="error">{mergeError()}</p>
+                  <Show when={mergeError() ?? work.failure("merge")}>
+                    {(msg) => <p class="error">{msg()}</p>}
                   </Show>
                   <div class="secrets-actions">
                     <BusyButton
@@ -211,7 +211,7 @@ export default function LinkedAccounts() {
                 class="btn btn-primary btn-sm"
                 busy={linkingAny()}
                 busyLabel="Linking…"
-                disabled={busy()}
+                disabled={busy() && !linkingAny()}
                 onClick={() => {
                   const left = linkable(providers() ?? [], identities());
                   if (left.length === 1) link(left[0]!.id);
@@ -243,7 +243,7 @@ export default function LinkedAccounts() {
                       type="button"
                       busy={work.busy(linkKey(p.id))}
                       busyLabel={`Linking ${p.name}…`}
-                      disabled={busy()}
+                      disabled={busy() && !work.busy(linkKey(p.id))}
                       onClick={() => link(p.id)}
                     >
                       {p.name}

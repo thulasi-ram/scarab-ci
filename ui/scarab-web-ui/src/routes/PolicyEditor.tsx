@@ -677,7 +677,7 @@ function EditForm(props: { org: string; stored?: PolicyRecord; onSaved: () => vo
               class="btn btn-primary"
               busy={saving()}
               busyLabel={props.stored ? "Saving…" : "Adding policy…"}
-              disabled={!canSave()}
+              disabled={!saving() && !canSave()}
               onClick={() => void saveAction.run()}
             >
               {props.stored ? "Save" : "Add policy"}

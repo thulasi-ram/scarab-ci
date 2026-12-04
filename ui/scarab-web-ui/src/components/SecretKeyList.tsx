@@ -481,7 +481,7 @@ function CellEditor(props: {
               type="button"
               busy={write.running("clear")}
               busyLabel="Clearing…"
-              disabled={write.busy()}
+              disabled={write.busy() && !write.running("clear")}
               onClick={() => void clear()}
             >
               Clear here
@@ -496,7 +496,7 @@ function CellEditor(props: {
             type="button"
             busy={write.running("save")}
             busyLabel={status() === "set" ? "Replacing…" : "Setting…"}
-            disabled={write.busy() || !value()}
+            disabled={(write.busy() && !write.running("save")) || !value()}
             onClick={() => void save()}
           >
             <Icon icon="key-round" size={14} /> {status() === "set" ? "Replace" : "Set here"}

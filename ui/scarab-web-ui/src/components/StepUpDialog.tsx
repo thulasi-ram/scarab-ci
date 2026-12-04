@@ -86,8 +86,8 @@ function StepUpModal(props: {
       onClose={() => props.settle(false)}
       footer={
         <>
-          <Show when={error()}>
-            <ModalMessage>{error()}</ModalMessage>
+          <Show when={error() ?? confirming.failure()}>
+            {(msg) => <ModalMessage>{msg()}</ModalMessage>}
           </Show>
           <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => props.settle(false)}>
             Cancel

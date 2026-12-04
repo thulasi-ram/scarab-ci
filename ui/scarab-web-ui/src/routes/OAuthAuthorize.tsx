@@ -15,7 +15,7 @@ import {
   type OAuthAuthorization,
 } from "../api/client";
 import { authorizationParams, deniedRedirect } from "../connected-apps";
-import BusyButton, { useAction } from "../components/BusyButton";
+import BusyButton, { untilShownAgain, useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { Checkbox } from "../components/Field";
 
@@ -45,8 +45,8 @@ export default function OAuthAuthorize() {
       return;
     }
     // The browser is leaving for the app: the button stays busy until the
-    // page goes.
-    await new Promise(() => {});
+    // page goes, or until Back shows this page again.
+    await untilShownAgain();
   });
   const busy = connecting.busy;
 

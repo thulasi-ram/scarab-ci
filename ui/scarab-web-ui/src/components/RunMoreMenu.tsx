@@ -14,13 +14,18 @@ export default function RunMoreMenu(props: {
   onNewRun: () => void;
   /** The retention promise; null hides the pin item. */
   retention: RetentionInfo | null;
-  /** While the pin request runs: the item shows a spinner and the menu
-   * stays open until it ends. */
+  /** While the pin request runs: the item shows a spinner. Clicking the item
+   * keeps the menu open until the request ends; Escape, a click outside and
+   * the other items still close it. */
   pinning: boolean;
   /** The server's refusal of the last pin request, shown in the item. */
   pinError: string | null;
-  /** Sends the pin request; true when it went through. */
-  onTogglePin: () => Promise<boolean>;
+  /** Sends the pin request; the refusal's text, or null when it went
+   * through. */
+  onTogglePin: () => Promise<string | null>;
+  /** A refusal that arrives after the menu was closed, so the item cannot
+   * show it. */
+  onClosedRefusal: (msg: string) => void;
 }) {
   const [open, setOpen] = createSignal(false);
   let button: HTMLButtonElement | undefined;
@@ -33,7 +38,6 @@ export default function RunMoreMenu(props: {
     queueMicrotask(() => items()[0]?.focus());
   };
   const close = (refocus = true) => {
-    if (props.pinning) return;
     setOpen(false);
     if (refocus) button?.focus();
   };
@@ -98,12 +102,19 @@ export default function RunMoreMenu(props: {
                 type="button"
                 role="menuitem"
                 class="rmenu-item btn-act"
-                disabled={props.pinning}
                 aria-disabled={props.pinning ? "true" : undefined}
                 aria-busy={props.pinning ? "true" : undefined}
                 title={pinTitle(r())}
                 onClick={async () => {
-                  if (await props.onTogglePin()) close();
+                  // Busy: the click does nothing. The item is not natively
+                  // disabled, so it keeps keyboard focus.
+                  if (props.pinning) return;
+                  const refused = await props.onTogglePin();
+                  if (refused === null) {
+                    if (open()) close();
+                  } else if (!open()) {
+                    props.onClosedRefusal(refused);
+                  }
                 }}
               >
                 <Show

@@ -90,6 +90,7 @@ function ErrorRow(props: { what: string; message: string; retry: () => Promise<u
       <BusyButton class="btn btn-sm btn-ghost" busy={retry.busy()} busyLabel="Retrying…" onClick={() => void retry.run()}>
         Retry
       </BusyButton>
+      <Show when={retry.failure()}>{(msg) => <span class="msg mono">{msg()}</span>}</Show>
     </div>
   );
 }
