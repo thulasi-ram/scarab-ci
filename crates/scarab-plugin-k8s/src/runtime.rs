@@ -432,20 +432,20 @@ impl K8sPluginRuntime {
         // Pods are), so two instances never run at once. The next pass
         // applies the new one.
         let existing = self.deployments_of(&installation.id).await?;
-        // Whether the workload served an endpoint before this pass: only
-        // then can an endpoint Service of it exist.
-        let served_endpoint = existing.iter().any(objects::deployment_serves_endpoint);
+        // Whether the workload served HTTP before this pass: only then can
+        // an endpoint Service of it exist.
+        let served_http = existing.iter().any(objects::deployment_serves_http);
         let stale: Vec<String> = existing
             .into_iter()
             .filter_map(|d| d.metadata.name)
             .filter(|n| *n != name)
             .collect();
         if !stale.is_empty() {
-            // An installation that stopped serving an endpoint in the same
-            // upgrade as a rename: its Service goes now, while the stale
+            // An installation that stopped serving HTTP in the same upgrade
+            // as a rename: its Service goes now, while the stale
             // Deployment's label still says it may exist; after this pass no
             // Deployment would.
-            if served_endpoint && !objects::serves_endpoint(installation) {
+            if served_http && !objects::serves_http(installation) {
                 gone_is_fine(
                     self.namespaced::<Service>()
                         .delete(
@@ -471,14 +471,14 @@ impl K8sPluginRuntime {
             return Ok(());
         }
         // The endpoint Service (ADR-0086 §1) is touched only for an
-        // installation that serves an endpoint, or whose workload served one
-        // until this upgrade: an installation that never served one makes
-        // no Service call. The Service of one that stopped serving goes
+        // installation that serves HTTP (an endpoint or UI pages), or whose
+        // workload did until this upgrade: an installation that never did
+        // makes no Service call. The Service of one that stopped serving goes
         // BEFORE its Deployment loses the endpoint label, so a failed delete
         // is retried next pass (the label still says it may exist).
         let service_name = objects::endpoint_service_name(&installation.id);
-        let serves = objects::serves_endpoint(installation);
-        if !serves && served_endpoint {
+        let serves = objects::serves_http(installation);
+        if !serves && served_http {
             gone_is_fine(
                 self.namespaced::<Service>()
                     .delete(&service_name, &DeleteParams::default())
@@ -639,10 +639,10 @@ impl K8sPluginRuntime {
             .get_opt(&objects::service_account_name(installation_id))
             .await
             .map_err(kube_err)?;
-        let served = deployments.iter().any(objects::deployment_serves_endpoint)
+        let served = deployments.iter().any(objects::deployment_serves_http)
             || service_account
                 .as_ref()
-                .is_some_and(objects::service_account_serves_endpoint);
+                .is_some_and(objects::service_account_serves_http);
         if served {
             gone_is_fine(
                 self.namespaced::<Service>()

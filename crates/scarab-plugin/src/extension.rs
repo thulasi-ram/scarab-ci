@@ -157,6 +157,15 @@ impl PluginExtensionRegistration {
                 self.path.escape_debug()
             ));
         }
+        // The Plugin serves its UI pages under `/ui/` on the endpoint's own
+        // port, so an endpoint there would answer frame requests.
+        let reserved = crate::UI_PATH_PREFIX;
+        if self.path == reserved || self.path.starts_with(&format!("{reserved}/")) {
+            return invalid(format!(
+                "endpoint path `{}` is reserved: the plugin's UI pages are served under `/{reserved}/`",
+                self.path
+            ));
+        }
         if self.operations.is_empty() {
             return invalid(format!(
                 "endpoint `{}` needs at least one operation",

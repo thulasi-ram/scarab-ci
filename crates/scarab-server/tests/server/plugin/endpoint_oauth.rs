@@ -146,6 +146,7 @@ fn manifest() -> PluginManifest {
             }
         }))
         .unwrap()],
+        ui: Vec::new(),
     }
 }
 

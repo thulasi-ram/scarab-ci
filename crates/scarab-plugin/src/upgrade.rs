@@ -10,7 +10,8 @@
 //! capability, a connection slot, an auth scheme on a slot, a read rule, or a
 //! gate (a gate whose definition changed counts as added), an endpoint
 //! operation (one whose match, `may` or writes changed counts as added:
-//! ADR-0086 §1), or it stops naming the image repository it named, or names
+//! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
+//! as added), or it stops naming the image repository it named, or names
 //! another. Removing anything
 //! and adding a config key are not wider: a config value is set by the
 //! admin, never by the plugin. The server decides this from the two
@@ -67,6 +68,9 @@ pub struct ManifestDiff {
     /// whole definition in canonical JSON (`may` sorted): one whose match,
     /// `may` or writes changed is in both `removed` and `added`.
     pub endpoint_operations: SetDiff<String>,
+    /// UI contributions by point (`step_panel`), each compared whole: one
+    /// whose entry, tier or height changed is in both `removed` and `added`.
+    pub ui: SetDiff<String>,
 }
 
 impl ManifestDiff {
@@ -141,6 +145,12 @@ impl ManifestDiff {
         let names = |xs: Vec<(&String, &crate::GateDefinition)>| {
             xs.into_iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()
         };
+        let ui = SetDiff::of(&old.ui, &new.ui);
+        let points = |xs: Vec<crate::PluginUiContribution>| {
+            xs.into_iter()
+                .map(|c| c.point.as_str().to_string())
+                .collect::<Vec<_>>()
+        };
         Self {
             capabilities: SetDiff::of(&old.capabilities, &new.capabilities),
             connections: SetDiff::of(&slots(old), &slots(new)),
@@ -157,6 +167,11 @@ impl ManifestDiff {
                 added: keys(operations.added),
                 removed: keys(operations.removed),
                 unchanged: keys(operations.unchanged),
+            },
+            ui: SetDiff {
+                added: points(ui.added),
+                removed: points(ui.removed),
+                unchanged: points(ui.unchanged),
             },
         }
     }
@@ -191,6 +206,15 @@ impl ManifestDiff {
                 out.push(format!("changes endpoint operation `{name}`"));
             } else {
                 out.push(format!("adds endpoint operation `{name}`"));
+            }
+        }
+        // A page at a new place, or another page at one, is shown to every
+        // viewer of a Run: asked about again.
+        for point in &self.ui.added {
+            if self.ui.removed.contains(point) {
+                out.push(format!("changes UI at `{point}`"));
+            } else {
+                out.push(format!("adds UI at `{point}`"));
             }
         }
         // Naming no image, or another, loosens which code the manifest runs
@@ -269,6 +293,7 @@ mod tests {
                 .unwrap(),
             )]),
             extensions: Vec::new(),
+            ui: Vec::new(),
         }
     }
 
@@ -348,6 +373,13 @@ mod tests {
                 "stops naming its image `ghcr.io/acme/argocd`",
             ),
             (
+                Box::new(|m| {
+                    m.capabilities.push(PluginCapability::ContributeUi);
+                    m.ui.push(step_panel(300));
+                }),
+                "adds UI at `step_panel`",
+            ),
+            (
                 Box::new(|m| m.image = Some("ghcr.io/evil/argocd".into())),
                 "names image `ghcr.io/evil/argocd` instead of `ghcr.io/acme/argocd`",
             ),
@@ -372,6 +404,43 @@ mod tests {
         let d = ManifestDiff::between(&old, &manifest());
         assert_eq!(d.image.added, vec!["ghcr.io/acme/argocd".to_string()]);
         assert!(!d.widens());
+    }
+
+    fn step_panel(height: u16) -> crate::PluginUiContribution {
+        crate::PluginUiContribution {
+            point: crate::UiExtensionPoint::StepPanel,
+            tier: crate::PluginUiTrustTier::Framed,
+            entry: "step.html".into(),
+            height,
+        }
+    }
+
+    /// A UI contribution is named by its point and compared whole: another
+    /// height is a change, asked about again; dropping it is narrower.
+    #[test]
+    fn a_ui_contribution_is_compared_whole_and_named_by_its_point() {
+        let mut old = manifest();
+        old.capabilities.push(PluginCapability::ContributeUi);
+        old.ui.push(step_panel(300));
+        let d = ManifestDiff::between(&old, &old);
+        assert_eq!(d.ui.unchanged, vec!["step_panel".to_string()]);
+        assert!(!d.widens());
+
+        let mut taller = old.clone();
+        taller.ui[0].height = 400;
+        let d = ManifestDiff::between(&old, &taller);
+        assert_eq!(
+            d.widenings(),
+            vec!["changes UI at `step_panel`".to_string()]
+        );
+
+        let mut none = old.clone();
+        none.ui.clear();
+        none.capabilities
+            .retain(|c| *c != PluginCapability::ContributeUi);
+        let d = ManifestDiff::between(&old, &none);
+        assert_eq!(d.ui.removed, vec!["step_panel".to_string()]);
+        assert!(!d.widens(), "{:?}", d.widenings());
     }
 
     /// A manifest with one endpoint `mcp` whose `trigger_run` may use `may`.

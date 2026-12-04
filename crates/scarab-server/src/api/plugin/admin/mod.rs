@@ -40,8 +40,9 @@ pub use dto::{
     FetchedPluginManifestDto, FetchedPluginUpgradeDto, GateDefinitionDto, GateFieldDto,
     InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, ManifestDiffDto,
     ManifestDiffGroupDto, PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto,
-    PluginManifestDto, PluginStorageDto, PluginStorageRequest, PutPluginConnectionRequest,
-    RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto, UpgradePluginRequest,
+    PluginManifestDto, PluginStorageDto, PluginStorageRequest, PluginUiContributionDto,
+    PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto,
+    UpgradePluginRequest,
 };
 
 use axum::extract::{Path, Query, State};

@@ -771,6 +771,7 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::RequestRuleDto,
         api::plugin::admin::ConnectionSlotDto,
         api::plugin::admin::PluginManifestDto,
+        api::plugin::admin::PluginUiContributionDto,
         api::plugin::admin::GateDefinitionDto,
         api::plugin::admin::GateFieldDto,
         api::plugin::admin::FetchPluginManifestRequest,

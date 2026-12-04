@@ -97,6 +97,24 @@ pub struct PluginManifestDto {
     /// <method> <JSON checks>; may <operations>; writes <n>`. Empty when it
     /// registers no endpoint.
     pub endpoint_operations: Vec<String>,
+    /// The pages it shows on the Run page, each in a sandboxed frame. Empty
+    /// without `contribute_ui`.
+    pub ui: Vec<PluginUiContributionDto>,
+}
+
+/// A page a plugin shows on the Run page, in a sandboxed frame: it cannot
+/// act as the viewer or read Scarab.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PluginUiContributionDto {
+    /// `step_panel` (below the pane of a gate step it releases) or
+    /// `run_panel` (below the step graph of a Run with such a gate).
+    pub point: String,
+    /// `framed`: a sandboxed frame with an opaque origin.
+    pub tier: String,
+    /// The page, relative to the plugin's `/ui/`.
+    pub entry: String,
+    /// The frame's initial height in CSS pixels.
+    pub height: u16,
 }
 
 /// A gate a plugin resolves: a Pipeline waits on it with `invoke:
@@ -178,6 +196,16 @@ impl From<&PluginManifest> for PluginManifestDto {
                 .endpoint_operations()
                 .into_iter()
                 .map(|(name, op)| format!("{name}: {}", op.describe()))
+                .collect(),
+            ui: m
+                .ui
+                .iter()
+                .map(|c| PluginUiContributionDto {
+                    point: c.point.as_str().to_string(),
+                    tier: c.tier.as_str().to_string(),
+                    entry: c.entry.clone(),
+                    height: c.height,
+                })
                 .collect(),
         }
     }
@@ -490,6 +518,9 @@ pub struct ManifestDiffDto {
     /// Endpoint operations by `<path>/<operation>`, each compared as its
     /// whole definition; one that changed is both removed and added.
     pub endpoint_operations: ManifestDiffGroupDto,
+    /// UI contributions by point (`step_panel`), each compared whole; one
+    /// whose page or height changed is both removed and added.
+    pub ui: ManifestDiffGroupDto,
 }
 
 impl From<&ManifestDiff> for ManifestDiffDto {
@@ -503,6 +534,7 @@ impl From<&ManifestDiff> for ManifestDiffDto {
             gates: (&d.gates).into(),
             image: (&d.image).into(),
             endpoint_operations: (&d.endpoint_operations).into(),
+            ui: (&d.ui).into(),
         }
     }
 }
