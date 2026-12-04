@@ -107,6 +107,20 @@ export function mockDispatch(raw: string): Response {
   return json({ id: RICH_RUN_ID });
 }
 
+// A spec shows the notices of a run whose steps get no secrets (fork code) by
+// setting `window.__scarabMockSecretsWithheld` to a step id before the app
+// boots: the ENVIRONMENT GATE run, and that step of it, say their secrets are
+// withheld.
+export function withSecretsWithheld(run: RunStatusDto): RunStatusDto {
+  const step = (globalThis as unknown as { __scarabMockSecretsWithheld?: string }).__scarabMockSecretsWithheld;
+  if (!step) return run;
+  return {
+    ...run,
+    secrets_withheld: true,
+    steps: run.steps.map((s) => (s.id === step ? { ...s, secrets_withheld: true } : s)),
+  };
+}
+
 // ── /v1/repos (dashboard: first 4 → "most active" cards; count → "repos · 7")
 export const proj = (project: string, mins: number | null) => ({
   org: "acme",

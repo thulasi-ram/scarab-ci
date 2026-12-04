@@ -55,3 +55,21 @@ test("a new run with a run's inputs sends the run's branch", async ({ page }) =>
   const [body] = (await dispatches(page)) as { ref: string; sha: string; pipeline: string }[];
   expect(body).toMatchObject({ ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "release" });
 });
+
+// A run treated as code from a fork starts the steps that declare secrets
+// without them. The Run page says so, and so does each such step's pane
+// (`__scarabMockSecretsWithheld` in src/mock/runs.ts marks the ENVIRONMENT
+// GATE run and its `ship` step).
+test("a run whose steps get no secrets says so, on the run and on the step", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __scarabMockSecretsWithheld: string }).__scarabMockSecretsWithheld = "ship";
+  });
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c00e7a9b0c1d2e3");
+  await expect(page.getByRole("status").filter({ hasText: "Secrets withheld" })).toContainText(
+    "start it from a branch or tag of this repository",
+  );
+  await page.getByRole("button", { name: /^ship/ }).first().click();
+  await expect(page.getByText("so this step gets none of the secrets it declares")).toBeVisible();
+  await page.getByRole("button", { name: /^build/ }).first().click();
+  await expect(page.getByText("so this step gets none of the secrets it declares")).toHaveCount(0);
+});

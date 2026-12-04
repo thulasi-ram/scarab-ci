@@ -11,6 +11,7 @@ import { Input } from "../components/Field";
 import Doodle from "../components/Doodle";
 import Pill from "../components/Pill";
 import RunPipelineDialog from "../components/RunPipelineDialog";
+import BusyButton from "../components/BusyButton";
 import { formRefTyped } from "../dispatch-request";
 
 export default function RunPipeline() {
@@ -156,9 +157,9 @@ export default function RunPipeline() {
                 </Show>
               </div>
             </label>
-            <button class="btn btn-primary" onClick={loadCatalog}>
+            <BusyButton class="btn btn-primary" busy={catalog.loading} busyLabel="Loading…" onClick={loadCatalog}>
               <Icon icon="search" size={14} /> Load pipelines
-            </button>
+            </BusyButton>
           </div>
           <Show when={catalogValue()}>
             {(c) => (

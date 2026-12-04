@@ -32,6 +32,7 @@ import CompileErrors from "./CompileErrors";
 import { Checkbox, Field, Input } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
+import BusyButton from "./BusyButton";
 import { dispatchRequest, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
@@ -136,7 +137,7 @@ export default function RunPipelineDialog(props: {
 
   const required = () => (ifaceValue()?.inputs ?? []).filter((s) => s.required);
   const optional = () => (ifaceValue()?.inputs ?? []).filter((s) => !s.required);
-  const canRun = () => !!ifaceValue()?.manual && !submitting();
+  const canRun = () => !!ifaceValue()?.manual;
 
   async function submit() {
     const i = ifaceValue();
@@ -253,9 +254,16 @@ export default function RunPipelineDialog(props: {
           <button type="button" class="btn btn-ghost" onClick={props.onClose} disabled={submitting()}>
             Cancel
           </button>
-          <button type="button" class="btn btn-primary" onClick={() => void submit()} disabled={!canRun()}>
-            <Icon icon="play" size={14} /> {submitting() ? "Starting…" : "Run"}
-          </button>
+          <BusyButton
+            type="button"
+            class="btn btn-primary"
+            busy={submitting()}
+            busyLabel="Starting…"
+            onClick={() => void submit()}
+            disabled={!canRun()}
+          >
+            <Icon icon="play" size={14} /> Run
+          </BusyButton>
         </>
       }
     >

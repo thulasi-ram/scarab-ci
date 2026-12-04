@@ -30,6 +30,7 @@ import {
   scheduleRefused,
   schedules,
   strip,
+  withSecretsWithheld,
 } from "./runs";
 import {
   matrixArtifacts,
@@ -845,7 +846,7 @@ export function route(pathname: string, search: string, method: string, body = "
   if (p === `/v1/runs/${GATES_RUN_ID}/artifacts`) return json([]);
   if (p === `/v1/runs/${GATES_RUN_ID}/services`) return json([]);
   // the ENVIRONMENT GATE run
-  if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) return json(withStepKeys(envGateRunStatus));
+  if (p === `/v1/runs/${ENV_GATE_RUN_ID}`) return json(withStepKeys(withSecretsWithheld(envGateRunStatus)));
   if (p === `/v1/runs/${ENV_GATE_RUN_ID}/events`)
     return new Response(envGateEventsBody, {
       status: 200,

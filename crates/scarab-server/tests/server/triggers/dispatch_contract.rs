@@ -12,7 +12,10 @@
 //! suite checks the dialog builds exactly them (`dispatch-request.test.ts`),
 //! and this suite posts them.
 //!
-//! Hermetic: a FakeForge serves the Pipeline, InMemoryDb is the store.
+//! A FakeForge serves the Pipeline. The Environment is the reported one:
+//! `prod`, shared by every Project, with `allowed_refs` = `refs/heads/main`
+//! on the Environment itself. The admitted and the locked-out cases run on
+//! Postgres (skipped without `SCARAB_TEST_DATABASE_URL`) and on InMemoryDb.
 
 use std::sync::Arc;
 
@@ -21,10 +24,14 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::Executor;
-use scarab_engine::stores::*;
 use scarab_engine::{Db, RunId, StepId};
-use scarab_project::EnvironmentProtectionRules;
+use scarab_project::{
+    EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
+    EnvironmentProtectionRules, NewEnvironmentProjectEligibility, OrgEnvironment,
+    OrgEnvironmentStore,
+};
 use scarab_secrets::SecretScope;
 use scarab_server::oidc::{verify, Rs256Issuer};
 use scarab_server::{router, AppState, LogService, SecretInjectingExecutor};
@@ -86,28 +93,96 @@ fn forge() -> FakeForge {
         .with_tag("v1.0.0", sha)
 }
 
-/// `prod`, which `web` may deploy into from the refs `allowed_refs` lists
-/// (any ref when empty). No approvers, so a Step's OIDC subject names `prod`.
-fn prod(allowed_refs: &[&str]) -> InMemoryEnvironmentGovernance {
-    InMemoryEnvironmentGovernance::new().with_project_overlay(
-        "acme",
-        "web",
-        "prod",
-        EnvironmentProtectionRules {
-            allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
-            ..Default::default()
-        },
-    )
+/// `prod`'s baseline: the refs `allowed_refs` lists (any ref when empty).
+/// No approvers, so a Step's OIDC subject names `prod`.
+fn prod_rules(allowed_refs: &[&str]) -> EnvironmentProtectionRules {
+    EnvironmentProtectionRules {
+        allowed_refs: allowed_refs.iter().map(|r| r.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+/// Give `prod` the baseline `rules`, as an org admin does.
+async fn set_baseline(store: &dyn EnvironmentGovernanceStore, rules: &EnvironmentProtectionRules) {
+    store
+        .change_environment_governance(
+            EnvironmentGovernanceChange::Baseline {
+                org: "acme",
+                environment: "prod",
+                rules,
+                expected: None,
+            },
+            "amy",
+            2,
+        )
+        .await
+        .unwrap();
+}
+
+/// The store a test runs on.
+enum Store {
+    InMemory,
+    Postgres,
 }
 
 struct Server {
-    db: Arc<InMemoryDb>,
+    db: Arc<dyn Db>,
+    governance: Arc<dyn EnvironmentGovernanceStore>,
     app: axum::Router,
-    allowed_refs: Vec<&'static str>,
+    /// Keeps the Postgres test database alive.
+    _pg: Option<crate::common::TestDb>,
 }
 
-fn server(allowed_refs: &[&'static str]) -> Server {
-    let db = Arc::new(InMemoryDb::new());
+/// The server on `store`, with `prod` admitting every Project from
+/// `allowed_refs`. `None` when Postgres is asked for and not configured.
+async fn server(store: Store, allowed_refs: &[&str]) -> Option<Server> {
+    let rules = prod_rules(allowed_refs);
+    let (db, governance, pg): (Arc<dyn Db>, Arc<dyn EnvironmentGovernanceStore>, _) = match store {
+        Store::InMemory => {
+            let governance = InMemoryEnvironmentGovernance::new().with_environment(
+                "acme",
+                "prod",
+                EnvironmentProjectEligibility::AllProjects,
+            );
+            set_baseline(&governance, &rules).await;
+            (Arc::new(InMemoryDb::new()), Arc::new(governance), None)
+        }
+        Store::Postgres => {
+            let tdb = crate::common::fresh_db().await?;
+            let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+            pg.migrate().await.unwrap();
+            pg.put_org_environment(&OrgEnvironment {
+                org: "acme".into(),
+                name: "prod".into(),
+                display_name: None,
+                description: String::new(),
+                protection: Default::default(),
+                eligibility: EnvironmentProjectEligibility::AllProjects,
+                created_at: 1,
+                updated_at: 1,
+                updated_by: "amy".into(),
+            })
+            .await
+            .unwrap();
+            pg.change_environment_governance(
+                EnvironmentGovernanceChange::Eligibility {
+                    org: "acme",
+                    environment: "prod",
+                    eligibility: &NewEnvironmentProjectEligibility::parse(
+                        EnvironmentProjectEligibility::AllProjects,
+                    )
+                    .unwrap(),
+                    expected: None,
+                },
+                "amy",
+                1,
+            )
+            .await
+            .unwrap();
+            set_baseline(pg.as_ref(), &rules).await;
+            (pg.clone(), pg, Some(tdb))
+        }
+    };
     let logs = Arc::new(LogService::new(
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
@@ -116,13 +191,19 @@ fn server(allowed_refs: &[&'static str]) -> Server {
     let app = router(
         AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
             .with_forge(forge)
-            .with_environment_governance(Arc::new(prod(allowed_refs))),
+            .with_environment_governance(governance.clone()),
     );
-    Server {
+    Some(Server {
         db,
+        governance,
         app,
-        allowed_refs: allowed_refs.to_vec(),
-    }
+        _pg: pg,
+    })
+}
+
+/// [`server`] on InMemoryDb.
+async fn in_memory(allowed_refs: &[&str]) -> Server {
+    server(Store::InMemory, allowed_refs).await.unwrap()
 }
 
 impl Server {
@@ -188,14 +269,10 @@ impl Server {
             Arc::new(InMemoryObjectStore::new()),
             self.db.clone(),
         ));
-        let exec = SecretInjectingExecutor::new(
-            backend.clone(),
-            self.db.clone() as Arc<dyn Db>,
-            Arc::new(secrets),
-            logs,
-        )
-        .with_oidc(issuer.clone(), "https://scarab.example", "sts.example.com")
-        .with_environment_governance(Arc::new(prod(&self.allowed_refs)));
+        let exec =
+            SecretInjectingExecutor::new(backend.clone(), self.db.clone(), Arc::new(secrets), logs)
+                .with_oidc(issuer.clone(), "https://scarab.example", "sts.example.com")
+                .with_environment_governance(self.governance.clone());
         let handle = exec.launch(&step, &spec).await.expect("`ship` launches");
         let launched = backend.launched_spec(&handle).unwrap();
         let jwks = issuer.jwks();
@@ -227,10 +304,26 @@ fn run_id(text: &str) -> String {
 ///
 /// Kills: the dialog sending the commit as the ref for a branch (refused,
 /// then fork code); `sha` breaking the branch's own-code check.
-#[tokio::test]
-async fn the_run_dialogs_requests_against_an_environment_that_allows_main() {
-    let s = server(&["refs/heads/main"]);
+/// Runs `$scenario` on Postgres and on InMemoryDb, with `prod` allowing
+/// `$allowed_refs`.
+macro_rules! both {
+    ($scenario:ident, $allowed_refs:expr) => {
+        mod $scenario {
+            #[tokio::test]
+            async fn pg() {
+                if let Some(s) = super::server(super::Store::Postgres, $allowed_refs).await {
+                    super::$scenario(s).await;
+                }
+            }
+            #[tokio::test]
+            async fn inmemory() {
+                super::$scenario(super::in_memory($allowed_refs).await).await;
+            }
+        }
+    };
+}
 
+async fn the_run_dialogs_requests_against_an_environment_that_allows_main(s: Server) {
     let (status, text) = s.dispatch(&body("branch")).await;
     assert_eq!(status, StatusCode::CREATED, "{text}");
     let run = run_id(&text);
@@ -254,6 +347,19 @@ async fn the_run_dialogs_requests_against_an_environment_that_allows_main() {
     let detail = s.run_detail(&run).await;
     assert!(detail.get("secrets_withheld").is_none(), "{detail}");
 
+    // "Read the form again" reads the interface at the ref the dispatch
+    // names, which the server resolves as it resolves the dispatch.
+    let (status, text) = s
+        .send(
+            "GET",
+            "/v1/repos/acme/web/pipelines/deploy/interface?ref=refs/heads/main",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let form: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(form["sha"], sha().as_str());
+
     let (status, text) = s.dispatch(&body("tag")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     assert_eq!(
@@ -273,13 +379,17 @@ async fn the_run_dialogs_requests_against_an_environment_that_allows_main() {
     );
     assert_eq!(s.runs().await, 1, "a refused dispatch creates no Run");
 }
+both!(
+    the_run_dialogs_requests_against_an_environment_that_allows_main,
+    &["refs/heads/main"]
+);
 
 /// The form was read at a commit `main` no longer points at: 409, and no
 /// Run. Kills: a dispatch that runs the inputs of an old form against new
 /// config.
 #[tokio::test]
 async fn a_branch_that_moved_since_the_form_was_read_is_a_409() {
-    let s = server(&[]);
+    let s = in_memory(&[]).await;
     let mut stale = body("branch");
     stale["sha"] = json!(OTHER);
     let (status, text) = s.dispatch(&stale).await;
@@ -298,7 +408,7 @@ async fn a_branch_that_moved_since_the_form_was_read_is_a_409() {
 /// another `sha`, is a malformed request: 400, and no Run.
 #[tokio::test]
 async fn a_malformed_sha_is_a_400() {
-    let s = server(&[]);
+    let s = in_memory(&[]).await;
     for bad in [
         json!("1234567"),
         json!(sha().to_uppercase()),
@@ -323,9 +433,7 @@ async fn a_malformed_sha_is_a_400() {
 /// the secrets it declares. The Run detail says so for the Run and for
 /// `ship`, and not for `build`, which declares none. Kills: a lockout the
 /// Run page does not show.
-#[tokio::test]
-async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail() {
-    let s = server(&[]);
+async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail(s: Server) {
     let (status, text) = s.dispatch(&body("commit")).await;
     assert_eq!(status, StatusCode::CREATED, "{text}");
     let run = run_id(&text);
@@ -348,5 +456,33 @@ async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail() {
     assert_eq!(
         claims["sub"],
         format!("scarab:org/acme/repo/web/env/none/ref/{}", sha())
+    );
+}
+both!(
+    a_run_locked_out_of_its_secrets_says_so_in_the_run_detail,
+    &[]
+);
+
+/// A form read at a tag, with an Environment that admits any ref: the tag
+/// at its own commit is the repository's code, so `ship` gets its secret.
+/// Kills: `sha` breaking the own-code check for a tag.
+#[tokio::test]
+async fn a_tag_at_its_own_commit_is_the_repositorys_code() {
+    let s = in_memory(&[]).await;
+    let (status, text) = s.dispatch(&body("tag")).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let run = run_id(&text);
+    let ctx =
+        s.db.run_deploy_context(&RunId(run.clone()))
+            .await
+            .unwrap()
+            .expect("prod governs the Run");
+    assert_eq!(ctx.git_ref, "refs/tags/v1.0.0");
+    assert!(!ctx.locked_out);
+    let (launched, claims) = s.launch_ship(&run).await;
+    assert_eq!(launched.resolved_secrets.0.len(), 1);
+    assert_eq!(
+        claims["sub"],
+        "scarab:org/acme/repo/web/env/prod/ref/refs/tags/v1.0.0"
     );
 }
