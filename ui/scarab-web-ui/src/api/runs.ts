@@ -242,7 +242,11 @@ export type PipelineInterface = {
  * (parsed onto the offending field by the caller). No run is created on error. */
 export type DispatchResult =
   | { ok: true; id: string }
-  | { ok: false; status: number; message: string };
+  | { ok: false; status: number; message: string; code?: string };
+
+/** The `code` of the 409 a dispatch answers when its ref moved since the form
+ * was read: the dialog offers to read the form again for it alone. */
+export const DISPATCH_REF_MOVED = "dispatch_ref_moved";
 
 /** One branch or tag from the ref picker (`GET …/refs`). */
 export type ForgeRef = components["schemas"]["RefDto"];
@@ -316,6 +320,9 @@ export async function dispatchRun(
   repo: string,
   body: {
     ref: string;
+    /** The commit the form was read at: the server refuses with 409 when
+     * `ref` has moved since. */
+    sha?: string;
     pipeline: string;
     params: Record<string, unknown>;
     kind?: DispatchKind;
@@ -330,7 +337,13 @@ export async function dispatchRun(
     body: body as never,
   });
   if (data) return { ok: true, id: data.id };
-  return { ok: false, status: response.status, message: errorText(error) };
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return {
+    ok: false,
+    status: response.status,
+    message: errorText(error),
+    ...(typeof code === "string" ? { code } : {}),
+  };
 }
 
 export type CompileError = components["schemas"]["CompileErrorDto"];

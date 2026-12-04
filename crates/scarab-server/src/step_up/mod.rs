@@ -465,7 +465,7 @@ pub(crate) fn ceremony_error(
     code: &'static str,
     message: impl Into<String>,
 ) -> ApiError {
-    ApiError::Ceremony {
+    ApiError::Coded {
         status,
         code,
         message: message.into(),
@@ -888,7 +888,7 @@ pub(crate) async fn require(
         let reason = "delegated call";
         let ev = p.refused_event(op, &summary.target, mode.as_str(), reason, now);
         svc.record_refusal(ev).await;
-        return Err(ApiError::Ceremony {
+        return Err(ApiError::Coded {
             status: axum::http::StatusCode::FORBIDDEN,
             code: "delegated_call_never_steps_up",
             message: format!(
@@ -1066,7 +1066,7 @@ async fn refuse_unrequestable<T>(
     let now = p.clock.now().await.0;
     let ev = p.refused_event(op, target, mode.as_str(), why.code(), now);
     p.svc.record_refusal(ev).await;
-    Err(ApiError::Ceremony {
+    Err(ApiError::Coded {
         status: axum::http::StatusCode::FORBIDDEN,
         code: why.code(),
         message: why.message(op),

@@ -27,6 +27,7 @@ import { policyEditHref } from "../policy-editor";
 import { diagnosticWithPath, importAction, importStatusLabel, isListRow, isNothingChanged } from "../policy-yaml";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input, Textarea } from "./Field";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Pill from "./Pill";
 
@@ -39,7 +40,6 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
   const nav = useNavigate();
   const [yaml, setYaml] = createSignal("");
   const [reason, setReason] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [plan, setPlan] = createSignal<PolicyImportRow[] | null>(null);
   const [results, setResults] = createSignal<Record<number, RowResult>>({});
@@ -71,8 +71,7 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
 
   // Plans the text, again after an import: what landed shows as unchanged,
   // and a row that failed can be imported once more.
-  const preview = async () => {
-    setBusy(true);
+  const previewing = useAction(async () => {
     setError(null);
     setResults({});
     setApplied(false);
@@ -82,18 +81,15 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
       // An older plan's versions may be stale: it is not offered again.
       setPlan(null);
       setError(e instanceof Error ? e.message : "The server refused it.");
-    } finally {
-      setBusy(false);
     }
-  };
+  });
 
   const toApply = () => (plan() ?? []).filter((r) => {
     const k = importAction(r).kind;
     return k === "create" || k === "update";
   });
 
-  const apply = async () => {
-    setBusy(true);
+  const importing = useAction(async () => {
     setError(null);
     for (const row of toApply()) {
       const action = importAction(row);
@@ -112,9 +108,10 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
       }
     }
     setApplied(true);
-    setBusy(false);
     props.onImported();
-  };
+  });
+  // Preview and Import read and write the same plan: one runs at a time.
+  const busy = () => previewing.busy() || importing.busy();
 
   // The document in the editor, unsaved: a new one on `…/new`, a change to
   // an enforced one on that Policy's page.
@@ -140,19 +137,28 @@ export default function PolicyImportDialog(props: { org: string; onClose: () => 
           <Show
             when={plan() && !applied()}
             fallback={
-              <button class="btn btn-primary" type="button" onClick={preview} disabled={busy() || yaml().trim() === ""}>
-                {busy() ? "Reading…" : applied() ? "Preview again" : "Preview"}
-              </button>
+              <BusyButton
+                class="btn btn-primary"
+                type="button"
+                busy={previewing.busy()}
+                busyLabel="Previewing…"
+                disabled={importing.busy() || yaml().trim() === ""}
+                onClick={() => void previewing.run()}
+              >
+                {applied() ? "Preview again" : "Preview"}
+              </BusyButton>
             }
           >
-            <button
+            <BusyButton
               class="btn btn-primary"
               type="button"
-              onClick={apply}
-              disabled={busy() || toApply().length === 0}
+              busy={importing.busy()}
+              busyLabel="Importing…"
+              disabled={previewing.busy() || toApply().length === 0}
+              onClick={() => void importing.run()}
             >
-              {busy() ? "Importing…" : `Import ${toApply().length} ${toApply().length === 1 ? "policy" : "policies"}`}
-            </button>
+              {`Import ${toApply().length} ${toApply().length === 1 ? "policy" : "policies"}`}
+            </BusyButton>
           </Show>
         </>
       }

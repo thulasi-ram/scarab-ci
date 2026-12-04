@@ -67,6 +67,7 @@ import { relTime, absTime } from "../fmt";
 import Chips from "./Chips";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
+import BusyButton, { useAction } from "./BusyButton";
 import ConfirmDestructive from "./ConfirmDestructive";
 import { Checkbox, Field, Input, Select } from "./Field";
 import Pill from "./Pill";
@@ -284,6 +285,7 @@ function RevokeToken(props: { token: ApiToken; onConfirm: () => Promise<void>; o
       purpose="The next request that presents it is refused."
       name={props.token.name}
       confirmLabel="Revoke token"
+      busyLabel="Revoking token…"
       onConfirm={props.onConfirm}
       onClose={props.onClose}
     >
@@ -402,7 +404,6 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
   const [days, setDays] = createSignal(DEFAULT_DAYS);
   const [limited, setLimited] = createSignal(false);
   const [ops, setOps] = createSignal<string[]>([]);
-  const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [minted, setMinted] = createSignal<MintedToken | null>(null);
   const [copied, setCopied] = createSignal(false);
@@ -440,9 +441,7 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
   const toggleOp = (op: string, on: boolean) =>
     setOps((cur) => (on ? [...cur.filter((o) => o !== op), op] : cur.filter((o) => o !== op)));
 
-  const mint = async () => {
-    if (!ready() || saving()) return;
-    setSaving(true);
+  const minting = useAction(async () => {
     setError(null);
     try {
       setMinted(
@@ -460,9 +459,11 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
       props.onMinted();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not mint the token.");
-    } finally {
-      setSaving(false);
     }
+  });
+  const saving = minting.busy;
+  const mint = () => {
+    if (ready()) void minting.run();
   };
 
   const copy = () => {
@@ -495,9 +496,16 @@ function MintTokenDialog(props: { onClose: () => void; onMinted: () => void }) {
               <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
                 Cancel
               </button>
-              <button class="btn btn-primary" type="button" disabled={!ready() || saving()} onClick={mint}>
-                <Icon icon="plus" size={14} /> {saving() ? "Minting…" : "Mint token"}
-              </button>
+              <BusyButton
+                class="btn btn-primary"
+                type="button"
+                busy={saving()}
+                busyLabel="Minting token…"
+                disabled={!ready()}
+                onClick={mint}
+              >
+                <Icon icon="plus" size={14} /> Mint token
+              </BusyButton>
             </>
           }
         >

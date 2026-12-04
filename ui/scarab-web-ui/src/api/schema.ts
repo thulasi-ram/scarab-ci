@@ -3937,9 +3937,18 @@ export interface components {
             reason?: string | null;
             /**
              * @description The ref to dispatch at (branch/tag/sha). Resolved to a concrete commit;
-             *     the run pins to that commit.
+             *     the run pins to that commit. A branch or tag is recorded as
+             *     `refs/heads/<name>` or `refs/tags/<name>`, which Environment
+             *     `allowed_refs` match; a commit SHA is recorded as itself and matches
+             *     no branch or tag pattern.
              */
             ref: string;
+            /**
+             * @description The commit the caller read the pipeline's form at: 40 lowercase hex
+             *     characters. When given and `ref` now resolves to another commit, the
+             *     dispatch is refused with 409 and no run is created. Absent = no check.
+             */
+            sha?: string | null;
         };
         /** @description What a duplicate copied. */
         DuplicateCopiedDto: {
@@ -6806,6 +6815,13 @@ export interface components {
              */
             run_number?: number | null;
             /**
+             * @description The Run is treated as code from a fork (a fork's pull request, or a
+             *     run started at a commit rather than a branch or tag), and at least one
+             *     of its Steps declares `secrets:`: those Steps get none of the secrets
+             *     they declare. Omitted when false.
+             */
+            secrets_withheld?: boolean;
+            /**
              * @description This run's **Workspace Snapshot** retention promise — the
              *     cold tier's time bound, made explicit rather than left implicit in a
              *     sweeper's config, plus any manual pin over it.
@@ -7478,6 +7494,11 @@ export interface components {
              */
             origin?: components["schemas"]["OriginLinkDto"][];
             plugin_gate?: null | components["schemas"]["PluginGateViewDto"];
+            /**
+             * @description This Step declares `secrets:` and gets none of them, because the Run
+             *     is treated as code from a fork. Omitted when false.
+             */
+            secrets_withheld?: boolean;
             /**
              * @description Co-located sidecar services this step declares — rendered as
              *     sidecar nodes attached to the step, each with its own log stream (fetched
@@ -14061,6 +14082,13 @@ export interface operations {
                     "application/json": components["schemas"]["CreateRunResponse"];
                 };
             };
+            /** @description the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created */
             403: {
                 headers: {
@@ -14068,7 +14096,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the repository is unreachable: its forge connection no longer covers it */
+            /** @description the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`. No run is created */
             409: {
                 headers: {
                     [name: string]: unknown;

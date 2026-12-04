@@ -84,7 +84,7 @@ impl Caller {
                      matched no route that names one"
                 .to_string(),
         };
-        Err(ApiError::Ceremony {
+        Err(ApiError::Coded {
             status: StatusCode::FORBIDDEN,
             code: "operation_not_granted",
             message,
@@ -278,7 +278,7 @@ pub(super) async fn delegated_caller(
 }
 
 pub(crate) fn operation_not_granted(operation: Option<&str>) -> ApiError {
-    ApiError::Ceremony {
+    ApiError::Coded {
         status: StatusCode::FORBIDDEN,
         code: "operation_not_granted",
         message: match operation {

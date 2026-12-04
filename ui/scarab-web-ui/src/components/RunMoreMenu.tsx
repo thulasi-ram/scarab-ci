@@ -14,8 +14,18 @@ export default function RunMoreMenu(props: {
   onNewRun: () => void;
   /** The retention promise; null hides the pin item. */
   retention: RetentionInfo | null;
+  /** While the pin request runs: the item shows a spinner. Clicking the item
+   * keeps the menu open until the request ends; Escape, a click outside and
+   * the other items still close it. */
   pinning: boolean;
-  onTogglePin: () => void;
+  /** The server's refusal of the last pin request, shown in the item. */
+  pinError: string | null;
+  /** Sends the pin request; the refusal's text, or null when it went
+   * through. */
+  onTogglePin: () => Promise<string | null>;
+  /** A refusal that arrives after the menu was closed, so the item cannot
+   * show it. */
+  onClosedRefusal: (msg: string) => void;
 }) {
   const [open, setOpen] = createSignal(false);
   let button: HTMLButtonElement | undefined;
@@ -84,24 +94,60 @@ export default function RunMoreMenu(props: {
           </button>
           <Show when={props.retention}>
             {(r) => (
+              // A menu item, laid out on the menu's grid, so it draws the
+              // busy rule itself rather than through BusyButton: the spinner
+              // takes the icon's place and the label its "-ing" form
+              // (`btn-act` gives it the busy look).
               <button
                 type="button"
                 role="menuitem"
-                class="rmenu-item"
-                disabled={props.pinning}
+                class="rmenu-item btn-act"
+                aria-disabled={props.pinning ? "true" : undefined}
+                aria-busy={props.pinning ? "true" : undefined}
                 title={pinTitle(r())}
-                onClick={() => {
-                  props.onTogglePin();
-                  close();
+                onClick={async () => {
+                  // Busy: the click does nothing. The item is not natively
+                  // disabled, so it keeps keyboard focus.
+                  if (props.pinning) return;
+                  const refused = await props.onTogglePin();
+                  if (refused === null) {
+                    if (open()) close();
+                  } else if (!open()) {
+                    props.onClosedRefusal(refused);
+                  }
                 }}
               >
-                <Icon icon={r().pinned ? "pin-off" : "pin"} size={14} class="rmenu-ico" />
-                <span class="rmenu-lbl">{props.pinning ? "…" : pinLabel(r())}</span>
-                <small>
-                  {r().pinned
-                    ? "Snapshots are kept. Return them to the retention window."
-                    : "Keep this run's workspaces past the retention window."}
-                </small>
+                <Show
+                  when={props.pinning}
+                  fallback={<Icon icon={r().pinned ? "pin-off" : "pin"} size={14} class="rmenu-ico" />}
+                >
+                  <span class="rmenu-ico">
+                    <span class="btn-spin" aria-hidden="true" />
+                  </span>
+                </Show>
+                <span class="rmenu-lbl">
+                  {props.pinning
+                    ? r().pinned
+                      ? "Stopping…"
+                      : "Keeping workspace snapshots…"
+                    : pinLabel(r())}
+                </span>
+                <Show
+                  when={props.pinError}
+                  fallback={
+                    <small>
+                      {r().pinned
+                        ? "Snapshots are kept. Return them to the retention window."
+                        : "Keep this run's workspaces past the retention window."}
+                    </small>
+                  }
+                >
+                  {(msg) => (
+                    <small role="alert">
+                      <span class="error">{msg()}</span>
+                    </small>
+                  )}
+                </Show>
               </button>
             )}
           </Show>

@@ -11,7 +11,9 @@
 // not "expired", and disclosure must never become prevention.
 import { For, Show, createEffect, onCleanup } from "solid-js";
 import { Portal } from "solid-js/web";
+import BusyButton from "./BusyButton";
 import Icon from "./Icon";
+import { ModalMessage } from "./Modal";
 import {
   confirmFootnote,
   confirmHeadline,
@@ -37,7 +39,11 @@ export default function RerunConfirm(props: {
   loading?: boolean;
   /** Viewport-fixed anchor (the trigger button's rect bottom edge). */
   anchor: { top: number; left: number };
+  /** While the request it sent runs: its button shows it, and Escape or a
+   * click outside does not close it. */
   busy: boolean;
+  /** The server's refusal of the last confirm. */
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -46,9 +52,9 @@ export default function RerunConfirm(props: {
   // Escape cancels; outside pointerdown cancels; scroll/resize would detach a
   // fixed popover from its trigger, so they cancel too (SearchSelect's rule).
   createEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && props.onCancel();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !props.busy && props.onCancel();
     const onDown = (e: PointerEvent) => {
-      if (popEl?.contains(e.target as Node)) return;
+      if (popEl?.contains(e.target as Node) || props.busy) return;
       props.onCancel();
     };
     const onShift = () => props.onCancel();
@@ -129,18 +135,22 @@ export default function RerunConfirm(props: {
             </>
           )}
         </Show>
+        <Show when={props.error}>
+          {(msg) => <ModalMessage>{msg()}</ModalMessage>}
+        </Show>
         <div class="rc-actions">
-          <button type="button" class="btn btn-ghost btn-sm" onClick={() => props.onCancel()}>
+          <button type="button" class="btn btn-ghost btn-sm" disabled={props.busy} onClick={() => props.onCancel()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             type="button"
             class="btn btn-primary btn-sm"
-            disabled={props.busy}
+            busy={props.busy}
+            busyLabel={props.kind === "retry" ? "Retrying…" : "Rerunning…"}
             onClick={() => props.onConfirm()}
           >
-            {props.busy ? "…" : confirmLabel(shown(), props.kind)}
-          </button>
+            {confirmLabel(shown(), props.kind)}
+          </BusyButton>
         </div>
       </div>
     </Portal>

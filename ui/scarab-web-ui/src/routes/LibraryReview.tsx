@@ -42,10 +42,12 @@ import {
   toFetchBody,
   trustKey,
   type FetchForm,
+  type ReviewAction,
   type SideCell,
 } from "../libraries";
 import { Checkbox } from "../components/Field";
 import FetchedAt from "../components/FetchedAt";
+import BusyButton, { useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import InstallLibraryDialog from "../components/LibraryInstall";
 import { decodeParam, orgHref } from "../settings-nav";
@@ -105,7 +107,6 @@ function Review(props: { org: string }) {
   // being fetched, the last one's version must not be installable.
   const fetched = () => (fetching.state === "ready" ? fetching() : undefined);
   const [changing, setChanging] = createSignal(false);
-  const [installing, setInstalling] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   // The grants ticked on the review: cleared for each version
   // fetched, so a box ticked for one version is not carried to another.
@@ -122,11 +123,10 @@ function Review(props: { org: string }) {
     return f ? carryGrants(f.carried_grants ?? [], ticked()) : null;
   };
 
-  const doInstall = async () => {
+  const installing = useAction(async () => {
     const f = fetched();
     const grants = carry();
-    if (!f || !grants || installing()) return;
-    setInstalling(true);
+    if (!f || !grants) return;
     setError(null);
     try {
       const done = await installLibrary(props.org, {
@@ -141,10 +141,8 @@ function Review(props: { org: string }) {
       nav(libraryManageHref(props.org, done));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not install the library.");
-    } finally {
-      setInstalling(false);
     }
-  };
+  });
 
   const lines = () => diffLines(fetched()?.diff ?? "");
   const sides = () => sideBySide(foldDiff(numberDiff(lines()), 2));
@@ -415,18 +413,20 @@ function Review(props: { org: string }) {
           </Show>
 
           <div class="rv-foot">
-            <button
+            <BusyButton
               class="btn btn-primary btn-sm"
-              disabled={!fetched() || installing() || action() === "installed" || !carry()}
-              onClick={() => void doInstall()}
+              busy={installing.busy()}
+              busyLabel={reviewActionBusyLabel(action() ?? "install")}
+              disabled={!fetched() || action() === "installed" || !carry()}
+              onClick={() => void installing.run()}
             >
               <Icon
                 icon={unchanged() ? "git-commit-horizontal" : fetched()?.current ? "arrow-up" : "plus"}
                 size={14}
               />{" "}
-              {installing() ? "Installing…" : reviewActionLabel(action() ?? "install")}
-            </button>
-            <button class="btn btn-ghost btn-sm" onClick={() => nav(back())}>
+              {reviewActionLabel(action() ?? "install")}
+            </BusyButton>
+            <button class="btn btn-ghost btn-sm" disabled={installing.busy()} onClick={() => nav(back())}>
               Discard
             </button>
             <span class="rv-foot-note">
@@ -451,6 +451,11 @@ function Review(props: { org: string }) {
       </Show>
     </>
   );
+}
+
+/** The install button's label while it runs. */
+function reviewActionBusyLabel(a: ReviewAction): string {
+  return a === "move" ? "Moving…" : a === "upgrade" ? "Upgrading…" : "Installing…";
 }
 
 /** One side-by-side diff cell. */

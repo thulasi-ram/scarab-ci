@@ -19,6 +19,7 @@ import { bindRepo, listOrgRepos, listRuns, type OrgRepo } from "../api/client";
 import { UNREACHABLE_NOTE, clampPage, orgRunStats, pageCount, pageSpan } from "../org-page";
 import { FIRST_ORG_SECTION, decodeParam, orgHref } from "../settings-nav";
 import { me } from "../session";
+import BusyButton, { useBusy } from "../components/BusyButton";
 import DisableRepository from "../components/DisableRepository";
 import Doodle from "../components/Doodle";
 import Icon from "../components/Icon";
@@ -43,18 +44,16 @@ export default function OrgPage() {
   const [query, setQuery] = createSignal("");
   let filterTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(filterTimer));
-  const [epoch, setEpoch] = createSignal(0);
   // One connection's repositories, when the address names one.
   const [search_, setSearch] = useSearchParams<{ connection?: string }>();
   const connection = () => search_.connection || undefined;
-  const [repos] = createResource(
-    () => ({ org: org(), page: page(), q: query(), connection: connection(), epoch: epoch() }),
+  const [repos, { refetch: refetchRepos }] = createResource(
+    () => ({ org: org(), page: page(), q: query(), connection: connection() }),
     (k) =>
       listOrgRepos(k.org, { page: k.page, perPage: PER_PAGE, q: k.q, connection: k.connection }),
   );
   const [runs] = createResource(org, (o) => listRuns(RUNS_LIMIT, o));
   const stats = () => orgRunStats(runs() ?? [], org(), Date.now(), RUNS_LIMIT);
-  const reload = () => setEpoch((e) => e + 1);
 
   const total = () => repos()?.total ?? 0;
   const pages = () => pageCount(total(), PER_PAGE);
@@ -71,28 +70,34 @@ export default function OrgPage() {
   const administers = () =>
     repos()?.can_administer === true || (me()?.admin_orgs ?? []).includes(org());
 
-  const [busy, setBusy] = createSignal<string | null>(null);
-  const [note, setNote] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
+  // Enable runs per row: one row's request leaves the other rows' buttons
+  // alone. Each row's result shows in the row, where the click was; the
+  // list is read again before the button stops, so it never offers Enable
+  // for a repository that is already enabled.
+  const enabling = useBusy();
+  const [notes, setNotes] = createSignal<Record<string, string>>({});
+  const setRowNote = (key: string, text: string | null) =>
+    setNotes((n) => {
+      const next = { ...n };
+      if (text == null) delete next[key];
+      else next[key] = text;
+      return next;
+    });
   const [disabling, setDisabling] = createSignal<OrgRepo | null>(null);
 
-  const enable = async (r: OrgRepo) => {
-    setBusy(`${r.owner}/${r.name}`);
-    setNote(null);
-    setError(null);
-    try {
+  const enable = (r: OrgRepo) => {
+    const key = rowKey(r);
+    void enabling.run(key, async () => {
+      setRowNote(key, null);
       const res = await bindRepo(r.connection_id, { owner: r.owner, name: r.name });
-      setNote(
+      setRowNote(
+        key,
         res.webhook_error
           ? `Enabled ${res.org}/${res.project}, but its webhook could not be registered: ${res.webhook_error}. Pushes will not start runs until it is: use Register webhook on the repository's Settings tab.`
           : `Enabled ${res.org}/${res.project}.`,
       );
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not enable the repository.");
-    } finally {
-      setBusy(null);
-    }
+      await refetchRepos();
+    });
   };
 
   return (
@@ -200,12 +205,6 @@ export default function OrgPage() {
           {repos.error instanceof Error ? repos.error.message : "Could not load repositories."}
         </p>
       </Show>
-      <Show when={note()}>
-        <p class="subtle"><small>{note()}</small></p>
-      </Show>
-      <Show when={error()}>
-        <p class="error">{error()}</p>
-      </Show>
       <For each={repos()?.unlisted ?? []}>
         {(u) => (
           <p class="subtle">
@@ -279,18 +278,19 @@ export default function OrgPage() {
                       <Show
                         when={r.enabled}
                         fallback={
-                          <button
+                          <BusyButton
                             class="btn btn-primary btn-sm"
-                            disabled={busy() != null}
-                            onClick={() => void enable(r)}
+                            busy={enabling.busy(rowKey(r))}
+                            busyLabel="Enabling…"
+                            onClick={() => enable(r)}
                           >
-                            {busy() === `${r.owner}/${r.name}` ? "Enabling…" : "Enable"}
-                          </button>
+                            Enable
+                          </BusyButton>
                         }
                       >
                         <button
                           class="btn btn-danger btn-sm"
-                          disabled={busy() != null}
+                          disabled={enabling.busy(rowKey(r))}
                           onClick={() => setDisabling(r)}
                         >
                           Disable
@@ -301,6 +301,20 @@ export default function OrgPage() {
                       <span class="repo-unreachable-note org-repo-note">
                         <Icon icon="alert-triangle" size={12} /> {UNREACHABLE_NOTE}
                       </span>
+                    </Show>
+                    <Show when={notes()[rowKey(r)]}>
+                      {(text) => (
+                        <span class="subtle org-repo-note" role="status">
+                          {text()}
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={enabling.failure(rowKey(r))}>
+                      {(text) => (
+                        <span class="error org-repo-note" role="alert">
+                          {text()}
+                        </span>
+                      )}
                     </Show>
                   </div>
                 )}
@@ -338,9 +352,9 @@ export default function OrgPage() {
           <DisableRepository
             org={org()}
             repo={r()}
-            onDisabled={() => {
-              setNote(`Disabled ${r().owner}/${r().name}.`);
-              reload();
+            onDisabled={async () => {
+              setRowNote(rowKey(r()), `Disabled ${r().owner}/${r().name}.`);
+              await refetchRepos();
             }}
             onClose={() => setDisabling(null)}
           />
@@ -348,4 +362,10 @@ export default function OrgPage() {
       </Show>
     </section>
   );
+}
+
+/** A row's key: its connection and its coordinate on the forge, the same
+ *  before and after the list is read again. */
+function rowKey(r: OrgRepo): string {
+  return `${r.connection_id}:${r.owner}/${r.name}`;
 }

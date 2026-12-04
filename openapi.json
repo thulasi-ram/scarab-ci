@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.13.1"
+    "version": "0.13.2"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -8007,11 +8007,14 @@
               }
             }
           },
+          "400": {
+            "description": "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"
+          },
           "403": {
             "description": "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created"
           },
           "409": {
-            "description": "the repository is unreachable: its forge connection no longer covers it"
+            "description": "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`. No run is created"
           }
         },
         "security": [
@@ -12236,7 +12239,14 @@
           },
           "ref": {
             "type": "string",
-            "description": "The ref to dispatch at (branch/tag/sha). Resolved to a concrete commit;\nthe run pins to that commit."
+            "description": "The ref to dispatch at (branch/tag/sha). Resolved to a concrete commit;\nthe run pins to that commit. A branch or tag is recorded as\n`refs/heads/<name>` or `refs/tags/<name>`, which Environment\n`allowed_refs` match; a commit SHA is recorded as itself and matches\nno branch or tag pattern."
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the caller read the pipeline's form at: 40 lowercase hex\ncharacters. When given and `ref` now resolves to another commit, the\ndispatch is refused with 409 and no run is created. Absent = no check."
           }
         }
       },
@@ -17763,6 +17773,10 @@
             "format": "int64",
             "description": "The **run number** — the per-repo sequential `#N`,\nthe human handle shown in the run-detail breadcrumb + gutter. Absent for\nuntenanted inline runs and pre-allocation runs. Distinct from `id`."
           },
+          "secrets_withheld": {
+            "type": "boolean",
+            "description": "The Run is treated as code from a fork (a fork's pull request, or a\nrun started at a commit rather than a branch or tag), and at least one\nof its Steps declares `secrets:`: those Steps get none of the secrets\nthey declare. Omitted when false."
+          },
           "snapshot_retention": {
             "$ref": "#/components/schemas/SnapshotRetentionDto",
             "description": "This run's **Workspace Snapshot** retention promise — the\ncold tier's time bound, made explicit rather than left implicit in a\nsweeper's config, plus any manual pin over it."
@@ -18935,6 +18949,10 @@
                 "description": "For a `gate: plugin` node: who releases it, its expiry,\nits rendered inputs and its typed outputs."
               }
             ]
+          },
+          "secrets_withheld": {
+            "type": "boolean",
+            "description": "This Step declares `secrets:` and gets none of them, because the Run\nis treated as code from a fork. Omitted when false."
           },
           "services": {
             "type": "array",

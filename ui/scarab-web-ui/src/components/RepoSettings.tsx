@@ -45,6 +45,7 @@ import { repoAccessRows, resyncDiff, type ResyncChange, type RoleSource } from "
 import { forgeName } from "../connections";
 import { absTime, relTime } from "../fmt";
 import { UNREACHABLE_NOTE, orgPageHref } from "../org-page";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import ConfirmDestructive from "./ConfirmDestructive";
 import DisableRepository, { type DisableTarget } from "./DisableRepository";
@@ -82,22 +83,12 @@ export default function RepoSettings(props: {
   const [disabling, setDisabling] = createSignal(false);
   const navigate = useNavigate();
 
-  const [hooking, setHooking] = createSignal(false);
   const [hookNote, setHookNote] = createSignal<string | null>(null);
-  const [hookError, setHookError] = createSignal<string | null>(null);
-  const registerWebhook = async (b: DisableTarget) => {
-    setHooking(true);
+  const hook = useAction(async (b: DisableTarget) => {
     setHookNote(null);
-    setHookError(null);
-    try {
-      await registerRepoWebhook(b.connection_id, b.owner, b.name);
-      setHookNote("Webhook registered.");
-    } catch (e) {
-      setHookError(e instanceof Error ? e.message : "Could not register the webhook.");
-    } finally {
-      setHooking(false);
-    }
-  };
+    await registerRepoWebhook(b.connection_id, b.owner, b.name);
+    setHookNote("Webhook registered.");
+  });
 
   return (
     <>
@@ -155,17 +146,23 @@ export default function RepoSettings(props: {
             {(b) => (
               <div class="repo-disable">
                 <Show when={connection()?.kind !== "github"}>
-                  <button
+                  <BusyButton
                     class="btn btn-ghost btn-sm"
                     type="button"
-                    disabled={hooking()}
+                    busy={hook.busy()}
+                    busyLabel="Registering webhook…"
                     title="Register (or register again) this repository's webhook on the forge"
-                    onClick={() => void registerWebhook(b())}
+                    onClick={() => void hook.run(b())}
                   >
-                    <Icon icon="rotate-cw" size={12} /> {hooking() ? "Registering…" : "Register webhook"}
-                  </button>
+                    <Icon icon="rotate-cw" size={12} /> Register webhook
+                  </BusyButton>
                 </Show>
-                <button class="btn btn-danger btn-sm" type="button" onClick={() => setDisabling(true)}>
+                <button
+                  class="btn btn-danger btn-sm"
+                  type="button"
+                  disabled={hook.busy()}
+                  onClick={() => setDisabling(true)}
+                >
                   Disable repository
                 </button>
                 <Show when={props.project?.unreachable_since != null}>
@@ -179,8 +176,8 @@ export default function RepoSettings(props: {
           <Show when={hookNote()}>
             <p class="subtle"><small>{hookNote()}</small></p>
           </Show>
-          <Show when={hookError()}>
-            <p class="error">{hookError()}</p>
+          <Show when={hook.failure()}>
+            <p class="error">{hook.failure()}</p>
           </Show>
         </div>
       </div>
@@ -378,6 +375,7 @@ function RepoAccess(props: { org: string; repo: string; forge: string }) {
             purpose="A revoke made here is kept: a later forge re-sync does not give the role back. An org role they hold still applies."
             name={s().handle}
             confirmLabel="Revoke role"
+            busyLabel="Revoking role…"
             onConfirm={() => revoke(s().id)}
             onClose={() => setRevoking(null)}
           />
@@ -406,22 +404,12 @@ function GrantAccessDialog(props: {
 }) {
   const [subject, setSubject] = createSignal("");
   const [role, setRole] = createSignal("member");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-
-  const grant = async () => {
-    if (!subject() || busy()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await grantRole(props.org, { subject: subject(), role: role(), project: props.repo });
-      props.onGranted(subject(), role());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "The server refused the grant.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const granting = useAction(async () => {
+    await grantRole(props.org, { subject: subject(), role: role(), project: props.repo });
+    props.onGranted(subject(), role());
+  });
+  const busy = granting.busy;
+  const error = granting.failure;
 
   return (
     <Modal
@@ -438,9 +426,16 @@ function GrantAccessDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" disabled={!subject() || busy()} onClick={grant}>
-            {busy() ? "Granting…" : "Grant access"}
-          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={busy()}
+            busyLabel="Granting access…"
+            disabled={!subject()}
+            onClick={() => void granting.run()}
+          >
+            Grant access
+          </BusyButton>
         </>
       }
     >
@@ -477,15 +472,13 @@ function ResyncDialog(props: {
   onDone: () => void;
   onClose: () => void;
 }) {
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<ReturnType<typeof resyncDiff> | null>(null);
   // Set once the import itself succeeded, so a failed read afterwards is not
   // reported as a failed re-sync.
   const [done, setDone] = createSignal(false);
 
-  const run = async () => {
-    setBusy(true);
+  const resync = useAction(async () => {
     setError(null);
     try {
       const before: Binding[] = (await listBindings(props.org)) ?? [];
@@ -500,10 +493,9 @@ function ResyncDialog(props: {
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "The re-sync failed.");
-    } finally {
-      setBusy(false);
     }
-  };
+  });
+  const busy = resync.busy;
 
   const unchanged = () => {
     const r = result();
@@ -530,9 +522,15 @@ function ResyncDialog(props: {
                 <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
                   Cancel
                 </button>
-                <button class="btn btn-primary" type="button" onClick={run} disabled={busy()}>
-                  <Icon icon="rotate-cw" size={14} /> {busy() ? "Re-syncing…" : "Re-sync"}
-                </button>
+                <BusyButton
+                  class="btn btn-primary"
+                  type="button"
+                  busy={busy()}
+                  busyLabel="Re-syncing…"
+                  onClick={() => void resync.run()}
+                >
+                  <Icon icon="rotate-cw" size={14} /> Re-sync
+                </BusyButton>
               </>
             }
           >

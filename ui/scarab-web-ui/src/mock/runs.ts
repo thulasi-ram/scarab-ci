@@ -9,6 +9,7 @@ import {
   type RunSummaryDto,
   type ScheduleDto,
   ago,
+  json,
   min,
   now,
 } from "./base";
@@ -67,6 +68,61 @@ export const mockInputs: Record<string, unknown[]> = {
     { name: "canary", type: "boolean", required: false, default: false },
   ],
 };
+
+// The launcher's dispatch (`POST …/dispatch`) answers as the server does for
+// the checks a body alone decides, and opens the RICH run otherwise. It
+// records every body it is sent in `window.__scarabMockDispatches`, so a
+// Playwright spec can read what the Run dialog sent. A spec makes the branch
+// move under the form by setting `window.__scarabMockDispatchMoved` to the new
+// commit before the app boots: a form read at a branch or tag then reads at
+// that commit, and a dispatch whose `sha` is not that commit is refused with
+// 409, as the server refuses it.
+type DispatchKnobs = {
+  __scarabMockDispatches?: { ref?: string; sha?: string }[];
+  __scarabMockDispatchMoved?: string;
+};
+const dispatchKnobs = () => globalThis as unknown as DispatchKnobs;
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** The commit a branch or tag moved to, when a spec moved it. */
+export function mockMovedSha(): string | undefined {
+  return dispatchKnobs().__scarabMockDispatchMoved;
+}
+
+export function mockDispatch(raw: string): Response {
+  const knobs = dispatchKnobs();
+  const body = JSON.parse(raw || "{}") as { ref?: string; sha?: string };
+  (knobs.__scarabMockDispatches ??= []).push(body);
+  if (body.sha !== undefined && !FULL_SHA.test(body.sha)) {
+    return new Response("`sha` must be a full commit SHA: 40 lowercase hex characters", { status: 400 });
+  }
+  const moved = knobs.__scarabMockDispatchMoved;
+  if (moved && body.sha && body.sha !== moved && !FULL_SHA.test(body.ref ?? "")) {
+    const name = (body.ref ?? "").replace(/^refs\/(heads|tags)\//, "");
+    return json(
+      {
+        code: "dispatch_ref_moved",
+        message: `\`${name}\` moved to ${moved.slice(0, 7)} since the form was read at ${body.sha.slice(0, 7)}; read the form again`,
+      },
+      { status: 409 },
+    );
+  }
+  return json({ id: RICH_RUN_ID });
+}
+
+// A spec shows the notices of a run whose steps get no secrets (fork code) by
+// setting `window.__scarabMockSecretsWithheld` to a step id before the app
+// boots: the ENVIRONMENT GATE run, and that step of it, say their secrets are
+// withheld.
+export function withSecretsWithheld(run: RunStatusDto): RunStatusDto {
+  const step = (globalThis as unknown as { __scarabMockSecretsWithheld?: string }).__scarabMockSecretsWithheld;
+  if (!step) return run;
+  return {
+    ...run,
+    secrets_withheld: true,
+    steps: run.steps.map((s) => (s.id === step ? { ...s, secrets_withheld: true } : s)),
+  };
+}
 
 // ── /v1/repos (dashboard: first 4 → "most active" cards; count → "repos · 7")
 export const proj = (project: string, mins: number | null) => ({

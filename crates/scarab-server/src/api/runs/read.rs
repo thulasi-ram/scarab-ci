@@ -80,6 +80,12 @@ pub struct RunStatusResponse {
     /// where no frame can be minted (no sign-in).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_frames: Vec<crate::plugin::frame::PluginFrameDto>,
+    /// The Run is treated as code from a fork (a fork's pull request, or a
+    /// run started at a commit rather than a branch or tag), and at least one
+    /// of its Steps declares `secrets:`: those Steps get none of the secrets
+    /// they declare. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_withheld: bool,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -472,6 +478,10 @@ pub struct StepStatusDto {
     /// plugin posted no note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_note: Option<GateNoteDto>,
+    /// This Step declares `secrets:` and gets none of them, because the Run
+    /// is treated as code from a fork. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_withheld: bool,
 }
 
 /// One of a step's co-located **sidecar services** — a throwaway
@@ -823,12 +833,19 @@ pub(crate) async fn get_run(
     let deploy_steps = st.db.deploy_steps_of_run(&run).await?;
     let environment = run_origin::run_environment(&st, &run, environment).await?;
     let attempt_ends = AttemptEnds::from_events(&events);
+    // A Run locked out of its Environment's secrets (fork code) launches
+    // every Step that declares `secrets:` without them; say which.
+    let locked_out = st
+        .db
+        .run_deploy_context(&run)
+        .await?
+        .is_some_and(|ctx| ctx.locked_out);
     let mut step_dtos = Vec::with_capacity(steps.len());
     for s in steps {
         let view = gate_views.remove(&s.step.0).unwrap_or_default();
         let origin_view = origin_views.remove(&s.step.0).unwrap_or_default();
         let deploy = deploy_steps.contains(&s.step);
-        let (services, uses) = match st.db.step_spec(&run, &s.step).await? {
+        let (services, uses, secrets_withheld) = match st.db.step_spec(&run, &s.step).await? {
             Some(spec) => (
                 spec.services
                     .iter()
@@ -840,8 +857,9 @@ pub(crate) async fn get_run(
                     })
                     .collect(),
                 spec.uses.clone(),
+                locked_out && !spec.secrets.is_empty(),
             ),
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Vec::new(), false),
         };
         let attempt_list = s
             .attempts
@@ -868,8 +886,10 @@ pub(crate) async fn get_run(
             environment_approval_gate: origin_view.environment_approval_gate,
             approval_release_at: view.approval_release_at,
             gate_note: view.gate_note,
+            secrets_withheld,
         });
     }
+    let secrets_withheld = step_dtos.iter().any(|s| s.secrets_withheld);
     Ok(Json(RunStatusResponse {
         id: run.0,
         status: run_status_name(status).to_string(),
@@ -884,6 +904,7 @@ pub(crate) async fn get_run(
         yanked_libraries,
         environment,
         plugin_frames,
+        secrets_withheld,
     }))
 }
 

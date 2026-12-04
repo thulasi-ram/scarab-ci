@@ -96,7 +96,7 @@ pub(crate) async fn approve_gate(
     // Nor does a Plugin acting for its caller (ADR-0086 §4): PluginApi does
     // not serve this route, and this refuses a call that reaches it anyway.
     if caller.plugin_installation.is_some() {
-        return Err(ApiError::Ceremony {
+        return Err(ApiError::Coded {
             status: StatusCode::FORBIDDEN,
             code: "token_never_approves",
             message: "a plugin acting for its caller never approves a gate".into(),
@@ -106,7 +106,7 @@ pub(crate) async fn approve_gate(
         None => false,
         Some(scarab_identity::PrincipalTokenKind::Issued) => true,
         Some(scarab_identity::PrincipalTokenKind::Oauth) => {
-            return Err(ApiError::Ceremony {
+            return Err(ApiError::Coded {
                 status: StatusCode::FORBIDDEN,
                 code: "token_never_approves",
                 message: "a token granted to an app never approves a gate; approve it in a \

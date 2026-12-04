@@ -47,6 +47,7 @@ import {
 import { libraryId, libraryManageHref, trustedSourceRows } from "../libraries";
 import { hasYamlComments, isNothingChanged, NOTHING_TO_SAVE, sameBody } from "../policy-yaml";
 import { absTime, relTime } from "../fmt";
+import BusyButton, { useAction } from "./BusyButton";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Icon from "./Icon";
 import Modal, { ModalMessage, ModalSection } from "./Modal";
@@ -221,6 +222,7 @@ export default function PolicyLists(props: {
             }
             name={p.name}
             confirmLabel="Delete list"
+            busyLabel="Deleting list…"
             onConfirm={async () => {
               await deletePolicy(scope(), p.id, p.version);
               done(`${p.name} is deleted; its history stays.`);
@@ -319,7 +321,6 @@ function ListDialog(props: {
   onSaved: (msg: string) => void;
 }) {
   const [form, setForm] = createSignal<SettingForm>(props.initial);
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   // The server found nothing to save in a form the dialog took for a change.
   const [refusedUnchanged, setRefusedUnchanged] = createSignal(false);
@@ -336,10 +337,7 @@ function ListDialog(props: {
     !!props.record &&
     sameBody(settingBody(form(), props.level), settingBody(settingFormOf(props.record.body), props.level));
 
-  const save = async () => {
-    setTried(true);
-    if (Object.keys(settingFormErrors(form())).length > 0) return;
-    setBusy(true);
+  const saving = useAction(async () => {
     setError(null);
     try {
       const body = settingBody(form(), props.level);
@@ -354,8 +352,12 @@ function ListDialog(props: {
       const message = e instanceof Error ? e.message : "The server refused it.";
       if (isNothingChanged(message)) setRefusedUnchanged(true);
       else setError(message);
-      setBusy(false);
     }
+  });
+  const busy = saving.busy;
+  const save = () => {
+    setTried(true);
+    if (Object.keys(settingFormErrors(form())).length === 0) void saving.run();
   };
 
   return (
@@ -380,9 +382,16 @@ function ListDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" onClick={save} disabled={busy() || unchanged() || refusedUnchanged()}>
-            {busy() ? "Saving…" : props.record ? "Save" : "Add list"}
-          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={busy()}
+            busyLabel={props.record ? "Saving…" : "Adding list…"}
+            disabled={unchanged() || refusedUnchanged()}
+            onClick={save}
+          >
+            {props.record ? "Save" : "Add list"}
+          </BusyButton>
         </>
       }
     >

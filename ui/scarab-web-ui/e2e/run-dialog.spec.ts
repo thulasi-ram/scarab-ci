@@ -1,0 +1,75 @@
+// What the Run dialog sends to start a run (git-bug b60d54e). It used to send
+// the commit the form was read at as the ref, so an Environment that allows
+// only a branch refused every manual run, and the run was treated as code
+// from a fork and got no secrets. It now sends the branch, and the commit as
+// `sha`; the server refuses with 409 when the branch moved since. The mock
+// records each body in `window.__scarabMockDispatches` (src/mock/runs.ts).
+import { test, expect, type Page } from "@playwright/test";
+
+// The commit the mock's catalog and pipeline forms are read at (src/mock/runs.ts).
+const MOCK_PIPELINE_SHA = "7c2e91d4b0a1f6e3c58d92a7b4e0f1c3d2a9b8e7";
+const MOVED_SHA = "89abcdef0123456789abcdef0123456789abcdef";
+
+const dispatches = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __scarabMockDispatches?: unknown[] }).__scarabMockDispatches ?? []);
+
+test("the launcher's Run dialog sends the branch and the commit the form was read at", async ({ page }) => {
+  await page.goto("/acme/scarab/run");
+  await page.getByRole("button", { name: /^ci$/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run ci" });
+  await expect(dialog).toContainText("This pipeline takes no inputs.");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await dispatches(page)).toEqual([
+    { ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "ci", params: {}, kind: "manual" },
+  ]);
+});
+
+test("a branch that moved since the form was read is refused, and the form can be read again", async ({ page }) => {
+  await page.addInitScript((sha) => {
+    (window as unknown as { __scarabMockDispatchMoved: string }).__scarabMockDispatchMoved = sha;
+  }, MOVED_SHA);
+  await page.goto("/acme/scarab/run");
+  await page.getByRole("button", { name: /^ci$/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run ci" });
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("`main` moved to 89abcde since the form was read at 7c2e91d");
+  await dialog.getByRole("button", { name: "Read the form again" }).click();
+  await expect(dialog).toContainText("89abcde");
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await dispatches(page)).map((b) => (b as { sha: string }).sha)).toEqual([MOCK_PIPELINE_SHA, MOVED_SHA]);
+});
+
+// "New run with these inputs" on a run of `main`: the form is read at main's
+// latest commit, and the dispatch names main.
+test("a new run with a run's inputs sends the run's branch", async ({ page }) => {
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c0099887766ccdd");
+  await page.getByRole("button", { name: "More run actions" }).click();
+  await page.getByRole("menu", { name: "More run actions" }).getByRole("menuitem", { name: /New run with these inputs/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Run release" });
+  await expect(dialog).toContainText("at the latest commit on main");
+  await dialog.getByRole("radio", { name: "beta" }).click();
+  await dialog.getByRole("button", { name: "Run" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [body] = (await dispatches(page)) as { ref: string; sha: string; pipeline: string }[];
+  expect(body).toMatchObject({ ref: "refs/heads/main", sha: MOCK_PIPELINE_SHA, pipeline: "release" });
+});
+
+// A run treated as code from a fork starts the steps that declare secrets
+// without them. The Run page says so, and so does each such step's pane
+// (`__scarabMockSecretsWithheld` in src/mock/runs.ts marks the ENVIRONMENT
+// GATE run and its `ship` step).
+test("a run whose steps get no secrets says so, on the run and on the step", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __scarabMockSecretsWithheld: string }).__scarabMockSecretsWithheld = "ship";
+  });
+  await page.goto("/acme/scarab/runs/0190f8a2000071fb8c00e7a9b0c1d2e3");
+  await expect(page.getByRole("status").filter({ hasText: "Secrets withheld" })).toContainText(
+    "start it from a branch or tag of this repository",
+  );
+  await page.getByRole("button", { name: /^ship/ }).first().click();
+  await expect(page.getByText("so this step gets none of the secrets it declares")).toBeVisible();
+  await page.getByRole("button", { name: /^build/ }).first().click();
+  await expect(page.getByText("so this step gets none of the secrets it declares")).toHaveCount(0);
+});

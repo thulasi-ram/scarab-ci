@@ -14,6 +14,7 @@ import { memberRepoRoles, memberRows, ORG_ROLES, repoAccessHref, type MemberRow 
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { Section } from "./LibraryManage";
+import BusyButton, { useAction } from "../components/BusyButton";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import { Select } from "../components/Field";
 import Pill from "../components/Pill";
@@ -53,7 +54,6 @@ function Manage(props: { org: string; id: string }) {
     );
   };
   const holdsRole = () => bindings().length > 0;
-  const [notice, setNotice] = createSignal<string | null>(null);
 
   return (
     <>
@@ -77,9 +77,6 @@ function Manage(props: { org: string; id: string }) {
           </>
         }
       />
-      <Show when={notice()}>
-        <p class="notice-ok">{notice()}</p>
-      </Show>
       <Show when={!member.error} fallback={<p class="error">Could not load this member.</p>}>
         <Show when={!member.loading || member()} fallback={<p class="empty">loading…</p>}>
           <Show
@@ -104,10 +101,7 @@ function Manage(props: { org: string; id: string }) {
                   org={props.org}
                   row={r()}
                   repos={memberRepoRoles(bindings(), props.id)}
-                  onDone={(msg) => {
-                    setNotice(msg);
-                    void refetch();
-                  }}
+                  onChanged={() => refetch()}
                 />
               </Show>
             )}
@@ -122,27 +116,29 @@ function Member(props: {
   org: string;
   row: MemberRow;
   repos: ReturnType<typeof memberRepoRoles>;
-  onDone: (msg: string) => void;
+  /** After a grant or revoke: reads the member again. */
+  onChanged: () => unknown;
 }) {
   const nav = useNavigate();
   const r = () => props.row;
   const [role, setRole] = createSignal(r().orgRole ?? "member");
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // What the last grant or revoke did, shown in the Org role section.
+  const [notice, setNotice] = createSignal<string | null>(null);
   const [revoking, setRevoking] = createSignal(false);
 
-  const grant = async () => {
-    setBusy(true);
+  const granting = useAction(async () => {
     setError(null);
+    setNotice(null);
     try {
       await grantRole(props.org, { subject: r().id, role: role() });
-      props.onDone(`${r().display} is ${role()} on all of ${props.org}.`);
+      setNotice(`${r().display} is ${role()} on all of ${props.org}.`);
+      await props.onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "The server refused the grant.");
-    } finally {
-      setBusy(false);
     }
-  };
+  });
+  const busy = granting.busy;
 
   return (
     <>
@@ -170,13 +166,15 @@ function Member(props: {
             <Select aria-label="Org role" value={role()} onValue={setRole}>
               <For each={ORG_ROLES}>{(x) => <option value={x}>{x}</option>}</For>
             </Select>
-            <button
+            <BusyButton
               class="btn btn-primary btn-sm"
-              disabled={busy() || role() === r().orgRole}
-              onClick={() => void grant()}
+              busy={busy()}
+              busyLabel={r().orgRole ? "Changing role…" : "Granting role…"}
+              disabled={role() === r().orgRole}
+              onClick={() => void granting.run()}
             >
               {r().orgRole ? "Change role" : "Grant role"}
-            </button>
+            </BusyButton>
             <Show when={r().orgRole}>
               <button class="btn btn-danger btn-sm" disabled={busy()} onClick={() => setRevoking(true)}>
                 Revoke
@@ -197,6 +195,11 @@ function Member(props: {
             </Show>
           </dd>
         </dl>
+        <Show when={notice()}>
+          <p class="notice-ok kv-note" role="status">
+            {notice()}
+          </p>
+        </Show>
         <Show when={error()}>
           <p class="error kv-note">{error()}</p>
         </Show>
@@ -246,12 +249,16 @@ function Member(props: {
           purpose="Their roles on single repositories stay. A revoke made here is kept: a later forge re-sync does not give the role back."
           name={r().handle}
           confirmLabel="Revoke role"
+          busyLabel="Revoking role…"
           onConfirm={async () => {
             await revokeRole(props.org, r().id);
             // With no repository role left they are no longer a member: back
             // to the list.
             if (props.repos.length === 0) nav(orgHref(props.org, "members"));
-            else props.onDone(`${r().display} no longer holds an org role in ${props.org}.`);
+            else {
+              setNotice(`${r().display} no longer holds an org role in ${props.org}.`);
+              await props.onChanged();
+            }
           }}
           onClose={() => setRevoking(false)}
         />

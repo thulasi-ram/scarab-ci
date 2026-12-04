@@ -137,12 +137,15 @@ import { type FilmstripTry } from "../attempts";
 import DebugShell from "../components/DebugShell";
 import RerunConfirm from "../components/RerunConfirm";
 import CancelRunConfirm from "../components/CancelRunConfirm";
+import BusyButton, { useAction, useBusy } from "../components/BusyButton";
+import { failureText } from "../busy";
 import RunMoreMenu from "../components/RunMoreMenu";
 import RunArtifacts from "../components/RunArtifacts";
 import RunActivity from "../components/RunActivity";
 import RunManifest from "../components/RunManifest";
 import RunInputs from "../components/RunInputs";
 import RunPipelineDialog from "../components/RunPipelineDialog";
+import { formRefOfRun, type FormRef } from "../dispatch-request";
 
 const POLL_MS = 1200;
 
@@ -188,7 +191,6 @@ export default function RunDetail() {
   const [events, setEvents] = createSignal<RunEvent[]>([]);
   const [live, setLive] = createSignal(true);
   const [sel, setSel] = createSignal<string | null>(null);
-  const [approving, setApproving] = createSignal<string | null>(null);
   const [gateNotes, setGateNotes] = createSignal<Record<string, string>>({});
   // Reject: the gate whose in-page reason form is open, its draft reason, and
   // the gate a reject is in flight for. Confirmation is the form itself (a
@@ -196,7 +198,9 @@ export default function RunDetail() {
   // `confirm()`, which the embedded viewers refuse.
   const [rejectFor, setRejectFor] = createSignal<string | null>(null);
   const [rejectReason, setRejectReason] = createSignal("");
-  const [rejecting, setRejecting] = createSignal<string | null>(null);
+  // Approve and Reject run per gate, keyed by its id: a request on one gate
+  // leaves the other gates' buttons alone.
+  const gateActs = useBusy();
   // The try the user picked, or null to follow the latest.
   const [selAttempt, setSelAttempt] = createSignal<string | null>(null);
   // A step's docked sidecar the user clicked: its `services:` index, or null.
@@ -235,9 +239,6 @@ export default function RunDetail() {
   // The graph's zoom controls, handed up by <Dag> on mount so the panel
   // header's fit / ＋ / － buttons can drive them.
   const [dagControls, setDagControls] = createSignal<DagControls | null>(null);
-  const [rerunning, setRerunning] = createSignal<string | null>(null);
-  const [retrying, setRetrying] = createSignal<string | null>(null);
-  const [cancelling, setCancelling] = createSignal(false);
   // The rerun PREVIEW for the selected step: whether expired workspace
   // snapshots widen the rerun upstream, resolved before the click so the
   // button can say which it is.
@@ -248,7 +249,6 @@ export default function RunDetail() {
   // The workspace-snapshot pin, mirrored locally so the toggle re-renders from
   // what the pin endpoint returned.
   const [pinState, setPinState] = createSignal<RetentionInfo | null>(null);
-  const [pinning, setPinning] = createSignal(false);
   const [shellOpen, setShellOpen] = createSignal(false);
   // The viewed version (1-based), or null = latest. Only a CLOSED version is a
   // read-only view; picking the latest clears back to live.
@@ -771,16 +771,19 @@ export default function RunDetail() {
   // endpoint last returned.
   const retention = (): RetentionInfo | null => pinState() ?? run()?.snapshot_retention ?? null;
 
-  async function onTogglePin() {
-    const r = retention();
-    if (!r) return;
-    setPinning(true);
-    try {
-      setPinState(r.pinned ? await unpinSnapshots(id()) : await pinSnapshots(id()));
-    } finally {
-      setPinning(false);
-    }
-  }
+  // Keyed by run: a request, and its refusal, belong to the run it was sent
+  // for, so another run's menu shows neither.
+  const pin = useBusy();
+  const togglePin = async (): Promise<string | null> => {
+    const forRun = id();
+    const out = await pin.run(forRun, async () => {
+      const r = retention();
+      if (!r) return;
+      const next = r.pinned ? await unpinSnapshots(forRun) : await pinSnapshots(forRun);
+      if (id() === forRun) setPinState(next);
+    });
+    return out.kind === "failed" ? failureText(out.error) : null;
+  };
   // A different run drops the local overlay.
   createEffect(() => {
     void id();
@@ -810,6 +813,7 @@ export default function RunDetail() {
   } | null>(null);
   function openConfirm(kind: ConfirmKind, step: string, e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setAgainError(null);
     setConfirming({ kind, step, top: r.bottom + 6, left: r.left });
   }
   // The plan FOR this step, or null: a plan for another step is a stale
@@ -825,36 +829,50 @@ export default function RunDetail() {
     setConfirming(null);
   });
 
-  async function onRerun(step: string) {
+  // Rerun, or Retry: another try in the CURRENT version, no fork (failed
+  // steps only). One runs at a time. The confirm popover stays open, its
+  // button busy, until the request and the refresh after it end; a failure
+  // stays in the popover. If the popover is closed meanwhile, the button
+  // that opened it shows the request running.
+  const againAct = useAction(async (kind: ConfirmKind, step: string) => {
     const previewed = planFor(step);
-    setRerunning(step);
+    const executed = kind === "retry" ? await retryStep(id(), step) : await rerunStep(id(), step);
+    // Sent: the popover closes even if reading the run again fails, so a
+    // second confirm cannot send it twice.
     try {
-      const executed = await rerunStep(id(), step);
-      const note = planDivergence(previewed, executed, "rerun");
+      const note = planDivergence(previewed, executed, kind);
       if (note) showToast(note);
       setLive(true);
-      await refresh();
+      await refresh().catch(() => undefined);
       if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
     } finally {
-      setRerunning(null);
+      setConfirming(null);
     }
-  }
-
-  // Retry: another try in the CURRENT version, no fork. Failed steps only.
-  async function onRetry(step: string) {
-    const previewed = planFor(step);
-    setRetrying(step);
-    try {
-      const executed = await retryStep(id(), step);
-      const note = planDivergence(previewed, executed, "retry");
-      if (note) showToast(note);
-      setLive(true);
-      await refresh();
-      if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
-    } finally {
-      setRetrying(null);
-    }
-  }
+  });
+  // What the running request is for: its button shows it running only while
+  // that step is the one selected.
+  const [againFor, setAgainFor] = createSignal<{ kind: ConfirmKind; step: string } | null>(null);
+  // The refusal shown in the popover; opening it again clears it.
+  const [againError, setAgainError] = createSignal<string | null>(null);
+  const runAgain = async (kind: ConfirmKind, step: string) => {
+    if (againAct.busy()) return;
+    setAgainFor({ kind, step });
+    setAgainError(null);
+    const out = await againAct.run(kind, step);
+    if (out.kind !== "failed") return;
+    const msg = failureText(out.error);
+    // In the popover when it is still open for this request; otherwise it
+    // was closed meanwhile, and the refusal shows as a toast.
+    const c = confirming();
+    if (c && c.kind === kind && c.step === step) setAgainError(msg);
+    else showToast(msg);
+  };
+  /** Whether a `kind` request for the selected step runs and no popover
+   *  shows it. */
+  const againBusyOutside = (kind: ConfirmKind) => {
+    const f = againFor();
+    return againAct.busy() && f?.kind === kind && f.step === sel() && !confirming();
+  };
 
   // --- Gate approval ---
   // A manual gate holds StepStatus::Pending until release flips it to
@@ -874,24 +892,23 @@ export default function RunDetail() {
 
   const blockersOf = (g: StepStatus) => gateBlockers(g, statusOf);
 
-  async function onApprove(step: string) {
-    setApproving(step);
-    try {
-      const res = await approveGate(id(), step);
-      // `released: false` is normal: the approval counted, and either more
-      // approvals are needed or the wait timer still runs.
-      setGateNotes({
-        ...gateNotes(),
-        [step]: approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()),
-      });
-      setLive(true);
-      await refresh();
-      if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
-    } catch (e) {
-      setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "approve failed" });
-    } finally {
-      setApproving(null);
-    }
+  function onApprove(step: string) {
+    void gateActs.run(step, async () => {
+      try {
+        const res = await approveGate(id(), step);
+        // `released: false` is normal: the approval counted, and either more
+        // approvals are needed or the wait timer still runs.
+        setGateNotes({
+          ...gateNotes(),
+          [step]: approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()),
+        });
+        setLive(true);
+        await refresh();
+        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
+      } catch (e) {
+        setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "approve failed" });
+      }
+    });
   }
 
   function openReject(step: string) {
@@ -899,47 +916,63 @@ export default function RunDetail() {
     setRejectReason("");
   }
 
-  async function onReject(step: string) {
+  function onReject(step: string) {
     const reason = rejectReason();
     const invalid = rejectReasonError(reason);
     if (invalid) {
       setGateNotes({ ...gateNotes(), [step]: invalid });
       return;
     }
-    setRejecting(step);
-    try {
-      await rejectGate(id(), step, reason.trim());
+    void gateActs.run(step, async () => {
+      try {
+        await rejectGate(id(), step, reason.trim());
+      } catch (e) {
+        // The server's own words; the reason form stays open to fix and retry.
+        setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "reject failed" });
+        return;
+      }
       setGateNotes({ ...gateNotes(), [step]: "rejected" });
-      setRejectFor(null);
-      setRejectReason("");
-      setLive(true);
-      await refresh();
-      if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
-    } catch (e) {
-      // The server's own words; the reason form stays open to fix and retry.
-      setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "reject failed" });
-    } finally {
-      setRejecting(null);
-    }
+      // The form closes once the run is read again, so its button shows the
+      // request running until then. The gate is rejected whether or not that
+      // read works: a failed read leaves the note, and the poll reads again.
+      try {
+        setLive(true);
+        await refresh();
+      } catch {
+        // The poll below reads the run again.
+      } finally {
+        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
+        setRejectFor(null);
+        setRejectReason("");
+      }
+    });
   }
 
   // Cancel run asks first, like Rerun and Retry.
   const [confirmingCancel, setConfirmingCancel] = createSignal<{ top: number; left: number } | null>(
     null,
   );
-  async function onCancel() {
-    setConfirmingCancel(null);
-    setCancelling(true);
+  // The popover stays open, its button busy, until the request and the
+  // refresh after it end. A refusal shows in the popover, or as a toast when
+  // the popover has closed (a run that finished meanwhile closes it).
+  const cancelAct = useAction(async () => {
     try {
       await cancelRun(id());
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : "Could not cancel the run.");
     } finally {
-      setCancelling(false);
+      // Read the run again either way: a refused cancel may mean it already
+      // finished.
+      await refresh().catch(() => undefined);
     }
-    // Read the run again either way: a refused cancel may mean it already
-    // finished.
-    await refresh().catch(() => undefined);
+    setConfirmingCancel(null);
+  });
+  const [cancelError, setCancelError] = createSignal<string | null>(null);
+  async function onCancel() {
+    setCancelError(null);
+    const out = await cancelAct.run();
+    if (out.kind !== "failed") return;
+    const msg = failureText(out.error, "Could not cancel the run.");
+    if (confirmingCancel()) setCancelError(msg);
+    else showToast(msg);
   }
   // A run that finished while the confirm was open has nothing to cancel.
   createEffect(() => {
@@ -1000,6 +1033,7 @@ export default function RunDetail() {
     pipeline: string;
     gitRef: string;
     refName: string | null;
+    at: FormRef;
     branchMayBeGone: boolean;
     params: Record<string, unknown>;
   } | null>(null);
@@ -1008,11 +1042,13 @@ export default function RunDetail() {
     const t = triggerInfo();
     if (r?.pipeline && t?.sha) {
       const branch = headBranch(t);
+      const at = formRefOfRun(t);
       setRelaunch({
         pipeline: r.pipeline,
         gitRef: branch ?? t.sha,
         refName: branch,
-        branchMayBeGone: !!branch,
+        at,
+        branchMayBeGone: at.kind === "branch",
         params: runParams(r),
       });
     } else {
@@ -1208,23 +1244,28 @@ export default function RunDetail() {
                     </button>
                   }
                 >
-                  <button
+                  <BusyButton
                     class="btn btn-danger btn-sm"
                     onClick={(e) => {
                       const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      setCancelError(null);
                       setConfirmingCancel({ top: b.bottom + 6, left: b.left });
                     }}
-                    disabled={cancelling()}
+                    busy={cancelAct.busy() && !confirmingCancel()}
+                    busyLabel="Cancelling run…"
+                    disabled={cancelAct.busy() && !!confirmingCancel()}
                     title="Cancel this run and tear down its steps"
                   >
-                    {cancelling() ? "cancelling…" : "Cancel run"}
-                  </button>
+                    Cancel run
+                  </BusyButton>
                 </Show>
                 <RunMoreMenu
                   onNewRun={newRunWithInputs}
                   retention={retention()}
-                  pinning={pinning()}
-                  onTogglePin={() => void onTogglePin()}
+                  pinning={pin.busy(id())}
+                  pinError={pin.failure(id())}
+                  onTogglePin={togglePin}
+                  onClosedRefusal={showToast}
                 />
               </span>
 
@@ -1347,7 +1388,7 @@ export default function RunDetail() {
                                     <button
                                       class="btn btn-sm btn-ghost"
                                       onClick={() => openReject(g().id)}
-                                      disabled={rejecting() !== null || !isRejectable(g(), statusOf)}
+                                      disabled={gateActs.busy(g().id) || !isRejectable(g(), statusOf)}
                                       title={
                                         blockersOf(g()).length > 0
                                           ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
@@ -1357,18 +1398,20 @@ export default function RunDetail() {
                                       Reject
                                     </button>
                                     <Show when={isApprovable(g())}>
-                                      <button
+                                      <BusyButton
                                         class="btn btn-sm btn-primary"
-                                        onClick={() => void onApprove(g().id)}
-                                        disabled={approving() !== null || blockersOf(g()).length > 0}
+                                        onClick={() => onApprove(g().id)}
+                                        busy={gateActs.busy(g().id)}
+                                        busyLabel="Approving…"
+                                        disabled={blockersOf(g()).length > 0}
                                         title={
                                           blockersOf(g()).length > 0
                                             ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
                                             : `approve ${g().id}`
                                         }
                                       >
-                                        {approving() === g().id ? "approving…" : "Approve"}
-                                      </button>
+                                        Approve
+                                      </BusyButton>
                                     </Show>
                                   </span>
                                 }
@@ -1379,7 +1422,7 @@ export default function RunDetail() {
                                   class="gate-reject"
                                   onSubmit={(e) => {
                                     e.preventDefault();
-                                    void onReject(g().id);
+                                    onReject(g().id);
                                   }}
                                 >
                                   <input
@@ -1393,18 +1436,20 @@ export default function RunDetail() {
                                     onInput={(e) => setRejectReason(e.currentTarget.value)}
                                     ref={(el) => queueMicrotask(() => el.focus())}
                                   />
-                                  <button
+                                  <BusyButton
                                     type="submit"
                                     class="btn btn-sm btn-danger"
-                                    disabled={rejecting() !== null || rejectReasonError(rejectReason()) !== null}
+                                    busy={gateActs.busy(g().id)}
+                                    busyLabel="Rejecting gate…"
+                                    disabled={rejectReasonError(rejectReason()) !== null}
                                   >
-                                    {rejecting() === g().id ? "rejecting…" : "Reject gate"}
-                                  </button>
+                                    Reject gate
+                                  </BusyButton>
                                   <button
                                     type="button"
                                     class="btn btn-sm btn-ghost"
                                     onClick={() => setRejectFor(null)}
-                                    disabled={rejecting() !== null}
+                                    disabled={gateActs.busy(g().id)}
                                   >
                                     Cancel
                                   </button>
@@ -1419,6 +1464,19 @@ export default function RunDetail() {
                 </Show>
                 <RunPolicies views={policyViews()} />
               </div>
+            </Show>
+            {/* The Run is treated as code from a fork, and steps of it that
+                declare secrets get none: say so, and what to start instead. */}
+            <Show when={r().secrets_withheld}>
+              <p class="rp-notice rd-withheld" role="status">
+                <Icon icon="key-round" size={13} />
+                <span>
+                  Secrets withheld: this run is treated as code from a fork, so steps that declare
+                  secrets get none of them. A fork's pull request, or a run started at a commit rather
+                  than a branch or tag, is treated this way. To give a run its secrets, start it from a
+                  branch or tag of this repository.
+                </span>
+              </p>
             </Show>
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
@@ -1736,12 +1794,13 @@ export default function RunDetail() {
                             are blocked when a prerequisite failed, and while
                             viewing an older version. */}
                         <Show when={selectedStatus() === "failed" && !timeTraveling()}>
-                          <button
+                          <BusyButton
                             class="btn btn-ghost btn-sm"
                             onClick={(e) => sel() && openConfirm("retry", sel()!, e)}
+                            busy={againBusyOutside("retry")}
+                            busyLabel="Retrying step…"
                             disabled={
-                              retrying() !== null ||
-                              rerunning() !== null ||
+                              (againAct.busy() && !againBusyOutside("retry")) ||
                               !!prereqBlocker(sel()) ||
                               !!rerunBlockedByYank()
                             }
@@ -1753,19 +1812,20 @@ export default function RunDetail() {
                                   : `retry ${sel()} — another try in this version (no new version)`
                             }
                           >
-                            <Icon icon="rotate-cw" size={13} /> {retrying() ? "retrying…" : "Retry step"}
-                          </button>
+                            <Icon icon="rotate-cw" size={13} /> Retry step
+                          </BusyButton>
                         </Show>
                         {/* The label changes when the step's input snapshots
                             have expired: rerunning it alone is impossible, so
                             the button says where the rerun starts. */}
-                        <button
+                        <BusyButton
                           class="btn btn-ghost btn-sm"
                           classList={{ widened: isWidened(plan()) }}
                           onClick={(e) => sel() && openConfirm("rerun", sel()!, e)}
+                          busy={againBusyOutside("rerun")}
+                          busyLabel="Rerunning…"
                           disabled={
-                            rerunning() !== null ||
-                            retrying() !== null ||
+                            (againAct.busy() && !againBusyOutside("rerun")) ||
                             !sel() ||
                             timeTraveling() ||
                             !!prereqBlocker(sel()) ||
@@ -1781,8 +1841,8 @@ export default function RunDetail() {
                                   : rerunTitle(plan(), sel() ?? "")
                           }
                         >
-                          <Icon icon="rotate-ccw" size={13} /> {rerunning() ? "rerunning…" : rerunLabel(plan())}
-                        </button>
+                          <Icon icon="rotate-ccw" size={13} /> {rerunLabel(plan())}
+                        </BusyButton>
                         <button
                           class="btn btn-ghost btn-sm"
                           onClick={() => setShellOpen(true)}
@@ -1834,13 +1894,10 @@ export default function RunDetail() {
                   plan={planFor(c.step)}
                   loading={!planFor(c.step) && !planFailed()}
                   anchor={{ top: c.top, left: c.left }}
-                  busy={rerunning() !== null || retrying() !== null}
+                  busy={againAct.busy()}
+                  error={againError()}
                   onCancel={() => setConfirming(null)}
-                  onConfirm={() => {
-                    setConfirming(null);
-                    if (c.kind === "retry") void onRetry(c.step);
-                    else void onRerun(c.step);
-                  }}
+                  onConfirm={() => void runAgain(c.kind, c.step)}
                 />
               )}
             </Show>
@@ -1848,7 +1905,8 @@ export default function RunDetail() {
               {(anchor) => (
                 <CancelRunConfirm
                   anchor={anchor()}
-                  busy={cancelling()}
+                  busy={cancelAct.busy()}
+                  error={cancelError()}
                   onCancel={() => setConfirmingCancel(null)}
                   onConfirm={() => void onCancel()}
                 />
@@ -1921,6 +1979,7 @@ export default function RunDetail() {
                   pipeline={rl().pipeline}
                   gitRef={rl().gitRef}
                   refName={rl().refName}
+                  at={rl().at}
                   branchMayBeGone={rl().branchMayBeGone}
                   prefill={rl().params}
                   onClose={() => setRelaunch(null)}

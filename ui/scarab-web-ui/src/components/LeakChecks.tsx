@@ -7,6 +7,7 @@ import { createResource, createSignal, Show } from "solid-js";
 import { getLeakCheckLimits, setLeakCheckLimits, type LeakCheckLimits } from "../api/client";
 import { leakChecksOff, limitsText, validateLimits } from "../leak-checks";
 import Icon from "./Icon";
+import BusyButton, { useAction } from "./BusyButton";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input } from "./Field";
 
@@ -81,7 +82,6 @@ function EditLimits(props: {
 }) {
   const [hour, setHour] = createSignal(String(props.limits.per_hour));
   const [day, setDay] = createSignal(String(props.limits.per_day));
-  const [busy, setBusy] = createSignal(false);
   const [refusal, setRefusal] = createSignal<string | null>(null);
   const checked = () => validateLimits(hour(), day(), props.limits);
   const problem = (box: "hour" | "day") => {
@@ -89,20 +89,18 @@ function EditLimits(props: {
     return c.ok ? null : (c[box] ?? null);
   };
 
-  const save = async () => {
+  const saving = useAction(async () => {
     const c = checked();
     if (!c.ok) return;
-    setBusy(true);
     setRefusal(null);
     try {
       props.onSaved(await setLeakCheckLimits(props.org, c.value));
     } catch (e) {
       // `out_of_bounds`, not an Owner, a cancelled confirmation: the server's message.
       setRefusal(e instanceof Error ? e.message : "Could not save the limits.");
-    } finally {
-      setBusy(false);
     }
-  };
+  });
+  const busy = saving.busy;
 
   return (
     <Modal
@@ -121,14 +119,16 @@ function EditLimits(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-primary"
             type="button"
-            disabled={busy() || !checked().ok}
-            onClick={() => void save()}
+            busy={busy()}
+            busyLabel="Saving…"
+            disabled={!checked().ok}
+            onClick={() => void saving.run()}
           >
-            {busy() ? "Saving…" : "Save"}
-          </button>
+            Save
+          </BusyButton>
         </>
       }
     >

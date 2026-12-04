@@ -118,8 +118,9 @@ async fn catalog_lists_pipelines_with_flags_and_resolved_sha_excluding_lib() {
 
 #[tokio::test]
 async fn catalog_of_absent_scarab_dir_is_empty_not_an_error() {
-    // No `.scarab/*` files seeded → list_dir_at_ref yields nothing.
-    let forge = scarab_testkit::FakeForge::new().with_commit("HEAD", "sha-empty");
+    // No `.scarab/*` files seeded → list_dir_at_ref yields nothing. The
+    // catalog reads `HEAD` as a dispatch does: the default branch's commit.
+    let forge = scarab_testkit::FakeForge::new().with_branch("main", "sha-empty");
     let app = app(forge);
     let (status, body) = get_json(&app, "/v1/repos/acme/web/pipelines").await;
     assert_eq!(status, StatusCode::OK);

@@ -25,13 +25,14 @@ export interface DisableTarget {
 export default function DisableRepository(props: {
   org: string;
   repo: DisableTarget;
-  /** After the server has unbound it. */
-  onDisabled: () => void;
+  /** After the server has unbound it. The dialog's button stays busy until
+   *  what it returns has settled (the caller reading its list again). */
+  onDisabled: () => unknown;
   onClose: () => void;
 }) {
   const disable = async () => {
     await unbindRepo(props.repo.connection_id, props.repo.owner, props.repo.name);
-    props.onDisabled();
+    await props.onDisabled();
   };
   return (
     <ConfirmDestructive
@@ -40,6 +41,7 @@ export default function DisableRepository(props: {
       purpose="Its project is removed, with its environments, secrets and access grants."
       name={`${props.repo.owner}/${props.repo.project ?? props.repo.name}`}
       confirmLabel="Disable repository"
+      busyLabel="Disabling repository…"
       onConfirm={disable}
       onClose={props.onClose}
     >

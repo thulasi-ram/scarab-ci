@@ -588,6 +588,49 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   border-color: var(--danger);
 }
 
+/* A button whose click starts a request, or other work the viewer waits for,
+   is a BusyButton (components/BusyButton.tsx), and follows one rule:
+     - from the click until the request ends it shows a spinner and its label
+       in the "-ing" form ("Enabling…", "Saving…");
+     - it keeps its width, so the row does not move;
+     - it is marked busy meanwhile (aria-busy, aria-disabled) and drops
+       clicks, so a second click sends nothing, while keeping keyboard focus;
+       other buttons stay enabled unless they act on the same thing;
+     - when the request ends, the result shows beside the button or its row,
+       or in the dialog it sits in, not only at the top of the page.
+   A button that answers at once (opens a dialog, switches a tab, flips
+   something on the client) is a plain button and shows nothing.
+
+   Both faces share one grid cell, so the button is as wide as the wider of
+   them. The spinner is drawn in the button's own ink (currentColor), so it
+   reads on every variant in every mode and palette. */
+.btn-act-stack { display: inline-grid; vertical-align: top; }
+.btn-act-face {
+  grid-area: 1 / 1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.btn-act-off { visibility: hidden; }
+.btn-spin {
+  display: inline-block; flex: none;
+  width: 11px; height: 11px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: btn-spin 0.7s linear infinite;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+/* Busy is not the faded look of a button that cannot be used. A busy button
+   is not natively disabled (it keeps keyboard focus); it drops clicks and
+   does not move on press. */
+.btn-act[aria-busy="true"], .btn-act[aria-busy="true"]:disabled { opacity: 1; cursor: progress; }
+.btn-act[aria-busy="true"]:active { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  /* A still ring with an open arc: the "-ing" label carries the meaning. */
+  .btn-spin { animation: none; }
+}
+/* A menu item lines its faces up with the other items' icon slots. */
+.um-item .btn-act-face { justify-content: flex-start; gap: 8px; }
+
 .toolbar {
   display: flex;
   gap: 12px;
@@ -4982,3 +5025,6 @@ a.head-org:hover { color: var(--emerald); text-decoration: underline; text-under
 .rpd-fail { display: flex; flex-direction: column; gap: 8px; }
 .rpd-fail .error { margin: 0; overflow-wrap: anywhere; }
 .dlg-b:not(:has(> .dlg-sec)) > .rpd-notice { padding: 0; }
+
+/* The Run page's notice that the Run's steps get no secrets (fork code). */
+.rd-withheld { margin: 20px 0; }

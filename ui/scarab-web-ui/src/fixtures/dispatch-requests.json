@@ -1,0 +1,103 @@
+{
+  "about": "The bodies the Run dialog sends to POST /v1/repos/{org}/{repo}/dispatch, one per shape of ref dispatch-request.ts can name: a branch, a tag, a commit, and a name the launcher could not place (HEAD, a bare branch name when the ref list is unavailable, a short SHA, another refs/ ref). src/dispatch-request.test.ts checks the dialog builds exactly these; crates/scarab-server/tests/server/triggers/dispatch_contract.rs posts each of them and fails on a case it has no expectation for. Change both sides together.",
+  "sha": "1234567890abcdef1234567890abcdef12345678",
+  "cases": [
+    {
+      "name": "branch",
+      "at": {
+        "kind": "branch",
+        "name": "main"
+      },
+      "body": {
+        "ref": "refs/heads/main",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "tag",
+      "at": {
+        "kind": "tag",
+        "name": "v1.0.0"
+      },
+      "body": {
+        "ref": "refs/tags/v1.0.0",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "commit",
+      "at": {
+        "kind": "commit"
+      },
+      "body": {
+        "ref": "1234567890abcdef1234567890abcdef12345678",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "head",
+      "at": {
+        "kind": "name",
+        "name": "HEAD"
+      },
+      "body": {
+        "ref": "HEAD",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "bare-branch",
+      "at": {
+        "kind": "name",
+        "name": "main"
+      },
+      "body": {
+        "ref": "main",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "short-sha",
+      "at": {
+        "kind": "name",
+        "name": "1234567"
+      },
+      "body": {
+        "ref": "1234567",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "pull-request",
+      "at": {
+        "kind": "name",
+        "name": "refs/pull/7/head"
+      },
+      "body": {
+        "ref": "refs/pull/7/head",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {},
+        "kind": "manual"
+      }
+    }
+  ]
+}

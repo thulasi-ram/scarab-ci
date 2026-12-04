@@ -1,0 +1,100 @@
+// What the Run dialog sends to start a run (`POST …/dispatch`).
+//
+// The dialog reads the pipeline's form at a commit, and the run must pin to
+// that commit. It sends the branch or tag the form was read at, so the run
+// records that ref (an Environment's allowed refs match it, and a branch's own
+// commit is not treated as code from a fork), plus `sha`, the commit the form
+// was read at. The server refuses with 409 when the branch has moved since.
+// Only when the form was read at a commit with no branch or tag does the dialog
+// send the commit itself.
+//
+// src/fixtures/dispatch-requests.json holds the bodies this builds; the server
+// suite posts the same file.
+
+import type { ForgeRef } from "./api/runs";
+
+/** Where the form was read: a branch or tag, a name whose kind the page does
+ * not know (the server finds the branch or tag it names), or a commit. */
+export type FormRef =
+  | { kind: "branch" | "tag" | "name"; name: string }
+  | { kind: "commit" };
+
+export type DispatchBody = {
+  ref: string;
+  sha: string;
+  pipeline: string;
+  params: Record<string, unknown>;
+  kind: "manual";
+  reason?: string;
+};
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** The ref a dispatch names for `at`, the form read at commit `sha`. */
+export function dispatchRef(at: FormRef, sha: string): string {
+  switch (at.kind) {
+    case "branch":
+      return `refs/heads/${at.name}`;
+    case "tag":
+      return `refs/tags/${at.name}`;
+    case "name":
+      return at.name;
+    case "commit":
+      return sha;
+  }
+}
+
+/** The dispatch body for a form read at `at`, resolved to commit `sha`. */
+export function dispatchRequest(
+  at: FormRef,
+  form: { sha: string; pipeline: string; params: Record<string, unknown>; reason?: string },
+): DispatchBody {
+  const reason = form.reason?.trim();
+  return {
+    ref: dispatchRef(at, form.sha),
+    sha: form.sha,
+    pipeline: form.pipeline,
+    params: form.params,
+    kind: "manual",
+    ...(reason ? { reason } : {}),
+  };
+}
+
+/** A ref as a run records it: `refs/heads/<name>`, `refs/tags/<name>`, a
+ * commit SHA, or anything else as a name. */
+export function formRefOf(ref: string): FormRef {
+  if (FULL_SHA.test(ref)) return { kind: "commit" };
+  const branch = /^refs\/heads\/(.+)$/.exec(ref);
+  if (branch) return { kind: "branch", name: branch[1]! };
+  const tag = /^refs\/tags\/(.+)$/.exec(ref);
+  if (tag) return { kind: "tag", name: tag[1]! };
+  return { kind: "name", name: ref };
+}
+
+/** What the launcher's ref field names: the branch or tag the ref picker
+ * lists under that name, a full SHA as a commit, `HEAD` and anything the list
+ * does not settle as a name. A name that is both a branch and a tag is left
+ * to the server, which refuses it and says to qualify it. */
+export function formRefTyped(typed: string, listed: ForgeRef[]): FormRef {
+  if (FULL_SHA.test(typed) || typed.startsWith("refs/")) return formRefOf(typed);
+  const kinds = new Set(listed.filter((r) => r.name === typed).map((r) => r.kind));
+  if (kinds.size === 1) {
+    const kind = [...kinds][0];
+    if (kind === "branch" || kind === "tag") return { kind, name: typed };
+  }
+  return { kind: "name", name: typed };
+}
+
+/** What "New run with these inputs" dispatches for a run: the branch or tag
+ * the run recorded, or its commit when it recorded neither (a pull request's
+ * run, or a run started at a commit). `branch` is the trigger's branch: its
+ * ref without `refs/heads/`, so a tag's ref stays whole. The dialog reads the
+ * form at the same value. */
+export function formRefOfRun(t: { branch?: string; sha?: string }): FormRef {
+  const branch = t.branch && t.branch !== t.sha ? t.branch : null;
+  if (!branch) return { kind: "commit" };
+  if (!branch.startsWith("refs/")) return { kind: "branch", name: branch };
+  // Another `refs/` ref (`refs/pull/7/head`) names no branch or tag.
+  const at = formRefOf(branch);
+  return at.kind === "branch" || at.kind === "tag" ? at : { kind: "commit" };
+}

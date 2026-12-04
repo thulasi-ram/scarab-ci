@@ -4,8 +4,11 @@
 //
 // The interface is read at a ref (the launcher passes the commit its catalog
 // resolved; a run's page passes the run's branch, so the new run takes the
-// branch's latest commit). The server resolves the ref to a commit, and the
-// dispatch pins to that commit, so the form and the run see the same config. Client checks are
+// branch's latest commit). The dispatch names the branch or tag the form was
+// read at, with the commit it resolved to (dispatch-request.ts): the run
+// records the branch and pins to that commit, so the form and the run see the
+// same config. When the branch has moved since, the server refuses (409) and
+// the form can be read again at the branch. Client checks are
 // static only (required, type, options); the pipeline's `validate:` rules run
 // on the server at dispatch and come back as a field error.
 //
@@ -14,7 +17,7 @@
 // their section. The reason is not a pipeline input, so it sits last, apart.
 import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
-import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError } from "../api/client";
+import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError, DISPATCH_REF_MOVED } from "../api/client";
 import {
   initialValues,
   reconcilePrefill,
@@ -29,6 +32,8 @@ import CompileErrors from "./CompileErrors";
 import { Checkbox, Field, Input } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
+import BusyButton from "./BusyButton";
+import { dispatchRequest, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
  * (this many characters in all); otherwise as a dropdown. */
@@ -45,6 +50,9 @@ export default function RunPipelineDialog(props: {
   gitRef: string;
   /** What the ref was picked as (a branch, a tag), for the header. */
   refName?: string | null;
+  /** The branch or tag the run should record (or the commit, when the form
+   * was read at one): what the dispatch names. */
+  at: FormRef;
   /** `gitRef` is a branch that may since have been deleted (a branch is
    * often deleted when its pull request merges): check that it exists, and
    * read the default branch instead when it does not. */
@@ -68,10 +76,18 @@ export default function RunPipelineDialog(props: {
       return { ref: r.defaultBranch, name: r.defaultBranch, gone: k.ref };
     },
   );
+  // What the dispatch names: the default branch when the run's branch is gone.
+  const at = (): FormRef => {
+    const t = target();
+    return t?.gone ? { kind: "branch", name: t.ref } : props.at;
+  };
+  // Set when the server said the ref moved since the form was read: the form
+  // is read again at the ref the dispatch names, keeping the inputs filled in.
+  const [reread, setReread] = createSignal<{ ref: string; values: Record<string, unknown> } | null>(null);
   const [iface] = createResource(
     () => {
       const t = target();
-      return t ? { name: props.pipeline, ref: t.ref } : null;
+      return t ? { name: props.pipeline, ref: reread()?.ref ?? t.ref } : null;
     },
     (k) => pipelineInterface(props.org, props.repo, k.name, k.ref),
   );
@@ -81,6 +97,8 @@ export default function RunPipelineDialog(props: {
   const [values, setValues] = createSignal<Record<string, FieldValue>>({});
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
   const [formError, setFormError] = createSignal<string | null>(null);
+  // The dispatch named a ref that moved since the form was read (409).
+  const [moved, setMoved] = createSignal<string | null>(null);
   const [dropped, setDropped] = createSignal<string[]>([]);
   const [reset, setReset] = createSignal<string[]>([]);
   const [submitting, setSubmitting] = createSignal(false);
@@ -92,8 +110,9 @@ export default function RunPipelineDialog(props: {
   createEffect(() => {
     const i = ifaceValue();
     if (!i) return;
-    if (props.prefill) {
-      const r = reconcilePrefill(i.inputs, props.prefill);
+    const prior = reread()?.values ?? props.prefill;
+    if (prior) {
+      const r = reconcilePrefill(i.inputs, prior);
       setValues(r.values);
       setDropped(r.dropped);
       setReset(r.reset);
@@ -104,6 +123,7 @@ export default function RunPipelineDialog(props: {
     }
     setFieldErrors({});
     setFormError(null);
+    setMoved(null);
   });
 
   const setField = (name: string, v: FieldValue) => {
@@ -117,7 +137,7 @@ export default function RunPipelineDialog(props: {
 
   const required = () => (ifaceValue()?.inputs ?? []).filter((s) => s.required);
   const optional = () => (ifaceValue()?.inputs ?? []).filter((s) => !s.required);
-  const canRun = () => !!ifaceValue()?.manual && !submitting();
+  const canRun = () => !!ifaceValue()?.manual;
 
   async function submit() {
     const i = ifaceValue();
@@ -130,17 +150,23 @@ export default function RunPipelineDialog(props: {
     setSubmitting(true);
     setFormError(null);
     try {
-      const trimmed = reason().trim();
-      const res = await dispatchRun(props.org, props.repo, {
-        ref: i.sha,
+      const body = dispatchRequest(at(), {
+        sha: i.sha,
         pipeline: props.pipeline,
         params: toRequestParams(i.inputs, values()),
-        kind: "manual",
-        ...(trimmed ? { reason: trimmed } : {}),
+        reason: reason(),
       });
+      const res = await dispatchRun(props.org, props.repo, body);
       if (res.ok) {
         props.onClose();
         nav(`/${props.org}/${props.repo}/runs/${res.id}`);
+        return;
+      }
+      // The branch moved since the form was read: the server's words, and a
+      // way to read the form again at the branch.
+      if (res.code === DISPATCH_REF_MOVED) {
+        setFormError(res.message);
+        setMoved(body.ref);
         return;
       }
       const mapped = mapServerError(res.message, i.inputs.map((s) => s.name));
@@ -209,12 +235,34 @@ export default function RunPipelineDialog(props: {
         <>
           <Show when={formError()}>{(e) => <ModalMessage>{e()}</ModalMessage>}</Show>
           <span class="sp" />
+          <Show when={moved()}>
+            {(ref) => (
+              <button
+                type="button"
+                class="btn btn-ghost"
+                disabled={submitting()}
+                onClick={() => {
+                  const i = ifaceValue();
+                  setReread({ ref: ref(), values: i ? toRequestParams(i.inputs, values()) : {} });
+                }}
+              >
+                Read the form again
+              </button>
+            )}
+          </Show>
           <button type="button" class="btn btn-ghost" onClick={props.onClose} disabled={submitting()}>
             Cancel
           </button>
-          <button type="button" class="btn btn-primary" onClick={() => void submit()} disabled={!canRun()}>
-            <Icon icon="play" size={14} /> {submitting() ? "Starting…" : "Run"}
-          </button>
+          <BusyButton
+            type="button"
+            class="btn btn-primary"
+            busy={submitting()}
+            busyLabel="Starting…"
+            onClick={() => void submit()}
+            disabled={!canRun()}
+          >
+            <Icon icon="play" size={14} /> Run
+          </BusyButton>
         </>
       }
     >

@@ -7,6 +7,7 @@
 // the error as the server gave it; if it returns, the dialog closes.
 import { createSignal, Show, type JSX } from "solid-js";
 import { confirmsName } from "../org-environments";
+import BusyButton, { useAction } from "./BusyButton";
 import { Field, Input } from "./Field";
 import Modal, { ModalMessage } from "./Modal";
 import Icon from "./Icon";
@@ -23,25 +24,22 @@ export default function ConfirmDestructive(props: {
   name: string;
   /** The button's label: "Remove overlay". */
   confirmLabel: string;
+  /** The label while it runs: "Removing overlay…". */
+  busyLabel: string;
   onConfirm: () => Promise<void> | void;
   onClose: () => void;
 }) {
   const [typed, setTyped] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
   const matches = () => confirmsName(typed(), props.name);
+  const confirm = useAction(async () => {
+    await props.onConfirm();
+    props.onClose();
+  });
+  const busy = confirm.busy;
+  const error = confirm.failure;
 
-  const go = async () => {
-    if (!matches() || busy()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await props.onConfirm();
-      props.onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "The server refused it.");
-      setBusy(false);
-    }
+  const go = () => {
+    if (matches()) void confirm.run();
   };
 
   return (
@@ -60,10 +58,17 @@ export default function ConfirmDestructive(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-destroy" type="button" disabled={!matches() || busy()} onClick={go}>
+          <BusyButton
+            class="btn btn-destroy"
+            type="button"
+            busy={busy()}
+            busyLabel={props.busyLabel}
+            disabled={!matches()}
+            onClick={go}
+          >
             <Icon icon="trash-2" size={14} />
             {props.confirmLabel}
-          </button>
+          </BusyButton>
         </>
       }
     >
@@ -84,7 +89,7 @@ export default function ConfirmDestructive(props: {
           value={typed()}
           onValue={setTyped}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void go();
+            if (e.key === "Enter") go();
           }}
         />
       </Field>
@@ -101,26 +106,19 @@ export function ConfirmAction(props: {
   eyebrow?: JSX.Element;
   children?: JSX.Element;
   confirmLabel: string;
+  /** The label while it runs: "Killing…". */
+  busyLabel: string;
   /** A danger-toned button, for an action that stops something running. */
   danger?: boolean;
   onConfirm: () => Promise<void> | void;
   onClose: () => void;
 }) {
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-
-  const go = async () => {
-    if (busy()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await props.onConfirm();
-      props.onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "The server refused it.");
-      setBusy(false);
-    }
-  };
+  const confirm = useAction(async () => {
+    await props.onConfirm();
+    props.onClose();
+  });
+  const busy = confirm.busy;
+  const error = confirm.failure;
 
   return (
     <Modal
@@ -138,14 +136,15 @@ export function ConfirmAction(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class={`btn ${props.danger ? "btn-danger" : "btn-primary"}`}
             type="button"
-            disabled={busy()}
-            onClick={go}
+            busy={busy()}
+            busyLabel={props.busyLabel}
+            onClick={() => void confirm.run()}
           >
             {props.confirmLabel}
-          </button>
+          </BusyButton>
         </>
       }
     >

@@ -12,6 +12,7 @@
 // the server is shown verbatim.
 import { createResource, createSignal, For, Show } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
+import BusyButton, { useAction } from "./BusyButton";
 import {
   fetchPluginManifest,
   installPlugin,
@@ -184,7 +185,6 @@ function InstallDialog(props: {
   const [image, setImage] = createSignal("");
   const [config, setConfig] = createSignal<Record<string, string>>({});
   const [storage, setStorage] = createSignal<StorageForm>({ claim: "", mount_path: "" });
-  const [busy, setBusy] = createSignal<"" | "fetch" | "install">("");
   const [error, setError] = createSignal<string | null>(null);
 
   // Changing the source drops the review: what is installed is what was read.
@@ -198,10 +198,11 @@ function InstallDialog(props: {
     return f ? manifestReview(f) : null;
   };
 
-  const doFetch = async () => {
+  // Reading and installing act on the same form: while one runs, the other
+  // waits.
+  const reading = useAction(async () => {
     const body = fetchBody().body;
-    if (!body || busy()) return;
-    setBusy("fetch");
+    if (!body) return;
     setError(null);
     try {
       const f = await fetchPluginManifest(props.org, body);
@@ -211,10 +212,8 @@ function InstallDialog(props: {
       if (!name()) setName(suggestedInstallName(f.manifest.plugin, props.taken));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not read the manifest.");
-    } finally {
-      setBusy("");
     }
-  };
+  });
 
   const built = () => {
     const f = fetched();
@@ -235,10 +234,9 @@ function InstallDialog(props: {
     return toStorageBody(s).error ?? null;
   };
 
-  const install = async () => {
+  const installing = useAction(async () => {
     const body = built().body;
-    if (!body || busy()) return;
-    setBusy("install");
+    if (!body) return;
     setError(null);
     try {
       props.onInstalled(await installPlugin(props.org, body));
@@ -246,10 +244,9 @@ function InstallDialog(props: {
       // A 409 (name taken or retired, or the source no longer reads as the
       // reviewed manifest) is the whole answer.
       setError(e instanceof Error ? e.message : "Could not install the plugin.");
-    } finally {
-      setBusy("");
     }
-  };
+  });
+  const busy = () => reading.busy() || installing.busy();
 
   return (
     <Modal
@@ -257,24 +254,26 @@ function InstallDialog(props: {
       eyebrow={`${props.org} · plugins`}
       title="Install plugin"
       purpose="Read the plugin's manifest, review what it asks for, and approve it with one image digest."
-      busy={busy() !== ""}
+      busy={busy()}
       onClose={props.onClose}
       footer={
         <>
           <Show when={error()}>
             <ModalMessage>{error()}</ModalMessage>
           </Show>
-          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy() !== ""}>
+          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-primary"
             type="button"
-            disabled={!built().body || busy() !== ""}
-            onClick={() => void install()}
+            busy={installing.busy()}
+            busyLabel="Installing…"
+            disabled={!built().body || reading.busy()}
+            onClick={() => void installing.run()}
           >
-            <Icon icon="plus" size={14} /> {busy() === "install" ? "Installing…" : "Install"}
-          </button>
+            <Icon icon="plus" size={14} /> Install
+          </BusyButton>
         </>
       }
     >
@@ -313,14 +312,16 @@ function InstallDialog(props: {
           </Select>
         </Field>
         <div class="modal-actions">
-          <button
+          <BusyButton
             class="btn btn-ghost btn-sm"
             type="button"
-            disabled={!fetchBody().body || busy() !== ""}
-            onClick={() => void doFetch()}
+            busy={reading.busy()}
+            busyLabel="Reading…"
+            disabled={!fetchBody().body || installing.busy()}
+            onClick={() => void reading.run()}
           >
-            <Icon icon="search" size={14} /> {busy() === "fetch" ? "Reading…" : "Read and review"}
-          </button>
+            <Icon icon="search" size={14} /> Read and review
+          </BusyButton>
         </div>
         <p class="f-help">Reading stores nothing; nothing is installed until you approve it below.</p>
       </ModalSection>

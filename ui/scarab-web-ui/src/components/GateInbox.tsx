@@ -34,6 +34,7 @@ import {
   type Segment,
 } from "../gates";
 import { absTime, relTime } from "../fmt";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Pill from "./Pill";
 
@@ -78,16 +79,18 @@ export function GateKindChip(props: { kind: string }) {
   );
 }
 
-function ErrorRow(props: { what: string; message: string; retry: () => void }) {
+function ErrorRow(props: { what: string; message: string; retry: () => Promise<unknown> }) {
+  const retry = useAction(() => props.retry());
   return (
     <div class="gi-err" role="alert">
       <Icon icon="circle-alert" size={16} />
       <span class="msg">
         Could not load {props.what}. <span class="mono">{props.message}</span>
       </span>
-      <button class="btn btn-sm btn-ghost" onClick={() => props.retry()}>
+      <BusyButton class="btn btn-sm btn-ghost" busy={retry.busy()} busyLabel="Retrying…" onClick={() => void retry.run()}>
         Retry
-      </button>
+      </BusyButton>
+      <Show when={retry.failure()}>{(msg) => <span class="msg mono">{msg()}</span>}</Show>
     </div>
   );
 }

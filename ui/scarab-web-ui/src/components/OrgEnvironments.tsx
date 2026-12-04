@@ -35,6 +35,7 @@ import {
   toPutBody,
 } from "../org-environments";
 import { relTime, absTime } from "../fmt";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Input } from "./Field";
@@ -185,8 +186,6 @@ function CreateDialog(props: {
   const [name, setName] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [description, setDescription] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
 
   const nameProblem = () => {
     const n = name();
@@ -195,20 +194,13 @@ function CreateDialog(props: {
   };
   const displayProblem = () => displayNameError(displayName());
 
-  const save = async () => {
+  const create = useAction(async () => {
     const body = toPutBody({ displayName: displayName(), description: description() }).body;
-    if (nameProblem() || displayProblem() || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await putOrgEnvironment(props.org, name(), body);
-      props.onCreated(name());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not create the environment.");
-    } finally {
-      setSaving(false);
-    }
-  };
+    await putOrgEnvironment(props.org, name(), body);
+    props.onCreated(name());
+  });
+  const saving = create.busy;
+  const error = create.failure;
 
   return (
     <Modal
@@ -229,14 +221,16 @@ function CreateDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-primary"
             type="button"
-            disabled={!!nameProblem() || !!displayProblem() || saving()}
-            onClick={save}
+            busy={saving()}
+            busyLabel="Creating environment…"
+            disabled={!!nameProblem() || !!displayProblem()}
+            onClick={() => void create.run()}
           >
-            {saving() ? "Creating…" : "Create environment"}
-          </button>
+            Create environment
+          </BusyButton>
         </>
       }
     >

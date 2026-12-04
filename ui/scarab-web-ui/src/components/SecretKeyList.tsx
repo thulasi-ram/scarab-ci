@@ -44,6 +44,7 @@ import {
   statusAt,
   type SecretKeyRow,
 } from "../secret-keys";
+import BusyButton, { useBusy } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Checkbox, Field, Input } from "./Field";
@@ -53,24 +54,27 @@ import SecretMatchDialog from "./SecretMatchDialog";
 
 type Cell = { key: string; column: string };
 
-/** A write in flight: its busy flag, its error, and a runner that sets both. */
-function useWrite(onDone: () => void) {
-  const [busy, setBusy] = createSignal(false);
+/** Writes in flight, each under a key (the button that started it): which
+ *  are running, the last error, and a runner. A write stays running until
+ *  `onDone` has settled, so its button stops once the list shows the change. */
+function useWrite(onDone: () => unknown) {
+  const writes = useBusy();
   const [error, setError] = createSignal<string | null>(null);
-  const run = async (op: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await op();
-      onDone();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not apply the change.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, error, run };
+  const run = (key: string, op: () => Promise<void>) =>
+    writes.run(key, async () => {
+      setError(null);
+      try {
+        await op();
+        await onDone();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not apply the change.");
+      }
+    });
+  return { busy: writes.any, running: writes.busy, error, run };
 }
+
+/** A cell's key for a write that acts on it. */
+const cellKey = (cell: Cell) => `${cell.key}\u0000${cell.column}`;
 
 /** Add or remove one name in a set held by a signal. */
 const toggleIn = (set: ReadonlySet<string>, name: string) => {
@@ -123,7 +127,9 @@ export default function SecretKeyList(props: {
     setSilenceFor(cell.key);
     const repo = props.repo;
     if (!repo) return;
-    void silence.run(() => setSecretCellSilenced(props.org, repo, cell.column, cell.key, on));
+    void silence.run(cellKey(cell), () =>
+      setSecretCellSilenced(props.org, repo, cell.column, cell.key, on),
+    );
   };
 
   // A match from "Check a leaked value": open its key, unfold its Environment
@@ -172,27 +178,29 @@ export default function SecretKeyList(props: {
             </button>
           </Show>
           <Show when={s() === "unset" && !isOrg()}>
-            <button
+            <BusyButton
               class="btn btn-ghost btn-sm"
               type="button"
               title="Mark this gap as meant to be there. Advisory: it changes nothing a Run gets."
               aria-label={`Mark ${at()} as unset on purpose`}
-              disabled={silence.busy()}
+              busy={silence.running(cellKey(cell()))}
+              busyLabel="marking…"
               onClick={() => toggleSilenced(cell(), true)}
             >
               unset on purpose
-            </button>
+            </BusyButton>
           </Show>
           <Show when={s() === "silenced" && !isOrg()}>
-            <button
+            <BusyButton
               class="btn btn-ghost btn-sm"
               type="button"
               aria-label={`Unmark ${at()} as unset on purpose`}
-              disabled={silence.busy()}
+              busy={silence.running(cellKey(cell()))}
+              busyLabel="unmarking…"
               onClick={() => toggleSilenced(cell(), false)}
             >
               unmark
-            </button>
+            </BusyButton>
           </Show>
         </span>
       </li>
@@ -434,12 +442,12 @@ function CellEditor(props: {
   const scope = () => columnScope(props.org, props.repo, props.cell.column);
 
   const save = () =>
-    write.run(() => putSecret({ ...scope(), name: props.cell.key, value: value() }));
-  const clear = () => write.run(() => deleteSecret(scope(), props.cell.key));
+    write.run("save", () => putSecret({ ...scope(), name: props.cell.key, value: value() }));
+  const clear = () => write.run("clear", () => deleteSecret(scope(), props.cell.key));
   const toggleSilenced = () => {
     const repo = props.repo;
     if (!repo) return;
-    return write.run(() =>
+    return write.run("silence", () =>
       setSecretCellSilenced(
         props.org,
         repo,
@@ -468,23 +476,31 @@ function CellEditor(props: {
             <ModalMessage>{write.error()}</ModalMessage>
           </Show>
           <Show when={status() === "set"}>
-            <button class="btn btn-danger" type="button" disabled={write.busy()} onClick={clear}>
+            <BusyButton
+              class="btn btn-danger"
+              type="button"
+              busy={write.running("clear")}
+              busyLabel="Clearing…"
+              disabled={write.busy() && !write.running("clear")}
+              onClick={() => void clear()}
+            >
               Clear here
-            </button>
+            </BusyButton>
             <span class="sp" />
           </Show>
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={write.busy()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-primary"
             type="button"
-            disabled={write.busy() || !value()}
-            onClick={save}
+            busy={write.running("save")}
+            busyLabel={status() === "set" ? "Replacing…" : "Setting…"}
+            disabled={(write.busy() && !write.running("save")) || !value()}
+            onClick={() => void save()}
           >
-            <Icon icon="key-round" size={14} />{" "}
-            {write.busy() ? "Saving…" : status() === "set" ? "Replace" : "Set here"}
-          </button>
+            <Icon icon="key-round" size={14} /> {status() === "set" ? "Replace" : "Set here"}
+          </BusyButton>
         </>
       }
     >
@@ -543,7 +559,7 @@ function ClearDialog(props: {
     props.onClose();
   });
   const clear = () =>
-    write.run(() =>
+    write.run("clear", () =>
       deleteSecret(columnScope(props.org, props.repo, props.cell.column), props.cell.key),
     );
   return (
@@ -567,9 +583,15 @@ function ClearDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={write.busy()}>
             Cancel
           </button>
-          <button class="btn btn-danger" type="button" disabled={write.busy()} onClick={clear}>
-            {write.busy() ? "Clearing…" : "Clear here"}
-          </button>
+          <BusyButton
+            class="btn btn-danger"
+            type="button"
+            busy={write.running("clear")}
+            busyLabel="Clearing…"
+            onClick={() => void clear()}
+          >
+            Clear here
+          </BusyButton>
         </>
       }
     >

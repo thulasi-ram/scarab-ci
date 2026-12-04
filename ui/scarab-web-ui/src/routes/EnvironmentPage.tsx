@@ -69,6 +69,7 @@ import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { absTime, relTime } from "../fmt";
 import PrincipalSearch from "../components/PrincipalSearch";
 import FormSection from "../components/FormSection";
+import BusyButton, { useAction, useBusy } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import ConfirmDestructive from "../components/ConfirmDestructive";
 import Modal, { ModalMessage } from "../components/Modal";
@@ -328,8 +329,7 @@ function EditForm(props: {
   const [gate, setGate] = createSignal<ApprovalGateForm>(initial.gate);
   const [allProjects, setAllProjects] = createSignal(initial.allProjects);
   const [patterns, setPatterns] = createSignal(initial.patterns);
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
+  const [problem, setProblem] = createSignal<string | null>(null);
   const setRule = (patch: Partial<RulesForm>) => setBaseline((b) => ({ ...b, ...patch }));
   const setGateField = (patch: Partial<ApprovalGateForm>) => setGate((g) => ({ ...g, ...patch }));
   const hasApprovers = () => formHasApprovers(baseline());
@@ -349,31 +349,30 @@ function EditForm(props: {
     on([displayName, description, baseline, gate, allProjects, patterns], () => props.onEdited(), { defer: true }),
   );
 
-  const save = async () => {
-    const writes = plan().writes;
-    if (!writes || writes.length === 0 || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const problem = await runSave(writes, {
-        // Re-read first: the details write would recreate an
-        // Environment another admin deleted since this page loaded.
-        stillThere: async () => (await getOrgEnvironment(props.org, props.env.name)) !== null,
-        send: (w) =>
-          w.part === "details"
-            ? putOrgEnvironment(props.org, props.env.name, w.body)
-            : w.part === "baseline"
-              ? putEnvironmentProtection(props.org, props.env.name, w.body)
-              : putEnvironmentEligibility(props.org, props.env.name, w.body),
-      });
-      if (problem !== null) {
-        setError(problem);
-        return;
-      }
-      props.onSaved();
-    } finally {
-      setSaving(false);
+  const saveAction = useAction(async (writes: NonNullable<ReturnType<typeof plan>["writes"]>) => {
+    setProblem(null);
+    const refusal = await runSave(writes, {
+      // Re-read first: the details write would recreate an
+      // Environment another admin deleted since this page loaded.
+      stillThere: async () => (await getOrgEnvironment(props.org, props.env.name)) !== null,
+      send: (w) =>
+        w.part === "details"
+          ? putOrgEnvironment(props.org, props.env.name, w.body)
+          : w.part === "baseline"
+            ? putEnvironmentProtection(props.org, props.env.name, w.body)
+            : putEnvironmentEligibility(props.org, props.env.name, w.body),
+    });
+    if (refusal !== null) {
+      setProblem(refusal);
+      return;
     }
+    props.onSaved();
+  });
+  const saving = saveAction.busy;
+  const error = () => problem() ?? saveAction.failure();
+  const save = () => {
+    const writes = plan().writes;
+    if (writes && writes.length > 0) void saveAction.run(writes);
   };
 
   return (
@@ -597,9 +596,15 @@ function EditForm(props: {
             <p class="error">{error()}</p>
           </Show>
           <div class="modal-actions">
-            <button class="btn btn-primary" disabled={!!plan().error || !pending() || saving()} onClick={save}>
-              {saving() ? "Saving…" : "Save"}
-            </button>
+            <BusyButton
+              class="btn btn-primary"
+              busy={saving()}
+              busyLabel="Saving…"
+              disabled={!!plan().error || !pending()}
+              onClick={save}
+            >
+              Save
+            </BusyButton>
             <button class="btn btn-ghost" disabled={!pending() || saving()} onClick={props.onDiscard}>
               Discard changes
             </button>
@@ -621,6 +626,8 @@ function TypedConfirm(props: {
   purpose: string;
   /** What the confirming button says. */
   confirm: string;
+  /** What it says while it runs. */
+  confirming: string;
   run: () => Promise<void>;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -635,6 +642,7 @@ function TypedConfirm(props: {
           purpose={props.purpose}
           name={props.name}
           confirmLabel={props.confirm}
+          busyLabel={props.confirming}
           onConfirm={props.run}
           onClose={() => setOpen(false)}
         />
@@ -651,7 +659,6 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const [project, setProject] = createSignal("");
   const [rows, setRows] = createSignal<ImageGrantRow[]>([blank()]);
   const [permitOverlay, setPermitOverlay] = createSignal(false);
-  const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const built = () => toGrantBody(rows(), permitOverlay());
   const problem = () => (project().trim() ? (built().error ?? null) : "Name a project.");
@@ -659,7 +666,8 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
 
   /** Load a project's current grant into the form, to change it. */
-  const load = async (name: string) => {
+  const loading = useBusy();
+  const load = (name: string) => void loading.run(name, async () => {
     setError(null);
     try {
       const grant = (await listEnvironmentProjects(props.org, props.env)).find(
@@ -679,21 +687,21 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
     } catch (e) {
       setError(e instanceof Error ? e.message : `Could not load ${name}'s grant.`);
     }
-  };
+  });
 
-  const save = async () => {
-    const body = built().body;
-    if (!body || problem() || saving()) return;
-    setSaving(true);
+  const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
     setError(null);
     try {
       await putPrivilegeGrant(props.org, props.env, project().trim(), body);
       props.onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save the grant.");
-    } finally {
-      setSaving(false);
     }
+  });
+  const saving = saveAction.busy;
+  const save = () => {
+    const body = built().body;
+    if (body && !problem()) void saveAction.run(body);
   };
 
   return (
@@ -704,9 +712,14 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
         epoch={props.epoch}
         actions={(p) => (
           <>
-            <button class="btn btn-ghost btn-sm" onClick={() => load(p.project)}>
+            <BusyButton
+              class="btn btn-ghost btn-sm"
+              busy={loading.busy(p.project)}
+              busyLabel="loading…"
+              onClick={() => load(p.project)}
+            >
               {p.hasGrant ? "edit grant" : "grant"}
-            </button>
+            </BusyButton>
             <Show when={p.hasGrant}>
               <TypedConfirm
                 name={p.project}
@@ -714,6 +727,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
                 title={`Withdraw ${p.project}'s privilege grant on ${props.env}?`}
                 purpose={`${p.project}'s steps here can no longer use the privileges it gave.`}
                 confirm="Withdraw grant"
+                confirming="Withdrawing grant…"
                 run={async () => {
                   await deletePrivilegeGrant(props.org, props.env, p.project);
                   props.onChanged();
@@ -798,9 +812,15 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
             <p class="error">{error()}</p>
           </Show>
           <div class="modal-actions">
-            <button class="btn btn-primary btn-sm" disabled={!!problem() || saving()} onClick={save}>
-              {saving() ? "Saving…" : "Save grant"}
-            </button>
+            <BusyButton
+              class="btn btn-primary btn-sm"
+              busy={saving()}
+              busyLabel="Saving grant…"
+              disabled={!!problem()}
+              onClick={save}
+            >
+              Save grant
+            </BusyButton>
           </div>
         </div>
       </div>
@@ -850,6 +870,7 @@ function DeleteSection(props: { org: string; name: string }) {
               purpose={purpose()}
               name={props.name}
               confirmLabel={blockers() ? cascadeDeleteLabel(blockers()!) : "Delete environment"}
+              busyLabel="Deleting…"
               onConfirm={run}
               onClose={close}
             >
@@ -882,24 +903,18 @@ function DuplicateDialog(props: { org: string; env: OrgEnvironment; onClose: () 
   );
   const [name, setName] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<DuplicateEnvironmentResult | null>(null);
   const built = () => toDuplicateBody(name(), displayName(), taken() ?? []);
   const defaultShown = () => `${shownName(props.env)} (copy)`;
 
-  const save = async () => {
+  const duplicate = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
+    setResult(await duplicateOrgEnvironment(props.org, props.env.name, body));
+  });
+  const saving = duplicate.busy;
+  const error = duplicate.failure;
+  const save = () => {
     const body = built().body;
-    if (!body || saving()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      setResult(await duplicateOrgEnvironment(props.org, props.env.name, body));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not duplicate the environment.");
-    } finally {
-      setSaving(false);
-    }
+    if (body) void duplicate.run(body);
   };
 
   return (
@@ -924,9 +939,16 @@ function DuplicateDialog(props: { org: string; env: OrgEnvironment; onClose: () 
               <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
                 Cancel
               </button>
-              <button class="btn btn-primary" type="button" disabled={!!built().error || saving()} onClick={save}>
-                {saving() ? "Duplicating…" : "Duplicate"}
-              </button>
+              <BusyButton
+                class="btn btn-primary"
+                type="button"
+                busy={saving()}
+                busyLabel="Duplicating…"
+                disabled={!!built().error}
+                onClick={save}
+              >
+                Duplicate
+              </BusyButton>
             </>
           }
         >

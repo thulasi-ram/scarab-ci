@@ -51,6 +51,7 @@ import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import Chips from "../components/Chips";
 import FetchedAt from "../components/FetchedAt";
+import BusyButton, { useAction, useBusy } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import InstallLibraryDialog from "../components/LibraryInstall";
 import Modal, { ModalMessage } from "../components/Modal";
@@ -165,14 +166,17 @@ function Installation(props: {
   const [removing, setRemoving] = createSignal(false);
 
   const yanks = () => yanksOfLibrary(props.libs.yanks, l());
-  const unyank = async (hash: string) => {
-    try {
-      await unyankLibrary(props.org, hash);
-      props.onDone(`Version ${shortHash(hash)} can run again.`);
-    } catch (e) {
-      props.onError(e instanceof Error ? e.message : "Could not lift the yank.");
-    }
-  };
+  // One request per version; the other versions' buttons stay usable.
+  const unyanking = useBusy();
+  const unyank = (hash: string) =>
+    void unyanking.run(hash, async () => {
+      try {
+        await unyankLibrary(props.org, hash);
+        props.onDone(`Version ${shortHash(hash)} can run again.`);
+      } catch (e) {
+        props.onError(e instanceof Error ? e.message : "Could not lift the yank.");
+      }
+    });
 
   return (
     <>
@@ -367,9 +371,14 @@ function Installation(props: {
                         {relTime(y.yanked_at)}
                       </td>
                       <td class="acts">
-                        <button class="btn btn-ghost btn-sm" onClick={() => void unyank(y.content_hash)}>
+                        <BusyButton
+                          class="btn btn-ghost btn-sm"
+                          busy={unyanking.busy(y.content_hash)}
+                          busyLabel="Lifting yank…"
+                          onClick={() => unyank(y.content_hash)}
+                        >
                           Lift yank
-                        </button>
+                        </BusyButton>
                       </td>
                     </tr>
                   )}
@@ -418,6 +427,7 @@ function Installation(props: {
           purpose="Pipelines that invoke it stop compiling until it is installed again."
           name={libraryId(l())}
           confirmLabel="Remove library"
+          busyLabel="Removing library…"
           onConfirm={async () => {
             await removeLibrary(props.org, l());
             props.onRemoved();
@@ -434,6 +444,7 @@ function Installation(props: {
             title={`Trust this source with ${grantLabel(grant())}?`}
             purpose={<span class="mono">{trustKey(l().source)}</span>}
             confirmLabel="Trust source"
+            busyLabel="Trusting source…"
             onConfirm={async () => {
               await trustLibrarySource(props.org, trustKey(l().source), grant());
               props.onDone(`${trustKey(l().source)} is trusted with ${grantLabel(grant())}.`);
@@ -481,6 +492,7 @@ function Installation(props: {
             title="Stop trusting this source?"
             purpose={<span class="mono">{trustKey(l().source)}</span>}
             confirmLabel="Stop trusting"
+            busyLabel="Stopping trust…"
             danger
             onConfirm={async () => {
               await untrustLibrarySource(props.org, trustKey(l().source), grant());
@@ -532,16 +544,14 @@ function YankDialog(props: {
   const [impact] = createResource(() => yankImpact(props.org, l().content_hash));
   const [reason, setReason] = createSignal("");
   const [cancel, setCancel] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [reasonError, setReasonError] = createSignal<string | null>(null);
   const runs = () => impact()?.runs ?? [];
 
-  const submit = async () => {
+  const yanking = useAction(async () => {
     const problem = yankReasonError(reason());
     setReasonError(problem);
     if (problem) return;
-    setBusy(true);
     setError(null);
     try {
       const y = await yankLibrary(props.org, l().content_hash, reason().trim(), cancel() && runs().length > 0);
@@ -552,10 +562,9 @@ function YankDialog(props: {
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not yank the version.");
-    } finally {
-      setBusy(false);
     }
-  };
+  });
+  const busy = yanking.busy;
 
   return (
     <Modal
@@ -578,14 +587,16 @@ function YankDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-danger"
             type="button"
-            disabled={busy() || reason().trim() === ""}
-            onClick={() => void submit()}
+            busy={busy()}
+            busyLabel="Yanking…"
+            disabled={reason().trim() === ""}
+            onClick={() => void yanking.run()}
           >
-            <Icon icon="ban" size={14} /> {busy() ? "Yanking…" : yankButtonLabel(cancel(), runs().length)}
-          </button>
+            <Icon icon="ban" size={14} /> {yankButtonLabel(cancel(), runs().length)}
+          </BusyButton>
         </>
       }
     >

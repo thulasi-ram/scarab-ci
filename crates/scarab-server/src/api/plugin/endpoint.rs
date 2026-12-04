@@ -41,7 +41,7 @@ pub(super) fn refused(
     code: &'static str,
     message: impl Into<String>,
 ) -> Response {
-    ApiError::Ceremony {
+    ApiError::Coded {
         status,
         code,
         message: message.into(),
