@@ -22,6 +22,7 @@
 mod admit;
 mod advance;
 mod cancel;
+mod gate_wait;
 mod gates;
 mod launch;
 mod rerun;
@@ -31,6 +32,9 @@ mod steps;
 mod teardown;
 
 pub use self::cancel::cancel_run_request;
+pub use self::gate_wait::{
+    current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
+};
 pub use self::gates::{
     environment_approval_met, gate_approvers, gate_released_at, note_plugin_gate,
     record_gate_approval, reject_gate, release_gate, releases_plugin_gate, resolve_plugin_gate,

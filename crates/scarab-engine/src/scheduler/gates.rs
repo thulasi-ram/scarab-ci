@@ -327,7 +327,7 @@ async fn reopen_if_runnable(db: &dyn Db, clock: &dyn Clock, run: &RunId) -> Resu
 
 /// Is gate `gate` **reached** — has every one of its needs Succeeded, or
 /// ended an allowed failure?
-fn gate_reached(gate: &StepRun, steps: &[StepRun]) -> bool {
+pub(super) fn gate_reached(gate: &StepRun, steps: &[StepRun]) -> bool {
     gate.needs
         .iter()
         .all(|n| steps.iter().any(|s| &s.step == n && s.meets_needs()))
@@ -702,7 +702,7 @@ pub(super) fn open_gate_attempt(step: &StepRun) -> Option<&Attempt> {
 /// upstream, or of the gate, while it waited), or a Rerun named it in its
 /// invalidation set — which also covers a gate that was reached but had no
 /// Attempt yet, so neither of the other two was written for it.
-fn is_gate_rearm(kind: &EventPayload, step: &StepId) -> bool {
+pub(super) fn is_gate_rearm(kind: &EventPayload, step: &StepId) -> bool {
     match kind {
         EventPayload::StepTransitioned {
             step: s,
