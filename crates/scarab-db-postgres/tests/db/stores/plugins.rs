@@ -48,6 +48,7 @@ fn manifest() -> PluginManifest {
         gates: Default::default(),
         extensions: Vec::new(),
         ui: Vec::new(),
+        links: Default::default(),
     }
 }
 
@@ -965,3 +966,70 @@ async fn the_0121_revert_refuses_while_a_plugin_declares_ui() {
 }
 
 const REVERT_0121: &str = include_str!("../../../rollback/0121_revert.sql");
+
+/// The 0122 revert refuses while an installation's manifest has `links` (a
+/// server before it could not read it), then drops the bindings table once
+/// none does, and runs twice.
+#[tokio::test]
+async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let mut linked = installation("acme", "rollouts", "0000000001");
+    linked
+        .manifest
+        .capabilities
+        .push(PluginCapability::ContributeUi);
+    linked.manifest.ui = vec![scarab_plugin::PluginUiContribution {
+        point: scarab_plugin::UiExtensionPoint::StepPanel,
+        tier: scarab_plugin::PluginUiTrustTier::Framed,
+        entry: "step.html".into(),
+        height: 300,
+    }];
+    linked.manifest.links.insert(
+        "dashboard".into(),
+        scarab_plugin::LinkSlot {
+            description: "The rollout".into(),
+            prefill_from_connection: None,
+        },
+    );
+    db.install(&linked).await.unwrap();
+    let table = || {
+        let pool = tdb.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT to_regclass('plugin_link_bindings')::text",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let mut conn = tdb.pool.acquire().await.unwrap();
+    let err = sqlx::raw_sql(REVERT_0122)
+        .execute(&mut *conn)
+        .await
+        .expect_err("the revert must refuse while a plugin declares links");
+    assert!(
+        err.to_string()
+            .contains("uninstall it before reverting 0122"),
+        "{err}"
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    assert!(table().await.is_some());
+
+    sqlx::query("UPDATE plugin_installations SET manifest = manifest - 'links'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(REVERT_0122).execute(&tdb.pool).await.unwrap();
+    sqlx::raw_sql(REVERT_0122)
+        .execute(&tdb.pool)
+        .await
+        .expect("the revert runs twice");
+    assert_eq!(table().await, None);
+    tdb.cleanup().await;
+}
+
+const REVERT_0122: &str = include_str!("../../../rollback/0122_revert.sql");

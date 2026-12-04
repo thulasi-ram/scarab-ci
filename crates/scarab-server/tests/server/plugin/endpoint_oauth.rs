@@ -147,6 +147,7 @@ fn manifest() -> PluginManifest {
         }))
         .unwrap()],
         ui: Vec::new(),
+        links: Default::default(),
     }
 }
 

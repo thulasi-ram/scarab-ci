@@ -1,11 +1,12 @@
 //! The persistence port for PluginInstallations, their PluginConnections and
-//! the broker journal (ADR-0072 §5, §10).
+//! link bindings, and the broker journal (ADR-0072 §5, §10).
 
 use async_trait::async_trait;
 
 use crate::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, InstallationState,
-    PluginConnection, PluginInstallation, PluginManifest, PluginStorage, RuntimeStatus,
+    PluginConnection, PluginInstallation, PluginLinkBinding, PluginManifest, PluginStorage,
+    RuntimeStatus,
 };
 
 /// A list read's page size when none is asked for, and the most one page
@@ -174,8 +175,9 @@ pub trait PluginStore: Send + Sync {
     /// its manifest is still `expected_manifest_sha256`**, the one the caller
     /// read and judged the upgrade against ([`PluginStoreError::Changed`]
     /// otherwise; nothing is written). In one transaction: the version it
-    /// replaces is recorded ([`Self::installation_versions`]); config keys
-    /// and connection slots the new manifest does not declare are dropped;
+    /// replaces is recorded ([`Self::installation_versions`]); config keys,
+    /// connection slots and link bindings the new manifest does not declare
+    /// are dropped;
     /// the state version is bumped and the runtime record reset to `pending`
     /// with no probe, so the runtime proves isolation again before the new
     /// image starts and a status decided for the old one never lands.
@@ -212,8 +214,8 @@ pub trait PluginStore: Send + Sync {
         probe_passed_at: Option<i64>,
     ) -> Result<bool, PluginStoreError>;
 
-    /// Uninstall: remove the installation and its PluginConnections, and
-    /// retire its name in the Org for good — atomically.
+    /// Uninstall: remove the installation, its PluginConnections and its
+    /// link bindings, and retire its name in the Org for good — atomically.
     /// Returns what it removed; `None` if there was no such installation.
     async fn uninstall(
         &self,
@@ -255,6 +257,26 @@ pub trait PluginStore: Send + Sync {
         installation_id: &str,
         slot: &str,
     ) -> Result<Option<PluginConnection>, PluginStoreError>;
+
+    /// Bind (or re-bind) a link slot to its base URL, replacing the slot's
+    /// previous binding. [`PluginStoreError::NotFound`] if the installation
+    /// is gone; nothing is stored then. Whether the manifest declares the
+    /// slot is the caller's check.
+    async fn put_link_binding(&self, binding: &PluginLinkBinding) -> Result<(), PluginStoreError>;
+
+    /// The installation's link bindings, by slot.
+    async fn link_bindings(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<PluginLinkBinding>, PluginStoreError>;
+
+    /// Clear a link slot's binding. Returns the removed binding; `None` if
+    /// it was not bound.
+    async fn delete_link_binding(
+        &self,
+        installation_id: &str,
+        slot: &str,
+    ) -> Result<Option<PluginLinkBinding>, PluginStoreError>;
 
     /// Append broker journal entries (ADR-0072 §5), in order.
     async fn append_broker_journal(

@@ -31,6 +31,7 @@ mod connection;
 mod delegation;
 mod extension;
 mod frame;
+mod link;
 mod storage;
 mod store;
 mod ui;
@@ -64,6 +65,8 @@ pub use frame::{
     PluginFrameSession, PluginFrameSessionStore, FRAME_SESSION_IDLE_MS,
     FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
+
+pub use link::{LinkSlot, PluginLinkBinding, MAX_LINK_DESCRIPTION_CHARS, MAX_LINK_SLOTS};
 
 pub use storage::{
     storage_owner, validate_storage_claim, validate_storage_mount_path, PluginStorage,
@@ -331,6 +334,13 @@ pub struct PluginManifest {
     /// change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ui: Vec<PluginUiContribution>,
+    /// The places its UI pages may link to, by slot name ([`LinkSlot`]):
+    /// an org admin binds each to a base URL, and a page asks to open a
+    /// slot and a path under it. Declared only with `contribute_ui`. Absent
+    /// from a manifest that has none, so the SHA-256 of a manifest approved
+    /// before link slots existed does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, LinkSlot>,
 }
 
 impl PluginManifest {
@@ -448,6 +458,13 @@ impl PluginManifest {
             _ => {}
         }
         ui::validate_contributions(&self.ui)?;
+        // A link opens from a page: without one there is nothing to open it.
+        if !self.links.is_empty() && !self.has(PluginCapability::ContributeUi) {
+            return invalid("`links` need the `contribute_ui` capability".into());
+        }
+        let connection_slots: Vec<&str> =
+            self.connections.iter().map(|c| c.name.as_str()).collect();
+        link::validate_links(&self.links, &connection_slots)?;
         if self.gates.len() > MAX_GATE_DEFINITIONS {
             return invalid(format!(
                 "at most {MAX_GATE_DEFINITIONS} gate definitions, got {}",
@@ -1017,7 +1034,7 @@ pub fn installation_id_of_service_account(service_account: &str) -> Option<&str>
         .filter(|id| is_installation_id(id))
 }
 
-fn is_dns1123_label(s: &str) -> bool {
+pub(crate) fn is_dns1123_label(s: &str) -> bool {
     let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     !s.is_empty()
         && s.len() <= MAX_INSTALLATION_NAME_CHARS
@@ -1134,6 +1151,7 @@ mod tests {
             gates: BTreeMap::new(),
             extensions: Vec::new(),
             ui: Vec::new(),
+            links: Default::default(),
         }
     }
 

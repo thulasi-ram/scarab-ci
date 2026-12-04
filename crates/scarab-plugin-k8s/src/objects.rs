@@ -868,6 +868,7 @@ mod tests {
                 gates: Default::default(),
                 extensions: Vec::new(),
                 ui: Vec::new(),
+                links: Default::default(),
             },
             manifest_sha256: "f".repeat(64),
             source: None,

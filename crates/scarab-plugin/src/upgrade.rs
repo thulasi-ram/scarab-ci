@@ -14,7 +14,8 @@
 //! as added), or it stops naming the image repository it named, or names
 //! another. Removing anything
 //! and adding a config key are not wider: a config value is set by the
-//! admin, never by the plugin. The server decides this from the two
+//! admin, never by the plugin. Neither is adding or changing a link slot: it
+//! opens nothing until an admin binds it to a base URL. The server decides this from the two
 //! manifests it holds, never from what a client says.
 
 use crate::{image_repository, PluginCapability, PluginInstallation, PluginManifest};
@@ -71,6 +72,13 @@ pub struct ManifestDiff {
     /// UI contributions by point (`step_panel`), each compared whole: one
     /// whose entry, tier or height changed is in both `removed` and `added`.
     pub ui: SetDiff<String>,
+    /// Link slot names. Neither group widens: a slot opens nothing until an
+    /// org admin binds it. A slot in `removed` loses its binding when the
+    /// upgrade applies.
+    pub links: SetDiff<String>,
+    /// Link slots in both manifests whose description or
+    /// `prefill_from_connection` changed: kept, with their binding.
+    pub links_changed: Vec<String>,
 }
 
 impl ManifestDiff {
@@ -173,6 +181,13 @@ impl ManifestDiff {
                 removed: points(ui.removed),
                 unchanged: points(ui.unchanged),
             },
+            links: SetDiff::of(&link_names(old), &link_names(new)),
+            links_changed: old
+                .links
+                .iter()
+                .filter(|(name, slot)| new.links.get(*name).is_some_and(|n| n != *slot))
+                .map(|(name, _)| name.clone())
+                .collect(),
         }
     }
 
@@ -232,6 +247,11 @@ impl ManifestDiff {
     pub fn widens(&self) -> bool {
         !self.widenings().is_empty()
     }
+}
+
+/// A manifest's link slot names, in name order.
+fn link_names(m: &PluginManifest) -> Vec<String> {
+    m.links.keys().cloned().collect()
 }
 
 /// An endpoint operation as one comparable value: its JSON with `may`
@@ -294,6 +314,7 @@ mod tests {
             )]),
             extensions: Vec::new(),
             ui: Vec::new(),
+            links: Default::default(),
         }
     }
 
@@ -404,6 +425,30 @@ mod tests {
         let d = ManifestDiff::between(&old, &manifest());
         assert_eq!(d.image.added, vec!["ghcr.io/acme/argocd".to_string()]);
         assert!(!d.widens());
+    }
+
+    /// Link slots are named in the diff and never widen: a new slot opens
+    /// nothing until an admin binds it. A slot whose description changed is
+    /// kept, and said so.
+    #[test]
+    fn link_slots_are_named_and_never_widen() {
+        let slot = |d: &str| crate::LinkSlot {
+            description: d.into(),
+            prefill_from_connection: None,
+        };
+        let mut old = manifest();
+        old.links.insert("dashboard".into(), slot("The app"));
+        old.links.insert("docs".into(), slot("Runbook"));
+        let mut new = manifest();
+        new.links
+            .insert("dashboard".into(), slot("The app in Argo CD"));
+        new.links.insert("logs".into(), slot("Logs"));
+        let d = ManifestDiff::between(&old, &new);
+        assert_eq!(d.links.added, vec!["logs".to_string()]);
+        assert_eq!(d.links.removed, vec!["docs".to_string()]);
+        assert_eq!(d.links.unchanged, vec!["dashboard".to_string()]);
+        assert_eq!(d.links_changed, vec!["dashboard".to_string()]);
+        assert!(!d.widens(), "{:?}", d.widenings());
     }
 
     fn step_panel(height: u16) -> crate::PluginUiContribution {

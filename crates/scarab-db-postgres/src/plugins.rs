@@ -12,6 +12,11 @@
 //!
 //! [`PluginFrameSessionStore`] (migration 0121): one row per frame session,
 //! keyed by the SHA-256 of its token.
+//!
+//! **Link bindings** (migration 0122): one base URL per (installation, link
+//! slot). A bind takes the installation row `FOR UPDATE` first, as a
+//! connection bind does; the rows go with the installation (CASCADE), and
+//! an upgrade deletes those of slots its manifest no longer declares.
 
 use std::collections::BTreeMap;
 
@@ -23,9 +28,10 @@ use scarab_plugin::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalPhase, BrokerJournalRecord,
     DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle,
     InstallationState, PluginConnection, PluginConnectionAuthScheme, PluginFrameSession,
-    PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion, PluginManifest,
-    PluginStorage, PluginStore, PluginStoreError, PluginUninstall, PluginUpgrade, PluginUpgraded,
-    RuntimeStatus, UiExtensionPoint, FRAME_SESSION_IDLE_MS, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion, PluginLinkBinding,
+    PluginManifest, PluginStorage, PluginStore, PluginStoreError, PluginUninstall, PluginUpgrade,
+    PluginUpgraded, RuntimeStatus, UiExtensionPoint, FRAME_SESSION_IDLE_MS, PAGE_DEFAULT_LIMIT,
+    PAGE_MAX_LIMIT,
 };
 
 use crate::PostgresDb;
@@ -130,6 +136,19 @@ fn installation_from_row(
         storage,
         id,
     })
+}
+
+const LINK_BINDING_COLUMNS: &str = "installation_id, slot, base_url, updated_by, updated_at";
+
+/// One `plugin_link_bindings` row back into the domain.
+fn link_binding_from_row(r: &sqlx::postgres::PgRow) -> PluginLinkBinding {
+    PluginLinkBinding {
+        installation_id: r.get("installation_id"),
+        slot: r.get("slot"),
+        base_url: r.get("base_url"),
+        updated_by: r.get("updated_by"),
+        updated_at: r.get("updated_at"),
+    }
 }
 
 const CONNECTION_COLUMNS: &str = "installation_id, slot, base_url, auth_scheme, \
@@ -439,6 +458,16 @@ impl PluginStore for PostgresDb {
         .await
         .map_err(plugin_store_err)?;
         connection_credential_refs.sort();
+        let links: Vec<String> = upgrade.manifest.links.keys().cloned().collect();
+        sqlx::query(
+            "DELETE FROM plugin_link_bindings
+              WHERE installation_id = $1 AND NOT (slot = ANY($2))",
+        )
+        .bind(&current.id)
+        .bind(&links)
+        .execute(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
 
         // A new image is new code: the runtime proves isolation again before
         // it starts (ADR-0072 §9), and the state version moves so a status
@@ -768,6 +797,84 @@ impl PluginStore for PostgresDb {
             .as_ref()
             .map(connection_from_row)
             .transpose()
+    }
+
+    async fn put_link_binding(&self, binding: &PluginLinkBinding) -> Result<(), PluginStoreError> {
+        let b = binding;
+        if b.slot.is_empty()
+            || !(b.base_url.starts_with("http://") || b.base_url.starts_with("https://"))
+        {
+            return Err(PluginStoreError::Invalid(
+                "a plugin link binding needs a slot and an http(s) base URL".into(),
+            ));
+        }
+        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
+        // The installation row first (the module's lock order): an uninstall
+        // or upgrade that holds it wins, and this sees what it left.
+        let installed: Option<String> =
+            sqlx::query_scalar("SELECT id FROM plugin_installations WHERE id = $1 FOR UPDATE")
+                .bind(&b.installation_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(plugin_store_err)?;
+        if installed.is_none() {
+            return Err(PluginStoreError::NotFound);
+        }
+        sqlx::query(
+            "INSERT INTO plugin_link_bindings
+                 (installation_id, slot, base_url, updated_by, updated_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (installation_id, slot) DO UPDATE SET
+                 base_url = EXCLUDED.base_url,
+                 updated_by = EXCLUDED.updated_by,
+                 updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&b.installation_id)
+        .bind(&b.slot)
+        .bind(&b.base_url)
+        .bind(&b.updated_by)
+        .bind(b.updated_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        tx.commit().await.map_err(plugin_store_err)
+    }
+
+    async fn link_bindings(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<PluginLinkBinding>, PluginStoreError> {
+        let sql = format!(
+            "SELECT {LINK_BINDING_COLUMNS} FROM plugin_link_bindings
+              WHERE installation_id = $1 ORDER BY slot"
+        );
+        Ok(sqlx::query(&sql)
+            .bind(installation_id)
+            .fetch_all(self.pool())
+            .await
+            .map_err(plugin_store_err)?
+            .iter()
+            .map(link_binding_from_row)
+            .collect())
+    }
+
+    async fn delete_link_binding(
+        &self,
+        installation_id: &str,
+        slot: &str,
+    ) -> Result<Option<PluginLinkBinding>, PluginStoreError> {
+        let sql = format!(
+            "DELETE FROM plugin_link_bindings WHERE installation_id = $1 AND slot = $2
+             RETURNING {LINK_BINDING_COLUMNS}"
+        );
+        Ok(sqlx::query(&sql)
+            .bind(installation_id)
+            .bind(slot)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(plugin_store_err)?
+            .as_ref()
+            .map(link_binding_from_row))
     }
 
     async fn append_broker_journal(
