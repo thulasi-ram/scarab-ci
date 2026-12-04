@@ -1354,8 +1354,8 @@ async fn file_from(app: &Router, installation: &str, peer: &str, real_ip: &str) 
 }
 
 /// With `SCARAB_CLIENT_IP_HEADER` unset, every request from one peer (a
-/// proxy) shares one address count per installation id, whatever header it
-/// carries; another installation id has its own. With it set to
+/// proxy) shares one address count per installation, whatever header it
+/// carries; another installation has its own. With it set to
 /// `X-Real-IP` and the proxy trusted, the header's last entry is the
 /// address: the entries before it do not split the count, and another
 /// address has its own. A peer outside the trusted ranges (a step Pod)
@@ -1364,7 +1364,8 @@ async fn file_from(app: &Router, installation: &str, peer: &str, real_ip: &str) 
 async fn the_address_limit_counts_the_client_ip_header_only_from_a_trusted_proxy() {
     let Some(w) = world().await else { return };
     let proxy = "10.0.0.7";
-    let per_minute = scarab_server::plugin::frame::FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE;
+    let per_minute =
+        scarab_server::plugin::frame::FRAME_STATIC_ADDRESS_INSTALLATION_REQUESTS_PER_MINUTE;
 
     for i in 0..per_minute {
         let a = file_from(&w.app, &w.prod, proxy, &format!("203.0.113.{}", i % 200)).await;
@@ -1405,6 +1406,34 @@ async fn the_address_limit_counts_the_client_ip_header_only_from_a_trusted_proxy
     let a = file_from(&app, &w.stage, pod, "198.51.100.250").await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     let a = file_from(&app, &w.stage, proxy, "203.0.113.2").await;
+    assert_eq!(a.status, StatusCode::OK);
+    w.plugin_saw();
+    w.cleanup().await;
+}
+
+/// Static requests from one address for ids that name nothing each read
+/// the installation and get the 404 of an unknown id, until the address's
+/// count is spent: then the next is refused before its read, for a real
+/// installation too.
+#[tokio::test]
+async fn rotating_unknown_installation_ids_spend_the_address_count() {
+    let Some(w) = world().await else { return };
+    let per_minute = scarab_server::plugin::frame::FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE;
+    let peer = "192.0.2.10";
+    for n in 0..per_minute {
+        let a = file_from(
+            &w.app,
+            &format!("{:010x}", 0xa0_0000_0000u64 + u64::from(n)),
+            peer,
+            "",
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "{n}");
+    }
+    let a = file_from(&w.app, &w.prod, peer, "").await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another address still loads the page.
+    let a = file_from(&w.app, &w.prod, "192.0.2.11", "").await;
     assert_eq!(a.status, StatusCode::OK);
     w.plugin_saw();
     w.cleanup().await;
@@ -1493,6 +1522,60 @@ async fn a_session_whose_checks_fail_spends_its_own_limit() {
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(a.json()["code"], "plugin_frame_rate_limited");
     assert!(w.plugin_saw().is_empty());
+    w.cleanup().await;
+}
+
+/// A session that passed its checks in the last 10 minutes reserves no
+/// refused token: after junk tokens from its address spend them, it is
+/// still read and served once its kept checks are past their 5 seconds. A
+/// token never checked is refused.
+#[tokio::test]
+async fn a_recently_valid_session_is_served_after_junk_spends_its_address() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    let never_used = w
+        .token_of(
+            &w.ada,
+            json!({ "installation_id": w.prod, "point": "run_panel" }),
+        )
+        .await;
+    let bearer = format!("Bearer {token}");
+    assert_eq!(
+        data_with(&w.app, &w.prod, Some(bearer.as_str()))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    w.clock.advance(60_000);
+    let refused = scarab_server::plugin::frame::FRAME_REFUSED_TOKENS_PER_ADDRESS_PER_MINUTE;
+    for i in 0..refused {
+        let junk = format!("Bearer {}", "B".repeat(42) + &format!("{}", i % 10));
+        let a = data_with(&w.app, &w.prod, Some(junk.as_str())).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{i}");
+    }
+    let a = data_with(&w.app, &w.prod, Some(bearer.as_str())).await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let never = format!("Bearer {never_used}");
+    let a = data_with(&w.app, &w.prod, Some(never.as_str())).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    w.plugin_saw();
+    w.cleanup().await;
+}
+
+/// Junk tokens sent at once read no more sessions than the address's
+/// refused tokens: each reserves one before its read.
+#[tokio::test]
+async fn concurrent_junk_tokens_cannot_read_past_the_refused_budget() {
+    let Some(w) = world().await else { return };
+    let refused = scarab_server::plugin::frame::FRAME_REFUSED_TOKENS_PER_ADDRESS_PER_MINUTE;
+    let junk: Vec<String> = (0..refused + 80)
+        .map(|i| format!("Bearer {}", "C".repeat(40) + &format!("{:03}", i % 1000)))
+        .collect();
+    let answers =
+        futures::future::join_all(junk.iter().map(|j| data_with(&w.app, &w.prod, Some(j)))).await;
+    let count = |status| answers.iter().filter(|a| a.status == status).count();
+    assert_eq!(count(StatusCode::UNAUTHORIZED), refused as usize);
+    assert_eq!(count(StatusCode::TOO_MANY_REQUESTS), 80);
     w.cleanup().await;
 }
 

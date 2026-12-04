@@ -244,7 +244,8 @@ Each server replica counts the requests to the frame routes per minute and at on
 
 | Counted per | Files | Data calls |
 |---|---|---|
-| client address and installation id | 600 a minute, 32 at once | |
+| client address | 3000 a minute, 64 at once | |
+| client address and installation | 600 a minute, 32 at once | |
 | client address, with no token or one not shaped like a frame session token | | 600 a minute |
 | client address, tokens that found no live frame session | | 120 a minute |
 | installation | 1200 a minute, 32 at once | 1200 a minute, 32 at once |
@@ -255,10 +256,14 @@ it never reaches your plugin.
 
 A data call with a live frame session counts against its session and its installation, not its
 client address, so viewers who share an address do not share a data call limit. Once an address
-has sent 120 tokens in a minute that found no live session, its next token that Scarab has not
-checked in the last 5 seconds gets 429 before the session is read. A static file counts against
-its client address and the installation id it names: each installation has its own count for
-each address.
+has sent 120 tokens in a minute that found no live session, its next token gets 429 before the
+session is read, unless the session passed its checks on this server in the last 10 minutes.
+
+A static file counts against its client address before Scarab reads the installation, so one
+address reads at most 3000 installations a minute. Once the installation is read and serves
+files, the request also counts against the address and that installation: each installation has
+its own count for each address. An installation id that names nothing gets 404 and counts
+against the address only.
 
 By default the client address is the address the connection to Scarab comes from. Behind a load
 balancer or ingress that is the proxy's address, so every viewer behind it shares one address

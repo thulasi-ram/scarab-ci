@@ -42,7 +42,7 @@ use crate::base::error::ApiError;
 use crate::base::run_facts::run_scope;
 use crate::plugin::frame::{
     frame_context, frame_shows, passable_content_type, FrameCaching, FrameContextError,
-    RunPluginGates, SessionRefusal, MAX_FRAME_RESPONSE_BYTES, PLUGIN_FRAMES_PATH,
+    RunPluginGates, SessionRefusal, StaticRefusal, MAX_FRAME_RESPONSE_BYTES, PLUGIN_FRAMES_PATH,
 };
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
@@ -447,11 +447,44 @@ fn rate_limited(why: &'static str) -> Response {
     resp
 }
 
+/// Does installation `installation_id` serve its static files now? `Err`
+/// is the answer when it does not: one 404 whatever the reason.
+async fn serves_static_files(st: &PluginState, installation_id: &str) -> Result<(), Response> {
+    // Plugins off, or an id that names nothing: not logged, since anyone
+    // can ask for any id.
+    let Some(plugins) = st.plugins.as_deref() else {
+        return Err(static_not_found());
+    };
+    let installation = match plugins.installation_by_id(installation_id).await {
+        Ok(Some(i)) if !i.manifest.ui.is_empty() => i,
+        Ok(Some(_)) => return Err(no_static_file(installation_id, "the plugin has no pages")),
+        Ok(None) => return Err(static_not_found()),
+        Err(e) => return Err(plugin_store_api_error(e).into_response()),
+    };
+    let shows_anywhere = UiExtensionPoint::ALL
+        .into_iter()
+        .map(|p| installation.ui_page(p))
+        .find(|r| !matches!(r, Err(UiPageUnavailable::NoPage)));
+    match shows_anywhere {
+        None => Err(no_static_file(installation_id, "the plugin shows no page")),
+        Some(Err(UiPageUnavailable::Killed)) => Err(no_static_file(
+            installation_id,
+            "the installation is killed",
+        )),
+        Some(Err(UiPageUnavailable::Held)) => Err(no_static_file(
+            installation_id,
+            "the plugin runtime holds the installation",
+        )),
+        Some(Err(UiPageUnavailable::NoPage)) | Some(Ok(_)) => Ok(()),
+    }
+}
+
 /// A static file of `installation_id`'s `/ui/`: no credential, no context.
-/// Counted against the client `address` and the id before the installation
-/// is read. Every reason the installation serves none is one 404
-/// ([`no_static_file`]); an answer of the plugin's a frame does not pass on
-/// is a 502.
+/// Counted against the client `address` before the installation is read,
+/// then against the address and the installation once it is read
+/// ([`crate::plugin::frame::Frames::admit_static_file`]). Every reason the
+/// installation serves none is one 404 ([`no_static_file`]); an answer of
+/// the plugin's a frame does not pass on is a 502.
 async fn static_file(
     st: &PluginState,
     address: &str,
@@ -460,38 +493,16 @@ async fn static_file(
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> Response {
-    let _by_address = match st.frames.admit_static_address(address, installation_id) {
+    let admitted = st
+        .frames
+        .admit_static_file(address, installation_id, || {
+            serves_static_files(st, installation_id)
+        })
+        .await;
+    let _admitted = match admitted {
         Ok(a) => a,
-        Err(why) => return rate_limited(why),
-    };
-    // Plugins off, or an id that names nothing: not logged, since anyone
-    // can ask for any id.
-    let Some(plugins) = st.plugins.as_deref() else {
-        return static_not_found();
-    };
-    let installation = match plugins.installation_by_id(installation_id).await {
-        Ok(Some(i)) if !i.manifest.ui.is_empty() => i,
-        Ok(Some(_)) => return no_static_file(installation_id, "the plugin has no pages"),
-        Ok(None) => return static_not_found(),
-        Err(e) => return plugin_store_api_error(e).into_response(),
-    };
-    let shows_anywhere = UiExtensionPoint::ALL
-        .into_iter()
-        .map(|p| installation.ui_page(p))
-        .find(|r| !matches!(r, Err(UiPageUnavailable::NoPage)));
-    match shows_anywhere {
-        None => return no_static_file(installation_id, "the plugin shows no page"),
-        Some(Err(UiPageUnavailable::Killed)) => {
-            return no_static_file(installation_id, "the installation is killed")
-        }
-        Some(Err(UiPageUnavailable::Held)) => {
-            return no_static_file(installation_id, "the plugin runtime holds the installation")
-        }
-        Some(Err(UiPageUnavailable::NoPage)) | Some(Ok(_)) => {}
-    }
-    let _admission = match st.frames.admit_static(installation_id) {
-        Ok(a) => a,
-        Err(why) => return rate_limited(why),
+        Err(StaticRefusal::Limited(why)) => return rate_limited(why),
+        Err(StaticRefusal::NotServed(resp)) => return resp,
     };
     let mut forwarded = HeaderMap::new();
     if let Some(v) = headers

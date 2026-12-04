@@ -305,6 +305,29 @@ impl RequestLimit {
 pub(crate) struct EndpointAdmission {
     limits: Arc<PluginEndpointLimits>,
     keys: Vec<String>,
+    /// When it was counted: [`EndpointAdmission::refund`] takes the count
+    /// back only from the window that holds it.
+    counted_at: Instant,
+}
+
+impl EndpointAdmission {
+    /// Take back this request's count in each of its windows still holding
+    /// it (a window started again since has not counted it), as if it had
+    /// not been made; its in-flight counts drop with it.
+    pub(crate) fn refund(self) {
+        let mut windows = self
+            .limits
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for key in &self.keys {
+            if let Some(w) = windows.get_mut(key) {
+                if w.started <= self.counted_at {
+                    w.count = w.count.saturating_sub(1);
+                }
+            }
+        }
+    }
 }
 
 impl Drop for EndpointAdmission {
@@ -409,28 +432,17 @@ impl PluginEndpointLimits {
         Ok(EndpointAdmission {
             limits: Arc::clone(self),
             keys: limits.iter().map(|l| l.key.clone()).collect(),
+            counted_at: now,
         })
     }
 
-    /// `Err` with `limit`'s refusal when it has used its minute's requests
-    /// at `now`. Reads only: no window is made or counted.
-    pub(crate) fn minute_left(
-        &self,
-        limit: &RequestLimit,
-        now: Instant,
-    ) -> Result<(), &'static str> {
-        let windows = self
-            .windows
+    /// How many windows this replica keeps.
+    #[cfg(test)]
+    pub(crate) fn live_windows(&self) -> usize {
+        self.windows
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let spent = windows.get(&limit.key).is_some_and(|w| {
-            now.duration_since(w.started) < Duration::from_secs(60) && w.count >= limit.per_minute
-        });
-        if spent {
-            Err(limit.refusal)
-        } else {
-            Ok(())
-        }
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 }
 
@@ -543,20 +555,32 @@ mod tests {
     }
 
     #[test]
-    fn minute_left_reads_a_window_without_making_or_counting_one() {
+    fn a_refund_takes_back_the_count_of_its_own_window_only() {
         let limits = Arc::new(PluginEndpointLimits::default());
         let now = Instant::now();
-        let limit = || RequestLimit::by_address("refused:a".into(), 2, 32, "limit");
-        assert_eq!(limits.minute_left(&limit(), now), Ok(()));
-        assert!(limits.windows.lock().unwrap().is_empty());
-        drop(limits.admit_all(&[limit()], now).unwrap());
-        assert_eq!(limits.minute_left(&limit(), now), Ok(()));
-        drop(limits.admit_all(&[limit()], now).unwrap());
-        assert_eq!(limits.minute_left(&limit(), now), Err("limit"));
-        // A window past its minute has its requests again.
-        assert_eq!(
-            limits.minute_left(&limit(), now + Duration::from_secs(60)),
-            Ok(())
-        );
+        let limit = || {
+            [RequestLimit::by_address(
+                "refused:a".into(),
+                2,
+                u32::MAX,
+                "limit",
+            )]
+        };
+        // Two reservations spend the minute; a third is refused until one
+        // is refunded.
+        let first = limits.admit_all(&limit(), now).unwrap();
+        let second = limits.admit_all(&limit(), now).unwrap();
+        assert_eq!(limits.admit_all(&limit(), now).err(), Some("limit"));
+        first.refund();
+        let third = limits.admit_all(&limit(), now).unwrap();
+        assert!(limits.admit_all(&limit(), now).is_err());
+        // A refund after the window started again takes nothing back from
+        // the new one.
+        let later = now + Duration::from_secs(61);
+        drop(limits.admit_all(&limit(), later).unwrap());
+        second.refund();
+        assert!(limits.admit_all(&limit(), later).is_ok());
+        assert!(limits.admit_all(&limit(), later).is_err());
+        drop(third);
     }
 }

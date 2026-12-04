@@ -31,7 +31,7 @@ use utoipa::ToSchema;
 use scarab_engine::{Db, DbError, EventKind, RunId, StepId, StepRun};
 use scarab_plugin::{
     PluginFrameSession, PluginFrameSessionStore, PluginStore, PluginStoreError, UiExtensionPoint,
-    MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
+    FRAME_SESSION_IDLE_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
 use crate::plugin::endpoint::{EndpointAdmission, PluginEndpointLimits, RequestLimit};
@@ -45,24 +45,28 @@ pub const MAX_FRAME_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// How long a data call's checks stand for the next calls of the same
 /// session: a kill, a logout or a lost role reaches a frame within it.
 pub const FRAME_CHECK_TTL_MS: i64 = 5_000;
-/// The most sessions whose checks one replica keeps at once.
+/// The most sessions whose checks one replica keeps at once, and the most
+/// whose last passed check it remembers.
 const MAX_KEPT_FRAME_CHECKS: usize = 10_000;
 
 // The request limits, each per minute and at once, on one replica.
 //
-// - A static file is counted against its client address and the
-//   installation id it names before anything is read for it, then against
-//   the installation once it is read. A flood from one address starves only
-//   the installation it names.
+// - A static file is counted against its client address before anything is
+//   read for it. Once its installation is read and serves files, it is
+//   counted against the address and that installation, and against the
+//   installation: a window is made only from an installation that exists,
+//   never from an id a caller sent.
 // - A data call with a live session is counted against its session and its
 //   installation only, never its address: viewers who share an address (a
 //   proxy with no client-IP header) do not share a limit.
 // - A data call with no token, or one not of the form core mints, is
 //   counted against its address and no session is read. A token of that
-//   form that finds no live session counts one against its address's
-//   refused tokens; while those are spent, the address's next token that
-//   core has not checked in the last few seconds is refused before its
-//   session is read.
+//   form reserves one of its address's refused tokens before its session is
+//   read, given back when the session is found: while they are spent, the
+//   address's tokens are refused before their session is read. A token
+//   whose session passed its checks in the last [`FRAME_SESSION_IDLE_MS`]
+//   reserves none, so junk from a shared address does not refuse its
+//   viewers.
 //
 // Static files and data calls count apart, so a flood of the files nobody
 // needs a credential for cannot use up the data calls.
@@ -74,9 +78,13 @@ const MAX_KEPT_FRAME_CHECKS: usize = 10_000;
 //
 // [`ClientAddresses`]: crate::base::config::ClientAddresses
 
-/// Static file requests from one client address to one installation id.
-pub const FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE: u32 = 600;
-pub const FRAME_STATIC_ADDRESS_CONCURRENT_REQUESTS: u32 = 32;
+/// Static file requests from one client address, to any installation id:
+/// the most installation reads one address makes.
+pub const FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE: u32 = 3000;
+pub const FRAME_STATIC_ADDRESS_CONCURRENT_REQUESTS: u32 = 64;
+/// Static file requests from one client address to one installation.
+pub const FRAME_STATIC_ADDRESS_INSTALLATION_REQUESTS_PER_MINUTE: u32 = 600;
+pub const FRAME_STATIC_ADDRESS_INSTALLATION_CONCURRENT_REQUESTS: u32 = 32;
 /// Static file requests to one installation.
 pub const FRAME_STATIC_INSTALLATION_REQUESTS_PER_MINUTE: u32 = 1200;
 pub const FRAME_STATIC_INSTALLATION_CONCURRENT_REQUESTS: u32 = 32;
@@ -358,10 +366,13 @@ impl Frames {
     ///
     /// The address counts only a call with no token or one not of the form
     /// core mints (no session is read for it), and a token that finds no
-    /// live session; a token not checked in the last few seconds is refused
-    /// before its session is read while the address's refused tokens are
-    /// spent. A session that is found is counted before `check` runs, so a
-    /// session whose checks fail still spends its own limits.
+    /// live session. A token whose checks are not kept reserves one of the
+    /// address's refused tokens before its session is read, and is refused
+    /// when they are spent; the reservation is given back when the session
+    /// is found. A token whose session passed its checks in the last
+    /// [`FRAME_SESSION_IDLE_MS`] reserves none. A session that is found is
+    /// counted before `check` runs, so a session whose checks fail still
+    /// spends its own limits.
     pub(crate) async fn admit_data_call<E, F, Fut>(
         &self,
         bearer: Option<&str>,
@@ -391,17 +402,33 @@ impl Frames {
                 _admission: admission,
             });
         }
-        self.limits
-            .minute_left(&refused_token_limit(address), Instant::now())
-            .map_err(SessionRefusal::Limited)?;
+        // Reserved before the read, so concurrent junk cannot read past the
+        // budget; kept when the token finds no session.
+        let reservation = if self.checks.recently_passed(&token_hash, now) {
+            None
+        } else {
+            Some(
+                self.limits
+                    .admit_all(&[refused_token_limit(address)], Instant::now())
+                    .map_err(SessionRefusal::Limited)?,
+            )
+        };
+        let refused = |reservation: Option<EndpointAdmission>| match reservation {
+            Some(_) => SessionRefusal::NoSession,
+            None => self.refused_token(address),
+        };
         let Some(sessions) = self.sessions.as_deref() else {
-            return Err(self.refused_token(address));
+            return Err(refused(reservation));
         };
         let session = match sessions.frame_session(&token_hash).await {
             Ok(Some(s)) if s.installation_id == installation_id && s.is_live(now) => s,
-            Ok(_) => return Err(self.refused_token(address)),
-            Err(e) => return Err(SessionRefusal::Store(e)),
+            Ok(_) => return Err(refused(reservation)),
+            Err(e) => {
+                reservation.map(EndpointAdmission::refund);
+                return Err(SessionRefusal::Store(e));
+            }
         };
+        reservation.map(EndpointAdmission::refund);
         let admission = self.admit_session(installation_id, &token_hash)?;
         let context = check(session.clone())
             .await
@@ -419,8 +446,9 @@ impl Frames {
         })
     }
 
-    /// Count one token from `address` that found no live session, and say
-    /// so. A count past the limit is not kept: the call is refused anyway.
+    /// Count one token from `address` that found no live session and had no
+    /// reservation, and say so. A count past the limit is not kept: the
+    /// call is refused anyway.
     fn refused_token<E>(&self, address: &str) -> SessionRefusal<E> {
         drop(
             self.limits
@@ -483,39 +511,59 @@ impl Frames {
         }
     }
 
-    /// Admit a static file request from `address` for installation id
-    /// `installation_id` before anything is read for it.
-    pub(crate) fn admit_static_address(
+    /// Admit a static file request from client `address` for installation
+    /// id `installation_id`: counted against the address, then `serves`
+    /// reads the installation and says whether it serves files (an id that
+    /// names nothing does not), then counted against the address and that
+    /// installation, and the installation. No window is made from
+    /// `installation_id` unless `serves` passes. The admission is held
+    /// until the request ends.
+    pub(crate) async fn admit_static_file<E, F, Fut>(
         &self,
         address: &str,
         installation_id: &str,
-    ) -> Result<EndpointAdmission, &'static str> {
-        self.limits.admit_all(
-            &[RequestLimit::by_address(
-                format!("frame-static-address:{address}:{installation_id}"),
-                FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE,
-                FRAME_STATIC_ADDRESS_CONCURRENT_REQUESTS,
-                "too many plugin frame requests from this address",
-            )],
-            Instant::now(),
-        )
-    }
-
-    /// Admit a static file request to installation `installation_id`, once
-    /// it is read.
-    pub(crate) fn admit_static(
-        &self,
-        installation_id: &str,
-    ) -> Result<EndpointAdmission, &'static str> {
-        self.limits.admit_all(
-            &[RequestLimit::new(
-                format!("frame-static:{installation_id}"),
-                FRAME_STATIC_INSTALLATION_REQUESTS_PER_MINUTE,
-                FRAME_STATIC_INSTALLATION_CONCURRENT_REQUESTS,
-                "the plugin's frames are at their request limit",
-            )],
-            Instant::now(),
-        )
+        serves: F,
+    ) -> Result<AdmittedStaticFile, StaticRefusal<E>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(), E>>,
+    {
+        let by_address = self
+            .limits
+            .admit_all(
+                &[RequestLimit::by_address(
+                    format!("frame-static-address:{address}"),
+                    FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE,
+                    FRAME_STATIC_ADDRESS_CONCURRENT_REQUESTS,
+                    "too many plugin frame requests from this address",
+                )],
+                Instant::now(),
+            )
+            .map_err(StaticRefusal::Limited)?;
+        serves().await.map_err(StaticRefusal::NotServed)?;
+        let by_installation = self
+            .limits
+            .admit_all(
+                &[
+                    RequestLimit::by_address(
+                        format!("frame-static-address:{address}:{installation_id}"),
+                        FRAME_STATIC_ADDRESS_INSTALLATION_REQUESTS_PER_MINUTE,
+                        FRAME_STATIC_ADDRESS_INSTALLATION_CONCURRENT_REQUESTS,
+                        "too many plugin frame requests from this address",
+                    ),
+                    RequestLimit::new(
+                        format!("frame-static:{installation_id}"),
+                        FRAME_STATIC_INSTALLATION_REQUESTS_PER_MINUTE,
+                        FRAME_STATIC_INSTALLATION_CONCURRENT_REQUESTS,
+                        "the plugin's frames are at their request limit",
+                    ),
+                ],
+                Instant::now(),
+            )
+            .map_err(StaticRefusal::Limited)?;
+        Ok(AdmittedStaticFile {
+            _admissions: [by_address, by_installation],
+        })
     }
 }
 
@@ -908,6 +956,22 @@ impl AdmittedDataCall {
     }
 }
 
+/// An admitted static file request ([`Frames::admit_static_file`]): its
+/// place in its limits until it is dropped.
+pub(crate) struct AdmittedStaticFile {
+    _admissions: [EndpointAdmission; 2],
+}
+
+/// Why a static file request is not admitted
+/// ([`Frames::admit_static_file`]).
+#[derive(Debug)]
+pub(crate) enum StaticRefusal<E> {
+    /// A request limit refused it, saying why.
+    Limited(&'static str),
+    /// What the caller's own read refused: the installation serves no file.
+    NotServed(E),
+}
+
 /// Why a data call is not admitted ([`Frames::admit_data_call`]).
 #[derive(Debug)]
 pub(crate) enum SessionRefusal<E> {
@@ -935,6 +999,11 @@ struct KeptChecks {
     by_token_hash: HashMap<String, (i64, CheckedFrame)>,
     /// When stale checks were last dropped (Unix ms).
     pruned_at: i64,
+    /// When each session last passed its checks (Unix ms), for
+    /// [`FRAME_SESSION_IDLE_MS`]: a session unused that long is no longer
+    /// live. At most [`MAX_KEPT_FRAME_CHECKS`]; the oldest is forgotten
+    /// first.
+    passed_at: HashMap<String, i64>,
 }
 
 impl FrameChecks {
@@ -951,7 +1020,20 @@ impl FrameChecks {
             .map(|(_, c)| c.clone())
     }
 
-    /// Keep `checks`, made at `now_ms`.
+    /// Did the session whose token hashes to `token_hash` pass its checks
+    /// less than [`FRAME_SESSION_IDLE_MS`] before `now_ms`?
+    fn recently_passed(&self, token_hash: &str, now_ms: i64) -> bool {
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.passed_at
+            .get(token_hash)
+            .is_some_and(|at| now_ms >= *at && now_ms - at < FRAME_SESSION_IDLE_MS)
+    }
+
+    /// Keep `checks`, made at `now_ms`, and remember that the session
+    /// passed them.
     fn keep(&self, token_hash: &str, now_ms: i64, checks: CheckedFrame) {
         let mut kept = self
             .kept
@@ -960,11 +1042,25 @@ impl FrameChecks {
         if now_ms - kept.pruned_at >= FRAME_CHECK_TTL_MS || now_ms < kept.pruned_at {
             kept.by_token_hash
                 .retain(|_, (at, _)| is_fresh(*at, now_ms));
+            kept.passed_at
+                .retain(|_, at| now_ms >= *at && now_ms - *at < FRAME_SESSION_IDLE_MS);
             kept.pruned_at = now_ms;
         }
         if kept.by_token_hash.len() >= MAX_KEPT_FRAME_CHECKS {
             kept.by_token_hash.clear();
         }
+        if kept.passed_at.len() >= MAX_KEPT_FRAME_CHECKS && !kept.passed_at.contains_key(token_hash)
+        {
+            let oldest = kept
+                .passed_at
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(hash, _)| hash.clone());
+            if let Some(oldest) = oldest {
+                kept.passed_at.remove(&oldest);
+            }
+        }
+        kept.passed_at.insert(token_hash.to_string(), now_ms);
         kept.by_token_hash
             .insert(token_hash.to_string(), (now_ms, checks));
     }
@@ -1095,6 +1191,44 @@ mod tests {
         );
         assert_eq!(checks.len(), 1);
         assert!(checks.fresh("u", 1_000 + FRAME_CHECK_TTL_MS).is_some());
+    }
+
+    /// Static requests from one address for ids that name nothing are
+    /// counted against the address alone: no window is made from an id,
+    /// and past the address's minute the next is refused before its read.
+    #[tokio::test]
+    async fn unknown_installation_ids_make_no_window_and_spend_the_address() {
+        let frames = Frames::new(
+            FrameOrigins::new(None, "https://ci.example.com").unwrap(),
+            None,
+            false,
+        );
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        let unknown = || async {
+            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err::<(), _>("no such installation")
+        };
+        for n in 0..FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE {
+            let refused = frames
+                .admit_static_file("203.0.113.9", &format!("{n:010x}"), unknown)
+                .await;
+            assert!(matches!(refused, Err(StaticRefusal::NotServed(_))), "{n}");
+        }
+        assert_eq!(frames.limits.live_windows(), 1);
+        let refused = frames
+            .admit_static_file("203.0.113.9", "ffffffffff", unknown)
+            .await;
+        assert!(matches!(refused, Err(StaticRefusal::Limited(_))));
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::Relaxed),
+            FRAME_STATIC_ADDRESS_REQUESTS_PER_MINUTE
+        );
+        // An installation that serves gets its own windows.
+        let admitted = frames
+            .admit_static_file("198.51.100.1", "0000000001", || async { Ok::<(), ()>(()) })
+            .await;
+        assert!(admitted.is_ok());
+        assert_eq!(frames.limits.live_windows(), 4);
     }
 
     #[test]
