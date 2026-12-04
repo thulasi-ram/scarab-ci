@@ -11,7 +11,12 @@
 -- it; `updated_at` is Unix ms.
 --
 -- Expand step (ADR-0003): one new table; no existing row is read or
--- written. A server built before this migration ignores it.
+-- written. A server built before this migration ignores the table, but it
+-- cannot read an installation whose manifest has `links`: its manifest type
+-- refuses a field it does not know, so its reads of that org's plugins
+-- fail. Finish a rolling upgrade before installing, or upgrading to, a
+-- plugin whose manifest has `links`. To run an older server again, run
+-- rollback/0122_revert.sql, which refuses while any manifest has `links`.
 
 SET LOCAL lock_timeout = '5s';
 

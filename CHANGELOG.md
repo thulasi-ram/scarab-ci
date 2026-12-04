@@ -28,9 +28,11 @@ release.yml uses that version's section as the GitHub Release text. See
   to a plugin with `ui`. Migration 0121 runs on start and adds the frame sessions table. Its
   revert (`rollback/0121_revert.sql`) refuses while any installation, or any entry of an
   installation's version history, has a `ui` list: uninstall those plugins first, which deletes
-  their history. Migration 0122 adds the table of link slot base URLs; its revert
-  (`rollback/0122_revert.sql`) refuses the same way while any manifest has `links`. Run it before
-  0121's.
+  their history. An older server cannot read a manifest with `links` either: finish the rolling
+  upgrade before you install or upgrade to a plugin whose manifest has `links`. Migration 0122
+  adds the table of link slot base URLs. To roll the binary back, run its revert
+  (`rollback/0122_revert.sql`) first; it refuses the same way while any manifest, current or in
+  the history, has `links`. Run it before 0121's.
 
 ### Features
 
