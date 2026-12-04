@@ -34,6 +34,7 @@ import {
   toUpgradeFetchBody,
   upgradeDiffCounts,
   upgradeDiffView,
+  linkSlotChangeLine,
   upgradeStepUpLine,
   imageChangesTheAnswer,
 } from "./plugins";
@@ -530,15 +531,45 @@ describe("the upgrade dialog", () => {
   it("says what an upgrade does to each link slot's base URL", () => {
     const [links] = upgradeDiffView({
       links: { added: ["logs"], removed: ["docs"], unchanged: ["dashboard", "status"] },
-      links_changed: ["dashboard"],
+      links_changed: [
+        {
+          name: "dashboard",
+          old_description: "The app",
+          new_description: "The app in Argo CD",
+          old_prefill_from_connection: "argocd",
+          new_prefill_from_connection: "argocd",
+        },
+        {
+          name: "status",
+          old_description: "Status",
+          new_description: "Status",
+          old_prefill_from_connection: null,
+          new_prefill_from_connection: "argocd",
+        },
+      ],
     });
     expect(links).toEqual({
       key: "links",
       title: "Links",
       added: ["logs"],
       removed: ["docs: its base URL is cleared"],
-      unchanged: ["dashboard: its description or prefill changed; its base URL is kept", "status"],
+      unchanged: [
+        'dashboard: its description was "The app", now "The app in Argo CD". Its base URL is kept.',
+        "status: the connection its form starts from was none, now argocd. Its base URL is kept.",
+      ],
     });
+    expect(links!.unchanged.join(" ")).not.toMatch(/prefill/);
+  });
+  it("gives a changed link slot's old and new description and form connection together", () => {
+    expect(
+      linkSlotChangeLine({
+        name: "dashboard",
+        old_description: "a",
+        new_description: "b",
+        old_prefill_from_connection: "argocd",
+        new_prefill_from_connection: null,
+      }),
+    ).toBe('dashboard: its description was "a", now "b"; the connection its form starts from was argocd, now none. Its base URL is kept.');
   });
   it("says whether a passkey is needed from the server's answer", () => {
     expect(upgradeStepUpLine({ needs_step_up: true })).toMatch(/confirm with your passkey/);

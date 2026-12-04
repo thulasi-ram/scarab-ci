@@ -5263,7 +5263,7 @@
             "description": "not an org admin"
           },
           "404": {
-            "description": "no such installation, link slot or binding, or plugins not configured"
+            "description": "no such installation, or no binding for the slot, or plugins not configured"
           }
         },
         "security": [
@@ -14072,6 +14072,42 @@
           }
         }
       },
+      "LinkSlotChangeDto": {
+        "type": "object",
+        "description": "A link slot both manifests declare, whose description or\n`prefill_from_connection` changed.",
+        "required": [
+          "name",
+          "old_description",
+          "new_description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "new_description": {
+            "type": "string",
+            "description": "The description in the new manifest."
+          },
+          "new_prefill_from_connection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same, in the new manifest."
+          },
+          "old_description": {
+            "type": "string",
+            "description": "The description in the installed manifest."
+          },
+          "old_prefill_from_connection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connection whose base URL the bind form starts from, in the\ninstalled manifest."
+          }
+        }
+      },
       "LinkSlotDto": {
         "type": "object",
         "description": "A link slot a manifest declares.",
@@ -14172,9 +14208,9 @@
           "links_changed": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/LinkSlotChangeDto"
             },
-            "description": "Link slots in both manifests whose description or\n`prefill_from_connection` changed; their bindings are kept."
+            "description": "Link slots in both manifests whose description or\n`prefill_from_connection` changed, as each manifest has them; their\nbindings are kept."
           },
           "read_rules": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",

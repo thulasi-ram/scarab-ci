@@ -4851,6 +4851,24 @@ export interface components {
         LinkIdentityResponse: {
             authorize_url: string;
         };
+        /**
+         * @description A link slot both manifests declare, whose description or
+         *     `prefill_from_connection` changed.
+         */
+        LinkSlotChangeDto: {
+            name: string;
+            /** @description The description in the new manifest. */
+            new_description: string;
+            /** @description The same, in the new manifest. */
+            new_prefill_from_connection?: string | null;
+            /** @description The description in the installed manifest. */
+            old_description: string;
+            /**
+             * @description The connection whose base URL the bind form starts from, in the
+             *     installed manifest.
+             */
+            old_prefill_from_connection?: string | null;
+        };
         /** @description A link slot a manifest declares. */
         LinkSlotDto: {
             /** @description What the link opens. */
@@ -4902,9 +4920,10 @@ export interface components {
             links: components["schemas"]["ManifestDiffGroupDto"];
             /**
              * @description Link slots in both manifests whose description or
-             *     `prefill_from_connection` changed; their bindings are kept.
+             *     `prefill_from_connection` changed, as each manifest has them; their
+             *     bindings are kept.
              */
-            links_changed: string[];
+            links_changed: components["schemas"]["LinkSlotChangeDto"][];
             /**
              * @description `<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key
              *     is a new rule.
@@ -11976,7 +11995,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such installation, link slot or binding, or plugins not configured */
+            /** @description no such installation, or no binding for the slot, or plugins not configured */
             404: {
                 headers: {
                     [name: string]: unknown;

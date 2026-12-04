@@ -18,7 +18,7 @@
 //! opens nothing until an admin binds it to a base URL. The server decides this from the two
 //! manifests it holds, never from what a client says.
 
-use crate::{image_repository, PluginCapability, PluginInstallation, PluginManifest};
+use crate::{image_repository, LinkSlot, PluginCapability, PluginInstallation, PluginManifest};
 
 /// One group of a [`ManifestDiff`]: what only the new manifest has, what
 /// only the installed one has, and what both have.
@@ -78,7 +78,16 @@ pub struct ManifestDiff {
     pub links: SetDiff<String>,
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed: kept, with their binding.
-    pub links_changed: Vec<String>,
+    pub links_changed: Vec<LinkSlotChange>,
+}
+
+/// A link slot both manifests declare, as the installed manifest and the
+/// new one describe it. Its binding is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSlotChange {
+    pub name: String,
+    pub old: LinkSlot,
+    pub new: LinkSlot,
 }
 
 impl ManifestDiff {
@@ -185,8 +194,14 @@ impl ManifestDiff {
             links_changed: old
                 .links
                 .iter()
-                .filter(|(name, slot)| new.links.get(*name).is_some_and(|n| n != *slot))
-                .map(|(name, _)| name.clone())
+                .filter_map(|(name, was)| {
+                    let now = new.links.get(name).filter(|now| *now != was)?;
+                    Some(LinkSlotChange {
+                        name: name.clone(),
+                        old: was.clone(),
+                        new: now.clone(),
+                    })
+                })
                 .collect(),
         }
     }
@@ -429,7 +444,7 @@ mod tests {
 
     /// Link slots are named in the diff and never widen: a new slot opens
     /// nothing until an admin binds it. A slot whose description changed is
-    /// kept, and said so.
+    /// kept, with its old and new description.
     #[test]
     fn link_slots_are_named_and_never_widen() {
         let slot = |d: &str| crate::LinkSlot {
@@ -447,7 +462,14 @@ mod tests {
         assert_eq!(d.links.added, vec!["logs".to_string()]);
         assert_eq!(d.links.removed, vec!["docs".to_string()]);
         assert_eq!(d.links.unchanged, vec!["dashboard".to_string()]);
-        assert_eq!(d.links_changed, vec!["dashboard".to_string()]);
+        assert_eq!(
+            d.links_changed,
+            vec![LinkSlotChange {
+                name: "dashboard".into(),
+                old: slot("The app"),
+                new: slot("The app in Argo CD"),
+            }]
+        );
         assert!(!d.widens(), "{:?}", d.widenings());
     }
 

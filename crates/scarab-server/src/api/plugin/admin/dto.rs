@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use scarab_plugin::{
     BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, LinkSlot,
-    ManifestDiff, PluginCapability, PluginConnection, PluginInstallation, PluginManifest,
-    PluginStorage, RequestRule, RuntimeStatus, SetDiff, PLUGIN_STORAGE_OWNER_ANNOTATION,
+    LinkSlotChange, ManifestDiff, PluginCapability, PluginConnection, PluginInstallation,
+    PluginManifest, PluginStorage, RequestRule, RuntimeStatus, SetDiff,
+    PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -556,8 +557,37 @@ pub struct ManifestDiffDto {
     /// an org admin binds it.
     pub links: ManifestDiffGroupDto,
     /// Link slots in both manifests whose description or
-    /// `prefill_from_connection` changed; their bindings are kept.
-    pub links_changed: Vec<String>,
+    /// `prefill_from_connection` changed, as each manifest has them; their
+    /// bindings are kept.
+    pub links_changed: Vec<LinkSlotChangeDto>,
+}
+
+/// A link slot both manifests declare, whose description or
+/// `prefill_from_connection` changed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LinkSlotChangeDto {
+    pub name: String,
+    /// The description in the installed manifest.
+    pub old_description: String,
+    /// The description in the new manifest.
+    pub new_description: String,
+    /// The connection whose base URL the bind form starts from, in the
+    /// installed manifest.
+    pub old_prefill_from_connection: Option<String>,
+    /// The same, in the new manifest.
+    pub new_prefill_from_connection: Option<String>,
+}
+
+impl From<&LinkSlotChange> for LinkSlotChangeDto {
+    fn from(c: &LinkSlotChange) -> Self {
+        Self {
+            name: c.name.clone(),
+            old_description: c.old.description.clone(),
+            new_description: c.new.description.clone(),
+            old_prefill_from_connection: c.old.prefill_from_connection.clone(),
+            new_prefill_from_connection: c.new.prefill_from_connection.clone(),
+        }
+    }
 }
 
 impl From<&ManifestDiff> for ManifestDiffDto {
@@ -573,7 +603,7 @@ impl From<&ManifestDiff> for ManifestDiffDto {
             endpoint_operations: (&d.endpoint_operations).into(),
             ui: (&d.ui).into(),
             links: (&d.links).into(),
-            links_changed: d.links_changed.clone(),
+            links_changed: d.links_changed.iter().map(Into::into).collect(),
         }
     }
 }

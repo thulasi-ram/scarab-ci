@@ -403,27 +403,53 @@ const DIFF_GROUPS: [string, string][] = [
   ["image", "Named image"],
 ];
 
+/** A link slot both manifests declare whose description or prefill
+ *  connection changed, as the server sends it. */
+export type LinkSlotChange = {
+  name: string;
+  old_description: string;
+  new_description: string;
+  old_prefill_from_connection?: string | null;
+  new_prefill_from_connection?: string | null;
+};
+
+/** What the upgrade dialog says about a kept link slot that changed: its
+ *  old and new description, and the connection its form starts from before
+ *  and after. Its base URL is kept. */
+export function linkSlotChangeLine(c: LinkSlotChange): string {
+  const parts: string[] = [];
+  if (c.old_description !== c.new_description) {
+    parts.push(`its description was "${c.old_description}", now "${c.new_description}"`);
+  }
+  const was = c.old_prefill_from_connection ?? null;
+  const now = c.new_prefill_from_connection ?? null;
+  if (was !== now) {
+    parts.push(`the connection its form starts from was ${was ?? "none"}, now ${now ?? "none"}`);
+  }
+  return `${c.name}: ${parts.length ? `${parts.join("; ")}. ` : ""}Its base URL is kept.`;
+}
+
 /** The upgrade's diff as the dialog lists it: every group that has
  *  anything, in a fixed order. A UI contribution, which the server names by
  *  its point, also says what it lets the plugin do. A removed link slot
- *  says that its base URL is cleared; a kept one whose description changed
- *  (`links_changed`) says so. */
-export function upgradeDiffView(
-  diff: { [key: string]: DiffGroup | readonly string[] | undefined; links_changed?: readonly string[] },
-): DiffGroupView[] {
+ *  says that its base URL is cleared; a kept one that changed
+ *  (`links_changed`) gives its old and new description. */
+export function upgradeDiffView(diff: {
+  [key: string]: DiffGroup | readonly LinkSlotChange[] | undefined;
+  links_changed?: readonly LinkSlotChange[];
+}): DiffGroupView[] {
   const changedLinks = diff.links_changed ?? [];
   return DIFF_GROUPS.flatMap(([key, title]) => {
     const g = diff[key];
     if (!g || !("added" in g) || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
-    const say =
-      key === "ui"
-        ? (p: string) => `${p}: ${uiContributionLine(p)}`
-        : (x: string) => x;
-    const removed =
-      key === "links" ? (x: string) => `${x}: its base URL is cleared` : say;
+    const say = key === "ui" ? (p: string) => `${p}: ${uiContributionLine(p)}` : (x: string) => x;
+    const removed = key === "links" ? (x: string) => `${x}: its base URL is cleared` : say;
     const kept =
       key === "links"
-        ? (x: string) => (changedLinks.includes(x) ? `${x}: its description or prefill changed; its base URL is kept` : x)
+        ? (x: string) => {
+            const c = changedLinks.find((l) => l.name === x);
+            return c ? linkSlotChangeLine(c) : x;
+          }
         : say;
     return [{ key, title, added: g.added.map(say), removed: g.removed.map(removed), unchanged: g.unchanged.map(kept) }];
   });

@@ -808,6 +808,7 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::PluginLinkBindingDto,
         api::plugin::admin::PutPluginLinkRequest,
         api::plugin::admin::LinkSlotDto,
+        api::plugin::admin::LinkSlotChangeDto,
         api::plugin::admin::PutPluginConnectionRequest,
         api::plugin::admin::BrokerJournalPhaseDto,
         api::plugin::admin::BrokerJournalEntryDto,

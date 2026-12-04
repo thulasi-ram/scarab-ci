@@ -73,12 +73,12 @@ fn ui_manifest() -> String {
     m.to_string()
 }
 
-/// [`ui_manifest`] without its `docs` link slot: what
-/// [`LINKS_NARROWER_SOURCE`] reads.
+/// [`ui_manifest`] without its `docs` link slot, and with `dashboard`
+/// reworded and no longer prefilled: what [`LINKS_NARROWER_SOURCE`] reads.
 fn ui_manifest_without_docs() -> String {
     let mut m = ui_manifest_value();
     m["links"] = json!({
-        "dashboard": { "description": "The Application in Argo CD", "prefill_from_connection": "argocd" }
+        "dashboard": { "description": "The Application's tree in Argo CD" }
     });
     m.to_string()
 }
@@ -971,9 +971,6 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
     w.cleanup().await;
 }
 
-/// A kill answers a data call 503 and a static file 404, the answer of an
-/// id that names nothing, with one body that names nothing; a logout and an
-/// idle session end the data calls.
 /// `method` on `path` of the org admin API as `who` (a Bearer session).
 async fn admin_call(
     w: &World,
@@ -1121,6 +1118,60 @@ async fn link_slots_are_bound_by_an_org_admin_and_a_mint_hands_out_the_bound_one
     w.cleanup().await;
 }
 
+/// A binding row for a slot the manifest does not declare (written behind
+/// the API's back) is never handed out by a mint, and an org admin can still
+/// clear it.
+#[tokio::test]
+async fn a_binding_of_an_undeclared_slot_is_not_minted_and_can_be_cleared() {
+    let Some(w) = world().await else { return };
+    let ada = &w.ada;
+    let a = admin_call(
+        &w,
+        ada,
+        "PUT",
+        "argocd-prod/links/dashboard",
+        Some(json!({ "base_url": "https://argocd.example.com" })),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    sqlx::query(
+        "INSERT INTO plugin_link_bindings (installation_id, slot, base_url, updated_by, updated_at)
+         VALUES ($1, 'logs', 'https://logs.example.com', 'ada', 1)",
+    )
+    .bind(&w.prod)
+    .execute(&w.tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        minted_links(&w).await,
+        json!({ "dashboard": "https://argocd.example.com" })
+    );
+    // The list shows the manifest's slots only.
+    let a = admin_call(&w, ada, "GET", "argocd-prod/links", None).await;
+    let slots: Vec<Value> = a
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["slot"].clone())
+        .collect();
+    assert_eq!(slots, vec![json!("dashboard"), json!("docs")]);
+
+    let a = admin_call(&w, ada, "DELETE", "argocd-prod/links/logs", None).await;
+    assert_eq!(a.status, StatusCode::NO_CONTENT);
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM plugin_link_bindings WHERE installation_id = $1 AND slot = 'logs'",
+    )
+    .bind(&w.prod)
+    .fetch_one(&w.tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    let a = admin_call(&w, ada, "DELETE", "argocd-prod/links/logs", None).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    w.cleanup().await;
+}
+
 /// An upgrade to a manifest without a link slot deletes that slot's
 /// binding and keeps the others; an uninstall deletes them all.
 #[tokio::test]
@@ -1157,7 +1208,16 @@ async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
         fetched["diff"]["links"],
         json!({ "added": [], "removed": ["docs"], "unchanged": ["dashboard"] })
     );
-    assert_eq!(fetched["diff"]["links_changed"], json!([]));
+    assert_eq!(
+        fetched["diff"]["links_changed"],
+        json!([{
+            "name": "dashboard",
+            "old_description": "The Application in Argo CD",
+            "new_description": "The Application's tree in Argo CD",
+            "old_prefill_from_connection": "argocd",
+            "new_prefill_from_connection": null
+        }])
+    );
     assert_eq!(fetched["needs_step_up"], json!(false), "{fetched}");
     let a = admin_call(
         &w,
@@ -1193,6 +1253,9 @@ async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
     w.cleanup().await;
 }
 
+/// A kill answers a data call 503 and a static file 404, the answer of an
+/// id that names nothing, with one body that names nothing; a logout and an
+/// idle session end the data calls.
 #[tokio::test]
 async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     let Some(w) = world().await else { return };
