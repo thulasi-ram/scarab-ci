@@ -48,7 +48,8 @@ impl ClientAddresses {
     /// entries before it may come from the client and are never read. When
     /// that entry is missing or is not an IP address, the peer IP. Without a
     /// header named, the peer IP. `unknown` when there is no peer IP either
-    /// (a test that calls the router with no connection).
+    /// (a test that calls the router with no connection). An IPv6 address
+    /// is given as its /64 (see [`counted_as`]).
     pub fn of(&self, headers: &HeaderMap, extensions: &Extensions) -> String {
         let peer = || {
             extensions
@@ -64,7 +65,24 @@ impl ClientAddresses {
             None => peer(),
             Some(name) => from_header(name).or_else(peer),
         };
-        address.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())
+        address.map_or_else(|| "unknown".to_string(), counted_as)
+    }
+}
+
+/// The key an address is counted under. An IPv6 client usually holds a
+/// whole /64 and can pick a new address in it for each request, so IPv6
+/// addresses count by their /64; an IPv4-mapped IPv6 address counts as the
+/// IPv4 address.
+fn counted_as(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
     }
 }
 

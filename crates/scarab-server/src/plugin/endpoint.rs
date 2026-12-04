@@ -56,6 +56,9 @@ use serde_json::Value;
 
 use scarab_plugin::{PluginEndpointJsonCheck, PluginExtensionRegistration};
 
+/// The most request windows kept at once (see `admit_all`).
+const MAX_LIVE_WINDOWS: usize = 200_000;
+
 /// The largest request body the endpoint takes.
 pub const MAX_ENDPOINT_REQUEST_BYTES: usize = 1024 * 1024;
 /// The largest answer a Plugin may give.
@@ -246,6 +249,9 @@ struct EndpointWindow {
 #[derive(Debug, Default)]
 pub struct PluginEndpointLimits {
     windows: Mutex<HashMap<String, EndpointWindow>>,
+    /// When idle windows were last forgotten: at most once a second, so a
+    /// large map is not scanned on every request.
+    pruned_at: Mutex<Option<Instant>>,
 }
 
 /// One limit a request is counted against: its key, how many requests a
@@ -333,12 +339,27 @@ impl PluginEndpointLimits {
             .windows
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Forget idle windows once the map is large, so callers who stop
-        // calling do not keep memory.
+        // Forget idle windows once the map is large, at most once a second,
+        // so callers who stop calling do not keep memory.
         if windows.len() > 10_000 {
-            windows.retain(|_, w| {
-                w.in_flight > 0 || now.duration_since(w.started) < Duration::from_secs(60)
-            });
+            let mut pruned_at = self
+                .pruned_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if pruned_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+                *pruned_at = Some(now);
+                windows.retain(|_, w| {
+                    w.in_flight > 0 || now.duration_since(w.started) < Duration::from_secs(60)
+                });
+            }
+        }
+        // Past this many live windows a request that needs a new one is
+        // refused, so callers inventing keys (a client address per request)
+        // cannot grow the map without bound within one minute.
+        if windows.len() >= MAX_LIVE_WINDOWS
+            && limits.iter().any(|l| !windows.contains_key(&l.key))
+        {
+            return Err("too many callers at once on this server: try again in a minute");
         }
         for limit in limits {
             if let Some(w) = windows.get_mut(&limit.key) {
@@ -441,5 +462,21 @@ mod tests {
         assert!(limits.admit("i1", "bob", now).is_ok());
         drop(held);
         assert!(limits.admit("i1", "alice", now).is_ok());
+    }
+
+    #[test]
+    fn past_the_window_ceiling_only_known_keys_are_admitted() {
+        let limits = Arc::new(PluginEndpointLimits::default());
+        let now = Instant::now();
+        let one = |key: String| [RequestLimit::new(key, 600, 32, "limit")];
+        for n in 0..MAX_LIVE_WINDOWS {
+            drop(limits.admit_all(&one(format!("addr:{n}")), now).unwrap());
+        }
+        // A new key is refused within the minute; a known one still counts.
+        assert!(limits.admit_all(&one("addr:new".into()), now).is_err());
+        assert!(limits.admit_all(&one("addr:7".into()), now).is_ok());
+        // A minute on, idle windows are forgotten and new keys are admitted.
+        let later = now + Duration::from_secs(61);
+        assert!(limits.admit_all(&one("addr:new".into()), later).is_ok());
     }
 }

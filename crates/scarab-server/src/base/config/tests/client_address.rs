@@ -50,7 +50,21 @@ fn set_reads_the_last_entry_of_the_header() {
     let h = headers(&[("x-forwarded-for", "198.51.100.1, 203.0.113.9 ")]);
     assert_eq!(x_forwarded_for().of(&h, &from_peer()), "203.0.113.9");
     let h = headers(&[("x-forwarded-for", " 2001:db8::1")]);
-    assert_eq!(x_forwarded_for().of(&h, &from_peer()), "2001:db8::1");
+    assert_eq!(x_forwarded_for().of(&h, &from_peer()), "2001:db8:0:0::/64");
+}
+
+/// An IPv6 client picks any address in its /64, so every address of one
+/// /64 is one count; an IPv4-mapped address counts as its IPv4 address.
+#[test]
+fn ipv6_addresses_count_by_their_64() {
+    let a = headers(&[("x-forwarded-for", "2001:db8:1:2::1")]);
+    let b = headers(&[("x-forwarded-for", "2001:db8:1:2:ffff:ffff:ffff:fffe")]);
+    let other = headers(&[("x-forwarded-for", "2001:db8:1:3::1")]);
+    let xff = x_forwarded_for();
+    assert_eq!(xff.of(&a, &from_peer()), xff.of(&b, &from_peer()));
+    assert_ne!(xff.of(&a, &from_peer()), xff.of(&other, &from_peer()));
+    let mapped = headers(&[("x-forwarded-for", "::ffff:203.0.113.9")]);
+    assert_eq!(xff.of(&mapped, &from_peer()), "203.0.113.9");
 }
 
 /// Entries the client wrote before the proxy's are never read, nor is a
