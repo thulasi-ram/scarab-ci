@@ -63,8 +63,10 @@ map from slot name to what the link opens:
 | `prefill_from_connection` | Optional. One of your connection slots. When the link slot is not set, the form that sets it starts from that connection's base URL. Nothing is set from it until the admin saves. |
 
 `links` needs `contribute_ui`, and a manifest has at most 8 slots. The install review lists each
-slot with its description. Adding, changing or removing a slot is not a wider upgrade: a slot
-opens nothing until an admin sets it. An upgrade that removes a slot clears its base URL.
+slot with its description. An upgrade that adds a slot is a wider upgrade, and asks for a
+passkey: the first base URL set on a slot that was never set needs none, so the slot is asked
+about when it arrives. Removing a slot, or changing its description or prefill, is not wider. An
+upgrade that removes a slot clears its base URL.
 
 An org admin sets each slot on the plugin's page under Settings > Plugins > Links, or with
 `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}` and `{"base_url": "https://argocd.example.com"}`.
@@ -86,6 +88,11 @@ surrounding spaces do not count as a change. If someone else sets, changes or cl
 between the server's check and its write, the save is refused with 409 and nothing is saved; the
 page reads the links again. Clearing works on any slot that has a base URL, including one a newer
 manifest no longer declares.
+
+Servers before 0.13.1 set any slot with no passkey and keep no last base URL. During a rolling
+upgrade to 0.13.1, an older replica can still set or clear a slot that way, and a slot it set and
+then cleared can count as never set, or as cleared from the base URL it had before. Finish the
+rollout before you rely on the passkey, and check the link slots changed during it.
 
 ## Where it shows
 
