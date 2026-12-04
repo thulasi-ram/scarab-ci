@@ -771,6 +771,28 @@ test("a plugin's link slots are set from its manage page, prefilled from a conne
   expect(errors).toEqual([]);
 });
 
+test("clearing a link slot someone else cleared first closes the dialog and reads the list again", async ({ page }) => {
+  const errors = collectErrors(page);
+  // argocd: its `dashboard` slot is set.
+  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");
+  const row = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
+  await expect(row.locator(".plg-link-text.mono")).toHaveText("https://argocd.acme.example");
+  // Another admin clears it; this page still shows it set.
+  const status = await page.evaluate(async () => {
+    const res = await fetch("/v1/orgs/acme/plugins/argocd/links/dashboard", { method: "DELETE" });
+    return res.status;
+  });
+  expect(status).toBe(204);
+  await row.getByRole("button", { name: "clear" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox").fill("dashboard");
+  await dialog.getByRole("button", { name: "Clear link" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("dashboard was already cleared: the plugin's page shows no link there.")).toBeVisible();
+  await expect(row).toContainText("Not set — the page shows no link");
+  expect(errors).toEqual([]);
+});
+
 test("Install plugin opens its dialog from the section header", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/plugins");
