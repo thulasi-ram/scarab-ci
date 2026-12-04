@@ -20,6 +20,8 @@
 //! serves none (no such id, no page, killed, held, the plugin not reached):
 //! 404, with the reason in the server log only.
 
+use std::collections::BTreeMap;
+
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -80,10 +82,11 @@ pub struct MintPluginFrameResponse {
     /// each use moves this on, up to the session's whole life. Mint again
     /// before then.
     pub expires_at: i64,
-    /// The origins (`https://host[:port]`) of the installation's
-    /// connections: the frame may ask the page to open a link to these
-    /// only.
-    pub link_origins: Vec<String>,
+    /// The installation's bound link slots: slot name to base URL
+    /// (`https://host[:port][/prefix]`). The frame asks the page to open a
+    /// slot and a path; the page opens the base URL with the path, for
+    /// these slots only. A slot no admin bound is not here.
+    pub links: BTreeMap<String, String>,
 }
 
 /// Why an installation shows no frame, as the mint answers it: to a signed-in
@@ -141,29 +144,24 @@ fn no_static_file(installation_id: &str, reason: &str) -> Response {
     static_not_found()
 }
 
-/// The origins of `installation_id`'s connections, each once.
-async fn link_origins(st: &PluginState, installation_id: &str) -> Result<Vec<String>, ApiError> {
+/// The base URL of each link slot of `installation` an admin bound, by
+/// slot. Only slots its manifest declares now: a bind that raced an upgrade
+/// dropping its slot is left out.
+async fn bound_links(
+    st: &PluginState,
+    installation: &PluginInstallation,
+) -> Result<BTreeMap<String, String>, ApiError> {
     let Some(plugins) = st.plugins.as_deref() else {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     };
-    let mut origins: Vec<String> = Vec::new();
-    for connection in plugins
-        .connections(installation_id)
+    Ok(plugins
+        .link_bindings(&installation.id)
         .await
         .map_err(plugin_store_api_error)?
-    {
-        let Ok(url) = reqwest::Url::parse(&connection.base_url) else {
-            continue;
-        };
-        if !matches!(url.scheme(), "http" | "https") {
-            continue;
-        }
-        let origin = url.origin().ascii_serialization();
-        if !origins.contains(&origin) {
-            origins.push(origin);
-        }
-    }
-    Ok(origins)
+        .into_iter()
+        .filter(|b| installation.manifest.links.contains_key(&b.slot))
+        .map(|b| (b.slot, b.base_url))
+        .collect())
 }
 
 /// Mint a frame session for the viewer's browser: the page of one
@@ -286,7 +284,7 @@ pub(crate) async fn mint_plugin_frame(
         frame_url: st.frames.origins().page_url(&installation.id, &page.entry),
         token,
         expires_at: (now + FRAME_SESSION_IDLE_MS).min(frame_session.expires_at),
-        link_origins: link_origins(&st, &installation.id).await?,
+        links: bound_links(&st, &installation).await?,
     }))
 }
 

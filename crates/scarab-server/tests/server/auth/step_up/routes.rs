@@ -694,6 +694,24 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "plugin_connection.delete",
         "EX",
     ),
+    (
+        "GET",
+        "/v1/orgs/{org}/plugins/{name}/links",
+        "settings.read",
+        "READ",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+        "plugin_link.put",
+        "NG",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+        "plugin_link.delete",
+        "EX",
+    ),
     ("GET", "/v1/connections", "settings.read", "READ"),
     ("POST", "/v1/connections", "connection.create", "CJ-W"),
     (

@@ -91,8 +91,9 @@ const TAG_GROUPS: &[(&str, &str)] = &[
         "Plugins",
         "PluginInstallations: fetch a manifest to review, install \
          and uninstall, the kill switch, the PluginConnections the \
-         CredentialBroker proxies to, and its journal of what each plugin \
-         asked for.",
+         CredentialBroker proxies to and its journal of what each plugin \
+         asked for, the base URLs of the links a plugin's page may open, and \
+         the sessions of plugin pages on the Run page.",
     ),
     (
         "Libraries",
@@ -513,6 +514,9 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::plugin_broker_journal,
         api::plugin::admin::put_plugin_connection,
         api::plugin::admin::delete_plugin_connection,
+        api::plugin::admin::links::list_plugin_links,
+        api::plugin::admin::links::put_plugin_link,
+        api::plugin::admin::links::delete_plugin_link,
         api::secrets::secret_matrix,
         api::secrets::org_secret_matrix,
         secret_match::org_secret_match,
@@ -800,6 +804,10 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::InstallPluginRequest,
         api::plugin::admin::UninstalledPluginDto,
         api::plugin::admin::PluginConnectionDto,
+        api::plugin::admin::PluginLinkDto,
+        api::plugin::admin::PluginLinkBindingDto,
+        api::plugin::admin::PutPluginLinkRequest,
+        api::plugin::admin::LinkSlotDto,
         api::plugin::admin::PutPluginConnectionRequest,
         api::plugin::admin::BrokerJournalPhaseDto,
         api::plugin::admin::BrokerJournalEntryDto,

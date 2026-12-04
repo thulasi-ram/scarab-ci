@@ -61,9 +61,29 @@ steps:
     gate_expires_after: 600
 "#;
 
-/// The Argo CD fixture manifest with `contribute_ui` and a page at each
-/// place.
+/// The Argo CD fixture manifest with `contribute_ui`, a page at each place,
+/// and two link slots: `dashboard`, prefilled from the `argocd`
+/// connection, and `docs`.
 fn ui_manifest() -> String {
+    let mut m = ui_manifest_value();
+    m["links"] = json!({
+        "dashboard": { "description": "The Application in Argo CD", "prefill_from_connection": "argocd" },
+        "docs": { "description": "The runbook" }
+    });
+    m.to_string()
+}
+
+/// [`ui_manifest`] without its `docs` link slot: what
+/// [`LINKS_NARROWER_SOURCE`] reads.
+fn ui_manifest_without_docs() -> String {
+    let mut m = ui_manifest_value();
+    m["links"] = json!({
+        "dashboard": { "description": "The Application in Argo CD", "prefill_from_connection": "argocd" }
+    });
+    m.to_string()
+}
+
+fn ui_manifest_value() -> Value {
     let mut m: Value = serde_json::from_str(ARGOCD_MANIFEST).unwrap();
     m["capabilities"]
         .as_array_mut()
@@ -73,8 +93,13 @@ fn ui_manifest() -> String {
         { "point": "step_panel", "entry": "step.html", "height": 300 },
         { "point": "run_panel", "entry": "run.html", "height": 120 }
     ]);
-    m.to_string()
+    m
 }
+
+/// Where [`ui_manifest_without_docs`] is read from.
+const LINKS_NARROWER_SOURCE: &str =
+    "github.com/thulasi-ram/scarab-ci//crates/scarab-plugin-argocd/manifest.json@\
+     0000000000000000000000000000000000000b11";
 
 // ---------------------------------------------------------------------------
 // The stand-in plugin
@@ -153,6 +178,7 @@ fn state(
     ));
     let fetcher = StaticFetcher::new();
     fetcher.serve(ARGOCD_MANIFEST_SOURCE, &ui_manifest());
+    fetcher.serve(LINKS_NARROWER_SOURCE, &ui_manifest_without_docs());
     let auth = Arc::new(
         FakeAuthenticator::new()
             .with_credential("ada-code", principal("ada", vec![Role::Owner]))
@@ -633,7 +659,8 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
     let token = v["token"].as_str().unwrap();
     assert!(!v["frame_url"].as_str().unwrap().contains(token));
     assert_eq!(v["expires_at"], CLOCK_START_MS + 10 * 60 * 1000);
-    assert_eq!(v["link_origins"], json!([]));
+    // No link slot is bound yet.
+    assert_eq!(v["links"], json!({}));
     let a = w
         .mint(
             &ada,
@@ -947,6 +974,225 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
 /// A kill answers a data call 503 and a static file 404, the answer of an
 /// id that names nothing, with one body that names nothing; a logout and an
 /// idle session end the data calls.
+/// `method` on `path` of the org admin API as `who` (a Bearer session).
+async fn admin_call(
+    w: &World,
+    who: &Login,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Answer {
+    let bearer = who.bearer();
+    call(
+        &w.app,
+        method,
+        &format!("/v1/orgs/acme/plugins/{path}"),
+        &[("authorization", bearer.as_str())],
+        body,
+    )
+    .await
+}
+
+/// The `links` a mint of `prod`'s `live` frame hands ada's page.
+async fn minted_links(w: &World) -> Value {
+    let cookie = w.ada.cookie();
+    let headers: Vec<(&str, &str)> = cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let a = w
+        .mint(
+            &headers,
+            json!({ "installation_id": w.prod, "point": "step_panel", "step": "live" }),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    a.json()["links"].clone()
+}
+
+/// An org admin binds a manifest's link slots to base URLs, rebinds and
+/// clears them; a mint hands the page the bound slots only. A slot the
+/// manifest does not declare is 404, a malformed base URL 400, and someone
+/// who is not an org admin is refused every link route.
+#[tokio::test]
+async fn link_slots_are_bound_by_an_org_admin_and_a_mint_hands_out_the_bound_ones() {
+    let Some(w) = world().await else { return };
+    let ada = &w.ada;
+    let a = admin_call(&w, ada, "GET", "argocd-prod/links", None).await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    assert_eq!(
+        a.json(),
+        json!([
+            {
+                "slot": "dashboard",
+                "description": "The Application in Argo CD",
+                "prefill_from_connection": "argocd",
+                "binding": null
+            },
+            { "slot": "docs", "description": "The runbook", "prefill_from_connection": null, "binding": null }
+        ])
+    );
+    assert_eq!(minted_links(&w).await, json!({}));
+
+    // Not an org admin: every link route is refused.
+    let eve = login(&w.app, "eve-code").await;
+    let put = json!({ "base_url": "https://evil.example" });
+    for (method, path, body) in [
+        ("GET", "argocd-prod/links", None),
+        ("PUT", "argocd-prod/links/dashboard", Some(put.clone())),
+        ("DELETE", "argocd-prod/links/dashboard", None),
+    ] {
+        let a = admin_call(&w, &eve, method, path, body).await;
+        assert_eq!(a.status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+
+    // A slot the manifest does not declare, and a malformed base URL.
+    let a = admin_call(&w, ada, "PUT", "argocd-prod/links/logs", Some(put.clone())).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    let a = admin_call(&w, ada, "DELETE", "argocd-prod/links/logs", None).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    for bad in [
+        "argocd.example.com",
+        "ftp://argocd.example.com",
+        "https://user:pw@argocd.example.com",
+        "https://argocd.example.com/?x=1",
+        "https://argocd.example.com/#x",
+        "javascript:alert(1)",
+    ] {
+        let a = admin_call(
+            &w,
+            ada,
+            "PUT",
+            "argocd-prod/links/dashboard",
+            Some(json!({ "base_url": bad })),
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(minted_links(&w).await, json!({}));
+
+    // Bind: the trailing `/` goes; the mint hands out the bound slot only.
+    let a = admin_call(
+        &w,
+        ada,
+        "PUT",
+        "argocd-prod/links/dashboard",
+        Some(json!({ "base_url": "https://argocd.example.com/argo/" })),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let bound = a.json();
+    assert_eq!(bound["slot"], json!("dashboard"));
+    assert_eq!(
+        bound["binding"]["base_url"],
+        json!("https://argocd.example.com/argo")
+    );
+    assert_eq!(bound["binding"]["updated_at"], json!(CLOCK_START_MS));
+    assert!(bound["binding"]["updated_by"].is_string(), "{bound}");
+    assert_eq!(
+        minted_links(&w).await,
+        json!({ "dashboard": "https://argocd.example.com/argo" })
+    );
+
+    // Rebind replaces it.
+    let a = admin_call(
+        &w,
+        ada,
+        "PUT",
+        "argocd-prod/links/dashboard",
+        Some(json!({ "base_url": "http://argocd.internal:8080" })),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    assert_eq!(
+        minted_links(&w).await,
+        json!({ "dashboard": "http://argocd.internal:8080" })
+    );
+    let a = admin_call(&w, ada, "GET", "argocd-prod/links", None).await;
+    assert_eq!(
+        a.json()[0]["binding"]["base_url"],
+        json!("http://argocd.internal:8080")
+    );
+    assert_eq!(a.json()[1]["binding"], Value::Null);
+
+    // Clear: gone from the mint; a second clear finds nothing.
+    let a = admin_call(&w, ada, "DELETE", "argocd-prod/links/dashboard", None).await;
+    assert_eq!(a.status, StatusCode::NO_CONTENT);
+    let a = admin_call(&w, ada, "DELETE", "argocd-prod/links/dashboard", None).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    assert_eq!(minted_links(&w).await, json!({}));
+    w.cleanup().await;
+}
+
+/// An upgrade to a manifest without a link slot deletes that slot's
+/// binding and keeps the others; an uninstall deletes them all.
+#[tokio::test]
+async fn an_upgrade_that_drops_a_link_slot_deletes_its_binding() {
+    let Some(w) = world().await else { return };
+    let ada = &w.ada;
+    for slot in ["dashboard", "docs"] {
+        let a = admin_call(
+            &w,
+            ada,
+            "PUT",
+            &format!("argocd-prod/links/{slot}"),
+            Some(json!({ "base_url": format!("https://{slot}.example.com") })),
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    }
+    assert_eq!(
+        minted_links(&w).await,
+        json!({ "dashboard": "https://dashboard.example.com", "docs": "https://docs.example.com" })
+    );
+
+    let a = admin_call(
+        &w,
+        ada,
+        "POST",
+        "argocd-prod/upgrade-fetch",
+        Some(json!({ "source": LINKS_NARROWER_SOURCE })),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let fetched = a.json();
+    assert_eq!(
+        fetched["diff"]["links"],
+        json!({ "added": [], "removed": ["docs"], "unchanged": ["dashboard"] })
+    );
+    assert_eq!(fetched["diff"]["links_changed"], json!([]));
+    assert_eq!(fetched["needs_step_up"], json!(false), "{fetched}");
+    let a = admin_call(
+        &w,
+        ada,
+        "POST",
+        "argocd-prod/upgrade",
+        Some(json!({
+            "image": fetched["current_image"],
+            "source": fetched["source"],
+            "manifest_sha256": fetched["manifest_sha256"],
+            "expected_current_sha256": fetched["current_manifest_sha256"],
+        })),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT slot FROM plugin_link_bindings WHERE installation_id = $1")
+            .bind(&w.prod)
+            .fetch_all(&w.tdb.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec!["dashboard".to_string()]);
+
+    let a = admin_call(&w, ada, "DELETE", "argocd-prod", None).await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM plugin_link_bindings WHERE installation_id = $1")
+            .bind(&w.prod)
+            .fetch_one(&w.tdb.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+    w.cleanup().await;
+}
+
 #[tokio::test]
 async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     let Some(w) = world().await else { return };

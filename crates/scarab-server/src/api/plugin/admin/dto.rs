@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use scarab_plugin::{
-    BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, ManifestDiff,
-    PluginCapability, PluginConnection, PluginInstallation, PluginManifest, PluginStorage,
-    RequestRule, RuntimeStatus, SetDiff, PLUGIN_STORAGE_OWNER_ANNOTATION,
+    BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, LinkSlot,
+    ManifestDiff, PluginCapability, PluginConnection, PluginInstallation, PluginManifest,
+    PluginStorage, RequestRule, RuntimeStatus, SetDiff, PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -100,6 +100,31 @@ pub struct PluginManifestDto {
     /// The pages it shows on the Run page, each in a sandboxed frame. Empty
     /// without `contribute_ui`.
     pub ui: Vec<PluginUiContributionDto>,
+    /// The places its pages may link to, by slot name. An org admin binds
+    /// each to a base URL; until then the page shows no link there. Empty
+    /// without `contribute_ui`.
+    pub links: Vec<LinkSlotDto>,
+}
+
+/// A link slot a manifest declares.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LinkSlotDto {
+    pub name: String,
+    /// What the link opens.
+    pub description: String,
+    /// A connection slot of the same manifest whose base URL the bind form
+    /// offers as the value. Nothing is bound from it.
+    pub prefill_from_connection: Option<String>,
+}
+
+impl LinkSlotDto {
+    pub(crate) fn of(name: &str, slot: &LinkSlot) -> Self {
+        Self {
+            name: name.to_string(),
+            description: slot.description.clone(),
+            prefill_from_connection: slot.prefill_from_connection.clone(),
+        }
+    }
 }
 
 /// A page a plugin shows on the Run page, in a sandboxed frame: it cannot
@@ -206,6 +231,11 @@ impl From<&PluginManifest> for PluginManifestDto {
                     entry: c.entry.clone(),
                     height: c.height,
                 })
+                .collect(),
+            links: m
+                .links
+                .iter()
+                .map(|(name, slot)| LinkSlotDto::of(name, slot))
                 .collect(),
         }
     }
@@ -521,6 +551,13 @@ pub struct ManifestDiffDto {
     /// UI contributions by point (`step_panel`), each compared whole; one
     /// whose page or height changed is both removed and added.
     pub ui: ManifestDiffGroupDto,
+    /// Link slot names. A removed slot's binding is deleted when the
+    /// upgrade applies. Never asks for a step-up: a slot opens nothing until
+    /// an org admin binds it.
+    pub links: ManifestDiffGroupDto,
+    /// Link slots in both manifests whose description or
+    /// `prefill_from_connection` changed; their bindings are kept.
+    pub links_changed: Vec<String>,
 }
 
 impl From<&ManifestDiff> for ManifestDiffDto {
@@ -535,6 +572,8 @@ impl From<&ManifestDiff> for ManifestDiffDto {
             image: (&d.image).into(),
             endpoint_operations: (&d.endpoint_operations).into(),
             ui: (&d.ui).into(),
+            links: (&d.links).into(),
+            links_changed: d.links_changed.clone(),
         }
     }
 }

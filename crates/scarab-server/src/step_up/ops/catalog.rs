@@ -407,6 +407,17 @@ pub static PLUGIN_CONNECTION_DELETE: Op = op(
     &["path:org", "path:name", "path:slot"],
 );
 
+pub static PLUGIN_LINK_DELETE: Op = op(
+    "plugin_link.delete",
+    "Clear a plugin link",
+    Class::Exempt("the plugin's page loses a link"),
+    "§3 not on the list",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot"],
+);
+
 pub static PLUGIN_STORAGE_DELETE: Op = op(
     "plugin.storage.delete",
     "Stop mounting a plugin's storage",
@@ -783,6 +794,22 @@ pub static PLUGIN_FRAME_PREFLIGHT: Op = op(
     OrgOf::None,
     &[],
     &[],
+);
+
+// A plugin link slot's base URL: what the plugin's page may ask the Run page
+// to open.
+pub static PLUGIN_LINK_PUT: Op = op(
+    "plugin_link.put",
+    "Set a plugin link",
+    Class::NotGoverned(
+        "a link opens a page in the viewer's own browser; the plugin never calls it and gets \
+         no credential",
+    ),
+    "framed plugin UI",
+    ADMIN,
+    OrgOf::Path("org"),
+    &[],
+    &["path:org", "path:name", "path:slot"],
 );
 
 // The OAuth authorization server (ADR-0086 §7).
@@ -1370,7 +1397,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 108] = [
+pub static ALL: [&Op; 110] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1407,6 +1434,7 @@ pub static ALL: [&Op; 108] = [
     &PLUGIN_UNINSTALL,
     &PLUGIN_KILL,
     &PLUGIN_CONNECTION_DELETE,
+    &PLUGIN_LINK_DELETE,
     &PLUGIN_STORAGE_DELETE,
     &IDENTITY_LINK,
     &IDENTITY_UNLINK,
@@ -1435,6 +1463,7 @@ pub static ALL: [&Op; 108] = [
     &PLUGIN_ENDPOINT,
     &PLUGIN_FRAME_MINT,
     &PLUGIN_FRAME_PREFLIGHT,
+    &PLUGIN_LINK_PUT,
     &OAUTH_AUTHORIZATION_REQUEST,
     &OAUTH_CONSENT,
     &OAUTH_TOKEN,

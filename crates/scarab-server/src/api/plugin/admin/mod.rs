@@ -31,18 +31,25 @@
 //! manifest on the installed image is exempt. The server decides.
 //! A manifest may name its image repository; an install or upgrade with an
 //! image of another repository is refused.
+//!
+//! **Link slots** (`links` in the manifest, [`links`]): an admin binds each
+//! to the base URL a plugin's page on the Run page may link under. An
+//! upgrade that drops a slot deletes its binding.
 
 mod dto;
+pub(crate) mod links;
+
+pub use links::{PluginLinkBindingDto, PluginLinkDto, PutPluginLinkRequest};
 
 pub use dto::{
     BrokerJournalEntryDto, BrokerJournalPage, BrokerJournalPhaseDto, BrokerJournalQuery,
     ConnectionSlotDto, FetchPluginManifestRequest, FetchPluginUpgradeRequest,
     FetchedPluginManifestDto, FetchedPluginUpgradeDto, GateDefinitionDto, GateFieldDto,
-    InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, ManifestDiffDto,
-    ManifestDiffGroupDto, PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto,
-    PluginManifestDto, PluginStorageDto, PluginStorageRequest, PluginUiContributionDto,
-    PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto,
-    UpgradePluginRequest,
+    InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, LinkSlotDto,
+    ManifestDiffDto, ManifestDiffGroupDto, PluginCapabilityDto, PluginConnectionDto,
+    PluginInstallationDto, PluginManifestDto, PluginStorageDto, PluginStorageRequest,
+    PluginUiContributionDto, PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto,
+    UninstalledPluginDto, UpgradePluginRequest,
 };
 
 use axum::extract::{Path, Query, State};
@@ -746,9 +753,9 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
 
 /// Upgrade an installation to a new image and the manifest an admin reviewed
 /// (`…/upgrade-fetch`), keeping its id, name, config, storage, state and
-/// connections. A config key or connection slot the new manifest does not
-/// declare is dropped (a dropped binding's credential is deleted). The
-/// version replaced is recorded. Administer on the Org.
+/// connections. A config key, connection slot or link slot the new manifest
+/// does not declare is dropped (a dropped connection's credential is
+/// deleted). The version replaced is recorded. Administer on the Org.
 ///
 /// A new image digest is new code and is confirmed like an install, whatever
 /// the manifest; so is a manifest that asks for more.

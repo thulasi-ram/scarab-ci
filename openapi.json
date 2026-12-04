@@ -5086,6 +5086,196 @@
         ]
       }
     },
+    "/v1/orgs/{org}/plugins/{name}/links": {
+      "get": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "A plugin's link slots and their base URLs",
+        "operationId": "list_plugin_links",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PluginLinkDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation, or plugins not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/plugins/{name}/links/{slot}": {
+      "put": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Bind a plugin link slot to a base URL",
+        "operationId": "put_plugin_link",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's link slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPluginLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginLinkDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a malformed base URL"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation or link slot, or plugins not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Clear a plugin link slot's base URL",
+        "operationId": "delete_plugin_link",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "installation name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "the manifest's link slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "cleared"
+          },
+          "403": {
+            "description": "not an org admin"
+          },
+          "404": {
+            "description": "no such installation, link slot or binding, or plugins not configured"
+          }
+        },
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/plugins/{name}/storage": {
       "put": {
         "tags": [
@@ -13882,6 +14072,30 @@
           }
         }
       },
+      "LinkSlotDto": {
+        "type": "object",
+        "description": "A link slot a manifest declares.",
+        "required": [
+          "name",
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "What the link opens."
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefill_from_connection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A connection slot of the same manifest whose base URL the bind form\noffers as the value. Nothing is bound from it."
+          }
+        }
+      },
       "LoginResponse": {
         "type": "object",
         "required": [
@@ -13920,7 +14134,9 @@
           "gates",
           "image",
           "endpoint_operations",
-          "ui"
+          "ui",
+          "links",
+          "links_changed"
         ],
         "properties": {
           "auth_schemes": {
@@ -13948,6 +14164,17 @@
           "image": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
             "description": "The image repository the manifest names."
+          },
+          "links": {
+            "$ref": "#/components/schemas/ManifestDiffGroupDto",
+            "description": "Link slot names. A removed slot's binding is deleted when the\nupgrade applies. Never asks for a step-up: a slot opens nothing until\nan org admin binds it."
+          },
+          "links_changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Link slots in both manifests whose description or\n`prefill_from_connection` changed; their bindings are kept."
           },
           "read_rules": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
@@ -14261,7 +14488,7 @@
           "frame_url",
           "token",
           "expires_at",
-          "link_origins"
+          "links"
         ],
         "properties": {
           "expires_at": {
@@ -14273,12 +14500,15 @@
             "type": "string",
             "description": "The frame's page. Holds no credential."
           },
-          "link_origins": {
-            "type": "array",
-            "items": {
+          "links": {
+            "type": "object",
+            "description": "The installation's bound link slots: slot name to base URL\n(`https://host[:port][/prefix]`). The frame asks the page to open a\nslot and a path; the page opens the base URL with the path, for\nthese slots only. A slot no admin bound is not here.",
+            "additionalProperties": {
               "type": "string"
             },
-            "description": "The origins (`https://host[:port]`) of the installation's\nconnections: the frame may ask the page to open a link to these\nonly."
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "token": {
             "type": "string",
@@ -15517,6 +15747,65 @@
           }
         }
       },
+      "PluginLinkBindingDto": {
+        "type": "object",
+        "description": "A link slot's base URL, and who bound it when.",
+        "required": [
+          "base_url",
+          "updated_by",
+          "updated_at"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "`https://host[:port][/prefix]`: the page opens this with the path\nthe plugin's page sends."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix ms."
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginLinkDto": {
+        "type": "object",
+        "description": "One link slot of an installation and the base URL bound to it.",
+        "required": [
+          "slot",
+          "description"
+        ],
+        "properties": {
+          "binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginLinkBindingDto",
+                "description": "The binding; `null` until an org admin binds the slot, and the\nplugin's page shows no link there until then."
+              }
+            ]
+          },
+          "description": {
+            "type": "string",
+            "description": "What the link opens, as the manifest says."
+          },
+          "prefill_from_connection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A connection slot whose base URL the bind form offers as the value.\nNothing is bound from it."
+          },
+          "slot": {
+            "type": "string",
+            "description": "The manifest's slot name: what the plugin's page names in\n`scarab:open-link`."
+          }
+        }
+      },
       "PluginManifestDto": {
         "type": "object",
         "description": "What the plugin asks for — exactly what an admin approves with the\ndigest.",
@@ -15527,7 +15816,8 @@
           "config_keys",
           "gates",
           "endpoint_operations",
-          "ui"
+          "ui",
+          "links"
         ],
         "properties": {
           "capabilities": {
@@ -15568,6 +15858,13 @@
               "null"
             ],
             "description": "The image repository the plugin ships as, when the manifest names\none: an install or upgrade must run an image of it. Absent = the\nmanifest does not name its image, so any repository is accepted."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkSlotDto"
+            },
+            "description": "The places its pages may link to, by slot name. An org admin binds\neach to a base URL; until then the page shows no link there. Empty\nwithout `contribute_ui`."
           },
           "plugin": {
             "type": "string"
@@ -16832,6 +17129,20 @@
           "credential": {
             "type": "string",
             "description": "The bearer token the broker adds upstream. Required on every bind —\na new destination never inherits a credential entered for another —\nand never readable back."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PutPluginLinkRequest": {
+        "type": "object",
+        "description": "`PUT /v1/orgs/{org}/plugins/{name}/links/{slot}`.",
+        "required": [
+          "base_url"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "`https://host[:port][/prefix]` (or `http://`): no user, password,\nquery or fragment. A trailing `/` is dropped."
           }
         },
         "additionalProperties": false
@@ -19238,7 +19549,7 @@
     },
     {
       "name": "Plugins",
-      "description": "PluginInstallations: fetch a manifest to review, install and uninstall, the kill switch, the PluginConnections the CredentialBroker proxies to, and its journal of what each plugin asked for."
+      "description": "PluginInstallations: fetch a manifest to review, install and uninstall, the kill switch, the PluginConnections the CredentialBroker proxies to and its journal of what each plugin asked for, the base URLs of the links a plugin's page may open, and the sessions of plugin pages on the Run page."
     },
     {
       "name": "Libraries",

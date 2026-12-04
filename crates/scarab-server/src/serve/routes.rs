@@ -967,6 +967,21 @@ fn route_list(routes: Routes) -> Routes {
             &ops::PLUGIN_CONNECTION_DELETE,
             crate::api::plugin::admin::delete_plugin_connection,
         )
+        .get(
+            "/v1/orgs/{org}/plugins/{name}/links",
+            &ops::SETTINGS_READ,
+            crate::api::plugin::admin::links::list_plugin_links,
+        )
+        .put(
+            "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+            &ops::PLUGIN_LINK_PUT,
+            crate::api::plugin::admin::links::put_plugin_link,
+        )
+        .delete(
+            "/v1/orgs/{org}/plugins/{name}/links/{slot}",
+            &ops::PLUGIN_LINK_DELETE,
+            crate::api::plugin::admin::links::delete_plugin_link,
+        )
         .get("/v1/connections", &ops::SETTINGS_READ, list_connections)
         .post(
             "/v1/connections",
