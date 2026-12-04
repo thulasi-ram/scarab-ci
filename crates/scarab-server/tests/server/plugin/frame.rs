@@ -24,9 +24,10 @@ use tower::ServiceExt;
 use crate::common::{fresh_db, TestDb};
 use scarab_db_postgres::PostgresDb;
 use scarab_engine::ports::ExecState;
-use scarab_engine::{Clock, RunId, Scheduler};
+use scarab_engine::{Clock, RunId, Scheduler, StepId};
 use scarab_forge::{Event, RepoRef};
 use scarab_identity::{Binding, BindingOrigin, Principal, RbacStore, Role, Scope};
+use scarab_plugin::{InstallationState, PluginStore, RuntimeStatus};
 use scarab_server::plugin::policy::PluginPolicy;
 use scarab_server::test_support::{
     manifest_sha256, StaticFetcher, ARGOCD_MANIFEST, ARGOCD_MANIFEST_SOURCE,
@@ -103,6 +104,17 @@ async fn plugin_answer(State(seen): State<Seen>, uri: Uri, headers: HeaderMap) -
         "/ui/api/data" => Json(json!({ "ok": true })).into_response(),
         "/ui/plain.txt" => (StatusCode::OK, [("content-type", "text/plain")], "x").into_response(),
         "/ui/api/html" => (StatusCode::OK, [("content-type", "text/html")], "<p>").into_response(),
+        "/ui/api/missing" => (
+            StatusCode::NOT_FOUND,
+            [("content-type", "text/plain")],
+            "no such deployment at internal-host:8080",
+        )
+            .into_response(),
+        "/ui/api/bad" => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "since must be a number" })),
+        )
+            .into_response(),
         "/ui/moved.html" => (
             StatusCode::FOUND,
             [("location", "http://127.0.0.1:9/elsewhere")],
@@ -125,7 +137,14 @@ fn principal(subject: &str, roles: Vec<Role>) -> Principal {
     }
 }
 
-fn state(pg: &Arc<PostgresDb>, clock: &Arc<FakeClock>, upstream: &str) -> AppState {
+/// The server's state. `signed_in: false` is the dev-insecure posture: no
+/// login, so nobody can mint a frame.
+fn state(
+    pg: &Arc<PostgresDb>,
+    clock: &Arc<FakeClock>,
+    upstream: &str,
+    signed_in: bool,
+) -> AppState {
     let logs = Arc::new(LogService::new(
         Arc::new(InMemoryObjectStore::new()),
         pg.clone(),
@@ -137,9 +156,13 @@ fn state(pg: &Arc<PostgresDb>, clock: &Arc<FakeClock>, upstream: &str) -> AppSta
             .with_credential("ada-code", principal("ada", vec![Role::Owner]))
             .with_credential("eve-code", principal("eve", vec![])),
     );
-    AppState::new(pg.clone(), clock.clone(), logs)
-        .with_auth(auth, Arc::new(InMemorySessions::new()))
-        .with_org_environments(pg.clone())
+    let st = AppState::new(pg.clone(), clock.clone(), logs);
+    let st = if signed_in {
+        st.with_auth(auth, Arc::new(InMemorySessions::new()))
+    } else {
+        st
+    };
+    st.with_org_environments(pg.clone())
         .with_plugins(
             pg.clone(),
             PluginPolicy {
@@ -246,6 +269,8 @@ struct World {
     clock: Arc<FakeClock>,
     app: Router,
     seen: Seen,
+    /// The stand-in plugin's base URL.
+    upstream: String,
     run: RunId,
     ada: Login,
     /// `argocd-prod` in `acme`, which releases `live`.
@@ -257,6 +282,12 @@ struct World {
 impl World {
     /// Drive the Run until its gates wait, with `bump`'s result `image`.
     async fn reach_the_gates(&self) {
+        self.reach_the_gates_with(IMAGE).await;
+    }
+
+    /// Drive the Run until its gates wait, with `bump`'s result `image` set
+    /// to `image`.
+    async fn reach_the_gates_with(&self, image: &str) {
         let exec = FakeExecutor::new();
         exec.script_outcome(ExecState::Succeeded);
         let sched = Scheduler::new(
@@ -268,13 +299,55 @@ impl World {
         sched.tick(&self.run).await.unwrap();
         sqlx::query("UPDATE step_runs SET results = $2 WHERE run_id = $1 AND step_id = 'bump'")
             .bind(&self.run.0)
-            .bind(json!({ "image": IMAGE }))
+            .bind(json!({ "image": image }))
             .execute(&self.tdb.pool)
             .await
             .unwrap();
         for _ in 0..3 {
             sched.tick(&self.run).await.unwrap();
         }
+    }
+
+    /// Three scheduler passes.
+    async fn tick(&self) {
+        let exec = FakeExecutor::new();
+        exec.script_outcome(ExecState::Succeeded);
+        let sched = Scheduler::new(
+            self.pg.as_ref(),
+            self.clock.as_ref() as &dyn Clock,
+            &exec,
+            "sched",
+        );
+        for _ in 0..3 {
+            sched.tick(&self.run).await.unwrap();
+        }
+    }
+
+    /// The Run detail, as ada reads it.
+    async fn run_detail(&self) -> Value {
+        let bearer = self.ada.bearer();
+        let a = call(
+            &self.app,
+            "GET",
+            &format!("/v1/runs/{}", self.run.0),
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+        a.json()
+    }
+
+    /// Step `step`'s `gate_state` in the Run detail.
+    async fn gate_state(&self, step: &str) -> Value {
+        let detail = self.run_detail().await;
+        detail["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == step)
+            .map(|s| s["gate_state"].clone())
+            .unwrap_or(Value::Null)
     }
 
     /// Mint with `headers` (a cookie session's) for `body`.
@@ -291,16 +364,51 @@ impl World {
 
     /// Ada's `step_panel` session for `live`: its token.
     async fn ada_live_token(&self) -> String {
-        let cookie = self.ada.cookie();
+        self.token_of(
+            &self.ada,
+            json!({ "installation_id": self.prod, "point": "step_panel", "step": "live" }),
+        )
+        .await
+    }
+
+    /// `who`'s session for `body`: its token.
+    async fn token_of(&self, who: &Login, body: Value) -> String {
+        let cookie = who.cookie();
         let headers: Vec<(&str, &str)> = cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let a = self
-            .mint(
-                &headers,
-                json!({ "installation_id": self.prod, "point": "step_panel", "step": "live" }),
-            )
-            .await;
+        let a = self.mint(&headers, body).await;
         assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
         a.json()["token"].as_str().unwrap().to_string()
+    }
+
+    /// A static file request for `path` of `prod`, with `headers`.
+    async fn file(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> Answer {
+        call(
+            &self.app,
+            method,
+            &format!("/v1/plugin-frames/{}/{path}", self.prod),
+            headers,
+            None,
+        )
+        .await
+    }
+
+    /// Mark `argocd-prod` held by the plugin runtime: its probe failed.
+    async fn hold_prod(&self) {
+        let now = PluginStore::installation(&*self.pg, "acme", "argocd-prod")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(PluginStore::set_runtime_status(
+            &*self.pg,
+            &self.prod,
+            InstallationState::Enabled,
+            now.state_version,
+            RuntimeStatus::ProbeFailed,
+            "network policy not enforced",
+            None,
+        )
+        .await
+        .unwrap());
     }
 
     /// A data call with `token`.
@@ -372,7 +480,7 @@ async fn world() -> Option<World> {
         axum::serve(listener, plugin_app).await.unwrap();
     });
 
-    let app = router(state(&pg, &clock, &upstream));
+    let app = router(state(&pg, &clock, &upstream, true));
     let ada = login(&app, "ada-code").await;
     let prod = install(&app, &ada, "acme", "argocd-prod").await;
     install(&app, &ada, "acme", "argocd-stage").await;
@@ -408,6 +516,7 @@ async fn world() -> Option<World> {
         clock,
         app,
         seen,
+        upstream,
         run: out.runs[0].clone(),
         ada,
         prod,
@@ -571,6 +680,20 @@ async fn a_frame_is_minted_for_a_browser_session_and_a_gate_the_plugin_releases(
             ),
         ]
     );
+
+    // With no sign-in nobody could mint one, so none is listed.
+    let insecure = router(state(&w.pg, &w.clock, &w.upstream, false));
+    let a = call(
+        &insecure,
+        "GET",
+        &format!("/v1/runs/{}", w.run.0),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    assert!(a.json()["steps"].is_array());
+    assert!(a.json().get("plugin_frames").is_none(), "{:?}", a.json());
     w.cleanup().await;
 }
 
@@ -604,6 +727,7 @@ async fn a_data_call_carries_the_context_and_never_a_credential() {
     assert_eq!(ctx["step"], "live");
     assert_eq!(ctx["gate"]["state"], "not_reached");
     assert!(ctx["gate"].get("inputs").is_none(), "{ctx}");
+    assert!(ctx["gate"].get("inputs_omitted").is_none(), "{ctx}");
 
     for (name, want) in [
         ("access-control-allow-origin", Some("*")),
@@ -640,7 +764,20 @@ async fn a_data_call_carries_the_context_and_never_a_credential() {
     assert_eq!(ctx["gate"]["resolved_at"], Value::Null);
     assert_eq!(ctx["gate"]["inputs"]["app"], "web");
     assert_eq!(ctx["gate"]["inputs"]["image"], IMAGE);
+    assert!(ctx["gate"].get("inputs_omitted").is_none(), "{ctx}");
     assert!(ctx["attempt"].is_string());
+
+    // A 4xx is passed on: a JSON body as it is, any other body replaced
+    // by a fixed line that names only the status.
+    let a = w.data(&token, "bad").await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.json(), json!({ "error": "since must be a number" }));
+    let a = w.data(&token, "missing").await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    assert_eq!(a.header("content-type"), Some("text/plain; charset=utf-8"));
+    assert_eq!(String::from_utf8_lossy(&a.body), "the plugin answered 404");
+    assert_eq!(a.header("cache-control"), Some("no-store"));
+    w.plugin_saw();
 
     // A data answer is JSON only.
     let a = w.data(&token, "html").await;
@@ -682,7 +819,20 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
     let Some(w) = world().await else { return };
     let page = format!("/v1/plugin-frames/{}/step.html", w.prod);
 
-    let a = call(&w.app, "GET", &page, &[("sec-fetch-dest", "iframe")], None).await;
+    let cookie = format!("scarab_session={}", w.ada.session);
+    let bearer = w.ada.bearer();
+    let a = call(
+        &w.app,
+        "GET",
+        &page,
+        &[
+            ("sec-fetch-dest", "iframe"),
+            ("cookie", cookie.as_str()),
+            ("authorization", bearer.as_str()),
+        ],
+        None,
+    )
+    .await;
     assert_eq!(a.status, StatusCode::OK);
     assert_eq!(a.header("content-type"), Some("text/html; charset=utf-8"));
     assert_eq!(a.header("etag"), Some("\"v1\""));
@@ -693,6 +843,15 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
     let saw = w.plugin_saw();
     assert_eq!(saw[0].0, "/ui/step.html");
     assert!(saw[0].1.get("x-scarab-frame-context").is_none());
+    assert!(saw[0].1.get("cookie").is_none());
+    assert!(saw[0].1.get("authorization").is_none());
+
+    // HEAD is a GET without the body.
+    let a = w.file("HEAD", "step.html", &[]).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.header("etag"), Some("\"v1\""));
+    assert!(a.body.is_empty());
+    assert_eq!(w.plugin_saw()[0].0, "/ui/step.html");
 
     // Never as a page of its own.
     let a = call(
@@ -710,6 +869,10 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
         ("a%2Fb.html", StatusCode::BAD_REQUEST),
         ("Api/data", StatusCode::BAD_REQUEST),
         ("api;x/data", StatusCode::BAD_REQUEST),
+        ("api%20/data", StatusCode::BAD_REQUEST),
+        ("api./data", StatusCode::BAD_REQUEST),
+        ("_api/data", StatusCode::BAD_REQUEST),
+        ("API/data", StatusCode::BAD_REQUEST),
         ("plain.txt", StatusCode::BAD_GATEWAY),
         ("moved.html", StatusCode::BAD_GATEWAY),
     ] {
@@ -723,7 +886,9 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
         .await;
         assert_eq!(a.status, want, "{path}");
     }
-    assert!(w.plugin_saw().iter().all(|(p, _)| !p.contains("..")));
+    // Only the two the plugin was asked for and passed nothing of.
+    let asked: Vec<String> = w.plugin_saw().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(asked, vec!["/ui/plain.txt", "/ui/moved.html"]);
 
     // A refusal the frame can read: no such installation, or no id at all.
     for uri in [
@@ -734,6 +899,15 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
         assert_eq!(a.status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(a.header("access-control-allow-origin"), Some("*"), "{uri}");
     }
+    let a = call(
+        &w.app,
+        "GET",
+        "/v1/plugin-frames/ffffffffff/step.html",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(a.json()["code"], "plugin_frame_unavailable");
 
     // The CORS preflight of a data call.
     let a = call(
@@ -760,8 +934,8 @@ async fn static_files_are_served_to_a_frame_with_no_credential() {
     w.cleanup().await;
 }
 
-/// A kill answers 503 to every frame request; a logout, an idle session
-/// and an uninstall end the data calls.
+/// A kill answers 503 to every frame request, with one body that names
+/// nothing; a logout and an idle session end the data calls.
 #[tokio::test]
 async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     let Some(w) = world().await else { return };
@@ -779,19 +953,24 @@ async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
     .await;
     assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
     w.clock.advance(5_000);
-    assert_eq!(
-        w.data(&token, "data").await.status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let a = call(
+    let data = w.data(&token, "data").await;
+    let file = w.file("GET", "step.html", &[]).await;
+    let unknown = call(
         &w.app,
         "GET",
-        &format!("/v1/plugin-frames/{}/step.html", w.prod),
+        "/v1/plugin-frames/ffffffffff/step.html",
         &[],
         None,
     )
     .await;
-    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(data.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(file.status, StatusCode::SERVICE_UNAVAILABLE);
+    // The same body as for an id that names nothing: no name, no state.
+    assert_eq!(data.json(), unknown.json());
+    assert_eq!(file.json(), unknown.json());
+    assert_eq!(file.json()["code"], "plugin_frame_unavailable");
+    let text = String::from_utf8_lossy(&file.body).to_string();
+    assert!(!text.contains("argocd") && !text.contains("kill"), "{text}");
     let a = call(
         &w.app,
         "POST",
@@ -829,5 +1008,300 @@ async fn a_kill_a_logout_and_an_idle_session_end_the_frame() {
         w.data(&token, "data").await.status,
         StatusCode::UNAUTHORIZED
     );
+    w.cleanup().await;
+}
+
+/// A held installation is refused like a killed one on the frame routes;
+/// the mint, for a signed-in viewer of the Run, tells held apart.
+#[tokio::test]
+async fn a_held_installation_serves_no_frame() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    w.hold_prod().await;
+    w.clock.advance(5_000);
+    for a in [
+        w.data(&token, "data").await,
+        w.file("GET", "step.html", &[]).await,
+    ] {
+        assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(a.json()["code"], "plugin_frame_unavailable");
+        assert!(!String::from_utf8_lossy(&a.body).contains("held"));
+    }
+    let cookie = w.ada.cookie();
+    let ada: Vec<(&str, &str)> = cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let a = w
+        .mint(
+            &ada,
+            json!({ "installation_id": w.prod, "point": "step_panel", "step": "live" }),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(a.json()["code"], "plugin_held");
+    // The Run page lists no frame of it.
+    let detail = w.run_detail().await;
+    let names: Vec<&str> = detail["plugin_frames"]
+        .as_array()
+        .map(|f| {
+            f.iter()
+                .map(|f| f["installation_name"].as_str().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!names.contains(&"argocd-prod"), "{names:?}");
+    w.cleanup().await;
+}
+
+/// An uninstall ends its frame sessions and its static files.
+#[tokio::test]
+async fn an_uninstall_ends_the_frame() {
+    let Some(w) = world().await else { return };
+    let bearer = w.ada.bearer();
+    let token = w.ada_live_token().await;
+    assert_eq!(w.data(&token, "data").await.status, StatusCode::OK);
+    let a = call(
+        &w.app,
+        "DELETE",
+        "/v1/orgs/acme/plugins/argocd-prod",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM plugin_frame_sessions WHERE installation_id = $1")
+            .bind(&w.prod)
+            .fetch_one(&w.tdb.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+    w.clock.advance(5_000);
+    assert_eq!(
+        w.data(&token, "data").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        w.file("GET", "step.html", &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+    w.cleanup().await;
+}
+
+/// The context's `gate.state` and the Run detail's `gate_state` say the
+/// same thing as a wait moves from not reached to open to its verdict:
+/// passed and expired here; a `run_panel` frame gets every gate its
+/// installation releases.
+#[tokio::test]
+async fn the_gate_state_follows_the_wait_to_passed_and_expired() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    assert_eq!(w.gate_state("live").await, "not_reached");
+    assert_eq!(w.gate_state("bump").await, Value::Null);
+
+    w.reach_the_gates().await;
+    assert_eq!(w.gate_state("live").await, "open");
+    assert_eq!(w.gate_state("stage").await, "open");
+
+    scarab_engine::release_gate(
+        w.pg.as_ref(),
+        w.clock.as_ref(),
+        &w.run,
+        &StepId("live".into()),
+    )
+    .await
+    .unwrap();
+    w.tick().await;
+    assert_eq!(w.gate_state("live").await, "passed");
+    w.clock.advance(5_000);
+    assert_eq!(w.data(&token, "data").await.status, StatusCode::OK);
+    let ctx = context_of(&w.plugin_saw()[0].1);
+    assert_eq!(ctx["gate"]["state"], "passed");
+    assert!(ctx["gate"]["resolved_at"].is_i64(), "{ctx}");
+    assert_eq!(ctx["gate"]["inputs"]["image"], IMAGE);
+
+    // `stage` waits past its 600 s.
+    w.clock.advance(600_000);
+    w.tick().await;
+    assert_eq!(w.gate_state("stage").await, "expired");
+    assert_eq!(w.gate_state("live").await, "passed");
+
+    // A run_panel frame of argocd-prod: the one gate it releases.
+    let run_token = w
+        .token_of(
+            &w.ada,
+            json!({ "installation_id": w.prod, "point": "run_panel" }),
+        )
+        .await;
+    assert_eq!(w.data(&run_token, "data").await.status, StatusCode::OK);
+    let ctx = context_of(&w.plugin_saw()[0].1);
+    assert_eq!(ctx["point"], "run_panel");
+    assert!(ctx.get("step").is_none(), "{ctx}");
+    let gates = ctx["gates"].as_array().unwrap();
+    assert_eq!(gates.len(), 1, "{ctx}");
+    assert_eq!(gates[0]["step"], "live");
+    assert!(gates[0]["attempt"].is_string());
+    assert_eq!(gates[0]["gate"]["state"], "passed");
+    w.cleanup().await;
+}
+
+/// A rejected wait is `failed`; a wait the Run's cancel ended is
+/// `cancelled`.
+#[tokio::test]
+async fn the_gate_state_follows_the_wait_to_failed_and_cancelled() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    w.reach_the_gates().await;
+    let rejected = scarab_engine::reject_gate(
+        w.pg.as_ref(),
+        w.clock.as_ref(),
+        &w.run,
+        &StepId("live".into()),
+        "ada",
+        "rolled back",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(rejected);
+    assert_eq!(w.gate_state("live").await, "failed");
+    w.clock.advance(5_000);
+    assert_eq!(w.data(&token, "data").await.status, StatusCode::OK);
+    let ctx = context_of(&w.plugin_saw()[0].1);
+    assert_eq!(ctx["gate"]["state"], "failed");
+    assert!(ctx["gate"]["resolved_at"].is_i64(), "{ctx}");
+
+    scarab_engine::cancel_run_request(
+        w.pg.as_ref(),
+        w.clock.as_ref(),
+        &w.run,
+        Some("ada".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    w.tick().await;
+    assert_eq!(w.gate_state("stage").await, "cancelled");
+    assert_eq!(w.gate_state("live").await, "failed");
+    w.cleanup().await;
+}
+
+/// A context over 8 KiB goes without the gate's inputs, and says so.
+#[tokio::test]
+async fn inputs_too_large_for_the_context_are_left_out_and_marked() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    w.reach_the_gates_with(&"a".repeat(7_000)).await;
+    let a = w.data(&token, "data").await;
+    assert_eq!(a.status, StatusCode::OK);
+    let saw = w.plugin_saw();
+    let raw = saw[0].1.get("x-scarab-frame-context").unwrap();
+    assert!(raw.len() <= 8 * 1024, "{}", raw.len());
+    let ctx = context_of(&saw[0].1);
+    assert_eq!(ctx["gate"]["state"], "open");
+    assert!(ctx["gate"].get("inputs").is_none(), "{ctx}");
+    assert_eq!(ctx["gate"]["inputs_omitted"], true);
+    w.cleanup().await;
+}
+
+/// A session in use every few minutes still ends 8 hours after its mint.
+#[tokio::test]
+async fn a_frame_session_ends_eight_hours_after_its_mint() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    // 53 × 9 minutes: 7 h 57 min, each step within the 10-minute idle
+    // window.
+    for _ in 0..53 {
+        w.clock.advance(9 * 60 * 1000);
+        assert_eq!(w.data(&token, "data").await.status, StatusCode::OK);
+    }
+    w.clock.advance(9 * 60 * 1000);
+    assert_eq!(
+        w.data(&token, "data").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    w.cleanup().await;
+}
+
+/// A viewer whose role on the Run's org is revoked loses the frame within
+/// the check window.
+#[tokio::test]
+async fn a_viewer_who_can_no_longer_read_the_run_loses_the_frame() {
+    let Some(w) = world().await else { return };
+    w.pg.grant(
+        &Binding {
+            subject: "eve".into(),
+            scope: Scope::Org("acme".into()),
+            role: Role::Viewer,
+        },
+        BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
+    let eve = login(&w.app, "eve-code").await;
+    let token = w
+        .token_of(
+            &eve,
+            json!({ "installation_id": w.prod, "point": "step_panel", "step": "live" }),
+        )
+        .await;
+    assert_eq!(w.data(&token, "data").await.status, StatusCode::OK);
+    w.pg.revoke("eve", &Scope::Org("acme".into()))
+        .await
+        .unwrap();
+    // Within the window the kept check stands; after it, refused.
+    w.clock.advance(5_000);
+    assert_eq!(
+        w.data(&token, "data").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    w.cleanup().await;
+}
+
+/// A frame session makes at most 120 data calls a minute; the 121st is a
+/// 429 the frame can read, and never reaches the plugin.
+#[tokio::test]
+async fn a_frame_session_is_limited_per_minute() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    for i in 0..120 {
+        assert_eq!(w.data(&token, "data").await.status, StatusCode::OK, "{i}");
+    }
+    assert_eq!(w.plugin_saw().len(), 120);
+    let a = w.data(&token, "data").await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.json()["code"], "plugin_frame_rate_limited");
+    assert_eq!(a.header("retry-after"), Some("10"));
+    assert_eq!(a.header("access-control-allow-origin"), Some("*"));
+    assert!(w.plugin_saw().is_empty());
+    // Another session of the same viewer has its own count.
+    let other = w
+        .token_of(
+            &w.ada,
+            json!({ "installation_id": w.prod, "point": "run_panel" }),
+        )
+        .await;
+    assert_eq!(w.data(&other, "data").await.status, StatusCode::OK);
+    w.cleanup().await;
+}
+
+/// A login session holds at most 256 live frame sessions; once they idle
+/// out, it mints again.
+#[tokio::test]
+async fn a_login_session_holds_a_bounded_number_of_frame_sessions() {
+    let Some(w) = world().await else { return };
+    let cookie = w.ada.cookie();
+    let ada: Vec<(&str, &str)> = cookie.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let body = json!({ "installation_id": w.prod, "point": "run_panel" });
+    for i in 0..scarab_plugin::MAX_LIVE_FRAME_SESSIONS_PER_LOGIN {
+        assert_eq!(
+            w.mint(&ada, body.clone()).await.status,
+            StatusCode::OK,
+            "{i}"
+        );
+    }
+    let a = w.mint(&ada, body.clone()).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.json()["code"], "plugin_frame_sessions_full");
+    w.clock.advance(10 * 60 * 1000);
+    assert_eq!(w.mint(&ada, body).await.status, StatusCode::OK);
     w.cleanup().await;
 }
