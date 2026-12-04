@@ -1043,8 +1043,9 @@ pub static PLUGIN_UPGRADE: Op = op(
     Class::Conditional {
         mode: A,
         rule: "the image is not the installed one (a new digest is new code), or the new \
-               manifest asks for a capability, connection slot, auth scheme, read rule or gate \
-               the installed one did not, or stops naming its image or names another; a \
+               manifest asks for a capability, connection slot, auth scheme, read rule, gate, \
+               endpoint operation, UI contribution or link slot the installed one did not, or \
+               stops naming its image or names another; a \
                same-or-narrower manifest on the installed image is exempt",
     },
     "§3 plugin upgrade (ADR-0072 §8, §10: a new digest is new code; only a narrowing on the \

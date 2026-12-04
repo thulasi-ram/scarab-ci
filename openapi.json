@@ -14217,7 +14217,7 @@
           },
           "links": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
-            "description": "Link slot names. A removed slot's binding is deleted when the\nupgrade applies. Never asks for a step-up: a slot opens nothing until\nan org admin binds it."
+            "description": "Link slot names. An added slot asks for a step-up: the first base\nURL set on a slot that was never set needs no passkey. A removed\nslot's binding is deleted when the upgrade applies, and its last base\nURL is kept."
           },
           "links_changed": {
             "type": "array",

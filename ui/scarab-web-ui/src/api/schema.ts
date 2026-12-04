@@ -4920,9 +4920,10 @@ export interface components {
             /** @description The image repository the manifest names. */
             image: components["schemas"]["ManifestDiffGroupDto"];
             /**
-             * @description Link slot names. A removed slot's binding is deleted when the
-             *     upgrade applies. Never asks for a step-up: a slot opens nothing until
-             *     an org admin binds it.
+             * @description Link slot names. An added slot asks for a step-up: the first base
+             *     URL set on a slot that was never set needs no passkey. A removed
+             *     slot's binding is deleted when the upgrade applies, and its last base
+             *     URL is kept.
              */
             links: components["schemas"]["ManifestDiffGroupDto"];
             /**

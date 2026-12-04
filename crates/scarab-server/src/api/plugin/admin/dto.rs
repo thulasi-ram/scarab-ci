@@ -552,9 +552,10 @@ pub struct ManifestDiffDto {
     /// UI contributions by point (`step_panel`), each compared whole; one
     /// whose page or height changed is both removed and added.
     pub ui: ManifestDiffGroupDto,
-    /// Link slot names. A removed slot's binding is deleted when the
-    /// upgrade applies. Never asks for a step-up: a slot opens nothing until
-    /// an org admin binds it.
+    /// Link slot names. An added slot asks for a step-up: the first base
+    /// URL set on a slot that was never set needs no passkey. A removed
+    /// slot's binding is deleted when the upgrade applies, and its last base
+    /// URL is kept.
     pub links: ManifestDiffGroupDto,
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed, as each manifest has them; their

@@ -1,7 +1,8 @@
 //! Link slots over HTTP: an org admin binds a plugin's link slots to base
 //! URLs, a mint hands the page the bound ones, an upgrade that drops a slot
-//! deletes its binding, and changing a bound slot's base URL needs a
-//! step-up. The world and its fakes are [`super`]'s.
+//! deletes its binding, one that adds a slot needs a step-up, and changing
+//! a slot's base URL from one it has or had needs a step-up. The world and
+//! its fakes are [`super`]'s.
 
 use super::*;
 
@@ -333,6 +334,9 @@ async fn enforced() -> Option<Enforced> {
     let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
     pg.migrate().await.unwrap();
     pg.install(&linked_installation()).await.unwrap();
+    let fetcher = StaticFetcher::new();
+    fetcher.serve(ARGOCD_MANIFEST_SOURCE, &ui_manifest());
+    fetcher.serve(LINKS_NARROWER_SOURCE, &ui_manifest_without_docs());
     let plugins = pg.clone();
     let h = harness_with(move |st| {
         st.with_plugins(
@@ -344,6 +348,7 @@ async fn enforced() -> Option<Enforced> {
                 trusted_publishers: Vec::new(),
             },
         )
+        .with_library_fetcher(Arc::new(fetcher))
     });
     h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
     let amy = h.browser_session(owner("amy")).await;
@@ -395,6 +400,78 @@ impl Enforced {
     }
 }
 
+/// With step-up enforced, on the installed image. An upgrade that drops
+/// link slot `docs` and rewords `dashboard` needs no passkey. The upgrade
+/// that adds `docs` back does, as an install does: the first base URL set
+/// on a slot that was never set needs none, so a hijacked session could
+/// otherwise add a slot and bind it with no passkey. Refused, it writes
+/// nothing; confirmed, it goes through.
+#[tokio::test]
+async fn an_upgrade_that_adds_a_link_slot_needs_a_passkey() {
+    use scarab_plugin::PluginStore;
+    let Some(mut e) = enforced().await else {
+        return;
+    };
+    const URI: &str = "/v1/orgs/acme/plugins/argocd-prod/upgrade";
+    let image = linked_installation().image;
+    let upgrade = |source: &str, manifest: &str, current: &str| {
+        json!({
+            "image": image,
+            "source": source,
+            "manifest_sha256": manifest_sha256(manifest),
+            "expected_current_sha256": current,
+        })
+    };
+    let stored = |e: &Enforced| {
+        let pg = e.pg.clone();
+        async move {
+            pg.installation("acme", "argocd-prod")
+                .await
+                .unwrap()
+                .unwrap()
+                .manifest_sha256
+        }
+    };
+
+    let narrower = ui_manifest_without_docs();
+    let body = upgrade(
+        LINKS_NARROWER_SOURCE,
+        &narrower,
+        &manifest_sha256(&ui_manifest()),
+    );
+    let (st, b) = e.h.cookie("POST", URI, Some(body), &e.amy).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(stored(&e).await, manifest_sha256(&narrower));
+
+    let body = upgrade(
+        ARGOCD_MANIFEST_SOURCE,
+        &ui_manifest(),
+        &manifest_sha256(&narrower),
+    );
+    let (st, b) = e.h.cookie("POST", URI, Some(body.clone()), &e.amy).await;
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    assert_eq!(b["op"], "plugin.upgrade", "{b}");
+    let changes = b["summary"]["changes"].to_string();
+    assert!(changes.contains("adds link slot `docs`"), "{changes}");
+    assert_eq!(stored(&e).await, manifest_sha256(&narrower));
+
+    let (st, conf) = e.h.answer(&e.amy, &mut e.soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    let (st, b) = e.h.cookie("POST", URI, Some(body), &e.amy).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(stored(&e).await, manifest_sha256(&ui_manifest()));
+    e.tdb.cleanup().await;
+}
+
+/// [`linked_installation`]'s image: of the repository the manifest names,
+/// which an upgrade checks.
+fn linked_image() -> String {
+    format!(
+        "ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:{}",
+        "a".repeat(64)
+    )
+}
+
 /// `argocd-prod` in `acme`, with [`ui_manifest`]'s link slots, as a row.
 fn linked_installation() -> scarab_plugin::PluginInstallation {
     scarab_plugin::PluginInstallation {
@@ -402,7 +479,7 @@ fn linked_installation() -> scarab_plugin::PluginInstallation {
         org: "acme".into(),
         name: "argocd-prod".into(),
         plugin: "argocd".into(),
-        image: format!("ghcr.io/acme/argocd@sha256:{}", "a".repeat(64)),
+        image: linked_image(),
         manifest: serde_json::from_str(&ui_manifest()).unwrap(),
         manifest_sha256: manifest_sha256(&ui_manifest()),
         source: None,
@@ -568,7 +645,7 @@ async fn a_slot_an_upgrade_dropped_and_another_added_back_keeps_its_last_base_ur
                 "argocd-prod",
                 &expected,
                 &scarab_plugin::PluginUpgrade {
-                    image: format!("ghcr.io/acme/argocd@sha256:{}", "a".repeat(64)),
+                    image: linked_image(),
                     manifest: serde_json::from_str(&manifest).unwrap(),
                     manifest_sha256: manifest_sha256(&manifest),
                     source: LINKS_NARROWER_SOURCE.into(),

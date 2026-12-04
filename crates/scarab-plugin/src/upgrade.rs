@@ -11,12 +11,14 @@
 //! gate (a gate whose definition changed counts as added), an endpoint
 //! operation (one whose match, `may` or writes changed counts as added:
 //! ADR-0086 §1), a UI contribution (one whose entry or height changed counts
-//! as added), or it stops naming the image repository it named, or names
-//! another. Removing anything
-//! and adding a config key are not wider: a config value is set by the
-//! admin, never by the plugin. Neither is adding or changing a link slot: it
-//! opens nothing until an admin binds it to a base URL. The server decides this from the two
-//! manifests it holds, never from what a client says.
+//! as added), a link slot, or it stops naming the image repository it named,
+//! or names another. A link slot is wider because the first base URL set on
+//! a slot that was never set needs no passkey: an upgrade that adds one is
+//! where that slot is asked about. Removing anything and adding a config key
+//! are not wider: a config value is set by the admin, never by the plugin.
+//! Neither is changing a link slot's description or prefill: its binding is
+//! kept as it was. The server decides this from the two manifests it holds,
+//! never from what a client says.
 
 use crate::{image_repository, LinkSlot, PluginCapability, PluginInstallation, PluginManifest};
 
@@ -72,9 +74,10 @@ pub struct ManifestDiff {
     /// UI contributions by point (`step_panel`), each compared whole: one
     /// whose entry, tier or height changed is in both `removed` and `added`.
     pub ui: SetDiff<String>,
-    /// Link slot names. Neither group widens: a slot opens nothing until an
-    /// org admin binds it. A slot in `removed` loses its binding when the
-    /// upgrade applies.
+    /// Link slot names. `added` widens: the first base URL set on a slot
+    /// that was never set needs no passkey, so the upgrade that adds the
+    /// slot is asked about instead. `removed` does not: a slot in it loses
+    /// its binding when the upgrade applies, and keeps its last base URL.
     pub links: SetDiff<String>,
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed: kept, with their binding.
@@ -246,6 +249,11 @@ impl ManifestDiff {
             } else {
                 out.push(format!("adds UI at `{point}`"));
             }
+        }
+        // A new link slot's first base URL is set with no passkey, so the
+        // upgrade that adds the slot is where it is asked about.
+        for s in &self.links.added {
+            out.push(format!("adds link slot `{s}`"));
         }
         // Naming no image, or another, loosens which code the manifest runs
         // with; naming one where there was none narrows it.
@@ -442,11 +450,12 @@ mod tests {
         assert!(!d.widens());
     }
 
-    /// Link slots are named in the diff and never widen: a new slot opens
-    /// nothing until an admin binds it. A slot whose description changed is
-    /// kept, with its old and new description.
+    /// Link slots are named in the diff. Only an added slot widens: its
+    /// first base URL is set with no passkey. A removed slot and a slot
+    /// whose description changed do not; the changed one is kept, with its
+    /// old and new description.
     #[test]
-    fn link_slots_are_named_and_never_widen() {
+    fn only_an_added_link_slot_widens() {
         let slot = |d: &str| crate::LinkSlot {
             description: d.into(),
             prefill_from_connection: None,
@@ -470,6 +479,10 @@ mod tests {
                 new: slot("The app in Argo CD"),
             }]
         );
+        assert_eq!(d.widenings(), vec!["adds link slot `logs`".to_string()]);
+
+        new.links.remove("logs");
+        let d = ManifestDiff::between(&old, &new);
         assert!(!d.widens(), "{:?}", d.widenings());
     }
 
