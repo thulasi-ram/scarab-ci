@@ -23,8 +23,16 @@ fn headers(lines: &[(&'static str, &'static str)]) -> HeaderMap {
     h
 }
 
+/// `X-Forwarded-For`, read on connections from 10.0.0.0/8.
 fn x_forwarded_for() -> ClientAddresses {
-    ClientAddresses::from_header(HeaderName::from_static("x-forwarded-for"))
+    ClientAddresses::from_header(HeaderName::from_static("x-forwarded-for"), ["10.0.0.0/8"])
+        .unwrap()
+}
+
+fn from_peer_at(peer: &str) -> Extensions {
+    let mut e = Extensions::new();
+    e.insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+    e
 }
 
 /// No header named: the peer IP, whatever headers the request carries.
@@ -44,7 +52,8 @@ fn unset_reads_the_peer_and_no_header() {
 /// A header named: its value, or the last entry of a list, trimmed.
 #[test]
 fn set_reads_the_last_entry_of_the_header() {
-    let real_ip = ClientAddresses::from_header(HeaderName::from_static("x-real-ip"));
+    let real_ip =
+        ClientAddresses::from_header(HeaderName::from_static("x-real-ip"), ["10.0.0.7"]).unwrap();
     let h = headers(&[("x-real-ip", "203.0.113.9")]);
     assert_eq!(real_ip.of(&h, &from_peer()), "203.0.113.9");
     let h = headers(&[("x-forwarded-for", "198.51.100.1, 203.0.113.9 ")]);
@@ -89,7 +98,8 @@ fn an_unparsable_or_missing_header_falls_back_to_the_peer() {
         "   ",
         "not-an-ip",
         "203.0.113.9, ",
-        "203.0.113.9:443",
+        "203.0.113.9:",
+        "[203.0.113.9",
         "1.1.1.1, unknown",
     ] {
         let h = headers(&[("x-forwarded-for", value)]);
@@ -104,9 +114,71 @@ fn an_unparsable_or_missing_header_falls_back_to_the_peer() {
     assert_eq!(x_forwarded_for().of(&h, &from_peer()), PEER);
 }
 
+/// A port and IPv6 brackets around the entry are stripped.
+#[test]
+fn a_port_and_brackets_are_stripped() {
+    for (value, want) in [
+        ("203.0.113.9:5678", "203.0.113.9"),
+        ("198.51.100.1, 203.0.113.9:443", "203.0.113.9"),
+        ("[2001:db8:1:2::1]:443", "2001:db8:1:2::/64"),
+        ("[2001:db8:1:2::1]", "2001:db8:1:2::/64"),
+    ] {
+        let h = headers(&[("x-forwarded-for", value)]);
+        assert_eq!(x_forwarded_for().of(&h, &from_peer()), want, "{value:?}");
+    }
+}
+
+/// The header is read only on a connection from a trusted proxy range:
+/// anything else that reaches the server (a step Pod) counts as its own
+/// address, whatever it writes. An IPv4 proxy seen as an IPv4-mapped IPv6
+/// peer (a dual-stack listener) is still in its IPv4 range.
+#[test]
+fn the_header_is_read_only_from_a_trusted_proxy() {
+    let h = headers(&[("x-forwarded-for", "203.0.113.9")]);
+    let xff = x_forwarded_for();
+    assert_eq!(xff.of(&h, &from_peer_at("10.200.0.1:40000")), "203.0.113.9");
+    assert_eq!(
+        xff.of(&h, &from_peer_at("[::ffff:10.0.0.7]:40000")),
+        "203.0.113.9"
+    );
+    assert_eq!(
+        xff.of(&h, &from_peer_at("192.168.1.5:40000")),
+        "192.168.1.5"
+    );
+    assert_eq!(xff.of(&h, &from_peer_at("11.0.0.1:40000")), "11.0.0.1");
+    // No peer: nothing is trusted, so the header is not read.
+    assert_eq!(xff.of(&h, &Extensions::new()), "unknown");
+
+    let v6 =
+        ClientAddresses::from_header(HeaderName::from_static("x-real-ip"), ["2001:db8:aa::/48"])
+            .unwrap();
+    let h = headers(&[("x-real-ip", "203.0.113.9")]);
+    assert_eq!(
+        v6.of(&h, &from_peer_at("[2001:db8:aa:1::5]:443")),
+        "203.0.113.9"
+    );
+    assert_eq!(
+        v6.of(&h, &from_peer_at("[2001:db8:ab::5]:443")),
+        "2001:db8:ab:0::/64"
+    );
+    for bad in [
+        "10.0.0.0/33",
+        "10.0.0.0/",
+        "10.0.0.0/+8",
+        "not-a-range",
+        "::/129",
+    ] {
+        assert!(
+            ClientAddresses::from_header(HeaderName::from_static("x-real-ip"), [bad]).is_none(),
+            "{bad}"
+        );
+    }
+}
+
 /// `SCARAB_CLIENT_IP_HEADER` is unset by default; a header name is taken
-/// (case does not matter), and a value that is not a header name refuses
-/// to start.
+/// (case does not matter) with `SCARAB_TRUSTED_PROXIES`, and a value that
+/// is not a header name, a header without trusted proxies, or a range that
+/// is not CIDR refuses to start.
 #[test]
 fn client_ip_header_is_unset_by_default_and_refuses_an_invalid_name() {
     let url = Some("postgres://localhost/scarab");
@@ -116,12 +188,43 @@ fn client_ip_header_is_unset_by_default_and_refuses_an_invalid_name() {
     assert_eq!(c.client_addresses, ClientAddresses::default());
     let c = Config::resolve_from(
         &cli(url),
-        dev_env(&[("SCARAB_CLIENT_IP_HEADER", "X-Real-IP")]),
+        dev_env(&[
+            ("SCARAB_CLIENT_IP_HEADER", "X-Real-IP"),
+            ("SCARAB_TRUSTED_PROXIES", " 10.42.0.0/16, ,192.168.0.9 "),
+        ]),
     )
     .unwrap();
     assert_eq!(
         c.client_addresses,
-        ClientAddresses::from_header(HeaderName::from_static("x-real-ip"))
+        ClientAddresses::from_header(
+            HeaderName::from_static("x-real-ip"),
+            ["10.42.0.0/16", "192.168.0.9"]
+        )
+        .unwrap()
+    );
+    // A header with no trusted proxy refuses to start.
+    for proxies in [None, Some(""), Some(" , ")] {
+        let mut pairs = vec![("SCARAB_CLIENT_IP_HEADER", "X-Real-IP")];
+        pairs.extend(proxies.map(|p| ("SCARAB_TRUSTED_PROXIES", p)));
+        let pairs: &'static [(&'static str, &'static str)] = Box::leak(pairs.into_boxed_slice());
+        let err = Config::resolve_from(&cli(url), dev_env(pairs)).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::ClientIpHeaderWithoutTrustedProxies),
+            "{proxies:?}: {err}"
+        );
+    }
+    // A range that is not CIDR refuses to start.
+    let err = Config::resolve_from(
+        &cli(url),
+        dev_env(&[
+            ("SCARAB_CLIENT_IP_HEADER", "X-Real-IP"),
+            ("SCARAB_TRUSTED_PROXIES", "10.42.0.0/16, 10.0.0.0/40"),
+        ]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, ConfigError::InvalidTrustedProxy(ref r) if r == "10.0.0.0/40"),
+        "{err}"
     );
     for bad in ["X Real IP", "x-real-ip:", "x-forwarded-for,x-real-ip", "é"] {
         let pairs: &'static [(&'static str, &'static str)] =

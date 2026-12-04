@@ -79,13 +79,22 @@ scarab:
   # A header the proxy in front of the server writes the client's address
   # into (SCARAB_CLIENT_IP_HEADER), e.g. `X-Real-IP` from ingress-nginx or
   # `X-Forwarded-For`. Per-client limits (the plugin frame routes) read the
-  # last entry of that header, and the connection's address when it is
-  # missing or not an IP. Only name a header your proxy overwrites or appends
-  # to, and only when every request reaches the server through that proxy:
-  # otherwise a client can pick its own address. Empty => the connection's
-  # address, so behind a proxy every viewer shares one count. A value that is
-  # not a header name refuses the server's start.
+  # last entry of that header (a port and IPv6 brackets stripped) on a
+  # connection from one of trustedProxies, and the connection's address when
+  # it is missing or not an IP. Only name a header your proxy overwrites or
+  # appends to. `Forwarded:` is not read. Empty => the connection's address,
+  # so behind a proxy every viewer shares one count. A value that is not a
+  # header name, or a header with no trustedProxies, refuses the server's
+  # start.
   clientIpHeader: ""
+  # The address ranges (CIDR, or single addresses) your proxy or ingress
+  # controller connects to the server from (SCARAB_TRUSTED_PROXIES), e.g.
+  # the ingress controller Pods' range. clientIpHeader is read only on a
+  # connection from one of them; any other connection counts as its own
+  # address. A range that also holds step Pods lets a step write the header
+  # and pick its own address: list the ingress controller's range only.
+  # A list, or one comma-separated string. Unused without clientIpHeader.
+  trustedProxies: []
   # Global default step deadline in seconds (ADR-0047). Empty => server
   # default (3600). Per-step `timeout:` always overrides.
   stepTimeoutSecs: ""

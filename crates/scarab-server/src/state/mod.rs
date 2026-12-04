@@ -132,7 +132,8 @@ pub struct AppState {
     /// frame data call is a 401.
     pub frame_sessions: Option<Arc<dyn scarab_plugin::PluginFrameSessionStore>>,
     /// What per-client limits count a request against: the connection's
-    /// peer IP, or the header named by `SCARAB_CLIENT_IP_HEADER`.
+    /// peer IP, or, from a `SCARAB_TRUSTED_PROXIES` peer, the header named
+    /// by `SCARAB_CLIENT_IP_HEADER`.
     pub client_addresses: crate::base::config::ClientAddresses,
     /// `SCARAB_PLUGIN_FRAME_ORIGIN`: where Plugin frames are served from.
     /// `None`: the web UI's origin.
@@ -668,7 +669,8 @@ impl AppState {
     }
 
     /// Count per-client limits against the client address `addresses`
-    /// reads (`SCARAB_CLIENT_IP_HEADER`) instead of the connection's peer IP.
+    /// reads (`SCARAB_CLIENT_IP_HEADER` from a `SCARAB_TRUSTED_PROXIES`
+    /// peer) instead of the connection's peer IP.
     pub fn with_client_addresses(
         mut self,
         addresses: crate::base::config::ClientAddresses,

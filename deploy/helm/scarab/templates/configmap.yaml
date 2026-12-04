@@ -89,6 +89,9 @@ data:
   {{- with .Values.scarab.clientIpHeader }}
   SCARAB_CLIENT_IP_HEADER: {{ . | quote }}
   {{- end }}
+  {{- with .Values.scarab.trustedProxies }}
+  SCARAB_TRUSTED_PROXIES: {{ (kindIs "slice" .) | ternary (join "," .) (toString .) | quote }}
+  {{- end }}
   {{- with .Values.scarab.stepTimeoutSecs }}
   SCARAB_STEP_TIMEOUT_SECS: {{ . | quote }}
   {{- end }}

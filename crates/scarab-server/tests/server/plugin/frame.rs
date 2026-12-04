@@ -1362,7 +1362,8 @@ async fn the_address_limit_counts_the_client_ip_header_only_when_set() {
 
     let app = router(
         state(&w.pg, &w.clock, &w.upstream, true).with_client_addresses(
-            ClientAddresses::from_header(HeaderName::from_static("x-real-ip")),
+            ClientAddresses::from_header(HeaderName::from_static("x-real-ip"), ["10.0.0.0/8"])
+                .unwrap(),
         ),
     );
     for i in 0..per_minute {

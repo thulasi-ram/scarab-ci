@@ -189,6 +189,22 @@ pub enum ConfigError {
     InvalidClientIpHeader(String),
 
     #[error(
+        "SCARAB_TRUSTED_PROXIES holds {0:?}, which is not an address range. Want a \
+         comma-separated list of CIDR ranges (`10.0.0.0/8`, `2001:db8::/32`) or single \
+         addresses: the addresses your proxy or ingress controller connects to the server \
+         from."
+    )]
+    InvalidTrustedProxy(String),
+
+    #[error(
+        "SCARAB_CLIENT_IP_HEADER is set but SCARAB_TRUSTED_PROXIES is not. Anything that \
+         reaches the server without going through your proxy (a step Pod) could write that \
+         header. List the address ranges your proxy or ingress controller connects from in \
+         SCARAB_TRUSTED_PROXIES; the header is read only on connections from them."
+    )]
+    ClientIpHeaderWithoutTrustedProxies,
+
+    #[error(
         "SCARAB_UNSCHEDULABLE_GRACE_SECS is set but invalid (got {0:?}) — want 0 to 1800: \
          the seconds a k8s step Pod the scheduler calls Unschedulable waits for a node \
          before it fails; 0 fails it at once. The engine fails an attempt that has not \

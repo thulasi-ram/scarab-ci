@@ -1,12 +1,18 @@
-//! `SCARAB_CLIENT_IP_HEADER`: which address a per-client limit counts a
-//! request against.
+//! `SCARAB_CLIENT_IP_HEADER` and `SCARAB_TRUSTED_PROXIES`: which address a
+//! per-client limit counts a request against.
 //!
 //! By default it is the connection's peer IP. Behind a proxy or an ingress
 //! that is the proxy's address, so every viewer shares it. An operator whose
-//! proxy writes the client's address into a header names that header, and
-//! the address is read from it.
+//! proxy writes the client's address into a header names that header and
+//! lists the proxy's address ranges; the address is read from the header
+//! only on a connection from one of those ranges. Anything else that
+//! reaches the server directly (a step Pod) could write the header too, so
+//! its requests count against their own peer IP.
+//!
+//! `Forwarded:` (RFC 7239) is not read.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Once;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::http::{Extensions, HeaderMap, HeaderName};
@@ -19,54 +25,174 @@ use crate::base::config::error::ConfigError;
 pub struct ClientAddresses {
     /// `None`: the peer IP only, and no header is read.
     header: Option<HeaderName>,
+    /// The peers whose `header` is read: the proxy's address ranges.
+    trusted_proxies: Vec<AddressRange>,
 }
 
-impl ClientAddresses {
-    /// Read the client address from `header`, which the proxy in front of
-    /// the server sets or appends to.
-    pub fn from_header(header: HeaderName) -> Self {
-        Self {
-            header: Some(header),
-        }
+/// An address range in CIDR notation (`10.0.0.0/8`, `2001:db8::/32`, or one
+/// address).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AddressRange {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl AddressRange {
+    fn parse(raw: &str) -> Option<Self> {
+        let (address, prefix) = match raw.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (raw, None),
+        };
+        let network = address.parse::<IpAddr>().ok()?.to_canonical();
+        let max = if network.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            None => max,
+            Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                p.parse::<u8>().ok().filter(|p| *p <= max)?
+            }
+            Some(_) => return None,
+        };
+        Some(Self { network, prefix })
     }
 
-    /// `SCARAB_CLIENT_IP_HEADER`'s value: unset or blank is the peer IP; a
-    /// value that is not a header name refuses the boot.
-    pub(super) fn resolve(raw: Option<String>) -> Result<Self, ConfigError> {
-        match raw.filter(|v| !v.trim().is_empty()) {
-            None => Ok(Self::default()),
-            Some(v) => HeaderName::from_bytes(v.trim().as_bytes())
-                .map(Self::from_header)
-                .map_err(|_| ConfigError::InvalidClientIpHeader(v)),
+    fn contains(&self, ip: IpAddr) -> bool {
+        let masked = |bits: u128, width: u32| {
+            let shift = width - u32::from(self.prefix);
+            bits.checked_shr(shift).unwrap_or(0)
+        };
+        match (self.network, ip.to_canonical()) {
+            (IpAddr::V4(n), IpAddr::V4(a)) => {
+                masked(u32::from(n).into(), 32) == masked(u32::from(a).into(), 32)
+            }
+            (IpAddr::V6(n), IpAddr::V6(a)) => {
+                masked(u128::from(n), 128) == masked(u128::from(a), 128)
+            }
+            _ => false,
         }
+    }
+}
+
+impl std::fmt::Display for AddressRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
+/// The once-per-process warning that the named header held something that
+/// is not an address.
+static UNPARSABLE_HEADER_WARNED: Once = Once::new();
+
+impl ClientAddresses {
+    /// Read the client address from `header` on a connection from one of
+    /// `trusted_proxies` (CIDR ranges), which the proxy in front of the
+    /// server sets or appends to. `None` when a range is not CIDR notation.
+    pub fn from_header<'a>(
+        header: HeaderName,
+        trusted_proxies: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let trusted_proxies = trusted_proxies
+            .into_iter()
+            .map(AddressRange::parse)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            header: Some(header),
+            trusted_proxies,
+        })
+    }
+
+    /// `SCARAB_CLIENT_IP_HEADER` and `SCARAB_TRUSTED_PROXIES`. The header
+    /// unset or blank is the peer IP. A value that is not a header name, a
+    /// range that is not CIDR notation, or a header with no trusted proxy
+    /// refuses the boot. Trusted proxies with no header are not used.
+    pub(super) fn resolve(
+        header: Option<String>,
+        trusted_proxies: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let trusted_proxies = trusted_proxies
+            .as_deref()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|r| {
+                AddressRange::parse(r).ok_or_else(|| ConfigError::InvalidTrustedProxy(r.into()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let header = match header.filter(|v| !v.trim().is_empty()) {
+            None => return Ok(Self::default()),
+            Some(v) => HeaderName::from_bytes(v.trim().as_bytes())
+                .map_err(|_| ConfigError::InvalidClientIpHeader(v))?,
+        };
+        if trusted_proxies.is_empty() {
+            return Err(ConfigError::ClientIpHeaderWithoutTrustedProxies);
+        }
+        Ok(Self {
+            header: Some(header),
+            trusted_proxies,
+        })
     }
 
     /// The client address of a request with `headers` and `extensions`.
     ///
-    /// With a header named, the last entry of the header's last line: a
-    /// proxy that appends (`X-Forwarded-For`) adds its entry at the end, so
-    /// entries before it may come from the client and are never read. When
-    /// that entry is missing or is not an IP address, the peer IP. Without a
-    /// header named, the peer IP. `unknown` when there is no peer IP either
-    /// (a test that calls the router with no connection). An IPv6 address
-    /// is given as its /64 (see [`counted_as`]).
+    /// With a header named and the peer in a trusted proxy range, the last
+    /// entry of the header's last line: a proxy that appends
+    /// (`X-Forwarded-For`) adds its entry at the end, so entries before it
+    /// may come from the client and are never read. A port and IPv6
+    /// brackets are stripped (`203.0.113.9:443`, `[2001:db8::1]:443`). When
+    /// that entry is missing or is not an IP address, the peer IP. Any
+    /// other peer, or no header named: the peer IP. `unknown` when there is
+    /// no peer IP either (a test that calls the router with no connection).
+    /// An IPv6 address is given as its /64 (see [`counted_as`]).
     pub fn of(&self, headers: &HeaderMap, extensions: &Extensions) -> String {
-        let peer = || {
-            extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(a)| a.ip())
-        };
-        let from_header = |name: &HeaderName| {
-            let line = headers.get_all(name).iter().next_back()?;
-            let last = line.to_str().ok()?.rsplit(',').next()?;
-            last.trim().parse::<IpAddr>().ok()
-        };
-        let address = match &self.header {
-            None => peer(),
-            Some(name) => from_header(name).or_else(peer),
+        let peer = extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(a)| a.ip().to_canonical());
+        let address = match (&self.header, peer) {
+            (Some(name), Some(peer)) if self.trusted_proxies.iter().any(|r| r.contains(peer)) => {
+                Some(header_address(name, headers).unwrap_or(peer))
+            }
+            _ => peer,
         };
         address.map_or_else(|| "unknown".to_string(), counted_as)
     }
+}
+
+/// The address in the last entry of `name`'s last line, if it is one.
+/// Warns once per process when the header is there but that entry is
+/// not an address; the value is not logged.
+fn header_address(name: &HeaderName, headers: &HeaderMap) -> Option<IpAddr> {
+    let line = headers.get_all(name).iter().next_back()?;
+    let parsed = line
+        .to_str()
+        .ok()
+        .and_then(|l| l.rsplit(',').next())
+        .and_then(|last| entry_address(last.trim()));
+    if parsed.is_none() {
+        UNPARSABLE_HEADER_WARNED.call_once(|| {
+            tracing::warn!(
+                header = %name,
+                "the client-IP header's last entry is not an IP address; counting the \
+                 connection's address (warned once per process)"
+            )
+        });
+    }
+    parsed
+}
+
+/// The IP address of one header entry: an address, an address with a port
+/// (`203.0.113.9:443`, `[2001:db8::1]:443`), or a bracketed IPv6 address.
+fn entry_address(entry: &str) -> Option<IpAddr> {
+    entry
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| entry.parse::<SocketAddr>().ok().map(|s| s.ip()))
+        .or_else(|| {
+            entry
+                .strip_prefix('[')?
+                .strip_suffix(']')?
+                .parse::<IpAddr>()
+                .ok()
+        })
 }
 
 /// The key an address is counted under. An IPv6 client usually holds a
@@ -74,15 +200,12 @@ impl ClientAddresses {
 /// addresses count by their /64; an IPv4-mapped IPv6 address counts as the
 /// IPv4 address.
 fn counted_as(ip: IpAddr) -> String {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        },
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
     }
 }
 
@@ -90,12 +213,19 @@ fn counted_as(ip: IpAddr) -> String {
 impl std::fmt::Display for ClientAddresses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.header {
-            Some(h) => write!(
-                f,
-                "the last entry of header `{h}`, else the connection's address"
-            ),
+            Some(h) => {
+                let ranges: Vec<String> =
+                    self.trusted_proxies.iter().map(|r| r.to_string()).collect();
+                write!(
+                    f,
+                    "the last entry of header `{h}` on a connection from {}, else the \
+                     connection's address",
+                    ranges.join(", ")
+                )
+            }
             None => f.write_str(
-                "the connection's address (behind a proxy, set SCARAB_CLIENT_IP_HEADER)",
+                "the connection's address (behind a proxy, set SCARAB_CLIENT_IP_HEADER and \
+                 SCARAB_TRUSTED_PROXIES)",
             ),
         }
     }
