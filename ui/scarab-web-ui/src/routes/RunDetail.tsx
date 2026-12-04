@@ -317,7 +317,8 @@ export default function RunDetail() {
   // Plugin frames: every frame the Run detail has listed while this page is
   // open, by key. A frame the detail stops listing keeps its space, which
   // then says the plugin is turned off or uninstalled.
-  // The page may be reused for another Run, so the memory names its Run.
+  // The page may be reused for another Run, so the memory names its Run, and
+  // every key holds the Run id: a frame space is never reused for another Run.
   const [frameMemory, setFrameMemory] = createSignal<{ run: string; frames: Record<string, PluginFrameDto> }>({
     run: "",
     frames: {},
@@ -331,13 +332,14 @@ export default function RunDetail() {
     if (!r) return;
     const m = untrack(frameMemory);
     const seen = m.run === r.id ? m.frames : {};
-    const fresh = pluginFramesOf(r).filter((f) => !seen[frameKey(f)]);
+    const fresh = pluginFramesOf(r).filter((f) => !seen[frameKey(r.id, f)]);
     if (fresh.length > 0 || m.run !== r.id) {
-      setFrameMemory({ run: r.id, frames: { ...seen, ...Object.fromEntries(fresh.map((f) => [frameKey(f), f])) } });
+      setFrameMemory({ run: r.id, frames: { ...seen, ...Object.fromEntries(fresh.map((f) => [frameKey(r.id, f), f])) } });
     }
   });
   const frameGone = (key: string): FrameDownState | null => {
-    if (pluginFramesOf(run()).some((f) => frameKey(f) === key)) return null;
+    const r = run();
+    if (pluginFramesOf(r).some((f) => r && frameKey(r.id, f) === key)) return null;
     const gates = gatesOf(run()?.steps ?? [], seenFrames()[key]?.installation_name ?? "");
     return goneState(gates[0]?.plugin_gate?.plugin_state, gates.length > 0);
   };
@@ -1666,7 +1668,7 @@ export default function RunDetail() {
                 {/* A plugin's page for the whole Run, below the graph or the list. */}
                 <For each={runFrameKeys()}>
                   {(k) => (
-                    <PluginSpace runId={id()} frame={seenFrames()[k]!} run={r()} step={null} gone={frameGone(k)} />
+                    <PluginSpace runId={r().id} frame={seenFrames()[k]!} run={r()} step={null} gone={frameGone(k)} />
                   )}
                 </For>
               </div>
@@ -1811,7 +1813,7 @@ export default function RunDetail() {
                 <For each={stepFrameKeys()}>
                   {(k) => (
                     <PluginSpace
-                      runId={id()}
+                      runId={r().id}
                       frame={seenFrames()[k]!}
                       run={r()}
                       step={selectedStep()}

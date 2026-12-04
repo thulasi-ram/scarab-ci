@@ -66,7 +66,7 @@ export default function PluginSpace(props: {
   /** Set when the Run detail no longer lists this frame. */
   gone: FrameDownState | null;
 }) {
-  const cacheKey = () => `${props.runId}|${frameKey(props.frame)}`;
+  const cacheKey = () => frameKey(props.runId, props.frame);
   // Why the frame shows no page, if the Run detail stopped listing it. A
   // memo, so a poll that leaves the answer the same changes nothing.
   const gone = createMemo(() => props.gone);
@@ -91,6 +91,9 @@ export default function PluginSpace(props: {
   let generation = 0;
   // Set on unmount: a mint still in flight then only fills the cache.
   let disposed = false;
+  // The session the load timeout's mint got back: "Try again" loads the page
+  // with it instead of minting another.
+  let spare: MintPluginFrameResponse | null = null;
 
   const down = () => gone() ?? refused();
 
@@ -116,11 +119,13 @@ export default function PluginSpace(props: {
     }, delay);
   };
 
-  /** Show `why` in place of the page, and stop. */
+  /** Show `why` in place of the page, and stop. Only this frame's session
+   *  is forgotten, unless the viewer has no login session: then no other
+   *  frame's session works either. */
   const stop = (why: FrameDownState) => {
     clearTimers();
+    spare = null;
     sessions.delete(cacheKey());
-    // No login session: no other frame's session works either.
     if (why === "signin") sessions.clear();
     setRefused(why);
   };
@@ -222,7 +227,7 @@ export default function PluginSpace(props: {
 
   /** The frame on screen did not say it was ready in time. Ask the mint
    *  why: a refusal names the reason (turned off, held, signed out); a
-   *  session means the page itself is broken. */
+   *  session means the page itself is broken, and is kept for "Try again". */
   const loadTimedOut = async () => {
     loadTimer = undefined;
     if (phase() === "ready" || down()) return;
@@ -232,8 +237,12 @@ export default function PluginSpace(props: {
       setPhase("error");
       return;
     }
+    const key = cacheKey();
+    const who = viewer();
     const res = await mintPluginFrame(props.runId, mintBody());
+    if (res.ok && who != null && who === viewer()) sessions.set(who, key, res.frame);
     if (disposed || gen !== generation || gone() || phase() === "ready") return;
+    if (res.ok) spare = res.frame;
     const why = res.ok ? "error" : mintRefusal(res.status, res.code);
     if (why !== "retry" && why !== "error") {
       stop(why);
@@ -293,13 +302,25 @@ export default function PluginSpace(props: {
     }
   };
 
-  /** Try again after an error: a fresh session and a fresh page. */
+  /** Try again after an error: a fresh page, with the session the load
+   *  timeout's mint got back if it is still good, else a fresh one. */
   const retry = async () => {
     clearTimers();
-    sessions.delete(cacheKey());
     failures = 0;
     setLoaded(false);
-    // The error state removed the iframe; the new session mounts a new one.
+    const s = spare;
+    spare = null;
+    // The error state removed the iframe; the session mounts a new one.
+    if (s && sessionUsable(s.expires_at, Date.now())) {
+      // An answer to anything started before is ignored.
+      ++generation;
+      setRefused(null);
+      setSession(s);
+      setPhase("loading");
+      scheduleRemint(remintDelay(s.expires_at, Date.now()));
+      return;
+    }
+    sessions.delete(cacheKey());
     await mint(false);
   };
 
@@ -371,6 +392,9 @@ export default function PluginSpace(props: {
         </Match>
         <Match when={down() === "signin"}>
           <p class="pspace-msg">Sign in to see this panel.</p>
+        </Match>
+        <Match when={down() === "forbidden"}>
+          <p class="pspace-msg">You can no longer see this Run's plugin panel.</p>
         </Match>
         <Match when={phase() === "error"}>
           <p class="pspace-msg">

@@ -185,7 +185,8 @@ test("a refused token is replaced at once, without reloading the page", async ({
 });
 
 for (const [name, refuse, text] of [
-  ["no browser login session", { status: 403 }, "Sign in to see this panel."],
+  ["no browser login session", { status: 401 }, "Sign in to see this panel."],
+  ["a viewer who may not read the Run", { status: 403 }, "You can no longer see this Run's plugin panel."],
   ["a held plugin", { status: 503, code: "plugin_held" }, "Held: the plugin runtime is not running this plugin."],
   ["a killed plugin", { status: 503, code: "plugin_killed" }, "Turned off: an org admin turned this plugin off."],
 ] as const) {
@@ -202,7 +203,7 @@ for (const [name, refuse, text] of [
   });
 }
 
-test("a page that never says it is ready shows the error after 15 seconds", async ({ page }) => {
+test("a page that never says it is ready shows the error after 15 seconds, and Try again mints no more", async ({ page }) => {
   // No such file: the frame loads the 404 answer, which speaks no bridge.
   await page.addInitScript(() => {
     if (window !== window.top) return;
@@ -215,4 +216,15 @@ test("a page that never says it is ready shows the error after 15 seconds", asyn
   await space.scrollIntoViewIfNeeded();
   await expect(space).toContainText("Could not load the plugin's page.", { timeout: 25_000 });
   await expect(space.getByRole("button", { name: "Try again" })).toBeVisible();
+  // Two mints so far: the first, and the one that asked why the page did
+  // not load. "Try again" loads the page with the second session instead of
+  // minting a third.
+  const mints = () => page.evaluate(() => (window as unknown as { __scarabMockFrameMints?: number }).__scarabMockFrameMints);
+  expect(await mints()).toBe(2);
+  await space.getByRole("button", { name: "Try again" }).click();
+  await expect(space.locator("iframe")).toHaveAttribute("src", /\/missing\.html$/);
+  await expect(space).toContainText("loading…");
+  // Give a mint, had one been started, time to answer.
+  await page.waitForTimeout(1000);
+  expect(await mints()).toBe(2);
 });

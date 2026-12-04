@@ -13,6 +13,7 @@ import {
   clampHeight,
   frameContext,
   frameGateState,
+  frameKey,
   goneState,
   linkTarget,
   mintRefusal,
@@ -243,7 +244,8 @@ describe("a frame's session", () => {
   it("reads a refused mint", () => {
     // No browser login session: dev-insecure auth, or a session that ended.
     expect(mintRefusal(401, null)).toBe("signin");
-    expect(mintRefusal(403, null)).toBe("signin");
+    // Signed in, but the viewer may not read the Run (any more).
+    expect(mintRefusal(403, null)).toBe("forbidden");
     expect(mintRefusal(503, "plugin_held")).toBe("held");
     expect(mintRefusal(503, "plugin_killed")).toBe("off");
     // A 503 that names no reason, a limit, a server error or no answer may pass.
@@ -260,6 +262,13 @@ describe("a frame's session", () => {
     expect(errorCode("plugin installation is killed")).toBeNull();
     expect(errorCode('{"code":7}')).toBeNull();
     expect(errorCode("")).toBeNull();
+  });
+
+  it("is keyed by its Run, so the same frame of another Run is another key", () => {
+    const f = { installation_id: "i1", point: "step_panel", step: "live" };
+    expect(frameKey("r1", f)).toBe(frameKey("r1", { ...f }));
+    expect(frameKey("r1", f)).not.toBe(frameKey("r2", f));
+    expect(frameKey("r1", f)).not.toBe(frameKey("r1", { ...f, step: "other" }));
   });
 
   it("is uninstalled once its gate names no installation state, off when killed, held when still enabled", () => {

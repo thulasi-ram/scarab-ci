@@ -237,9 +237,11 @@ export function contextMessage(context: FrameContext): { type: "scarab:context";
   return { type: "scarab:context", v: BRIDGE_VERSION, context };
 }
 
-/** The key a frame keeps across polls: its installation, point and step. */
-export function frameKey(f: { installation_id: string; point: string; step?: string | null }): string {
-  return `${f.installation_id}|${f.point}|${f.step ?? ""}`;
+/** The key a frame keeps across polls: its Run, installation, point and
+ *  step. The Run is in it, so a frame of one Run is never shown, nor its
+ *  session used, for another. */
+export function frameKey(run: string, f: { installation_id: string; point: string; step?: string | null }): string {
+  return `${run}|${f.installation_id}|${f.point}|${f.step ?? ""}`;
 }
 
 /** Does frame entry `step` name step `s`? The entry may carry the step's
@@ -297,8 +299,10 @@ export function refusedRemintDelay(last: number | null, now: number): number {
  *  - `held`: the plugin runtime holds the plugin and does not run it;
  *  - `uninstalled`: the plugin is no longer installed in the org;
  *  - `signin`: the viewer has no browser login session, so no frame can be
- *    minted for them. */
-export type FrameDownState = "off" | "held" | "uninstalled" | "signin";
+ *    minted for them;
+ *  - `forbidden`: the viewer is signed in but may not read this Run (any
+ *    more), so this frame cannot be minted for them. */
+export type FrameDownState = "off" | "held" | "uninstalled" | "signin" | "forbidden";
 
 /** A frame the Run detail listed and no longer lists. `pluginState` is its
  *  gate's `plugin_state`: `killed` is turned off, absent once uninstalled.
@@ -316,7 +320,8 @@ export function goneState(pluginState: string | null | undefined, hasGate: boole
  *  answer's HTTP status (`0` when the request failed); `code` is the `code`
  *  of a JSON error body. */
 export function mintRefusal(status: number, code: string | null): FrameDownState | "retry" | "error" {
-  if (status === 401 || status === 403) return "signin";
+  if (status === 401) return "signin";
+  if (status === 403) return "forbidden";
   if (status === 503) return code === "plugin_held" ? "held" : code === "plugin_killed" ? "off" : "retry";
   if (status === 0 || status === 429 || status >= 500) return "retry";
   return "error";

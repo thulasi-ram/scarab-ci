@@ -13,6 +13,7 @@
 // token one the frame's data route refuses, by setting
 // `window.__scarabMockFrame` before the app boots:
 // `{ entry, linkOrigins, expiresInMs, refuse: {status, code?}, refuseFirstToken }`.
+// The mock counts the sessions it mints in `window.__scarabMockFrameMints`.
 import type { PluginFrameDto } from "../api/pluginFrames";
 
 /** The mock's `argocd-prod` installation, the releaser of the plugin gate. */
@@ -80,6 +81,7 @@ export function pluginFrameRoute(
   }
   const entry = k.entry ?? (req.point === "run_panel" ? "run.html" : "step.html");
   minted += 1;
+  (window as unknown as { __scarabMockFrameMints?: number }).__scarabMockFrameMints = minted;
   return json({
     frame_url: `${window.location.origin}/v1/plugin-frames/${MOCK_FRAME_INSTALLATION}/${entry}`,
     // The mock data route (mock-frames/serve.ts) takes `mock-token-<n>` only.
