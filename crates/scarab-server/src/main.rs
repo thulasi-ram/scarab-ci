@@ -607,6 +607,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(pg.clone() as Arc<dyn scarab_plugin::PluginStore>),
             // PluginApi's expired handles and its journal (ADR-0086 §4).
             Some(pg.clone() as Arc<dyn scarab_plugin::DelegatedCallStore>),
+            // Plugin frame sessions no longer live.
+            Some(pg.clone() as Arc<dyn scarab_plugin::PluginFrameSessionStore>),
             // Orphaned PluginConnection credentials (git-bug 4711823).
             Some(secrets.clone()),
             // Step-up rows (ADR-0073): expired challenges and confirmations,
@@ -1091,6 +1093,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // DelegatedCallerHandles (ADR-0086 §3): minted on the main pool for
         // the requests an endpoint forwards; the broker reads them on its own.
         .with_delegated_calls(pg.clone())
+        // Plugin frame sessions: what a framed Plugin page's data calls
+        // present.
+        .with_frame_sessions(pg.clone())
         // The ForgeConnection registry (ADR-0046): RepoRef→Project resolution,
         // installation auto-registration, webhook replay dedup.
         .with_forge_connections(pg.clone())
@@ -1132,6 +1137,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match scarab_server::library_fetch::HttpsFetcher::new() {
         Ok(f) => state = state.with_library_fetcher(Arc::new(f)),
         Err(e) => tracing::warn!(error = %e, "anonymous library fetches are off"),
+    }
+    // Where Plugin frames are served from (SCARAB_PLUGIN_FRAME_ORIGIN); unset,
+    // the UI's own origin.
+    if let Some(origin) = config.plugins.frame_origin.clone() {
+        state = state.with_plugin_frame_origin(origin);
     }
     if let Some(health) = driver_health.clone() {
         state = state.with_driver_health(health);

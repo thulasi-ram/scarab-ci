@@ -73,6 +73,12 @@ pub struct RunStatusResponse {
     /// its display name. Absent for a Run that names none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<run_origin::RunEnvironmentDto>,
+    /// The Plugin pages the Run page may show in a sandboxed frame: one per
+    /// gate step an enabled installation releases (`step_panel`), and one
+    /// per such installation below the step graph (`run_panel`), where its
+    /// manifest has a page for that place. Empty when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_frames: Vec<crate::plugin::frame::PluginFrameDto>,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -787,6 +793,18 @@ pub(crate) async fn get_run(
     // both come from it.
     let events = st.db.events(&run).await?;
     let mut gate_views = run_gate_view::step_gate_views(&st, &steps, &events).await;
+    let plugin_frames = match (st.plugins.as_deref(), scope.as_ref()) {
+        (Some(plugins), Some(scarab_identity::Scope::Project { org, .. })) => {
+            crate::plugin::frame::run_plugin_frames(plugins, st.db.as_ref(), &run, org, &steps)
+                .await
+                // A part of the page: the Run renders without its frames.
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, run = %run.0, "listing a Run's plugin frames");
+                    Vec::new()
+                })
+        }
+        _ => Vec::new(),
+    };
     let run_origin::StepViews {
         views: mut origin_views,
         yanked: yanked_libraries,
@@ -854,6 +872,7 @@ pub(crate) async fn get_run(
         snapshot_retention,
         yanked_libraries,
         environment,
+        plugin_frames,
     }))
 }
 

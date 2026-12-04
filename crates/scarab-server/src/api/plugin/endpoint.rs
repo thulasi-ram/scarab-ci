@@ -22,9 +22,9 @@ use crate::plugin::endpoint::{
 use crate::plugin::endpoint_address::{canonical_endpoint_url, endpoint_registration};
 use crate::plugin::state::PluginState;
 
-/// The client every endpoint request goes through: no redirects, no proxy,
-/// bounded connect and request time.
-fn upstream_client() -> Result<&'static reqwest::Client, String> {
+/// The client every endpoint and frame request goes through: no redirects,
+/// no proxy, bounded connect and request time.
+pub(super) fn upstream_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
@@ -40,9 +40,10 @@ fn upstream_client() -> Result<&'static reqwest::Client, String> {
         .map_err(|e| format!("the endpoint client could not be built: {e}"))
 }
 
-/// Where the installation's endpoint `path` is reached: its Service in the
-/// plugin namespace, or, in a test, the base URL it set.
-fn upstream_url(st: &PluginState, installation_id: &str, path: &str) -> String {
+/// Where the installation's endpoint `path` (a frame's `ui/...` path
+/// included) is reached: its Service in the plugin namespace, or, in a
+/// test, the base URL it set.
+pub(super) fn upstream_url(st: &PluginState, installation_id: &str, path: &str) -> String {
     match &st.plugin_endpoint_upstream_override {
         Some(base) => format!("{}/{path}", base.trim_end_matches('/')),
         None => format!(
@@ -68,7 +69,11 @@ fn unauthorized(metadata_url: &str, invalid_token: bool) -> Response {
     resp
 }
 
-fn refused(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+pub(super) fn refused(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+) -> Response {
     ApiError::Ceremony {
         status,
         code,

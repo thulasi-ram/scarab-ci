@@ -2035,6 +2035,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/plugin-frames/{installation_id}/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A plugin's framed page: its static files, and its data calls with a frame session's token */
+        get: operations["plugin_frame"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        /** The CORS preflight of a plugin frame's data call */
+        options: operations["plugin_frame_preflight"];
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/policy-checkpoints": {
         parameters: {
             query?: never;
@@ -2580,6 +2598,23 @@ export interface paths {
         get: operations["get_run_manifest"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runs/{id}/plugin-frames": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mint a session for a plugin's page on a Run page (web UI only) */
+        post: operations["mint_plugin_frame"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4812,6 +4847,11 @@ export interface components {
              *     is a new rule.
              */
             read_rules: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description UI contributions by point (`step_panel`), each compared whole; one
+             *     whose page or height changed is both removed and added.
+             */
+            ui: components["schemas"]["ManifestDiffGroupDto"];
         };
         /** @description One group of an upgrade's manifest diff. */
         ManifestDiffGroupDto: {
@@ -4966,6 +5006,40 @@ export interface components {
              *     than the caller holds in this scope.
              */
             role: string;
+        };
+        /** @description `POST /v1/runs/{id}/plugin-frames`. */
+        MintPluginFrameRequest: {
+            installation_id: string;
+            /** @description `step_panel` or `run_panel`. */
+            point: string;
+            /**
+             * @description The gate step (its key or id), for `step_panel`; absent for
+             *     `run_panel`.
+             */
+            step?: string | null;
+        };
+        /** @description A frame session: the page to load, and the token its data calls carry. */
+        MintPluginFrameResponse: {
+            /**
+             * Format: int64
+             * @description When the token stops answering if no data call uses it (Unix ms):
+             *     each use moves this on, up to the session's whole life. Mint again
+             *     before then.
+             */
+            expires_at: number;
+            /** @description The frame's page. Holds no credential. */
+            frame_url: string;
+            /**
+             * @description The origins (`https://host[:port]`) of the installation's
+             *     connections: the frame may ask the page to open a link to these
+             *     only.
+             */
+            link_origins: string[];
+            /**
+             * @description The session's token, for the frame's data calls as
+             *     `Authorization: Bearer`. Shown here only.
+             */
+            token: string;
         };
         /**
          * @description `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
@@ -5470,6 +5544,23 @@ export interface components {
             updated_at?: number | null;
             updated_by?: string | null;
         };
+        /**
+         * @description One frame the Run page may show: an enabled installation's page at a
+         *     place, for a Run with a gate it releases.
+         */
+        PluginFrameDto: {
+            /**
+             * Format: int32
+             * @description The frame's initial height in CSS pixels.
+             */
+            height: number;
+            installation_id: string;
+            installation_name: string;
+            /** @description `step_panel` or `run_panel`. */
+            point: string;
+            /** @description The gate step's id, for `step_panel`. */
+            step?: string | null;
+        };
         /** @description A plugin's answer on `POST /v1/runs/{id}/gates/{step}/release`. */
         PluginGateRelease: {
             /** @description The wait being answered, as the pending-gates query listed it. */
@@ -5597,6 +5688,11 @@ export interface components {
              *     Absent otherwise.
              */
             trust_tier?: string | null;
+            /**
+             * @description The pages it shows on the Run page, each in a sandboxed frame. Empty
+             *     without `contribute_ui`.
+             */
+            ui: components["schemas"]["PluginUiContributionDto"][];
         };
         /**
          * @description An installation's storage: a PersistentVolumeClaim an
@@ -5630,6 +5726,26 @@ export interface components {
              *     runtime or the kubelet mounts.
              */
             mount_path?: string | null;
+        };
+        /**
+         * @description A page a plugin shows on the Run page, in a sandboxed frame: it cannot
+         *     act as the viewer or read Scarab.
+         */
+        PluginUiContributionDto: {
+            /** @description The page, relative to the plugin's `/ui/`. */
+            entry: string;
+            /**
+             * Format: int32
+             * @description The frame's initial height in CSS pixels.
+             */
+            height: number;
+            /**
+             * @description `step_panel` (below the pane of a gate step it releases) or
+             *     `run_panel` (below the step graph of a Run with such a gate).
+             */
+            point: string;
+            /** @description `framed`: a sandboxed frame with an opaque origin. */
+            tier: string;
         };
         /** @description `POST …/policies/check`: name exactly one of `policy` and `yaml`. */
         PolicyCheckRequest: {
@@ -6530,6 +6646,13 @@ export interface components {
              *     Absent for inline runs and runs created before pipeline-stamping.
              */
             pipeline?: string | null;
+            /**
+             * @description The Plugin pages the Run page may show in a sandboxed frame: one per
+             *     gate step an enabled installation releases (`step_panel`), and one
+             *     per such installation below the step graph (`run_panel`), where its
+             *     manifest has a page for that place. Empty when none.
+             */
+            plugin_frames?: components["schemas"]["PluginFrameDto"][];
             /**
              * Format: int64
              * @description The **run number** — the per-repo sequential `#N`,
@@ -13425,6 +13548,108 @@ export interface operations {
             };
         };
     };
+    plugin_frame: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the installation's id */
+                installation_id: string;
+                /** @description a file of the plugin's `/ui/`, or `api/...` for a data call */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the plugin's answer, passed on */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a static file the browser holds is unchanged */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a path or query that cannot be read one way only */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a data call without a live frame session for this installation */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description loaded as a page of its own (`Sec-Fetch-Dest: document`), not in a frame */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation, or it shows no page */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the frame or the installation is at its request limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the plugin could not be reached, or answered with something a frame does not pass on */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the installation is killed or held by the plugin runtime */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plugin_frame_preflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the installation's id */
+                installation_id: string;
+                /** @description the path the data call will ask for */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description what a frame's data call may send */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_policy_checkpoints: {
         parameters: {
             query?: never;
@@ -14342,6 +14567,67 @@ export interface operations {
             };
             /** @description no such run */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    mint_plugin_frame: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description run id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MintPluginFrameRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MintPluginFrameResponse"];
+                };
+            };
+            /** @description an unknown place, or a step given for `run_panel` or missing for `step_panel` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not a browser session, or the viewer cannot read the Run */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such Run, no such installation in the Run's org, no page at that place, or no gate of this Run the installation releases there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the installation is killed or held by the plugin runtime */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

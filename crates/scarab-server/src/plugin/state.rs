@@ -1,14 +1,17 @@
 //! What the Plugin handlers read: the installation registry and its policy,
-//! PluginApi's handles, the endpoint limits, the OAuth authorization
-//! server's records, and what installing reads a manifest and a gate
-//! release checks with. The state layer builds it from the server's state.
+//! PluginApi's handles, the endpoint and frame limits, frame sessions, the
+//! OAuth authorization server's records, and what installing reads a
+//! manifest and a gate release checks with. The state layer builds it from
+//! the server's state.
 
 use std::sync::Arc;
 
 use scarab_engine::{Clock, Db};
 use scarab_forge::{ForgeAdapters, ForgeConnectionStore, ForgePort};
 use scarab_identity::{ApiTokenStore, IdentityStore, OAuthStore};
-use scarab_plugin::{DelegatedCallStore, PluginStore, PluginTokenVerifier};
+use scarab_plugin::{
+    DelegatedCallStore, PluginFrameSessionStore, PluginStore, PluginTokenVerifier,
+};
 use scarab_policy::library::LibraryStore;
 use scarab_project::EnvironmentGovernanceStore;
 use scarab_secrets::SecretProvider;
@@ -17,6 +20,7 @@ use crate::auth::{AuthPorts, AuthState, AuthStores};
 use crate::base::library_fetch::AnonymousFetcher;
 use crate::govern::libraries::LibrarySources;
 use crate::plugin::endpoint::PluginEndpointLimits;
+use crate::plugin::frame::{FrameChecks, FrameOrigins};
 use crate::plugin::policy::PluginPolicy;
 
 /// The Plugin slice of the server's state.
@@ -35,6 +39,11 @@ pub(crate) struct PluginState {
     pub(crate) delegated_calls: Option<Arc<dyn DelegatedCallStore>>,
     pub(crate) plugin_endpoint_limits: Arc<PluginEndpointLimits>,
     pub(crate) plugin_endpoint_upstream_override: Option<String>,
+    /// Frame sessions. `None`: no frame can be minted.
+    pub(crate) frame_sessions: Option<Arc<dyn PluginFrameSessionStore>>,
+    /// Where frames are served from, and the web UI that embeds them.
+    pub(crate) frame_origins: FrameOrigins,
+    pub(crate) frame_checks: Arc<FrameChecks>,
     pub(crate) oauth: Option<Arc<dyn OAuthStore>>,
     pub(crate) oauth_refresh_key: Option<Arc<Vec<u8>>>,
     /// Where a manifest or a client document is read from.

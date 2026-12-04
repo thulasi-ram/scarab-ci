@@ -82,7 +82,8 @@ fn router_inner(state: AppState) -> Router {
 ///
 /// Every answer forbids framing (`frame-ancestors 'none'`, `X-Frame-Options:
 /// DENY`): the step-up confirm page is a human's last look at what a token
-/// asked to run, and a framed one could be click-jacked (ADR-0073 §6).
+/// asked to run, and a framed one could be click-jacked (ADR-0073 §6). The
+/// web UI itself frames Plugin pages only (`frame-src`).
 async fn serve_ui(
     State(st): State<AppState>,
     method: axum::http::Method,
@@ -95,10 +96,19 @@ async fn serve_ui(
     } else {
         serve_ui_file(&st, &uri).await
     };
+    // The web UI embeds Plugin frames, and nothing else: without
+    // `frame-src`, a frame's script could navigate its own frame to any
+    // site.
+    let csp = format!(
+        "frame-ancestors 'none'; frame-src {}",
+        st.plugin_frame_origins().frame_src()
+    );
     let headers = resp.headers_mut();
     headers.insert(
         axum::http::header::CONTENT_SECURITY_POLICY,
-        axum::http::HeaderValue::from_static("frame-ancestors 'none'"),
+        axum::http::HeaderValue::from_str(&csp).unwrap_or_else(|_| {
+            axum::http::HeaderValue::from_static("frame-ancestors 'none'; frame-src 'none'")
+        }),
     );
     headers.insert(
         axum::http::header::X_FRAME_OPTIONS,

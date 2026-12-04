@@ -207,3 +207,43 @@ fn no_login_provider_may_mint_plugin_principal_ids() {
     assert!(!is_provider_id("plugin"));
     assert!(is_provider_id("plugins"));
 }
+
+#[test]
+fn the_frame_origin_is_a_bare_origin_or_unset() {
+    assert_eq!(plugins_from(&[], false).unwrap().frame_origin, None);
+    for (raw, want) in [
+        ("https://frames.example.com", "https://frames.example.com"),
+        ("https://frames.example.com/", "https://frames.example.com"),
+        ("http://localhost:8080", "http://localhost:8080"),
+        (
+            "HTTPS://Frames.Example.com:443",
+            "https://frames.example.com",
+        ),
+    ] {
+        let pairs: &'static [(&'static str, &'static str)] =
+            Box::leak(Box::new([("SCARAB_PLUGIN_FRAME_ORIGIN", raw)]));
+        assert_eq!(
+            plugins_from(pairs, false).unwrap().frame_origin.as_deref(),
+            Some(want),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "frames.example.com",
+        "ftp://frames.example.com",
+        "https://frames.example.com/v1",
+        "https://frames.example.com/?a",
+        "https://frames.example.com/#a",
+        "https://u:p@frames.example.com",
+    ] {
+        let pairs: &'static [(&'static str, &'static str)] =
+            Box::leak(Box::new([("SCARAB_PLUGIN_FRAME_ORIGIN", raw)]));
+        assert!(
+            matches!(
+                plugins_from(pairs, false),
+                Err(ConfigError::InvalidPlugins(_))
+            ),
+            "{raw}"
+        );
+    }
+}

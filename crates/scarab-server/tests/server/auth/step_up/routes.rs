@@ -790,6 +790,24 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "NG",
     ),
     (
+        "POST",
+        "/v1/runs/{id}/plugin-frames",
+        "plugin.frame.mint",
+        "NG",
+    ),
+    (
+        "GET",
+        "/v1/plugin-frames/{installation_id}/{*path}",
+        "server.read",
+        "READ",
+    ),
+    (
+        "OPTIONS",
+        "/v1/plugin-frames/{installation_id}/{*path}",
+        "plugin.frame.preflight",
+        "NG",
+    ),
+    (
         "GET",
         "/.well-known/oauth-authorization-server",
         "server.read",

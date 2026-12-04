@@ -1071,7 +1071,7 @@ async fn no_ui_answer_is_frameable() {
             };
             assert_eq!(
                 h("content-security-policy").as_deref(),
-                Some("frame-ancestors 'none'"),
+                Some("frame-ancestors 'none'; frame-src http://localhost:8080/v1/plugin-frames/"),
                 "{method} {uri}"
             );
             assert_eq!(

@@ -3,10 +3,11 @@
 //!
 //! The web UI mints a session for one Run, one place and one installation
 //! when a viewer opens the Run page. The session's token is the only
-//! credential the frame's requests carry: it rides in the URL path, because
-//! a frame with an opaque origin sends no cookie. The store keeps the
-//! token's SHA-256, never the token, and the session is bound to the
-//! viewer's login session, so a logout ends it.
+//! credential the frame's data requests carry, in an `Authorization: Bearer`
+//! header: a frame with an opaque origin sends no cookie, and no URL ever
+//! holds the token. The frame's static files carry no credential. The store
+//! keeps the token's SHA-256, never the token, and the session is bound to
+//! the viewer's login session, so a logout ends it.
 
 use async_trait::async_trait;
 

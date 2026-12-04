@@ -425,7 +425,7 @@ async fn the_confirm_page_cannot_be_framed() {
     };
     assert_eq!(
         h("content-security-policy").as_deref(),
-        Some("frame-ancestors 'none'")
+        Some("frame-ancestors 'none'; frame-src http://localhost:8080/v1/plugin-frames/")
     );
     assert_eq!(h("x-frame-options").as_deref(), Some("DENY"));
 }

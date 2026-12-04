@@ -56,6 +56,7 @@ const argocdManifest: PluginManifestDto = {
     },
   ],
   endpoint_operations: [],
+  ui: [],
 };
 const ARGOCD_MANIFEST_SHA = "b7e3".padEnd(64, "9");
 export const ARGOCD_SOURCE_PATH = "github.com/acme/scarab-plugin-argocd//manifest.json";
@@ -102,6 +103,7 @@ export const fetchedPluginUpgrade = (
       gates: group(wider ? ["wait-synced"] : [], [], ["wait-live"]),
       image: group([], [], [ARGOCD_REPO]),
       endpoint_operations: group([], [], []),
+      ui: group([], [], []),
     },
     ...(() => {
       const reasons = [

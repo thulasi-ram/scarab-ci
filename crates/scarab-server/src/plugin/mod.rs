@@ -12,6 +12,8 @@ pub mod caller;
 pub mod endpoint;
 /// A Plugin endpoint's address: its canonical URL and that URL read back.
 pub mod endpoint_address;
+/// Framed Plugin UI: where a frame shows, its context and its headers.
+pub mod frame;
 pub mod gates;
 pub mod oauth_server;
 pub mod policy;

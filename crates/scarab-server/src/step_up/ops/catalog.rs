@@ -757,6 +757,34 @@ pub static PLUGIN_ENDPOINT: Op = op(
     &["path:org", "path:id", "path:endpoint_path"],
 );
 
+// Framed Plugin UI: the web UI mints a frame session for the viewer's own
+// browser, and the frame's data calls answer a CORS preflight.
+pub static PLUGIN_FRAME_MINT: Op = op(
+    "plugin.frame.mint",
+    "Open a plugin's page on a Run page",
+    Class::NotGoverned(
+        "a session to show a plugin's page for a Run the viewer can already read; it \
+         grants the plugin nothing and the viewer nothing new",
+    ),
+    "framed plugin UI",
+    VIEWER,
+    OrgOf::Run,
+    &[],
+    &["path:id", "body:/installation_id", "body:/point"],
+)
+.browser_only();
+
+pub static PLUGIN_FRAME_PREFLIGHT: Op = op(
+    "plugin.frame.preflight",
+    "Answer a plugin frame's CORS preflight",
+    Class::NotGoverned("a CORS preflight: it reads and grants nothing"),
+    "framed plugin UI",
+    ANYONE,
+    OrgOf::None,
+    &[],
+    &[],
+);
+
 // The OAuth authorization server (ADR-0086 §7).
 pub static OAUTH_AUTHORIZATION_REQUEST: Op = op(
     "oauth.authorization_request",
@@ -1342,7 +1370,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 106] = [
+pub static ALL: [&Op; 108] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1405,6 +1433,8 @@ pub static ALL: [&Op; 106] = [
     &TOKEN_MINT,
     &TOKEN_MINT_OWN,
     &PLUGIN_ENDPOINT,
+    &PLUGIN_FRAME_MINT,
+    &PLUGIN_FRAME_PREFLIGHT,
     &OAUTH_AUTHORIZATION_REQUEST,
     &OAUTH_CONSENT,
     &OAUTH_TOKEN,

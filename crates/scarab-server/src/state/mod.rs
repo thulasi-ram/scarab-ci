@@ -126,8 +126,17 @@ pub struct AppState {
     /// bound destination that is or resolves to loopback is refused. Only a
     /// test whose fake upstream listens on 127.0.0.1 turns it on.
     pub broker_upstream_loopback_allowed: bool,
-    /// The endpoint's request limits on this replica (ADR-0086 §4).
+    /// The request limits of Plugin endpoints and frames on this replica
+    /// (ADR-0086 §4).
     pub plugin_endpoint_limits: Arc<plugin::endpoint::PluginEndpointLimits>,
+    /// Plugin frame sessions. `None`: no frame can be minted, and every
+    /// frame data call is a 401.
+    pub frame_sessions: Option<Arc<dyn scarab_plugin::PluginFrameSessionStore>>,
+    /// `SCARAB_PLUGIN_FRAME_ORIGIN`: where Plugin frames are served from.
+    /// `None`: the web UI's origin ([`AppState::plugin_frame_origins`]).
+    pub plugin_frame_origin: Option<String>,
+    /// The frame data call checks of the last few seconds, on this replica.
+    pub(crate) plugin_frame_checks: Arc<plugin::frame::FrameChecks>,
     /// Tests only: the base URL every installation's endpoint Service is
     /// reached at, instead of its Service in the plugin namespace. Never set
     /// from configuration.
@@ -346,6 +355,9 @@ impl AppState {
             broker_journal_queue: plugin::broker_proxy::JOURNAL_QUEUE,
             broker_upstream_loopback_allowed: false,
             plugin_endpoint_limits: Arc::default(),
+            frame_sessions: None,
+            plugin_frame_origin: None,
+            plugin_frame_checks: Arc::default(),
             plugin_endpoint_upstream_override: None,
             oauth: None,
             oauth_refresh_key: None,
@@ -639,6 +651,28 @@ impl AppState {
     pub fn with_plugin_endpoint_upstream(mut self, base: impl Into<String>) -> Self {
         self.plugin_endpoint_upstream_override = Some(base.into());
         self
+    }
+
+    /// Keep Plugin frame sessions in `store`.
+    pub fn with_frame_sessions(
+        mut self,
+        store: Arc<dyn scarab_plugin::PluginFrameSessionStore>,
+    ) -> Self {
+        self.frame_sessions = Some(store);
+        self
+    }
+
+    /// Serve Plugin frames from `origin` (a bare `scheme://host[:port]`)
+    /// instead of the web UI's origin.
+    pub fn with_plugin_frame_origin(mut self, origin: impl Into<String>) -> Self {
+        self.plugin_frame_origin = Some(origin.into());
+        self
+    }
+
+    /// Where Plugin frames are served from, and the web UI that embeds
+    /// them.
+    pub(crate) fn plugin_frame_origins(&self) -> plugin::frame::FrameOrigins {
+        plugin::frame::FrameOrigins::new(self.plugin_frame_origin.as_deref(), self.ui_url())
     }
 
     /// Serve PluginApi's handles and journal from `store` (ADR-0086 §4).
@@ -972,6 +1006,9 @@ impl FromRef<AppState> for PluginState {
             delegated_calls: st.delegated_calls.clone(),
             plugin_endpoint_limits: st.plugin_endpoint_limits.clone(),
             plugin_endpoint_upstream_override: st.plugin_endpoint_upstream_override.clone(),
+            frame_sessions: st.frame_sessions.clone(),
+            frame_origins: st.plugin_frame_origins(),
+            frame_checks: st.plugin_frame_checks.clone(),
             oauth: st.oauth.clone(),
             oauth_refresh_key: st.oauth_refresh_key.clone(),
             connections: st.connections.clone(),

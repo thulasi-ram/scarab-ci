@@ -239,17 +239,44 @@ struct EndpointWindow {
     in_flight: u32,
 }
 
-/// The endpoint's request limits on this replica: per caller per
-/// installation, and per installation.
+/// The plugin request limits on this replica: a minute window and an
+/// in-flight count per key. The endpoint counts per caller per installation
+/// and per installation ([`PluginEndpointLimits::admit`]); a frame counts
+/// under its own keys ([`PluginEndpointLimits::admit_all`]).
 #[derive(Debug, Default)]
 pub struct PluginEndpointLimits {
     windows: Mutex<HashMap<String, EndpointWindow>>,
 }
 
+/// One limit a request is counted against: its key, how many requests a
+/// minute and at once, and what a refusal says.
+pub(crate) struct RequestLimit {
+    key: String,
+    per_minute: u32,
+    concurrent: u32,
+    refusal: &'static str,
+}
+
+impl RequestLimit {
+    pub(crate) fn new(
+        key: String,
+        per_minute: u32,
+        concurrent: u32,
+        refusal: &'static str,
+    ) -> Self {
+        Self {
+            key,
+            per_minute,
+            concurrent,
+            refusal,
+        }
+    }
+}
+
 /// One admitted request; its in-flight counts drop with it.
 pub(crate) struct EndpointAdmission {
     limits: Arc<PluginEndpointLimits>,
-    keys: [String; 2],
+    keys: Vec<String>,
 }
 
 impl Drop for EndpointAdmission {
@@ -268,16 +295,40 @@ impl Drop for EndpointAdmission {
 }
 
 impl PluginEndpointLimits {
-    /// Admit one request of `caller` to `installation_id`, or say which
-    /// limit refused it. Both keys are checked before either is counted.
+    /// Admit one request of `caller` to `installation_id`'s endpoint, or say
+    /// which limit refused it.
     pub(crate) fn admit(
         self: &Arc<Self>,
         installation_id: &str,
         caller: &str,
         now: Instant,
     ) -> Result<EndpointAdmission, &'static str> {
-        let installation_key = format!("installation:{installation_id}");
-        let caller_key = format!("caller:{installation_id}:{caller}");
+        self.admit_all(
+            &[
+                RequestLimit::new(
+                    format!("installation:{installation_id}"),
+                    INSTALLATION_REQUESTS_PER_MINUTE,
+                    INSTALLATION_CONCURRENT_REQUESTS,
+                    "the plugin's endpoint is at its request limit",
+                ),
+                RequestLimit::new(
+                    format!("caller:{installation_id}:{caller}"),
+                    CALLER_REQUESTS_PER_MINUTE,
+                    CALLER_CONCURRENT_REQUESTS,
+                    "you are at your request limit for this plugin's endpoint",
+                ),
+            ],
+            now,
+        )
+    }
+
+    /// Admit one request counted against every limit of `limits`, or say
+    /// which refused it. Every limit is checked before any is counted.
+    pub(crate) fn admit_all(
+        self: &Arc<Self>,
+        limits: &[RequestLimit],
+        now: Instant,
+    ) -> Result<EndpointAdmission, &'static str> {
         let mut windows = self
             .windows
             .lock()
@@ -289,33 +340,19 @@ impl PluginEndpointLimits {
                 w.in_flight > 0 || now.duration_since(w.started) < Duration::from_secs(60)
             });
         }
-        let checks = [
-            (
-                installation_key.as_str(),
-                INSTALLATION_REQUESTS_PER_MINUTE,
-                INSTALLATION_CONCURRENT_REQUESTS,
-                "the plugin's endpoint is at its request limit",
-            ),
-            (
-                caller_key.as_str(),
-                CALLER_REQUESTS_PER_MINUTE,
-                CALLER_CONCURRENT_REQUESTS,
-                "you are at your request limit for this plugin's endpoint",
-            ),
-        ];
-        for (key, per_minute, concurrent, why) in checks {
-            if let Some(w) = windows.get_mut(key) {
+        for limit in limits {
+            if let Some(w) = windows.get_mut(&limit.key) {
                 if now.duration_since(w.started) >= Duration::from_secs(60) {
                     w.started = now;
                     w.count = 0;
                 }
-                if w.count >= per_minute || w.in_flight >= concurrent {
-                    return Err(why);
+                if w.count >= limit.per_minute || w.in_flight >= limit.concurrent {
+                    return Err(limit.refusal);
                 }
             }
         }
-        for (key, ..) in checks {
-            let w = windows.entry(key.to_string()).or_insert(EndpointWindow {
+        for limit in limits {
+            let w = windows.entry(limit.key.clone()).or_insert(EndpointWindow {
                 started: now,
                 count: 0,
                 in_flight: 0,
@@ -325,7 +362,7 @@ impl PluginEndpointLimits {
         }
         Ok(EndpointAdmission {
             limits: Arc::clone(self),
-            keys: [installation_key, caller_key],
+            keys: limits.iter().map(|l| l.key.clone()).collect(),
         })
     }
 }

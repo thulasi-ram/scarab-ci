@@ -202,6 +202,37 @@ pub(crate) async fn authenticate<S: AuthState + ?Sized>(
     })
 }
 
+/// May the person signed in with the login session whose id hashes to
+/// `id_hash` still perform `action` in `scope`: the session is there and
+/// unexpired now, and its Principal's live role allows the action. What a
+/// credential minted from a browser session (a Plugin frame session)
+/// re-checks on use, so a logout or a lost role ends it. `false` with no
+/// session store: no credential was minted from a session then.
+pub(crate) async fn login_session_may<S: AuthState + ?Sized>(
+    st: &S,
+    id_hash: &str,
+    action: Action,
+    scope: &scarab_identity::Scope,
+) -> Result<bool, ApiError> {
+    let ports = st.auth_ports();
+    let Some(sessions) = ports.sessions else {
+        return Ok(false);
+    };
+    let Some(session) = sessions
+        .get_by_id_hash(id_hash)
+        .await
+        .map_err(|_| ApiError::Unauthorized)?
+    else {
+        return Ok(false);
+    };
+    if !session.is_valid(ports.clock.now().await.0) {
+        return Ok(false);
+    }
+    Ok(roles::live_role_in(&ports, &session.principal, scope)
+        .await?
+        .is_some_and(|role| role.allows(action)))
+}
+
 /// Authorize `action` in `scope` (ADR-0049 C2). The decision is scope-aware:
 /// a flat **global** role on the principal (the C1/owners bootstrap) allows
 /// everywhere; otherwise the native role bindings decide **for the request's
