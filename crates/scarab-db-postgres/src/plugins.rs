@@ -1158,18 +1158,23 @@ impl PluginFrameSessionStore for PostgresDb {
         max_live: u32,
     ) -> Result<bool, PluginStoreError> {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
-        // Mints of one login session run one after the other, so the count
-        // below holds until the insert.
+        // Mints of one login session and installation run one after the
+        // other, so the count below holds until the insert.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("scarab:frame-sessions:{}", session.browser_session))
+            .bind(format!(
+                "scarab:frame-sessions:{}:{}",
+                session.browser_session, session.installation_id
+            ))
             .execute(&mut *tx)
             .await
             .map_err(plugin_store_err)?;
         let live: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM plugin_frame_sessions
-              WHERE browser_session = $1 AND expires_at > $2 AND last_used_at > $2 - $3",
+              WHERE browser_session = $1 AND installation_id = $2
+                AND expires_at > $3 AND last_used_at > $3 - $4",
         )
         .bind(&session.browser_session)
+        .bind(&session.installation_id)
         .bind(session.created_at)
         .bind(FRAME_SESSION_IDLE_MS)
         .fetch_one(&mut *tx)

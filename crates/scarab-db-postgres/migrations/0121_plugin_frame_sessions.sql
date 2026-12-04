@@ -7,7 +7,8 @@
 -- `token_hash` is the SHA-256 of the token, never the token.
 -- `browser_session` is the SHA-256 of the viewer's login session id (the
 -- `sessions.id` it was minted from), so a logout ends every frame of it; a
--- login session holds a bounded number of live frame sessions.
+-- login session holds a bounded number of live frame sessions of each
+-- installation.
 -- `point` is `step_panel` or `run_panel`; `step` is the gate step of a
 -- `step_panel` frame. A session is refused once `expires_at` (8 hours after
 -- `created_at`) passes, or 10 minutes after `last_used_at`; the retention
@@ -33,10 +34,10 @@ CREATE TABLE plugin_frame_sessions (
 );
 
 -- The sweep deletes expired sessions; an uninstall finds an installation's;
--- a mint counts its login session's.
+-- a mint counts its login session's of its installation.
 CREATE INDEX plugin_frame_sessions_expires_idx ON plugin_frame_sessions (expires_at);
 CREATE INDEX plugin_frame_sessions_last_used_idx ON plugin_frame_sessions (last_used_at);
 CREATE INDEX plugin_frame_sessions_installation_idx
     ON plugin_frame_sessions (installation_id);
 CREATE INDEX plugin_frame_sessions_browser_session_idx
-    ON plugin_frame_sessions (browser_session);
+    ON plugin_frame_sessions (browser_session, installation_id);

@@ -833,10 +833,12 @@ async fn a_frame_session_slides_on_use_and_is_swept_once_idle() {
     tdb.cleanup().await;
 }
 
-/// One login session holds at most `max_live` live frame sessions: a mint
-/// past it stores nothing, and one that went idle leaves room again.
+/// One login session holds at most `max_live` live frame sessions of one
+/// installation: a mint past it stores nothing, another installation and
+/// another login session are counted apart, and one that went idle leaves
+/// room again.
 #[tokio::test]
-async fn a_login_session_holds_a_bounded_number_of_live_frame_sessions() {
+async fn a_login_session_holds_a_bounded_number_of_live_frame_sessions_per_installation() {
     use scarab_plugin::{PluginFrameSessionStore, FRAME_SESSION_IDLE_MS};
     let Some((tdb, db)) = migrated().await else {
         return;
@@ -858,6 +860,11 @@ async fn a_login_session_holds_a_bounded_number_of_live_frame_sessions() {
         ..frame_session("0000000001", 1_000)
     };
     assert!(db.put_frame_session(&other, "t4", 3).await.unwrap());
+    // Another installation of the same login session is counted apart.
+    assert!(db
+        .put_frame_session(&frame_session("0000000002", 1_000), "t6", 3)
+        .await
+        .unwrap());
     // Idle sessions do not count.
     let later = 1_000 + FRAME_SESSION_IDLE_MS;
     assert!(db

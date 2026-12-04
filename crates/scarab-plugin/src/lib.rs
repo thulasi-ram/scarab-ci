@@ -62,7 +62,7 @@ pub use extension::{
 
 pub use frame::{
     PluginFrameSession, PluginFrameSessionStore, FRAME_SESSION_IDLE_MS,
-    FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN,
+    FRAME_SESSION_MAX_LIFETIME_MS, MAX_LIVE_FRAME_SESSIONS_PER_LOGIN_INSTALLATION,
 };
 
 pub use storage::{
