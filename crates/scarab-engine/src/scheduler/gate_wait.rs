@@ -148,7 +148,8 @@ pub fn current_gate_wait(
         };
     }
     // A verdict: its `GateResolved`, or, in a journal from before verdicts
-    // were recorded, the step's own transition and its latest Attempt.
+    // were recorded, the step's own transition and its latest Attempt if
+    // that Attempt started in the current wait.
     let verdict = current.iter().rev().find_map(|e| match &e.kind {
         EventPayload::GateResolved { step, attempt, .. } if step == &gate.step => {
             Some((attempt.clone(), e.at))
@@ -157,7 +158,12 @@ pub fn current_gate_wait(
     });
     let (attempt, resolved_at) = match verdict {
         Some((attempt, at)) => (Some(attempt), Some(at)),
-        None => (latest.map(|a| a.id.clone()), ended_at(gate.status)),
+        None => (
+            latest
+                .filter(|a| started_in_current(&a.id))
+                .map(|a| a.id.clone()),
+            ended_at(gate.status),
+        ),
     };
     CurrentGateWait {
         state,
@@ -367,6 +373,33 @@ mod tests {
         // Skipped.
         let w = read(gate(StepStatus::Skipped, &[]), &[]);
         assert_eq!(w.state, GateWaitState::Skipped);
+    }
+
+    /// In a journal from before verdicts were recorded, a verdict names the
+    /// latest Attempt only when it started in the current wait: one from
+    /// the wait before a re-arm is not this wait's.
+    #[test]
+    fn a_verdict_without_gate_resolved_names_only_an_attempt_of_the_current_wait() {
+        let g = gate(StepStatus::Failed, &[("a1", AttemptOutcome::Failed)]);
+        let steps = vec![built(), g];
+        let before_rearm = [
+            at(10, started("a1")),
+            at(20, to(StepStatus::Pending, StepStatus::Failed)),
+            at(30, to(StepStatus::Failed, StepStatus::Pending)),
+        ];
+        let w = current_gate_wait(&steps[1], &steps, &before_rearm);
+        assert_eq!(w.state, GateWaitState::Failed);
+        assert_eq!(w.attempt, None);
+        assert_eq!(w.resolved_at, Some(Timestamp(30)));
+
+        let after_rearm = [
+            at(20, to(StepStatus::Pending, StepStatus::Failed)),
+            at(25, started("a1")),
+            at(30, to(StepStatus::Failed, StepStatus::Pending)),
+        ];
+        let w = current_gate_wait(&steps[1], &steps, &after_rearm);
+        assert_eq!(w.attempt, Some(AttemptId("a1".into())));
+        assert_eq!(w.resolved_at, Some(Timestamp(30)));
     }
 
     /// A rerun re-arms a passed gate: its old verdict and Attempt are of the
