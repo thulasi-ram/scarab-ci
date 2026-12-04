@@ -164,13 +164,14 @@ describe("the context a frame is sent", () => {
   const gate = (id: string, status: string, gate_state: string | null = "open") => ({
     id,
     status,
-    plugin_gate: { releaser: "plugin:argocd-prod", plugin_state: "enabled", gate_state },
+    gate_state,
+    plugin_gate: { releaser: "plugin:argocd-prod", plugin_state: "enabled" },
   });
   const theme = { mode: "dark", palette: "emerald", tokens: { "--emerald": "#2ea77f" } };
   const session = { token: "tok-1", expires_at: 600_000 };
 
   it("says where a gate stands in the server's words, as sent", () => {
-    for (const state of ["not_reached", "open", "passed", "failed", "expired", "cancelled", "a-state-added-later"]) {
+    for (const state of ["not_reached", "open", "passed", "failed", "expired", "cancelled", "skipped", "a-state-added-later"]) {
       expect(frameGateState(gate("live", "pending", state))).toBe(state);
     }
     expect(frameGateState(gate("live", "pending", null))).toBeNull();
@@ -183,7 +184,7 @@ describe("the context a frame is sent", () => {
     const steps = [
       gate("live", "pending"),
       { id: "build", status: "succeeded" },
-      { id: "other", status: "pending", plugin_gate: { releaser: "plugin:someone-else", gate_state: "open" } },
+      { id: "other", status: "pending", gate_state: "open", plugin_gate: { releaser: "plugin:someone-else" } },
       gate("again", "failed", "expired"),
     ];
     const run = { id: "r1", status: "suspended", steps };

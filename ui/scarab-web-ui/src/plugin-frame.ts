@@ -167,10 +167,10 @@ export function themeTokens(read: (name: string) => string): Record<string, stri
   return out;
 }
 
-/** Where a plugin gate's latest wait stands, as the server says it
- *  (`plugin_gate.gate_state` on the Run detail): `not_reached`, `open`,
- *  `passed`, `failed`, `expired` or `cancelled`. The page passes the value on
- *  as it came, a state it does not know included; `null` when the server
+/** Where a plugin gate's current wait stands, as the server says it (the
+ *  step's `gate_state` on the Run detail): `not_reached`, `open`, `passed`,
+ *  `failed`, `expired`, `cancelled` or `skipped`. The page passes the value
+ *  on as it came, a state it does not know included; `null` when the server
  *  sent none. */
 export type FrameGateState = string | null;
 
@@ -179,12 +179,13 @@ export type FrameStepLike = {
   id: string;
   key?: string | null;
   status: string;
-  plugin_gate?: { releaser?: string; gate_state?: string | null; plugin_state?: string | null } | null;
+  gate_state?: string | null;
+  plugin_gate?: { releaser?: string; plugin_state?: string | null } | null;
 };
 
 /** The server's word for where gate step `s` stands. */
 export function frameGateState(s: FrameStepLike): FrameGateState {
-  return s.plugin_gate?.gate_state ?? null;
+  return s.gate_state ?? null;
 }
 
 /** One step as a frame is told about it. */

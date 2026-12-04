@@ -32,21 +32,29 @@ export function originParts(pipeline: string | null | undefined, s: { id: string
 /** Where a plugin gate's wait stands, as the Run page words it. `killed`
  *  is a waiting gate whose plugin an org admin turned off; `unknown` is a
  *  state the server sent that this page does not know, or none. */
-export type PluginGateState = "waiting" | "killed" | "released" | "expired" | "rejected" | "cancelled" | "unknown";
+export type PluginGateState =
+  | "waiting"
+  | "killed"
+  | "released"
+  | "expired"
+  | "rejected"
+  | "cancelled"
+  | "skipped"
+  | "unknown";
 
 export type PluginGateLike = {
-  plugin_gate?: { plugin_state?: string | null; gate_state?: string | null } | null;
+  gate_state?: string | null;
+  plugin_gate?: { plugin_state?: string | null } | null;
 };
 
-/** The server's state of the gate's latest wait (`plugin_gate.gate_state`)
+/** The server's state of the gate's current wait (the step's `gate_state`)
  *  in the page's words. The page never works the state out itself: the
  *  server reads it from the same record that resolves the gate. */
 export function pluginGateState(s: PluginGateLike): PluginGateState {
-  const g = s.plugin_gate;
-  switch (g?.gate_state) {
+  switch (s.gate_state) {
     case "not_reached":
     case "open":
-      return g.plugin_state === "killed" ? "killed" : "waiting";
+      return s.plugin_gate?.plugin_state === "killed" ? "killed" : "waiting";
     case "passed":
       return "released";
     case "failed":
@@ -55,6 +63,8 @@ export function pluginGateState(s: PluginGateLike): PluginGateState {
       return "expired";
     case "cancelled":
       return "cancelled";
+    case "skipped":
+      return "skipped";
     default:
       return "unknown";
   }
