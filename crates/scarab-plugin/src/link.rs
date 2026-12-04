@@ -46,7 +46,8 @@ pub struct PluginLinkBinding {
 /// [`MAX_LINK_SLOTS`], each description one line of 1 to
 /// [`MAX_LINK_DESCRIPTION_CHARS`] characters, and a `prefill_from_connection`
 /// that names one of `connection_slots`, the manifest's connection slots.
-/// That links come only with `contribute_ui` is the manifest's check.
+/// A description holds no [`unseen_in_description`] character. That links
+/// come only with `contribute_ui` is the manifest's check.
 pub(crate) fn validate_links(
     links: &BTreeMap<String, LinkSlot>,
     connection_slots: &[&str],
@@ -65,11 +66,11 @@ pub(crate) fn validate_links(
         let chars = slot.description.chars().count();
         if chars == 0
             || chars > MAX_LINK_DESCRIPTION_CHARS
-            || slot.description.chars().any(char::is_control)
+            || slot.description.chars().any(unseen_in_description)
         {
             return invalid(format!(
                 "link slot `{name}`: the description must be one line of 1-\
-                 {MAX_LINK_DESCRIPTION_CHARS} characters"
+                 {MAX_LINK_DESCRIPTION_CHARS} characters, with no control or format character"
             ));
         }
         if let Some(connection) = &slot.prefill_from_connection {
@@ -82,6 +83,41 @@ pub(crate) fn validate_links(
         }
     }
     Ok(())
+}
+
+/// Does `c` break a link description's line, or change how the text
+/// around it reads without showing itself? Every control character (Cc),
+/// line and paragraph separator (Zl, Zp) and format character (Cf: soft
+/// hyphen, zero-width space and joiners, bidi marks, embeddings, overrides
+/// and isolates, word joiner and invisible operators, BOM, the tag
+/// characters and the rest), enumerated by hand (Unicode 15.1). Link
+/// descriptions only: an admin reads one to decide where a base URL goes.
+fn unseen_in_description(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
 }
 
 #[cfg(test)]
@@ -169,6 +205,50 @@ mod tests {
             json!({ "dashboard": { "description": "x", "url": "https://x.test" } })
         ))
         .is_err());
+    }
+
+    /// A format character, or a line or paragraph separator, in a
+    /// description is refused; a visible non-ASCII character and an emoji
+    /// with a variation selector are not.
+    #[test]
+    fn a_description_with_an_unseen_character_is_refused() {
+        for c in [
+            '\u{00AD}',
+            '\u{061C}',
+            '\u{200B}',
+            '\u{200D}',
+            '\u{200E}',
+            '\u{200F}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202A}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{FEFF}',
+            '\u{E0041}',
+        ] {
+            let d = format!("Argo{c}CD");
+            let got = check(with_links(json!({ "dashboard": { "description": d } })));
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains("description")),
+                "U+{:04X}: {got:?}",
+                c as u32
+            );
+        }
+        for d in [
+            "Die Anwendung in Argo CD",
+            "Argo CD \u{2192} app",
+            "Rollout \u{2764}\u{FE0F}",
+        ] {
+            assert_eq!(
+                check(with_links(json!({ "dashboard": { "description": d } }))),
+                Ok(()),
+                "{d}"
+            );
+        }
     }
 
     #[test]
