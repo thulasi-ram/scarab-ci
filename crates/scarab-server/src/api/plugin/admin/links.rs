@@ -208,7 +208,9 @@ pub(crate) async fn put_plugin_link(
 }
 
 /// Clear a link slot's base URL: the plugin's page shows no link there from
-/// the next mint on. Administer on the Org.
+/// the next mint on. A binding is cleared even when the manifest no longer
+/// declares its slot, so a row left behind can always be removed. Administer
+/// on the Org.
 #[utoipa::path(
     delete,
     path = "/v1/orgs/{org}/plugins/{name}/links/{slot}",
@@ -221,7 +223,7 @@ pub(crate) async fn put_plugin_link(
     responses(
         (status = 204, description = "cleared"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, link slot or binding, or plugins not configured")
+        (status = 404, description = "no such installation, or no binding for the slot, or plugins not configured")
     )
 )]
 pub(crate) async fn delete_plugin_link(
@@ -231,12 +233,16 @@ pub(crate) async fn delete_plugin_link(
 ) -> Result<StatusCode, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let installation = installation(&st, &org, &name).await?;
-    declared(&installation, &slot)?;
     store(&st)?
         .delete_link_binding(&installation.id, &slot)
         .await
         .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
+        .ok_or_else(|| {
+            ApiError::NotFoundWith(format!(
+                "plugin installation `{}` has no base URL set for link slot `{slot}`",
+                installation.name
+            ))
+        })?;
     // WARN: the row is gone, so this line is the only record of who cleared
     // it.
     tracing::warn!(

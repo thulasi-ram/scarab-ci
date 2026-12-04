@@ -260,8 +260,10 @@ pub trait PluginStore: Send + Sync {
 
     /// Bind (or re-bind) a link slot to its base URL, replacing the slot's
     /// previous binding. [`PluginStoreError::NotFound`] if the installation
-    /// is gone; nothing is stored then. Whether the manifest declares the
-    /// slot is the caller's check.
+    /// is gone, or its manifest (read under the installation's lock, so an
+    /// upgrade that drops the slot is seen) does not declare the slot;
+    /// nothing is stored then. [`PluginStoreError::Invalid`] for an empty
+    /// slot or a base URL that is not `http(s)://`.
     async fn put_link_binding(&self, binding: &PluginLinkBinding) -> Result<(), PluginStoreError>;
 
     /// The installation's link bindings, by slot.
@@ -270,8 +272,9 @@ pub trait PluginStore: Send + Sync {
         installation_id: &str,
     ) -> Result<Vec<PluginLinkBinding>, PluginStoreError>;
 
-    /// Clear a link slot's binding. Returns the removed binding; `None` if
-    /// it was not bound.
+    /// Clear a link slot's binding, whether or not the manifest still
+    /// declares the slot. Returns the removed binding; `None` if it was not
+    /// bound.
     async fn delete_link_binding(
         &self,
         installation_id: &str,

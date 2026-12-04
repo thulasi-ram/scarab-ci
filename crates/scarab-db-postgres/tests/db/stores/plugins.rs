@@ -16,8 +16,8 @@ use scarab_db_postgres::PostgresDb;
 use scarab_plugin::{
     ConnectionSlot, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
     DelegatedCallerHandle, InstallationState, PluginCapability, PluginConnection,
-    PluginConnectionAuthScheme, PluginInstallation, PluginManifest, PluginStorage, PluginStore,
-    PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus,
+    PluginConnectionAuthScheme, PluginInstallation, PluginLinkBinding, PluginManifest,
+    PluginStorage, PluginStore, PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -967,15 +967,10 @@ async fn the_0121_revert_refuses_while_a_plugin_declares_ui() {
 
 const REVERT_0121: &str = include_str!("../../../rollback/0121_revert.sql");
 
-/// The 0122 revert refuses while an installation's manifest has `links` (a
-/// server before it could not read it), then drops the bindings table once
-/// none does, and runs twice.
-#[tokio::test]
-async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
-    let Some((tdb, db)) = migrated().await else {
-        return;
-    };
-    let mut linked = installation("acme", "rollouts", "0000000001");
+/// `installation(org, name, id)` with a page and one link slot,
+/// `dashboard`.
+fn linked_installation(org: &str, name: &str, id: &str) -> PluginInstallation {
+    let mut linked = installation(org, name, id);
     linked
         .manifest
         .capabilities
@@ -993,7 +988,111 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
             prefill_from_connection: None,
         },
     );
-    db.install(&linked).await.unwrap();
+    linked
+}
+
+fn link_binding(installation_id: &str, slot: &str, base_url: &str) -> PluginLinkBinding {
+    PluginLinkBinding {
+        installation_id: installation_id.into(),
+        slot: slot.into(),
+        base_url: base_url.into(),
+        updated_by: "ada".into(),
+        updated_at: 1,
+    }
+}
+
+/// A link binding is stored only for a slot the installation's manifest
+/// declares, read under the installation's lock: an undeclared slot and a
+/// missing installation store nothing (`NotFound`), and an empty slot or a
+/// base URL that is not http(s) is `Invalid`. A clear removes a row whether
+/// or not its slot is still declared.
+#[tokio::test]
+async fn a_link_binding_is_stored_only_for_a_declared_slot() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&linked_installation("acme", "rollouts", "0000000001"))
+        .await
+        .unwrap();
+    let id = "0000000001";
+    db.put_link_binding(&link_binding(id, "dashboard", "https://argo.example"))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.link_bindings(id).await.unwrap(),
+        vec![link_binding(id, "dashboard", "https://argo.example")]
+    );
+
+    for (binding, why) in [
+        (
+            link_binding(id, "logs", "https://argo.example"),
+            "undeclared slot",
+        ),
+        (
+            link_binding("0000000009", "dashboard", "https://argo.example"),
+            "no such installation",
+        ),
+    ] {
+        let got = db.put_link_binding(&binding).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::NotFound)),
+            "{why}: {got:?}"
+        );
+    }
+    for (binding, why) in [
+        (link_binding(id, "", "https://argo.example"), "empty slot"),
+        (link_binding(id, "dashboard", "ftp://argo.example"), "ftp"),
+        (link_binding(id, "dashboard", "argo.example"), "no scheme"),
+    ] {
+        let got = db.put_link_binding(&binding).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::Invalid(_))),
+            "{why}: {got:?}"
+        );
+    }
+    assert_eq!(db.link_bindings(id).await.unwrap().len(), 1);
+
+    // A manifest without `links` declares no slot.
+    db.install(&installation("acme", "plain", "0000000002"))
+        .await
+        .unwrap();
+    let got = db
+        .put_link_binding(&link_binding(
+            "0000000002",
+            "dashboard",
+            "https://argo.example",
+        ))
+        .await;
+    assert!(matches!(got, Err(PluginStoreError::NotFound)), "{got:?}");
+
+    // A row whose slot is no longer declared is still cleared.
+    sqlx::query(
+        "INSERT INTO plugin_link_bindings (installation_id, slot, base_url, updated_by, updated_at)
+         VALUES ($1, 'logs', 'https://logs.example', 'ada', 1)",
+    )
+    .bind(id)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        db.delete_link_binding(id, "logs").await.unwrap(),
+        Some(link_binding(id, "logs", "https://logs.example"))
+    );
+    assert_eq!(db.delete_link_binding(id, "logs").await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// The 0122 revert refuses while an installation's manifest, or a manifest
+/// of its upgrade history, has `links` (a server before it could not read
+/// either), then drops the bindings table once none does, and runs twice.
+#[tokio::test]
+async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&linked_installation("acme", "rollouts", "0000000001"))
+        .await
+        .unwrap();
     let table = || {
         let pool = tdb.pool.clone();
         async move {
@@ -1005,21 +1104,50 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
             .unwrap()
         }
     };
-    let mut conn = tdb.pool.acquire().await.unwrap();
-    let err = sqlx::raw_sql(REVERT_0122)
-        .execute(&mut *conn)
-        .await
-        .expect_err("the revert must refuse while a plugin declares links");
-    assert!(
-        err.to_string()
-            .contains("uninstall it before reverting 0122"),
-        "{err}"
-    );
-    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
-    drop(conn);
+    let refuses = |why: &'static str| {
+        let pool = tdb.pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            let err = sqlx::raw_sql(REVERT_0122)
+                .execute(&mut *conn)
+                .await
+                .expect_err(why);
+            assert!(
+                err.to_string()
+                    .contains("uninstall it before reverting 0122"),
+                "{why}: {err}"
+            );
+            sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+        }
+    };
+    refuses("the revert must refuse while a plugin declares links").await;
     assert!(table().await.is_some());
 
+    // An upgrade history row with `links` refuses it too.
+    let manifest_with_links: serde_json::Value =
+        sqlx::query_scalar("SELECT manifest FROM plugin_installations WHERE id = '0000000001'")
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap();
     sqlx::query("UPDATE plugin_installations SET manifest = manifest - 'links'")
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plugin_installation_versions
+             (installation_id, image, manifest, manifest_sha256, approved_by, approved_at,
+              replaced_by, replaced_at)
+         VALUES ('0000000001', 'img', $1, $2, 'ada', 1, 'ada', 2)",
+    )
+    .bind(&manifest_with_links)
+    .bind("0".repeat(64))
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    refuses("the revert must refuse while a past manifest declares links").await;
+    assert!(table().await.is_some());
+
+    sqlx::query("DELETE FROM plugin_installation_versions WHERE installation_id = '0000000001'")
         .execute(&tdb.pool)
         .await
         .unwrap();

@@ -15,7 +15,8 @@
 //!
 //! **Link bindings** (migration 0122): one base URL per (installation, link
 //! slot). A bind takes the installation row `FOR UPDATE` first, as a
-//! connection bind does; the rows go with the installation (CASCADE), and
+//! connection bind does, and stores nothing for a slot the manifest it reads
+//! there does not declare; the rows go with the installation (CASCADE), and
 //! an upgrade deletes those of slots its manifest no longer declares.
 
 use std::collections::BTreeMap;
@@ -810,14 +811,19 @@ impl PluginStore for PostgresDb {
         }
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         // The installation row first (the module's lock order): an uninstall
-        // or upgrade that holds it wins, and this sees what it left.
-        let installed: Option<String> =
-            sqlx::query_scalar("SELECT id FROM plugin_installations WHERE id = $1 FOR UPDATE")
-                .bind(&b.installation_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(plugin_store_err)?;
-        if installed.is_none() {
+        // or upgrade that holds it wins, and this reads the manifest it left.
+        // The slot must be declared in that manifest, so a bind that raced an
+        // upgrade dropping its slot stores nothing.
+        let declared: Option<bool> = sqlx::query_scalar(
+            "SELECT COALESCE(manifest->'links' ? $2, false)
+               FROM plugin_installations WHERE id = $1 FOR UPDATE",
+        )
+        .bind(&b.installation_id)
+        .bind(&b.slot)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        if declared != Some(true) {
             return Err(PluginStoreError::NotFound);
         }
         sqlx::query(
