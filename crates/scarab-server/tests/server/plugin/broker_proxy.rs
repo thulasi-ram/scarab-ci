@@ -1311,8 +1311,9 @@ impl scarab_plugin::PluginStore for HeldJournal {
     async fn put_link_binding(
         &self,
         binding: &scarab_plugin::PluginLinkBinding,
+        expected: Option<&str>,
     ) -> Result<(), scarab_plugin::PluginStoreError> {
-        self.inner.put_link_binding(binding).await
+        self.inner.put_link_binding(binding, expected).await
     }
     async fn link_bindings(
         &self,

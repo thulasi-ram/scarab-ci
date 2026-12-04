@@ -1554,7 +1554,13 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Bind a plugin link slot to a base URL */
+        /**
+         * Bind a plugin link slot to a base URL
+         * @description Setting a slot that has no base URL, or saving the one it has (as
+         *     normalized), needs no step-up; changing it to another does (window). The
+         *     write lands only over the base URL this was decided against, so one that
+         *     changed meanwhile is 409.
+         */
         put: operations["put_plugin_link"];
         post?: never;
         /** Clear a plugin link slot's base URL */
@@ -11949,15 +11955,31 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin */
+            /** @description not an org admin, or a step-up is required — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpRefusal"];
+                };
+            };
+            /** @description no such installation or link slot, or plugins not configured */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description no such installation or link slot, or plugins not configured */
-            404: {
+            /** @description the slot's base URL changed meanwhile */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description an API token or Bearer session already has 10 step-up confirmation requests waiting */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

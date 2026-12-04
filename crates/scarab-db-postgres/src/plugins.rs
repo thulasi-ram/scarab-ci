@@ -800,7 +800,11 @@ impl PluginStore for PostgresDb {
             .transpose()
     }
 
-    async fn put_link_binding(&self, binding: &PluginLinkBinding) -> Result<(), PluginStoreError> {
+    async fn put_link_binding(
+        &self,
+        binding: &PluginLinkBinding,
+        expected: Option<&str>,
+    ) -> Result<(), PluginStoreError> {
         let b = binding;
         if b.slot.is_empty()
             || !(b.base_url.starts_with("http://") || b.base_url.starts_with("https://"))
@@ -825,6 +829,22 @@ impl PluginStore for PostgresDb {
         .map_err(plugin_store_err)?;
         if declared != Some(true) {
             return Err(PluginStoreError::NotFound);
+        }
+        // Conditional on the base URL the caller judged the change against:
+        // whether it needed a step-up was decided from that (a change of a
+        // bound slot does). The row lock holds off a clear, which does not
+        // take the installation's.
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT base_url FROM plugin_link_bindings
+              WHERE installation_id = $1 AND slot = $2 FOR UPDATE",
+        )
+        .bind(&b.installation_id)
+        .bind(&b.slot)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        if current.as_deref() != expected {
+            return Err(PluginStoreError::Changed(b.installation_id.clone()));
         }
         sqlx::query(
             "INSERT INTO plugin_link_bindings

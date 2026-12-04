@@ -4,22 +4,26 @@
 //! URL with the path, only for a bound slot. A mint hands the page the
 //! bound slots ([`crate::api::plugin::frame`]).
 //!
-//! No step-up: a link opens a page in the viewer's own browser, and the
-//! plugin never calls it. Administer on the Org, as for the installation's
+//! Setting a slot that has no base URL, and clearing one, need no step-up:
+//! a link opens a page in the viewer's own browser, and the plugin never
+//! calls it. Changing the base URL of a slot that has one does (window): it
+//! sends everyone who clicks the plugin's link somewhere else, and the
+//! viewer cannot tell. Administer on the Org, as for the installation's
 //! other settings. Every bind and clear is logged at WARN, as connection
 //! binds are: the row keeps only the current binding.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use scarab_plugin::{LinkSlot, PluginInstallation, PluginLinkBinding};
+use scarab_plugin::{LinkSlot, PluginInstallation, PluginLinkBinding, PluginStoreError};
 
 use crate::base::error::ApiError;
 use crate::plugin::state::PluginState;
 use crate::plugin::store::plugin_store_api_error;
+use crate::step_up::GuardCtx;
 
 use super::{normalize_connection_base_url, org_admin, store};
 
@@ -153,7 +157,12 @@ pub(crate) async fn list_plugin_links(
 
 /// Bind a link slot to a base URL, replacing any earlier one. Everyone who
 /// views a Run with the plugin's page can then open links under it.
-/// Administer on the Org; no step-up.
+/// Administer on the Org.
+///
+/// Setting a slot that has no base URL, or saving the one it has (as
+/// normalized), needs no step-up; changing it to another does (window). The
+/// write lands only over the base URL this was decided against, so one that
+/// changed meanwhile is 409.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/plugins/{name}/links/{slot}",
@@ -167,12 +176,14 @@ pub(crate) async fn list_plugin_links(
     responses(
         (status = 200, body = PluginLinkDto),
         (status = 400, description = "a malformed base URL"),
-        (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation or link slot, or plugins not configured")
+        (status = 403, description = "not an org admin, or a step-up is required"),
+        (status = 404, description = "no such installation or link slot, or plugins not configured"),
+        (status = 409, description = "the slot's base URL changed meanwhile")
     )
 )]
 pub(crate) async fn put_plugin_link(
     State(st): State<PluginState>,
+    Extension(guard): Extension<GuardCtx>,
     headers: HeaderMap,
     Path((org, name, slot)): Path<(String, String, String)>,
     Json(body): Json<PutPluginLinkRequest>,
@@ -180,17 +191,46 @@ pub(crate) async fn put_plugin_link(
     let by = org_admin(&st, &headers, &org).await?;
     let installation = installation(&st, &org, &name).await?;
     let def = declared(&installation, &slot)?;
+    let base_url = normalize_connection_base_url(&body.base_url)?;
+    let store = store(&st)?;
+    let current = store
+        .link_bindings(&installation.id)
+        .await
+        .map_err(plugin_store_api_error)?
+        .into_iter()
+        .find(|b| b.slot == slot)
+        .map(|b| b.base_url);
+    match &current {
+        None => guard.exempt("sets a link slot that has no base URL"),
+        // Compared as normalized; a stored value that does not normalize
+        // (written behind the API's back) counts as another URL.
+        Some(was) if normalize_connection_base_url(was).ok().as_ref() == Some(&base_url) => {
+            guard.exempt("unchanged")
+        }
+        Some(was) => {
+            guard
+                .require_noting(vec![format!("base_url was = {was}")])
+                .await?
+        }
+    }
     let binding = PluginLinkBinding {
         installation_id: installation.id.clone(),
         slot: slot.clone(),
-        base_url: normalize_connection_base_url(&body.base_url)?,
+        base_url,
         updated_by: by.clone(),
         updated_at: st.clock.now().await.0,
     };
-    store(&st)?
-        .put_link_binding(&binding)
+    store
+        .put_link_binding(&binding, current.as_deref())
         .await
-        .map_err(plugin_store_api_error)?;
+        .map_err(|e| match e {
+            PluginStoreError::Changed(_) => ApiError::Conflict(format!(
+                "the `{slot}` link of plugin installation `{}` changed meanwhile; reload it \
+                 and try again",
+                installation.name
+            )),
+            e => plugin_store_api_error(e),
+        })?;
     // WARN: the row keeps only the current binding, so this line is the only
     // record of an earlier one, and must survive `RUST_LOG=warn`.
     tracing::warn!(

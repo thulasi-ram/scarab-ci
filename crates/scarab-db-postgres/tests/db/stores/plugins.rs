@@ -1015,7 +1015,7 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         .await
         .unwrap();
     let id = "0000000001";
-    db.put_link_binding(&link_binding(id, "dashboard", "https://argo.example"))
+    db.put_link_binding(&link_binding(id, "dashboard", "https://argo.example"), None)
         .await
         .unwrap();
     assert_eq!(
@@ -1033,7 +1033,7 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
             "no such installation",
         ),
     ] {
-        let got = db.put_link_binding(&binding).await;
+        let got = db.put_link_binding(&binding, None).await;
         assert!(
             matches!(got, Err(PluginStoreError::NotFound)),
             "{why}: {got:?}"
@@ -1044,7 +1044,7 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         (link_binding(id, "dashboard", "ftp://argo.example"), "ftp"),
         (link_binding(id, "dashboard", "argo.example"), "no scheme"),
     ] {
-        let got = db.put_link_binding(&binding).await;
+        let got = db.put_link_binding(&binding, None).await;
         assert!(
             matches!(got, Err(PluginStoreError::Invalid(_))),
             "{why}: {got:?}"
@@ -1057,11 +1057,10 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         .await
         .unwrap();
     let got = db
-        .put_link_binding(&link_binding(
-            "0000000002",
-            "dashboard",
-            "https://argo.example",
-        ))
+        .put_link_binding(
+            &link_binding("0000000002", "dashboard", "https://argo.example"),
+            None,
+        )
         .await;
     assert!(matches!(got, Err(PluginStoreError::NotFound)), "{got:?}");
 
@@ -1079,6 +1078,46 @@ async fn a_link_binding_is_stored_only_for_a_declared_slot() {
         Some(link_binding(id, "logs", "https://logs.example"))
     );
     assert_eq!(db.delete_link_binding(id, "logs").await.unwrap(), None);
+    tdb.cleanup().await;
+}
+
+/// A rebind is written only over the base URL the caller read: a stale
+/// `expected` (a slot bound, changed or cleared since) is `Changed` and
+/// stores nothing, so a change judged against an old read never lands.
+#[tokio::test]
+async fn a_link_binding_is_written_only_over_the_base_url_the_caller_read() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&linked_installation("acme", "rollouts", "0000000001"))
+        .await
+        .unwrap();
+    let id = "0000000001";
+    let a = link_binding(id, "dashboard", "https://a.example");
+    let b = link_binding(id, "dashboard", "https://b.example");
+    db.put_link_binding(&a, None).await.unwrap();
+
+    // Read as unbound, but bound since; read as another URL.
+    for expected in [None, Some("https://b.example")] {
+        let got = db.put_link_binding(&b, expected).await;
+        assert!(
+            matches!(got, Err(PluginStoreError::Changed(_))),
+            "{expected:?}: {got:?}"
+        );
+    }
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![a.clone()]);
+
+    // Read as it is: written.
+    db.put_link_binding(&b, Some("https://a.example"))
+        .await
+        .unwrap();
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![b.clone()]);
+
+    // Read as bound, but cleared since.
+    db.delete_link_binding(id, "dashboard").await.unwrap();
+    let got = db.put_link_binding(&a, Some("https://b.example")).await;
+    assert!(matches!(got, Err(PluginStoreError::Changed(_))), "{got:?}");
+    assert_eq!(db.link_bindings(id).await.unwrap(), vec![]);
     tdb.cleanup().await;
 }
 
