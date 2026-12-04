@@ -4,6 +4,7 @@
 import { createSignal, For, Show } from "solid-js";
 import { putSecret, type SecretScope } from "../api/client";
 import Icon from "./Icon";
+import BusyButton, { useAction } from "./BusyButton";
 import Modal, { ModalMessage } from "./Modal";
 import { Checkbox, Field, Input, Select } from "./Field";
 
@@ -38,7 +39,6 @@ export function NewSecretDialog(props: {
   // The initial pick is read once, on open.
   const [environment, setEnvironment] = createSignal(props.environment ?? "");
   const [overwrite, setOverwrite] = createSignal(false);
-  const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
   const target = (): SecretScope =>
@@ -50,10 +50,7 @@ export function NewSecretDialog(props: {
       .filter(Boolean)
       .join(" · ");
 
-  const save = async () => {
-    const n = name().trim();
-    if (!n || blocked()) return;
-    setSaving(true);
+  const saveSecret = useAction(async (n: string) => {
     setError(null);
     try {
       await putSecret({ ...target(), name: n, value: value() });
@@ -61,9 +58,12 @@ export function NewSecretDialog(props: {
       props.onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save secret.");
-    } finally {
-      setSaving(false);
     }
+  });
+  const saving = saveSecret.busy;
+  const save = () => {
+    const n = name().trim();
+    if (n && !blocked()) void saveSecret.run(n);
   };
 
   return (
@@ -85,14 +85,16 @@ export function NewSecretDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={saving()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-primary"
             type="button"
-            disabled={saving() || !name().trim() || blocked()}
+            busy={saving()}
+            busyLabel="Saving…"
+            disabled={!name().trim() || blocked()}
             onClick={save}
           >
-            <Icon icon="plus" size={14} /> {saving() ? "Saving…" : "Save"}
-          </button>
+            <Icon icon="plus" size={14} /> Save
+          </BusyButton>
         </>
       }
     >

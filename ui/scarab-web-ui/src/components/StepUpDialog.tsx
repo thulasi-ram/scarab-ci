@@ -27,6 +27,7 @@ import {
   type CeremonyAnswer,
 } from "../api/step-up";
 import { getAssertion, webauthnAvailable, webauthnErrorText } from "../webauthn";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 
@@ -44,15 +45,13 @@ function StepUpModal(props: {
   settle: (answer: CeremonyAnswer) => void;
 }) {
   const r = () => props.refusal;
-  const [busy, setBusy] = createSignal(false);
   // A reopened dialog starts with the reason the last confirmation was refused.
   const [error, setError] = createSignal<string | null>(props.note ?? null);
   const canConfirm = () => r().mode !== "enroll" && !!r().challenge;
 
-  const confirm = async () => {
+  const confirming = useAction(async () => {
     const challenge = r().challenge;
     if (!challenge) return;
-    setBusy(true);
     setError(null);
     const outcome = await confirmOnce(challenge, {
       assert: async (publicKey) => {
@@ -74,9 +73,9 @@ function StepUpModal(props: {
     } else {
       // A dismissed prompt leaves the challenge unused: trying again is real.
       setError(outcome.error);
-      setBusy(false);
     }
-  };
+  });
+  const busy = confirming.busy;
 
   return (
     <Modal
@@ -94,10 +93,16 @@ function StepUpModal(props: {
             Cancel
           </button>
           <Show when={canConfirm()}>
-            <button class="btn btn-primary" type="button" disabled={busy()} onClick={confirm} autofocus>
-              <Icon icon="key-round" size={14} />{" "}
-              {busy() ? "Waiting for passkey…" : error() ? "Try again" : "Confirm with passkey"}
-            </button>
+            <BusyButton
+              class="btn btn-primary"
+              type="button"
+              busy={busy()}
+              busyLabel="Waiting for passkey…"
+              onClick={() => void confirming.run()}
+              autofocus
+            >
+              <Icon icon="key-round" size={14} /> {error() ? "Try again" : "Confirm with passkey"}
+            </BusyButton>
           </Show>
           <Show when={r().mode === "enroll"}>
             <A

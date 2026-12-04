@@ -16,6 +16,7 @@ import {
   listAuthProviders,
   unlinkIdentity,
 } from "../api/client";
+import BusyButton, { useBusy } from "./BusyButton";
 import Icon from "./Icon";
 import ConfirmDestructive from "./ConfirmDestructive";
 import Modal from "./Modal";
@@ -34,7 +35,9 @@ export default function LinkedAccounts() {
   const location = useLocation();
   const [me, { refetch }] = createResource(getMe);
   const [providers] = createResource(listAuthProviders);
-  const [busy, setBusy] = createSignal(false);
+  // The merge confirm, and a link per provider (`link:<id>`).
+  const work = useBusy();
+  const busy = work.any;
   const [choosing, setChoosing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -48,49 +51,48 @@ export default function LinkedAccounts() {
   const mergeId = () => (merged() ? null : pendingMergeId(location.search));
   const [merge, { refetch: reloadMerge }] = createResource(mergeId, getIdentityMerge);
   const [mergeError, setMergeError] = createSignal<string | null>(null);
-  const confirmMerge = async () => {
-    const m = merge();
-    if (!m) return;
-    setBusy(true);
-    setMergeError(null);
-    const outcome = await runMergeConfirm(m.id, m.public_key, {
-      assert: getAssertion,
-      confirm: confirmIdentityMerge,
-      reload: reloadMerge,
-      webauthnError: webauthnErrorText,
+  const confirmMerge = () =>
+    void work.run("merge", async () => {
+      const m = merge();
+      if (!m) return;
+      setMergeError(null);
+        const outcome = await runMergeConfirm(m.id, m.public_key, {
+        assert: getAssertion,
+        confirm: confirmIdentityMerge,
+        reload: reloadMerge,
+        webauthnError: webauthnErrorText,
+      });
+      if ("notice" in outcome) {
+        setMerged(outcome.notice);
+        await refetch();
+      } else {
+        setMergeError(outcome.error);
+      }
     });
-    if ("notice" in outcome) {
-      setMerged(outcome.notice);
-      await refetch();
-    } else {
-      setMergeError(outcome.error);
-    }
-    setBusy(false);
-  };
 
-  const link = async (provider: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      window.location.assign(await beginLinkIdentity(provider));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not start linking.");
-      setBusy(false);
-    }
-  };
+  const linkKey = (provider: string) => `link:${provider}`;
+  const link = (provider: string) =>
+    void work.run(linkKey(provider), async () => {
+      setError(null);
+      try {
+        window.location.assign(await beginLinkIdentity(provider));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not start linking.");
+        return;
+      }
+      // The browser is leaving for the forge: the button stays busy until
+      // the page goes.
+      await new Promise(() => {});
+    });
+  const linkingAny = () => linkable(providers() ?? [], identities()).some((p) => work.busy(linkKey(p.id)));
 
   // The account the confirm dialog is about to unlink. A refusal shows in
   // the dialog.
   const [unlinking, setUnlinking] = createSignal<{ provider: string; handle: string } | null>(null);
   const unlink = async (provider: string) => {
-    setBusy(true);
     setError(null);
-    try {
-      await unlinkIdentity(provider);
-      await refetch();
-    } finally {
-      setBusy(false);
-    }
+    await unlinkIdentity(provider);
+    await refetch();
   };
 
   return (
@@ -135,9 +137,14 @@ export default function LinkedAccounts() {
                     <p class="error">{mergeError()}</p>
                   </Show>
                   <div class="secrets-actions">
-                    <button class="btn btn-primary btn-sm" disabled={busy()} onClick={confirmMerge}>
+                    <BusyButton
+                      class="btn btn-primary btn-sm"
+                      busy={work.busy("merge")}
+                      busyLabel="Waiting for passkey…"
+                      onClick={confirmMerge}
+                    >
                       <Icon icon="shield-check" size={14} /> Confirm with a passkey of {m().from}
-                    </button>
+                    </BusyButton>
                   </div>
                 </>
               )}
@@ -200,17 +207,19 @@ export default function LinkedAccounts() {
               {/* One button whatever the operator named its providers: with
                   one left to link it goes straight there, with several it
                   asks which. */}
-              <button
+              <BusyButton
                 class="btn btn-primary btn-sm"
+                busy={linkingAny()}
+                busyLabel="Linking…"
                 disabled={busy()}
                 onClick={() => {
                   const left = linkable(providers() ?? [], identities());
-                  if (left.length === 1) void link(left[0]!.id);
+                  if (left.length === 1) link(left[0]!.id);
                   else setChoosing(true);
                 }}
               >
                 <Icon icon="plus" size={14} /> Link a forge account
-              </button>
+              </BusyButton>
             </div>
           </Show>
           <Show when={choosing()}>
@@ -229,9 +238,16 @@ export default function LinkedAccounts() {
               <div class="link-choices">
                 <For each={linkable(providers() ?? [], identities())}>
                   {(p) => (
-                    <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => link(p.id)}>
+                    <BusyButton
+                      class="btn btn-ghost"
+                      type="button"
+                      busy={work.busy(linkKey(p.id))}
+                      busyLabel={`${p.name}…`}
+                      disabled={busy()}
+                      onClick={() => link(p.id)}
+                    >
                       {p.name}
-                    </button>
+                    </BusyButton>
                   )}
                 </For>
               </div>

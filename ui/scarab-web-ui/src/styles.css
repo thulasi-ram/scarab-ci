@@ -625,6 +625,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   /* A still ring with an open arc: the "-ing" label carries the meaning. */
   .btn-spin { animation: none; }
 }
+/* A menu item lines its faces up with the other items' icon slots. */
+.um-item .btn-act-face { justify-content: flex-start; gap: 8px; }
 
 .toolbar {
   display: flex;

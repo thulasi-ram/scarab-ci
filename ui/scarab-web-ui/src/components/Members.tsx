@@ -19,6 +19,7 @@ import { absTime, relTime } from "../fmt";
 import { memberHref, orgMemberRows, ORG_ROLES, repoCountLabel, type MemberRow } from "../identities";
 import Icon from "./Icon";
 import Chips from "./Chips";
+import BusyButton, { useAction } from "./BusyButton";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Select } from "./Field";
 import PrincipalSearch from "./PrincipalSearch";
@@ -168,12 +169,9 @@ export function GrantRoleDialog(props: {
   // A person from a row is granted by id, and shown by handle.
   const [subject, setSubject] = createSignal(props.person?.handle ?? "");
   const [role, setRole] = createSignal("member");
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
-  const grant = async () => {
-    if (!subject() || busy()) return;
-    setBusy(true);
+  const granting = useAction(async () => {
     setError(null);
     try {
       const who = props.person && subject() === props.person.handle ? props.person.id : subject();
@@ -181,9 +179,11 @@ export function GrantRoleDialog(props: {
       props.onGranted(subject(), role());
     } catch (e) {
       setError(e instanceof Error ? e.message : "The server refused the grant.");
-    } finally {
-      setBusy(false);
     }
+  });
+  const busy = granting.busy;
+  const grant = () => {
+    if (subject()) void granting.run();
   };
 
   return (
@@ -201,9 +201,16 @@ export function GrantRoleDialog(props: {
           <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" disabled={!subject() || busy()} onClick={grant}>
-            {busy() ? "Granting…" : "Grant role"}
-          </button>
+          <BusyButton
+            class="btn btn-primary"
+            type="button"
+            busy={busy()}
+            busyLabel="Granting role…"
+            disabled={!subject()}
+            onClick={grant}
+          >
+            Grant role
+          </BusyButton>
         </>
       }
     >

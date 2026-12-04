@@ -8,6 +8,7 @@ import { logout } from "../api/client";
 import { me } from "../session";
 import { theme, toggleTheme } from "../theme";
 import { settingsMenu, type SettingsGroupKind } from "../settings-nav";
+import BusyButton, { useAction } from "./BusyButton";
 import Pill from "./Pill";
 
 const MENU_ICONS: Record<SettingsGroupKind, string> = {
@@ -28,6 +29,7 @@ export default function UserMenu() {
   let root: HTMLDivElement | undefined;
 
   const label = () => me()?.display_name || me()?.handle || "";
+  const signingOut = useAction(logout);
 
   onMount(() => {
     const onDoc = (e: MouseEvent) => {
@@ -111,10 +113,24 @@ export default function UserMenu() {
             {/* The icon set carries no sign-out glyph, so this row keeps an
                 empty slot of the same width rather than letting its label sit
                 a gap to the left of the two above it. */}
-            <button class="um-item" type="button" role="menuitem" onClick={() => void logout()}>
+            <BusyButton
+              class="um-item"
+              type="button"
+              role="menuitem"
+              busy={signingOut.busy()}
+              busyLabel="Signing out…"
+              onClick={() => void signingOut.run()}
+            >
               <span class="um-icon-slot" aria-hidden="true" />
               Sign out
-            </button>
+            </BusyButton>
+            <Show when={signingOut.failure()}>
+              {(text) => (
+                <p class="error" role="alert">
+                  {text()}
+                </p>
+              )}
+            </Show>
           </div>
         )}
       </Show>

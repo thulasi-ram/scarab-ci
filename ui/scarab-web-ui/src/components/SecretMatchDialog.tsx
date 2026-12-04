@@ -25,6 +25,7 @@ import {
   whereText,
   type SecretMatch,
 } from "../secret-match";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import Modal, { ModalMessage } from "./Modal";
 import { Field, Textarea } from "./Field";
@@ -39,7 +40,6 @@ export default function SecretMatchDialog(props: {
 }) {
   const [text, setText] = createSignal("");
   const [answer, setAnswer] = createSignal<SecretMatchAnswer | null>(null);
-  const [busy, setBusy] = createSignal(false);
   const [refusal, setRefusal] = createSignal<string | null>(null);
   // The org's limits: `null` when they could not be read, and the server
   // still refuses a check the limits do not allow.
@@ -61,9 +61,7 @@ export default function SecretMatchDialog(props: {
     setAnswer(null);
     setRefusal(null);
   };
-  const check = async () => {
-    if (!canCheck(text())) return;
-    setBusy(true);
+  const checking = useAction(async () => {
     setRefusal(null);
     try {
       const a = await checkSecretMatch(props.org, text());
@@ -77,9 +75,11 @@ export default function SecretMatchDialog(props: {
             ? e.message
             : "The check failed.",
       );
-    } finally {
-      setBusy(false);
     }
+  });
+  const busy = checking.busy;
+  const check = async () => {
+    if (canCheck(text())) await checking.run();
   };
   const open = (m: SecretMatch) => {
     if (m.kind !== "secret") return;
@@ -164,14 +164,16 @@ export default function SecretMatchDialog(props: {
                 <button class="btn btn-ghost" type="button" onClick={close} disabled={busy()}>
                   Cancel
                 </button>
-                <button
+                <BusyButton
                   class="btn btn-primary"
                   type="button"
-                  disabled={busy() || !canCheck(text())}
+                  busy={busy()}
+                  busyLabel="Checking…"
+                  disabled={!canCheck(text())}
                   onClick={() => void check()}
                 >
-                  <Icon icon="search" size={14} /> {busy() ? "Checking…" : "Check"}
-                </button>
+                  <Icon icon="search" size={14} /> Check
+                </BusyButton>
               </Show>
             }
           >

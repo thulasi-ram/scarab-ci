@@ -24,6 +24,7 @@ import {
 import { absTime, relTime } from "../fmt";
 import { passkeyBadges, passkeyLabel, shouldAutoEnroll, wantsEnroll } from "../security";
 import { createPasskey, webauthnAvailable, webauthnErrorText } from "../webauthn";
+import BusyButton, { useAction } from "./BusyButton";
 import Icon from "./Icon";
 import ConfirmDestructive from "./ConfirmDestructive";
 import { Field, Input } from "./Field";
@@ -37,7 +38,6 @@ export default function SecuritySettings() {
   const [label, setLabel] = createSignal("");
   // The Add passkey dialog (the name field) is open while set.
   const [adding, setAdding] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [freshLogin, setFreshLogin] = createSignal<{ message: string; url: string } | null>(null);
@@ -57,10 +57,11 @@ export default function SecuritySettings() {
     }
   };
 
+  const olderEvents = useAction(() => loadEvents(nextBefore() ?? undefined));
+
   const enforced = () => sec()?.step_up === "enforce";
 
-  const enroll = async (auto = false) => {
-    setBusy(true);
+  const enrolling = useAction(async (auto: boolean) => {
     setError(null);
     setNotice(null);
     setFreshLogin(null);
@@ -87,26 +88,21 @@ export default function SecuritySettings() {
       } else {
         setError(webauthnErrorText(e));
       }
-    } finally {
-      setBusy(false);
     }
-  };
+  });
+  const busy = enrolling.busy;
+  const enroll = (auto = false) => enrolling.run(auto);
 
   // The passkey being removed: the confirm dialog is open while set. A
   // refusal (a cancelled step-up included) shows in the dialog.
   const [removing, setRemoving] = createSignal<Passkey | null>(null);
   const remove = async (p: Passkey) => {
-    setBusy(true);
     setError(null);
     setNotice(null);
-    try {
-      await removePasskey(p.id);
-      setNotice(`Passkey "${p.label}" removed.`);
-      await refetch();
-      await loadEvents();
-    } finally {
-      setBusy(false);
-    }
+    await removePasskey(p.id);
+    setNotice(`Passkey "${p.label}" removed.`);
+    await refetch();
+    await loadEvents();
   };
 
   onMount(() => {
@@ -132,16 +128,17 @@ export default function SecuritySettings() {
           </Show>
         </span>
         <Show when={enforced()}>
-          <button
+          <BusyButton
             class="btn btn-primary btn-sm"
-            disabled={busy()}
+            busy={busy()}
+            busyLabel="Adding passkey…"
             onClick={() => {
               setError(null);
               setAdding(true);
             }}
           >
-            <Icon icon="plus" size={14} /> {busy() ? "Working…" : "Add passkey"}
-          </button>
+            <Icon icon="plus" size={14} /> Add passkey
+          </BusyButton>
         </Show>
       </div>
       <div class="secrets-body">
@@ -272,9 +269,15 @@ export default function SecuritySettings() {
                 >
                   Cancel
                 </button>
-                <button class="btn btn-primary" type="submit" form="add-passkey" disabled={busy()}>
-                  {busy() ? "Working…" : "Add passkey"}
-                </button>
+                <BusyButton
+                  class="btn btn-primary"
+                  type="submit"
+                  form="add-passkey"
+                  busy={busy()}
+                  busyLabel="Adding passkey…"
+                >
+                  Add passkey
+                </BusyButton>
               </>
             }
           >
@@ -324,9 +327,14 @@ export default function SecuritySettings() {
         <SecurityEventTable events={events()} hideWho empty="Nothing recorded for you yet." />
         <Show when={nextBefore() !== null}>
           <div class="secrets-actions">
-            <button class="btn btn-ghost btn-sm" onClick={() => loadEvents(nextBefore()!)}>
+            <BusyButton
+              class="btn btn-ghost btn-sm"
+              busy={olderEvents.busy()}
+              busyLabel="Loading older events…"
+              onClick={() => void olderEvents.run()}
+            >
               Older events
-            </button>
+            </BusyButton>
           </div>
         </Show>
       </div>

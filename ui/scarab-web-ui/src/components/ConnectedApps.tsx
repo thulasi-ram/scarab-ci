@@ -5,22 +5,19 @@ import { For, Show, createResource, createSignal } from "solid-js";
 import { disconnectApp, listConnectedApps, type ConnectedApp } from "../api/client";
 import { connectedAppState, endpointLabel } from "../connected-apps";
 import { absTime, relTime } from "../fmt";
+import BusyButton, { useBusy } from "./BusyButton";
 import Pill from "./Pill";
 
 export function ConnectedApps() {
   const [epoch, setEpoch] = createSignal(0);
   const [apps] = createResource(epoch, () => listConnectedApps());
-  const [error, setError] = createSignal<string | null>(null);
-
-  const disconnect = async (app: ConnectedApp) => {
-    setError(null);
-    try {
+  // One disconnect per app at a time; its refusal shows in its row.
+  const disconnecting = useBusy();
+  const disconnect = (app: ConnectedApp) =>
+    void disconnecting.run(app.id, async () => {
       await disconnectApp(app.id);
       setEpoch((e) => e + 1);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not disconnect the app.");
-    }
-  };
+    });
 
   return (
     <div class="panel">
@@ -28,9 +25,6 @@ export function ConnectedApps() {
         <span>Connected apps</span>
       </div>
       <div class="secrets-body">
-        <Show when={error()}>
-          <p class="error">{error()}</p>
-        </Show>
         <Show when={!apps.loading} fallback={<p class="empty">loading…</p>}>
           <Show
             when={apps() !== null}
@@ -81,9 +75,21 @@ export function ConnectedApps() {
                             <td class="nw">{absTime(app.ends_at)}</td>
                             <td class="nw">
                               <Show when={state() === "connected"}>
-                                <button class="btn btn-danger btn-sm" onClick={() => disconnect(app)}>
+                                <BusyButton
+                                  class="btn btn-danger btn-sm"
+                                  busy={disconnecting.busy(app.id)}
+                                  busyLabel="Disconnecting…"
+                                  onClick={() => disconnect(app)}
+                                >
                                   Disconnect
-                                </button>
+                                </BusyButton>
+                              </Show>
+                              <Show when={disconnecting.failure(app.id)}>
+                                {(text) => (
+                                  <p class="error" role="alert">
+                                    {text()}
+                                  </p>
+                                )}
                               </Show>
                             </td>
                           </tr>

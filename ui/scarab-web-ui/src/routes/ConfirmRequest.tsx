@@ -27,13 +27,13 @@ import {
   resultText,
 } from "../security";
 import { getAssertion, webauthnAvailable, webauthnErrorText } from "../webauthn";
+import BusyButton, { useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import Pill from "../components/Pill";
 
 export default function ConfirmRequest() {
   const params = useParams<{ id: string }>();
   const [req, { refetch }] = createResource(() => params.id, getStepUpRequest);
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [errorLink, setErrorLink] = createSignal<{ text: string; href: string } | null>(null);
   const [result, setResult] = createSignal<StepUpRequestResult | null>(null);
@@ -45,8 +45,7 @@ export default function ConfirmRequest() {
     return e instanceof HttpError ? requestErrorText(e.status, e.body) : "Could not load the request.";
   };
 
-  const confirm = async () => {
-    setBusy(true);
+  const confirming = useAction(async () => {
     setError(null);
     setErrorLink(null);
     try {
@@ -64,10 +63,8 @@ export default function ConfirmRequest() {
       } else setError(webauthnErrorText(e));
       // A 409/410 means the request moved on under us: show its new state.
       if (e instanceof HttpError && (e.status === 409 || e.status === 410)) await refetch();
-    } finally {
-      setBusy(false);
     }
-  };
+  });
 
   const copy = () => {
     const secret = resultSecret(result()?.result_body);
@@ -166,10 +163,14 @@ export default function ConfirmRequest() {
 
               <Show when={requestConfirmable(r(), Date.now()) && !result()}>
                 <div class="modal-actions">
-                  <button class="btn btn-primary" disabled={busy()} onClick={confirm}>
-                    <Icon icon="key-round" size={14} />{" "}
-                    {busy() ? "Waiting for passkey…" : "Confirm with passkey"}
-                  </button>
+                  <BusyButton
+                    class="btn btn-primary"
+                    busy={confirming.busy()}
+                    busyLabel="Waiting for passkey…"
+                    onClick={() => void confirming.run()}
+                  >
+                    <Icon icon="key-round" size={14} /> Confirm with passkey
+                  </BusyButton>
                 </div>
                 <p class="subtle">
                   <small>

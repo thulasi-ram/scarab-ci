@@ -15,6 +15,7 @@ import {
   type OAuthAuthorization,
 } from "../api/client";
 import { authorizationParams, deniedRedirect } from "../connected-apps";
+import BusyButton, { useAction } from "../components/BusyButton";
 import Icon from "../components/Icon";
 import { Checkbox } from "../components/Field";
 
@@ -25,7 +26,6 @@ export default function OAuthAuthorize() {
     (params) => describeAuthorizationRequest(params),
   );
   const [chosen, setChosen] = createSignal<string[] | null>(null);
-  const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
   const selected = (r: OAuthAuthorization) =>
@@ -35,17 +35,20 @@ export default function OAuthAuthorize() {
     setChosen(on ? [...cur, id] : cur);
   };
 
-  const connect = async (r: OAuthAuthorization) => {
-    if (!parsed.ok || busy()) return;
-    setBusy(true);
+  const connecting = useAction(async (r: OAuthAuthorization) => {
+    if (!parsed.ok) return;
     setError(null);
     try {
       window.location.assign(await consentToAuthorization(parsed.params, selected(r)));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not connect the app.");
-      setBusy(false);
+      return;
     }
-  };
+    // The browser is leaving for the app: the button stays busy until the
+    // page goes.
+    await new Promise(() => {});
+  });
+  const busy = connecting.busy;
 
   const deny = (r: OAuthAuthorization) => {
     if (!parsed.ok) return;
@@ -142,9 +145,15 @@ export default function OAuthAuthorize() {
                 <button class="btn btn-ghost" type="button" disabled={busy()} onClick={() => deny(r())}>
                   Deny
                 </button>
-                <button class="btn btn-primary" type="button" disabled={busy()} onClick={() => connect(r())}>
-                  {busy() ? "Connecting…" : "Connect"}
-                </button>
+                <BusyButton
+                  class="btn btn-primary"
+                  type="button"
+                  busy={busy()}
+                  busyLabel="Connecting…"
+                  onClick={() => void connecting.run(r())}
+                >
+                  Connect
+                </BusyButton>
               </div>
             </div>
           </div>
