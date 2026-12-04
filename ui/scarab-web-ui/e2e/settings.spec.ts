@@ -771,6 +771,44 @@ test("a plugin's link slots are set from its manage page, prefilled from a conne
   expect(errors).toEqual([]);
 });
 
+test("changing a link slot that is set asks for a passkey; Cancel keeps the base URL", async ({ page }) => {
+  const errors = collectErrors(page);
+  // argocd: its `dashboard` slot is set.
+  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");
+  const row = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
+  const url = row.locator(".plg-link-text.mono");
+  await expect(url).toHaveText("https://argocd.acme.example");
+  await row.getByRole("button", { name: "change" }).click();
+  await expect(row).toContainText("Changing it asks you to confirm with your passkey.");
+  const field = row.getByRole("textbox", { name: "Base URL" });
+  await expect(field).toHaveValue("https://argocd.acme.example");
+
+  // The same URL again needs no passkey.
+  await row.getByRole("button", { name: "Save" }).click();
+  await expect(
+    page.getByText(
+      "dashboard now opens under https://argocd.acme.example. Run pages already open pick up the change within about 10 minutes.",
+    ),
+  ).toBeVisible();
+
+  // Another URL opens the step-up dialog with the new and the old URL.
+  await row.getByRole("button", { name: "change" }).click();
+  await field.fill("https://argocd.evil.example");
+  await row.getByRole("button", { name: "Save" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Set a plugin link");
+  await expect(dialog).toContainText("base_url = https://argocd.evil.example/");
+  await expect(dialog).toContainText("base_url was = https://argocd.acme.example");
+  await expect(dialog.getByRole("button", { name: "Confirm with passkey" })).toBeVisible();
+
+  // Cancel: the page says why, and the slot keeps its base URL.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("This needs a step-up confirmation: confirm with your passkey.")).toBeVisible();
+  await expect(url).toHaveText("https://argocd.acme.example");
+  expect(errors).toEqual([]);
+});
+
 test("clearing a link slot someone else cleared first closes the dialog and reads the list again", async ({ page }) => {
   const errors = collectErrors(page);
   // argocd: its `dashboard` slot is set.

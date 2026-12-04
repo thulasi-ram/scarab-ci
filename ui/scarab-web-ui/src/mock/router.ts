@@ -626,7 +626,38 @@ export function route(pathname: string, search: string, method: string, body = "
       return new Response(null, { status: 204 });
     }
     const req = JSON.parse(body || "{}") as { base_url?: string };
-    list[i] = pluginLink(slot, (req.base_url ?? "").replace(/\/+$/, ""));
+    const base = (req.base_url ?? "").trim().replace(/\/+$/, "");
+    const was = list[i]!.binding?.base_url;
+    // Changing a set base URL needs a step-up, as on the server: answer with
+    // the refusal so the step-up dialog can be eyeballed (Cancel returns the
+    // 403 to the page). Setting a slot that has none, or the same URL, does not.
+    if (was && was !== base) {
+      return json(
+        {
+          code: "step_up_required",
+          message: "This needs a step-up confirmation: confirm with your passkey.",
+          mode: "window",
+          op: "plugin_link.put",
+          summary: {
+            operation: "Set a plugin link",
+            target: `acme/${found.name}/${slot}`,
+            changes: [`base_url = ${base}/`, `base_url was = ${was}`],
+          },
+          challenge: {
+            id: "mock-challenge",
+            public_key: {
+              challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              rpId: "localhost",
+              allowCredentials: [],
+              userVerification: "required",
+            },
+            expires_at: Date.now() + 2 * min,
+          },
+        },
+        { status: 403 },
+      );
+    }
+    list[i] = pluginLink(slot, base);
     return json(list[i]);
   }
   if ((m = p.match(/^\/v1\/orgs\/[^/]+\/plugin-installations\/([^/]+)$/))) {

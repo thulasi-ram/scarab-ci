@@ -20,7 +20,9 @@
 // plugin's page on the Run page asks to open a slot and a path; the page
 // opens the path under the bound URL, and shows no link for a slot that is
 // not set. A slot can name a connection whose base URL fills the form; it
-// is bound only when an admin saves it.
+// is bound only when an admin saves it. Changing the base URL of a slot that
+// has one asks for a step-up; setting a slot that has none, saving the same
+// URL again, or clearing one does not.
 //
 // "Broker journal" lists the requests the plugin sent to the broker in the
 // last 14 days, newest first: what was forwarded, what was refused and why.
@@ -1043,6 +1045,7 @@ function LinkRow(props: {
                 </Show>
                 Everyone who can view a Run of this org can see this address, and the plugin's page can
                 open links under it.
+                <Show when={l().binding}> Changing it asks you to confirm with your passkey.</Show>
               </>
             }
           >
