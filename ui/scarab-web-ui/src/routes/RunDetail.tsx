@@ -78,6 +78,8 @@ import {
   approvalNote,
   approvalReleaseIn,
   environmentGateLabel,
+  stepGateEnvironment,
+  stepGateKind,
   gateBlockers,
   gateStatus,
   gateWaitHint,
@@ -113,14 +115,12 @@ import {
   waitApprovers,
   type WaitResolution,
 } from "../run-tabs";
-import { relTime, absTime, duration } from "../fmt";
-import { forgeCommitUrl, forgePrUrl } from "../forge";
 import { triggerText } from "../trigger";
-import { OriginLine } from "../components/RunRow";
-import { authorSlot, deployTag, kindFirst } from "../run-row";
+import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
-import RunPolicies from "../components/RunPolicies";
+import RunPolicies, { useRunPolicyDecisions } from "../components/RunPolicies";
+import { GateKindChip } from "../components/GateInbox";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import Doodle from "../components/Doodle";
@@ -861,6 +861,8 @@ export default function RunDetail() {
   // would be ambiguous about what it approved. Reject is offered for every gate
   // kind; a gate whose needs are unmet lists with both disabled.
   const pendingGates = () => actionableGates(run()?.steps ?? []);
+  // The Run's policy decisions: the notices card's Policies line.
+  const policyViews = useRunPolicyDecisions(id, live);
   // The gate bar iterates IDs, which survive a poll that replaces every step
   // object, so an open row (and its Reject form) is never re-mounted.
   const pendingGateIds = () => actionableGateIds(run()?.steps ?? []);
@@ -986,21 +988,6 @@ export default function RunDetail() {
   // the sha is not repeated.
   const headBranch = (t: { branch?: string; sha?: string }): string | null =>
     t.branch && t.branch !== t.sha ? t.branch : null;
-
-  // The run ID in the crumb line copies on click; the icon says it worked.
-  const [idCopied, setIdCopied] = createSignal(false);
-  let idCopiedTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(idCopiedTimer));
-  async function copyRunId() {
-    try {
-      await navigator.clipboard?.writeText(id());
-      setIdCopied(true);
-      clearTimeout(idCopiedTimer);
-      idCopiedTimer = setTimeout(() => setIdCopied(false), 2000);
-    } catch {
-      /* the clipboard refused; the id is on screen to select */
-    }
-  }
 
   // "New run with these inputs": the run form for this run's pipeline at the
   // latest commit on this run's branch (the run's own commit when it names no
@@ -1147,309 +1134,289 @@ export default function RunDetail() {
         {(r) => (
           <>
             {/* ── Run header ── */}
+            {/* Stacked lines from one left edge, in the order they matter:
+                the repository and the Run's number (the page's Title line,
+                with how the version in view ended and whether it is live),
+                the pipeline, then the headline. At the right of line 1 the
+                actions; on a phone they come last. Under the lines, the facts
+                with their labels. */}
             <div class="rh">
-              {/* Line 1: where the run is, its number and its id (click to
-                  copy), and at the right the actions. */}
-              <div class="rh-row">
+              <div class="rh-l1">
                 <nav class="crumb-head rh-crumbs" aria-label="Breadcrumb">
                   <HomeCrumb size={20} sepClass="crumb-head-sep" />
                   <RepoCrumb org={org()} repo={repo()} link />
                   <Icon icon="chevron-right" size={20} class="crumb-head-sep" />
                   {/* The per-repo run number `#N` is the human handle; the
-                      short internal id for untenanted runs. */}
+                      short internal id for untenanted runs. The full ID is
+                      the last fact. */}
                   <span class="rh-num">
                     {r().run_number != null ? `#${r().run_number}` : `run ${id().slice(0, 8)}`}
                   </span>
-                  <button
-                    type="button"
-                    class="rh-id"
-                    title="Copy run ID"
-                    aria-label={`Copy run ID ${id()}`}
-                    onClick={() => void copyRunId()}
-                  >
-                    <span class="mono">{id()}</span>
-                    <Icon icon={idCopied() ? "check" : "copy"} size={12} />
-                  </button>
-                  <span class="sr-only" role="status">
-                    {idCopied() ? "Run ID copied" : ""}
-                  </span>
                 </nav>
-                <span class="grow1" />
-                <span class="rh-actions">
-                  {/* An active run's useful action is to stop it; a finished
-                      run (or an older version, where cancel means nothing)
-                      offers a new run pre-filled with these parameters. */}
+                <span class="rh-state">
+                  {/* A Run that succeeded with allowed failures: the green
+                      badge with a dashed copper edge, a button to the first
+                      of them. The count is in the tab row. */}
                   <Show
-                    when={run() && !isTerminal(run()!.status) && !timeTraveling()}
-                    fallback={
-                      <button
-                        class="btn btn-ghost btn-sm"
-                        onClick={newRunWithInputs}
-                        title="Start a new run of this pipeline with this run's inputs"
-                      >
-                        <Icon icon="play" size={13} /> New run
-                      </button>
-                    }
+                    when={shownStatus() === "succeeded" && firstAllowedFailure()}
+                    fallback={<StatusBadge status={shownStatus()} />}
                   >
-                    <button
-                      class="btn btn-danger btn-sm"
-                      onClick={(e) => {
-                        const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                        setConfirmingCancel({ top: b.bottom + 6, left: b.left });
-                      }}
-                      disabled={cancelling()}
-                      title="Cancel this run and tear down its steps"
-                    >
-                      {cancelling() ? "cancelling…" : "Cancel run"}
-                    </button>
-                  </Show>
-                  <RunMoreMenu
-                    onNewRun={newRunWithInputs}
-                    retention={retention()}
-                    pinning={pinning()}
-                    onTogglePin={() => void onTogglePin()}
-                  />
-                </span>
-              </div>
-
-              {/* Line 2, the page title: the pipeline, a slash, the headline
-                  (as the runs list's line 1), then how the version in view
-                  ended; at the right edge, a kept or expired workspace mark
-                  and whether it is live. */}
-              <div class="rh-row">
-                <h1 class="rh-headline">
-                  <Show when={r().pipeline}>
-                    {(p) => (
-                      <>
-                        <span class="rh-pipe" title={`pipeline ${p()}`}>
-                          {pipelineShortName(p())}
-                        </span>
-                        <span class="rh-slash">/</span>
-                      </>
+                    {(sid) => (
+                      <button
+                        type="button"
+                        class="rh-status-btn"
+                        title={`${allowedFailuresText(summary().allowed)}: show`}
+                        onClick={() => openStep(sid())}
+                      >
+                        <StatusBadge status={shownStatus()} allowedFailures />
+                      </button>
                     )}
                   </Show>
-                  <span class="rh-title" title={r().trigger_title ?? undefined}>
-                    {r().trigger_title ?? (r().run_number != null ? `Run #${r().run_number}` : "Run")}
-                  </span>
-                </h1>
-                {/* A Run that succeeded with allowed failures: the green
-                    badge with a dashed copper edge, a button to the first
-                    of them. The count is in the tab row. */}
+                  <Show when={live() && !timeTraveling()}>
+                    <span class="live-dot" title="live">
+                      <span class="dot" /> Live
+                    </span>
+                  </Show>
+                  {/* A kept or expired workspace mark. */}
+                  <Show when={retention()} keyed>
+                    {(wr) => (
+                      <Show when={wr.pinned || wr.expired}>
+                        <span class="rh-keep" title={retentionNote(wr, isTerminal(run()!.status))}>
+                          <Icon icon={wr.pinned ? "pin" : "clock"} size={12} />
+                          {wr.pinned ? (wr.pinned_by ? `kept by ${wr.pinned_by}` : "kept") : "snapshots expired"}
+                        </span>
+                      </Show>
+                    )}
+                  </Show>
+                </span>
+              </div>
+              <span class="rh-actions">
+                {/* An active run's useful action is to stop it; a finished
+                    run (or an older version, where cancel means nothing)
+                    offers a new run pre-filled with these parameters. */}
                 <Show
-                  when={shownStatus() === "succeeded" && firstAllowedFailure()}
-                  fallback={<StatusBadge status={shownStatus()} />}
-                >
-                  {(sid) => (
+                  when={run() && !isTerminal(run()!.status) && !timeTraveling()}
+                  fallback={
                     <button
-                      type="button"
-                      class="rh-status-btn"
-                      title={`${allowedFailuresText(summary().allowed)}: show`}
-                      onClick={() => openStep(sid())}
+                      class="btn btn-ghost btn-sm"
+                      onClick={newRunWithInputs}
+                      title="Start a new run of this pipeline with this run's inputs"
                     >
-                      <StatusBadge status={shownStatus()} allowedFailures />
+                      <Icon icon="play" size={13} /> New run
                     </button>
-                  )}
+                  }
+                >
+                  <button
+                    class="btn btn-danger btn-sm"
+                    onClick={(e) => {
+                      const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      setConfirmingCancel({ top: b.bottom + 6, left: b.left });
+                    }}
+                    disabled={cancelling()}
+                    title="Cancel this run and tear down its steps"
+                  >
+                    {cancelling() ? "cancelling…" : "Cancel run"}
+                  </button>
                 </Show>
-                <span class="grow1" />
-                {/* A kept or expired workspace mark, then Live. */}
-                <Show when={retention()} keyed>
-                  {(wr) => (
-                    <Show when={wr.pinned || wr.expired}>
-                      <span class="rh-keep" title={retentionNote(wr, isTerminal(run()!.status))}>
-                        <Icon icon={wr.pinned ? "pin" : "clock"} size={12} />
-                        {wr.pinned ? (wr.pinned_by ? `kept by ${wr.pinned_by}` : "kept") : "snapshots expired"}
-                      </span>
-                    </Show>
-                  )}
-                </Show>
-                <Show when={live() && !timeTraveling()}>
-                  <span class="live-dot" title="live">
-                    <span class="dot" /> Live
-                  </span>
-                </Show>
-              </div>
-
-              {/* As the runs list's line 2: what started the run and what
-                  it was about, then the commit, the author and a deploy run's
-                  Environment as one group. At the right edge, the times.
-                  */}
-              <div class="rh-prov">
-                <OriginLine
-                  kind={triggerInfo()?.kind}
-                  line={kindFirst({
-                    kind: triggerInfo()?.kind,
-                    ref: triggerInfo()?.ref ?? triggerInfo()?.branch,
-                    pr: triggerInfo()?.pr,
-                    head: r().origin_pr_head ?? (triggerInfo() ? headBranch(triggerInfo()!) : null),
-                    base: r().origin_pr_base,
-                    title: r().trigger_title,
-                  })}
-                  sha={triggerInfo()?.sha}
-                  author={authorSlot(triggerInfo()?.kind, triggerInfo()?.actor)}
-                  commitUrl={forgeCommitUrl(repoUrl(), triggerInfo()?.sha)}
-                  prUrl={forgePrUrl(repoUrl(), triggerInfo()?.pr)}
-                  deploy={deployTag(!!r().environment, r().environment?.display_name ?? r().environment?.name)}
+                <RunMoreMenu
+                  onNewRun={newRunWithInputs}
+                  retention={retention()}
+                  pinning={pinning()}
+                  onTogglePin={() => void onTogglePin()}
                 />
-                <span class="grow1" />
-                <Show when={startedAt()}>
-                  <span class="rh-time" classList={{ live: live() && !timeTraveling() }} title={absTime(startedAt()!)}>
-                    started {relTime(startedAt()!)} · {finishedAt() ? "" : "running for "}
-                    <span class="mono">{duration(startedAt()!, finishedAt() ?? Date.now())}</span>
-                  </span>
+              </span>
+
+              {/* The pipeline (Mono, ink), then the headline (Body, up to two
+                  lines). A Run with neither (an inline pipeline started by
+                  hand) still has a heading, for screen readers. */}
+              <h1 class="rh-ident">
+                <Show when={r().pipeline}>
+                  {(p) => (
+                    <span class="rh-pipe" title={`pipeline ${p()}`}>
+                      {pipelineShortName(p())}
+                    </span>
+                  )}
                 </Show>
-              </div>
+                <Show when={r().trigger_title}>
+                  {(t) => (
+                    <span class="rh-title" title={t()}>
+                      {t()}
+                    </span>
+                  )}
+                </Show>
+                <Show when={!r().pipeline && !r().trigger_title}>
+                  <span class="sr-only">{r().run_number != null ? `Run #${r().run_number}` : "Run"}</span>
+                </Show>
+              </h1>
+
+              <RunFacts
+                runId={id()}
+                run={r()}
+                trigger={triggerInfo()}
+                head={r().origin_pr_head ?? (triggerInfo() ? headBranch(triggerInfo()!) : null)}
+                repoUrl={repoUrl()}
+                startedAt={startedAt() ?? null}
+                finishedAt={finishedAt() ?? null}
+                live={live() && !timeTraveling()}
+              />
             </div>
 
-            {/* ── Notice slot ── */}
-            {/* Gates awaiting a decision, one row per gate: a run can suspend
-                on more than one and "approve" has to say WHICH. While an older
-                version is in view (read-only) the bar is hidden. */}
-            {/* The approval row always keeps its space, empty when no gate
-                waits, so nothing below moves when an approval comes or goes. */}
-            <div class="gate-slot">
-              <Show when={pendingGates().length > 0}>
-                <div
-                  class="gate-bar"
-                  classList={{ reserved: timeTraveling() }}
-                  aria-hidden={timeTraveling() ? "true" : undefined}
-                >
-                  {/* Keyed by gate ID: a poll replaces every step object, and a
-                      row keyed by object would re-mount an open Reject form. */}
-                  <For each={pendingGateIds()}>
-                    {(gid) => (
-                      <Show when={gateStep(gid)}>
-                        {(g) => (
-                          <div class="gate-row" classList={{ blocked: blockersOf(g()).length > 0 }}>
-                            <Icon icon="shield-check" size={13} />
-                            <span class="gate-step mono">{g().id}</span>
-                            <span class="gate-kind mono">{g().gate}</span>
-                            <Show when={environmentGateLabel(g(), runEnv())}>
-                              {(label) => (
-                                <span
-                                  class="gate-env"
-                                  title={
-                                    addedByEnvironment(g()) !== null
-                                      ? "The pipeline has no approval gate here: the environment added this one. Its approvers release it."
-                                      : "A step after this gate uses the environment's authority (its secrets, a privilege grant, a k8s_overlay, a write forge token or the deploy mark): its approvers release it."
-                                  }
-                                >
-                                  {label()}
-                                </span>
-                              )}
-                            </Show>
-                            <span class="gate-hint" title={gateWaitHint(g(), statusOf)}>
-                              {gateWaitHint(g(), statusOf)}
-                            </span>
-                            <Show when={approvalReleaseIn(g(), nowTick())}>
-                              {(left) => (
-                                <span class="gate-clock">
-                                  releases at{" "}
-                                  <b class="mono">{new Date(g().approval_release_at!).toLocaleTimeString()}</b> · in{" "}
-                                  <b class="mono">{clock(left())}</b>
-                                </span>
-                              )}
-                            </Show>
-                            <Show when={g().plugin_gate}>
-                              {(pg) => (
-                                <>
-                                  <span class="gate-who">
-                                    {pg().releaser}/{pg().gate}
-                                  </span>
-                                  <Show when={gateLeft(g()) != null}>
-                                    <span class="gate-clock" classList={{ low: clockLow(gateLeft(g())!) }}>
-                                      expires in <b class="mono">{clock(gateLeft(g())!)}</b>
-                                    </span>
-                                  </Show>
-                                  <Show when={pg().plugin_state === "killed"}>
-                                    <span class="gate-note" style={{ color: "var(--danger)" }}>
-                                      {pg().installation} is killed: this gate waits for its expiry or a
-                                      reject
-                                    </span>
-                                  </Show>
-                                </>
-                              )}
-                            </Show>
-                            <Show when={gateNotes()[g().id]}>
-                              {(note) => <span class="gate-note">{note()}</span>}
-                            </Show>
-                            <Show
-                              when={rejectFor() === g().id}
-                              fallback={
-                                <span class="gate-actions">
-                                  <button
-                                    class="btn btn-sm btn-ghost"
-                                    onClick={() => openReject(g().id)}
-                                    disabled={rejecting() !== null || !isRejectable(g(), statusOf)}
+            {/* ── Notices ── */}
+            {/* One card under the header: the gates awaiting a decision, one
+                row per gate (a run can suspend on more than one and "approve"
+                has to say WHICH), then the Policies line. With neither, no
+                card. While an older version is in view (read-only) the gate
+                rows are hidden but keep their space, so nothing below moves. */}
+            <Show when={pendingGates().length > 0 || policyViews().length > 0}>
+              <div class="rh-notices" classList={{ reserved: timeTraveling() && policyViews().length === 0 }}>
+                <Show when={pendingGates().length > 0}>
+                  <div
+                    class="gate-bar"
+                    classList={{ reserved: timeTraveling() }}
+                    aria-hidden={timeTraveling() ? "true" : undefined}
+                  >
+                    {/* Keyed by gate ID: a poll replaces every step object, and a
+                        row keyed by object would re-mount an open Reject form. */}
+                    <For each={pendingGateIds()}>
+                      {(gid) => (
+                        <Show when={gateStep(gid)}>
+                          {(g) => (
+                            <div class="gate-row" classList={{ blocked: blockersOf(g()).length > 0 }}>
+                              <GateKindChip kind={stepGateKind(g())} />
+                              {/* The step says which gate, so it shows only
+                                  when two or more wait. */}
+                              <Show when={pendingGates().length > 1}>
+                                <span class="gate-step mono">{g().id}</span>
+                              </Show>
+                              <Show when={stepGateEnvironment(g(), runEnv())}>
+                                {(text) => (
+                                  <span
+                                    class="gate-env"
                                     title={
-                                      blockersOf(g()).length > 0
-                                        ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
-                                        : `reject ${g().id} — fail it with a reason; the run fails`
+                                      addedByEnvironment(g()) !== null
+                                        ? "The pipeline has no approval gate here: the environment added this one. Its approvers release it."
+                                        : "A step after this gate uses the environment's authority (its secrets, a privilege grant, a k8s_overlay, a write forge token or the deploy mark): its approvers release it."
                                     }
                                   >
-                                    Reject
-                                  </button>
-                                  <Show when={isApprovable(g())}>
+                                    {text()}
+                                  </span>
+                                )}
+                              </Show>
+                              <span class="gate-hint" title={gateWaitHint(g(), statusOf)}>
+                                {gateWaitHint(g(), statusOf)}
+                              </span>
+                              <Show when={approvalReleaseIn(g(), nowTick())}>
+                                {(left) => (
+                                  <span class="gate-clock">
+                                    releases at{" "}
+                                    <b class="mono">{new Date(g().approval_release_at!).toLocaleTimeString()}</b> · in{" "}
+                                    <b class="mono">{clock(left())}</b>
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={g().plugin_gate}>
+                                {(pg) => (
+                                  <>
+                                    <span class="gate-who">
+                                      {pg().releaser}/{pg().gate}
+                                    </span>
+                                    <Show when={gateLeft(g()) != null}>
+                                      <span class="gate-clock" classList={{ low: clockLow(gateLeft(g())!) }}>
+                                        expires in <b class="mono">{clock(gateLeft(g())!)}</b>
+                                      </span>
+                                    </Show>
+                                    <Show when={pg().plugin_state === "killed"}>
+                                      <span class="gate-note" style={{ color: "var(--danger)" }}>
+                                        {pg().installation} is killed: this gate waits for its expiry or a
+                                        reject
+                                      </span>
+                                    </Show>
+                                  </>
+                                )}
+                              </Show>
+                              <Show when={gateNotes()[g().id]}>
+                                {(note) => <span class="gate-note">{note()}</span>}
+                              </Show>
+                              <Show
+                                when={rejectFor() === g().id}
+                                fallback={
+                                  <span class="gate-actions">
                                     <button
-                                      class="btn btn-sm btn-primary"
-                                      onClick={() => void onApprove(g().id)}
-                                      disabled={approving() !== null || blockersOf(g()).length > 0}
+                                      class="btn btn-sm btn-ghost"
+                                      onClick={() => openReject(g().id)}
+                                      disabled={rejecting() !== null || !isRejectable(g(), statusOf)}
                                       title={
                                         blockersOf(g()).length > 0
                                           ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
-                                          : `approve ${g().id}`
+                                          : `reject ${g().id} — fail it with a reason; the run fails`
                                       }
                                     >
-                                      {approving() === g().id ? "approving…" : "Approve"}
+                                      Reject
                                     </button>
-                                  </Show>
-                                </span>
-                              }
-                            >
-                              {/* The in-page confirm: a required reason, then an
-                                  explicit "Reject gate". */}
-                              <form
-                                class="gate-reject"
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  void onReject(g().id);
-                                }}
+                                    <Show when={isApprovable(g())}>
+                                      <button
+                                        class="btn btn-sm btn-primary"
+                                        onClick={() => void onApprove(g().id)}
+                                        disabled={approving() !== null || blockersOf(g()).length > 0}
+                                        title={
+                                          blockersOf(g()).length > 0
+                                            ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
+                                            : `approve ${g().id}`
+                                        }
+                                      >
+                                        {approving() === g().id ? "approving…" : "Approve"}
+                                      </button>
+                                    </Show>
+                                  </span>
+                                }
                               >
-                                <input
-                                  class="input input-sm"
-                                  type="text"
-                                  required
-                                  maxlength={1024}
-                                  placeholder="why reject? (required)"
-                                  aria-label={`reason for rejecting ${g().id}`}
-                                  value={rejectReason()}
-                                  onInput={(e) => setRejectReason(e.currentTarget.value)}
-                                  ref={(el) => queueMicrotask(() => el.focus())}
-                                />
-                                <button
-                                  type="submit"
-                                  class="btn btn-sm btn-danger"
-                                  disabled={rejecting() !== null || rejectReasonError(rejectReason()) !== null}
+                                {/* The in-page confirm: a required reason, then an
+                                    explicit "Reject gate". */}
+                                <form
+                                  class="gate-reject"
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void onReject(g().id);
+                                  }}
                                 >
-                                  {rejecting() === g().id ? "rejecting…" : "Reject gate"}
-                                </button>
-                                <button
-                                  type="button"
-                                  class="btn btn-sm btn-ghost"
-                                  onClick={() => setRejectFor(null)}
-                                  disabled={rejecting() !== null}
-                                >
-                                  Cancel
-                                </button>
-                              </form>
-                            </Show>
-                          </div>
-                        )}
-                      </Show>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
+                                  <input
+                                    class="input input-sm"
+                                    type="text"
+                                    required
+                                    maxlength={1024}
+                                    placeholder="why reject? (required)"
+                                    aria-label={`reason for rejecting ${g().id}`}
+                                    value={rejectReason()}
+                                    onInput={(e) => setRejectReason(e.currentTarget.value)}
+                                    ref={(el) => queueMicrotask(() => el.focus())}
+                                  />
+                                  <button
+                                    type="submit"
+                                    class="btn btn-sm btn-danger"
+                                    disabled={rejecting() !== null || rejectReasonError(rejectReason()) !== null}
+                                  >
+                                    {rejecting() === g().id ? "rejecting…" : "Reject gate"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="btn btn-sm btn-ghost"
+                                    onClick={() => setRejectFor(null)}
+                                    disabled={rejecting() !== null}
+                                  >
+                                    Cancel
+                                  </button>
+                                </form>
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+                <RunPolicies views={policyViews()} />
+              </div>
+            </Show>
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
                 installed version. */}
@@ -1471,7 +1438,6 @@ export default function RunDetail() {
                 </div>
               )}
             </Show>
-            <RunPolicies runId={id()} live={live()} />
 
             {/* ── The version frame ── */}
             {/* The run's versions as a thin line; while an older version is

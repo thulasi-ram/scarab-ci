@@ -277,6 +277,28 @@ export function environmentGateLabel(
   return env ? `Environment approval gate · ${environmentShown(env.name, env)}` : "Environment approval gate";
 }
 
+/** A gate step's kind in the inbox's words (`gateKindLabel` names its
+ *  chip): an Environment approval gate, the gate Fork Run approval added, or
+ *  the step's own gate kind. */
+export function stepGateKind(s: EnvironmentGateLike): string {
+  if (isEnvironmentApprovalGate(s) || addedByEnvironment(s) !== null) return "environment_approval";
+  if (addedByForkRunApproval(s)) return "fork_approval";
+  return s.gate ?? "manual";
+}
+
+/** The text after a Run page gate row's kind chip: "added by Production
+ *  (production)" for the gate an Environment added, the Environment for an
+ *  approval gate the pipeline wrote, else `null`. The chip already says the
+ *  kind, so the text does not repeat it. */
+export function stepGateEnvironment(
+  s: EnvironmentGateLike,
+  env: RunEnvironmentLike | null | undefined,
+): string | null {
+  const added = addedByEnvironment(s);
+  if (added !== null) return `added by ${environmentShown(added, env)}`;
+  return isEnvironmentApprovalGate(s) && env ? environmentShown(env.name, env) : null;
+}
+
 /** When the open approval gate releases, as ms from `now`, or `null` when no
  *  wait timer is running (approvals not in yet, or the gate is settled). */
 export function approvalReleaseIn(s: EnvironmentGateLike, now: number): number | null {

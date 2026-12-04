@@ -18,6 +18,8 @@ import {
   arrivedKeys,
   delegation,
   gateKindLabel,
+  stepGateKind,
+  stepGateEnvironment,
   gateWaitParts,
   groupWaitingByRun,
   listedGateKey,
@@ -330,6 +332,18 @@ describe("Environment approval gates", () => {
     expect(environmentGateLabel(plain, prod)).toBeNull();
     expect(gateWaitHint(plain, statusOf)).toBe("waiting for a decision");
     expect(gateWaitHint(authored, statusOf)).toBe("waiting for the environment's approvers");
+  });
+
+  it("a Run page gate row names the kind once, then the Environment", () => {
+    expect(stepGateKind(added)).toBe("environment_approval");
+    expect(stepGateEnvironment(added, prod)).toBe("added by Production (production)");
+    expect(stepGateKind(authored)).toBe("environment_approval");
+    expect(stepGateEnvironment(authored, prod)).toBe("Production (production)");
+    expect(stepGateKind(plain)).toBe("manual");
+    expect(stepGateEnvironment(plain, prod)).toBeNull();
+    const fork = { ...gate("trust-fork", "pending", "manual", []), origin: [{ kind: "fork_run_approval_gate", name: "" }] };
+    expect(stepGateKind(fork)).toBe("fork_approval");
+    expect(stepGateKind(gate("wait", "pending", "timer", []))).toBe("timer");
   });
 
   it("only a manual gate is one, whatever the mark says", () => {

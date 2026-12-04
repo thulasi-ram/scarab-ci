@@ -70,7 +70,7 @@ function Segments(props: { segs: Segment[] }) {
 }
 
 /** The gate kind's chip, or its name as text for a kind this UI does not know. */
-function KindChip(props: { kind: string }) {
+export function GateKindChip(props: { kind: string }) {
   return (
     <Show when={gateKindLabel(props.kind)} fallback={<span class="gi-step">{props.kind}</span>}>
       {(label) => <Pill>{label()}</Pill>}
@@ -155,7 +155,7 @@ function RunRow(props: { group: InboxRun<GateWait>; arrived: boolean }) {
             {(g) => (
               <>
                 <div class="gi-gate">
-                  <KindChip kind={g.kind} />
+                  <GateKindChip kind={g.kind} />
                   <Show when={several()}>
                     <span class="gi-step">{g.step}</span>
                   </Show>
@@ -211,7 +211,7 @@ function FailedRow(props: { row: GateFailure; arrived: boolean }) {
         <RunLines run={r()} />
         <div class="gi-gates">
           <div class="gi-gate">
-            <KindChip kind={r().kind} />
+            <GateKindChip kind={r().kind} />
             <span class="gi-step">{r().step}</span>
             <span class="gi-what gi-rj-by">
               <Show when={r().via}>
