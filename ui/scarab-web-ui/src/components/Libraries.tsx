@@ -29,6 +29,7 @@ import {
   versionLabel,
 } from "../libraries";
 import { relTime, absTime } from "../fmt";
+import BusyButton, { useBusy } from "./BusyButton";
 import Chips from "./Chips";
 import FetchedAt from "./FetchedAt";
 import Icon from "./Icon";
@@ -54,17 +55,20 @@ export default function Libraries(props: { org: string }) {
   const yanks = () => removedLibraryYanks(data()?.yanks ?? [], rows());
   const loneTrust = () => strayTrust(trusted(), rows());
 
-  const unyank = async (hash: string) => {
-    setError(null);
-    setNotice(null);
-    try {
-      await unyankLibrary(props.org, hash);
-      setNotice(`Version ${shortHash(hash)} can run again.`);
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not lift the yank.");
-    }
-  };
+  // One yank at a time per version; the others stay usable.
+  const unyanking = useBusy();
+  const unyank = (hash: string) =>
+    void unyanking.run(hash, async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await unyankLibrary(props.org, hash);
+        setNotice(`Version ${shortHash(hash)} can run again.`);
+        reload();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not lift the yank.");
+      }
+    });
 
   return (
     <div class="panel">
@@ -162,9 +166,14 @@ export default function Libraries(props: { org: string }) {
                           {versionLabel(y.source)}
                         </span>
                         <span class="oenv-actions">
-                          <button class="btn btn-ghost btn-sm" onClick={() => void unyank(y.content_hash)}>
+                          <BusyButton
+                            class="btn btn-ghost btn-sm"
+                            busy={unyanking.busy(y.content_hash)}
+                            busyLabel="Lifting yank…"
+                            onClick={() => unyank(y.content_hash)}
+                          >
                             Lift yank
-                          </button>
+                          </BusyButton>
                         </span>
                       </div>
                       <div class="tok-facts" title={absTime(y.yanked_at)}>

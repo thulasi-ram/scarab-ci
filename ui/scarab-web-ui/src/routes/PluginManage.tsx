@@ -109,6 +109,7 @@ import { absTime, relTime } from "../fmt";
 import { decodeParam, orgHref } from "../settings-nav";
 import { SettingsCrumbs, SettingsFrame } from "./Settings";
 import { Section } from "./LibraryManage";
+import BusyButton, { useAction } from "../components/BusyButton";
 import Chips from "../components/Chips";
 import Icon from "../components/Icon";
 import ConfirmDestructive, { ConfirmAction } from "../components/ConfirmDestructive";
@@ -139,7 +140,10 @@ function Manage(props: { org: string; id: string }) {
   const plugin = () => (installation.error ? undefined : (installation() ?? undefined));
   const [notice, setNotice] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
-  const done = (msg: string) => {
+  /** After a change: the page notice says `msg` (none when the change
+   *  shows its result beside its own button), and the installation is read
+   *  again. */
+  const done = (msg: string | null) => {
     setError(null);
     setNotice(msg);
     void refetch();
@@ -194,7 +198,7 @@ function Manage(props: { org: string; id: string }) {
 function Installation(props: {
   org: string;
   plugin: PluginInstallation;
-  onDone: (msg: string) => void;
+  onDone: (msg: string | null) => void;
   onError: (msg: string) => void;
   onUninstalled: () => void;
 }) {
@@ -215,14 +219,14 @@ function Installation(props: {
     (k) => listPluginConnections(k.org, k.name),
   );
 
-  const enable = async () => {
+  const enabling = useAction(async () => {
     try {
       await enablePlugin(props.org, p().name);
       props.onDone(`${p().name} is enabled again.`);
     } catch (e) {
       props.onError(e instanceof Error ? e.message : `Could not enable ${p().name}.`);
     }
-  };
+  });
 
   return (
     <>
@@ -238,9 +242,14 @@ function Installation(props: {
             </button>
           }
         >
-          <button class="btn btn-primary btn-sm" onClick={() => void enable()}>
+          <BusyButton
+            class="btn btn-primary btn-sm"
+            busy={enabling.busy()}
+            busyLabel="Enabling…"
+            onClick={() => void enabling.run()}
+          >
             Enable
-          </button>
+          </BusyButton>
         </Show>
       </div>
 
@@ -346,7 +355,7 @@ function Installation(props: {
       </Section>
 
       <Section title="Storage">
-        <StorageEditor org={props.org} plugin={p()} onChanged={props.onDone} />
+        <StorageEditor org={props.org} plugin={p()} onChanged={() => props.onDone(null)} />
       </Section>
 
       <Show when={p().manifest.connections.length > 0}>
@@ -441,36 +450,38 @@ function Installation(props: {
 function StorageEditor(props: {
   org: string;
   plugin: PluginInstallation;
-  onChanged: (msg: string) => void;
+  /** After a change, with its result already shown here: reads the
+   *  installation again. */
+  onChanged: () => void;
 }) {
   const current = () => props.plugin.storage ?? null;
   const [form, setForm] = createSignal<StorageForm>({
     claim: current()?.claim ?? "",
     mount_path: current()?.mount_path ?? "",
   });
-  const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const built = () => toStorageBody(form());
   const set = (k: keyof StorageForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const owner = () => `${props.plugin.org}/${props.plugin.name}`;
 
-  const save = async () => {
+  // The last change's result, beside the form: the section sits far below
+  // the page's own notice, so that one is not used.
+  const [note, setNote] = createSignal<string | null>(null);
+  const saving = useAction(async () => {
     const body = built().body;
-    if (!body || saving()) return;
-    setSaving(true);
+    if (!body) return;
     setError(null);
+    setNote(null);
     try {
       const updated = await putPluginStorage(props.org, props.plugin.name, body);
       const s = updated.storage;
-      props.onChanged(
-        s ? `${props.plugin.name} mounts ${s.claim} at ${s.mount_path}.` : `${props.plugin.name} has no storage.`,
-      );
+      const msg = s ? `${props.plugin.name} mounts ${s.claim} at ${s.mount_path}.` : `${props.plugin.name} has no storage.`;
+      setNote(msg);
+      props.onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : `Could not set ${props.plugin.name}'s storage.`);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
 
   // Removing asks first; a refusal shows in that dialog.
   const [removing, setRemoving] = createSignal(false);
@@ -478,8 +489,10 @@ function StorageEditor(props: {
     const s = current();
     if (!s) return;
     setError(null);
+    setNote(null);
     await deletePluginStorage(props.org, props.plugin.name);
-    props.onChanged(`${props.plugin.name} no longer mounts ${s.claim}; the claim is left as it is.`);
+    setNote(`${props.plugin.name} no longer mounts ${s.claim}; the claim is left as it is.`);
+    props.onChanged();
   };
 
   return (
@@ -516,10 +529,19 @@ function StorageEditor(props: {
         <Show when={error()}>
           <p class="error">{error()}</p>
         </Show>
+        <Show when={note()}>
+          <p class="notice-ok" role="status">{note()}</p>
+        </Show>
         <div class="modal-actions">
-          <button class="btn btn-primary btn-sm" disabled={!built().body || saving()} onClick={() => void save()}>
-            {saving() ? "Saving…" : "Save"}
-          </button>
+          <BusyButton
+            class="btn btn-primary btn-sm"
+            busy={saving.busy()}
+            busyLabel="Saving…"
+            disabled={!built().body}
+            onClick={() => void saving.run()}
+          >
+            Save
+          </BusyButton>
           <Show when={current()}>
             <button class="btn btn-ghost btn-sm" onClick={() => setRemoving(true)}>
               Remove
@@ -654,9 +676,14 @@ function BrokerJournal(props: { org: string; installation: string }) {
         <Show when={nextBefore()}>
           {(before) => (
             <div class="secrets-actions">
-              <button class="btn btn-ghost btn-sm" disabled={loading()} onClick={() => void load(before())}>
-                {loading() ? "Loading…" : "Load older"}
-              </button>
+              <BusyButton
+                class="btn btn-ghost btn-sm"
+                busy={loading()}
+                busyLabel="Loading…"
+                onClick={() => void load(before())}
+              >
+                Load older
+              </BusyButton>
             </div>
           )}
         </Show>
@@ -737,7 +764,6 @@ function ConnectionRow(props: {
   const c = () => props.connection;
   const badge = () => credentialBadge(c());
   const [editing, setEditing] = createSignal(false);
-  const [saving, setSaving] = createSignal(false);
   // The credential is never prefilled: the server cannot give it back.
   const blank = (): ConnectionForm => ({ base_url: c().base_url ?? "", credential: "", ca_pem: c().ca_pem ?? "" });
   const [form, setForm] = createSignal<ConnectionForm>(blank());
@@ -745,20 +771,17 @@ function ConnectionRow(props: {
   const built = () => toConnectionBody(form());
   const urlProblem = () => connectionBaseUrlError(form().base_url);
 
-  const save = async () => {
+  const saving = useAction(async () => {
     const body = built().body;
-    if (!body || saving()) return;
-    setSaving(true);
+    if (!body) return;
     try {
       const bound = await putPluginConnection(props.org, props.installation, c().slot, body);
       setEditing(false);
       props.onChanged(`${c().slot} now goes to ${bound.base_url}.`);
     } catch (e) {
       props.onError(e instanceof Error ? e.message : `Could not bind ${c().slot}.`);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
 
   // Unbinding asks first; a refusal shows in that dialog.
   const [unbinding, setUnbinding] = createSignal(false);
@@ -859,10 +882,16 @@ function ConnectionRow(props: {
             <p class="error">{built().error}</p>
           </Show>
           <div class="modal-actions">
-            <button class="btn btn-primary btn-sm" disabled={!built().body || saving()} onClick={() => void save()}>
-              {saving() ? "Saving…" : "Save"}
-            </button>
-            <button class="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>
+            <BusyButton
+              class="btn btn-primary btn-sm"
+              busy={saving.busy()}
+              busyLabel="Saving…"
+              disabled={!built().body}
+              onClick={() => void saving.run()}
+            >
+              Save
+            </BusyButton>
+            <button class="btn btn-ghost btn-sm" disabled={saving.busy()} onClick={() => setEditing(false)}>
               Cancel
             </button>
           </div>
@@ -973,7 +1002,6 @@ function LinkRow(props: {
 }) {
   const l = () => props.link;
   const [editing, setEditing] = createSignal(false);
-  const [saving, setSaving] = createSignal(false);
   // A cleared slot's form starts from its last base URL (saving it again
   // needs no passkey); a slot never set, from the named connection's.
   const start = () => l().binding?.base_url ?? l().last_base_url ?? props.prefill?.url ?? "";
@@ -992,10 +1020,9 @@ function LinkRow(props: {
   );
   const problem = () => connectionBaseUrlError(url());
 
-  const save = async () => {
+  const saving = useAction(async () => {
     const base = url().trim();
-    if (!base || problem() || saving()) return;
-    setSaving(true);
+    if (!base || problem()) return;
     try {
       const set = await putPluginLink(props.org, props.installation, l().slot, base);
       setEditing(false);
@@ -1003,10 +1030,8 @@ function LinkRow(props: {
     } catch (e) {
       if (e instanceof LinkChangedError) props.onStale(e.message);
       else props.onError(e instanceof Error ? e.message : `Could not set the ${l().slot} link.`);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
 
   // Clearing asks first; a refusal shows in that dialog. A slot someone
   // already cleared counts as cleared.
@@ -1097,14 +1122,16 @@ function LinkRow(props: {
             />
           </Field>
           <div class="modal-actions">
-            <button
+            <BusyButton
               class="btn btn-primary btn-sm"
-              disabled={!url().trim() || !!problem() || saving()}
-              onClick={() => void save()}
+              busy={saving.busy()}
+              busyLabel="Saving…"
+              disabled={!url().trim() || !!problem()}
+              onClick={() => void saving.run()}
             >
-              {saving() ? "Saving…" : "Save"}
-            </button>
-            <button class="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>
+              Save
+            </BusyButton>
+            <button class="btn btn-ghost btn-sm" disabled={saving.busy()} onClick={() => setEditing(false)}>
               Cancel
             </button>
           </div>
@@ -1139,7 +1166,6 @@ function UpgradeDialog(props: {
   const p = () => props.plugin;
   const [form, setForm] = createSignal<UpgradeFetchForm>({ ref: "", connection: "", image: "" });
   const [fetched, setFetched] = createSignal<FetchedPluginUpgrade | null>(null);
-  const [busy, setBusy] = createSignal<"" | "fetch" | "upgrade">("");
   const [error, setError] = createSignal<string | null>(null);
   // The image the server judged the upgrade with: the one sent with the
   // read, or the installed one.
@@ -1161,25 +1187,23 @@ function UpgradeDialog(props: {
     imageError(form().image.trim()) ??
     imageRepositoryError(form().image, fetched()?.manifest.image ?? p().manifest.image);
 
-  const doFetch = async () => {
+  // Reading and upgrading act on the same form: while one runs, the other
+  // waits.
+  const reading = useAction(async () => {
     const body = fetchBody().body;
-    if (!body || busy()) return;
-    setBusy("fetch");
+    if (!body) return;
     setError(null);
     try {
       setFetched(await fetchPluginUpgrade(props.org, p().name, body));
       setJudgedImage(body.image ?? p().image);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not read the new manifest.");
-    } finally {
-      setBusy("");
     }
-  };
+  });
 
-  const apply = async () => {
+  const upgrading = useAction(async () => {
     const body = built().body;
-    if (!body || busy()) return;
-    setBusy("upgrade");
+    if (!body) return;
     setError(null);
     try {
       props.onUpgraded(await upgradePlugin(props.org, p().name, body));
@@ -1187,10 +1211,9 @@ function UpgradeDialog(props: {
       // A 409 (the installation or the source changed since the review) is
       // the whole answer.
       setError(e instanceof Error ? e.message : `Could not upgrade ${p().name}.`);
-    } finally {
-      setBusy("");
     }
-  };
+  });
+  const busy = () => reading.busy() || upgrading.busy();
 
   return (
     <Modal
@@ -1198,7 +1221,7 @@ function UpgradeDialog(props: {
       eyebrow={`${props.org} · ${p().name}`}
       title={`Upgrade ${p().name}`}
       purpose="Read the new manifest, review what changes, and run it with a new image."
-      busy={busy() !== ""}
+      busy={busy()}
       onClose={props.onClose}
       after={{ label: "Kept", value: "the name, id, config, storage, state, connections and links" }}
       footer={
@@ -1206,17 +1229,19 @@ function UpgradeDialog(props: {
           <Show when={error()}>
             <ModalMessage>{error()}</ModalMessage>
           </Show>
-          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy() !== ""}>
+          <button class="btn btn-ghost" type="button" onClick={props.onClose} disabled={busy()}>
             Cancel
           </button>
-          <button
+          <BusyButton
             class="btn btn-primary"
             type="button"
-            disabled={!built().body || busy() !== ""}
-            onClick={() => void apply()}
+            busy={upgrading.busy()}
+            busyLabel="Upgrading…"
+            disabled={!built().body || reading.busy()}
+            onClick={() => void upgrading.run()}
           >
-            <Icon icon="arrow-up" size={14} /> {busy() === "upgrade" ? "Upgrading…" : "Upgrade"}
-          </button>
+            <Icon icon="arrow-up" size={14} /> Upgrade
+          </BusyButton>
         </>
       }
     >
@@ -1265,14 +1290,16 @@ function UpgradeDialog(props: {
           />
         </Field>
         <div class="modal-actions">
-          <button
+          <BusyButton
             class="btn btn-ghost btn-sm"
             type="button"
-            disabled={!fetchBody().body || busy() !== ""}
-            onClick={() => void doFetch()}
+            busy={reading.busy()}
+            busyLabel="Reading…"
+            disabled={!fetchBody().body || upgrading.busy()}
+            onClick={() => void reading.run()}
           >
-            <Icon icon="search" size={14} /> {busy() === "fetch" ? "Reading…" : "Read and compare"}
-          </button>
+            <Icon icon="search" size={14} /> Read and compare
+          </BusyButton>
         </div>
       </ModalSection>
 
