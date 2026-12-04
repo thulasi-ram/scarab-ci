@@ -120,17 +120,33 @@ map from slot name to what the link opens:</p>
 </tbody>
 </table>
 <p><code dir="auto">links</code> needs <code dir="auto">contribute_ui</code>, and a manifest has at most 8 slots. The install review lists each
-slot with its description. Adding, changing or removing a slot is not a wider upgrade: a slot
-opens nothing until an admin sets it. An upgrade that removes a slot clears its base URL.</p>
+slot with its description. An upgrade that adds a slot is a wider upgrade, and asks for a
+passkey: the first base URL set on a slot that was never set needs none, so the slot is asked
+about when it arrives. Removing a slot, or changing its description or prefill, is not wider. An
+upgrade that removes a slot clears its base URL.</p>
 <p>An org admin sets each slot on the plugin’s page under Settings &gt; Plugins &gt; Links, or with
 <code dir="auto">PUT /v1/orgs/{org}/plugins/{name}/links/{slot}</code> and <code dir="auto">{"base_url": "https://argocd.example.com"}</code>.
 The base URL follows the rules of a connection’s: <code dir="auto">http</code> or <code dir="auto">https</code>, a host, an optional port and
 path prefix, no user, password, query or fragment; a trailing <code dir="auto">/</code> is dropped. Everyone who can
 view a Run of the org can see the base URL once it is set: the Run page receives it to build the
 links. Run pages already open pick up a new or cleared base URL within about 10 minutes, when they
-next mint their frame session. Setting or clearing a slot needs no passkey: the link opens in the
-viewer’s browser, and your plugin never calls it. Clearing works on any slot that has a base URL,
-including one a newer manifest no longer declares.</p>
+next mint their frame session.</p>
+<p>A slot that was cleared, or that an upgrade dropped, keeps its last base URL until the plugin is
+uninstalled; the Links section shows it, and the form starts from it. Setting a base URL other
+than the one a slot has, or had last, asks the admin to confirm with a passkey, each time, because
+everyone who clicks your page’s link would then go to the new address; an open confirmation for
+another action does not count. Setting a slot that was never set, saving the base URL it has or had
+last, and clearing a slot need no passkey: the link opens in the viewer’s browser, and your plugin
+never calls it. Both URLs are compared in the form they are stored in, so a trailing <code dir="auto">/</code>, the case
+of the scheme or host, a default port, an internationalized host in Unicode or in punycode, or
+surrounding spaces do not count as a change. If someone else sets, changes or clears the slot
+between the server’s check and its write, the save is refused with 409 and nothing is saved; the
+page reads the links again. Clearing works on any slot that has a base URL, including one a newer
+manifest no longer declares.</p>
+<p>Servers before 0.13.1 set any slot with no passkey and keep no last base URL. During a rolling
+upgrade to 0.13.1, an older replica can still set or clear a slot that way, and a slot it set and
+then cleared can count as never set, or as cleared from the base URL it had before. Finish the
+rollout before you rely on the passkey, and check the link slots changed during it.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="where-it-shows">Where it shows</h2><a class="sl-anchor-link" href="#where-it-shows"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Where it shows”</span></a></div>
 <table>
 <thead>
