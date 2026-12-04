@@ -785,7 +785,10 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
   const field = row.getByRole("textbox", { name: "Base URL" });
   await expect(field).toHaveValue("https://argocd.acme.example");
 
-  // The same URL again needs no passkey.
+  // The same URL again needs no passkey, in any spelling the server stores
+  // the same way: the case of the scheme and host, a default port, a
+  // trailing `/`.
+  await field.fill("HTTPS://Argocd.ACME.example:443/");
   await row.getByRole("button", { name: "Save" }).click();
   await expect(
     page.getByText(
@@ -863,6 +866,29 @@ test("clearing a link slot someone else cleared first closes the dialog and read
   await expect(dialog).toBeHidden();
   await expect(page.getByText("dashboard was already cleared: the plugin's page shows no link there.")).toBeVisible();
   await expect(row).toContainText("Not set — the page shows no link");
+  expect(errors).toEqual([]);
+});
+
+test("setting a link slot someone else set first says so and reads the list again", async ({ page }) => {
+  const errors = collectErrors(page);
+  // argocd-us: its `dashboard` slot is not set. The mock answers a save to
+  // host lost-a-race.example as the server answers a save that lost a race:
+  // another admin's base URL is kept, with a 409.
+  await page.goto("/orgs/acme/settings/plugins/9c0d33a1e5/manage");
+  const row = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
+  await expect(row).toContainText("Not set — the page shows no link");
+  await row.getByRole("button", { name: "set" }).click();
+  await row.getByRole("textbox", { name: "Base URL" }).fill("https://lost-a-race.example");
+  await row.getByRole("button", { name: "Save" }).click();
+  await expect(
+    page.getByText(
+      "the `dashboard` link of plugin installation `argocd-us` was set, changed or cleared by someone else " +
+        "after this request read it; nothing was saved. Read the links again before you save",
+    ),
+  ).toBeVisible();
+  // The list is read again: the row shows the other admin's base URL.
+  await expect(row.locator(".plg-link-text.mono")).toHaveText("https://argocd.other-admin.example");
+  await expect(row).not.toContainText("Not set");
   expect(errors).toEqual([]);
 });
 
