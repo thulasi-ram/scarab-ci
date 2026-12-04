@@ -728,6 +728,39 @@ test("a plugin installation's manage page holds its state, config, kill and unin
   expect(errors).toEqual([]);
 });
 
+test("a plugin's link slots are set from its manage page, prefilled from a connection and cleared after a confirm", async ({
+  page,
+}) => {
+  const errors = collectErrors(page);
+  // argocd-us: its `dashboard` slot is not set; its form starts from the
+  // base URL of the `argocd` connection.
+  await page.goto("/orgs/acme/settings/plugins/9c0d33a1e5/manage");
+  const links = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
+  await expect(links).toContainText("The Application in Argo CD");
+  await expect(links).toContainText("Not set — the page shows no link");
+  await links.getByRole("button", { name: "set" }).click();
+  const field = links.getByRole("textbox", { name: "Base URL" });
+  await expect(field).toHaveValue("http://argocd-server.argocd.svc:80");
+  await expect(links).toContainText("Filled in from the base URL of the argocd connection.");
+  await expect(links).toContainText("everyone who views a Run with this plugin's page");
+  await field.fill("https://u:p@argocd.acme.example");
+  await expect(links.getByRole("button", { name: "Save" })).toBeDisabled();
+  await field.fill("https://argocd.acme.example/");
+  await links.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("dashboard now opens under https://argocd.acme.example.")).toBeVisible();
+
+  // argocd: set; Clear asks first.
+  await page.goto("/orgs/acme/settings/plugins/4f2a1c9e7b/manage");
+  const bound = page.locator(".plg-link-row").filter({ hasText: "dashboard" });
+  await expect(bound.locator(".mono")).toHaveText("https://argocd.acme.example");
+  await bound.getByRole("button", { name: "clear" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox").fill("dashboard");
+  await dialog.getByRole("button", { name: "Clear link" }).click();
+  await expect(page.getByText("dashboard is cleared: the plugin's page shows no link there.")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("Install plugin opens its dialog from the section header", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/plugins");

@@ -189,6 +189,9 @@ export type ManifestReview = {
   /** Each page it shows on the Run page: where, which file, how tall at
    *  first, and what that lets it do. */
   ui: { point: string; entry: string; height: number; line: string }[];
+  /** Each link slot its pages may name: an org admin binds it to a base
+   *  URL after the install, and the page shows no link there until then. */
+  links: { name: string; description: string; prefill: string | null }[];
   installed: InstalledView[];
 };
 
@@ -213,6 +216,7 @@ export function manifestReview(fetched: {
     endpoint_operations?: readonly string[];
     trust_tier?: string | null;
     ui?: readonly { point: string; entry: string; height: number }[] | null;
+    links?: readonly { name: string; description: string; prefill_from_connection?: string | null }[] | null;
   };
   manifest_sha256: string;
   installed: readonly { name: string; image: string; manifest_sha256: string }[];
@@ -236,6 +240,11 @@ export function manifestReview(fetched: {
     endpointOperations: [...(m.endpoint_operations ?? [])],
     trustTier: m.trust_tier ?? null,
     ui: (m.ui ?? []).map((u) => ({ point: u.point, entry: u.entry, height: u.height, line: uiContributionLine(u.point) })),
+    links: (m.links ?? []).map((l) => ({
+      name: l.name,
+      description: l.description,
+      prefill: l.prefill_from_connection ?? null,
+    })),
     installed: fetched.installed.map((i) => ({
       name: i.name,
       image: i.image,
@@ -389,19 +398,34 @@ const DIFF_GROUPS: [string, string][] = [
   ["gates", "Gates"],
   ["endpoint_operations", "Endpoint operations"],
   ["ui", "UI"],
+  ["links", "Links"],
   ["config_keys", "Config keys"],
   ["image", "Named image"],
 ];
 
 /** The upgrade's diff as the dialog lists it: every group that has
  *  anything, in a fixed order. A UI contribution, which the server names by
- *  its point, also says what it lets the plugin do. */
-export function upgradeDiffView(diff: Record<string, DiffGroup>): DiffGroupView[] {
+ *  its point, also says what it lets the plugin do. A removed link slot
+ *  says that its base URL is cleared; a kept one whose description changed
+ *  (`links_changed`) says so. */
+export function upgradeDiffView(
+  diff: { [key: string]: DiffGroup | readonly string[] | undefined; links_changed?: readonly string[] },
+): DiffGroupView[] {
+  const changedLinks = diff.links_changed ?? [];
   return DIFF_GROUPS.flatMap(([key, title]) => {
     const g = diff[key];
-    if (!g || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
-    const say = key === "ui" ? (p: string) => `${p}: ${uiContributionLine(p)}` : (x: string) => x;
-    return [{ key, title, added: g.added.map(say), removed: g.removed.map(say), unchanged: g.unchanged.map(say) }];
+    if (!g || !("added" in g) || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
+    const say =
+      key === "ui"
+        ? (p: string) => `${p}: ${uiContributionLine(p)}`
+        : (x: string) => x;
+    const removed =
+      key === "links" ? (x: string) => `${x}: its base URL is cleared` : say;
+    const kept =
+      key === "links"
+        ? (x: string) => (changedLinks.includes(x) ? `${x}: its description or prefill changed; its base URL is kept` : x)
+        : say;
+    return [{ key, title, added: g.added.map(say), removed: g.removed.map(removed), unchanged: g.unchanged.map(kept) }];
   });
 }
 

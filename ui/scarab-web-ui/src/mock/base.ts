@@ -25,6 +25,7 @@ export type FetchedPluginManifestDto = components["schemas"]["FetchedPluginManif
 export type FetchedPluginUpgradeDto = components["schemas"]["FetchedPluginUpgradeDto"];
 export type PluginInstallationDto = components["schemas"]["PluginInstallationDto"];
 export type PluginConnectionDto = components["schemas"]["PluginConnectionDto"];
+export type PluginLinkDto = components["schemas"]["PluginLinkDto"];
 export type BrokerJournalEntryDto = components["schemas"]["BrokerJournalEntryDto"];
 export type ScheduleDto = components["schemas"]["ScheduleDto"];
 export type RefusedRunDto = components["schemas"]["RefusedRunDto"];

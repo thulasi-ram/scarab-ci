@@ -87,6 +87,8 @@ import {
   fetchedPluginUpgrade,
   pluginConnection,
   pluginConnections,
+  pluginLink,
+  pluginLinks,
   pluginInstallation,
   plugins,
 } from "./plugins";
@@ -601,6 +603,19 @@ export function route(pathname: string, search: string, method: string, body = "
     if (method === "DELETE") return new Response(null, { status: 204 });
     // The body is not visible here; echo the slot as bound.
     return json(list.find((c) => c.slot === slot) ?? pluginConnection(slot, {}));
+  }
+  if ((m = p.match(/^\/v1\/orgs\/[^/]+\/plugins\/([^/]+)\/links(?:\/([^/]+))?$/))) {
+    const found = plugins.find((x) => x.name === decodeURIComponent(m![1]!));
+    if (!found) return new Response("no such installation", { status: 404 });
+    const list = pluginLinks[found.name] ?? [];
+    if (!m[2]) return json(list);
+    const slot = decodeURIComponent(m[2]);
+    if (!list.some((l) => l.slot === slot)) {
+      return new Response(`plugin installation \`${found.name}\` declares no link slot \`${slot}\``, { status: 404 });
+    }
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    const req = JSON.parse(body || "{}") as { base_url?: string };
+    return json(pluginLink(slot, (req.base_url ?? "").replace(/\/+$/, "")));
   }
   if ((m = p.match(/^\/v1\/orgs\/[^/]+\/plugin-installations\/([^/]+)$/))) {
     const found = plugins.find((x) => x.id === decodeURIComponent(m![1]!));

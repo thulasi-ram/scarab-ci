@@ -47,12 +47,15 @@
     fill.style.width = data.weight + "%";
     bar.append(fill);
     app.append(bar);
-    var open = el("button", "link", "Open in Argo CD");
-    open.type = "button";
-    open.addEventListener("click", function () {
-      send({ type: "scarab:open-link", url: "https://argocd.acme.example/applications/argocd/" + data.app });
-    });
-    app.append(open);
+    // The link slot an admin bound: the page opens it under its base URL.
+    if (ctx.links && ctx.links.indexOf("dashboard") >= 0) {
+      var open = el("button", "link", "Open in Argo CD");
+      open.type = "button";
+      open.addEventListener("click", function () {
+        send({ type: "scarab:open-link", link: "dashboard", path: "/applications/argocd/" + encodeURIComponent(data.app) });
+      });
+      app.append(open);
+    }
     resize();
   }
 

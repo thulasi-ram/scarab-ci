@@ -18,6 +18,7 @@ import {
   contextMessage,
   frameContext,
   frameKey,
+  linkBase,
   linkTarget,
   mintRefusal,
   refusedRemintDelay,
@@ -202,7 +203,7 @@ export default function PluginSpace(props: {
           run: props.run,
           step: props.step,
           theme: { mode: theme(), palette: palette(), tokens: tokens() },
-          session: { token: s.token, expires_at: s.expires_at },
+          session: { token: s.token, expires_at: s.expires_at, links: s.links },
         }),
       ),
     );
@@ -288,7 +289,9 @@ export default function PluginSpace(props: {
       const h = clampHeight(props.frame.point, m.height);
       if (h != null) setHeight(h);
     } else if (m.type === "scarab:open-link") {
-      const target = linkTarget(m.url, session()?.link_origins ?? []);
+      // Only a slot an admin bound opens, and only under its base URL.
+      const base = linkBase(session()?.links, m.link);
+      const target = base == null ? null : linkTarget(base, m.path);
       if (target) window.open(target, "_blank", "noopener,noreferrer");
     } else if (m.type === "scarab:token-refused") {
       onTokenRefused();

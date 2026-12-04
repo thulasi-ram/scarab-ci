@@ -1529,6 +1529,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/plugins/{name}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A plugin's link slots and their base URLs */
+        get: operations["list_plugin_links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/plugins/{name}/links/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Bind a plugin link slot to a base URL */
+        put: operations["put_plugin_link"];
+        post?: never;
+        /** Clear a plugin link slot's base URL */
+        delete: operations["delete_plugin_link"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/plugins/{name}/storage": {
         parameters: {
             query?: never;
@@ -4816,6 +4851,17 @@ export interface components {
         LinkIdentityResponse: {
             authorize_url: string;
         };
+        /** @description A link slot a manifest declares. */
+        LinkSlotDto: {
+            /** @description What the link opens. */
+            description: string;
+            name: string;
+            /**
+             * @description A connection slot of the same manifest whose base URL the bind form
+             *     offers as the value. Nothing is bound from it.
+             */
+            prefill_from_connection?: string | null;
+        };
         LoginResponse: {
             /**
              * @description The session's CSRF token — browsers echo it in `x-csrf-token` on every
@@ -4848,6 +4894,17 @@ export interface components {
             gates: components["schemas"]["ManifestDiffGroupDto"];
             /** @description The image repository the manifest names. */
             image: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description Link slot names. A removed slot's binding is deleted when the
+             *     upgrade applies. Never asks for a step-up: a slot opens nothing until
+             *     an org admin binds it.
+             */
+            links: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description Link slots in both manifests whose description or
+             *     `prefill_from_connection` changed; their bindings are kept.
+             */
+            links_changed: string[];
             /**
              * @description `<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key
              *     is a new rule.
@@ -5036,11 +5093,14 @@ export interface components {
             /** @description The frame's page. Holds no credential. */
             frame_url: string;
             /**
-             * @description The origins (`https://host[:port]`) of the installation's
-             *     connections: the frame may ask the page to open a link to these
-             *     only.
+             * @description The installation's bound link slots: slot name to base URL
+             *     (`https://host[:port][/prefix]`). The frame asks the page to open a
+             *     slot and a path; the page opens the base URL with the path, for
+             *     these slots only. A slot no admin bound is not here.
              */
-            link_origins: string[];
+            links: {
+                [key: string]: string;
+            };
             /**
              * @description The session's token, for the frame's data calls as
              *     `Authorization: Bearer`. Shown here only.
@@ -5662,6 +5722,36 @@ export interface components {
             state: components["schemas"]["InstallationStateDto"];
             storage?: null | components["schemas"]["PluginStorageDto"];
         };
+        /** @description A link slot's base URL, and who bound it when. */
+        PluginLinkBindingDto: {
+            /**
+             * @description `https://host[:port][/prefix]`: the page opens this with the path
+             *     the plugin's page sends.
+             */
+            base_url: string;
+            /**
+             * Format: int64
+             * @description Unix ms.
+             */
+            updated_at: number;
+            updated_by: string;
+        };
+        /** @description One link slot of an installation and the base URL bound to it. */
+        PluginLinkDto: {
+            binding?: null | components["schemas"]["PluginLinkBindingDto"];
+            /** @description What the link opens, as the manifest says. */
+            description: string;
+            /**
+             * @description A connection slot whose base URL the bind form offers as the value.
+             *     Nothing is bound from it.
+             */
+            prefill_from_connection?: string | null;
+            /**
+             * @description The manifest's slot name: what the plugin's page names in
+             *     `scarab:open-link`.
+             */
+            slot: string;
+        };
         /**
          * @description What the plugin asks for — exactly what an admin approves with the
          *     digest.
@@ -5687,6 +5777,12 @@ export interface components {
              *     manifest does not name its image, so any repository is accepted.
              */
             image?: string | null;
+            /**
+             * @description The places its pages may link to, by slot name. An org admin binds
+             *     each to a base URL; until then the page shows no link there. Empty
+             *     without `contribute_ui`.
+             */
+            links: components["schemas"]["LinkSlotDto"][];
             plugin: string;
             /**
              * @description `trusted_service` when the plugin registers an endpoint: it acts for
@@ -6367,6 +6463,14 @@ export interface components {
              *     and never readable back.
              */
             credential: string;
+        };
+        /** @description `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}`. */
+        PutPluginLinkRequest: {
+            /**
+             * @description `https://host[:port][/prefix]` (or `http://`): no user, password,
+             *     query or fragment. A trailing `/` is dropped.
+             */
+            base_url: string;
         };
         /**
          * @description `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
@@ -11745,6 +11849,134 @@ export interface operations {
                 content?: never;
             };
             /** @description no such installation, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_plugin_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginLinkDto"][];
+                };
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_plugin_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's link slot */
+                slot: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutPluginLinkRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginLinkDto"];
+                };
+            };
+            /** @description a malformed base URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation or link slot, or plugins not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_plugin_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description org */
+                org: string;
+                /** @description installation name */
+                name: string;
+                /** @description the manifest's link slot */
+                slot: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an org admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such installation, link slot or binding, or plugins not configured */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -7,7 +7,7 @@
 //
 //   frame → page   {type:"scarab:ready", v:1}
 //                  {type:"scarab:resize", v:1, height}
-//                  {type:"scarab:open-link", v:1, url}
+//                  {type:"scarab:open-link", v:1, link, path}
 //                  {type:"scarab:token-refused", v:1}
 //   page → frame   {type:"scarab:context", v:1, context}
 //
@@ -17,6 +17,11 @@
 // another and sends the context again; the frame is not reloaded. When the
 // data route refuses the token (401), the frame sends `scarab:token-refused`
 // and the page mints a new one at once, at most once every 10 seconds.
+//
+// A frame opens a link by naming one of its installation's link slots and a
+// path under it, never a whole URL. An org admin binds each slot to a base
+// URL; the mint hands the page the bound ones, and the context tells the
+// frame their names (never the URLs). A slot that is not bound is ignored.
 import type { PluginFramePoint } from "./api/pluginFrames";
 
 /** The bridge version every message carries. A message with another
@@ -42,7 +47,7 @@ export function clampHeight(point: string, height: unknown): number | null {
 export type FrameMessage =
   | { type: "scarab:ready" }
   | { type: "scarab:resize"; height: number }
-  | { type: "scarab:open-link"; url: string }
+  | { type: "scarab:open-link"; link: string; path: string }
   | { type: "scarab:token-refused" };
 
 /** `data` as a bridge message, or `null` for anything else: another
@@ -59,7 +64,9 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
         ? { type: "scarab:resize", height: m.height }
         : null;
     case "scarab:open-link":
-      return typeof m.url === "string" ? { type: "scarab:open-link", url: m.url } : null;
+      return typeof m.link === "string" && typeof m.path === "string"
+        ? { type: "scarab:open-link", link: m.link, path: m.path }
+        : null;
     case "scarab:token-refused":
       return { type: "scarab:token-refused" };
     default:
@@ -79,27 +86,45 @@ export function acceptFrameMessage(
   return parseFrameMessage(event.data);
 }
 
-/** The URL to open for a frame's `scarab:open-link`, or `null` when the
- *  page must ignore it: not an absolute http(s) URL, or its origin is not
- *  exactly one of `origins` (the installation's connection hosts). */
-export function linkTarget(url: string, origins: readonly string[]): string | null {
+/** The longest path a frame may ask to open under a link slot. */
+export const MAX_LINK_PATH_CHARS = 2048;
+
+/** The base URL bound to link slot `slot` in `links` (the mint's), or
+ *  `null` when the slot is not bound. Only the map's own keys count, so a
+ *  frame naming `__proto__` or `constructor` gets nothing. */
+export function linkBase(links: Readonly<Record<string, string>> | null | undefined, slot: string): string | null {
+  if (!links || !Object.hasOwn(links, slot)) return null;
+  const base = links[slot];
+  return typeof base === "string" ? base : null;
+}
+
+/** The URL to open for a frame's `scarab:open-link` with `path` under
+ *  `base` (a bound slot's base URL), or `null` when the page must ignore
+ *  it. `path` is at most 2048 characters, starts with one `/`, and holds no
+ *  control character, whitespace or `\`; it may carry a query and a
+ *  fragment. The URL is `base` + `path`, and it must stay on the base's
+ *  origin, carry no user or password, and stay under the base's path: a
+ *  `..`, encoded or not, cannot walk out of it. */
+export function linkTarget(base: string, path: string): string | null {
+  if (path.length > MAX_LINK_PATH_CHARS || !path.startsWith("/") || path.startsWith("//")) return null;
+  // Control characters (tab and newline among them, which a URL parser
+  // drops), any whitespace and `\` (which it reads as `/`).
+  if (/[\u0000-\u001f\u007f\\]|\s/u.test(path)) return null;
+  const root = base.replace(/\/+$/, "");
+  let b: URL;
   let u: URL;
   try {
-    u = new URL(url);
+    b = new URL(root);
+    u = new URL(root + path);
   } catch {
     return null;
   }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (b.protocol !== "https:" && b.protocol !== "http:") return null;
+  if (b.username || b.password || b.search || b.hash) return null;
+  if (u.protocol !== b.protocol || u.origin !== b.origin) return null;
   if (u.username || u.password) return null;
-  const allowed = origins.flatMap((o) => {
-    try {
-      const p = new URL(o);
-      return p.protocol === "https:" || p.protocol === "http:" ? [p.origin] : [];
-    } catch {
-      return [];
-    }
-  });
-  return allowed.includes(u.origin) ? u.href : null;
+  const under = b.pathname === "/" ? `${b.origin}/` : `${b.href}/`;
+  return u.href.startsWith(under) ? u.href : null;
 }
 
 /** The theme tokens the page sends a frame: every custom property
@@ -203,6 +228,9 @@ export type FrameContext = {
   /** The bearer token for the frame's data route, and when it ends (Unix ms). */
   token: string;
   token_expires_at: number;
+  /** The names of the link slots an admin bound, which the frame may name
+   *  in `scarab:open-link`. Never their URLs. */
+  links: string[];
 };
 
 /** The gate steps of `steps` whose releaser is installation `name`. */
@@ -217,7 +245,7 @@ export function frameContext(args: {
   run: { id: string; status: string; steps: readonly FrameStepLike[] };
   step: FrameStepLike | null;
   theme: FrameContext["theme"];
-  session: { token: string; expires_at: number };
+  session: { token: string; expires_at: number; links?: Readonly<Record<string, string>> | null };
 }): FrameContext {
   const one = (s: FrameStepLike): FrameStepContext => ({ id: s.id, status: s.status, gate_state: frameGateState(s) });
   const ctx: FrameContext = {
@@ -226,6 +254,7 @@ export function frameContext(args: {
     theme: args.theme,
     token: args.session.token,
     token_expires_at: args.session.expires_at,
+    links: Object.keys(args.session.links ?? {}).sort(),
   };
   if (args.point === "step_panel" && args.step) ctx.step = one(args.step);
   if (args.point === "run_panel") ctx.gates = gatesOf(args.run.steps, args.name).map(one);

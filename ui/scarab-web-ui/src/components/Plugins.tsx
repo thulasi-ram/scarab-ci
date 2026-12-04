@@ -532,6 +532,30 @@ function ManifestReviewView(props: { fetched: FetchedPluginManifest }) {
             </ul>
           </dd>
         </Show>
+        <Show when={r().links.length > 0}>
+          <dt>Links</dt>
+          <dd>
+            <p class="subtle">
+              Places its page may link to. Each opens nothing until an org admin sets its base URL
+              on the plugin's page.
+            </p>
+            <ul class="plg-review-list">
+              <For each={r().links}>
+                {(l) => (
+                  <li>
+                    <span class="mono">{l.name}</span> <span class="subtle">· {l.description}</span>
+                    <Show when={l.prefill}>
+                      <div class="subtle">
+                        The form that sets it starts from the base URL of the{" "}
+                        <span class="mono">{l.prefill}</span> connection.
+                      </div>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </dd>
+        </Show>
         <dt>Installed here</dt>
         <dd>
           <Show when={r().installed.length > 0} fallback={<span class="subtle">no installation of this plugin</span>}>

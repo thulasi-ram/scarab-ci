@@ -15,6 +15,7 @@ import {
   frameGateState,
   frameKey,
   goneState,
+  linkBase,
   linkTarget,
   mintRefusal,
   parseFrameMessage,
@@ -55,14 +56,18 @@ describe("messages from a frame", () => {
       { type: "scarab:resize", v: 1, height: "300" },
       { type: "scarab:resize", v: 1, height: Number.NaN },
       { type: "scarab:resize", v: 1, height: Number.POSITIVE_INFINITY },
-      { type: "scarab:open-link", v: 1, url: { href: "https://x.test" } },
+      { type: "scarab:open-link", v: 1, url: "https://x.test/" },
+      { type: "scarab:open-link", v: 1, link: "dashboard" },
+      { type: "scarab:open-link", v: 1, link: "dashboard", path: ["/x"] },
+      { type: "scarab:open-link", v: 1, link: 1, path: "/x" },
     ]) {
       expect(parseFrameMessage(data)).toBeNull();
     }
     expect(parseFrameMessage({ type: "scarab:resize", v: 1, height: 240 })).toEqual({ type: "scarab:resize", height: 240 });
-    expect(parseFrameMessage({ type: "scarab:open-link", v: 1, url: "https://a.test/" })).toEqual({
+    expect(parseFrameMessage({ type: "scarab:open-link", v: 1, link: "dashboard", path: "/apps/x" })).toEqual({
       type: "scarab:open-link",
-      url: "https://a.test/",
+      link: "dashboard",
+      path: "/apps/x",
     });
     expect(parseFrameMessage({ type: "scarab:token-refused", v: 1 })).toEqual({ type: "scarab:token-refused" });
     expect(parseFrameMessage({ type: "scarab:token-refused", v: 2 })).toBeNull();
@@ -94,53 +99,87 @@ describe("a frame's height", () => {
 });
 
 describe("a link a frame asks to open", () => {
-  const origins = ["https://argocd.example.com", "http://rollouts.internal:8080"];
+  const root = "https://argocd.example.com";
+  const prefixed = "https://argocd.example.com/argo";
 
-  it("opens when its origin is exactly a connection host", () => {
-    expect(linkTarget("https://argocd.example.com/applications/payments", origins)).toBe(
-      "https://argocd.example.com/applications/payments",
+  it("opens a path under a bound slot's base URL", () => {
+    expect(linkTarget(root, "/applications/payments")).toBe("https://argocd.example.com/applications/payments");
+    expect(linkTarget(prefixed, "/applications/payments")).toBe(
+      "https://argocd.example.com/argo/applications/payments",
     );
-    expect(linkTarget("http://rollouts.internal:8080/rollouts/x?ns=a", origins)).toBe(
-      "http://rollouts.internal:8080/rollouts/x?ns=a",
-    );
+    expect(linkTarget("http://rollouts.internal:8080", "/rollouts/x")).toBe("http://rollouts.internal:8080/rollouts/x");
   });
 
-  it("is ignored for any other origin", () => {
-    for (const url of [
-      "https://argocd.example.com.evil.test/",
-      "https://argocd.example.com@evil.test/",
-      "https://evil.test/https://argocd.example.com",
-      "http://argocd.example.com/",
-      "https://argocd.example.com:8443/",
-      "http://rollouts.internal/",
-      "https://sub.argocd.example.com/",
-    ]) {
-      expect(linkTarget(url, origins)).toBeNull();
+  it("keeps a query and a fragment", () => {
+    expect(linkTarget(root, "/applications/x?ns=a&view=tree#node")).toBe(
+      "https://argocd.example.com/applications/x?ns=a&view=tree#node",
+    );
+    expect(linkTarget(prefixed, "/?x=1")).toBe("https://argocd.example.com/argo/?x=1");
+  });
+
+  it("never walks out of a base URL's path", () => {
+    for (const path of ["/../x", "/%2e%2e/x", "/%2E%2E/x", "/.%2e/x", "/a/../../x"]) {
+      expect(linkTarget(prefixed, path)).toBeNull();
     }
+    // A base with no path: `..` lands on the same origin, which is still
+    // under it.
+    expect(linkTarget(root, "/../x")).toBe("https://argocd.example.com/x");
   });
 
-  it("is ignored when it is not an absolute http(s) URL", () => {
-    for (const url of [
-      "/v1/runs",
+  it("is ignored for a path that could leave the origin or reads two ways", () => {
+    for (const path of [
+      "//evil.example",
+      "//evil.example/x",
+      "/\\evil.example",
+      "/\\/evil.example",
+      "/\t/evil.example",
+      "/x\n",
+      "/x\r",
+      "/x y",
+      "/x\u00a0y",
+      "/x\u0000",
+      "/x\u007f",
       "applications/payments",
-      "//argocd.example.com/x",
-      "javascript:alert(1)",
-      "data:text/html,<script>alert(1)</script>",
-      "blob:https://argocd.example.com/1234",
-      "file:///etc/passwd",
       "",
+      "javascript:alert(1)",
+      "https://evil.example/",
     ]) {
-      expect(linkTarget(url, origins)).toBeNull();
+      expect(linkTarget(root, path), JSON.stringify(path)).toBeNull();
+      expect(linkTarget(prefixed, path), JSON.stringify(path)).toBeNull();
     }
   });
 
-  it("is ignored when it carries credentials, even to a listed host", () => {
-    expect(linkTarget("https://user:pw@argocd.example.com/", origins)).toBeNull();
+  it("is ignored when the path is longer than 2048 characters", () => {
+    expect(linkTarget(root, `/${"a".repeat(2047)}`)).toBe(`https://argocd.example.com/${"a".repeat(2047)}`);
+    expect(linkTarget(root, `/${"a".repeat(2048)}`)).toBeNull();
   });
 
-  it("is never opened when no origin is listed", () => {
-    expect(linkTarget("https://argocd.example.com/", [])).toBeNull();
-    expect(linkTarget("https://argocd.example.com/", ["not a url", "javascript:x"])).toBeNull();
+  it("stays on the base's host when the path looks like userinfo", () => {
+    for (const base of [root, prefixed]) {
+      const target = linkTarget(base, "/@evil.example");
+      expect(target).not.toBeNull();
+      const u = new URL(target!);
+      expect(u.origin).toBe("https://argocd.example.com");
+      expect(u.username).toBe("");
+    }
+    expect(linkTarget(root, ":pw@evil.example/")).toBeNull();
+  });
+
+  it("is never opened under a base URL that is not http(s)", () => {
+    expect(linkTarget("javascript:alert(1)", "/x")).toBeNull();
+    expect(linkTarget("data:text/html,x", "/x")).toBeNull();
+    expect(linkTarget("not a url", "/x")).toBeNull();
+    expect(linkTarget("https://user:pw@argocd.example.com", "/x")).toBeNull();
+  });
+
+  it("names a bound slot; an unknown slot, or a name of an object's own machinery, gets nothing", () => {
+    const links = { dashboard: root };
+    expect(linkBase(links, "dashboard")).toBe(root);
+    for (const slot of ["docs", "__proto__", "constructor", "toString", "hasOwnProperty", ""]) {
+      expect(linkBase(links, slot), slot).toBeNull();
+    }
+    expect(linkBase(null, "dashboard")).toBeNull();
+    expect(linkBase(undefined, "dashboard")).toBeNull();
   });
 });
 
@@ -197,6 +236,7 @@ describe("the context a frame is sent", () => {
       theme,
       token: "tok-1",
       token_expires_at: 600_000,
+      links: [],
     });
     const all = frameContext({ point: "run_panel", name: "argocd-prod", run, step: null, theme, session });
     expect(all.gates).toEqual([
@@ -206,6 +246,14 @@ describe("the context a frame is sent", () => {
     expect(all.step).toBeUndefined();
     // Nothing the page does not show: no inputs, no outputs, no notes.
     expect(JSON.stringify(step)).not.toContain("plugin_gate");
+  });
+
+  it("names the bound link slots, never their URLs", () => {
+    const run = { id: "r1", status: "suspended", steps: [gate("live", "pending")] };
+    const linked = { ...session, links: { docs: "https://docs.example.com", dashboard: "https://argocd.example.com/argo" } };
+    const ctx = frameContext({ point: "step_panel", name: "argocd-prod", run, step: run.steps[0]!, theme, session: linked });
+    expect(ctx.links).toEqual(["dashboard", "docs"]);
+    expect(JSON.stringify(ctx)).not.toContain("example.com");
   });
 });
 

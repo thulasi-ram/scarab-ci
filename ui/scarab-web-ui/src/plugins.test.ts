@@ -217,6 +217,24 @@ describe("manifestReview", () => {
     ]);
   });
 
+  it("lists each link slot, with the connection its form starts from", () => {
+    expect(manifestReview(fetched).links).toEqual([]);
+    const r = manifestReview({
+      ...fetched,
+      manifest: {
+        ...fetched.manifest,
+        links: [
+          { name: "dashboard", description: "The Application in Argo CD", prefill_from_connection: "argocd" },
+          { name: "docs", description: "The runbook", prefill_from_connection: null },
+        ],
+      },
+    });
+    expect(r.links).toEqual([
+      { name: "dashboard", description: "The Application in Argo CD", prefill: "argocd" },
+      { name: "docs", description: "The runbook", prefill: null },
+    ]);
+  });
+
   it("says which installations approved this exact manifest", () => {
     expect(manifestReview(fetched).installed).toEqual([
       { name: "argocd", image: IMAGE, sameManifest: true },
@@ -508,6 +526,19 @@ describe("the upgrade dialog", () => {
       "run_panel: Adds UI below the step graph of Runs that use its gates. It runs sandboxed: it cannot act as you or read Scarab.",
     ]);
     expect(ui!.unchanged[0]).toMatch(/^step_panel: Adds UI below the panel of its gate steps\./);
+  });
+  it("says what an upgrade does to each link slot's base URL", () => {
+    const [links] = upgradeDiffView({
+      links: { added: ["logs"], removed: ["docs"], unchanged: ["dashboard", "status"] },
+      links_changed: ["dashboard"],
+    });
+    expect(links).toEqual({
+      key: "links",
+      title: "Links",
+      added: ["logs"],
+      removed: ["docs: its base URL is cleared"],
+      unchanged: ["dashboard: its description or prefill changed; its base URL is kept", "status"],
+    });
   });
   it("says whether a passkey is needed from the server's answer", () => {
     expect(upgradeStepUpLine({ needs_step_up: true })).toMatch(/confirm with your passkey/);

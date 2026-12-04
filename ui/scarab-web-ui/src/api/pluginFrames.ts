@@ -16,8 +16,9 @@ export type MintPluginFrameRequest = S["MintPluginFrameRequest"];
 
 /** The frame's page (no credential in it), the token its page sends on
  *  each data call, when that token stops answering (Unix ms), and the
- *  origins the frame may ask the page to open a link to. The token comes in
- *  the body only; the page hands it to the frame in `scarab:context`. */
+ *  installation's bound link slots (slot name to base URL). The token comes
+ *  in the body only; the page hands it to the frame in `scarab:context`,
+ *  with the names of the bound slots. */
 export type MintPluginFrameResponse = S["MintPluginFrameResponse"];
 
 /** The places on the Run page this page knows how to show a frame at. The

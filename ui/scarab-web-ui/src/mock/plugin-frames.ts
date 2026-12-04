@@ -8,11 +8,12 @@
 //   /acme/edge-gateway/runs/<PLUGIN>?frames=both   both
 //   /acme/edge-gateway/runs/<PLUGIN>?frames=none   none
 //
-// A Playwright spec can point the mint at another page, list other link
-// origins, shorten the token's life, refuse the mint, or make the first
-// token one the frame's data route refuses, by setting
+// The mint hands out one bound link slot, `dashboard`, under the mock Argo
+// CD's address. A Playwright spec can point the mint at another page, bind
+// other link slots, shorten the token's life, refuse the mint, or make the
+// first token one the frame's data route refuses, by setting
 // `window.__scarabMockFrame` before the app boots:
-// `{ entry, linkOrigins, expiresInMs, refuse: {status, code?}, refuseFirstToken }`.
+// `{ entry, links, expiresInMs, refuse: {status, code?}, refuseFirstToken }`.
 // The mock counts the sessions it mints in `window.__scarabMockFrameMints`.
 import type { PluginFrameDto } from "../api/pluginFrames";
 
@@ -22,7 +23,8 @@ const NAME = "argocd-prod";
 
 type MockFrameKnobs = {
   entry?: string;
-  linkOrigins?: string[];
+  /** The bound link slots: slot name to base URL. */
+  links?: Record<string, string>;
   expiresInMs?: number;
   /** Refuse every mint with this status, and `code` in a JSON body. */
   refuse?: { status: number; code?: string };
@@ -87,6 +89,6 @@ export function pluginFrameRoute(
     // The mock data route (mock-frames/serve.ts) takes `mock-token-<n>` only.
     token: k.refuseFirstToken && minted === 1 ? "refused-token-1" : `mock-token-${minted}`,
     expires_at: Date.now() + (k.expiresInMs ?? 10 * 60_000),
-    link_origins: k.linkOrigins ?? ["https://argocd.acme.example"],
+    links: k.links ?? { dashboard: "https://argocd.acme.example" },
   });
 }

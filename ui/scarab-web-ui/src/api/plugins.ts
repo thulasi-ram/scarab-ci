@@ -1,5 +1,5 @@
-// An org's Libraries and Plugins: installs, trust, upgrades, storage and
-// connections.
+// An org's Libraries and Plugins: installs, trust, upgrades, storage,
+// connections and link slots.
 import type { components } from "./schema";
 import { api, errorText } from "./http";
 
@@ -348,6 +348,44 @@ export async function deletePluginConnection(org: string, name: string, slot: st
   });
   if (error || !response.ok) {
     throw new Error(errorText(error) || `could not unbind ${slot} (${response.status})`);
+  }
+}
+
+/** A link slot of an installation's manifest and the base URL an org admin
+ *  bound to it, if any. */
+export type PluginLink = components["schemas"]["PluginLinkDto"];
+
+/** An installation's link slots, in name order (`GET …/plugins/{name}/links`). */
+export async function listPluginLinks(org: string, name: string): Promise<PluginLink[]> {
+  const { data, error, response } = await api.GET("/v1/orgs/{org}/plugins/{name}/links", {
+    params: { path: { org, name } },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `failed to load ${name}'s links (${response.status})`);
+  }
+  return data;
+}
+
+/** Bind a link slot to a base URL, replacing any earlier one
+ *  (`PUT …/links/{slot}`). */
+export async function putPluginLink(org: string, name: string, slot: string, base_url: string): Promise<PluginLink> {
+  const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
+    params: { path: { org, name, slot } },
+    body: { base_url },
+  });
+  if (error || !data) {
+    throw new Error(errorText(error) || `could not set the ${slot} link (${response.status})`);
+  }
+  return data;
+}
+
+/** Clear a link slot's base URL (`DELETE …/links/{slot}`). */
+export async function deletePluginLink(org: string, name: string, slot: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
+    params: { path: { org, name, slot } },
+  });
+  if (error || !response.ok) {
+    throw new Error(errorText(error) || `could not clear the ${slot} link (${response.status})`);
   }
 }
 

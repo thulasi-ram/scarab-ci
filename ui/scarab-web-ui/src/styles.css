@@ -4150,6 +4150,13 @@ a.lgtog { text-decoration: none; }
 /* A long destination or credential note wraps inside the row on a phone. */
 .plg-conn-row > * { min-width: 0; overflow-wrap: anywhere; }
 .plg-slot { color: var(--soft-white); }
+.plg-body .plg-link-row + .plg-link-row { padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.plg-link-row { display: grid; gap: 4px; }
+.plg-link-row > * { min-width: 0; overflow-wrap: anywhere; }
+.plg-link-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.plg-link-name { font: var(--t-label); color: var(--soft-white); }
+.plg-link-text { margin: 0; font: var(--t-body); }
+.plg-link-text.mono { font: var(--t-mono); }
 .plg-caps { display: flex; gap: 6px; flex-wrap: wrap; }
 .plg-review { display: grid; gap: 8px; }
 .plg-review .kv { padding: 0; }

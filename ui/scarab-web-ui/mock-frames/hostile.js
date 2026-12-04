@@ -26,11 +26,17 @@
     send({ type: "scarab:resize", height: 99999 });
     // Messages the page must ignore.
     parent.postMessage({ type: "scarab:resize", v: 2, height: 10 }, "*");
-    parent.postMessage({ type: "scarab:open-link", url: "https://argocd.acme.example/no-version" }, "*");
-    // Links: one to another host, one to the connection host.
+    parent.postMessage({ type: "scarab:open-link", link: "dashboard", path: "/no-version" }, "*");
+    // Links: a whole URL (not a slot), slots nobody bound, paths that try
+    // to leave the bound base URL, and one path under it.
     send({ type: "scarab:open-link", url: "https://evil.invalid/steal" });
-    send({ type: "scarab:open-link", url: "javascript:alert(1)" });
-    send({ type: "scarab:open-link", url: "https://argocd.acme.example/applications/allowed" });
+    send({ type: "scarab:open-link", link: "docs", path: "/unbound" });
+    send({ type: "scarab:open-link", link: "__proto__", path: "/proto" });
+    send({ type: "scarab:open-link", link: "dashboard", path: "//evil.invalid/steal" });
+    send({ type: "scarab:open-link", link: "dashboard", path: "/\\evil.invalid/steal" });
+    send({ type: "scarab:open-link", link: "dashboard", path: "/\t/evil.invalid" });
+    send({ type: "scarab:open-link", link: "dashboard", path: "javascript:alert(1)" });
+    send({ type: "scarab:open-link", link: "dashboard", path: "/applications/allowed" });
 
     // Top navigation.
     try { top.location.href = "/__escaped/top"; note("top", "no error"); } catch (e) { note("top", "refused: " + e.name); }

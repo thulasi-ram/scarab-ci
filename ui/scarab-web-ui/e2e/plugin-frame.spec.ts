@@ -24,6 +24,16 @@ function collectErrors(page: Page): string[] {
 
 test("a plugin's page shows in its space below the gate step's pane", async ({ page }) => {
   const errors = collectErrors(page);
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    // Record what the page opens instead of opening it: no network.
+    const w = window as unknown as { __opened: unknown[][] };
+    w.__opened = [];
+    window.open = ((...args: unknown[]) => {
+      w.__opened.push(args);
+      return null;
+    }) as typeof window.open;
+  });
   const res = await page.goto(RUN);
   // The app's page lets frames load only from the plugin frame routes.
   expect(res?.headers()["content-security-policy"]).toMatch(/frame-src http:\/\/[^ ]+\/v1\/plugin-frames\//);
@@ -42,6 +52,13 @@ test("a plugin's page shows in its space below the gate step's pane", async ({ p
   const frame = page.frameLocator(".pspace iframe");
   await expect(frame.getByText("Progressing")).toBeVisible();
   await expect(frame.getByText("gate open")).toBeVisible();
+
+  // Its link names the bound `dashboard` slot and a path; the page opens
+  // the path under the slot's base URL.
+  await frame.getByRole("button", { name: "Open in Argo CD" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened))
+    .toEqual([["https://argocd.acme.example/applications/argocd/payments-api", "_blank", "noopener,noreferrer"]]);
   expect(errors).toEqual([]);
 });
 
@@ -53,7 +70,7 @@ test("a hostile plugin page cannot reach Scarab, leave its frame, or open what i
     // The app's window only, not the frame's.
     if (window !== window.top) return;
     const w = window as unknown as { __scarabMockFrame: unknown; __opened: unknown[][] };
-    w.__scarabMockFrame = { entry: "hostile.html", linkOrigins: ["https://argocd.acme.example"] };
+    w.__scarabMockFrame = { entry: "hostile.html", links: { dashboard: "https://argocd.acme.example" } };
     // Record what the page opens instead of opening it: no network.
     w.__opened = [];
     window.open = ((...args: unknown[]) => {
@@ -94,9 +111,9 @@ test("a hostile plugin page cannot reach Scarab, leave its frame, or open what i
   // another bridge version is ignored.
   await expect(iframe).toHaveCSS("height", "1200px");
 
-  // Only the link to its connection host was opened, without an opener or
-  // referrer; another host, a javascript: URL and an unversioned message
-  // were ignored.
+  // Only the path under its bound link slot was opened, without an opener
+  // or referrer; a whole URL, unbound slots, paths that leave the base URL
+  // and an unversioned message were ignored.
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened))
     .toEqual([["https://argocd.acme.example/applications/allowed", "_blank", "noopener,noreferrer"]]);
