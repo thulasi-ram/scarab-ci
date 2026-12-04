@@ -1,8 +1,8 @@
 // A mock plugin page for `just ui mock`. It speaks the scarab-frame/1
 // bridge: says it is ready, takes the context (theme and data token), reads
 // its own data route with the token, reports its height, asks the page to
-// open a link to its connection host, and tells the page when its data route
-// refused the token.
+// open a path under its bound `dashboard` link slot, and tells the page when
+// its data route refused the token.
 (function () {
   "use strict";
   var ctx = null;
