@@ -1282,6 +1282,7 @@ export default function RunDetail() {
                         <Show when={gateStep(gid)}>
                           {(g) => (
                             <div class="gate-row" classList={{ blocked: blockersOf(g()).length > 0 }}>
+                              <Icon icon="shield-check" size={14} class="gate-ico" />
                               <GateKindChip kind={stepGateKind(g())} />
                               {/* The step says which gate, so it shows only
                                   when two or more wait. */}

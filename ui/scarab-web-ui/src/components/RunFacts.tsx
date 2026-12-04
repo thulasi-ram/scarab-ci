@@ -97,21 +97,19 @@ export default function RunFacts(props: {
           </div>
         )}
       </Show>
-      <Show when={props.startedAt}>
-        {(at) => (
-          <>
-            <div class="rh-fact">
-              <dt>Started</dt>
-              <dd title={absTime(at())}>{relTime(at())}</dd>
-            </div>
-            <div class="rh-fact">
-              <dt>{props.finishedAt ? "Ran for" : "Running for"}</dt>
-              <dd classList={{ live: props.live && !props.finishedAt }}>
-                {duration(at(), props.finishedAt ?? Date.now())}
-              </dd>
-            </div>
-          </>
-        )}
+      {/* Read through props, not a Show accessor: each poll of a live Run
+          redraws the relative time and the duration. */}
+      <Show when={props.startedAt != null}>
+        <div class="rh-fact">
+          <dt>Started</dt>
+          <dd title={absTime(props.startedAt!)}>{relTime(props.startedAt!)}</dd>
+        </div>
+        <div class="rh-fact">
+          <dt>{props.finishedAt ? "Ran for" : "Running for"}</dt>
+          <dd classList={{ live: props.live && !props.finishedAt }}>
+            {duration(props.startedAt!, props.finishedAt ?? Date.now())}
+          </dd>
+        </div>
       </Show>
       <div class="rh-fact wide">
         <dt>Run ID</dt>
