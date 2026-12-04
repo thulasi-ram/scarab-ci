@@ -27,6 +27,7 @@ import {
   on,
   onMount,
   onCleanup,
+  untrack,
   For,
   Show,
 } from "solid-js";
@@ -129,6 +130,9 @@ import VersionRibbon from "../components/VersionRibbon";
 import { reusedOfRecord, type VersionRow } from "../takes";
 import StepPane, { type PaneTab } from "../components/StepPane";
 import ServicePane from "../components/ServicePane";
+import PluginSpace from "../components/PluginSpace";
+import { type PluginFrameDto, pluginFramesOf } from "../api/pluginFrames";
+import { type FrameDownState, frameKey, gatesOf, goneState, namesStep } from "../plugin-frame";
 import { type FilmstripTry } from "../attempts";
 import DebugShell from "../components/DebugShell";
 import RerunConfirm from "../components/RerunConfirm";
@@ -309,6 +313,35 @@ export default function RunDetail() {
   };
 
   const selectedStep = () => stepList().find((s) => s.id === sel()) ?? null;
+
+  // Plugin frames: every frame the Run detail has listed while this page is
+  // open, by key. A frame the detail stops listing keeps its space, which
+  // then says the plugin is turned off or uninstalled.
+  const [seenFrames, setSeenFrames] = createSignal<Record<string, PluginFrameDto>>({});
+  createEffect(() => {
+    const listed = pluginFramesOf(run());
+    const seen = untrack(seenFrames);
+    const fresh = listed.filter((f) => !seen[frameKey(f)]);
+    if (fresh.length > 0) setSeenFrames({ ...seen, ...Object.fromEntries(fresh.map((f) => [frameKey(f), f])) });
+  });
+  const frameGone = (key: string): FrameDownState | null => {
+    if (pluginFramesOf(run()).some((f) => frameKey(f) === key)) return null;
+    const gates = gatesOf(run()?.steps ?? [], seenFrames()[key]?.installation_name ?? "");
+    return goneState(gates[0]?.plugin_gate?.plugin_state, gates.length > 0);
+  };
+  // The frames below the selected step's pane, and below the step graph.
+  const stepFrameKeys = () => {
+    const s = selectedStep();
+    return s
+      ? Object.entries(seenFrames())
+          .filter(([, f]) => f.point === "step_panel" && namesStep(f.step, s))
+          .map(([k]) => k)
+      : [];
+  };
+  const runFrameKeys = () =>
+    Object.entries(seenFrames())
+      .filter(([, f]) => f.point === "run_panel")
+      .map(([k]) => k);
   // The selected step's try that its allowed mark is about, in the version in
   // view: an older version reads the mark from its own replay.
   const selectedAllowedTry = (): string | null => {
@@ -1651,6 +1684,12 @@ export default function RunDetail() {
                     />
                   </div>
                 </Show>
+                {/* A plugin's page for the whole Run, below the graph or the list. */}
+                <For each={runFrameKeys()}>
+                  {(k) => (
+                    <PluginSpace runId={id()} frame={seenFrames()[k]!} run={r()} step={null} gone={frameGone(k)} />
+                  )}
+                </For>
               </div>
             </Show>
 
@@ -1787,6 +1826,20 @@ export default function RunDetail() {
                 }
               >
                 <ServicePane runId={id()} service={selectedService()!} />
+              </Show>
+              {/* A plugin's page for the selected gate step, below its pane. */}
+              <Show when={!isServiceSel()}>
+                <For each={stepFrameKeys()}>
+                  {(k) => (
+                    <PluginSpace
+                      runId={id()}
+                      frame={seenFrames()[k]!}
+                      run={r()}
+                      step={selectedStep()}
+                      gone={frameGone(k)}
+                    />
+                  )}
+                </For>
               </Show>
             </div>
 

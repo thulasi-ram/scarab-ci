@@ -3348,6 +3348,16 @@ a.lgtog { text-decoration: none; }
 .svc-logs { margin: 4px 0 2px; max-height: 180px; overflow: auto; border-radius: var(--radius-sm); }
 .sdot.starting { background: var(--muted-sage); }
 .sdot.torn-down { background: color-mix(in srgb, var(--muted-sage) 55%, transparent); }
+/* The plugin space: a Plugin's own page in a sandboxed frame. Scarab draws
+   the border and the label; the frame draws inside. Below the step pane for a
+   gate step, and at the foot of the pipeline panel for the whole Run. */
+.pspace { margin: 14px 0 0; border: 1px dashed var(--border-copper); border-radius: var(--radius-lg); background: var(--emerald-surface); }
+.pspace.pspace-run { margin: 0; border-width: 1px 0 0; border-radius: 0; }
+.pspace-label { display: flex; justify-content: space-between; gap: 10px; padding: 4px 10px; border-bottom: 1px dashed var(--border-copper); font: var(--t-mono); color: var(--copper); }
+.pspace-note { color: var(--muted-sage); }
+.pspace iframe { display: block; width: 100%; border: 0; background: transparent; transition: height 0.2s var(--ease-out); }
+.pspace-msg { margin: 0; padding: 10px 12px; font: var(--t-body); color: var(--sage); }
+@media (prefers-reduced-motion: reduce) { .pspace iframe { transition: none; } }
 /* The step pane, below the Pipeline panel: its own card. The selected tab
    fills a comfortable height and scrolls in place, so logs are readable
    without stretching the page. */
