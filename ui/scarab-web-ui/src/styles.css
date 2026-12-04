@@ -2415,7 +2415,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    below, 8px apart. */
 .gi-main { display: flex; flex-direction: column; min-width: 0; }
 .gi-repo { font: var(--t-label); color: var(--soft-white); min-width: 0; overflow-wrap: anywhere; }
-.gi-num { font: var(--t-mono); color: var(--sage); white-space: nowrap; margin-left: 8px; }
+.gi-num { font: var(--t-label); color: var(--sage); white-space: nowrap; margin-left: 8px; }
 .gi-pipe { font: var(--t-mono); color: var(--sage); min-width: 0; overflow-wrap: anywhere; margin-top: 10px; }
 .gi-title {
   font: var(--t-body); color: var(--muted-sage); min-width: 0; margin-top: 2px;
