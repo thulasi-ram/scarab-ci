@@ -245,7 +245,7 @@ Each server replica counts the requests to the frame routes per minute and at on
 | Counted per | Files | Data calls |
 |---|---|---|
 | client address and installation id | 600 a minute, 32 at once | |
-| client address, with no token or one Scarab did not mint | | 600 a minute, 32 at once |
+| client address, with no token or one not shaped like a frame session token | | 600 a minute |
 | client address, tokens that found no live frame session | | 120 a minute |
 | installation | 1200 a minute, 32 at once | 1200 a minute, 32 at once |
 | frame session (token) | | 120 a minute, 8 at once |
@@ -257,8 +257,8 @@ A data call with a live frame session counts against its session and its install
 client address, so viewers who share an address do not share a data call limit. Once an address
 has sent 120 tokens in a minute that found no live session, its next token that Scarab has not
 checked in the last 5 seconds gets 429 before the session is read. A static file counts against
-its client address and the installation id it names, so a flood of requests from one address
-stops only that installation's files from loading for that address.
+its client address and the installation id it names: each installation has its own count for
+each address.
 
 By default the client address is the address the connection to Scarab comes from. Behind a load
 balancer or ingress that is the proxy's address, so every viewer behind it shares one address
@@ -291,7 +291,8 @@ another's from loading.
 A refusal on the frame routes is JSON `{code, message}`. It names no installation and no
 installation state, since anyone can call these routes. A static file that is not served gets
 404 whatever the reason: the installation does not exist, shows no page, is turned off or held,
-or your plugin could not be reached. The server log has the reason. A data call, which carries a
+or your plugin could not be reached. For an installation that exists, the server log has the
+reason. A data call, which carries a
 frame session, gets 503 when the installation is turned off or held and 404 when it shows no
 page there. Both carry
 `{"code": "plugin_frame_unavailable", "message": "no plugin page is served here now"}`. The Run

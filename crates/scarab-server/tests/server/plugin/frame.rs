@@ -1464,6 +1464,38 @@ async fn a_live_session_is_not_counted_against_its_address() {
     w.cleanup().await;
 }
 
+/// A session whose checks fail (its installation killed) still spends its
+/// own limit: each refused call counts, and past the minute's calls it is
+/// refused before its checks run.
+#[tokio::test]
+async fn a_session_whose_checks_fail_spends_its_own_limit() {
+    let Some(w) = world().await else { return };
+    let token = w.ada_live_token().await;
+    let bearer = w.ada.bearer();
+    let a = call(
+        &w.app,
+        "POST",
+        "/v1/orgs/acme/plugins/argocd-prod/kill",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    let per_minute = scarab_server::plugin::frame::FRAME_SESSION_REQUESTS_PER_MINUTE;
+    for i in 0..per_minute {
+        assert_eq!(
+            w.data(&token, "data").await.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{i}"
+        );
+    }
+    let a = w.data(&token, "data").await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.json()["code"], "plugin_frame_rate_limited");
+    assert!(w.plugin_saw().is_empty());
+    w.cleanup().await;
+}
+
 /// Tokens of the form core mints that find no session count against their
 /// address; once that count is spent, a token not checked in the last few
 /// seconds is refused before its session is read.

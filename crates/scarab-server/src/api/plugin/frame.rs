@@ -123,16 +123,22 @@ fn frame_unavailable(why: UiPageUnavailable) -> Response {
     )
 }
 
-/// Why installation id `installation_id` serves no static file, as anyone
-/// gets it: 404 with the body of [`frame_unavailable`], whatever `reason`,
-/// which goes to the server log only.
-fn no_static_file(installation_id: &str, reason: &str) -> Response {
-    tracing::debug!(installation = %installation_id, reason, "plugin frame: no static file served");
+/// The answer to a static file request an installation does not serve, as
+/// anyone gets it: 404 with the body of [`frame_unavailable`], whatever the
+/// reason.
+fn static_not_found() -> Response {
     refused(
         StatusCode::NOT_FOUND,
         "plugin_frame_unavailable",
         "no plugin page is served here now",
     )
+}
+
+/// [`static_not_found`] for installation `installation_id`, which exists:
+/// `reason` goes to the server log only.
+fn no_static_file(installation_id: &str, reason: &str) -> Response {
+    tracing::info!(installation = %installation_id, reason, "plugin frame: no static file served");
+    static_not_found()
 }
 
 /// The origins of `installation_id`'s connections, each once.
@@ -458,13 +464,15 @@ async fn static_file(
         Ok(a) => a,
         Err(why) => return rate_limited(why),
     };
+    // Plugins off, or an id that names nothing: not logged, since anyone
+    // can ask for any id.
     let Some(plugins) = st.plugins.as_deref() else {
-        return no_static_file(installation_id, "plugins are off on this server");
+        return static_not_found();
     };
     let installation = match plugins.installation_by_id(installation_id).await {
         Ok(Some(i)) if !i.manifest.ui.is_empty() => i,
         Ok(Some(_)) => return no_static_file(installation_id, "the plugin has no pages"),
-        Ok(None) => return no_static_file(installation_id, "no such installation"),
+        Ok(None) => return static_not_found(),
         Err(e) => return plugin_store_api_error(e).into_response(),
     };
     let shows_anywhere = UiExtensionPoint::ALL
