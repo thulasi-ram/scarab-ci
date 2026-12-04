@@ -379,14 +379,18 @@ export async function putPluginLink(org: string, name: string, slot: string, bas
   return data;
 }
 
-/** Clear a link slot's base URL (`DELETE …/links/{slot}`). */
-export async function deletePluginLink(org: string, name: string, slot: string): Promise<void> {
+/** Clear a link slot's base URL (`DELETE …/links/{slot}`). `true` when it
+ *  removed one; `false` when the slot had none (a 404: someone cleared it
+ *  first), which the caller treats as cleared. */
+export async function deletePluginLink(org: string, name: string, slot: string): Promise<boolean> {
   const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
     params: { path: { org, name, slot } },
   });
+  if (response.status === 404) return false;
   if (error || !response.ok) {
     throw new Error(errorText(error) || `could not clear the ${slot} link (${response.status})`);
   }
+  return true;
 }
 
 export type BrokerJournalEntry = components["schemas"]["BrokerJournalEntryDto"];

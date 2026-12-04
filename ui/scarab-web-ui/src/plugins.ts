@@ -403,6 +403,33 @@ const DIFF_GROUPS: [string, string][] = [
   ["image", "Named image"],
 ];
 
+/** How long a Run page already open may show a link slot's old base URL:
+ *  its frame session's 10 idle minutes, after which it mints again and gets
+ *  the slot's current one. */
+const OPEN_PAGES_CATCH_UP = "Run pages already open pick up the change within about 10 minutes.";
+
+/** The notice after an org admin set link slot `slot` to `baseUrl`. */
+export function linkSavedNotice(slot: string, baseUrl: string): string {
+  return `${slot} now opens under ${baseUrl}. ${OPEN_PAGES_CATCH_UP}`;
+}
+
+/** The notice after a clear of link slot `slot`: `removed` is false when
+ *  it had no base URL to clear (someone cleared it first), which counts as
+ *  cleared too. */
+export function linkClearedNotice(slot: string, removed: boolean): string {
+  return removed
+    ? `${slot} is cleared: the plugin's page shows no link there. ${OPEN_PAGES_CATCH_UP}`
+    : `${slot} was already cleared: the plugin's page shows no link there.`;
+}
+
+/** What a link slot's base-URL field becomes when the connection its form
+ *  starts from is read (or read again): that connection's base URL, while
+ *  the slot is not set and the admin has not typed in the field; `null`
+ *  (keep what it holds) otherwise. */
+export function linkFieldRefill(s: { bound: boolean; touched: boolean; prefill: string | null }): string | null {
+  return !s.bound && !s.touched && s.prefill ? s.prefill : null;
+}
+
 /** A link slot both manifests declare whose description or prefill
  *  connection changed, as the server sends it. */
 export type LinkSlotChange = {

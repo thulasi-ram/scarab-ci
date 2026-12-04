@@ -35,6 +35,9 @@ import {
   upgradeDiffCounts,
   upgradeDiffView,
   linkSlotChangeLine,
+  linkClearedNotice,
+  linkFieldRefill,
+  linkSavedNotice,
   upgradeStepUpLine,
   imageChangesTheAnswer,
 } from "./plugins";
@@ -582,5 +585,29 @@ describe("the upgrade dialog", () => {
     expect(imageChangesTheAnswer(` ${judged} `, judged)).toBe(false);
     expect(imageChangesTheAnswer("ghcr.io/acme/argocd@sha256:bb", judged)).toBe(false);
     expect(imageChangesTheAnswer("", judged)).toBe(false);
+  });
+});
+
+describe("a link slot's form", () => {
+  it("is filled from its connection when that arrives, while the slot is not set and the field untouched", () => {
+    expect(linkFieldRefill({ bound: false, touched: false, prefill: "https://argo.example" })).toBe("https://argo.example");
+    expect(linkFieldRefill({ bound: true, touched: false, prefill: "https://argo.example" })).toBeNull();
+    expect(linkFieldRefill({ bound: false, touched: true, prefill: "https://argo.example" })).toBeNull();
+    expect(linkFieldRefill({ bound: false, touched: false, prefill: null })).toBeNull();
+  });
+
+  it("says that Run pages already open catch up within about 10 minutes", () => {
+    expect(linkSavedNotice("dashboard", "https://argo.example")).toBe(
+      "dashboard now opens under https://argo.example. Run pages already open pick up the change within about 10 minutes.",
+    );
+    expect(linkClearedNotice("dashboard", true)).toMatch(
+      /^dashboard is cleared: .* Run pages already open pick up the change within about 10 minutes\.$/,
+    );
+  });
+
+  it("treats a clear of a slot someone already cleared as cleared", () => {
+    expect(linkClearedNotice("dashboard", false)).toBe(
+      "dashboard was already cleared: the plugin's page shows no link there.",
+    );
   });
 });
