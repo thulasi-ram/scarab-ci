@@ -18,6 +18,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-04
+
+### Security
+
+- **Changing a plugin link that is or was set asks for a passkey, each time.** An org admin who
+  sets a link slot to a base URL other than the one it has, or had last, confirms that change with
+  a passkey; a confirmation for another action does not count. A slot never set, or set again to
+  its last base URL, needs none, and nor does clearing one. A cleared slot, and one an upgrade
+  dropped, keep their last base URL until the plugin is uninstalled. An upgrade whose manifest adds
+  a link slot asks for a passkey, as an install does. Migration 0123 adds the table of last base
+  URLs and fills it from the current links; to roll back, run `rollback/0123_revert.sql` before
+  `0122_revert.sql`. During a rolling upgrade an older replica still sets and clears slots with no
+  passkey: finish the rollout before you rely on it, and check the link slots changed during it.
+
 ## [0.13.0] - 2026-12-04
 
 ### Breaking changes
@@ -3547,7 +3561,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.3...v0.12.0
 [0.11.3]: https://github.com/thulasi-ram/scarab-ci/compare/v0.11.2...v0.11.3
