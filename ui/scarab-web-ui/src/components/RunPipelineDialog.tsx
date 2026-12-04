@@ -17,7 +17,7 @@
 // their section. The reason is not a pipeline input, so it sits last, apart.
 import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
-import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError } from "../api/client";
+import { pipelineInterface, dispatchRun, listRefs, PipelineCompileError, DISPATCH_REF_MOVED } from "../api/client";
 import {
   initialValues,
   reconcilePrefill,
@@ -162,12 +162,11 @@ export default function RunPipelineDialog(props: {
         nav(`/${props.org}/${props.repo}/runs/${res.id}`);
         return;
       }
-      // The branch moved since the form was read (or the repository is out
-      // of reach): the server's words, and for a moved branch a way to read
-      // the form again at it.
-      if (res.status === 409) {
+      // The branch moved since the form was read: the server's words, and a
+      // way to read the form again at the branch.
+      if (res.code === DISPATCH_REF_MOVED) {
         setFormError(res.message);
-        setMoved(body.ref !== body.sha ? body.ref : null);
+        setMoved(body.ref);
         return;
       }
       const mapped = mapServerError(res.message, i.inputs.map((s) => s.name));

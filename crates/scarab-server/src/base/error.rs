@@ -50,9 +50,10 @@ pub enum ApiError {
     FreshLoginRequired {
         login_url: String,
     },
-    /// A passkey / step-up ceremony was refused; `code` names the check.
+    /// A refusal the client acts on by its `code`: a passkey / step-up
+    /// ceremony check, a dispatch whose ref moved since the form was read.
     /// JSON body `{code, message}`.
-    Ceremony {
+    Coded {
         status: StatusCode,
         code: &'static str,
         message: String,
@@ -152,7 +153,7 @@ impl IntoResponse for ApiError {
                 })),
             )
                 .into_response(),
-            ApiError::Ceremony {
+            ApiError::Coded {
                 status,
                 code,
                 message,

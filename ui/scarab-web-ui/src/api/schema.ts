@@ -6815,10 +6815,10 @@ export interface components {
              */
             run_number?: number | null;
             /**
-             * @description The Run is treated as code from a fork (a fork pull request, or a
-             *     dispatch of a commit no branch or tag of the repository names), and
-             *     at least one of its Steps declares `secrets:`: those Steps get none of
-             *     them. Omitted when false.
+             * @description The Run is treated as code from a fork (a fork's pull request, or a
+             *     run started at a commit rather than a branch or tag), and at least one
+             *     of its Steps declares `secrets:`: those Steps get none of the secrets
+             *     they declare. Omitted when false.
              */
             secrets_withheld?: boolean;
             /**
@@ -14096,7 +14096,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at; the body says which. No run is created */
+            /** @description the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`. No run is created */
             409: {
                 headers: {
                     [name: string]: unknown;

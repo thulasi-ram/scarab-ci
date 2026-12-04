@@ -61,6 +61,9 @@ test_and_coverage:
   # Two tests in crates/ read docs pages (include_str!).
   - "ui/scarab-docs-ui/src/content/docs/usage/pipeline-syntax.mdx"
   - "ui/scarab-docs-ui/src/content/docs/usage/pushing-to-ecr.mdx"
+  # The Run dialog's dispatch bodies, which dispatch_contract.rs posts
+  # (include_str!).
+  - "ui/scarab-web-ui/src/fixtures/dispatch-requests.json"
   - "scripts/coverage_ratchet.py"
   - "docs/audits/coverage-baseline.toml"
 

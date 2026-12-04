@@ -1042,8 +1042,9 @@ impl Executor for SecretInjectingExecutor {
         let keys: Vec<String> = spec.secrets.iter().map(|s| s.name.clone()).collect();
         // The Run page shows the same fact (`secrets_withheld`); the log says
         // it where an operator reads launches (git-bug b60d54e: a manual run
-        // got no secrets and nothing said so).
-        if ctx.locked_out {
+        // got no secrets and nothing said so), once per Step: at its first
+        // try, not again at each retry.
+        if ctx.locked_out && step.attempts.len() <= 1 {
             tracing::warn!(
                 run = %step.run.0,
                 step = %step.step.0,

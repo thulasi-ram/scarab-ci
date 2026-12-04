@@ -926,20 +926,24 @@ export default function RunDetail() {
     void gateActs.run(step, async () => {
       try {
         await rejectGate(id(), step, reason.trim());
-        setGateNotes({ ...gateNotes(), [step]: "rejected" });
-        // The form closes once the run is read again, so its button shows the
-        // request running until then.
-        try {
-          setLive(true);
-          await refresh();
-          if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
-        } finally {
-          setRejectFor(null);
-          setRejectReason("");
-        }
       } catch (e) {
         // The server's own words; the reason form stays open to fix and retry.
         setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "reject failed" });
+        return;
+      }
+      setGateNotes({ ...gateNotes(), [step]: "rejected" });
+      // The form closes once the run is read again, so its button shows the
+      // request running until then. The gate is rejected whether or not that
+      // read works: a failed read leaves the note, and the poll reads again.
+      try {
+        setLive(true);
+        await refresh();
+      } catch {
+        // The poll below reads the run again.
+      } finally {
+        if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
+        setRejectFor(null);
+        setRejectReason("");
       }
     });
   }
@@ -1467,9 +1471,10 @@ export default function RunDetail() {
               <p class="rp-notice rd-withheld" role="status">
                 <Icon icon="key-round" size={13} />
                 <span>
-                  Secrets withheld: this run is treated as code from a fork, so its steps get no secrets.
-                  A run of a fork's pull request, or of a commit no branch or tag points at, is treated
-                  this way. To give a run its secrets, start it from a branch or tag of this repository.
+                  Secrets withheld: this run is treated as code from a fork, so steps that declare
+                  secrets get none of them. A fork's pull request, or a run started at a commit rather
+                  than a branch or tag, is treated this way. To give a run its secrets, start it from a
+                  branch or tag of this repository.
                 </span>
               </p>
             </Show>

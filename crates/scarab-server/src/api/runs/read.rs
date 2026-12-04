@@ -80,10 +80,10 @@ pub struct RunStatusResponse {
     /// where no frame can be minted (no sign-in).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_frames: Vec<crate::plugin::frame::PluginFrameDto>,
-    /// The Run is treated as code from a fork (a fork pull request, or a
-    /// dispatch of a commit no branch or tag of the repository names), and
-    /// at least one of its Steps declares `secrets:`: those Steps get none of
-    /// them. Omitted when false.
+    /// The Run is treated as code from a fork (a fork's pull request, or a
+    /// run started at a commit rather than a branch or tag), and at least one
+    /// of its Steps declares `secrets:`: those Steps get none of the secrets
+    /// they declare. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_withheld: bool,
 }

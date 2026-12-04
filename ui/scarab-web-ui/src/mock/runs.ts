@@ -99,8 +99,11 @@ export function mockDispatch(raw: string): Response {
   const moved = knobs.__scarabMockDispatchMoved;
   if (moved && body.sha && body.sha !== moved && !FULL_SHA.test(body.ref ?? "")) {
     const name = (body.ref ?? "").replace(/^refs\/(heads|tags)\//, "");
-    return new Response(
-      `\`${name}\` moved to ${moved.slice(0, 7)} since the form was read at ${body.sha.slice(0, 7)}; read the form again`,
+    return json(
+      {
+        code: "dispatch_ref_moved",
+        message: `\`${name}\` moved to ${moved.slice(0, 7)} since the form was read at ${body.sha.slice(0, 7)}; read the form again`,
+      },
       { status: 409 },
     );
   }

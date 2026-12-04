@@ -8014,7 +8014,7 @@
             "description": "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created"
           },
           "409": {
-            "description": "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at; the body says which. No run is created"
+            "description": "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`. No run is created"
           }
         },
         "security": [
@@ -17775,7 +17775,7 @@
           },
           "secrets_withheld": {
             "type": "boolean",
-            "description": "The Run is treated as code from a fork (a fork pull request, or a\ndispatch of a commit no branch or tag of the repository names), and\nat least one of its Steps declares `secrets:`: those Steps get none of\nthem. Omitted when false."
+            "description": "The Run is treated as code from a fork (a fork's pull request, or a\nrun started at a commit rather than a branch or tag), and at least one\nof its Steps declares `secrets:`: those Steps get none of the secrets\nthey declare. Omitted when false."
           },
           "snapshot_retention": {
             "$ref": "#/components/schemas/SnapshotRetentionDto",

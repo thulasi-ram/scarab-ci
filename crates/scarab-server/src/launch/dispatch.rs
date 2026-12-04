@@ -73,6 +73,14 @@ pub enum DispatchError {
         now: String,
         read: String,
     },
+    /// `ref` names a commit (a short or full SHA, as typed) and `sha` names
+    /// another: a malformed request, not a ref that moved.
+    #[error(
+        "`ref` is commit {} but `sha` is {}: pass the same commit, or a branch or tag as `ref`",
+        short(.now),
+        short(.read)
+    )]
+    ShaMismatch { now: String, read: String },
     /// A target Environment requires a reason for human dispatches (ADR-0057 §3)
     /// and none was supplied — the same admission guardrail a `require_reason`
     /// environment applies, fail-closed. Surfaces the violation to the dispatcher.
@@ -135,7 +143,13 @@ impl From<DispatchError> for ApiError {
             // the actionable text, not a malformed request.
             // The ref moved since the caller read the form: a conflict with
             // the repository's state now, not a malformed request.
-            moved @ DispatchError::RefMoved { .. } => ApiError::Conflict(moved.to_string()),
+            // Coded, so a client that read a form can offer to read it again
+            // for this 409 and for no other.
+            moved @ DispatchError::RefMoved { .. } => ApiError::Coded {
+                status: axum::http::StatusCode::CONFLICT,
+                code: DISPATCH_REF_MOVED,
+                message: moved.to_string(),
+            },
             refused @ (DispatchError::UnknownEnvironment { .. }
             | DispatchError::NotEligible { .. }
             | DispatchError::PolicyDenied { .. }
@@ -167,11 +181,28 @@ fn ref_not_allowed(sym: &str) -> String {
     let mut text = format!("ref `{sym}` is not allowed to deploy to this environment");
     if !sym.starts_with("refs/") {
         text.push_str(
-            ": a commit matches no branch or tag pattern, so dispatch the branch or tag \
-             instead",
+            ": a commit matches no branch or tag pattern, and a run started at a commit \
+             rather than a branch or tag is treated as code from a fork; dispatch the \
+             branch or tag instead",
         );
     }
     text
+}
+
+/// The `code` of the 409 a dispatch answers when its ref moved since the
+/// caller read the form ([`DispatchError::RefMoved`]).
+pub const DISPATCH_REF_MOVED: &str = "dispatch_ref_moved";
+
+/// The commit `typed` resolves to, as a dispatch of it would pin
+/// ([`resolve_dispatch_ref`]). The run form (the pipeline catalog and one
+/// pipeline's interface) reads at this commit, so the form and a dispatch
+/// of the same ref always agree, `refs/heads/<name>` included.
+pub(crate) async fn resolve_ref_commit(
+    forge: &dyn scarab_forge::ForgePort,
+    repo: &scarab_forge::RepoRef,
+    typed: &str,
+) -> Result<String, DispatchError> {
+    Ok(resolve_dispatch_ref(forge, repo, typed).await?.sha)
 }
 
 /// A commit SHA's first 7 characters, as the forge and the UI show it.
@@ -490,10 +521,19 @@ pub async fn dispatch_run_via(
         )));
     }
     if let Some(read) = read_at.filter(|read| *read != sha) {
-        return Err(DispatchError::RefMoved {
-            name: ref_display_name(&sym).to_string(),
-            now: sha,
-            read: read.to_string(),
+        // A branch, tag or other `refs/` ref can move; a commit cannot, so
+        // a commit `ref` (a short SHA) other than `sha` is a mistake.
+        return Err(if sym.starts_with("refs/") {
+            DispatchError::RefMoved {
+                name: ref_display_name(&sym).to_string(),
+                now: sha,
+                read: read.to_string(),
+            }
+        } else {
+            DispatchError::ShaMismatch {
+                now: sha,
+                read: read.to_string(),
+            }
         });
     }
     let dispatched_sha = sha.clone();

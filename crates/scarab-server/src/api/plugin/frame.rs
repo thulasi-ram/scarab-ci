@@ -97,12 +97,12 @@ fn unavailable(why: UiPageUnavailable, installation: &PluginInstallation) -> Api
         UiPageUnavailable::NoPage => ApiError::NotFoundWith(format!(
             "plugin installation `{name}` shows no page at that place"
         )),
-        UiPageUnavailable::Killed => ApiError::Ceremony {
+        UiPageUnavailable::Killed => ApiError::Coded {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "plugin_killed",
             message: format!("plugin installation `{name}` is killed"),
         },
-        UiPageUnavailable::Held => ApiError::Ceremony {
+        UiPageUnavailable::Held => ApiError::Coded {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "plugin_held",
             message: format!("plugin installation `{name}` is held by the plugin runtime"),
@@ -271,7 +271,7 @@ pub(crate) async fn mint_plugin_frame(
         .await
         .map_err(plugin_store_api_error)?
     else {
-        return Err(ApiError::Ceremony {
+        return Err(ApiError::Coded {
             status: StatusCode::TOO_MANY_REQUESTS,
             code: "plugin_frame_sessions_full",
             message: format!(

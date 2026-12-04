@@ -28,6 +28,30 @@ describe("the Run dialog's dispatch body", () => {
   });
 });
 
+// The fixture's shapes are the ones the dialog's callers produce.
+describe("the fixture's refs come from what the launcher and a run name", () => {
+  const at = (name: string) => contract.cases.find((c) => c.name === name)!.at;
+  const listed = [
+    { name: "main", kind: "branch", short_sha: "1234567" },
+    { name: "v1.0.0", kind: "tag", short_sha: "1234567" },
+  ];
+  it("from the launcher's ref field", () => {
+    expect(formRefTyped("main", listed)).toEqual(at("branch"));
+    expect(formRefTyped("v1.0.0", listed)).toEqual(at("tag"));
+    expect(formRefTyped(contract.sha, listed)).toEqual(at("commit"));
+    expect(formRefTyped("HEAD", listed)).toEqual(at("head"));
+    // The ref list could not be read.
+    expect(formRefTyped("main", [])).toEqual(at("bare-branch"));
+    expect(formRefTyped(contract.sha.slice(0, 7), listed)).toEqual(at("short-sha"));
+    expect(formRefTyped("refs/pull/7/head", listed)).toEqual(at("pull-request"));
+  });
+  it("from a run, for a new run with its inputs", () => {
+    expect(formRefOfRun({ branch: "main", sha: contract.sha })).toEqual(at("branch"));
+    expect(formRefOfRun({ branch: "refs/tags/v1.0.0", sha: contract.sha })).toEqual(at("tag"));
+    expect(formRefOfRun({ branch: contract.sha, sha: contract.sha })).toEqual(at("commit"));
+  });
+});
+
 describe("where the launcher's form was read", () => {
   const listed = [
     { name: "main", kind: "branch", short_sha: "1234567" },

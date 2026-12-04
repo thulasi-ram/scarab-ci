@@ -24,13 +24,17 @@ release.yml uses that version's section as the GitHub Release text. See
   ends, the button shows a spinner and its label in the "-ing" form ("Enabling…", "Saving…"), keeps
   its width, and is disabled, so a second click sends nothing. On the org page, Enable runs per
   repository and its result shows in the repository's row.
-- **The Run page says when a run's steps get no secrets.** A run treated as code from a fork (a
-  fork's pull request, or a run started at a commit no branch or tag points at) starts its steps
-  without the secrets they declare. The Run page now says so, and so does each such step; the
-  server logs a warning with the run and the step at each launch. `GET /v1/runs/{id}` has
-  `secrets_withheld` on the run and on each such step.
+- **The Run page says when a run's steps get none of the secrets they declare.** A run treated as
+  code from a fork (a fork's pull request, or a run started at a commit rather than a branch or
+  tag) starts the steps that declare `secrets:` without them. The Run page now says so, and so
+  does each such step; the server logs a warning with the run and the step at the step's first
+  try. `GET /v1/runs/{id}` has `secrets_withheld` on the run and on each such step.
 - **A dispatch of a commit that an Environment refuses says what to do.** The refusal adds that a
-  commit matches no branch or tag pattern, so dispatch the branch or tag instead.
+  commit matches no branch or tag pattern and that a run started at a commit is treated as code
+  from a fork, so dispatch the branch or tag instead.
+- **The run form reads the commit a dispatch runs.** The pipeline list and a pipeline's inputs
+  resolve a ref as a dispatch does, so `HEAD` reads the default branch's commit and
+  `refs/heads/<name>` reads the branch.
 
 ### Bug Fixes
 
@@ -39,8 +43,9 @@ release.yml uses that version's section as the GitHub Release text. See
   that allows only `main` refused the run, and a run it let through was treated as code from a
   fork: its steps got none of their secrets and an OIDC subject of `env/none`. The dialog now
   sends the branch or tag, plus the commit as `sha`. The dispatch API takes the optional `sha`
-  and answers 409 when the ref no longer points at it, and the dialog then offers to read the form
-  again. "New run with these inputs" on a run started from the web UI before this fix still sends
+  and answers 409 with the code `dispatch_ref_moved` when the ref no longer points at it, and the
+  dialog then offers to read the form again. A commit `ref`, full or short, with another `sha` is
+  a 400. "New run with these inputs" on a run started from the web UI before this fix still sends
   that run's commit; start it from the launcher and pick the branch instead.
 
 ## [0.13.1] - 2026-12-04

@@ -69,7 +69,7 @@ fn sha() -> String {
     contract()["sha"].as_str().unwrap().to_string()
 }
 
-/// The fixture's body for a form read at a `name` (`branch`, `tag`, `commit`).
+/// The fixture's body for the case called `name` (`branch`, `tag`, …).
 fn body(name: &str) -> Value {
     contract()["cases"]
         .as_array()
@@ -80,17 +80,31 @@ fn body(name: &str) -> Value {
         .clone()
 }
 
-/// The repository: `main` and the tag `v1.0.0` both point at the fixture's
-/// commit, which the forge also resolves as itself.
+/// The repository: `main` (its default branch), the tag `v1.0.0` and pull
+/// request 7, from another repository, all point at the fixture's commit,
+/// which the forge also resolves from itself and from its short form.
 fn forge() -> FakeForge {
     let sha = sha();
-    FakeForge::new()
+    let forge = FakeForge::new()
         .with_file(".scarab/deploy.yaml", DEPLOY_YAML)
         .with_commit("refs/heads/main", sha.clone())
         .with_commit("refs/tags/v1.0.0", sha.clone())
         .with_commit(sha.clone(), sha.clone())
+        .with_commit(&sha[..7], sha.clone())
+        .with_commit("refs/pull/7/head", sha.clone())
         .with_branch("main", sha.clone())
-        .with_tag("v1.0.0", sha)
+        .with_tag("v1.0.0", sha.clone());
+    forge.set_default_branch("main");
+    // Pull request 7 comes from another repository: its head is fork code.
+    forge.set_pr_origin(
+        7,
+        scarab_forge::PullRequestOrigin {
+            head_sha: sha,
+            head_branch: "patch-1".into(),
+            same_repository: false,
+        },
+    );
+    forge
 }
 
 /// `prod`'s baseline: the refs `allowed_refs` lists (any ref when empty).
@@ -295,15 +309,6 @@ fn run_id(text: &str) -> String {
         .to_string()
 }
 
-/// The dialog's three bodies against `prod`, which allows only `main`:
-/// - a form read at `main` is admitted, is the repository's own code, and
-///   its Step gets its declared secret and the `prod` OIDC subject;
-/// - a form read at a tag is refused by `allowed_refs`, naming the tag;
-/// - a form read at a commit is refused, and the refusal says a commit
-///   matches no branch or tag pattern.
-///
-/// Kills: the dialog sending the commit as the ref for a branch (refused,
-/// then fork code); `sha` breaking the branch's own-code check.
 /// Runs `$scenario` on Postgres and on InMemoryDb, with `prod` allowing
 /// `$allowed_refs`.
 macro_rules! both {
@@ -323,61 +328,109 @@ macro_rules! both {
     };
 }
 
+/// What the server does with one of the dialog's bodies.
+enum Expect {
+    /// 201: the Run records `git_ref`, is the repository's own code, and its
+    /// Step gets its declared secret and the `prod` OIDC subject.
+    Admitted { git_ref: &'static str },
+    /// 400 with this text, and no Run.
+    Refused(String),
+}
+
+/// The refusal for a ref `prod`'s `allowed_refs` (main only) does not admit.
+fn not_allowed(sym: &str) -> String {
+    format!("ref `{sym}` is not allowed to deploy to this environment")
+}
+
+/// [`not_allowed`] for a commit, with the hint to dispatch a branch or tag.
+fn commit_not_allowed() -> String {
+    format!(
+        "{}: a commit matches no branch or tag pattern, and a run started at a commit rather \
+         than a branch or tag is treated as code from a fork; dispatch the branch or tag \
+         instead",
+        not_allowed(&sha())
+    )
+}
+
+/// Every body in the fixture against `prod`, which allows only `main`. A
+/// fixture case this test has no expectation for fails it, so a new shape
+/// of request from the dialog gets a server expectation too.
+///
+/// Kills: the dialog sending the commit as the ref for a branch (refused,
+/// then fork code); `sha` breaking the branch's own-code check; `HEAD` or a
+/// bare branch name not recorded as `refs/heads/main`.
 async fn the_run_dialogs_requests_against_an_environment_that_allows_main(s: Server) {
-    let (status, text) = s.dispatch(&body("branch")).await;
-    assert_eq!(status, StatusCode::CREATED, "{text}");
-    let run = run_id(&text);
-    let ctx =
-        s.db.run_deploy_context(&RunId(run.clone()))
-            .await
-            .unwrap()
-            .expect("prod governs the Run");
-    assert_eq!(ctx.git_ref, "refs/heads/main");
-    assert!(!ctx.locked_out, "main at its own commit is not fork code");
-    let (launched, claims) = s.launch_ship(&run).await;
+    let mut admitted = 0;
+    for case in contract()["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let expect = match name {
+            "branch" | "head" | "bare-branch" => Expect::Admitted {
+                git_ref: "refs/heads/main",
+            },
+            "tag" => Expect::Refused(not_allowed("refs/tags/v1.0.0")),
+            "pull-request" => Expect::Refused(not_allowed("refs/pull/7/head")),
+            // A short SHA is recorded as the commit it names.
+            "commit" | "short-sha" => Expect::Refused(commit_not_allowed()),
+            other => panic!("no expectation for the fixture's `{other}` case"),
+        };
+        let (status, text) = s.dispatch(&case["body"]).await;
+        match expect {
+            Expect::Refused(message) => {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+                assert_eq!(text, message, "{name}");
+            }
+            Expect::Admitted { git_ref } => {
+                assert_eq!(status, StatusCode::CREATED, "{name}: {text}");
+                admitted += 1;
+                let run = run_id(&text);
+                let ctx =
+                    s.db.run_deploy_context(&RunId(run.clone()))
+                        .await
+                        .unwrap()
+                        .expect("prod governs the Run");
+                assert_eq!(ctx.git_ref, git_ref, "{name}");
+                assert!(
+                    !ctx.locked_out,
+                    "{name}: main at its own commit is not fork code"
+                );
+                let (launched, claims) = s.launch_ship(&run).await;
+                assert_eq!(
+                    launched.resolved_secrets.0,
+                    vec![("DEPLOY_TOKEN".to_string(), b"s3cr3t".to_vec())],
+                    "{name}"
+                );
+                assert_eq!(
+                    claims["sub"],
+                    format!("scarab:org/acme/repo/web/env/prod/ref/{git_ref}"),
+                    "{name}"
+                );
+                assert_eq!(claims["sha"], sha().as_str(), "{name}");
+                let detail = s.run_detail(&run).await;
+                assert!(detail.get("secrets_withheld").is_none(), "{detail}");
+            }
+        }
+    }
     assert_eq!(
-        launched.resolved_secrets.0,
-        vec![("DEPLOY_TOKEN".to_string(), b"s3cr3t".to_vec())]
+        s.runs().await,
+        admitted,
+        "a refused dispatch creates no Run"
     );
-    assert_eq!(
-        claims["sub"],
-        "scarab:org/acme/repo/web/env/prod/ref/refs/heads/main"
-    );
-    assert_eq!(claims["sha"], sha().as_str());
-    let detail = s.run_detail(&run).await;
-    assert!(detail.get("secrets_withheld").is_none(), "{detail}");
 
-    // "Read the form again" reads the interface at the ref the dispatch
-    // names, which the server resolves as it resolves the dispatch.
-    let (status, text) = s
-        .send(
-            "GET",
-            "/v1/repos/acme/web/pipelines/deploy/interface?ref=refs/heads/main",
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let form: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(form["sha"], sha().as_str());
-
-    let (status, text) = s.dispatch(&body("tag")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-    assert_eq!(
-        text,
-        "ref `refs/tags/v1.0.0` is not allowed to deploy to this environment"
-    );
-
-    let (status, text) = s.dispatch(&body("commit")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-    assert_eq!(
-        text,
-        format!(
-            "ref `{}` is not allowed to deploy to this environment: a commit matches no \
-             branch or tag pattern, so dispatch the branch or tag instead",
-            sha()
-        )
-    );
-    assert_eq!(s.runs().await, 1, "a refused dispatch creates no Run");
+    // The form reads at the commit a dispatch of the same ref pins (both
+    // resolve the ref with `resolve_ref_commit`): the catalog and the
+    // interface, at `refs/heads/main` as "Read the form again" reads it, and
+    // at `main` as the launcher reads it.
+    for r#ref in ["refs/heads/main", "main", "HEAD"] {
+        for uri in [
+            format!("/v1/repos/acme/web/pipelines/deploy/interface?ref={ref}"),
+            format!("/v1/repos/acme/web/pipelines?ref={ref}"),
+        ] {
+            let (status, text) = s.send("GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+            let form: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(form["sha"], sha().as_str(), "{uri}");
+        }
+    }
 }
 both!(
     the_run_dialogs_requests_against_an_environment_that_allows_main,
@@ -394,18 +447,22 @@ async fn a_branch_that_moved_since_the_form_was_read_is_a_409() {
     stale["sha"] = json!(OTHER);
     let (status, text) = s.dispatch(&stale).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    let refusal: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
-        text,
-        format!(
-            "`main` moved to {} since the form was read at abcdef0; read the form again",
-            &sha()[..7]
-        )
+        refusal,
+        json!({
+            "code": "dispatch_ref_moved",
+            "message": format!(
+                "`main` moved to {} since the form was read at abcdef0; read the form again",
+                &sha()[..7]
+            ),
+        })
     );
     assert_eq!(s.runs().await, 0);
 }
 
-/// A `sha` that is not a full lowercase commit SHA, or a commit `ref` with
-/// another `sha`, is a malformed request: 400, and no Run.
+/// A `sha` that is not a full lowercase commit SHA, or a commit `ref` (full
+/// or short) with another `sha`, is a malformed request: 400, and no Run.
 #[tokio::test]
 async fn a_malformed_sha_is_a_400() {
     let s = in_memory(&[]).await;
@@ -421,42 +478,62 @@ async fn a_malformed_sha_is_a_400() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
         assert!(text.contains("40 lowercase hex"), "{text}");
     }
-    let mut req = body("commit");
-    req["sha"] = json!(OTHER);
-    let (status, text) = s.dispatch(&req).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-    assert!(text.contains("pass the same commit"), "{text}");
+    // A commit, full or short, does not move: another `sha` is a mistake,
+    // named as one.
+    for case in ["commit", "short-sha"] {
+        let mut req = body(case);
+        req["sha"] = json!(OTHER);
+        let (status, text) = s.dispatch(&req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {text}");
+        assert_eq!(
+            text,
+            format!(
+                "`ref` is commit {} but `sha` is abcdef0: pass the same commit, or a branch or \
+                 tag as `ref`",
+                &sha()[..7]
+            ),
+            "{case}"
+        );
+    }
     assert_eq!(s.runs().await, 0);
 }
 
-/// A dispatch of a commit is fork code (ADR-0086 §9), so `ship` gets none of
-/// the secrets it declares. The Run detail says so for the Run and for
-/// `ship`, and not for `build`, which declares none. Kills: a lockout the
-/// Run page does not show.
+/// A dispatch of a commit, of a short SHA or of another repository's pull
+/// request is fork code (ADR-0086 §9), so `ship` gets none of the secrets it
+/// declares and the `env/none` subject. The Run detail says so for the Run
+/// and for `ship`, and not for `build`, which declares none. Kills: a
+/// lockout the Run page does not show.
 async fn a_run_locked_out_of_its_secrets_says_so_in_the_run_detail(s: Server) {
-    let (status, text) = s.dispatch(&body("commit")).await;
-    assert_eq!(status, StatusCode::CREATED, "{text}");
-    let run = run_id(&text);
-    let detail = s.run_detail(&run).await;
-    assert_eq!(detail["secrets_withheld"], true, "{detail}");
-    let step = |id: &str| {
-        detail["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["id"] == id)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(step("ship")["secrets_withheld"], true);
-    assert!(step("build").get("secrets_withheld").is_none());
+    for (name, git_ref) in [
+        ("commit", sha()),
+        ("short-sha", sha()),
+        ("pull-request", "refs/pull/7/head".to_string()),
+    ] {
+        let (status, text) = s.dispatch(&body(name)).await;
+        assert_eq!(status, StatusCode::CREATED, "{name}: {text}");
+        let run = run_id(&text);
+        let detail = s.run_detail(&run).await;
+        assert_eq!(detail["secrets_withheld"], true, "{name}: {detail}");
+        let step = |id: &str| {
+            detail["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(step("ship")["secrets_withheld"], true, "{name}");
+        assert!(step("build").get("secrets_withheld").is_none(), "{name}");
 
-    let (launched, claims) = s.launch_ship(&run).await;
-    assert!(launched.resolved_secrets.0.is_empty());
-    assert_eq!(
-        claims["sub"],
-        format!("scarab:org/acme/repo/web/env/none/ref/{}", sha())
-    );
+        let (launched, claims) = s.launch_ship(&run).await;
+        assert!(launched.resolved_secrets.0.is_empty(), "{name}");
+        assert_eq!(
+            claims["sub"],
+            format!("scarab:org/acme/repo/web/env/none/ref/{git_ref}"),
+            "{name}"
+        );
+    }
 }
 both!(
     a_run_locked_out_of_its_secrets_says_so_in_the_run_detail,

@@ -13,7 +13,7 @@ use crate::base::error::ApiError;
 use crate::launch::admission::{
     installed_libraries, prefetch_libs_and_compile, CompileErrorResponse,
 };
-use crate::launch::dispatch::{read_named_pipeline, DispatchError};
+use crate::launch::dispatch::{read_named_pipeline, resolve_ref_commit, DispatchError};
 use crate::launch::origin::{bare_pipeline_name, is_pipeline_file, CONFIG_DIR};
 use crate::state::AppState;
 
@@ -153,12 +153,9 @@ pub(crate) async fn list_pipelines(
         name: repo,
     };
 
-    // Resolve the ref to a concrete commit; the catalog reflects exactly it.
-    let sha = forge
-        .latest_commit(&repo, &q.r#ref)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?
-        .sha;
+    // Resolve the ref to a concrete commit as a dispatch of it would; the
+    // catalog reflects exactly it.
+    let sha = resolve_ref_commit(forge.as_ref(), &repo, &q.r#ref).await?;
 
     // Enumerate the pipeline files. An absent `.scarab/` (a forge API miss) is an
     // empty catalog, not an error — the same tolerance webhook discovery has.
@@ -347,11 +344,9 @@ pub(crate) async fn pipeline_interface(
     // (the same shape dispatch uses: not-found → 404, compile/forge → 400).
     let mut resolved: Option<String> = None;
     let interface = async {
-        let sha = forge
-            .latest_commit(&repo, &q.r#ref)
-            .await
-            .map_err(DispatchError::Forge)?
-            .sha;
+        // The commit a dispatch of the same ref pins, so the form and the
+        // run read the same config.
+        let sha = resolve_ref_commit(forge, &repo, &q.r#ref).await?;
         resolved = Some(sha.clone());
         let (_, yaml) = read_named_pipeline(forge, &repo, &sha, &name).await?;
         let installed =

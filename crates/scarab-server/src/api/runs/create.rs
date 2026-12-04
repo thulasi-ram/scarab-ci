@@ -452,7 +452,7 @@ async fn refuse_unreachable_repo(st: &AppState, owner: &str, name: &str) -> Resu
     responses(
         (status = 201, description = "Run created", body = CreateRunResponse),
         (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"),
-        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at; the body says which. No run is created"),
+        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`. No run is created"),
         (status = 403, description = "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created")
     )
 )]
@@ -469,7 +469,7 @@ pub(crate) async fn dispatch(
     let caller = authorize_scoped_caller(&st, &headers, Action::Write, Some(&scope)).await?;
     let principal = caller.principal.clone();
     refuse_nul_reason(req.reason.as_deref())?;
-    refuse_mismatched_sha(&req.r#ref, req.sha.as_deref())?;
+    refuse_malformed_sha(req.sha.as_deref())?;
     refuse_unreachable_repo(&st, &org, &repo).await?;
 
     // Dispatch rides the read-at-ref machinery, so a forge must be wired.
@@ -511,27 +511,16 @@ pub(crate) async fn dispatch(
     ))
 }
 
-/// Refuse a dispatch `sha` that is not a full commit SHA (40 lowercase hex
-/// characters), and a `ref` that is itself a commit SHA other than `sha`:
-/// either is a malformed request, not a ref that moved.
-fn refuse_mismatched_sha(r#ref: &str, sha: Option<&str>) -> Result<(), ApiError> {
-    let Some(sha) = sha else {
-        return Ok(());
-    };
+/// Refuse a dispatch `sha` that is not a full commit SHA: 40 lowercase hex
+/// characters. A commit `ref` other than `sha` is refused once the ref is
+/// resolved ([`DispatchError::ShaMismatch`](crate::DispatchError)).
+fn refuse_malformed_sha(sha: Option<&str>) -> Result<(), ApiError> {
     let full_sha =
         |s: &str| s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if !full_sha(sha) {
-        return Err(ApiError::BadRequest(
+    match sha {
+        Some(sha) if !full_sha(sha) => Err(ApiError::BadRequest(
             "`sha` must be a full commit SHA: 40 lowercase hex characters".into(),
-        ));
+        )),
+        _ => Ok(()),
     }
-    let r#ref = r#ref.trim();
-    if full_sha(r#ref) && r#ref != sha {
-        return Err(ApiError::BadRequest(format!(
-            "`ref` is commit {} but `sha` is {}: pass the same commit, or a branch or tag as `ref`",
-            &r#ref[..7],
-            &sha[..7]
-        )));
-    }
-    Ok(())
 }

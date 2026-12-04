@@ -302,7 +302,7 @@ async fn check_authorization(
     let (store, _) = enabled(st)?;
     let caller = crate::auth::authenticate(st, headers, Action::Write).await?;
     if !caller.is_browser_session() || caller.plugin_installation.is_some() {
-        return Err(ApiError::Ceremony {
+        return Err(ApiError::Coded {
             status: StatusCode::FORBIDDEN,
             code: "browser_session_required",
             message: "only a person signed in in a browser can connect an app".into(),

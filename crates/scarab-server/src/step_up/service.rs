@@ -786,7 +786,7 @@ impl StepUpService {
         // clone records its own evidence (`passkey.clone_suspected` on
         // detection, a refusal naming the passkey on each later use); a store
         // failure is not the caller's doing.
-        if let Err(ApiError::Ceremony { code, .. }) = &verified {
+        if let Err(ApiError::Coded { code, .. }) = &verified {
             if *code != "clone_suspected" {
                 self.record_ceremony_refusal(actor, code, None, now).await;
             }
