@@ -28,7 +28,9 @@ release.yml uses that version's section as the GitHub Release text. See
   to a plugin with `ui`. Migration 0121 runs on start and adds the frame sessions table. Its
   revert (`rollback/0121_revert.sql`) refuses while any installation, or any entry of an
   installation's version history, has a `ui` list: uninstall those plugins first, which deletes
-  their history.
+  their history. Migration 0122 adds the table of link slot base URLs; its revert
+  (`rollback/0122_revert.sql`) refuses the same way while any manifest has `links`. Run it before
+  0121's.
 
 ### Features
 
@@ -36,7 +38,9 @@ release.yml uses that version's section as the GitHub Release text. See
   shows them in a sandboxed frame below the step it releases a gate for (`step_panel`) or below
   the step graph (`run_panel`), and only on Runs that use it. The frame gets a short-lived token
   for the plugin's data calls and cannot act as the viewer or read Scarab. Installing one asks an
-  org admin, as any plugin does. See
+  org admin, as any plugin does. The page opens links only through the link slots its manifest
+  declares (`links`): it names a slot and a path, and an org admin sets each slot's base URL on the
+  plugin's settings page. See
   [Plugin UI (framed)](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/).
 - **Count plugin frame requests per viewer behind a proxy.** Set `scarab.clientIpHeader`
   (`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, such as

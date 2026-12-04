@@ -9,8 +9,9 @@ draws a bordered space labelled `<installation> · plugin` and loads your page i
 iframe inside it. Your page runs its own script and reads its own backend. It cannot act as the
 person looking at it, read Scarab's API, or change the page around it.
 
-This page is for plugin authors. It covers the manifest entry, the two routes your page is served
-through, the messages your page and the Run page exchange, and the rules the page runs under.
+This page is for plugin authors. It covers the manifest entry, the links your page may open, the
+two routes your page is served through, the messages your page and the Run page exchange, and the
+rules the page runs under.
 
 ## Declare it in the manifest
 
@@ -36,6 +37,41 @@ A manifest has at most 8 entries and at most one per point. An admin sees each e
 review the install or an upgrade, with the line "Adds UI below the panel of its gate steps. It runs
 sandboxed: it cannot act as you or read Scarab." An upgrade that adds or changes an entry is
 listed as wider, as a new capability is.
+
+## Declare the links your page opens
+
+Your page cannot open a URL of its choosing. It names a link slot and a path, and the Run page
+opens the path under the base URL an org admin set for that slot. Declare the slots in `links`, a
+map from slot name to what the link opens:
+
+```json
+{
+  "plugin": "argo-rollouts",
+  "capabilities": ["use_connection", "resolve_gates", "contribute_ui"],
+  "connections": [{ "name": "argocd", "auth_schemes": ["bearer"] }],
+  "ui": [{ "point": "step_panel", "entry": "step.html", "height": 300 }],
+  "links": {
+    "dashboard": { "description": "The Application in Argo CD", "prefill_from_connection": "argocd" }
+  }
+}
+```
+
+| Field | What it is |
+|---|---|
+| the key | The slot name your page sends: a DNS-1123 label (lowercase letters, digits and `-`, at most 63). |
+| `description` | What the link opens, as the admin reads it: one line of 1-200 characters. |
+| `prefill_from_connection` | Optional. One of your connection slots. When the link slot is not set, the form that sets it starts from that connection's base URL. Nothing is set from it until the admin saves. |
+
+`links` needs `contribute_ui`, and a manifest has at most 8 slots. The install review lists each
+slot with its description. Adding, changing or removing a slot is not a wider upgrade: a slot
+opens nothing until an admin sets it. An upgrade that removes a slot clears its base URL.
+
+An org admin sets each slot on the plugin's page under Settings > Plugins > Links, or with
+`PUT /v1/orgs/{org}/plugins/{name}/links/{slot}` and `{"base_url": "https://argocd.example.com"}`.
+The base URL follows the rules of a connection's: `http` or `https`, a host, an optional port and
+path prefix, no user, password, query or fragment; a trailing `/` is dropped. Once it is set,
+everyone who views a Run with your page can open links under it. Setting or clearing a slot needs
+no passkey: the link opens in the viewer's browser, and your plugin never calls it.
 
 ## Where it shows
 
@@ -157,7 +193,7 @@ ignores a message of another version or of a type it does not know.
 | your page | `{type: "scarab:ready", v: 1}` | Send it first, when your script starts. |
 | Run page | `{type: "scarab:context", v: 1, context}` | Sent on `ready`, on load, and again whenever something in it changes. |
 | your page | `{type: "scarab:resize", v: 1, height}` | Sets the frame's height, held to the point's range. The Run page scrolls, the frame does not. |
-| your page | `{type: "scarab:open-link", v: 1, url}` | Opens `url` in a new tab, without an opener or referrer, only if its origin is exactly the origin of one of your connections' base URLs. Anything else is ignored. |
+| your page | `{type: "scarab:open-link", v: 1, link, path}` | Opens `path` under the base URL of link slot `link` in a new tab, without an opener or referrer (rules below). A slot that is not set, or that you did not declare, is ignored. |
 | your page | `{type: "scarab:token-refused", v: 1}` | Send it when a data call gets 401 with `code` `plugin_frame_session`. The Run page mints a new token at once and sends a new `scarab:context`; after that, at most once every 10 seconds per frame. |
 
 The context:
@@ -169,9 +205,12 @@ The context:
   "step": { "id": "live", "status": "pending", "gate_state": "open" },
   "theme": { "mode": "dark", "palette": "emerald", "tokens": { "--emerald": "#2ea77f", "--emerald-surface": "#14261d" } },
   "token": "…",
-  "token_expires_at": 1796360879968
+  "token_expires_at": 1796360879968,
+  "links": ["dashboard"]
 }
 ```
+
+`links` names the link slots an admin set, never their URLs. Show a link only for a slot in it.
 
 A `run_panel` context has `gates: [{id, status, gate_state}]` instead of `step`. The Run page
 sends a new context when the theme or palette changes, when a gate's state changes, and a minute
@@ -193,6 +232,23 @@ parent.postMessage({ type: "scarab:ready", v: 1 }, "*");
 
 The Run page posts to your frame with target origin `*`, because your page's origin is opaque.
 Check `ev.source === parent` before you act on a message.
+
+To open a link:
+
+```js
+parent.postMessage({ type: "scarab:open-link", v: 1, link: "dashboard", path: "/applications/payments?view=tree" }, "*");
+```
+
+The Run page opens `<base URL><path>`, here
+`https://argocd.example.com/applications/payments?view=tree`, and ignores the message unless:
+
+- `path` is a string of at most 2048 characters that starts with one `/` (not `//`);
+- `path` holds no control character, no whitespace and no `\`;
+- the URL it builds is `http` or `https`, on the base URL's origin, with no user or password, and
+  under the base URL's path. A `..`, `%2e%2e` or anything else that would leave the path prefix
+  is ignored.
+
+A query and a fragment in `path` are kept.
 
 ## What your page runs under
 
@@ -226,7 +282,7 @@ Your page can:
 - run script, in an opaque origin;
 - fetch only under its own `<base>`;
 - show what your backend returns;
-- ask the Run page to open a link to one of your connection hosts;
+- ask the Run page to open a path under a link slot an admin set;
 - learn the context it is sent, and when someone looks at it.
 
 Your page cannot:
