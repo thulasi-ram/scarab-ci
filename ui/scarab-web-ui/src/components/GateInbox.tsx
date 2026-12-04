@@ -23,7 +23,7 @@ import {
   FAILED_WINDOW_TEXT,
   arrivedKeys,
   gateKindLabel,
-  gateWaitSegments,
+  gateWaitParts,
   groupWaitingByRun,
   listedGateKey,
   failedOutcomeSegments,
@@ -112,68 +112,90 @@ function AllClear(props: { class?: string }) {
   );
 }
 
-/** One Run of the inbox: its line, and its waiting gates under it. */
+/** A row's first two lines: the repository and the Run's number, then the
+ *  pipeline. Every line of a row starts at one left edge. */
+function RunLines(props: { run: ListedGateRunLike }) {
+  return (
+    <>
+      <div class="gi-repo">
+        <span class="repo-org">{props.run.org} /</span> {props.run.project}
+        <Show when={props.run.run_number != null}>
+          <span class="gi-num">#{props.run.run_number}</span>
+        </Show>
+      </div>
+      <Show when={props.run.pipeline}>
+        <div class="gi-pipe">{props.run.pipeline}</div>
+      </Show>
+    </>
+  );
+}
+
+/** One Run of the inbox, a line per item: repository and number, pipeline,
+ *  headline, then one line per waiting gate. Age and Review at the right. */
 function RunRow(props: { group: InboxRun<GateWait>; arrived: boolean }) {
   const nav = useNavigate();
   const r = () => props.group.run;
   const shown = () => props.group.gates.slice(0, GATES_PER_RUN);
   const rest = () => props.group.gates.length - shown().length;
+  // The step name says which gate, so it shows only when there are two or more.
+  const several = () => props.group.gates.length > 1;
   return (
     <div class="inbox-row" classList={{ "gi-arrived": props.arrived }} onClick={() => nav(runHref(r()))}>
-      <Pill tone="ok" class="inbox-verb">
-        approve
-      </Pill>
-      <span class="inbox-what">
-        <span class="inbox-msg gi-msg">
-          <span class="repo">
-            {r().org}/{r().project}
-          </span>
-          <Show when={r().run_number != null}>
-            <span class="num">#{r().run_number}</span>
-          </Show>
-          <Show when={r().pipeline}>
-            <span class="sep">·</span>
-            <span class="pipe">{r().pipeline}</span>
-          </Show>
-          <Show when={r().run_title}>
-            <span class="sep">{r().pipeline ? "/" : "·"}</span>
-            {r().run_title}
-          </Show>
-        </span>
-        <span class="gi-gates">
+      <div class="gi-main">
+        <RunLines run={r()} />
+        <Show when={r().run_title}>
+          {(title) => (
+            <div class="gi-title" title={title()}>
+              {title()}
+            </div>
+          )}
+        </Show>
+        <div class="gi-gates">
           <For each={shown()}>
             {(g) => (
-              <span class="gi-gate">
-                <KindChip kind={g.kind} />
-                <span class="gi-step">{g.step}</span>
-                <span class="what">
-                  <Segments segs={gateWaitSegments(g)} />
-                </span>
-              </span>
+              <>
+                <div class="gi-gate">
+                  <KindChip kind={g.kind} />
+                  <Show when={several()}>
+                    <span class="gi-step">{g.step}</span>
+                  </Show>
+                  <For each={gateWaitParts(g)}>
+                    {(part) => (
+                      <span class="gi-what">
+                        <Segments segs={part} />
+                      </span>
+                    )}
+                  </For>
+                </div>
+                <Show when={g.gate_note?.note}>{(note) => <div class="gi-note">{note()}</div>}</Show>
+              </>
             )}
           </For>
           <Show when={rest() > 0}>
-            <span class="gi-gate">and {plural(rest(), "more gate", "more gates")}</span>
+            <div class="gi-gate">and {plural(rest(), "more gate", "more gates")}</div>
           </Show>
+        </div>
+      </div>
+      <div class="gi-side">
+        <span class="inbox-age" title={`waiting since ${absTime(props.group.since)}`}>
+          {relTime(props.group.since)}
         </span>
-      </span>
-      <span class="inbox-age" title={`waiting since ${absTime(props.group.since)}`}>
-        {relTime(props.group.since)}
-      </span>
-      <button
-        class="btn btn-sm btn-primary"
-        onClick={(e) => {
-          e.stopPropagation();
-          nav(runHref(r()));
-        }}
-      >
-        Review
-      </button>
+        <button
+          class="btn btn-sm btn-ghost"
+          onClick={(e) => {
+            e.stopPropagation();
+            nav(runHref(r()));
+          }}
+        >
+          Review
+        </button>
+      </div>
     </div>
   );
 }
 
-/** A failed gate, compact: what, where, its outcome (and who), why. */
+/** A failed gate, in a Run row's order: repository and number, pipeline,
+ *  then the gate and its outcome on one line, then why. */
 function FailedRow(props: { row: GateFailure; arrived: boolean }) {
   const nav = useNavigate();
   const [open, setOpen] = createSignal(false);
@@ -185,43 +207,39 @@ function FailedRow(props: { row: GateFailure; arrived: boolean }) {
       classList={{ "gi-rj-agent": !!r().via, "gi-arrived": props.arrived }}
       onClick={() => nav(runHref(r()))}
     >
-      <div class="gi-rj-l1">
-        <KindChip kind={r().kind} />
-        <span class="gi-step">{r().step}</span>
+      <div class="gi-main">
+        <RunLines run={r()} />
+        <div class="gi-gates">
+          <div class="gi-gate">
+            <KindChip kind={r().kind} />
+            <span class="gi-step">{r().step}</span>
+            <span class="gi-what gi-rj-by">
+              <Show when={r().via}>
+                <Pill tone="warn">agent</Pill>{" "}
+              </Show>
+              <Segments segs={failedOutcomeSegments(r())} />
+            </span>
+          </div>
+        </div>
+        <div class="gi-rj-reason" classList={{ open: open() }}>
+          <span class="txt">{reason()}</span>
+          <Show when={reason().length > LONG_REASON}>
+            {" "}
+            <button
+              class="gi-reason-more"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(!open());
+              }}
+            >
+              {open() ? "less" : "more"}
+            </button>
+          </Show>
+        </div>
       </div>
-      <span class="gi-rj-age" title={absTime(r().failed_at)}>
+      <span class="inbox-age" title={absTime(r().failed_at)}>
         {relTime(r().failed_at)}
       </span>
-      <div class="gi-rj-run">
-        {r().org}/{r().project}
-        <Show when={r().run_number != null}>
-          <span class="num">#{r().run_number}</span>
-        </Show>
-        <Show when={r().pipeline}>
-          <span class="sep">·</span>
-          <span class="pipe">{r().pipeline}</span>
-        </Show>
-      </div>
-      <div class="gi-rj-by">
-        <Show when={r().via}>
-          <Pill tone="warn">agent</Pill>
-        </Show>
-        <Segments segs={failedOutcomeSegments(r())} />
-      </div>
-      <div class="gi-rj-reason" classList={{ open: open() }}>
-        <span class="txt">{reason()}</span>
-        <Show when={reason().length > LONG_REASON}>
-          <button
-            class="gi-reason-more"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(!open());
-            }}
-          >
-            {open() ? "less" : "more"}
-          </button>
-        </Show>
-      </div>
     </div>
   );
 }
@@ -391,7 +409,6 @@ export default function GateInbox() {
             <For each={[0, 1]}>
               {() => (
                 <div class="gi-skel">
-                  <i class="gi-skel-verb" />
                   <span class="col">
                     <i style={{ width: "58%" }} />
                     <i style={{ width: "34%" }} />

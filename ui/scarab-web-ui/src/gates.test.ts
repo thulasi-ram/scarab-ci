@@ -18,7 +18,7 @@ import {
   arrivedKeys,
   delegation,
   gateKindLabel,
-  gateWaitSegments,
+  gateWaitParts,
   groupWaitingByRun,
   listedGateKey,
   failedOutcomeSegments,
@@ -357,7 +357,7 @@ describe("Environment approval gates", () => {
 
 // --- git-bug ffedf7e: the dashboard's gate lists -----------------------------
 
-const wait = (o: Partial<Parameters<typeof gateWaitSegments>[0]> = {}) => ({
+const wait = (o: Partial<Parameters<typeof gateWaitParts>[0]> = {}) => ({
   run_id: "r1",
   org: "acme",
   project: "web",
@@ -368,7 +368,7 @@ const wait = (o: Partial<Parameters<typeof gateWaitSegments>[0]> = {}) => ({
   approvals: { given: 0, needed: 1 },
   ...o,
 });
-const waitText = (o: Parameters<typeof wait>[0]) => segmentsText(gateWaitSegments(wait(o)));
+const waitText = (o: Parameters<typeof wait>[0]) => gateWaitParts(wait(o)).map(segmentsText);
 
 describe("waiting gates", () => {
   it("groups the gates by Run, a Run in the place of its newest gate, aged by its oldest", () => {
@@ -383,20 +383,23 @@ describe("waiting gates", () => {
     ]);
   });
 
-  it("says what each kind waits for", () => {
+  it("says what each kind waits for, item by item", () => {
     const approvals = { given: 1, needed: 2 };
-    expect(waitText({ kind: "environment_approval", environment: "production", approvals })).toBe(
-      "production · 1 of 2 approvals",
+    expect(waitText({ kind: "environment_approval", environment: "production", approvals })).toEqual([
+      "production",
+      "1 of 2 approvals",
+    ]);
+    expect(waitText({ kind: "environment_approval", approvals })).toEqual([
+      "its Environment's approvers",
+      "1 of 2 approvals",
+    ]);
+    expect(waitText({ kind: "fork_approval", fork_author: "octo" })).toEqual(["pull request from a fork by octo"]);
+    // The plugin's note is its own line under the gate, not part of this text.
+    expect(waitText({ kind: "plugin", plugin: { name: "license-check" }, gate_note: { note: "3 of 9 checked" } })).toEqual(
+      ["waiting for license-check"],
     );
-    expect(waitText({ kind: "environment_approval", approvals })).toBe(
-      "its Environment's approvers · 1 of 2 approvals",
-    );
-    expect(waitText({ kind: "fork_approval", fork_author: "octo" })).toBe("pull request from a fork by octo");
-    expect(waitText({ kind: "plugin", plugin: { name: "license-check" }, gate_note: { note: "3 of 9 checked" } })).toBe(
-      "waiting for license-check · 3 of 9 checked",
-    );
-    expect(waitText({ kind: "timer" })).toBe("waiting for its timer");
-    expect(waitText({ kind: "manual" })).toBe("waiting for a decision");
+    expect(waitText({ kind: "timer" })).toEqual(["waiting for its timer"]);
+    expect(waitText({ kind: "manual" })).toEqual(["waiting for a decision"]);
   });
 
   it("gives a chip only to the kinds it knows", () => {

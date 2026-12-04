@@ -418,33 +418,30 @@ function approvalsText(a: WaitingGateRowLike["approvals"]): string {
   return `${a.given} of ${a.needed} ${a.needed === 1 ? "approval" : "approvals"}`;
 }
 
-/** What a waiting gate waits for, the text after its step. */
-export function gateWaitSegments(g: WaitingGateRowLike): Segment[] {
+/** What a waiting gate waits for, the text after its kind and step, as
+ *  separate items: a line that wraps breaks between them, so it never starts
+ *  with a separator. A plugin's note is not here; it has its own line. */
+export function gateWaitParts(g: WaitingGateRowLike): Segment[][] {
   switch (g.kind) {
-    case "environment_approval": {
-      const env: Segment[] = g.environment
-        ? [{ text: g.environment, role: "val" }]
-        : [{ text: "its Environment's approvers" }];
-      return [...env, { text: ` · ${approvalsText(g.approvals)}` }];
-    }
-    case "fork_approval":
-      return g.fork_author
-        ? [{ text: "pull request from a fork by " }, { text: g.fork_author, role: "val" }]
-        : [{ text: "pull request from a fork" }];
-    case "plugin": {
-      const out: Segment[] = [
-        { text: "waiting for " },
-        g.plugin ? { text: g.plugin.name, role: "val" } : { text: "its plugin" },
+    case "environment_approval":
+      return [
+        g.environment ? [{ text: g.environment, role: "val" }] : [{ text: "its Environment's approvers" }],
+        [{ text: approvalsText(g.approvals) }],
       ];
-      return g.gate_note?.note ? [...out, { text: ` · ${g.gate_note.note}` }] : out;
-    }
+    case "fork_approval":
+      return [
+        g.fork_author
+          ? [{ text: "pull request from a fork by " }, { text: g.fork_author, role: "val" }]
+          : [{ text: "pull request from a fork" }],
+      ];
+    case "plugin":
+      return [[{ text: "waiting for " }, g.plugin ? { text: g.plugin.name, role: "val" } : { text: "its plugin" }]];
     case "timer":
-      return [{ text: "waiting for its timer" }];
+      return [[{ text: "waiting for its timer" }]];
     case "external":
-      return [{ text: "waiting for an external release" }];
-    default: {
-      return [{ text: "waiting for a decision" }];
-    }
+      return [[{ text: "waiting for an external release" }]];
+    default:
+      return [[{ text: "waiting for a decision" }]];
   }
 }
 
