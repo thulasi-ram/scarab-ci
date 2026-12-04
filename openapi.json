@@ -7533,7 +7533,7 @@
     "/v1/plugin-frames/{installation_id}/{path}": {
       "get": {
         "tags": [
-          "api::plugin::frame"
+          "Plugins"
         ],
         "summary": "A plugin's framed page: its static files, and its data calls with a frame session's token",
         "operationId": "plugin_frame",
@@ -7597,7 +7597,7 @@
       },
       "options": {
         "tags": [
-          "api::plugin::frame"
+          "Plugins"
         ],
         "summary": "The CORS preflight of a plugin frame's data call",
         "operationId": "plugin_frame_preflight",
@@ -9120,7 +9120,7 @@
     "/v1/runs/{id}/plugin-frames": {
       "post": {
         "tags": [
-          "Runs"
+          "Plugins"
         ],
         "summary": "Mint a session for a plugin's page on a Run page (web UI only)",
         "operationId": "mint_plugin_frame",

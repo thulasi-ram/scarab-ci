@@ -168,6 +168,7 @@ fn tag_for_path(path: &str) -> Option<&'static str> {
     } else if path.contains("/plugins")
         || path.contains("/plugin-fetch")
         || path.contains("/plugin-installations")
+        || path.contains("/plugin-frames")
         || path == "/v1/orgs/{org}/gates"
     {
         "Plugins"
