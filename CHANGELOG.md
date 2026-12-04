@@ -18,6 +18,18 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Finish the upgrade before you install a plugin with a page.** An older server cannot read an
+  installation whose manifest has a `ui` list: during a rolling upgrade, an old replica's reads of
+  that org's plugins fail with a store error, and so do its checks of the gates that plugin
+  releases. The chart's default `strategy: Recreate` stops
+  every old replica first; with `RollingUpdate`, finish the rollout before you install or upgrade
+  to a plugin with `ui`. Migration 0121 runs on start and adds the frame sessions table. Its
+  revert (`rollback/0121_revert.sql`) refuses while any installation, or any entry of an
+  installation's version history, has a `ui` list: uninstall those plugins first, which deletes
+  their history.
+
 ## [0.12.0] - 2026-12-04
 
 ### Breaking changes

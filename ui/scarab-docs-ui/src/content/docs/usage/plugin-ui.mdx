@@ -28,7 +28,7 @@ the other is refused.
 | Field | What it is |
 |---|---|
 | `point` | Where the page shows: `step_panel` or `run_panel` (below). |
-| `entry` | The page to load, relative to your `/ui/` directory: 1-128 characters, segments of `a-z 0-9 . _ -`, no `..`, no leading `/`, ending in `.html`. |
+| `entry` | The page to load, relative to your `/ui/` directory: 1-128 characters, segments of `a-z 0-9 . _ -`, no `..`, no leading `/`, ending in `.html`. It must not be under `api/`, which is the data route. |
 | `height` | The first height in CSS pixels, before your page reports its own. It must be in the point's range. |
 | `tier` | `framed`, the default and only value. |
 
@@ -44,13 +44,21 @@ listed as wider, as a new capability is.
 | `step_panel` | below the pane of a selected step that is one of your gates (its releaser is `plugin:<installation>`) | 80-1200 px |
 | `run_panel` | below the step graph of a Run that has at least one of your gates; one frame per installation | 48-480 px |
 
-A frame shows only while the installation is enabled. When an admin turns it off or uninstalls
-it, the space stays and says so.
+A frame shows only while the installation is enabled and the plugin runtime runs it. When an
+admin turns it off or uninstalls it, or the runtime holds it (its probe failed), the space stays
+and says which. A viewer who is not signed in sees "Sign in to see this panel". A server with no
+sign-in (`SCARAB_DEV_INSECURE`) lists no frames at all, since none could be minted.
 
 ## How your page is served
 
 Your plugin serves its files under `/ui/` on the port its endpoint uses. Scarab forwards two
 routes to it. Neither forwards the viewer's cookie or `Authorization` header to you.
+
+The first path segment decides the route. `api` exactly is the data route; anything else is a
+file. A first segment that is not `api` but could be read as it (`Api`, `API`, `api.`, `api%20`,
+`_api`, `api;x`) is refused with 400 and never reaches you, so your server cannot take a file
+request, which carries no token, for a data call. A path that decodes two ways (`%2e%2e`, `%2F`)
+is refused the same way.
 
 **Files: `GET /v1/plugin-frames/<installation id>/<path>`**, forwarded to your `/ui/<path>`.
 This route carries no credential and sends you no context: the files are the same for every
@@ -59,9 +67,14 @@ static file.
 
 - Allowed types: `text/html`, `text/css`, `text/javascript` or `application/javascript`,
   `application/json`, `image/svg+xml`, `image/png`, `font/woff2`.
-- A body of at most 4 MiB. Answer 200, 304 or 4xx; a 3xx, a 5xx or another type reaches the
-  browser as 502.
-- Scarab keeps your `content-type` and `etag` and drops your other headers.
+- A body of at most 4 MiB. Answer 200, 304 or 4xx; a 3xx or a 5xx reaches the browser as 502, and
+  so does a 200 of another type.
+- A 4xx is passed on. Its body goes as it is when its type is allowed; any other body is replaced
+  by the line `the plugin answered <status>` as `text/plain`, so a stack trace or an internal host
+  name in an error page does not reach the browser.
+- Scarab keeps your `content-type` and `etag` and drops your other headers. A file answer carries
+  `Cache-Control: no-cache`: the browser keeps it and asks again with `If-None-Match`, which
+  Scarab passes on, so answer 304 when the `etag` still matches.
 - A request for a top-level document (`Sec-Fetch-Dest: document`) is refused: the page loads only
   inside the frame.
 
@@ -72,11 +85,19 @@ static file.
 const res = await fetch("api/data", { headers: { Authorization: `Bearer ${token}` } });
 ```
 
-The token is the only credential, and it works only for your installation. Scarab checks on each
-call that the token is live, that the viewer is still signed in and can still read the Run, and
-that the installation is enabled. A token lasts at most 8 hours and stops answering after 10
-minutes without a call. A call with a token that no longer answers gets 401: wait for the next
-`scarab:context`, which carries a new one. Answer JSON only.
+The token is the only credential, and it works only for your installation. Scarab checks that
+the token is live, that the viewer is still signed in and can still read the Run, and that the
+installation is enabled and not held. Each server replica keeps the result of these checks, and
+the context below, for up to 5 seconds per token, so a logout, a lost role or a turned-off plugin
+takes effect within 5 seconds. A token lasts at most 8 hours from its mint, used or not, and stops
+answering after 10 minutes without a call.
+
+A call with a token that no longer answers gets 401. Send `{type: "scarab:token-refused", v: 1}`
+to the Run page (below): it mints a new token at once and sends it in a new `scarab:context`.
+
+Answer JSON only. A 2xx or 4xx JSON answer is passed on as it is; a 4xx with another body is
+replaced by the line `the plugin answered <status>`, as on the files route. Data answers carry
+`Cache-Control: no-store`.
 
 Scarab adds the header `x-scarab-frame-context` to each data call: base64url of this JSON.
 
@@ -93,10 +114,32 @@ Scarab adds the header `x-scarab-frame-context` to each data call: base64url of 
 }
 ```
 
-- `gate.state` is `open`, `passed`, `failed`, `expired` or `not_reached`.
-- `gate.inputs` appear only once the gate is reached, never before.
-- A `run_panel` context has `gates` instead of `step` and `gate`: one entry
-  `{step, attempt, state, resolved_at, inputs?}` for each of your gates in the Run.
+`gate.state` is where the gate's current wait stands. It is the same value the Run detail
+(`GET /v1/runs/{id}`) shows as the step's `gate_state`:
+
+| `state` | Meaning |
+|---|---|
+| `not_reached` | No wait is open: a step it needs has not finished, or a Retry or Rerun re-armed the gate and its new wait has not opened. |
+| `open` | The wait is open. Your plugin can release or fail it. |
+| `passed` | Released. |
+| `failed` | Rejected by a person, or failed by your plugin. |
+| `expired` | Failed because its `gate_expires_after` deadline passed. |
+| `cancelled` | The Run was cancelled before the wait resolved. |
+| `skipped` | A step it needs failed, so the gate does not run in this Run. |
+
+Treat any state but `open` as ended. More states may be added; a state your page does not know is
+not `open`.
+
+- `attempt` and `gate.resolved_at` (Unix ms) belong to the current wait. Both are `null` before
+  it is reached; `resolved_at` is `null` while it is open.
+- `gate.inputs` appear only once the current wait is reached, never before, and are those it
+  was reached with.
+- The header is at most 8 KiB. When the gates' inputs would make it larger, Scarab leaves
+  `inputs` out and sets `"inputs_omitted": true` in that gate's `gate` object, next to `state`.
+  The key is absent otherwise. Read the inputs from your own backend then.
+- A `run_panel` context has `gates` instead of `step`, `attempt` and `gate`: one entry
+  `{step, attempt, gate: {state, resolved_at, inputs?, inputs_omitted?}}` for each of your gates in
+  the Run.
 
 Read the gate's inputs from this header, not from the page: the header comes from Scarab, the
 page's messages come from the browser.
@@ -112,6 +155,7 @@ ignores a message of another version or of a type it does not know.
 | Run page | `{type: "scarab:context", v: 1, context}` | Sent on `ready`, on load, and again whenever something in it changes. |
 | your page | `{type: "scarab:resize", v: 1, height}` | Sets the frame's height, held to the point's range. The Run page scrolls, the frame does not. |
 | your page | `{type: "scarab:open-link", v: 1, url}` | Opens `url` in a new tab, without an opener or referrer, only if its origin is exactly the origin of one of your connections' base URLs. Anything else is ignored. |
+| your page | `{type: "scarab:token-refused", v: 1}` | Send it when a data call gets 401. The Run page mints a new token at once and sends a new `scarab:context`; after that, at most once every 10 seconds per frame. |
 
 The context:
 
@@ -155,7 +199,7 @@ The iframe has `sandbox="allow-scripts"` and nothing more, `referrerpolicy="no-r
 ```
 Content-Security-Policy: sandbox allow-scripts; default-src 'none';
   script-src <base>; style-src <base> 'unsafe-inline'; img-src <base> data:;
-  font-src <base>; connect-src <base>; frame-ancestors 'self';
+  font-src <base>; connect-src <base>; frame-ancestors <ui origin>;
   base-uri 'none'; form-action 'none'
 Access-Control-Allow-Origin: *
 Referrer-Policy: no-referrer
@@ -164,7 +208,11 @@ Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   clipboard-read=(), clipboard-write=(), display-capture=(), fullscreen=()
 ```
 
-`<base>` is `<frame origin>/v1/plugin-frames/<installation id>/`. The data route answers its
+`<base>` is `<frame origin>/v1/plugin-frames/<installation id>/`, and `<ui origin>` is the origin
+of the Scarab UI (`SCARAB_UI_URL`, default `SCARAB_PUBLIC_URL`), so only the Run page can frame
+your page. The frame origin is `SCARAB_PLUGIN_FRAME_ORIGIN`, default `<ui origin>`. Both
+come from the server's configuration, never from a request's `Host` header, and the server refuses
+to start when either is not an `http` or `https` URL with a host. The data route answers its
 preflight with `Access-Control-Allow-Origin: *` and `Access-Control-Allow-Headers: authorization`,
 and never allows credentials. Load scripts, styles, images and
 fonts from your own files; inline `<script>` does not run, inline styles do. The Scarab UI's own
@@ -187,6 +235,31 @@ Your page cannot:
 - submit a form;
 - use the camera, microphone, location, clipboard, payment or fullscreen.
 
+## Limits and refusals
+
+Each server replica counts the requests to the frame routes per minute and at once:
+
+| Counted per | Files | Data calls |
+|---|---|---|
+| client address | 600 a minute, 32 at once | 600 a minute, 32 at once |
+| installation | 1200 a minute, 32 at once | 1200 a minute, 32 at once |
+| frame session (token) | | 120 a minute, 8 at once |
+
+A request over a limit gets 429 with `Retry-After: 10` and the code `plugin_frame_rate_limited`;
+it never reaches your plugin. The client address is the address the connection to Scarab comes
+from. Behind a load balancer or ingress that is the proxy's address, so every viewer shares one
+address count. Scarab does not read `X-Forwarded-For`.
+
+A viewer's sign-in holds at most 256 live frame sessions. A mint past that gets 429 with the code
+`plugin_frame_sessions_full`; a session stops counting 10 minutes after its last use.
+
+A refusal on the frame routes is JSON `{code, message}`. It names no installation and no
+installation state, since anyone can call these routes: an installation that is turned off or
+held gets 503, one that does not exist or shows no page gets 404, and both carry
+`{"code": "plugin_frame_unavailable", "message": "no plugin page is served here now"}`. The Run
+page learns why from the mint, which answers a signed-in viewer of the Run with
+`plugin_killed` or `plugin_held`.
+
 ## Known limits
 
 - WebRTC and DNS prefetch can still carry data out of the viewer's browser; a CSP does not cover
@@ -195,5 +268,6 @@ Your page cannot:
 - An upgraded plugin shows its new page on Runs made before the upgrade.
 - After a gate resolves, your page shows what your plugin returns. To show the state at
   resolution, keep a snapshot in the plugin.
-- If your page never sends `scarab:ready`, the Run page shows "Could not load the plugin's page"
-  in its space after 10 seconds.
+- If your page does not send `scarab:ready` within 15 seconds of the mint, the Run page shows
+  "Could not load the plugin's page" in its space, with a button to try again. When the reason is
+  that the plugin was turned off, is held, or the viewer signed out, it shows that instead.
