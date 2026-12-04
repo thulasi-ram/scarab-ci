@@ -17,6 +17,8 @@ import {
   goneState,
   linkBase,
   linkTarget,
+  LINK_OPEN_EVERY_MS,
+  mayOpenLink,
   mintRefusal,
   parseFrameMessage,
   refusedRemintDelay,
@@ -162,7 +164,32 @@ describe("a link a frame asks to open", () => {
       expect(u.origin).toBe("https://argocd.example.com");
       expect(u.username).toBe("");
     }
-    expect(linkTarget(root, ":pw@evil.example/")).toBeNull();
+  });
+
+  it("is ignored when the path before its query holds an encoded separator, dot or percent, or a `;`", () => {
+    for (const path of [
+      "/a%2fb",
+      "/a%2Fb",
+      "/a%5cb",
+      "/a%5Cb",
+      "/%2e%2e/x",
+      "/%2E./x",
+      "/a%252e%252e/x",
+      "/a%25",
+      "/a;b",
+      "/..;/x",
+      "/x;jsessionid=1",
+    ]) {
+      expect(linkTarget(root, path), path).toBeNull();
+      expect(linkTarget(prefixed, path), path).toBeNull();
+    }
+    // In the query or the fragment they are kept.
+    expect(linkTarget(prefixed, "/apps?name=a%2Fb;c%2e#x%25")).toBe(
+      "https://argocd.example.com/argo/apps?name=a%2Fb;c%2e#x%25",
+    );
+    expect(linkTarget(root, "/apps#a;b%2f")).toBe("https://argocd.example.com/apps#a;b%2f");
+    // A percent-encoded character of another kind is kept.
+    expect(linkTarget(prefixed, "/applications/a%20b")).toBe("https://argocd.example.com/argo/applications/a%20b");
   });
 
   it("is never opened under a base URL that is not http(s)", () => {
@@ -170,6 +197,18 @@ describe("a link a frame asks to open", () => {
     expect(linkTarget("data:text/html,x", "/x")).toBeNull();
     expect(linkTarget("not a url", "/x")).toBeNull();
     expect(linkTarget("https://user:pw@argocd.example.com", "/x")).toBeNull();
+  });
+
+  it("is never opened under a base URL with a `?` or `#`, even an empty one", () => {
+    for (const base of [
+      "https://argocd.example.com?",
+      "https://argocd.example.com#",
+      "https://argocd.example.com/argo?",
+      "https://argocd.example.com/argo/#",
+      "https://argocd.example.com/?x=1",
+    ]) {
+      expect(linkTarget(base, "/x"), base).toBeNull();
+    }
   });
 
   it("names a bound slot; an unknown slot, or a name of an object's own machinery, gets nothing", () => {
@@ -180,6 +219,30 @@ describe("a link a frame asks to open", () => {
     }
     expect(linkBase(null, "dashboard")).toBeNull();
     expect(linkBase(undefined, "dashboard")).toBeNull();
+  });
+});
+
+describe("whether a frame's link opens", () => {
+  const ok = { ready: true, activation: true, focused: true, lastOpenAt: null, now: 10_000 };
+
+  it("opens right after a click in a ready frame", () => {
+    expect(mayOpenLink(ok)).toBe(true);
+  });
+
+  it("is ignored before the frame is ready, without a click, or when another element has focus", () => {
+    expect(mayOpenLink({ ...ok, ready: false })).toBe(false);
+    expect(mayOpenLink({ ...ok, activation: false })).toBe(false);
+    expect(mayOpenLink({ ...ok, focused: false })).toBe(false);
+  });
+
+  it("relies on focus alone where the browser reports no user activation", () => {
+    expect(mayOpenLink({ ...ok, activation: undefined })).toBe(true);
+    expect(mayOpenLink({ ...ok, activation: undefined, focused: false })).toBe(false);
+  });
+
+  it("opens at most one link a second per frame", () => {
+    expect(mayOpenLink({ ...ok, lastOpenAt: 10_000 - LINK_OPEN_EVERY_MS + 1 })).toBe(false);
+    expect(mayOpenLink({ ...ok, lastOpenAt: 10_000 - LINK_OPEN_EVERY_MS })).toBe(true);
   });
 });
 

@@ -111,11 +111,17 @@ test("a hostile plugin page cannot reach Scarab, leave its frame, or open what i
   // another bridge version is ignored.
   await expect(iframe).toHaveCSS("height", "1200px");
 
-  // Only the path under its bound link slot was opened, without an opener
-  // or referrer; a whole URL, unbound slots, paths that leave the base URL
-  // and an unversioned message were ignored.
+  // The link it asked for at load, with no click in the frame, opened
+  // nothing.
+  const opened = () => page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened);
+  expect(await opened()).toEqual([]);
+  // On a click in the frame, only the path under its bound link slot was
+  // opened, without an opener or referrer; a whole URL, unbound slots,
+  // paths that leave the base URL, an unversioned message and a second
+  // link in the same second were ignored.
+  await page.frameLocator(".pspace iframe").getByRole("button", { name: "Open links" }).click();
   await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened))
+    .poll(opened)
     .toEqual([["https://argocd.acme.example/applications/allowed", "_blank", "noopener,noreferrer"]]);
 
   // Give the frame's last try (navigating itself off the frame route) time

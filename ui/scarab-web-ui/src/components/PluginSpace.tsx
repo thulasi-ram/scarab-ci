@@ -20,6 +20,7 @@ import {
   frameKey,
   linkBase,
   linkTarget,
+  mayOpenLink,
   mintRefusal,
   refusedRemintDelay,
   remintDelay,
@@ -95,6 +96,8 @@ export default function PluginSpace(props: {
   // The session the load timeout's mint got back: "Try again" loads the page
   // with it instead of minting another.
   let spare: MintPluginFrameResponse | null = null;
+  // When this frame last opened a link.
+  let linkOpenedAt: number | null = null;
 
   const down = () => gone() ?? refused();
 
@@ -289,10 +292,23 @@ export default function PluginSpace(props: {
       const h = clampHeight(props.frame.point, m.height);
       if (h != null) setHeight(h);
     } else if (m.type === "scarab:open-link") {
-      // Only a slot an admin bound opens, and only under its base URL.
+      // Only right after a click in this frame, at most once a second, only
+      // a slot an admin bound, and only under its base URL.
+      const now = Date.now();
+      const may = mayOpenLink({
+        ready: phase() === "ready",
+        // Absent in an older browser: focus alone decides there.
+        activation: (navigator.userActivation as UserActivation | undefined)?.isActive,
+        focused: iframe != null && document.activeElement === iframe,
+        lastOpenAt: linkOpenedAt,
+        now,
+      });
+      if (!may) return;
       const base = linkBase(session()?.links, m.link);
       const target = base == null ? null : linkTarget(base, m.path);
-      if (target) window.open(target, "_blank", "noopener,noreferrer");
+      if (!target) return;
+      linkOpenedAt = now;
+      window.open(target, "_blank", "noopener,noreferrer");
     } else if (m.type === "scarab:token-refused") {
       onTokenRefused();
     }

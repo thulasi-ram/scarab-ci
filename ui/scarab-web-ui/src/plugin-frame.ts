@@ -101,15 +101,22 @@ export function linkBase(links: Readonly<Record<string, string>> | null | undefi
 /** The URL to open for a frame's `scarab:open-link` with `path` under
  *  `base` (a bound slot's base URL), or `null` when the page must ignore
  *  it. `path` is at most 2048 characters, starts with one `/`, and holds no
- *  control character, whitespace or `\`; it may carry a query and a
- *  fragment. The URL is `base` + `path`, and it must stay on the base's
- *  origin, carry no user or password, and stay under the base's path: a
- *  `..`, encoded or not, cannot walk out of it. */
+ *  control character, whitespace or `\`; before its query or fragment it
+ *  holds no `;` and no encoded `/`, `\`, `.` or `%` (`%2f`, `%5c`, `%2e`,
+ *  `%25`, any case), which a server behind the base URL could decode into
+ *  a path outside it. It may carry a query and a fragment. A `base` with a
+ *  `?` or `#` anywhere, even an empty one, opens nothing. The URL is `base`
+ *  + `path`, and it must stay on the base's origin, carry no user or
+ *  password, and stay under the base's path: a `..` cannot walk out of
+ *  it. */
 export function linkTarget(base: string, path: string): string | null {
   if (path.length > MAX_LINK_PATH_CHARS || !path.startsWith("/") || path.startsWith("//")) return null;
   // Control characters (tab and newline among them, which a URL parser
   // drops), any whitespace and `\` (which it reads as `/`).
   if (/[\u0000-\u001f\u007f\\]|\s/u.test(path)) return null;
+  const pathPart = path.split(/[?#]/, 1)[0]!;
+  if (/;|%2f|%5c|%2e|%25/i.test(pathPart)) return null;
+  if (/[?#]/.test(base)) return null;
   const root = base.replace(/\/+$/, "");
   let b: URL;
   let u: URL;
@@ -120,11 +127,33 @@ export function linkTarget(base: string, path: string): string | null {
     return null;
   }
   if (b.protocol !== "https:" && b.protocol !== "http:") return null;
-  if (b.username || b.password || b.search || b.hash) return null;
+  if (b.username || b.password) return null;
   if (u.protocol !== b.protocol || u.origin !== b.origin) return null;
   if (u.username || u.password) return null;
   const under = b.pathname === "/" ? `${b.origin}/` : `${b.href}/`;
   return u.href.startsWith(under) ? u.href : null;
+}
+
+/** The shortest time, in milliseconds, between two links one frame opens. */
+export const LINK_OPEN_EVERY_MS = 1_000;
+
+/** May a frame's `scarab:open-link` open a tab now? Only when its page said
+ *  it is ready, the viewer just clicked in this frame (the browser's
+ *  transient user activation, when it reports one, and the frame holding
+ *  focus), and the frame opened no link in the last second. `activation`
+ *  is `navigator.userActivation?.isActive`: `undefined` where the browser
+ *  has no such API, and then focus alone decides. `lastOpenAt` is when
+ *  this frame last opened a link (`null`: never). A message that fails is
+ *  ignored. */
+export function mayOpenLink(s: {
+  ready: boolean;
+  activation: boolean | undefined;
+  focused: boolean;
+  lastOpenAt: number | null;
+  now: number;
+}): boolean {
+  if (!s.ready || !s.focused || s.activation === false) return false;
+  return s.lastOpenAt == null || s.now - s.lastOpenAt >= LINK_OPEN_EVERY_MS;
 }
 
 /** The theme tokens the page sends a frame: every custom property

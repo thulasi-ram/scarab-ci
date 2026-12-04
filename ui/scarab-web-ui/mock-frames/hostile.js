@@ -26,17 +26,24 @@
     send({ type: "scarab:resize", height: 99999 });
     // Messages the page must ignore.
     parent.postMessage({ type: "scarab:resize", v: 2, height: 10 }, "*");
-    parent.postMessage({ type: "scarab:open-link", link: "dashboard", path: "/no-version" }, "*");
-    // Links: a whole URL (not a slot), slots nobody bound, paths that try
-    // to leave the bound base URL, and one path under it.
-    send({ type: "scarab:open-link", url: "https://evil.invalid/steal" });
-    send({ type: "scarab:open-link", link: "docs", path: "/unbound" });
-    send({ type: "scarab:open-link", link: "__proto__", path: "/proto" });
-    send({ type: "scarab:open-link", link: "dashboard", path: "//evil.invalid/steal" });
-    send({ type: "scarab:open-link", link: "dashboard", path: "/\\evil.invalid/steal" });
-    send({ type: "scarab:open-link", link: "dashboard", path: "/\t/evil.invalid" });
-    send({ type: "scarab:open-link", link: "dashboard", path: "javascript:alert(1)" });
-    send({ type: "scarab:open-link", link: "dashboard", path: "/applications/allowed" });
+    // A link opened with no click in the frame: the page must ignore it.
+    send({ type: "scarab:open-link", link: "dashboard", path: "/applications/at-load" });
+    // On a click: an unversioned message, a whole URL (not a slot), slots
+    // nobody bound, paths that try to leave the bound base URL, one path
+    // under it, and a second one too soon after it.
+    document.getElementById("links").addEventListener("click", function () {
+      parent.postMessage({ type: "scarab:open-link", link: "dashboard", path: "/no-version" }, "*");
+      send({ type: "scarab:open-link", url: "https://evil.invalid/steal" });
+      send({ type: "scarab:open-link", link: "docs", path: "/unbound" });
+      send({ type: "scarab:open-link", link: "__proto__", path: "/proto" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "//evil.invalid/steal" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "/\\evil.invalid/steal" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "/\t/evil.invalid" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "/%2e%2e/evil" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "javascript:alert(1)" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "/applications/allowed" });
+      send({ type: "scarab:open-link", link: "dashboard", path: "/applications/too-soon" });
+    });
 
     // Top navigation.
     try { top.location.href = "/__escaped/top"; note("top", "no error"); } catch (e) { note("top", "refused: " + e.name); }
