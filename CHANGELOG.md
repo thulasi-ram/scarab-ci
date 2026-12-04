@@ -40,11 +40,17 @@ release.yml uses that version's section as the GitHub Release text. See
   [Plugin UI (framed)](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/).
 - **Count plugin frame requests per viewer behind a proxy.** Set `scarab.clientIpHeader`
   (`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, such as
-  `X-Real-IP` from ingress-nginx or `X-Forwarded-For`. The frame routes' per-address limits then
-  count the last entry of that header, and the connection's address when it is missing or is not
-  an IP address. Unset, the default, they count the connection's address, so every viewer behind
-  a proxy shares one count. Only name a header your proxy overwrites or appends to. A value that is
-  not a header name stops the server from starting. See
+  `X-Real-IP` from ingress-nginx or `X-Forwarded-For`, and `scarab.trustedProxies`
+  (`SCARAB_TRUSTED_PROXIES`) to the CIDR ranges your ingress controller connects from. On a
+  connection from those ranges the frame routes' per-address limits count the last entry of that
+  header, with a port and IPv6 brackets removed, and the connection's address when it is missing
+  or is not an IP address; any other connection counts as its own address. List the ingress
+  controller's range only: a range that also holds step Pods lets a step write the header and
+  choose its own address. Unset, the default, the limits count the connection's address, so every
+  viewer behind a proxy shares one count. A data call with a live frame session counts against
+  its session and installation only, never its address. Only name a header your proxy overwrites
+  or appends to; `Forwarded:` is not read. A value that is not a header name, or a header without
+  trusted proxies, stops the server from starting. See
   [Limits and refusals](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/#limits-and-refusals).
 
 ### Enhancement

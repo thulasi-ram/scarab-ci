@@ -244,25 +244,43 @@ Each server replica counts the requests to the frame routes per minute and at on
 
 | Counted per | Files | Data calls |
 |---|---|---|
-| client address | 600 a minute, 32 at once | 600 a minute, 32 at once |
+| client address and installation id | 600 a minute, 32 at once | |
+| client address, with no token or one Scarab did not mint | | 600 a minute, 32 at once |
+| client address, tokens that found no live frame session | | 120 a minute |
 | installation | 1200 a minute, 32 at once | 1200 a minute, 32 at once |
 | frame session (token) | | 120 a minute, 8 at once |
 
 A request over a limit gets 429 with `Retry-After: 10` and the code `plugin_frame_rate_limited`;
 it never reaches your plugin.
 
+A data call with a live frame session counts against its session and its installation, not its
+client address, so viewers who share an address do not share a data call limit. Once an address
+has sent 120 tokens in a minute that found no live session, its next token that Scarab has not
+checked in the last 5 seconds gets 429 before the session is read. A static file counts against
+its client address and the installation id it names, so a flood of requests from one address
+stops only that installation's files from loading for that address.
+
 By default the client address is the address the connection to Scarab comes from. Behind a load
 balancer or ingress that is the proxy's address, so every viewer behind it shares one address
-count. To count each viewer apart, set `scarab.clientIpHeader` in the chart
-(`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, for
-example `X-Real-IP` from ingress-nginx or `X-Forwarded-For`. Scarab then reads the last entry of
-that header: the one the proxy nearest to Scarab added. Entries before it can come from the
-client and are not read. When the header is missing, or its last entry is not an IP address, the
-connection's address is used.
+count. To count each viewer apart, set two chart values:
 
-Only name a header your proxy overwrites or appends to, and only when every request reaches
-Scarab through that proxy. A client that can reach Scarab directly, or a proxy that passes the
-header on unchanged, lets a client choose its own address. Behind two proxies that both append to
+- `scarab.clientIpHeader` (`SCARAB_CLIENT_IP_HEADER`): the header your proxy writes the client's
+  address into, for example `X-Real-IP` from ingress-nginx or `X-Forwarded-For`;
+- `scarab.trustedProxies` (`SCARAB_TRUSTED_PROXIES`): the address ranges your ingress controller
+  connects to Scarab from, in CIDR notation, for example the ingress controller Pods' range.
+
+Scarab reads the header only on a connection from one of those ranges; any other connection
+counts as its own address. Setting the header without trusted proxies stops the server from
+starting. Scarab reads the last entry of the header: the one the proxy nearest to Scarab added.
+Entries before it can come from the client and are not read. A port and IPv6 brackets are
+removed (`203.0.113.9:443`, `[2001:db8::1]:443`). When the header is missing, or its last entry
+is not an IP address, the connection's address is used, and the server logs a warning the first
+time. The `Forwarded:` header is not read.
+
+List the ingress controller's range only. Anything that connects to Scarab from a trusted range
+can write the header and choose its own address: if a range also holds step Pods, a step can do
+that. Only name a header your proxy overwrites or appends to; a proxy that passes the header on
+unchanged lets a client choose its own address. Behind two proxies that both append to
 `X-Forwarded-For`, the last entry is the outer proxy's address, not the viewer's.
 
 A viewer's sign-in holds at most 64 live frame sessions of each plugin installation. A mint past
@@ -271,8 +289,11 @@ after its last use. Each installation is counted apart, so one plugin's pages do
 another's from loading.
 
 A refusal on the frame routes is JSON `{code, message}`. It names no installation and no
-installation state, since anyone can call these routes: an installation that is turned off or
-held gets 503, one that does not exist or shows no page gets 404, and both carry
+installation state, since anyone can call these routes. A static file that is not served gets
+404 whatever the reason: the installation does not exist, shows no page, is turned off or held,
+or your plugin could not be reached. The server log has the reason. A data call, which carries a
+frame session, gets 503 when the installation is turned off or held and 404 when it shows no
+page there. Both carry
 `{"code": "plugin_frame_unavailable", "message": "no plugin page is served here now"}`. The Run
 page learns why from the mint, which answers a signed-in viewer of the Run with
 `plugin_killed` or `plugin_held`.
