@@ -20,11 +20,25 @@
 -- history. Upgrading to a manifest without `links` is not enough, because
 -- the old manifest stays in the history.
 --
+-- Run 0123_revert.sql first: it refuses while 0123's table
+-- (`plugin_link_last_base_urls`) is still there.
+--
 -- To go back further, run 0121_revert.sql next, then the scripts it names.
 
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
+
+-- 0123 builds on 0122: its revert runs first.
+DO $$
+BEGIN
+    IF to_regclass('plugin_link_last_base_urls') IS NOT NULL THEN
+        RAISE EXCEPTION
+            'migration 0123 is still applied (plugin_link_last_base_urls exists); '
+            'run 0123_revert.sql before reverting 0122';
+    END IF;
+END
+$$;
 
 -- A server before 0122 knows no manifest `links` field and could not read
 -- an installation, or an upgrade history row, that has one.

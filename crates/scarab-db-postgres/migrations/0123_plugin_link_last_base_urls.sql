@@ -10,11 +10,16 @@
 -- A separate table, not a nullable `base_url` in `plugin_link_bindings`,
 -- so a server built before this migration reads and writes the bindings
 -- as before: it never sees a cleared row it cannot decode. While such a
--- server still runs (a rolling upgrade), a set it makes writes no last
--- base URL here; the newer server reads the binding first, so that slot
--- stands as set. A clear or an upgrade it makes keeps no last base URL, so
--- that slot may count as never set: finish the rollout before relying on
--- the rule.
+-- server still runs (a rolling upgrade), it sets any slot to any base URL
+-- with no passkey, and upgrades to a manifest that adds a slot with none.
+-- It writes and keeps nothing here: a slot it set keeps the row from
+-- before (or none), and a slot it cleared, or an upgrade it made dropped,
+-- loses its binding but not that row. So a slot it set and then cleared
+-- counts as never set when it had no row, or as cleared from the older
+-- base URL it had before, not from the one the old server set. A slot it
+-- set and left set stands as set: the newer server reads the binding
+-- first. Finish the rollout before relying on the rule, and check the link
+-- slots changed during it.
 --
 -- `base_url` is a base URL as the server stored it in the binding.
 --

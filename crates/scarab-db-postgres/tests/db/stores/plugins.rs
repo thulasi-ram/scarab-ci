@@ -1200,7 +1200,7 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
             .unwrap()
         }
     };
-    let refuses = |why: &'static str| {
+    let refuses_with = |why: &'static str, said: &'static str| {
         let pool = tdb.pool.clone();
         async move {
             let mut conn = pool.acquire().await.unwrap();
@@ -1208,14 +1208,22 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
                 .execute(&mut *conn)
                 .await
                 .expect_err(why);
-            assert!(
-                err.to_string()
-                    .contains("uninstall it before reverting 0122"),
-                "{why}: {err}"
-            );
+            assert!(err.to_string().contains(said), "{why}: {err}");
             sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
         }
     };
+    let refuses = |why: &'static str| refuses_with(why, "uninstall it before reverting 0122");
+
+    // Newest first: 0123 keeps the links' last base URLs, and its revert
+    // runs before this one.
+    refuses_with(
+        "the revert must refuse while 0123 is applied",
+        "run 0123_revert.sql before reverting 0122",
+    )
+    .await;
+    assert!(table().await.is_some());
+    sqlx::raw_sql(REVERT_0123).execute(&tdb.pool).await.unwrap();
+
     refuses("the revert must refuse while a plugin declares links").await;
     assert!(table().await.is_some());
 
@@ -1247,8 +1255,6 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
         .execute(&tdb.pool)
         .await
         .unwrap();
-    // Newest first: 0123 keeps the links' last base URLs.
-    sqlx::raw_sql(REVERT_0123).execute(&tdb.pool).await.unwrap();
     sqlx::raw_sql(REVERT_0122).execute(&tdb.pool).await.unwrap();
     sqlx::raw_sql(REVERT_0122)
         .execute(&tdb.pool)
