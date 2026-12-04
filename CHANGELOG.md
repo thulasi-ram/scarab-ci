@@ -32,6 +32,12 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ### Features
 
+- **A plugin can show its own page on the Run page.** A plugin whose manifest lists `ui` pages
+  shows them in a sandboxed frame below the step it releases a gate for (`step_panel`) or below
+  the step graph (`run_panel`), and only on Runs that use it. The frame gets a short-lived token
+  for the plugin's data calls and cannot act as the viewer or read Scarab. Installing one asks an
+  org admin, as any plugin does. See
+  [Plugin UI (framed)](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/).
 - **Count plugin frame requests per viewer behind a proxy.** Set `scarab.clientIpHeader`
   (`SCARAB_CLIENT_IP_HEADER`) to the header your proxy writes the client's address into, such as
   `X-Real-IP` from ingress-nginx or `X-Forwarded-For`. The frame routes' per-address limits then
@@ -40,6 +46,17 @@ release.yml uses that version's section as the GitHub Release text. See
   a proxy shares one count. Only name a header your proxy overwrites or appends to. A value that is
   not a header name stops the server from starting. See
   [Limits and refusals](https://thulasi-ram.github.io/scarab-ci/usage/plugin-ui/#limits-and-refusals).
+
+### Enhancement
+
+- **The dashboard's "Waiting on you" rows read as lines from one left edge**: the repository and
+  the Run's number, then the pipeline and the title, then the gates. The "approve" pill left the
+  rows; rejected and expired gates use the same lines.
+- **The Run page's header reads repository, number, pipeline, then title**, each on its own line,
+  with the status and actions on the first line. Trigger, commit, author, Environment, start,
+  duration and the Run's ID sit in one row of labelled facts. Waiting gates and the Policies line
+  share one card, and a Run with neither has no empty space for them. On a phone the pipeline
+  now shows and long names wrap.
 
 ## [0.12.0] - 2026-12-04
 
