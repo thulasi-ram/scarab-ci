@@ -354,7 +354,7 @@ function pluginRun(): RunStatusDto {
   const reached = ago(6 * min - 19_000);
   // The server's word for where the gate's current wait stands; the page
   // shows it as sent.
-  const gateState = { gate_state: v === "pass" ? "passed" : v === "exp" ? "expired" : "open" };
+  const gateState = { gate_state: (v === "pass" ? "passed" : v === "exp" ? "expired" : "open") as components["schemas"]["GateStateDto"] };
   const gateStep = step({
     id: "live",
     gate: "plugin",
