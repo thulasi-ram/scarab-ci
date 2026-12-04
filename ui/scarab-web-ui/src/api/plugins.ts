@@ -367,7 +367,8 @@ export async function listPluginLinks(org: string, name: string): Promise<Plugin
 }
 
 /** Bind a link slot to a base URL, replacing any earlier one
- *  (`PUT …/links/{slot}`). */
+ *  (`PUT …/links/{slot}`). Changing the base URL of a slot that has one
+ *  asks for a step-up; a 409 when it changed meanwhile. */
 export async function putPluginLink(org: string, name: string, slot: string, base_url: string): Promise<PluginLink> {
   const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
     params: { path: { org, name, slot } },
