@@ -72,9 +72,16 @@ The base URL follows the rules of a connection's: `http` or `https`, a host, an 
 path prefix, no user, password, query or fragment; a trailing `/` is dropped. Everyone who can
 view a Run of the org can see the base URL once it is set: the Run page receives it to build the
 links. Run pages already open pick up a new or cleared base URL within about 10 minutes, when they
-next mint their frame session. Setting or clearing a slot needs no passkey: the link opens in the
-viewer's browser, and your plugin never calls it. Clearing works on any slot that has a base URL,
-including one a newer manifest no longer declares.
+next mint their frame session.
+
+Setting a slot that has no base URL, saving the same base URL again, and clearing a slot need no
+passkey: the link opens in the viewer's browser, and your plugin never calls it. Changing the base
+URL of a slot that has one asks the admin to confirm with a passkey, because everyone who clicks
+your page's link would then go to the new address. Both URLs are compared in the form they are
+stored in, so a trailing `/`, the case of the scheme or host, a default port or surrounding spaces
+do not count as a change. If someone else changes or clears the slot between the admin's read and
+the save, the save is refused with 409 and the admin reloads the page. Clearing works on any slot
+that has a base URL, including one a newer manifest no longer declares.
 
 ## Where it shows
 
