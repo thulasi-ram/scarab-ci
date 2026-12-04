@@ -514,6 +514,24 @@ function ManifestReviewView(props: { fetched: FetchedPluginManifest }) {
             </ul>
           </dd>
         </Show>
+        <Show when={r().ui.length > 0}>
+          <dt>UI</dt>
+          <dd>
+            <ul class="plg-review-list">
+              <For each={r().ui}>
+                {(u) => (
+                  <li>
+                    <span class="mono">{u.point}</span>{" "}
+                    <span class="subtle">
+                      · <span class="mono">{u.entry}</span> · {u.height}px
+                    </span>
+                    <div class="subtle">{u.line}</div>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </dd>
+        </Show>
         <dt>Installed here</dt>
         <dd>
           <Show when={r().installed.length > 0} fallback={<span class="subtle">no installation of this plugin</span>}>

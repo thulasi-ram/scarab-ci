@@ -11,6 +11,7 @@
 // disagree the server wins.
 import { pinnedSourceError } from "./libraries";
 import { orgHref } from "./settings-nav";
+import { uiContributionLine } from "./plugin-frame";
 
 /** A PluginInstallation name: a DNS-1123 label, as the server checks it. */
 const DNS1123_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -162,7 +163,7 @@ const CAPABILITY: Record<string, string> = {
   report_deployments: "report deployments",
   subscribe_events: "subscribe to events",
   offer_actions: "offer actions",
-  contribute_ui: "contribute UI",
+  contribute_ui: "show its own pages on the Run page, sandboxed",
 };
 
 /** A gate input or output: `name: type`, `?` when a Pipeline may omit it. */
@@ -185,6 +186,9 @@ export type ManifestReview = {
   endpointOperations: string[];
   /** `trusted_service` when it registers an endpoint, else `null`. */
   trustTier: string | null;
+  /** Each page it shows on the Run page: where, which file, how tall at
+   *  first, and what that lets it do. */
+  ui: { point: string; entry: string; height: number; line: string }[];
   installed: InstalledView[];
 };
 
@@ -208,6 +212,7 @@ export function manifestReview(fetched: {
     }[];
     endpoint_operations?: readonly string[];
     trust_tier?: string | null;
+    ui?: readonly { point: string; entry: string; height: number }[] | null;
   };
   manifest_sha256: string;
   installed: readonly { name: string; image: string; manifest_sha256: string }[];
@@ -230,6 +235,7 @@ export function manifestReview(fetched: {
     })),
     endpointOperations: [...(m.endpoint_operations ?? [])],
     trustTier: m.trust_tier ?? null,
+    ui: (m.ui ?? []).map((u) => ({ point: u.point, entry: u.entry, height: u.height, line: uiContributionLine(u.point) })),
     installed: fetched.installed.map((i) => ({
       name: i.name,
       image: i.image,
@@ -382,17 +388,20 @@ const DIFF_GROUPS: [string, string][] = [
   ["read_rules", "Read rules"],
   ["gates", "Gates"],
   ["endpoint_operations", "Endpoint operations"],
+  ["ui", "UI"],
   ["config_keys", "Config keys"],
   ["image", "Named image"],
 ];
 
 /** The upgrade's diff as the dialog lists it: every group that has
- *  anything, in a fixed order. */
+ *  anything, in a fixed order. A UI contribution, which the server names by
+ *  its point, also says what it lets the plugin do. */
 export function upgradeDiffView(diff: Record<string, DiffGroup>): DiffGroupView[] {
   return DIFF_GROUPS.flatMap(([key, title]) => {
     const g = diff[key];
     if (!g || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
-    return [{ key, title, added: [...g.added], removed: [...g.removed], unchanged: [...g.unchanged] }];
+    const say = key === "ui" ? (p: string) => `${p}: ${uiContributionLine(p)}` : (x: string) => x;
+    return [{ key, title, added: g.added.map(say), removed: g.removed.map(say), unchanged: g.unchanged.map(say) }];
   });
 }
 

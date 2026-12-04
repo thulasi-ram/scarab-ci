@@ -201,6 +201,22 @@ describe("manifestReview", () => {
     ]);
   });
 
+  it("lists each UI contribution with where it shows and what it cannot do", () => {
+    expect(manifestReview(fetched).ui).toEqual([]);
+    const r = manifestReview({
+      ...fetched,
+      manifest: { ...fetched.manifest, ui: [{ point: "step_panel", entry: "step.html", height: 300 }] },
+    });
+    expect(r.ui).toEqual([
+      {
+        point: "step_panel",
+        entry: "step.html",
+        height: 300,
+        line: "Adds UI below the panel of its gate steps. It runs sandboxed: it cannot act as you or read Scarab.",
+      },
+    ]);
+  });
+
   it("says which installations approved this exact manifest", () => {
     expect(manifestReview(fetched).installed).toEqual([
       { name: "argocd", image: IMAGE, sameManifest: true },
@@ -484,6 +500,14 @@ describe("the upgrade dialog", () => {
       unchanged: ["argocd: GET /x"],
     });
     expect(upgradeDiffCounts(groups)).toEqual({ added: 1, removed: 1, unchanged: 3 });
+  });
+  it("says what a UI contribution in the diff lets the plugin do", () => {
+    const [ui] = upgradeDiffView({ ui: { added: ["run_panel"], removed: [], unchanged: ["step_panel"] } });
+    expect(ui!.title).toBe("UI");
+    expect(ui!.added).toEqual([
+      "run_panel: Adds UI below the step graph of Runs that use its gates. It runs sandboxed: it cannot act as you or read Scarab.",
+    ]);
+    expect(ui!.unchanged[0]).toMatch(/^step_panel: Adds UI below the panel of its gate steps\./);
   });
   it("says whether a passkey is needed from the server's answer", () => {
     expect(upgradeStepUpLine({ needs_step_up: true })).toMatch(/confirm with your passkey/);
