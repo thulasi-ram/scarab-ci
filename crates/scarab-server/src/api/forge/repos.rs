@@ -685,11 +685,13 @@ pub(crate) async fn register_repo_webhook(
 
 /// Unbind a repo — **which removes its Project** (ADR-0060 part C).
 ///
-/// The inverse of the bind above, and destructive in the same measure: the
-/// binding is the Project, so its Environments, scoped secrets and RBAC go with
-/// it. That is why re-sync never does this on a forge's say-so and why this is an
-/// explicit, human-addressed endpoint. It is permanent: no installation delivery
-/// or re-sync binds the repo again; only another explicit bind does.
+/// The inverse of the bind above: the binding is the Project, so the repo
+/// stops running. Only the binding is deleted: the Project's overlays,
+/// privilege grants, scoped secrets and role bindings are keyed by its name
+/// and stay, and apply again if the repo (or a new one of that name) is bound
+/// later (flow audit B10). Re-sync never does this on a forge's say-so; this is
+/// an explicit, human-addressed endpoint. It is permanent: no installation
+/// delivery or re-sync binds the repo again; only another explicit bind does.
 ///
 /// The forge-side webhook is deliberately **left in place**. Deleting hooks is
 /// not in the forge port (it exposes registration only), and a stale hook is
