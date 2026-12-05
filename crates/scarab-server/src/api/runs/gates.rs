@@ -28,8 +28,9 @@ use crate::state::AppState;
 pub struct GateApprovalDto {
     /// The gate has released (now or before this approval).
     pub released: bool,
-    /// The approvers recorded on the gate so far. Absent when the gate had
-    /// already released.
+    /// The approvals recorded on the gate's current wait that count: on an
+    /// Environment approval gate, its approvers' only. Absent when the gate
+    /// had already released.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approvals: Option<Vec<String>>,
     /// When the gate releases (epoch ms): the approvals are in and the
@@ -494,7 +495,12 @@ pub(crate) async fn approve_gate(
         StatusCode::ACCEPTED,
         Json(GateApprovalDto {
             released,
-            approvals: Some(approvers),
+            approvals: Some(
+                approvers
+                    .into_iter()
+                    .filter(|a| rule.counts_approval_of(a))
+                    .collect(),
+            ),
             releases_at: None,
         }),
     )

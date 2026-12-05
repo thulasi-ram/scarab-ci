@@ -216,6 +216,25 @@ async fn the_run_pages_gate_requests() {
             let body = Some(request["body"].clone()).filter(|b| !b.is_null());
             let what = format!("{name} on {gate:?}");
 
+            // The Run page keys a gate's note to its open wait: the latest
+            // Attempt, while its outcome is `running` (`openWait`).
+            let (st, detail) =
+                w.h.cookie("GET", &format!("/v1/runs/{}", run.0), None, &s)
+                    .await;
+            assert_eq!(st, StatusCode::OK, "{detail}");
+            let waiting = detail["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == "approve")
+                .unwrap();
+            let attempts = waiting["attempt_list"].as_array().unwrap();
+            assert_eq!(
+                attempts.last().unwrap()["outcome"],
+                "running",
+                "{what}: {waiting}"
+            );
+
             let (st, b) = w.h.cookie("POST", &uri, body.clone(), &s).await;
             match expect {
                 Expect::StepUpThenReleased => {
