@@ -45,6 +45,14 @@ const projectPath = (org: string, env: string, project: string) =>
  *  of undoing it. */
 export type Tagged<T> = T & { etag: string | null };
 
+/** The `ETag` an answer carries, in its strong form. A proxy that compresses
+ *  the answer marks the tag weak (`W/"…"`), and the server matches `If-Match`
+ *  strongly; the tag is a hash of the record, so the strong form names the
+ *  same record. */
+function answeredTag(res: Response): string | null {
+  return res.headers.get("etag")?.replace(/^W\//, "") ?? null;
+}
+
 /** The precondition headers for a write of a record read with `etag`:
  *  `If-Match: <etag>`, or `If-None-Match: *` when there was no record to
  *  read (`null`), so a write never replaces one made since. */
@@ -66,7 +74,7 @@ export async function putEnvironmentOverlay(
   etag: string | null,
 ): Promise<Tagged<EnvironmentOverlay>> {
   const res = await send(`${projectPath(org, env, project)}/overlay`, "PUT", body, preconditionHeaders(etag));
-  return { ...((await res.json()) as EnvironmentOverlay), etag: res.headers.get("etag") };
+  return { ...((await res.json()) as EnvironmentOverlay), etag: answeredTag(res) };
 }
 
 /** Remove a Project's overlay: its deploys fall back to the baseline. */
@@ -130,7 +138,7 @@ export async function getOrgEnvironment(org: string, env: string): Promise<Tagge
   if (error || !data) {
     throw new Error(errorText(error) || `failed to load ${env} (${response.status})`);
   }
-  return { ...data, etag: response.headers.get("etag") };
+  return { ...data, etag: answeredTag(response) };
 }
 
 /**
@@ -154,7 +162,7 @@ export async function putOrgEnvironment(
   if (error || !data) {
     throw new Error(errorText(error) || `could not save ${env} (${response.status})`);
   }
-  return { ...data, etag: response.headers.get("etag") };
+  return { ...data, etag: answeredTag(response) };
 }
 
 /** Delete an Environment (`DELETE /v1/orgs/{org}/environments/{env}`), org
@@ -215,7 +223,7 @@ export async function putEnvironmentProtection(
   etag: string | null,
 ): Promise<Tagged<OrgEnvironment>> {
   const res = await send(`${envPath(org, env)}/protection`, "PUT", body, etag ? { "If-Match": etag } : {});
-  return { ...((await res.json()) as OrgEnvironment), etag: res.headers.get("etag") };
+  return { ...((await res.json()) as OrgEnvironment), etag: answeredTag(res) };
 }
 
 /** Replace an Environment's eligibility, if it is still the one read with
@@ -227,7 +235,7 @@ export async function putEnvironmentEligibility(
   etag: string | null,
 ): Promise<Tagged<EnvironmentEligibility>> {
   const res = await send(`${envPath(org, env)}/eligibility`, "PUT", body, etag ? { "If-Match": etag } : {});
-  return { ...((await res.json()) as EnvironmentEligibility), etag: res.headers.get("etag") };
+  return { ...((await res.json()) as EnvironmentEligibility), etag: answeredTag(res) };
 }
 
 /** Send one write of the manage page's Save with `If-Match: etag`, and

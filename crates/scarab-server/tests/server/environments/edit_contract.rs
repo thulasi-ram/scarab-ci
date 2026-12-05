@@ -217,7 +217,7 @@ async fn each_ui_request_has_the_outcome_and_step_up_the_fixture_names() {
     for name in CASES {
         let Some(stack) = stack().await else { return };
         let h = &stack.h;
-        let (s, _soft) = admin(h).await;
+        let (s, mut soft) = admin(h).await;
         let c = case(name);
         let tag = environment_tag(h, &s).await;
         let (status, body, etag) = send(h, &s, &c["request"], &tag).await;
@@ -243,6 +243,17 @@ async fn each_ui_request_has_the_outcome_and_step_up_the_fixture_names() {
         // next one is sent with.
         if status == StatusCode::OK {
             assert!(etag.is_some(), "{name}: no ETag in the answer");
+        }
+        // A crown jewel is refused before its body is read: with a window
+        // open the same request must be admitted, so its shape is checked.
+        if is_step_up(status, &body) {
+            h.open_window(&s, &mut soft).await;
+            let tag = environment_tag(h, &s).await;
+            let (status, body, _) = send(h, &s, &c["request"], &tag).await;
+            assert!(
+                status.is_success(),
+                "{name} with a window open: {status} {body}"
+            );
         }
         stack.tdb.cleanup().await;
     }
@@ -374,5 +385,33 @@ async fn an_overlay_made_after_the_dialog_read_none_is_not_replaced() {
     let (status, body, _) = send(h, &s, &request, &tag).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
+    stack.tdb.cleanup().await;
+}
+
+/// A Save sends its parts in turn, each with the tag the one before it
+/// answered, as the manage page does: every part saves.
+#[tokio::test]
+async fn a_save_of_every_part_chains_the_answered_tags() {
+    let Some(stack) = stack().await else { return };
+    let h = &stack.h;
+    let (s, _soft) = admin(h).await;
+    let mut tag = environment_tag(h, &s).await;
+    let mut eligibility = case("eligibility-widened")["request"].clone();
+    // A tightening: no Project may deploy, so no step-up.
+    eligibility["body"] = serde_json::json!({ "all_projects": false, "projects": [] });
+    for request in [
+        case("details")["request"].clone(),
+        case("baseline-tightened")["request"].clone(),
+        eligibility,
+    ] {
+        let (status, body, answered) = send(h, &s, &request, &tag).await;
+        assert_eq!(status, StatusCode::OK, "{}: {body}", request["path"]);
+        tag = answered.expect("each answer carries the tag");
+    }
+    assert_eq!(
+        tag,
+        environment_tag(h, &s).await,
+        "the last answer is the stored tag"
+    );
     stack.tdb.cleanup().await;
 }

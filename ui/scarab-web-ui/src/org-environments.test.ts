@@ -501,6 +501,23 @@ describe("runSave", () => {
     );
   });
 
+  // A Save that stops after a part saved changed the tag. The retry starts
+  // from the tag that part answered, not the one the form was read with, or
+  // the server refuses it as a form read before a change.
+  it("reports each answered tag, so a retry after a part saved is not refused", async () => {
+    const tags: (string | null)[] = [];
+    await runSave(writes, {
+      etag: '"read"',
+      stillThere: async () => true,
+      send: async (w) => {
+        if (w.part === "eligibility") throw new Error("pattern list is empty");
+        return '"after-details"';
+      },
+      saved: (etag) => tags.push(etag),
+    });
+    expect(tags).toEqual(['"after-details"']);
+  });
+
   it("sends nothing when the check itself fails", async () => {
     const sent: EnvironmentWrite[] = [];
     const problem = await runSave(writes, {

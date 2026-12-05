@@ -430,6 +430,8 @@ export async function runSave(
     etag: string | null;
     stillThere: () => Promise<boolean>;
     send: (write: EnvironmentWrite, etag: string | null) => Promise<string | null>;
+    /** Each part's answered tag: a retry after a later part fails starts from it. */
+    saved?: (etag: string | null) => void;
   },
 ): Promise<string | null> {
   if (writes.length === 0) return null;
@@ -444,6 +446,7 @@ export async function runSave(
   for (const w of writes) {
     try {
       etag = await io.send(w, etag);
+      io.saved?.(etag);
       done.push(PART_LABEL[w.part]);
     } catch (e) {
       const why = e instanceof Error ? e.message : "the server refused it";

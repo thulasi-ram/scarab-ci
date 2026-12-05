@@ -330,6 +330,9 @@ function EditForm(props: {
   const [allProjects, setAllProjects] = createSignal(initial.allProjects);
   const [patterns, setPatterns] = createSignal(initial.patterns);
   const [problem, setProblem] = createSignal<string | null>(null);
+  // The tag of the record the form was read from, moved on by each part a
+  // Save stores: a retry after a part failed is sent with the latest one.
+  const [tag, setTag] = createSignal(props.env.etag);
   const setRule = (patch: Partial<RulesForm>) => setBaseline((b) => ({ ...b, ...patch }));
   const setGateField = (patch: Partial<ApprovalGateForm>) => setGate((g) => ({ ...g, ...patch }));
   const hasApprovers = () => formHasApprovers(baseline());
@@ -352,9 +355,10 @@ function EditForm(props: {
   const saveAction = useAction(async (writes: NonNullable<ReturnType<typeof plan>["writes"]>) => {
     setProblem(null);
     const refusal = await runSave(writes, {
-      // The tag of the record the form was read from: a Save from a form
-      // read before another admin's change is refused, not applied over it.
-      etag: props.env.etag,
+      // A Save from a form read before another admin's change is refused,
+      // not applied over it.
+      etag: tag(),
+      saved: setTag,
       // Re-read first: the details write would recreate an
       // Environment another admin deleted since this page loaded.
       stillThere: async () => (await getOrgEnvironment(props.org, props.env.name)) !== null,

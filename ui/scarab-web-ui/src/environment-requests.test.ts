@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const net = vi.hoisted(() => {
   const state = {
     seen: [] as { method: string; path: string; body: unknown; headers: Record<string, string> }[],
+    /** The ETag each answer carries. */
+    etag: '"after"',
   };
   (globalThis as { document?: unknown }).document = { cookie: "" };
   const Base = globalThis.Request;
@@ -29,12 +31,12 @@ const net = vi.hoisted(() => {
       body: text ? JSON.parse(text) : undefined,
       headers: Object.fromEntries([...req.headers].map(([k, v]) => [k.toLowerCase(), v])),
     });
-    return new Response("{}", { status: 200, headers: { etag: '"after"' } });
+    return new Response("{}", { status: 200, headers: { etag: state.etag } });
   }) as typeof fetch;
   return state;
 });
 
-import { putEnvironmentOverlay, putSecret, sendEnvironmentWrite } from "./api/client";
+import { putEnvironmentOverlay, putEnvironmentProtection, putSecret, sendEnvironmentWrite } from "./api/client";
 import { toProtectionBody, type RulesForm } from "./environment-overlays";
 import { planSave, runSave, toEditForm, type EditableEnvironmentLike } from "./org-environments";
 import contract from "./fixtures/environment-requests.json";
@@ -65,6 +67,7 @@ const sent = () =>
 
 beforeEach(() => {
   net.seen.length = 0;
+  net.etag = '"after"';
 });
 
 const stored = contract.stored as unknown as EditableEnvironmentLike;
@@ -98,4 +101,15 @@ describe("the UI's secret and Environment requests", () => {
       expect(sent()).toStrictEqual([expected(c)]);
     });
   }
+});
+
+// A proxy that compresses the answer (Cloudflare in front of the dogfood
+// stack) marks its ETag weak. The server matches `If-Match` strongly, so a
+// weak tag sent back would refuse every Save; the tag is a hash of the record,
+// so the client sends the strong form.
+it("sends back the strong form of a tag a proxy marked weak", async () => {
+  net.etag = 'W/"after"';
+  const body = toProtectionBody({ approvers: "amy", allowedRefs: "", waitTimerS: "", requireReason: false }).body!;
+  const stored = await putEnvironmentProtection(contract.org, "prod", body as never, READ);
+  expect(stored.etag).toBe('"after"');
 });
