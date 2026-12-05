@@ -453,7 +453,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         environment: authored.environment,
         deploy: authored.deploy,
         retention_profile: authored.retention_profile,
-        interface: authored.interface,
+        interface: authored.interface.with_typed_boolean_defaults(),
         budget: authored.budget,
         // Pipeline-level shared services (ADR-0058) are not DAG nodes and are not
         // matrix-expanded — they pass through compilation unchanged.

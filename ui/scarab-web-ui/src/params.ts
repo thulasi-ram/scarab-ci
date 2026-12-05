@@ -26,11 +26,28 @@ export type ParamSpec = {
  * else is authored as a string in its widget and coerced at request time. */
 export type FieldValue = string | boolean;
 
+/** A boolean as the server coerces one: a boolean, or the strings
+ * `true`/`yes` and `false`/`no` in any case, around whitespace. Null for
+ * anything else. A default written `"false"` is false, where `Boolean("false")`
+ * is true. */
+export function booleanOf(raw: unknown): boolean | null {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toLowerCase();
+  if (s === "true" || s === "yes") return true;
+  if (s === "false" || s === "no") return false;
+  return null;
+}
+
+/** A number the server parses: an integer, else a decimal float, written in
+ * decimal (no hex, no `Infinity`, no separators). */
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
 /** The initial value for one field: an optional param pre-fills its `default`
  * (an optional param must have a default); a required param starts empty. */
 export function paramInitialValue(spec: ParamSpec): FieldValue {
   if (spec.type === "boolean") {
-    return spec.required ? false : Boolean(spec.default);
+    return spec.required ? false : (booleanOf(spec.default) ?? false);
   }
   if (spec.required) return "";
   return spec.default === null || spec.default === undefined ? "" : String(spec.default);
@@ -51,8 +68,8 @@ export function validateField(spec: ParamSpec, value: FieldValue): string | null
   const s = typeof value === "string" ? value : String(value ?? "");
   const empty = s.trim() === "";
   if (empty) return spec.required ? "required" : null;
-  if (spec.type === "number" && !Number.isFinite(Number(s))) {
-    return "must be a number";
+  if (spec.type === "number" && !DECIMAL.test(s.trim())) {
+    return "must be a decimal number";
   }
   if (spec.type === "choice" && spec.options && !spec.options.includes(s)) {
     return "not one of the allowed options";
@@ -74,10 +91,13 @@ export function validateForm(
   return errors;
 }
 
-/** Map the validated form to a dispatch `params` body: send
- * `number`/`boolean` as their JSON-typed values and `string`/`choice` as
- * strings. An empty non-boolean field is omitted so the server applies the
- * declared default (a required-empty field is blocked by validation first). */
+/** Map the validated form to a dispatch `params` body: a boolean as a JSON
+ * boolean, everything else as the string typed. The server parses a number
+ * from its string, so a large integer keeps its digits and `1.0` stays a
+ * float. A string is sent even when empty: the server keeps `""` apart from
+ * an absent input. An empty number or choice is omitted, so the server
+ * applies the declared default (a required-empty field is blocked by
+ * validation first). */
 export function toRequestParams(
   specs: ParamSpec[],
   values: Record<string, FieldValue>,
@@ -86,12 +106,16 @@ export function toRequestParams(
   for (const spec of specs) {
     const v = values[spec.name];
     if (spec.type === "boolean") {
-      out[spec.name] = Boolean(v);
+      out[spec.name] = booleanOf(v) ?? false;
       continue;
     }
     const s = typeof v === "string" ? v : String(v ?? "");
+    if (spec.type === "string") {
+      out[spec.name] = s;
+      continue;
+    }
     if (s.trim() === "") continue;
-    out[spec.name] = spec.type === "number" ? Number(s) : s;
+    out[spec.name] = spec.type === "number" ? s.trim() : s;
   }
   return out;
 }

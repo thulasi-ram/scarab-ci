@@ -410,11 +410,8 @@ function ParamField(props: {
         />
       </Show>
       <Show when={spec.type === "string"}>
-        <Input
-          value={str()}
-          onValue={(v) => props.onChange(v)}
-          placeholder={spec.required ? "" : String(spec.default ?? "")}
-        />
+        {/* An emptied optional string is sent empty, not as its default. */}
+        <Input value={str()} onValue={(v) => props.onChange(v)} />
       </Show>
     </Field>
   );

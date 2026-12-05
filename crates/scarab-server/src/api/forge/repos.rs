@@ -600,6 +600,16 @@ async fn try_register_webhook(
     conn: &scarab_forge::ForgeConnection,
     repo: &scarab_forge::RepoRef,
 ) -> Result<(), String> {
+    // With no Forgejo webhook secret, `/webhooks/forgejo` answers every
+    // delivery 401: a hook made now could never start a Run, and enabling
+    // would look healthy while nothing builds (flow audit C14).
+    if conn.kind == scarab_forge::ForgeKind::Forgejo && st.forgejo_webhook_secret.is_none() {
+        return Err("the server has no Forgejo webhook secret \
+                    (SCARAB_FORGEJO_WEBHOOK_SECRET), so it would refuse every delivery; \
+                    no webhook was created. Set it, restart the server and register the \
+                    webhook again"
+            .to_string());
+    }
     let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn)
         .await
         .map_err(|_| "no forge adapter is wired for this connection".to_string())?;
