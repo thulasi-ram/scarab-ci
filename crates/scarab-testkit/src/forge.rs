@@ -92,6 +92,9 @@ pub struct FakeForge {
     /// How many checkout credentials [`mint_checkout_credential`](ForgePort::mint_checkout_credential)
     /// has handed out — lets a test assert a refused launch minted nothing.
     checkout_mints: Mutex<u32>,
+    /// When set, [`mint_checkout_credential`](ForgePort::mint_checkout_credential)
+    /// fails: a connection with no credential material.
+    checkout_mint_fails: Mutex<bool>,
     /// What [`default_branch`](ForgePort::default_branch) answers; empty
     /// (default) answers `main`.
     default_branch: Mutex<String>,
@@ -363,6 +366,12 @@ impl FakeForge {
     pub fn with_minted_tokens(self) -> Self {
         *self.mints.lock().unwrap() = true;
         self
+    }
+
+    /// Make every checkout credential mint fail (`fail`), as a connection
+    /// with no credential material does, or succeed again.
+    pub fn fail_checkout_credentials(&self, fail: bool) {
+        *self.checkout_mint_fails.lock().unwrap() = fail;
     }
 
     /// The tokens revoked so far, in order.
@@ -861,6 +870,11 @@ impl ForgePort for FakeForge {
         repo: &RepoRef,
         read_only: bool,
     ) -> Result<CheckoutCredential, ForgeError> {
+        if *self.checkout_mint_fails.lock().unwrap() {
+            return Err(ForgeError::Unsupported(
+                "this connection has no credential material".into(),
+            ));
+        }
         let n = {
             let mut calls = self.credential_calls.lock().unwrap();
             *calls += 1;
