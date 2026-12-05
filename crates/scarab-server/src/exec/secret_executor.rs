@@ -78,7 +78,8 @@ pub(crate) struct StepAdmission {
     /// No Environment approval gate upstream of the Step admits it now, in
     /// an Environment with approvers (none released, or none that did is
     /// within the maximum approval age, with the approver set unchanged, on
-    /// a ref still allowed): its OIDC subject is `env=none` (ADR-0075 §3).
+    /// a ref still allowed), or the Run's ref is no longer allowed in an
+    /// Environment with none: its OIDC subject is `env=none` (ADR-0075 §3).
     pub(crate) before_approval: bool,
 }
 
@@ -271,10 +272,12 @@ async fn step_admit(
             .map_err(|e| ExecError::Other(format!("policy store: {e}")))?,
         None => Vec::new(),
     };
-    // Nothing applies: no approvers, no Policy. The stored pipeline is not
-    // read, as it was not before.
+    // Nothing applies: no approvers, a ref still allowed (flow audit B5: an
+    // Environment with no approvers checks its allowed refs again too), no
+    // Policy. The stored pipeline is not read, as it was not before.
     let has_approvers = governed.is_some_and(|(_, p)| !p.approvers.is_empty());
-    if !has_approvers && stored.is_empty() {
+    let ref_disallowed = governed.is_some_and(|(ctx, p)| !p.ref_allowed(&ctx.git_ref));
+    if !has_approvers && !ref_disallowed && stored.is_empty() {
         return Ok(StepAdmission::default());
     }
     let ir = stored_pipeline(db, &step.run).await?;
