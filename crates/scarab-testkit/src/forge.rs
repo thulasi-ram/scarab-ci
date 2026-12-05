@@ -9,6 +9,15 @@ use scarab_forge::{
     RefKind, RepoRef, Status, WebhookDelivery,
 };
 
+/// A hook [`FakeForge`] was asked to register.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredHook {
+    pub repo: RepoRef,
+    pub callback_url: String,
+    pub secret: Option<String>,
+    pub replaces: Vec<String>,
+}
+
 /// An in-memory [`ForgePort`]: serves seeded in-repo files (by path, e.g.
 /// `.scarab/ci.yaml`) and records the statuses/comments pushed back, so trigger
 /// and check-posting tests need no network (ADR-0017).
@@ -55,7 +64,7 @@ pub struct FakeForge {
     /// Webhooks registered through [`register_webhook`](ForgePort::register_webhook)
     /// as `(repo, callback_url)` — the record onboarding tests assert against
     /// (ADR-0060): a bound repo with no hook is a Project that never builds.
-    webhooks: Mutex<Vec<(RepoRef, String)>>,
+    webhooks: Mutex<Vec<RegisteredHook>>,
     /// When set, `register_webhook` fails with this message — models a token
     /// without hook-administration scope, the one onboarding step that depends on
     /// the forge being reachable and sufficiently privileged right now.
@@ -544,6 +553,17 @@ impl FakeForge {
 
     /// The webhooks registered so far, as `(repo, callback_url)`.
     pub fn webhooks(&self) -> Vec<(RepoRef, String)> {
+        self.webhooks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|h| (h.repo.clone(), h.callback_url.clone()))
+            .collect()
+    }
+
+    /// The webhooks registered so far, with the secret and the URLs each
+    /// replaced.
+    pub fn registered_hooks(&self) -> Vec<RegisteredHook> {
         self.webhooks.lock().unwrap().clone()
     }
 
@@ -738,14 +758,20 @@ impl ForgePort for FakeForge {
         Ok(out)
     }
 
-    async fn register_webhook(&self, repo: &RepoRef, callback_url: &str) -> Result<(), ForgeError> {
+    async fn register_webhook(
+        &self,
+        repo: &RepoRef,
+        hook: &scarab_forge::HookRegistration,
+    ) -> Result<(), ForgeError> {
         if let Some(msg) = self.fail_webhook.lock().unwrap().clone() {
             return Err(ForgeError::Api(msg));
         }
-        self.webhooks
-            .lock()
-            .unwrap()
-            .push((repo.clone(), callback_url.to_string()));
+        self.webhooks.lock().unwrap().push(RegisteredHook {
+            repo: repo.clone(),
+            callback_url: hook.callback_url.clone(),
+            secret: hook.secret.clone(),
+            replaces: hook.replaces.clone(),
+        });
         Ok(())
     }
 

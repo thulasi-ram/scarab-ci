@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::forge::connections::{
-    authorize_connection, deny_if_config_owned, forge_webhook_url, is_loopback_callback,
-    may_administer_connection, web_repo_url,
+    authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
+use crate::api::forge::hooks::try_register_webhook;
 use crate::auth::authenticate;
 use crate::base::connections_config::connection_adapter;
 use crate::base::error::ApiError;
@@ -575,7 +575,7 @@ pub(crate) async fn bind_repo(
             e => ApiError::BadRequest(e.to_string()),
         })?;
     let (webhook_registered, webhook_error) = if req.register_webhook {
-        match try_register_webhook(&st, &conn, &repo).await {
+        match try_register_webhook(&st, &conn, &repo, Vec::new()).await {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e)),
         }
@@ -588,45 +588,6 @@ pub(crate) async fn bind_repo(
         webhook_registered,
         webhook_error,
     }))
-}
-
-/// Register the forge-side webhook for `repo` on `conn`, returning the failure as
-/// a human string. Idempotent by adapter contract (Forgejo replaces a hook that
-/// already points at the same callback URL, so it carries the current secret);
-/// a documented no-op on GitHub, where
-/// the App receives every installation's events on one endpoint.
-async fn try_register_webhook(
-    st: &AppState,
-    conn: &scarab_forge::ForgeConnection,
-    repo: &scarab_forge::RepoRef,
-) -> Result<(), String> {
-    // With no Forgejo webhook secret, `/webhooks/forgejo` answers every
-    // delivery 401: a hook made now could never start a Run, and enabling
-    // would look healthy while nothing builds (flow audit C14).
-    if conn.kind == scarab_forge::ForgeKind::Forgejo && st.forgejo_webhook_secret.is_none() {
-        return Err("the server has no Forgejo webhook secret \
-                    (SCARAB_FORGEJO_WEBHOOK_SECRET), so it would refuse every delivery; \
-                    no webhook was created. Set it, restart the server and register the \
-                    webhook again"
-            .to_string());
-    }
-    let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn)
-        .await
-        .map_err(|_| "no forge adapter is wired for this connection".to_string())?;
-    let callback = forge_webhook_url(&st.public_url, conn.kind);
-    if is_loopback_callback(&callback) {
-        tracing::warn!(
-            callback = %callback,
-            repo = %format!("{}/{}", repo.owner, repo.name),
-            "registering a webhook whose callback is loopback: only a forge on \
-             this host can ever deliver to it. Set SCARAB_PUBLIC_URL to the URL \
-             the forge reaches Scarab on."
-        );
-    }
-    forge
-        .register_webhook(repo, &callback)
-        .await
-        .map_err(|e| e.to_string())
 }
 
 /// Register (or re-register) a bound repo's webhook — the retry for the one step
@@ -672,7 +633,7 @@ pub(crate) async fn register_repo_webhook(
         .filter(|r| r.connection.id == id)
         .ok_or(ApiError::NotFound)?;
 
-    try_register_webhook(&st, &conn, &repo)
+    try_register_webhook(&st, &conn, &repo, Vec::new())
         .await
         .map_err(ApiError::BadRequest)?;
     Ok(Json(BindRepoResultDto {

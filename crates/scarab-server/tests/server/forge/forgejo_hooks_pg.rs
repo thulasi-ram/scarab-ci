@@ -1,0 +1,612 @@
+//! Each Forgejo connection's own webhook secret and endpoint (flow audit A1),
+//! on Postgres with the production secret store, the real router and the
+//! real Forgejo adapter.
+//!
+//! Before, one server-wide secret verified every Forgejo delivery at
+//! `/webhooks/forgejo` and was given to every Forgejo host an org admin
+//! connected, so the admin of one host could sign a push naming another
+//! org's repository. Now a connection's hooks post to
+//! `/webhooks/forgejo/{id}` with a secret only it has, that endpoint takes a
+//! delivery only for a repository bound through it, and the shared endpoint
+//! takes only repositories whose hook has not moved yet.
+//!
+//! Forgejo is a stub HTTP server (a true external, ADR-0017) that keeps the
+//! hooks it is given, with their secrets. Skips cleanly when
+//! `SCARAB_TEST_DATABASE_URL` is unset.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use crate::common::{fresh_db, TestDb};
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::stores::*;
+use scarab_forge::{
+    ForgeConnection, ForgeConnectionStore, ForgeKind, ForgePort, RepoHook, RepoRef,
+};
+use scarab_secrets::{Secret, SecretProvider, SecretScope};
+use scarab_server::forge_router::RegistryForge;
+use scarab_server::forgejo_hook_move::{spawn_hook_move, HookMove};
+use scarab_server::{router, AppState, LogService, FORGE_CREDENTIALS_ORG};
+use scarab_testkit::{FakeClock, FakeForge, InMemoryObjectStore};
+
+const PUBLIC_URL: &str = "https://scarab.test";
+/// The server-wide secret of the shared endpoint.
+const SHARED_SECRET: &[u8] = b"shared-forgejo-secret";
+
+const CI_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+"#;
+
+/// A hook the stub holds.
+#[derive(Clone, Debug)]
+struct StubHook {
+    id: u64,
+    url: String,
+    secret: Option<String>,
+}
+
+#[derive(Default)]
+struct StubState {
+    /// `owner/name` → its hooks.
+    hooks: BTreeMap<String, Vec<StubHook>>,
+    next_id: u64,
+    /// Repos `/user/repos` lists.
+    repos: Vec<(String, String)>,
+}
+
+type Stub = Arc<Mutex<StubState>>;
+
+/// A Forgejo that keeps the hooks it is given.
+async fn stub_forgejo(repos: &[(&str, &str)]) -> (String, Stub) {
+    let state: Stub = Arc::new(Mutex::new(StubState {
+        next_id: 1,
+        repos: repos
+            .iter()
+            .map(|(o, n)| (o.to_string(), n.to_string()))
+            .collect(),
+        ..Default::default()
+    }));
+    let s = state.clone();
+    let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: String| {
+        let s = s.clone();
+        async move {
+            let path = uri.path().to_string();
+            let parts: Vec<&str> = path.trim_start_matches("/api/v1/").split('/').collect();
+            let mut st = s.lock().unwrap();
+            let answer: Response = match (method, parts.as_slice()) {
+                (Method::GET, ["user", "repos"]) => {
+                    let page = uri.query().unwrap_or_default().contains("page=1&");
+                    let items: Vec<Value> = if page {
+                        st.repos
+                            .iter()
+                            .map(|(o, n)| json!({ "name": n, "owner": { "login": o } }))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    axum::Json(items).into_response()
+                }
+                (Method::GET, ["repos", o, n, "hooks"]) => {
+                    let hooks = st
+                        .hooks
+                        .get(&format!("{o}/{n}"))
+                        .cloned()
+                        .unwrap_or_default();
+                    let listed: Vec<Value> = hooks
+                        .iter()
+                        .map(|h| json!({ "id": h.id, "url": h.url }))
+                        .collect();
+                    axum::Json(listed).into_response()
+                }
+                (Method::POST, ["repos", o, n, "hooks"]) => {
+                    let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    st.hooks
+                        .entry(format!("{o}/{n}"))
+                        .or_default()
+                        .push(StubHook {
+                            id,
+                            url: body["config"]["url"].as_str().unwrap_or_default().into(),
+                            secret: body["config"]["secret"].as_str().map(str::to_string),
+                        });
+                    (StatusCode::CREATED, axum::Json(json!({ "id": id }))).into_response()
+                }
+                (Method::DELETE, ["repos", o, n, "hooks", id]) => {
+                    let id: u64 = id.parse().unwrap_or_default();
+                    if let Some(hooks) = st.hooks.get_mut(&format!("{o}/{n}")) {
+                        hooks.retain(|h| h.id != id);
+                    }
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            };
+            answer
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, state)
+}
+
+fn hooks_of(stub: &Stub, repo: &str) -> Vec<StubHook> {
+    stub.lock()
+        .unwrap()
+        .hooks
+        .get(repo)
+        .cloned()
+        .unwrap_or_default()
+}
+
+struct Stack {
+    tdb: TestDb,
+    app: axum::Router,
+    pg: Arc<PostgresDb>,
+    secrets: Arc<scarab_secrets_postgres::PostgresSecrets>,
+    registry: Arc<RegistryForge>,
+}
+
+impl Stack {
+    async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, String) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        let req = match body {
+            Some(b) => req.body(Body::from(b.to_string())).unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        };
+        self.send(req).await
+    }
+
+    /// Create a Forgejo connection for `org` on `base`; its id.
+    async fn create(&self, org: &str, base: &str) -> String {
+        let (st, b) = self
+            .call(
+                "POST",
+                "/v1/connections",
+                Some(
+                    json!({ "org": org, "kind": "forgejo", "base_url": base, "credential": "tok" }),
+                ),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        v["id"].as_str().unwrap().to_string()
+    }
+
+    async fn bind(&self, id: &str, owner: &str, name: &str) -> String {
+        let (st, b) = self
+            .call(
+                "POST",
+                &format!("/v1/connections/{id}/repos"),
+                Some(json!({ "owner": owner, "name": name })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["webhook_registered"], true, "{b}");
+        b
+    }
+
+    async fn stored_secret(&self, id: &str) -> Option<String> {
+        self.secrets
+            .get(
+                &SecretScope::Org {
+                    org: FORGE_CREDENTIALS_ORG.into(),
+                },
+                &format!("{id}-webhook-secret"),
+            )
+            .await
+            .ok()
+            .map(|s| String::from_utf8(s.value).unwrap())
+    }
+
+    async fn runs(&self) -> usize {
+        self.pg.active_runs().await.unwrap().len()
+    }
+
+    /// The server's startup move, run to its end.
+    async fn move_hooks(&self) {
+        spawn_hook_move(HookMove {
+            db: self.pg.clone(),
+            connections: self.pg.clone(),
+            secrets: self.secrets.clone(),
+            adapters: self.registry.clone(),
+            public_url: PUBLIC_URL.into(),
+            owner: "replica-a".into(),
+        })
+        .await
+        .unwrap();
+    }
+}
+
+async fn stack() -> Option<Stack> {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return None;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let secrets = Arc::new(scarab_secrets_postgres::PostgresSecrets::with_keys(
+        tdb.pool.clone(),
+        scarab_secrets_postgres::MasterKeySet::new(vec![[7u8; 32]]).unwrap(),
+    ));
+    secrets.migrate().await.unwrap();
+    let registry = Arc::new(RegistryForge::new(pg.clone(), secrets.clone(), None, None));
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    // `.scarab/` is read through a fake (an external); hooks go through the
+    // real adapter to the stub.
+    let reads: Arc<dyn ForgePort> =
+        Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
+    let app = router(
+        AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), logs)
+            .with_public_url(PUBLIC_URL)
+            .with_forgejo_webhook_secret(SHARED_SECRET.to_vec())
+            .with_forge_connections(pg.clone())
+            .with_secrets(secrets.clone())
+            .with_forge(reads)
+            .with_forge_adapters(registry.clone()),
+    );
+    Some(Stack {
+        tdb,
+        app,
+        pg,
+        secrets,
+        registry,
+    })
+}
+
+/// A push naming `owner/name`, posted to `uri` and signed with `secret`.
+fn push(uri: &str, secret: &[u8], owner: &str, name: &str, delivery: &str) -> Request<Body> {
+    let body = serde_json::to_vec(&json!({
+        "ref": "refs/heads/main",
+        "after": "c0ffee1",
+        "repository": { "name": name, "owner": { "username": owner } },
+        "sender": { "username": "pusher", "id": 7 }
+    }))
+    .unwrap();
+    let sig = scarab_forge_forgejo::sign_hex(secret, &body);
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("x-forgejo-event", "push")
+        .header("x-forgejo-delivery", delivery)
+        .header("x-forgejo-signature", sig)
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn ignored(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    v["ignored"].as_str().unwrap_or_default().to_string()
+}
+
+/// The audit's attack: the admin of one Forgejo host signs a push naming
+/// another org's repository. With a secret per connection, a delivery
+/// signed for connection A and naming a repository bound through B starts
+/// nothing; B's own delivery runs; A's secret does not open B's endpoint;
+/// and neither secret appears in any API response.
+#[tokio::test]
+async fn a_delivery_signed_for_one_connection_does_not_reach_another_connections_repo() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let a = s.create("acme", &base).await;
+    let b = s.create("globex", &base).await;
+    let bind_a = s.bind(&a, "acme", "app").await;
+    let bind_b = s.bind(&b, "globex", "site").await;
+
+    let site = hooks_of(&stub, "globex/site");
+    assert_eq!(site.len(), 1, "{site:?}");
+    assert_eq!(site[0].url, format!("{PUBLIC_URL}/webhooks/forgejo/{b}"));
+    let secret_a = s.stored_secret(&a).await.expect("A has its own secret");
+    let secret_b = s.stored_secret(&b).await.expect("B has its own secret");
+    assert_ne!(secret_a, secret_b);
+    assert_eq!(secret_b.len(), 64, "32 random bytes, hex-encoded");
+    assert_eq!(site[0].secret.as_deref(), Some(secret_b.as_str()));
+    assert_eq!(
+        hooks_of(&stub, "acme/app")[0].secret.as_deref(),
+        Some(secret_a.as_str())
+    );
+
+    // A's admin signs a push naming B's repository, on A's endpoint.
+    let (st, body) = s
+        .send(push(
+            &format!("/webhooks/forgejo/{a}"),
+            secret_a.as_bytes(),
+            "globex",
+            "site",
+            "forged-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "repository not enabled", "{body}");
+    // ... on B's endpoint, with A's secret.
+    let (st, body) = s
+        .send(push(
+            &format!("/webhooks/forgejo/{b}"),
+            secret_a.as_bytes(),
+            "globex",
+            "site",
+            "forged-2",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    // ... on the shared endpoint, with the server-wide secret: B's hook was
+    // made on its own endpoint, so the shared one does not take it.
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "globex",
+            "site",
+            "forged-3",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "repository not enabled", "{body}");
+    // An unknown connection is answered as a bad signature.
+    let (st, _) = s
+        .send(push(
+            "/webhooks/forgejo/forgejo-nope",
+            secret_a.as_bytes(),
+            "globex",
+            "site",
+            "forged-4",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.runs().await, 0, "no forged delivery started a Run");
+
+    // B's own delivery runs.
+    let (st, body) = s
+        .send(push(
+            &format!("/webhooks/forgejo/{b}"),
+            secret_b.as_bytes(),
+            "globex",
+            "site",
+            "real-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(s.runs().await, 1);
+
+    // The secrets never leave.
+    let (_, list) = s.call("GET", "/v1/connections", None).await;
+    let (_, one) = s.call("GET", "/v1/connections?org=globex", None).await;
+    for (what, raw) in [
+        ("list", &list),
+        ("list for globex", &one),
+        ("bind a", &bind_a),
+        ("bind b", &bind_b),
+    ] {
+        assert!(!raw.contains(&secret_a), "A's secret in {what}: {raw}");
+        assert!(!raw.contains(&secret_b), "B's secret in {what}: {raw}");
+    }
+    s.tdb.cleanup().await;
+}
+
+/// A connection from before (no secret of its own, its repository's hook
+/// on the shared endpoint, marked `shared` as migration 0125 marks it): the
+/// shared endpoint takes its deliveries until the startup move, which
+/// replaces the hook with one on the connection's endpoint and its own
+/// secret; afterwards the shared endpoint refuses the repository. A second
+/// start changes nothing, and a connection whose Forgejo cannot be reached
+/// keeps its hook on the shared endpoint.
+#[tokio::test]
+async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[]).await;
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    let down = RepoRef {
+        owner: "globex".into(),
+        name: "site".into(),
+    };
+    for (id, org, url, repo) in [
+        ("forgejo-old", "acme", base.as_str(), &app),
+        // Nothing listens on port 9 here.
+        ("forgejo-down", "globex", "http://127.0.0.1:9", &down),
+    ] {
+        s.pg.put_connection(&ForgeConnection {
+            id: id.into(),
+            kind: ForgeKind::Forgejo,
+            base_url: url.into(),
+            credential_ref: format!("{id}-credential"),
+            org: Some(org.into()),
+            installation_id: None,
+            account_id: None,
+            account_login: None,
+        })
+        .await
+        .unwrap();
+        s.secrets
+            .put(
+                &SecretScope::Org {
+                    org: FORGE_CREDENTIALS_ORG.into(),
+                },
+                Secret {
+                    key: format!("{id}-credential"),
+                    value: b"tok".to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+        s.pg.bind_repo(id, repo, org, &repo.name).await.unwrap();
+        s.pg.set_repo_hook(id, repo, RepoHook::Shared)
+            .await
+            .unwrap();
+    }
+    stub.lock().unwrap().hooks.insert(
+        "acme/app".into(),
+        vec![StubHook {
+            id: 900,
+            url: format!("{PUBLIC_URL}/webhooks/forgejo"),
+            secret: Some("shared-forgejo-secret".into()),
+        }],
+    );
+    stub.lock().unwrap().next_id = 901;
+
+    // Before the move the shared endpoint takes it.
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "acme",
+            "app",
+            "old-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(s.runs().await, 1);
+
+    s.move_hooks().await;
+
+    let secret = s
+        .stored_secret("forgejo-old")
+        .await
+        .expect("made at the move");
+    let hooks = hooks_of(&stub, "acme/app");
+    assert_eq!(hooks.len(), 1, "the shared hook is gone: {hooks:?}");
+    assert_eq!(
+        hooks[0].url,
+        format!("{PUBLIC_URL}/webhooks/forgejo/forgejo-old")
+    );
+    assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+    let recorded = s.pg.repo_hooks("forgejo-old").await.unwrap();
+    assert_eq!(recorded, vec![(app.clone(), Some(RepoHook::Own))]);
+    // The unreachable one stays where it was, and is tried next start.
+    let recorded = s.pg.repo_hooks("forgejo-down").await.unwrap();
+    assert_eq!(recorded, vec![(down.clone(), Some(RepoHook::Shared))]);
+
+    // The shared endpoint now refuses the moved repository ...
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "acme",
+            "app",
+            "old-2",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(ignored(&body), "repository not enabled", "{body}");
+    assert_eq!(s.runs().await, 1);
+    // ... and still takes the one whose hook did not move.
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo",
+            SHARED_SECRET,
+            "globex",
+            "site",
+            "old-3",
+        ))
+        .await;
+    assert_ne!(ignored(&body), "repository not enabled", "{st} {body}");
+    // The connection's endpoint takes the moved one.
+    let (st, body) = s
+        .send(push(
+            "/webhooks/forgejo/forgejo-old",
+            secret.as_bytes(),
+            "acme",
+            "app",
+            "new-1",
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+
+    // A second start moves nothing.
+    let made = stub.lock().unwrap().next_id;
+    s.move_hooks().await;
+    assert_eq!(stub.lock().unwrap().next_id, made, "no hook made again");
+    s.tdb.cleanup().await;
+}
+
+/// Register webhook (`POST …/repos/{owner}/{name}/webhook`) makes the hook
+/// again with the connection's current secret, and a re-sync of the
+/// connection moves a hook still on the shared endpoint.
+#[tokio::test]
+async fn registering_again_and_a_resync_put_the_hook_on_the_connections_endpoint() {
+    let Some(s) = stack().await else { return };
+    let (base, stub) = stub_forgejo(&[("acme", "app"), ("acme", "lib")]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let first = hooks_of(&stub, "acme/app");
+    assert_eq!(first.len(), 1);
+
+    let (st, b) = s
+        .call(
+            "POST",
+            &format!("/v1/connections/{id}/repos/acme/app/webhook"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert!(!b.contains(&secret), "{b}");
+    let again = hooks_of(&stub, "acme/app");
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_ne!(again[0].id, first[0].id, "made again");
+    assert_eq!(again[0].secret.as_deref(), Some(secret.as_str()));
+
+    // `acme/lib` was enabled by an older server: hook on the shared
+    // endpoint, marked so.
+    let lib = RepoRef {
+        owner: "acme".into(),
+        name: "lib".into(),
+    };
+    s.pg.bind_repo(&id, &lib, "acme", "lib").await.unwrap();
+    s.pg.set_repo_hook(&id, &lib, RepoHook::Shared)
+        .await
+        .unwrap();
+    {
+        let mut st = stub.lock().unwrap();
+        st.hooks.insert(
+            "acme/lib".into(),
+            vec![StubHook {
+                id: 500,
+                url: format!("{PUBLIC_URL}/webhooks/forgejo"),
+                secret: Some("shared-forgejo-secret".into()),
+            }],
+        );
+    }
+    let (st, b) = s
+        .call("POST", &format!("/v1/connections/{id}/resync"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let hooks = hooks_of(&stub, "acme/lib");
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0].url, format!("{PUBLIC_URL}/webhooks/forgejo/{id}"));
+    assert_eq!(hooks[0].secret.as_deref(), Some(secret.as_str()));
+    let recorded = s.pg.repo_hooks(&id).await.unwrap();
+    assert!(
+        recorded.iter().all(|(_, h)| *h == Some(RepoHook::Own)),
+        "{recorded:?}"
+    );
+    s.tdb.cleanup().await;
+}

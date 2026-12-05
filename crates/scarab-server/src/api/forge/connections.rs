@@ -13,6 +13,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::auth::me::administrable_orgs;
+use crate::api::forge::hooks as forgejo_hooks;
+use crate::api::forge::hooks::try_register_webhook;
 use crate::auth::{authenticate, Caller};
 use crate::base::connections_config;
 use crate::base::connections_config::{connection_adapter, connection_credential};
@@ -338,46 +340,6 @@ pub(crate) async fn authorize_connection(
         return Err(ApiError::NotFound);
     }
     Ok(conn)
-}
-
-/// Where a forge's deliveries land — the callback URL a registered hook posts to
-/// (ADR-0046: separate endpoints per forge, each bound to its adapter and
-/// verification secret, so there is no payload-sniffing on a shared path).
-pub(crate) fn forge_webhook_url(public_url: &str, kind: scarab_forge::ForgeKind) -> String {
-    format!(
-        "{}/webhooks/{}",
-        public_url.trim_end_matches('/'),
-        kind.as_str()
-    )
-}
-
-/// Can only a forge running on *this very host* deliver to `url`?
-///
-/// The dev default for `SCARAB_PUBLIC_URL` is loopback, and a forge will happily
-/// register a hook pointing at it — so the deployment looks healthy and the
-/// deliveries go to the forge's own localhost forever. Worth a warning at the
-/// moment the hook is created, which is the last point anyone is watching.
-pub(crate) fn is_loopback_callback(url: &str) -> bool {
-    let authority = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    // Strip userinfo, then the port — but not the colons inside a bracketed v6
-    // literal (`[::1]:8080`).
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.split(':').next().unwrap_or(""),
-    };
-    host.eq_ignore_ascii_case("localhost")
-        || host.eq_ignore_ascii_case("ip6-localhost")
-        || host == "::1"
-        || host
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The registered forge connections and their health (ADR-0060 part C) — what
@@ -904,7 +866,18 @@ pub(crate) async fn resync_connection(
                     .bind_repo(&id, &repo, &repo.owner, &repo.name)
                     .await
                 {
-                    Ok(()) => moved.push(label),
+                    Ok(()) => {
+                        // Its hook posts to the connection it left, whose
+                        // endpoint now refuses it (flow audit A1).
+                        if conn.kind == scarab_forge::ForgeKind::Forgejo {
+                            let former = forgejo_hooks::connection_webhook_url(
+                                &st.public_url,
+                                &existing.connection.id,
+                            );
+                            hook_or_warn(&st, &conn, &repo, vec![former]).await;
+                        }
+                        moved.push(label)
+                    }
                     Err(scarab_forge::RegistryError::BoundElsewhere { .. }) => skipped.push(label),
                     Err(e) => return Err(ApiError::BadRequest(e.to_string())),
                 }
@@ -913,12 +886,53 @@ pub(crate) async fn resync_connection(
             Some(_) => skipped.push(label),
         }
     }
+    // A hook that has not reached the connection's own endpoint (its move
+    // at the server's start failed, or an older server made it) is
+    // registered again (flow audit A1).
+    if conn.kind == scarab_forge::ForgeKind::Forgejo {
+        let hooks = connections
+            .repo_hooks(&id)
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        for (repo, hook) in hooks {
+            if hook != Some(scarab_forge::RepoHook::Own) && !moved_repo(&moved, &repo) {
+                hook_or_warn(&st, &conn, &repo, Vec::new()).await;
+            }
+        }
+    }
     Ok(Json(ResyncResultDto {
         available,
         moved,
         skipped,
         confirmed,
     }))
+}
+
+fn moved_repo(moved: &[String], repo: &scarab_forge::RepoRef) -> bool {
+    moved.contains(&format!("{}/{}", repo.owner, repo.name))
+}
+
+/// Register `repo`'s hook during a re-sync; a failure is logged, and the
+/// next re-sync or start tries again.
+async fn hook_or_warn(
+    st: &AppState,
+    conn: &scarab_forge::ForgeConnection,
+    repo: &scarab_forge::RepoRef,
+    replaces: Vec<String>,
+) {
+    match try_register_webhook(st, conn, repo, replaces).await {
+        Ok(()) => tracing::info!(
+            connection = %conn.id,
+            repo = %format!("{}/{}", repo.owner, repo.name),
+            "re-sync: the hook posts to the connection's endpoint now"
+        ),
+        Err(e) => tracing::warn!(
+            connection = %conn.id,
+            repo = %format!("{}/{}", repo.owner, repo.name),
+            error = %e,
+            "re-sync: the hook could not be registered"
+        ),
+    }
 }
 
 /// Mint the ids for a manually-created connection: `(connection_id,
@@ -1071,6 +1085,12 @@ pub(crate) async fn create_connection(
                 value: req.credential.trim().as_bytes().to_vec(),
             },
         )
+        .await
+        .map_err(secret_err)?;
+    // The connection's own webhook secret (flow audit A1): its hooks are
+    // signed with it, and only its endpoint verifies with it. Made before
+    // the row, as the credential is; never returned.
+    forgejo_hooks::ensure_webhook_secret(secrets.as_ref(), &id)
         .await
         .map_err(secret_err)?;
     connections
@@ -1272,6 +1292,10 @@ pub(crate) async fn delete_connection(
                 .await
                 .map_err(secret_err)?;
         }
+        // The connection's webhook secret is its alone (flow audit A1).
+        forgejo_hooks::delete_webhook_secret(secrets.as_ref(), &id)
+            .await
+            .map_err(secret_err)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

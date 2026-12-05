@@ -37,7 +37,7 @@ fn assert_status_only(err: ForgeError, case: &str) {
 #[tokio::test]
 async fn a_failed_answer_is_reported_without_its_body() {
     let base = failing_forge().await;
-    let forge = ForgejoForge::new(&base, "token").with_webhook_secret("s");
+    let forge = ForgejoForge::new(&base, "token");
     let repo = RepoRef {
         owner: "acme".into(),
         name: "app".into(),
@@ -60,7 +60,14 @@ async fn a_failed_answer_is_reported_without_its_body() {
     );
     assert_status_only(
         forge
-            .register_webhook(&repo, "http://scarab.example/webhooks/forgejo")
+            .register_webhook(
+                &repo,
+                &scarab_forge::HookRegistration {
+                    callback_url: "http://scarab.example/webhooks/forgejo/forgejo-1".into(),
+                    secret: Some("s".into()),
+                    replaces: Vec::new(),
+                },
+            )
             .await
             .unwrap_err(),
         "register_webhook",

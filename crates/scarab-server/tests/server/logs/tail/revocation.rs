@@ -240,9 +240,9 @@ impl ForgePort for LateLaunchDuringRevoke {
     async fn register_webhook(
         &self,
         r: &scarab_forge::RepoRef,
-        u: &str,
+        h: &scarab_forge::HookRegistration,
     ) -> Result<(), scarab_forge::ForgeError> {
-        self.forge.register_webhook(r, u).await
+        self.forge.register_webhook(r, h).await
     }
     async fn normalize_event(
         &self,

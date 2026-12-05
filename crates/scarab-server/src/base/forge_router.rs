@@ -31,10 +31,6 @@ pub struct RegistryForge {
     /// `SCARAB_GITHUB_APP_PEM[_FILE]` (enh 245a99c). Consulted BEFORE
     /// `SecretProvider` — one path, one precedence, for every forge.
     overrides: Arc<CredentialOverrides>,
-    /// The HMAC secret Forgejo hooks are created with (`SCARAB_FORGEJO_WEBHOOK_
-    /// SECRET`) — the same one `/webhooks/forgejo` verifies against. Without it,
-    /// registered hooks send unsigned deliveries that the endpoint rejects.
-    forgejo_webhook_secret: Option<String>,
     /// Constructed adapters, cached by connection id. Rebuilt only when a
     /// connection is first seen; credential rotation lands on restart (the
     /// GitHub adapter refreshes its *installation* tokens internally anyway).
@@ -56,18 +52,8 @@ impl RegistryForge {
             overrides: Arc::new(
                 CredentialOverrides::new().with_github_app_pem(github_app_pem, app_mode),
             ),
-            forgejo_webhook_secret: None,
             adapters: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// Supply the Forgejo webhook secret every Forgejo adapter this router builds
-    /// stamps onto the hooks it registers (ADR-0046). Absent it, registration
-    /// creates hooks whose deliveries `/webhooks/forgejo` answers with 401 — the
-    /// failure mode where onboarding reports success and no push ever runs.
-    pub fn with_forgejo_webhook_secret(mut self, secret: Option<Vec<u8>>) -> Self {
-        self.forgejo_webhook_secret = secret.and_then(|s| String::from_utf8(s).ok());
-        self
     }
 
     /// Add the config-declared connection credentials (ADR-0060 part D) to the
@@ -130,17 +116,12 @@ impl RegistryForge {
             },
             ForgeKind::Forgejo => {
                 // `credential()` is the one resolution path (override →
-                // SecretProvider, ADR-0060 part D).
-                let mut adapter = scarab_forge_forgejo::ForgejoForge::new(
+                // SecretProvider, ADR-0060 part D). A hook's secret is the
+                // connection's own, passed with each registration.
+                Arc::new(scarab_forge_forgejo::ForgejoForge::new(
                     conn.base_url.clone(),
                     credential().await?,
-                );
-                // Hooks must be signed with the secret our own endpoint verifies,
-                // or registration "succeeds" and every delivery 401s.
-                if let Some(secret) = &self.forgejo_webhook_secret {
-                    adapter = adapter.with_webhook_secret(secret.clone());
-                }
-                Arc::new(adapter)
+                ))
             }
         })
     }
@@ -289,10 +270,14 @@ impl ForgePort for RegistryForge {
             .await
     }
 
-    async fn register_webhook(&self, repo: &RepoRef, callback_url: &str) -> Result<(), ForgeError> {
+    async fn register_webhook(
+        &self,
+        repo: &RepoRef,
+        hook: &scarab_forge::HookRegistration,
+    ) -> Result<(), ForgeError> {
         self.adapter_for(repo)
             .await?
-            .register_webhook(repo, callback_url)
+            .register_webhook(repo, hook)
             .await
     }
 

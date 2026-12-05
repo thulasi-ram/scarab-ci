@@ -141,7 +141,7 @@ async fn a_real_forgejo_repo_onboards_and_its_push_becomes_a_run() {
                 .and_then(serde_json::Value::as_str)
                 .or_else(|| h.pointer("/config/url").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            url.ends_with("/webhooks/forgejo")
+            url.ends_with(&format!("/webhooks/forgejo/{conn_id}"))
         })
         .collect();
     assert_eq!(

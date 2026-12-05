@@ -28,7 +28,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
-use scarab_forge::{Event, ForgePort, RepoRef, WebhookDelivery};
+use scarab_forge::{Event, ForgePort, HookRegistration, RepoRef, WebhookDelivery};
 use scarab_forge_forgejo::{normalize, verify_signature, ForgejoForge};
 
 /// The env guard every scenario starts with. A macro (not a fn) so the `return`
@@ -293,8 +293,14 @@ async fn a_registered_hook_delivers_a_signed_push_we_can_normalize() {
     // First under an older secret, as a hook made before the secret changed
     // (git-bug 27006cc).
     ForgejoForge::new(&base, &token)
-        .with_webhook_secret("an-older-secret")
-        .register_webhook(&repo, &callback)
+        .register_webhook(
+            &repo,
+            &HookRegistration {
+                callback_url: callback.clone(),
+                secret: Some("an-older-secret".into()),
+                replaces: Vec::new(),
+            },
+        )
         .await
         .expect("register_webhook against a real Forgejo");
     // Then under the current one. Idempotency, against the REAL list
@@ -303,9 +309,16 @@ async fn a_registered_hook_delivers_a_signed_push_we_can_normalize() {
     // would create a second hook here — and every later push would fan out
     // into duplicate runs. And the replaced hook must carry the current
     // secret: the delivery below is verified under it.
-    let forge = ForgejoForge::new(&base, &token).with_webhook_secret(secret.clone());
+    let forge = ForgejoForge::new(&base, &token);
     forge
-        .register_webhook(&repo, &callback)
+        .register_webhook(
+            &repo,
+            &HookRegistration {
+                callback_url: callback.clone(),
+                secret: Some(secret.clone()),
+                replaces: Vec::new(),
+            },
+        )
         .await
         .expect("re-registration replaces the hook");
 

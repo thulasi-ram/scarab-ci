@@ -308,6 +308,8 @@ struct InMemoryState {
     /// unix-ms since (the Postgres `forge_repos.unreachable_since`). Read only
     /// while the binding exists; a bind or an unbind drops the entry.
     forge_repo_unreachable: HashMap<(String, String), i64>,
+    /// Where each bound repo's webhook posts (flow audit A1).
+    forge_repo_hooks: HashMap<(String, String), scarab_forge::RepoHook>,
     /// Connections owned by the declarative `connections:` config, not the DB
     /// (ADR-0060 part D single-owner marker; the `owned_by_config` column).
     forge_config_owned: std::collections::HashSet<String>,

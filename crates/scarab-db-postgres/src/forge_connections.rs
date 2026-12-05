@@ -136,7 +136,9 @@ impl ForgeConnectionStore for PostgresDb {
                  connection_id = EXCLUDED.connection_id,
                  org = EXCLUDED.org,
                  project = EXCLUDED.project,
-                 unreachable_since = NULL
+                 unreachable_since = NULL,
+                 hook = CASE WHEN forge_repos.connection_id = EXCLUDED.connection_id
+                             THEN forge_repos.hook END
              WHERE forge_repos.connection_id = EXCLUDED.connection_id
                 OR NOT EXISTS (
                     SELECT 1 FROM forge_connections c
@@ -238,6 +240,52 @@ impl ForgeConnectionStore for PostgresDb {
             .collect())
     }
 
+    async fn set_repo_hook(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        hook: scarab_forge::RepoHook,
+    ) -> Result<(), RegistryError> {
+        sqlx::query(
+            "UPDATE forge_repos SET hook = $4
+             WHERE connection_id = $1 AND owner = $2 AND name = $3",
+        )
+        .bind(connection_id)
+        .bind(&repo.owner)
+        .bind(&repo.name)
+        .bind(hook.as_str())
+        .execute(self.pool())
+        .await
+        .map_err(reg_err)?;
+        Ok(())
+    }
+
+    async fn repo_hooks(
+        &self,
+        connection_id: &str,
+    ) -> Result<Vec<(RepoRef, Option<scarab_forge::RepoHook>)>, RegistryError> {
+        let rows = sqlx::query(
+            "SELECT owner, name, hook FROM forge_repos WHERE connection_id = $1
+             ORDER BY owner, name",
+        )
+        .bind(connection_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(reg_err)?;
+        rows.into_iter()
+            .map(|r| {
+                let hook = repo_hook(r.get::<Option<String>, _>("hook"))?;
+                Ok((
+                    RepoRef {
+                        owner: r.get::<String, _>("owner"),
+                        name: r.get::<String, _>("name"),
+                    },
+                    hook,
+                ))
+            })
+            .collect()
+    }
+
     async fn repo_count_of(&self, connection_id: &str) -> Result<u64, RegistryError> {
         let n: i64 =
             sqlx::query_scalar("SELECT count(*) FROM forge_repos WHERE connection_id = $1")
@@ -251,7 +299,8 @@ impl ForgeConnectionStore for PostgresDb {
     async fn resolve(&self, repo: &RepoRef) -> Result<Option<ResolvedRepo>, RegistryError> {
         let row = sqlx::query(
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,
-                    c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since
+                    c.installation_id, c.account_id, c.account_login, r.org, r.project, r.unreachable_since,
+                    r.hook
              FROM forge_repos r JOIN forge_connections c ON c.id = r.connection_id
              WHERE r.owner = $1 AND r.name = $2",
         )
@@ -265,6 +314,7 @@ impl ForgeConnectionStore for PostgresDb {
                 org: r.get::<String, _>("org"),
                 project: r.get::<String, _>("project"),
                 unreachable_since: r.get::<Option<i64>, _>("unreachable_since"),
+                hook: repo_hook(r.get::<Option<String>, _>("hook"))?,
                 connection: connection_from_row(r)?,
             })
         })
@@ -475,6 +525,16 @@ impl ForgeConnectionStore for PostgresDb {
                 .map_err(reg_err)?;
         Ok(rows.into_iter().map(|r| r.get::<String, _>("id")).collect())
     }
+}
+
+/// A stored `forge_repos.hook` (migration 0125).
+fn repo_hook(stored: Option<String>) -> Result<Option<scarab_forge::RepoHook>, RegistryError> {
+    stored
+        .map(|h| {
+            scarab_forge::RepoHook::from_str_token(&h)
+                .ok_or_else(|| RegistryError::Store(format!("unknown repo hook {h:?}")))
+        })
+        .transpose()
 }
 
 fn connection_from_row(r: sqlx::postgres::PgRow) -> Result<ForgeConnection, RegistryError> {

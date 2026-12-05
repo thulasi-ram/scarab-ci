@@ -443,6 +443,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::rbac::import_bindings,
         api::forge::webhooks::github_webhook,
         api::forge::webhooks::forgejo_webhook,
+        api::forge::webhooks::forgejo_connection_webhook,
         api::secrets::put_environment,
         api::secrets::get_environment,
         api::secrets::list_environments,

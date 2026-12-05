@@ -172,6 +172,8 @@ fn multi_forge_app_with(db: Arc<InMemoryDb>, forge: FakeForge) -> axum::Router {
 
 /// Enable `acme/app` (the repo the push bodies name) through a connection of
 /// `kind`: with a registry wired, only an enabled repo's events start runs.
+/// A Forgejo repo is enabled as before each connection had its own endpoint
+/// (its hook on the shared `/webhooks/forgejo`, which these cases post to).
 async fn enable_app(db: &InMemoryDb, kind: scarab_forge::ForgeKind) {
     use scarab_forge::{ForgeConnection, ForgeConnectionStore, RepoRef};
     db.put_connection(&ForgeConnection {
@@ -193,6 +195,11 @@ async fn enable_app(db: &InMemoryDb, kind: scarab_forge::ForgeKind) {
     db.bind_repo("acme-conn", &app, "acme", "app")
         .await
         .unwrap();
+    if kind == scarab_forge::ForgeKind::Forgejo {
+        db.set_repo_hook("acme-conn", &app, scarab_forge::RepoHook::Shared)
+            .await
+            .unwrap();
+    }
 }
 
 fn forgejo_request(event: &str, delivery: &str, body: &[u8], signature: &str) -> Request<Body> {

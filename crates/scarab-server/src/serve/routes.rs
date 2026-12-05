@@ -186,7 +186,9 @@ fn route_list(routes: Routes) -> Routes {
     use crate::api::forge::repos::{
         available_repos, bind_repo, list_projects, org_repos, register_repo_webhook, unbind_repo,
     };
-    use crate::api::forge::webhooks::{forgejo_webhook, github_webhook};
+    use crate::api::forge::webhooks::{
+        forgejo_connection_webhook, forgejo_webhook, github_webhook,
+    };
     use crate::api::runs::attach::{attach_step, debug_pod_step};
     use crate::api::runs::browse::{
         download_artifact, get_attempt_consumed, get_step_results, get_workspace_file,
@@ -1063,6 +1065,11 @@ fn route_list(routes: Routes) -> Routes {
         .post("/v1/repos/{org}/{repo}/dispatch", &ops::DISPATCH, dispatch)
         .post("/webhooks/github", &ops::WEBHOOK_GITHUB, github_webhook)
         .post("/webhooks/forgejo", &ops::WEBHOOK_FORGEJO, forgejo_webhook)
+        .post(
+            "/webhooks/forgejo/{connection}",
+            &ops::WEBHOOK_FORGEJO_CONNECTION,
+            forgejo_connection_webhook,
+        )
 }
 
 #[cfg(test)]

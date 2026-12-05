@@ -42,8 +42,10 @@ pub struct AppState {
     /// HMAC secret for verifying inbound GitHub webhooks (ADR-0032). `None`
     /// disables the ingest endpoint (rejects with 401).
     pub github_webhook_secret: Option<Vec<u8>>,
-    /// HMAC secret for verifying inbound Forgejo webhooks (ADR-0046 — each
-    /// forge endpoint binds its own secret). `None` disables `/webhooks/forgejo`.
+    /// The server-wide secret the shared `/webhooks/forgejo` verifies with,
+    /// kept while hooks made before each Forgejo connection had its own
+    /// secret move (flow audit A1). `None` refuses every delivery there;
+    /// `/webhooks/forgejo/{connection}` verifies with the connection's own.
     pub forgejo_webhook_secret: Option<Vec<u8>>,
     /// The ForgeConnection registry (ADR-0046): RepoRef→Project resolution,
     /// installation auto-registration, and the webhook delivery-id replay
@@ -776,7 +778,7 @@ impl AppState {
         self
     }
 
-    /// Set the Forgejo webhook HMAC secret (from `SCARAB_FORGEJO_WEBHOOK_SECRET`).
+    /// Set the shared Forgejo endpoint's secret (from `SCARAB_FORGEJO_WEBHOOK_SECRET`).
     pub fn with_forgejo_webhook_secret(mut self, secret: Vec<u8>) -> Self {
         self.forgejo_webhook_secret = Some(secret);
         self

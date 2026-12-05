@@ -349,8 +349,12 @@ impl ForgePort for SwappedBetweenCalls {
     async fn list_refs(&self, r: &RepoRef, q: Option<&str>) -> Result<Vec<ForgeRef>, ForgeError> {
         self.0.list_refs(r, q).await
     }
-    async fn register_webhook(&self, r: &RepoRef, u: &str) -> Result<(), ForgeError> {
-        self.0.register_webhook(r, u).await
+    async fn register_webhook(
+        &self,
+        r: &RepoRef,
+        h: &scarab_forge::HookRegistration,
+    ) -> Result<(), ForgeError> {
+        self.0.register_webhook(r, h).await
     }
     async fn normalize_event(&self, raw: WebhookDelivery) -> Result<Event, ForgeError> {
         self.0.normalize_event(raw).await

@@ -118,6 +118,42 @@ pub struct ResolvedRepo {
     /// binding and its Project stay; nothing is read from or posted to the
     /// forge for it until the mark clears.
     pub unreachable_since: Option<i64>,
+    /// Where the repo's webhook posts, as far as Scarab knows: `None` when
+    /// Scarab has not registered it since the repo was bound through this
+    /// connection.
+    pub hook: Option<RepoHook>,
+}
+
+/// Where a repo's webhook posts (flow audit A1). Only Forgejo hooks are
+/// tracked: a GitHub App has one webhook for every repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepoHook {
+    /// The shared `/webhooks/forgejo` endpoint, signed with the server-wide
+    /// secret: a repo enabled before each connection had its own secret,
+    /// whose hook has not moved yet. Only such a repo's deliveries are taken
+    /// there.
+    Shared,
+    /// Its connection's own endpoint, signed with the connection's secret.
+    Own,
+}
+
+impl RepoHook {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepoHook::Shared => "shared",
+            RepoHook::Own => "own",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn from_str_token(s: &str) -> Option<Self> {
+        match s {
+            "shared" => Some(RepoHook::Shared),
+            "own" => Some(RepoHook::Own),
+            _ => None,
+        }
+    }
 }
 
 /// What deciding a connection's Org rests on (git-bug 19b0a45), read by
@@ -300,7 +336,9 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// cannot both win, and a bind cannot race an
     /// [`assign_connection_org`](Self::assign_connection_org).
     /// An implementation also records `org` (and a connection's `org`) in its
-    /// Org list ([`list_orgs`](Self::list_orgs)).
+    /// Org list ([`list_orgs`](Self::list_orgs)). A repo that moves to another
+    /// connection loses its [`RepoHook`]: its hook posts to the old
+    /// connection's endpoint.
     async fn upsert_repo_binding(
         &self,
         connection_id: &str,
@@ -335,6 +373,22 @@ pub trait ForgeConnectionStore: Send + Sync {
 
     /// The repos a connection owns.
     async fn repos_of(&self, connection_id: &str) -> Result<Vec<RepoRef>, RegistryError>;
+
+    /// Record where `repo`'s webhook posts now (flow audit A1). No-op when
+    /// the repo is not bound through `connection_id`. A bind through another
+    /// connection clears it ([`upsert_repo_binding`](Self::upsert_repo_binding)).
+    async fn set_repo_hook(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        hook: RepoHook,
+    ) -> Result<(), RegistryError>;
+
+    /// The repos a connection owns, each with where its webhook posts.
+    async fn repo_hooks(
+        &self,
+        connection_id: &str,
+    ) -> Result<Vec<(RepoRef, Option<RepoHook>)>, RegistryError>;
 
     /// How many repos a connection owns: [`repos_of`](Self::repos_of)'s
     /// length, without the list. The connections list shows this count, and

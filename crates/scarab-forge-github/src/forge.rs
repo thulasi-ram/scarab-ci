@@ -680,7 +680,7 @@ impl ForgePort for GithubForge {
     async fn register_webhook(
         &self,
         _repo: &RepoRef,
-        _callback_url: &str,
+        _hook: &scarab_forge::HookRegistration,
     ) -> Result<(), ForgeError> {
         Ok(())
     }

@@ -262,9 +262,8 @@ fn string_at(payload: &Value, key: &str) -> Result<String, ForgeError> {
 
 /// The `POST /repos/{owner}/{name}/hooks` body — pure, so the one thing that
 /// must not be forgotten is assertable without a Forgejo instance: the **secret**
-/// in the hook config. Absent it, Forgejo sends unsigned deliveries and
-/// `/webhooks/forgejo` rejects every one with 401 (ADR-0046: each forge endpoint
-/// binds its own verification secret).
+/// in the hook config. Absent it, Forgejo sends unsigned deliveries and the
+/// server's endpoint rejects every one with 401.
 fn hook_create_body(callback_url: &str, secret: Option<&str>) -> Value {
     let mut config = serde_json::json!({ "url": callback_url, "content_type": "json" });
     if let Some(secret) = secret {
@@ -376,10 +375,6 @@ pub struct ForgejoForge {
     base_url: String,
     /// Bot access token (or a short OAuth2 access token).
     token: String,
-    /// The HMAC secret stamped onto hooks this adapter creates, so their
-    /// deliveries arrive **signed**. `None` creates unsigned hooks — see
-    /// [`with_webhook_secret`](ForgejoForge::with_webhook_secret).
-    webhook_secret: Option<String>,
     /// The last `ETag` and body per GET URL, sent back as `If-None-Match`
     /// (git-bug 5d5fc8a). An instance that sends no `ETag` costs a full GET,
     /// as before.
@@ -411,21 +406,8 @@ impl ForgejoForge {
             client: http_client(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             token: token.into(),
-            webhook_secret: None,
             etags: Default::default(),
         }
-    }
-
-    /// Set the secret Forgejo signs this connection's deliveries with.
-    ///
-    /// Load-bearing for registration, not an option: `/webhooks/forgejo` verifies
-    /// every delivery against the server's configured secret and rejects an
-    /// unsigned one with 401. A hook created without the matching secret is a hook
-    /// whose every delivery is silently refused — registration would "succeed"
-    /// and no push would ever start a run.
-    pub fn with_webhook_secret(mut self, secret: impl Into<String>) -> Self {
-        self.webhook_secret = Some(secret.into());
-        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -984,32 +966,44 @@ impl ForgePort for ForgejoForge {
 
     /// REAL webhook registration (ADR-0046): Forgejo has no single-app
     /// webhook, so each repo gets one. Idempotent: the repo ends with exactly
-    /// one hook for `callback_url`.
+    /// one hook for the callback URL, and none for a URL it replaces.
     ///
-    /// The hook carries the connection's `webhook_secret` in its config, which is
-    /// what makes its deliveries verifiable at `/webhooks/forgejo`; without it the
-    /// server answers every delivery with 401. Forgejo never returns a hook's
-    /// secret, and its hook edit (`PATCH`) answers 200 but keeps the old secret
-    /// (measured on Forgejo 16.0.1), so an existing hook for this callback is
-    /// deleted and created again with the current secret. Leaving it as it was
-    /// left a hook made before the secret changed signing with the old one, and
-    /// every delivery was refused with 401 (git-bug 27006cc). Deleting first
-    /// means a push in between is missed rather than delivered twice; both
-    /// callers are admin actions (bind, re-register), not a loop.
-    async fn register_webhook(&self, repo: &RepoRef, callback_url: &str) -> Result<(), ForgeError> {
+    /// The hook carries the secret in its config, which is what makes its
+    /// deliveries verifiable; without it the server answers every delivery
+    /// with 401. Forgejo never returns a hook's secret, and its hook edit
+    /// (`PATCH`) answers 200 but keeps the old secret (measured on Forgejo
+    /// 16.0.1), so an existing hook is replaced, not edited (git-bug
+    /// 27006cc). The new hook is created before the old ones are deleted: a
+    /// failure part way leaves a hook that delivers, and the server's startup
+    /// pass, which moves every repository's hook, does not leave a repository
+    /// with none. A push in the moment between may be delivered twice.
+    async fn register_webhook(
+        &self,
+        repo: &RepoRef,
+        hook: &scarab_forge::HookRegistration,
+    ) -> Result<(), ForgeError> {
         let hooks_url = self.url(&format!("/repos/{}/{}/hooks", repo.owner, repo.name));
         let resp = self.send(|| self.client.get(&hooks_url)).await?;
         let hooks = ok_json(resp).await?;
-        let existing: Vec<u64> = hooks
+        let superseded: Vec<u64> = hooks
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter(|h| hook_callback_url(h) == Some(callback_url))
+                    .filter(|h| {
+                        hook_callback_url(h).is_some_and(|url| {
+                            url == hook.callback_url || hook.replaces.iter().any(|r| r == url)
+                        })
+                    })
                     .filter_map(|h| h.get("id").and_then(Value::as_u64))
                     .collect()
             })
             .unwrap_or_default();
-        for id in existing {
+        let body = hook_create_body(&hook.callback_url, hook.secret.as_deref());
+        let resp = self
+            .send(|| self.client.post(&hooks_url).json(&body))
+            .await?;
+        ok_json(resp).await?;
+        for id in superseded {
             let hook_url = format!("{hooks_url}/{id}");
             let resp = self.send(|| self.client.delete(&hook_url)).await?;
             let status = resp.status();
@@ -1018,11 +1012,7 @@ impl ForgePort for ForgejoForge {
                 return Err(refused_answer(resp).await);
             }
         }
-        let body = hook_create_body(callback_url, self.webhook_secret.as_deref());
-        let resp = self
-            .send(|| self.client.post(&hooks_url).json(&body))
-            .await?;
-        ok_json(resp).await.map(|_| ())
+        Ok(())
     }
 
     /// Every repo the configured token can reach, via `/user/repos` — the

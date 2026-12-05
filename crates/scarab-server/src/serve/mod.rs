@@ -5,6 +5,8 @@
 /// not part of the public API.
 pub mod broker;
 pub mod converged;
+/// Forgejo hooks moved off the shared endpoint at startup (flow audit A1).
+pub mod forgejo_hook_move;
 pub mod openapi;
 pub mod router;
 pub(crate) mod routes;

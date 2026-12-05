@@ -570,12 +570,12 @@ async fn an_org_takes_no_connection_to_another_forge_or_host() {
     );
 }
 
-/// With no Forgejo webhook secret the server refuses every Forgejo delivery
-/// (401), so a hook made then could never start a Run. Enabling a repo keeps
-/// the Project, creates no hook and says why; the retry is refused the same
-/// way (flow audit C14). This harness sets no Forgejo secret.
+/// Without the server-wide Forgejo secret, enabling a repo still registers
+/// its hook: on its connection's own endpoint, signed with the connection's
+/// own secret (flow audit A1; before, C14 refused the hook). This harness
+/// sets no server-wide secret.
 #[tokio::test]
-async fn no_forgejo_secret_creates_no_hook_and_says_why() {
+async fn without_the_shared_secret_a_hook_gets_its_connections_own() {
     let h = harness(forge()).await;
     let globex = login(&h.app, "globex-code").await;
     let (st, b) = call(
@@ -587,27 +587,23 @@ async fn no_forgejo_secret_creates_no_hook_and_says_why() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{b}");
-    assert_eq!(b["project"], "other", "the Project stands: {b}");
-    assert_eq!(b["webhook_registered"], false, "{b}");
+    assert_eq!(b["webhook_registered"], true, "{b}");
+    let hooks = h.forge.registered_hooks();
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
     assert!(
-        b["webhook_error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("SCARAB_FORGEJO_WEBHOOK_SECRET"),
-        "the reason names the setting: {b}"
+        hooks[0]
+            .callback_url
+            .ends_with("/webhooks/forgejo/fj-globex"),
+        "{hooks:?}"
     );
-    let (st, b) = call(
-        &h,
-        "POST",
-        "/v1/connections/fj-globex/repos/globex/other/webhook",
-        &globex,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    let secret = hooks[0].secret.clone().unwrap_or_default();
+    assert_eq!(secret.len(), 64, "32 random bytes, hex-encoded");
     assert!(
-        h.forge.webhooks().is_empty(),
-        "no unsigned hook was created"
+        hooks[0]
+            .replaces
+            .iter()
+            .any(|u| u.ends_with("/webhooks/forgejo")),
+        "a hook on the shared endpoint goes: {hooks:?}"
     );
 }
 

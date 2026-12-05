@@ -48,6 +48,7 @@ impl InMemoryState {
         let bound: std::collections::HashSet<(String, String)> =
             self.forge_repos.keys().cloned().collect();
         self.forge_repo_unreachable.retain(|k, _| bound.contains(k));
+        self.forge_repo_hooks.retain(|k, _| bound.contains(k));
         self.forge_config_owned.remove(id);
         Ok(())
     }
@@ -93,6 +94,14 @@ impl InMemoryState {
             }
         }
         self.forge_repo_unreachable.remove(&key);
+        // Mirrors Postgres: a repo that moves loses its hook state.
+        if self
+            .forge_repos
+            .get(&key)
+            .is_none_or(|(holder, _, _)| holder != connection_id)
+        {
+            self.forge_repo_hooks.remove(&key);
+        }
         self.forge_repos.insert(
             key,
             (
@@ -117,8 +126,46 @@ impl InMemoryState {
         {
             self.forge_repos.remove(&key);
             self.forge_repo_unreachable.remove(&key);
+            self.forge_repo_hooks.remove(&key);
         }
         Ok(())
+    }
+
+    fn set_repo_hook(
+        &mut self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+        hook: scarab_forge::RepoHook,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        let key = (repo.owner.clone(), repo.name.clone());
+        if self
+            .forge_repos
+            .get(&key)
+            .is_some_and(|(c, _, _)| c == connection_id)
+        {
+            self.forge_repo_hooks.insert(key, hook);
+        }
+        Ok(())
+    }
+
+    fn repo_hooks(
+        &self,
+        connection_id: &str,
+    ) -> Result<
+        Vec<(scarab_forge::RepoRef, Option<scarab_forge::RepoHook>)>,
+        scarab_forge::RegistryError,
+    > {
+        Ok(self
+            .repos_of(connection_id)?
+            .into_iter()
+            .map(|r| {
+                let hook = self
+                    .forge_repo_hooks
+                    .get(&(r.owner.clone(), r.name.clone()))
+                    .copied();
+                (r, hook)
+            })
+            .collect())
     }
 
     fn mark_repo_unreachable(
@@ -187,6 +234,10 @@ impl InMemoryState {
                         project: project.clone(),
                         unreachable_since: self
                             .forge_repo_unreachable
+                            .get(&(repo.owner.clone(), repo.name.clone()))
+                            .copied(),
+                        hook: self
+                            .forge_repo_hooks
                             .get(&(repo.owner.clone(), repo.name.clone()))
                             .copied(),
                     })
@@ -378,6 +429,25 @@ impl scarab_forge::ForgeConnectionStore for InMemoryDb {
         connection_id: &str,
     ) -> Result<Vec<scarab_forge::RepoRef>, scarab_forge::RegistryError> {
         self.state().repos_of(connection_id)
+    }
+
+    async fn set_repo_hook(
+        &self,
+        connection_id: &str,
+        repo: &scarab_forge::RepoRef,
+        hook: scarab_forge::RepoHook,
+    ) -> Result<(), scarab_forge::RegistryError> {
+        self.state().set_repo_hook(connection_id, repo, hook)
+    }
+
+    async fn repo_hooks(
+        &self,
+        connection_id: &str,
+    ) -> Result<
+        Vec<(scarab_forge::RepoRef, Option<scarab_forge::RepoHook>)>,
+        scarab_forge::RegistryError,
+    > {
+        self.state().repo_hooks(connection_id)
     }
 
     async fn resolve(

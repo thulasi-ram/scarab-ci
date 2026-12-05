@@ -2,6 +2,7 @@ mod checks;
 mod config_connections;
 mod connections;
 mod credentials;
+mod forgejo_hooks_pg;
 mod fork;
 mod org_connections;
 mod org_connections_pg;

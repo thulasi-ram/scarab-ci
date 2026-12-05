@@ -872,6 +872,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     ("POST", "/webhooks/github", "webhook.github", "NG"),
     ("POST", "/webhooks/forgejo", "webhook.forgejo", "NG"),
+    (
+        "POST",
+        "/webhooks/forgejo/{connection}",
+        "webhook.forgejo.connection",
+        "NG",
+    ),
 ];
 
 #[test]

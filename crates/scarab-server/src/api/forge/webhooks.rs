@@ -2,12 +2,13 @@
 //! slot, each tried once, turned into Runs by the launch path.
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use scarab_engine::{DbError, Timestamp};
 
 use crate::api::forge::connections::delivery_assign_refusal;
+use crate::api::forge::hooks as forgejo_hooks;
 use crate::base::error::ApiError;
 use crate::base::orgs::{org_name_problem, GITHUB_API_BASE, GITHUB_APP_CREDENTIAL_REF};
 use crate::launch::origin::{config_ref, forge_read_retried, read_event_pipelines, TriggerError};
@@ -256,6 +257,52 @@ fn delivery_head(
     }
 }
 
+/// The endpoint a verified delivery came in on, which decides the bound
+/// repositories it may reach (flow audit A1): whoever holds an endpoint's
+/// secret can sign any body, so a body naming a repository is believed only
+/// for a repository whose hook posts there.
+pub(crate) enum Endpoint {
+    /// `/webhooks/github`: a repository bound through a GitHub connection.
+    GitHub,
+    /// `/webhooks/forgejo`, verified with the server-wide secret: only a
+    /// repository whose hook has not moved to its connection's own endpoint
+    /// ([`RepoHook::Shared`](scarab_forge::RepoHook::Shared)).
+    ForgejoShared,
+    /// `/webhooks/forgejo/{id}`, verified with that connection's secret: only
+    /// a repository bound through it.
+    ForgejoConnection(String),
+}
+
+impl Endpoint {
+    fn kind(&self) -> scarab_forge::ForgeKind {
+        match self {
+            Endpoint::GitHub => scarab_forge::ForgeKind::GitHub,
+            Endpoint::ForgejoShared | Endpoint::ForgejoConnection(_) => {
+                scarab_forge::ForgeKind::Forgejo
+            }
+        }
+    }
+
+    fn reaches(&self, bound: &scarab_forge::ResolvedRepo) -> bool {
+        match self {
+            Endpoint::GitHub => bound.connection.kind == scarab_forge::ForgeKind::GitHub,
+            Endpoint::ForgejoShared => {
+                bound.connection.kind == scarab_forge::ForgeKind::Forgejo
+                    && bound.hook == Some(scarab_forge::RepoHook::Shared)
+            }
+            Endpoint::ForgejoConnection(id) => bound.connection.id == *id,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Endpoint::GitHub => "/webhooks/github",
+            Endpoint::ForgejoShared => "/webhooks/forgejo",
+            Endpoint::ForgejoConnection(id) => id,
+        }
+    }
+}
+
 /// The shared tail of every webhook ingest: read in-repo `.scarab` config at
 /// the commit the delivery is pinned to, compile, and start Runs if a
 /// pipeline's `on:` matches (ADR-0010). Without a forge wired we can only
@@ -274,12 +321,13 @@ fn delivery_head(
 async fn ingest_event(
     st: &AppState,
     event: scarab_forge::Event,
-    kind: scarab_forge::ForgeKind,
+    endpoint: &Endpoint,
     try_: Option<&DeliveryTryState>,
 ) -> (
     Result<(StatusCode, Json<serde_json::Value>), ApiError>,
     bool,
 ) {
+    let kind = endpoint.kind();
     let delivery_id = try_.map_or("", |t| t.id.as_str());
     let Some(forge) = st.forge.as_ref() else {
         return (
@@ -301,20 +349,21 @@ async fn ingest_event(
             Ok(bound) => bound,
             Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
         };
-        // A delivery reaches only a repository bound through a connection
-        // of the endpoint's forge (flow audit A1): the signature says which
-        // forge sent it, and a GitHub-signed body naming a Forgejo-bound
-        // `owner/name`, or the reverse, is answered as for a repository
-        // nobody enabled.
+        // A delivery reaches only a repository whose hook posts to the
+        // endpoint it came in on (flow audit A1, [`Endpoint`]): a body signed
+        // for one connection or forge and naming another's `owner/name` is
+        // answered as for a repository nobody enabled.
         let bound = match bound {
-            Some(r) if r.connection.kind != kind => {
+            Some(r) if !endpoint.reaches(&r) => {
                 tracing::warn!(
                     delivery = %delivery_id,
-                    endpoint = kind.as_str(),
+                    endpoint = endpoint.name(),
                     connection = %r.connection.id,
                     connection_kind = r.connection.kind.as_str(),
+                    hook = r.hook.map_or("none", |h| h.as_str()),
                     repo = %format!("{}/{}", repo.owner, repo.name),
-                    "a delivery named a repository bound through another forge; ignored"
+                    "a delivery named a repository whose hook does not post to this endpoint; \
+                     ignored"
                 );
                 None
             }
@@ -719,7 +768,6 @@ async fn github_delivery(
     Result<(StatusCode, Json<serde_json::Value>), ApiError>,
     bool,
 ) {
-    let kind = scarab_forge::ForgeKind::GitHub;
     // Installation lifecycle → the connection's registration (ADR-0046).
     if let Some(sync) = scarab_forge_github::installation_sync(delivery) {
         let answer = match st.connections.as_ref() {
@@ -750,7 +798,7 @@ async fn github_delivery(
         }
         Err(e) => return (Err(ApiError::BadRequest(e.to_string())), true),
     };
-    ingest_event(st, event, kind, try_).await
+    ingest_event(st, event, &Endpoint::GitHub, try_).await
 }
 
 /// Do a verified delivery's work in its own task and wait for it (ADR-0081
@@ -790,11 +838,12 @@ async fn finish_delivery(
     }
 }
 
-/// Inbound Forgejo webhook ingest (ADR-0046): the second per-forge endpoint,
-/// bound to the Forgejo adapter's verification (plain-hex
-/// `X-Forgejo/Gitea-Signature`) and its own secret — no payload sniffing on a
-/// shared endpoint. Same replay guard, same canonical vocabulary downstream.
-#[utoipa::path(post, path = "/webhooks/forgejo", summary = "Forgejo webhook ingest (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
+/// The server-wide Forgejo endpoint, kept while hooks move off it (flow
+/// audit A1). It verifies with `SCARAB_FORGEJO_WEBHOOK_SECRET` (401 for
+/// everything when unset) and takes a delivery only for a repository whose
+/// hook has not moved to its connection's own endpoint yet; the server's
+/// start moves them.
+#[utoipa::path(post, path = "/webhooks/forgejo", summary = "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature, or no server-wide Forgejo secret"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
 pub(crate) async fn forgejo_webhook(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -802,8 +851,65 @@ pub(crate) async fn forgejo_webhook(
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let secret = st
         .forgejo_webhook_secret
-        .as_deref()
+        .clone()
         .ok_or(ApiError::Unauthorized)?;
+    forgejo_delivery(st, &secret, headers, body, Endpoint::ForgejoShared).await
+}
+
+/// Inbound Forgejo webhook ingest for one connection (ADR-0046, flow audit
+/// A1): verified with that connection's own secret (plain-hex
+/// `X-Forgejo/Gitea-Signature`), and a delivery reaches only a repository
+/// bound through the connection. An unknown connection, one of another
+/// forge, one with no secret and a bad signature are all answered 401.
+#[utoipa::path(post, path = "/webhooks/forgejo/{connection}", summary = "Forgejo webhook ingest for one connection (HMAC-verified with its own secret)", params(("connection" = String, Path, description = "connection id")), responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature, or no such Forgejo connection"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
+pub(crate) async fn forgejo_connection_webhook(
+    State(st): State<AppState>,
+    Path(connection): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let secret = connection_hook_secret(&st, &connection)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    forgejo_delivery(
+        st,
+        secret.as_bytes(),
+        headers,
+        body,
+        Endpoint::ForgejoConnection(connection),
+    )
+    .await
+}
+
+/// The webhook secret of Forgejo connection `id`, or `None` when there is
+/// no such connection, it is of another forge, or it has no secret.
+async fn connection_hook_secret(st: &AppState, id: &str) -> Result<Option<String>, ApiError> {
+    let (Some(connections), Some(secrets)) = (st.connections.as_ref(), st.secrets.as_deref())
+    else {
+        return Ok(None);
+    };
+    let conn = connections
+        .get_connection(id)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?;
+    if conn.is_none_or(|c| c.kind != scarab_forge::ForgeKind::Forgejo) {
+        return Ok(None);
+    }
+    forgejo_hooks::webhook_secret(secrets, id)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
+}
+
+/// A Forgejo delivery: verify it with `secret`, then do its work as
+/// [`endpoint`](Endpoint) allows. Same replay guard, same canonical
+/// vocabulary downstream as GitHub's.
+async fn forgejo_delivery(
+    st: AppState,
+    secret: &[u8],
+    headers: HeaderMap,
+    body: Bytes,
+    endpoint: Endpoint,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let sig = headers
         .get("x-forgejo-signature")
         .or_else(|| headers.get("x-gitea-signature"))
@@ -839,13 +945,13 @@ pub(crate) async fn forgejo_webhook(
     require_delivery_id(&st, &delivery.id)?;
     let slot = st.webhook_delivery_slot().await?;
     finish_delivery(slot, async move {
-        let kind = scarab_forge::ForgeKind::Forgejo;
+        let kind = endpoint.kind();
         let try_ = match start_delivery_try(&st, kind, &delivery.id).await? {
             TryStart::Duplicate => return Ok(duplicate_delivery()),
             TryStart::Run(t) => t,
         };
         let (answer, finished) = match scarab_forge_forgejo::normalize(&delivery) {
-            Ok(event) => ingest_event(&st, event, kind, try_.as_ref()).await,
+            Ok(event) => ingest_event(&st, event, &endpoint, try_.as_ref()).await,
             Err(scarab_forge::ForgeError::UnsupportedEvent(_)) => (
                 Ok((StatusCode::OK, Json(serde_json::json!({ "ignored": true })))),
                 true,

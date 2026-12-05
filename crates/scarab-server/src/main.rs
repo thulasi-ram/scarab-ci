@@ -799,9 +799,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.github_app_id.clone(),
             github_app_pem.clone(),
         )
-        // Hooks this server registers must be signed with the secret its own
-        // `/webhooks/forgejo` verifies, or every delivery comes back 401.
-        .with_forgejo_webhook_secret(config.forgejo_webhook_secret.clone())
         .with_credential_overrides(credential_overrides.clone()),
     );
     let forge: Arc<dyn scarab_forge::ForgePort> = registry_forge.clone();
@@ -1550,6 +1547,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 scarab_server::flush_api_token_uses(&st).await;
             }
         })
+    });
+    // Forgejo hooks still on the shared `/webhooks/forgejo` move to their
+    // connection's own endpoint and secret (flow audit A1): once, under a
+    // lease, on whichever replica takes it.
+    scarab_server::forgejo_hook_move::spawn_hook_move(scarab_server::forgejo_hook_move::HookMove {
+        db: db.clone(),
+        connections: pg.clone(),
+        secrets: secrets.clone(),
+        adapters: registry_forge.clone(),
+        public_url: config.public_url.clone(),
+        owner: replica_id.clone(),
     });
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.

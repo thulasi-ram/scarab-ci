@@ -82,6 +82,6 @@ pub use logs::{log_stream, LogService};
 pub use serve::openapi::openapi_json;
 pub use serve::router::{request_id_middleware, router};
 pub use serve::routes::route_table;
-pub use serve::{broker, converged};
+pub use serve::{broker, converged, forgejo_hook_move};
 pub use state::{drain_webhook_deliveries, flush_api_token_uses, AppState};
 pub use step_up::guard::RouteEntry;

@@ -11,6 +11,20 @@ use crate::pull_request::PullRequestOrigin;
 use crate::refs::{Commit, ForgeRef, RefKind, RepoRef};
 use crate::status::Status;
 
+/// A repository hook Scarab asks a forge to deliver to.
+///
+/// Not `Debug`: it holds the secret the forge signs deliveries with.
+pub struct HookRegistration {
+    /// Where the forge posts deliveries.
+    pub callback_url: String,
+    /// The HMAC secret the forge signs each delivery with. `None` makes a hook
+    /// whose deliveries are unsigned, which no Scarab endpoint accepts.
+    pub secret: Option<String>,
+    /// Earlier callback URLs of this Scarab whose hooks on the repo this one
+    /// replaces: they are removed once it is created.
+    pub replaces: Vec<String>,
+}
+
 /// Outbound port to a code forge, expressed as **forge-agnostic capabilities**
 /// (ADR-0046): resolve a ref to a commit, read a file/dir at a ref, post a
 /// status, ingest a normalized event, register a webhook, mint a scoped
@@ -79,7 +93,16 @@ pub trait ForgePort: Send + Sync {
             .map(|r| r.sha))
     }
 
-    async fn register_webhook(&self, repo: &RepoRef, callback_url: &str) -> Result<(), ForgeError>;
+    /// Put `hook` on `repo`: create it, then remove the repo's hooks that
+    /// post to its callback URL or to one it [`replaces`](HookRegistration::replaces).
+    /// Created first, so a failure leaves a hook that delivers. A forge whose
+    /// hooks Scarab does not manage (a GitHub App's) accepts it and does
+    /// nothing.
+    async fn register_webhook(
+        &self,
+        repo: &RepoRef,
+        hook: &HookRegistration,
+    ) -> Result<(), ForgeError>;
 
     /// Every repo this connection's credential can reach, as the forge reports
     /// it *now* (ADR-0060).
