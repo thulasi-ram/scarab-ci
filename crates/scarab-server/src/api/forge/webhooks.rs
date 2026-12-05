@@ -725,6 +725,7 @@ pub(crate) async fn github_webhook(
     let secret = st
         .github_webhook_secret
         .as_deref()
+        .filter(|s| !s.is_empty())
         .ok_or(ApiError::Unauthorized)?;
     let sig = headers
         .get("x-hub-signature-256")
@@ -840,7 +841,7 @@ async fn finish_delivery(
 
 /// The server-wide Forgejo endpoint, kept while hooks move off it (flow
 /// audit A1). It verifies with `SCARAB_FORGEJO_WEBHOOK_SECRET` (401 for
-/// everything when unset) and takes a delivery only for a repository whose
+/// everything when unset or empty) and takes a delivery only for a repository whose
 /// hook has not moved to its connection's own endpoint yet; the server's
 /// start moves them.
 #[utoipa::path(post, path = "/webhooks/forgejo", summary = "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified)", responses((status = 202, description = "delivery accepted"), (status = 400, description = "malformed delivery, or no delivery id"), (status = 401, description = "bad signature, or no server-wide Forgejo secret"), (status = 409, description = "another try is processing this delivery; redeliver later"), (status = 502, description = "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"), (status = 503, description = "too many deliveries running; redeliver later")))]
@@ -852,6 +853,7 @@ pub(crate) async fn forgejo_webhook(
     let secret = st
         .forgejo_webhook_secret
         .clone()
+        .filter(|s| !s.is_empty())
         .ok_or(ApiError::Unauthorized)?;
     forgejo_delivery(st, &secret, headers, body, Endpoint::ForgejoShared).await
 }

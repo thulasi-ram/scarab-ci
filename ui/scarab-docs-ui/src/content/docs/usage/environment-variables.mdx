@@ -57,8 +57,8 @@ machine, see [Local Development](/scarab-ci/get-started/local-development/).
 | Variable | Purpose |
 |---|---|
 | `SCARAB_GITHUB_APP_ID` | GitHub App id: when set, GitHub connections authenticate in App mode (credential secret is the App PEM); absent = token mode (dev). |
-| `SCARAB_GITHUB_WEBHOOK_SECRET` | HMAC secret for `/webhooks/github`. |
-| `SCARAB_FORGEJO_WEBHOOK_SECRET` | HMAC secret of the shared `/webhooks/forgejo`, needed only while older Forgejo hooks move to their connection's own endpoint (see [Forgejo webhooks](/scarab-ci/get-started/deploy-helm/#forgejo-webhooks)). A new install leaves it unset. |
+| `SCARAB_GITHUB_WEBHOOK_SECRET` | HMAC secret for `/webhooks/github`. Empty is the same as unset: the endpoint refuses every delivery. |
+| `SCARAB_FORGEJO_WEBHOOK_SECRET` | HMAC secret of the shared `/webhooks/forgejo`, needed only while older Forgejo hooks move to their connection's own endpoint (see [Forgejo webhooks](/scarab-ci/get-started/deploy-helm/#forgejo-webhooks)). A new install leaves it unset. Empty is the same as unset. |
 
 **Execution & sources**
 

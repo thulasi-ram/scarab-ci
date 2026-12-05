@@ -38,14 +38,15 @@ fn secret_key(connection_id: &str) -> String {
     format!("{connection_id}-webhook-secret")
 }
 
-/// `connection_id`'s webhook secret, or `None` when it has none.
+/// `connection_id`'s webhook secret, or `None` when it has none. A stored
+/// empty value is none: a zero-length HMAC key is no secret.
 pub(crate) async fn webhook_secret(
     secrets: &dyn SecretProvider,
     connection_id: &str,
 ) -> Result<Option<String>, SecretError> {
     match secrets.get(&scope(), &secret_key(connection_id)).await {
         Ok(secret) => String::from_utf8(secret.value)
-            .map(Some)
+            .map(|s| Some(s).filter(|s| !s.is_empty()))
             .map_err(|_| SecretError::Backend("a webhook secret is not UTF-8".into())),
         Err(SecretError::NotFound) => Ok(None),
         Err(e) => Err(e),

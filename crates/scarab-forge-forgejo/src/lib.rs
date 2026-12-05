@@ -38,6 +38,10 @@ pub fn verify_signature(
 ) -> Result<(), ForgeError> {
     let hex = header.ok_or(ForgeError::BadSignature)?;
     let provided = decode_hex(hex).ok_or(ForgeError::BadSignature)?;
+    // A zero-length key is no secret: anyone can compute its HMAC.
+    if secret.is_empty() {
+        return Err(ForgeError::BadSignature);
+    }
     let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| ForgeError::BadSignature)?;
     mac.update(body);
     mac.verify_slice(&provided)
@@ -1331,6 +1335,15 @@ mod tests {
         assert!(verify_signature(b"wrong", body, Some(&sig)).is_err());
         assert!(verify_signature(b"s3cret", b"tampered", Some(&sig)).is_err());
         assert!(verify_signature(b"s3cret", body, None).is_err());
+    }
+
+    /// A zero-length key is no secret: anyone can compute its HMAC, so a
+    /// delivery signed with it is refused (review RT-L3).
+    #[test]
+    fn an_empty_secret_verifies_nothing() {
+        let body = br#"{"zen":"forgejo"}"#;
+        let sig = sign_hex(b"", body);
+        assert!(verify_signature(b"", body, Some(&sig)).is_err());
     }
 
     /// The sender's immutable account id is what identity links resolve the

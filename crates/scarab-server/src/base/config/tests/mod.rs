@@ -514,6 +514,25 @@ fn an_explicit_object_dir_resolves_to_a_local_store_and_no_optional_features() {
     assert!(cfg.oidc.is_none());
 }
 
+/// A set-but-empty HMAC secret (`SCARAB_FORGEJO_WEBHOOK_SECRET=` in an env
+/// file) is unset, not a zero-length key anyone can sign with (review RT-L3).
+#[test]
+fn an_empty_webhook_or_gate_secret_is_unset() {
+    let env = dev_env(&[
+        ("SCARAB_GITHUB_WEBHOOK_SECRET", ""),
+        ("SCARAB_FORGEJO_WEBHOOK_SECRET", ""),
+        ("SCARAB_GATE_TOKEN_SECRET", ""),
+    ]);
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap();
+    assert!(cfg.github_webhook_secret.is_none());
+    assert!(cfg.forgejo_webhook_secret.is_none());
+    assert!(cfg.gate_token_secret.is_none());
+
+    let env = dev_env(&[("SCARAB_FORGEJO_WEBHOOK_SECRET", "s3cret")]);
+    let cfg = Config::resolve_from(&cli(Some("postgres://l/scarab")), env).unwrap();
+    assert_eq!(cfg.forgejo_webhook_secret.as_deref(), Some(&b"s3cret"[..]));
+}
+
 /// ADR-0067 part 1: the object store is a hard requirement. No bucket and
 /// no explicit local dir is a refusal at the gate — never a silent
 /// `./.scarab/objects` that nobody chose.
