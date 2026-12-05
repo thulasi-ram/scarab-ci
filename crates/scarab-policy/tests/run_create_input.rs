@@ -35,6 +35,7 @@ fn facts() -> RunCreateFacts {
 fn gates_upstream_dependents_and_environment_authority() {
     let ir = scarab_pipeline::compile_yaml(
         r#"
+environment: prod
 steps:
   - { id: build, image: busybox }
   - { id: approve, gate: manual, needs: [build] }
@@ -78,7 +79,7 @@ steps:
 #[test]
 fn env_secrets_lists_the_env_true_entries() {
     let ir = scarab_pipeline::compile_yaml(
-        "steps:\n  - { id: s, image: busybox, secrets: [DB_URL, { name: TOKEN, env: true }] }\n",
+        "environment: prod\nsteps:\n  - { id: s, image: busybox, secrets: [DB_URL, { name: TOKEN, env: true }] }\n",
     )
     .unwrap();
     let input = serde_json::to_value(input_from_pipeline(&ir, facts()).unwrap()).unwrap();
@@ -96,7 +97,7 @@ fn env_secrets_lists_the_env_true_entries() {
 fn a_list_over_its_cap_names_the_cap() {
     let secrets: Vec<String> = (0..=MAX_SECRETS).map(|i| format!("S{i}")).collect();
     let ir = scarab_pipeline::compile_yaml(&format!(
-        "steps: [{{ id: big, image: busybox, secrets: [{}] }}]",
+        "environment: prod\nsteps: [{{ id: big, image: busybox, secrets: [{}] }}]",
         secrets.join(", ")
     ))
     .unwrap();

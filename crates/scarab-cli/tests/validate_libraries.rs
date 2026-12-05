@@ -42,6 +42,7 @@ steps:
 const SECRET_YAML: &str = r#"
 on:
   push: {}
+environment: prod
 steps:
   - id: deploy
     image: busybox

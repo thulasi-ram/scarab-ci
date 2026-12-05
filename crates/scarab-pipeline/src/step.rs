@@ -117,7 +117,8 @@ pub struct StepSpec {
     /// file `/scarab/secrets/<name>`; an entry with `env: true` is also an
     /// environment variable ([`SecretRef`]). Resolved against the run's scope
     /// with `env → repo → org` inheritance; a fork-PR run is locked out and
-    /// receives none.
+    /// receives none. Only a Pipeline that names an `environment:` may list
+    /// any (flow audit S2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretRef>,
     /// Privilege escalation this step *requests* above the hardened baseline

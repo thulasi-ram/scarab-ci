@@ -75,7 +75,9 @@ pub struct StepDto {
     pub command: Vec<String>,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// Secret keys to resolve and inject at launch.
+    /// Secret keys. An inline run names no Environment, and only a Run an
+    /// Environment governs is given secrets, so a step that lists any is
+    /// refused (400).
     #[serde(default)]
     pub secrets: Vec<String>,
     #[serde(default)]
@@ -254,6 +256,18 @@ pub(crate) async fn create_run(
         }
     }
 
+    // Flow audit S2: an inline run names no Environment, so no secret would
+    // resolve for it; a step that declares one is refused rather than run
+    // without it, as the YAML compiler refuses it.
+    if let Some(step) = req.pipeline.steps.iter().find(|s| !s.secrets.is_empty()) {
+        return Err(ApiError::BadRequest(format!(
+            "step `{}`: declares `secrets:`, and an inline run names no Environment; only a Run \
+             an Environment governs is given secrets, so start it from a Pipeline file that \
+             names `environment:`",
+            step.id
+        )));
+    }
+
     // Admit + translate EVERY step before persisting anything: a request the
     // API rejects (4xx) must create **no** run. Admitting inside the persist
     // loop used to leave a rejected multi-step request half-created — its
@@ -306,9 +320,8 @@ pub(crate) async fn create_run(
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
-            // File-only: an inline run has no deploy context, so no secret
-            // resolves for it anyway.
-            secrets: step.secrets.iter().map(|k| k.as_str().into()).collect(),
+            // Refused above: an inline run declares none.
+            secrets: Vec::new(),
             run_as_root: admitted.run_as_root,
             run_as_user: step.security.as_ref().and_then(|s| s.non_root_uid()),
             add_capabilities: admitted.add_capabilities,

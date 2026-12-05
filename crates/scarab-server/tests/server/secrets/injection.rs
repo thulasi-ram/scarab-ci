@@ -283,8 +283,12 @@ async fn fork_pr_lockout_injects_no_secrets() {
     assert!(launched_secrets(&inner).await.is_empty());
 }
 
+/// Flow audit S2: a Step that declares secrets in a Run that names no
+/// Environment (one stored before Run creation refused it) is refused at
+/// launch, naming what to do, and nothing is launched; it is not run
+/// without its secrets.
 #[tokio::test]
-async fn non_deploy_run_injects_no_secrets() {
+async fn non_deploy_run_with_secrets_is_refused() {
     let db = Arc::new(InMemoryDb::new()); // no deploy context set for r1
     let secrets: Arc<dyn SecretProvider> = Arc::new(FakeSecrets::new().with_secret(
         &SecretScope::EnvironmentProject {
@@ -303,14 +307,21 @@ async fn non_deploy_run_injects_no_secrets() {
         logs(db.clone()),
     );
 
-    exec.launch(&step("r1"), &spec_with_secret()).await.unwrap();
-
-    let env = launched_env(&inner).await;
+    let err = exec
+        .launch(&step("r1"), &spec_with_secret())
+        .await
+        .unwrap_err();
+    let ExecError::Refused(why) = err else {
+        panic!("{err:?}")
+    };
     assert!(
-        !env.iter().any(|(k, _)| k == "TOKEN"),
-        "no scope → no secret: {env:?}"
+        why.contains("names no Environment") && why.contains("add `environment:`"),
+        "{why}"
     );
-    assert!(launched_secrets(&inner).await.is_empty());
+    assert!(
+        inner.last_env.lock().unwrap().is_none(),
+        "nothing is launched"
+    );
 }
 
 // ---------------------------------------------------------------------------

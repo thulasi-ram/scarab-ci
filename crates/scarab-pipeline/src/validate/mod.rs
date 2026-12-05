@@ -63,6 +63,34 @@ fn sidecar_separator_errors(ir: &PipelineIr) -> Vec<String> {
     out
 }
 
+/// One diagnostic for each Step that declares `secrets:` in a Pipeline that
+/// names no `environment:` (flow audit S2): only a Run an Environment
+/// governs is given secrets, so the Step would run without them. A
+/// matrix's copies of one Step, and a library's Step, are named as the
+/// compiled Pipeline names them, once.
+fn secrets_without_environment(ir: &PipelineIr) -> Vec<String> {
+    if ir.environment.is_some() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for step in ir.steps.iter().filter(|s| !s.secrets.is_empty()) {
+        let id = if step.matrix_values.is_empty() {
+            step.id.as_str()
+        } else {
+            step.id.split('[').next().unwrap_or(&step.id)
+        };
+        let message = format!(
+            "step `{id}`: declares `secrets:`, and the Pipeline names no `environment:`; only a \
+             Run an Environment governs is given secrets, so add `environment: <name>` to the \
+             Pipeline, naming the Environment whose secrets the step reads"
+        );
+        if !out.contains(&message) {
+            out.push(message);
+        }
+    }
+    out
+}
+
 /// [`validate`], given the `needs` each `build:` Step was written with
 /// (by id), for the replacement its diagnostic suggests; a Step not listed
 /// uses its compiled `needs`.
@@ -108,6 +136,7 @@ pub(crate) fn validate_with(
         ids.insert(step.id.as_str());
     }
     diagnostics.extend(sidecar_separator_errors(ir));
+    diagnostics.extend(secrets_without_environment(ir));
 
     let mut retired_builds = BTreeSet::new();
     for step in &ir.steps {

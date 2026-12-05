@@ -70,7 +70,6 @@ async fn create_run_preserves_every_step_spec_field_to_the_executor() {
                     "image": "ci/build:1.2.3",
                     "command": ["make", "test"],
                     "env": { "FOO": "bar", "MODE": "ci" },
-                    "secrets": ["db-pass", "api-key"],
                     // Self-service grant (ADR-0039) — the field a real escaped
                     // bug dropped in create_run.
                     "security": { "run_as_root": true },
@@ -146,11 +145,6 @@ async fn create_run_preserves_every_step_spec_field_to_the_executor() {
                     ("MODE".to_string(), "ci".to_string()),
                 ],
             format!("{:?}", spec.env),
-        ),
-        (
-            "secrets",
-            spec.secrets == vec!["db-pass".into(), "api-key".into()],
-            format!("{:?}", spec.secrets),
         ),
         // The escaped-bug field: security.run_as_root is self-service on an
         // inline run and MUST survive to the executor.
@@ -273,6 +267,40 @@ async fn inline_governed_grants_and_overlay_are_rejected_fail_closed() {
             "`{name}` on an inline run must be rejected fail-closed"
         );
     }
+}
+
+/// Flow audit S2: an inline run names no Environment, so a step that
+/// declares `secrets:` is refused with a 400 naming it, and no Run is
+/// created, rather than run without its secrets.
+#[tokio::test]
+async fn inline_secrets_are_refused_and_create_no_run() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let clock: Arc<FakeClock> = Arc::new(FakeClock::new(1_000));
+    let app = app(db.clone(), clock.clone());
+
+    let resp = post_run(
+        &app,
+        json!({ "pipeline": { "ir_version": 1, "steps": [
+            { "id": "work", "image": "busybox", "command": ["true"], "secrets": ["db-pass"] }
+        ] } }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        body.contains("step `work`") && body.contains("names no Environment"),
+        "{body}"
+    );
+    assert!(
+        db.list_runs(100).await.unwrap().is_empty(),
+        "no run is created"
+    );
 }
 
 /// A rejected `POST /v1/runs` must create **no** run — the 4xx contract. Pinned

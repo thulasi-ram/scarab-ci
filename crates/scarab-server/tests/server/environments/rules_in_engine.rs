@@ -177,7 +177,16 @@ impl Stack {
         SecretInjectingExecutor::new(
             self.exec.clone(),
             self.db.clone() as Arc<dyn Db>,
-            Arc::new(FakeSecrets::new()),
+            // `TOKEN`, set for `prod`: a Step that declares it resolves it.
+            Arc::new(FakeSecrets::new().with_secret(
+                &scarab_secrets::SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: "web".into(),
+                    environment: "prod".into(),
+                },
+                "TOKEN",
+                b"t",
+            )),
             logs,
         )
         .with_environment_governance(self.governance.clone())
@@ -554,7 +563,9 @@ async fn a_step_admit_policy_denies_what_the_recheck_allows() {
 /// variables, so a Policy can refuse those and leave file-only secrets be.
 #[tokio::test]
 async fn a_step_admit_policy_sees_which_secrets_are_env_vars() {
-    let s = Stack::new(rules(&[ME])).await;
+    // `prod` with no approvers: `secrets:` needs an Environment, and no
+    // approval gate stands in front of the Steps.
+    let s = Stack::new(rules(&[])).await;
     s.deny_policy(
         "step.admit",
         "has(step.env_secrets) && 'TOKEN' in step.env_secrets",
@@ -565,6 +576,7 @@ async fn a_step_admit_policy_sees_which_secrets_are_env_vars() {
             r#"
 on:
   manual: {}
+environment: prod
 steps:
   - { id: files, image: busybox, command: ["true"], secrets: [TOKEN] }
   - { id: envs, image: busybox, command: ["true"], needs: [files], secrets: [{ name: TOKEN, env: true }] }

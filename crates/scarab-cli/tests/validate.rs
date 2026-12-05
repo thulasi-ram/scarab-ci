@@ -163,7 +163,7 @@ async fn offline_validate_warns_when_a_command_reads_a_file_only_secret() {
     let dir = repo();
     std::fs::write(
         dir.join(".scarab/secrets.yaml"),
-        "on:\n  push: {}\nsteps:\n  - id: deploy\n    image: busybox\n    secrets: [ARGOCD_AUTH_TOKEN, { name: NPM_TOKEN, env: true }]\n    command: [sh, -c, 'argocd login --auth-token \"$ARGOCD_AUTH_TOKEN\" && npm publish # $NPM_TOKEN']\n",
+        "on:\n  push: {}\nenvironment: prod\nsteps:\n  - id: deploy\n    image: busybox\n    secrets: [ARGOCD_AUTH_TOKEN, { name: NPM_TOKEN, env: true }]\n    command: [sh, -c, 'argocd login --auth-token \"$ARGOCD_AUTH_TOKEN\" && npm publish # $NPM_TOKEN']\n",
     )
     .unwrap();
     let out = output(scarab(&dir, &["validate", ".scarab/secrets.yaml"])).await;

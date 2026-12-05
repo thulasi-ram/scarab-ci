@@ -788,7 +788,10 @@ pub fn check_installed_library(
             );
         }
     }
+    // Invoked from a Pipeline that names an Environment, as a caller whose
+    // Steps read secrets must: a library Step may declare `secrets:`.
     let wrapper = serde_json::json!({
+        "environment": "library-check",
         "interface": { "inputs": inputs },
         "steps": [{ "id": "library", "invoke": format!("lib:{qualified}"), "with": with }],
     });
