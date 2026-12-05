@@ -732,7 +732,13 @@ fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
         body = %String::from_utf8_lossy(shown),
         "Forgejo refused a request"
     );
-    ForgeError::Api(format!("Forgejo answered {status}"))
+    let hint = match status.as_u16() {
+        401 => ": the token was refused",
+        403 => ": the token lacks a permission this needs",
+        404 => ": not found, or the token cannot see it",
+        _ => "",
+    };
+    ForgeError::Api(format!("Forgejo answered {status}{hint}"))
 }
 
 /// [`refused`] for an answer whose body is not read yet: read under the cap,
