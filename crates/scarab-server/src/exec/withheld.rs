@@ -10,8 +10,8 @@
 //! be written is logged and the launch goes on.
 
 use scarab_engine::{
-    Db, DeployContext, EventKind, StepRun, StepSpec, StepWithheld, Timestamp, Withheld,
-    WithheldCause as Cause, WithheldKind as Kind, WithheldLog, EVENT_VERSION,
+    Db, DeployContext, StepRun, StepSpec, StepWithheld, Timestamp, Withheld,
+    WithheldCause as Cause, WithheldKind as Kind,
 };
 
 /// The number of the Attempt being launched, from 1. The `StepRun` a launch
@@ -57,9 +57,6 @@ pub(crate) async fn record(
     items: Vec<Withheld>,
     at: Timestamp,
 ) {
-    if items.is_empty() {
-        return;
-    }
     let attempt = step.current_attempt().map(|a| a.id.clone());
     let (Some(db), Some(attempt)) = (db, attempt) else {
         for w in &items {
@@ -67,41 +64,23 @@ pub(crate) async fn record(
         }
         return;
     };
-    let recorded = match db.events(&step.run).await {
-        Ok(events) => Some(WithheldLog::from_events(&events)),
-        Err(e) => {
-            tracing::warn!(run = %step.run.0, step = %step.step.0, error = %e, "reading a Run's event log to record what a step is withheld failed");
-            None
-        }
-    };
-    for withheld in items {
-        let record = StepWithheld {
+    let records = items
+        .into_iter()
+        .map(|withheld| StepWithheld {
             step: step.step.clone(),
             attempt: attempt.clone(),
             withheld,
-        };
-        if recorded.as_ref().is_some_and(|l| l.holds(&record)) {
-            continue;
-        }
-        let per_attempt = record
+        })
+        .collect();
+    for r in scarab_engine::withheld::record(db, &step.run, records, at).await {
+        let per_attempt = r
             .withheld
             .known_cause()
             .is_some_and(|c| c.varies_by_attempt());
         if per_attempt {
-            log(step, &record.withheld);
+            log(step, &r.withheld);
         } else {
-            warn(step, &record.withheld);
-        }
-        let appended = db
-            .append_event(&EventKind {
-                version: EVENT_VERSION,
-                run: step.run.clone(),
-                kind: record.payload(),
-                at,
-            })
-            .await;
-        if let Err(e) = appended {
-            tracing::warn!(run = %step.run.0, step = %step.step.0, error = %e, "recording what a step is withheld failed; the Run page does not show it");
+            warn(step, &r.withheld);
         }
     }
 }

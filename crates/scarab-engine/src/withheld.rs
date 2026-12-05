@@ -6,7 +6,8 @@
 //!
 //! A decision made from state read at that moment (the server's OIDC limit,
 //! an approval, an org's trust in a library, a forge call, the secret store)
-//! is recorded where it is made, as a [`StepWithheld`] on the Run's event log.
+//! is recorded where it is made, as a [`StepWithheld`] on the Run's event log
+//! ([`record`]: a launch decorator in the server, or the scheduler at settle).
 //! A decision the stored Run already says (its deploy context, a Step's stored
 //! spec) is derived when the Run is read, and not recorded.
 //!
@@ -229,6 +230,48 @@ impl WithheldLog {
         self.of_attempt(&record.step, &record.attempt)
             .contains(&record.withheld)
     }
+}
+
+/// Append each of `records` (all of Run `run`) to its event log in `db`,
+/// unless the log holds it already (a redelivered launch or settle of the
+/// same Attempt). Best effort, as a narrative entry is: a failed read or
+/// append is logged, never returned, so the caller's launch or settle goes
+/// on. Returns the records that were not in the log, so the caller logs each
+/// once.
+pub async fn record(
+    db: &dyn crate::Db,
+    run: &crate::RunId,
+    records: Vec<StepWithheld>,
+    at: crate::Timestamp,
+) -> Vec<StepWithheld> {
+    if records.is_empty() {
+        return records;
+    }
+    let held = match db.events(run).await {
+        Ok(events) => Some(WithheldLog::from_events(&events)),
+        Err(e) => {
+            tracing::warn!(run = %run.0, error = %e, "reading a Run's event log to record what a step is withheld failed");
+            None
+        }
+    };
+    let new: Vec<StepWithheld> = records
+        .into_iter()
+        .filter(|r| !held.as_ref().is_some_and(|l| l.holds(r)))
+        .collect();
+    for r in &new {
+        let appended = db
+            .append_event(&EventKind {
+                version: crate::EVENT_VERSION,
+                run: run.clone(),
+                kind: r.payload(),
+                at,
+            })
+            .await;
+        if let Err(e) = appended {
+            tracing::warn!(run = %run.0, step = %r.step.0, error = %e, "recording what a step is withheld failed; the Run page does not show it");
+        }
+    }
+    new
 }
 
 #[cfg(test)]
