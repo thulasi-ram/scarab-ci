@@ -223,8 +223,6 @@ impl OrgMemberListing {
                             last = Some((term, tokio::time::Instant::now()));
                         }
                     }
-                } else {
-                    last = None;
                 }
                 tokio::time::sleep(TICK).await;
             }
