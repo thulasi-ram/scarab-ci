@@ -778,9 +778,9 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
 /// 409 when the installed manifest is no longer `expected_current_sha256`,
 /// when the source no longer reads as `manifest_sha256`, and when another
 /// upgrade landed between the server's check and its write. An upgrade to
-/// the image and manifest installed replaces nothing: it records the source
-/// it was read from, and keeps who approved the installation and its
-/// running plugin.
+/// the image and manifest installed replaces nothing and keeps who approved
+/// the installation and its running plugin; it needs a step-up only when
+/// it records another source or connection than the installed one has.
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/plugins/{name}/upgrade",
@@ -793,7 +793,7 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
     responses(
         (status = 200, body = PluginInstallationDto),
         (status = 400, description = "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"),
-        (status = 403, description = "not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or the installed version read from another source or connection), a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "no such installation, or plugins not configured"),
         (status = 409, description = "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest")
     )
@@ -850,11 +850,20 @@ pub(crate) async fn upgrade_plugin(
         None,
     )?;
     let manifest = manifest.into_manifest();
+    let source = src.to_string();
     let (_, reasons) = ManifestDiff::upgrade(&current, &manifest, Some(&body.image));
     if !reasons.is_empty() {
         guard.require(reasons).await?;
     } else if body.image == current.image && sha == current.manifest_sha256 {
-        guard.exempt("the version installed: nothing is replaced");
+        // Nothing is replaced, but the recorded source is what the
+        // installation's page says it was read from, and where the next
+        // upgrade review compares from: changing it asks (flow audit B14).
+        let lines = source_change_lines(&current, &source, connection);
+        if lines.is_empty() {
+            guard.exempt("the version installed: nothing is replaced");
+        } else {
+            guard.require(lines).await?;
+        }
     } else {
         guard.exempt("a same-or-narrower manifest on the installed image");
     }
@@ -870,7 +879,7 @@ pub(crate) async fn upgrade_plugin(
                 image: body.image.clone(),
                 manifest,
                 manifest_sha256: sha,
-                source: src.to_string(),
+                source,
                 source_connection: connection.map(String::from),
                 approved_by: by.clone(),
                 approved_at: now,
@@ -906,6 +915,35 @@ pub(crate) async fn upgrade_plugin(
         "plugin installation upgraded (ADR-0072 §10)"
     );
     Ok(Json(installation_view(&st, &upgraded.installation).await))
+}
+
+/// What recording `source`, read through `connection`, changes on
+/// `current`: lines for the source and for the connection, each with what
+/// it replaces, escaped as a summary's lines are. None when both are as
+/// recorded.
+fn source_change_lines(
+    current: &PluginInstallation,
+    source: &str,
+    connection: Option<&str>,
+) -> Vec<String> {
+    let recorded =
+        |v: Option<&str>| crate::step_up::ops::escape_invisible(v.unwrap_or("(none recorded)"));
+    let mut lines = Vec::new();
+    if current.source.as_deref() != Some(source) {
+        lines.push(format!("manifest_source = {}", recorded(Some(source))));
+        lines.push(format!(
+            "was manifest_source = {}",
+            recorded(current.source.as_deref())
+        ));
+    }
+    if current.source_connection.as_deref() != connection {
+        lines.push(format!("manifest_connection = {}", recorded(connection)));
+        lines.push(format!(
+            "was manifest_connection = {}",
+            recorded(current.source_connection.as_deref())
+        ));
+    }
+    lines
 }
 
 fn describe_storage(s: &PluginStorage) -> String {

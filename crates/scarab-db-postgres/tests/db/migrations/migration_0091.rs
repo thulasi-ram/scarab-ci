@@ -69,10 +69,7 @@ async fn an_installation_from_before_0091_reads_back_with_no_source() {
     db.upgrade_installation(
         "acme",
         "argocd",
-        &scarab_plugin::UpgradeBase {
-            manifest_sha256: "sha-before".into(),
-            image: "ghcr.io/acme/argocd@sha256:aaaa".into(),
-        },
+        &scarab_plugin::UpgradeBase::of(&row),
         &PluginUpgrade {
             image: "ghcr.io/acme/argocd@sha256:bbbb".into(),
             manifest: row.manifest.clone(),

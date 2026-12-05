@@ -656,19 +656,29 @@ async fn a_slot_an_upgrade_dropped_and_another_added_back_keeps_its_last_base_ur
         return;
     };
     let docs = "/v1/orgs/acme/plugins/argocd-prod/links/docs";
-    let (st, b) = e.put(docs, "https://docs.example").await;
-    assert_eq!(st, StatusCode::OK, "{b}");
+    e.put_confirmed(
+        docs,
+        "https://docs.example",
+        &[
+            "base_url = https://docs.example/",
+            "base_url host = docs.example",
+        ],
+    )
+    .await;
 
     let upgrade_to = |manifest: String, expected: String| {
         let pg = e.pg.clone();
         async move {
+            let current = pg
+                .installation("acme", "argocd-prod")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.manifest_sha256, expected);
             pg.upgrade_installation(
                 "acme",
                 "argocd-prod",
-                &scarab_plugin::UpgradeBase {
-                    manifest_sha256: expected,
-                    image: linked_image(),
-                },
+                &scarab_plugin::UpgradeBase::of(&current),
                 &scarab_plugin::PluginUpgrade {
                     image: linked_image(),
                     manifest: serde_json::from_str(&manifest).unwrap(),

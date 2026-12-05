@@ -596,7 +596,7 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
             "argocd",
             &UpgradeBase {
                 manifest_sha256: "f".repeat(64),
-                image: argo.image.clone(),
+                ..UpgradeBase::of(&argo)
             },
             &upgrade
         )
@@ -716,8 +716,8 @@ async fn an_upgrade_is_conditional_on_the_image_and_the_installed_version_replac
 
     // Judged on another image: refused, nothing written.
     let other_image = UpgradeBase {
-        manifest_sha256: argo.manifest_sha256.clone(),
         image: format!("ghcr.io/acme/argocd@sha256:{}", "b".repeat(64)),
+        ..UpgradeBase::of(&argo)
     };
     assert_eq!(
         db.upgrade_installation("acme", "argocd", &other_image, &same)
@@ -731,6 +731,22 @@ async fn an_upgrade_is_conditional_on_the_image_and_the_installed_version_replac
             .unwrap()
             .source,
         argo.source
+    );
+
+    // Judged on another recorded source: refused too. Whether recording a
+    // source asks for a step-up is judged on the source read, so an
+    // exempt upgrade cannot put back a source another one changed.
+    let other_source = UpgradeBase {
+        source: Some(format!(
+            "github.com/acme/argocd//manifest.json@{}",
+            "3".repeat(40)
+        )),
+        ..UpgradeBase::of(&argo)
+    };
+    assert_eq!(
+        db.upgrade_installation("acme", "argocd", &other_source, &same)
+            .await,
+        Err(PluginStoreError::Changed("argocd".into()))
     );
 
     // The version installed: the source is recorded, nothing else moves.

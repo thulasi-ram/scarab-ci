@@ -1,7 +1,8 @@
 //! An upgrade that needs no passkey (a same-or-narrower manifest on the
 //! installed image) against a server that enforces step-up (flow audit
 //! B14): it is written only over the image and manifest it was judged
-//! against, and one to the version installed changes nothing.
+//! against, and one to the version installed changes nothing but its
+//! recorded source, which asks for a passkey.
 
 use std::sync::Arc;
 
@@ -34,13 +35,14 @@ fn argocd_at(commit: char) -> String {
 
 /// The Argo CD installation at digest `a`, read from commit `e`, approved
 /// by bob and running; a harness that reads the installed manifest at `e`
-/// and a narrower one (the version rule removed) at `c`; amy signed in with
-/// a passkey and no window open.
+/// and at `f` and `d`, and a narrower one (the version rule removed) at `c`;
+/// amy signed in with a passkey and no window open.
 struct World {
     tdb: crate::common::TestDb,
     pg: Arc<PostgresDb>,
     h: Harness,
     s: Sess,
+    soft: scarab_webauthn::soft::SoftPasskey,
     installed: PluginInstallation,
     narrower: String,
 }
@@ -90,7 +92,9 @@ impl World {
                 .retain(|r| r["path"] != "/api/version")
         });
         let fetcher = Arc::new(StaticFetcher::new());
-        fetcher.serve(&argocd_at('e'), ARGOCD_MANIFEST);
+        for commit in ['e', 'f', 'd'] {
+            fetcher.serve(&argocd_at(commit), ARGOCD_MANIFEST);
+        }
         fetcher.serve(&argocd_at('c'), &narrower);
         let (plugins, f) = (pg.clone(), fetcher.clone());
         let h = harness_with(move |st| {
@@ -114,6 +118,7 @@ impl World {
             pg,
             h,
             s,
+            soft,
             installed,
             narrower,
         })
@@ -215,6 +220,61 @@ async fn an_upgrade_to_the_installed_version_changes_nothing() {
         assert_eq!(w.stored().await, before);
     }
     assert_eq!(before.runtime_status, RuntimeStatus::Running);
+    assert!(w
+        .pg
+        .installation_versions(&w.installed.id)
+        .await
+        .unwrap()
+        .is_empty());
+    w.tdb.cleanup().await;
+}
+
+/// An upgrade to the image and manifest installed, read from another
+/// commit, replaces nothing but would record another source: the
+/// installation's page says where it was read, and the next upgrade review
+/// starts from it. It asks for a passkey (action), naming the source and
+/// the one it replaces; refused, nothing is written. A confirmation for one
+/// source does not stand for another. Confirmed, the source is recorded,
+/// and who approved the installation, its versions and its running plugin
+/// stay.
+#[tokio::test]
+async fn an_upgrade_to_the_installed_version_from_another_source_needs_a_passkey() {
+    let Some(mut w) = World::new().await else {
+        return;
+    };
+    let before = w.stored().await;
+    let to_f = w.body('f', ARGOCD_MANIFEST, digest('a'));
+    let (st, b) = w.upgrade(to_f.clone()).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(b["op"], "plugin.upgrade", "{b}");
+    assert_eq!(
+        b["summary"]["changes"],
+        json!([
+            format!("manifest_source = {}", argocd_at('f')),
+            format!("was manifest_source = {}", argocd_at('e')),
+        ]),
+        "{b}"
+    );
+    assert_eq!(w.stored().await, before);
+
+    let (st, conf) = w.h.answer(&w.s, &mut w.soft, &b["challenge"]).await;
+    assert_eq!(st, StatusCode::OK, "{conf}");
+    let (st, b) = w.upgrade(w.body('d', ARGOCD_MANIFEST, digest('a'))).await;
+    assert_step_up(st, &b, "action");
+    assert_eq!(w.stored().await, before);
+
+    let (st, b) = w.upgrade(to_f).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["approved_by"], json!("bob"), "{b}");
+    let now = w.stored().await;
+    assert_eq!(now.source, Some(argocd_at('f')));
+    assert_eq!(
+        PluginInstallation {
+            source: before.source.clone(),
+            ..now
+        },
+        before
+    );
     assert!(w
         .pg
         .installation_versions(&w.installed.id)

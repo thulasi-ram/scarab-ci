@@ -47,20 +47,26 @@ pub struct PluginUpgrade {
 }
 
 /// The version an upgrade was judged against: the installed manifest and
-/// image the caller read. Whether the upgrade needed a step-up was decided
-/// from both, so the store writes only over both.
+/// image the caller read, and the source and connection recorded for them.
+/// Whether the upgrade needed a step-up was decided from all four (an
+/// upgrade to the version installed that records another source asks for
+/// one), so the store writes only over all four.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpgradeBase {
     pub manifest_sha256: String,
     pub image: String,
+    pub source: Option<String>,
+    pub source_connection: Option<String>,
 }
 
 impl UpgradeBase {
-    /// The version `installation` runs.
+    /// The version `installation` runs, and where it was read.
     pub fn of(installation: &PluginInstallation) -> Self {
         Self {
             manifest_sha256: installation.manifest_sha256.clone(),
             image: installation.image.clone(),
+            source: installation.source.clone(),
+            source_connection: installation.source_connection.clone(),
         }
     }
 }

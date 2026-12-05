@@ -1045,7 +1045,8 @@ pub static PLUGIN_UPGRADE: Op = op(
         rule: "the image is not the installed one (a new digest is new code), or the new \
                manifest asks for a capability, connection slot, auth scheme, read rule, gate, \
                endpoint operation, UI contribution or link slot the installed one did not, or \
-               stops naming its image or names another; a \
+               stops naming its image or names another, or (the image and manifest installed) \
+               records another manifest source or connection than the installed one; a \
                same-or-narrower manifest on the installed image is exempt",
     },
     "§3 plugin upgrade (ADR-0072 §8, §10: a new digest is new code; only a narrowing on the \
