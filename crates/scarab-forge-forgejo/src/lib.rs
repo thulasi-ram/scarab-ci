@@ -543,10 +543,7 @@ impl ForgejoForge {
     async fn get_json_conditional(&self, url: &str) -> Result<Value, ForgeError> {
         let (status, body) = self.get_conditional(url).await?;
         if !status.is_success() {
-            return Err(ForgeError::Api(format!(
-                "{status}: {}",
-                String::from_utf8_lossy(&body)
-            )));
+            return Err(refused(status, &body));
         }
         serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
     }
@@ -720,25 +717,43 @@ async fn read_body(resp: reqwest::Response) -> Result<Vec<u8>, ForgeError> {
         .ok_or_else(|| scarab_forge::body_too_large(status, scarab_forge::FORGE_BODY_MAX_BYTES))
 }
 
-/// The body of a failed answer as text for an error message, read under the
-/// same cap; empty when it cannot be read or is over the cap.
-async fn error_text(resp: reqwest::Response) -> String {
-    match read_capped(resp, scarab_forge::FORGE_BODY_MAX_BYTES).await {
-        Ok(Some(body)) => String::from_utf8_lossy(&body).into_owned(),
-        _ => String::new(),
-    }
+/// How many bytes of a failed answer's body the DEBUG log keeps.
+const LOGGED_BODY_BYTES: usize = 512;
+
+/// The error for a non-2xx answer: its status and a fixed reason, never its
+/// body (flow audit B12). An org admin chooses a connection's base URL and the
+/// error text reaches the org page, so a quoted body would let them read what
+/// any address the server can reach answers. The start of the body goes to the
+/// DEBUG log only.
+fn refused(status: reqwest::StatusCode, body: &[u8]) -> ForgeError {
+    let shown = &body[..body.len().min(LOGGED_BODY_BYTES)];
+    tracing::debug!(
+        %status,
+        body = %String::from_utf8_lossy(shown),
+        "Forgejo refused a request"
+    );
+    ForgeError::Api(format!("Forgejo answered {status}"))
 }
 
-/// Fail non-2xx with the body in the error; parse JSON otherwise. The body
+/// [`refused`] for an answer whose body is not read yet: read under the cap,
+/// for the log.
+async fn refused_answer(resp: reqwest::Response) -> ForgeError {
+    let status = resp.status();
+    let body = read_capped(resp, scarab_forge::FORGE_BODY_MAX_BYTES)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    refused(status, &body)
+}
+
+/// Fail non-2xx with its status ([`refused`]); parse JSON otherwise. The body
 /// is read under the cap ([`read_body`]).
 async fn ok_json(resp: reqwest::Response) -> Result<Value, ForgeError> {
     let status = resp.status();
     let body = read_body(resp).await?;
     if !status.is_success() {
-        return Err(ForgeError::Api(format!(
-            "{status}: {}",
-            String::from_utf8_lossy(&body)
-        )));
+        return Err(refused(status, &body));
     }
     serde_json::from_slice(&body).map_err(|e| ForgeError::Api(format!("bad JSON: {e}")))
 }
@@ -836,10 +851,7 @@ impl ForgePort for ForgejoForge {
             return Err(ForgeError::NotFound(path.to_string()));
         }
         if !status.is_success() {
-            return Err(ForgeError::Api(format!(
-                "{status}: {}",
-                String::from_utf8_lossy(&bytes)
-            )));
+            return Err(refused(status, &bytes));
         }
         Ok(bytes)
     }
@@ -997,8 +1009,7 @@ impl ForgePort for ForgejoForge {
             let status = resp.status();
             // Gone already (a concurrent delete) is what was wanted.
             if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
-                let text = error_text(resp).await;
-                return Err(ForgeError::Api(format!("{status}: {text}")));
+                return Err(refused_answer(resp).await);
             }
         }
         let body = hook_create_body(callback_url, self.webhook_secret.as_deref());
