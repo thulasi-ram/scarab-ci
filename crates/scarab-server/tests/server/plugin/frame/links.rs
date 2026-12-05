@@ -157,6 +157,12 @@ async fn link_slots_are_bound_by_an_org_admin_and_a_mint_hands_out_the_bound_one
     assert_eq!(a.status, StatusCode::NO_CONTENT);
     let a = admin_call(&w, ada, "DELETE", "argocd-prod/links/dashboard", None).await;
     assert_eq!(a.status, StatusCode::NOT_FOUND);
+    // Coded, so the page can tell it from "no such installation", which
+    // is not (flow audit C18).
+    assert_eq!(a.json()["code"], json!("link_not_set"));
+    let a = admin_call(&w, ada, "DELETE", "no-such-plugin/links/dashboard", None).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
+    assert_ne!(a.json()["code"], json!("link_not_set"));
     assert_eq!(minted_links(&w).await, json!({}));
     let a = admin_call(&w, ada, "GET", "argocd-prod/links", None).await;
     assert_eq!(a.json()[0]["binding"], Value::Null);

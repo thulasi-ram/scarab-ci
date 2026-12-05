@@ -624,6 +624,13 @@ describe("the upgrade dialog", () => {
         "the value of config key OLD_KEY; connection github and its credential; the base URL of link docs. The name, id, storage, state and everything else are kept.",
     });
     expect(upgradeDrops(upgrade, { config: {}, boundConnections: ["argocd"], setLinks: [] })).toEqual([]);
+    // Lists the page could not read are not taken as empty.
+    expect(upgradeDrops(upgrade, { config: {}, boundConnections: null, setLinks: null })).toEqual([
+      "connection github and its credential, if set",
+      "connection slack and its credential, if set",
+      "the base URL of link docs, if set",
+      "the base URL of link status, if set",
+    ]);
     expect(upgradeKeepsLine([]).label).toBe("Kept");
     // Before the new manifest is read, nothing is claimed as kept that it
     // may delete.

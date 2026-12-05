@@ -114,6 +114,10 @@ export const fetchedPluginUpgrade = (
       ui: group([], [], ["step_panel"]),
       links: group([], [], ["dashboard"]),
       links_changed: [],
+      new_endpoint_operations: [],
+      endpoint_operations_changed: [],
+      gates_changed: [],
+      ui_changed: [],
     },
     ...(() => {
       const reasons = [

@@ -1231,10 +1231,13 @@ function UpgradeDialog(props: {
   const keeps = () => {
     const f = fetched();
     if (!f) return upgradeKeepsLine(null);
-    const bound = (props.connections.error ? [] : (props.connections() ?? []))
-      .filter((c) => c.base_url)
-      .map((c) => c.slot);
-    const set = (props.links.error ? [] : (props.links() ?? [])).filter((l) => l.binding).map((l) => l.slot);
+    // A list not read (loading, or an error) is unknown, not empty: the
+    // banner then names each dropped slot "if set". A list with no slots
+    // to read (no source) is empty.
+    const known = <T,>(r: Resource<T[] | undefined>): T[] | null =>
+      r.state === "ready" ? (r() ?? []) : r.state === "unresolved" ? [] : null;
+    const bound = known(props.connections)?.filter((c) => c.base_url).map((c) => c.slot) ?? null;
+    const set = known(props.links)?.filter((l) => l.binding).map((l) => l.slot) ?? null;
     return upgradeKeepsLine(upgradeDrops(f, { config: p().config, boundConnections: bound, setLinks: set }));
   };
   const imageProblem = () =>

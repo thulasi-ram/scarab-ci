@@ -426,6 +426,11 @@ fn endpoint_operation_change(
     if was_match != now_match {
         parts.push(format!("matches {now_match} instead of {was_match}"));
     }
+    if parts.is_empty() {
+        // A change none of the lines above shows, such as one `may`
+        // listed twice: still a change, asked about again.
+        parts.push("changes its definition".to_string());
+    }
     Some(ItemChange {
         name: name.to_string(),
         old: was.describe(),

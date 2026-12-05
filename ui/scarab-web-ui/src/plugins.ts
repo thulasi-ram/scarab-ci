@@ -549,24 +549,27 @@ export function upgradeDiffCounts(groups: readonly DiffGroupView[]): {
  *  config keys the new manifest does not declare, the bindings and
  *  credentials of connection slots it drops, and the base URLs of link
  *  slots it drops. Only what is set is listed; an unbound slot loses
- *  nothing. */
+ *  nothing. A list the page could not read (`null`) is not taken as
+ *  empty: each slot the upgrade drops is named, "if set". */
 export function upgradeDrops(
   upgrade: { diff: { connections: DiffGroup; links: DiffGroup }; manifest: { config_keys: readonly string[] } },
   installed: {
     config: Record<string, string>;
-    boundConnections: readonly string[];
-    setLinks: readonly string[];
+    boundConnections: readonly string[] | null;
+    setLinks: readonly string[] | null;
   },
 ): string[] {
   const config = Object.keys(installed.config)
     .filter((k) => !upgrade.manifest.config_keys.includes(k))
     .map((k) => `the value of config key ${k}`);
-  const connections = upgrade.diff.connections.removed
-    .filter((s) => installed.boundConnections.includes(s))
-    .map((s) => `connection ${s} and its credential`);
-  const links = upgrade.diff.links.removed
-    .filter((s) => installed.setLinks.includes(s))
-    .map((s) => `the base URL of link ${s}`);
+  const dropped = (removed: readonly string[], set: readonly string[] | null, say: (s: string) => string) =>
+    set === null ? removed.map((s) => `${say(s)}, if set`) : removed.filter((s) => set.includes(s)).map(say);
+  const connections = dropped(
+    upgrade.diff.connections.removed,
+    installed.boundConnections,
+    (s) => `connection ${s} and its credential`,
+  );
+  const links = dropped(upgrade.diff.links.removed, installed.setLinks, (s) => `the base URL of link ${s}`);
   return [...config, ...connections, ...links];
 }
 
