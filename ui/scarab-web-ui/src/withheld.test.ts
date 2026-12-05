@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { reasonParts, runWithheld, stepsText, stepWithheld, withheldEntryText, withheldNoun } from "./withheld";
+import {
+  namesSteps,
+  reasonParts,
+  runWithheld,
+  stepsText,
+  stepWithheld,
+  withheldEntryLine,
+  withheldEntryText,
+  withheldNoun,
+} from "./withheld";
 
 describe("stepWithheld", () => {
   it("lists the server's items as they are", () => {
@@ -50,7 +59,26 @@ describe("wording", () => {
   });
 
   it("shows a kind or cause it does not know as it is", () => {
-    expect(withheldEntryText({ kind: "artifacts", cause: "no_match" })).toBe("artifacts: no_match");
+    expect(withheldEntryText({ kind: "widgets", cause: "later" })).toBe("widgets: later");
+  });
+
+  it("words results, artifacts and resources", () => {
+    expect(withheldEntryText({ kind: "results", cause: "skipped" })).toBe("results: files not read");
+    expect(withheldEntryText({ kind: "artifacts", cause: "no_match" })).toBe("artifacts: a glob matched nothing");
+    expect(withheldEntryText({ kind: "resources", cause: "overridden" })).toBe(
+      "resources: replaced by the operator's placement config",
+    );
+  });
+
+  it("names the steps of a step entry, and none for an entry about the run", () => {
+    const step = { kind: "results", cause: "not_collected", steps: ["build"] };
+    const run = { kind: "concurrency", cause: "queued", steps: [] };
+    expect(withheldEntryLine(step)).toBe("results: this server collects none (build)");
+    expect(withheldEntryLine(run)).toBe(
+      "cancel-in-progress: a deploy run, or one an Environment governs, waits its turn instead",
+    );
+    expect(namesSteps([run])).toBe(false);
+    expect(namesSteps([run, step])).toBe(true);
   });
 
   it("names a few steps by display name and counts the rest", () => {

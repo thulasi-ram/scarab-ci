@@ -3,7 +3,16 @@
 // the rest) and the Step pane's lines, one per item with its reason.
 import { For, Show } from "solid-js";
 import type { RunStatus, StepStatus } from "../api/runs";
-import { reasonParts, runWithheld, stepsText, stepWithheld, withheldEntryText, withheldLabel, withheldNoun } from "../withheld";
+import {
+  namesSteps,
+  reasonParts,
+  runWithheld,
+  stepsText,
+  stepWithheld,
+  withheldEntryLine,
+  withheldLabel,
+  withheldNoun,
+} from "../withheld";
 import Icon from "./Icon";
 
 /** A reason, its backticked names set as code. */
@@ -45,11 +54,11 @@ export function RunWithheldNotices(props: { run: RunStatus }) {
               {(w, i) => (
                 <>
                   {i() > 0 ? "; " : ""}
-                  <b>{withheldEntryText(w)}</b> ({stepsText(w.steps)})
+                  <b>{withheldEntryLine(w)}</b>
                 </>
               )}
             </For>
-            . Select a step for the reason.
+            .{namesSteps(split().other) ? " Select a step for the reason." : ""}
           </span>
         </p>
       </Show>

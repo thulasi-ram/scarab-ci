@@ -21,6 +21,10 @@ const KIND_NOUN: Record<string, string> = {
   oidc_token: "the OIDC token",
   forge_token: "the forge token",
   registry_credential: "the registry credential",
+  results: "results",
+  artifacts: "artifacts",
+  resources: "resources",
+  concurrency: "cancel-in-progress",
 };
 
 /** What a Step was given less of, as the label before its reason. */
@@ -29,6 +33,9 @@ const KIND_LABEL: Record<string, string> = {
   oidc_token: "OIDC token",
   forge_token: "Forge token",
   registry_credential: "Registry credential",
+  results: "Results",
+  artifacts: "Artifacts",
+  resources: "Resources",
 };
 
 /** Why, in a few words, for the run-level list. */
@@ -40,6 +47,12 @@ const CAUSE_WORDS: Record<string, string> = {
   unavailable: "the forge gave none",
   not_trusted: "library not trusted",
   no_ref: "the run names no branch or tag",
+  skipped: "files not read",
+  no_match: "a glob matched nothing",
+  not_collected: "this server collects none",
+  overridden: "replaced by the operator's placement config",
+  too_large: "too large",
+  queued: "a deploy run, or one an Environment governs, waits its turn instead",
 };
 
 export function withheldNoun(kind: string, cause?: string): string {
@@ -59,13 +72,27 @@ export function withheldEntryText(item: { kind: string; cause: string }): string
 }
 
 /** The Steps an entry names, by display name, at most `max` of them:
- *  "build, ship and 4 more". */
+ *  "build, ship and 4 more". Empty for an entry about the Run as a whole. */
 export function stepsText(steps: readonly string[], max = 3): string {
   const names = steps.map(stepDisplayName);
   if (names.length <= max) {
     return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   }
   return `${names.slice(0, max).join(", ")} and ${names.length - max} more`;
+}
+
+/** One entry of the run-level list outside the fork notice, with the Steps
+ *  it names: "results: files not read (build)". An entry about the Run as a
+ *  whole names no Steps: "cancel-in-progress: a deploy run, … instead". */
+export function withheldEntryLine(item: RunWithheldItem): string {
+  const text = withheldEntryText(item);
+  return item.steps.length > 0 ? `${text} (${stepsText(item.steps)})` : text;
+}
+
+/** Whether a list of run-level entries names any Step, so the notice can
+ *  point at the Step for the reason. */
+export function namesSteps(items: readonly RunWithheldItem[]): boolean {
+  return items.some((w) => w.steps.length > 0);
 }
 
 /** A Step's items. A Step from a server that sends only `secrets_withheld`
