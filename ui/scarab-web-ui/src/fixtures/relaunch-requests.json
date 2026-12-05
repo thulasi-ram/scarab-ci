@@ -1,0 +1,98 @@
+{
+  "about": "\"New run with these inputs\": the run's recorded trigger and inputs, and the body the Run dialog sends for them to POST /v1/repos/{org}/{repo}/dispatch. `inputs` is the pipeline's interface as the server serves it (its `skip_tests` default is written \"false\" in the YAML and served as a boolean). src/relaunch-requests.test.ts checks the dialog builds exactly these bodies; crates/scarab-server/tests/server/triggers/relaunch_contract.rs checks the interface and posts each body, and fails on a case it has no expectation for. Change both sides together.",
+  "sha": "1234567890abcdef1234567890abcdef12345678",
+  "inputs": [
+    {
+      "name": "version",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "note",
+      "type": "string",
+      "required": false,
+      "default": "hello"
+    },
+    {
+      "name": "replicas",
+      "type": "number",
+      "required": false,
+      "default": 2
+    },
+    {
+      "name": "skip_tests",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    }
+  ],
+  "cases": [
+    {
+      "name": "push-run",
+      "trigger": {
+        "branch": "main",
+        "sha": "1234567890abcdef1234567890abcdef12345678"
+      },
+      "prior": {
+        "version": "1.2.0",
+        "note": "",
+        "replicas": 3
+      },
+      "body": {
+        "ref": "refs/heads/main",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {
+          "version": "1.2.0",
+          "note": "",
+          "replicas": "3",
+          "skip_tests": false
+        },
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "pull-request-run",
+      "trigger": {
+        "sha": "1234567890abcdef1234567890abcdef12345678"
+      },
+      "prior": {
+        "version": "1.2.0",
+        "skip_tests": true
+      },
+      "body": {
+        "ref": "1234567890abcdef1234567890abcdef12345678",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {
+          "version": "1.2.0",
+          "note": "hello",
+          "replicas": "2",
+          "skip_tests": true
+        },
+        "kind": "manual"
+      }
+    },
+    {
+      "name": "tag-run",
+      "trigger": {
+        "ref": "refs/tags/v1.0.0"
+      },
+      "prior": {
+        "version": "1.0.0"
+      },
+      "body": {
+        "ref": "refs/tags/v1.0.0",
+        "sha": "1234567890abcdef1234567890abcdef12345678",
+        "pipeline": "deploy",
+        "params": {
+          "version": "1.0.0",
+          "note": "hello",
+          "replicas": "2",
+          "skip_tests": false
+        },
+        "kind": "manual"
+      }
+    }
+  ]
+}

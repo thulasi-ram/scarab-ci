@@ -1,3 +1,4 @@
+mod actions_contract;
 mod allowed_failure;
 mod cache_scope;
 mod cancel;

@@ -81,11 +81,14 @@ import {
   stepGateEnvironment,
   stepGateKind,
   gateBlockers,
+  gateNoteFor,
   gateStatus,
   gateWaitHint,
   isApprovable,
   isRejectable,
+  openWait,
   rejectReasonError,
+  type GateNote,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
 import { planDivergence, type ConfirmKind } from "../rerun-confirm";
@@ -191,7 +194,9 @@ export default function RunDetail() {
   const [events, setEvents] = createSignal<RunEvent[]>([]);
   const [live, setLive] = createSignal(true);
   const [sel, setSel] = createSignal<string | null>(null);
-  const [gateNotes, setGateNotes] = createSignal<Record<string, string>>({});
+  // Per gate, the note its last approve or reject left, with the wait it
+  // was left on: a gate armed again by a Rerun does not show it.
+  const [gateNotes, setGateNotes] = createSignal<Record<string, GateNote>>({});
   // Reject: the gate whose in-page reason form is open, its draft reason, and
   // the gate a reject is in flight for. Confirmation is the form itself (a
   // required reason and an explicit second click), never a browser
@@ -583,9 +588,9 @@ export default function RunDetail() {
 
   // Gates a person can act on now: open, and nothing before them unfinished.
   const readyGates = (steps: StepStatus[]): string[] => {
-    const status = (sid: string) => steps.find((s) => s.id === sid)?.status;
+    const need = (sid: string) => steps.find((s) => s.id === sid);
     return actionableGates(steps)
-      .filter((g) => gateBlockers(g, status).length === 0)
+      .filter((g) => gateBlockers(g, need).length === 0)
       .map((g) => g.id);
   };
 
@@ -888,9 +893,14 @@ export default function RunDetail() {
   const pendingGateIds = () => actionableGateIds(run()?.steps ?? []);
   const gateStep = (gid: string) => pendingGates().find((s) => s.id === gid);
 
-  const statusOf = (step: string) => (run()?.steps ?? []).find((s) => s.id === step)?.status;
+  const needOf = (step: string) => (run()?.steps ?? []).find((s) => s.id === step);
 
-  const blockersOf = (g: StepStatus) => gateBlockers(g, statusOf);
+  const blockersOf = (g: StepStatus) => gateBlockers(g, needOf);
+
+  const noteGate = (step: string, text: string) => {
+    const g = gateStep(step);
+    setGateNotes({ ...gateNotes(), [step]: { wait: g ? openWait(g) : null, text } });
+  };
 
   function onApprove(step: string) {
     void gateActs.run(step, async () => {
@@ -898,15 +908,12 @@ export default function RunDetail() {
         const res = await approveGate(id(), step);
         // `released: false` is normal: the approval counted, and either more
         // approvals are needed or the wait timer still runs.
-        setGateNotes({
-          ...gateNotes(),
-          [step]: approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()),
-        });
+        noteGate(step, approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()));
         setLive(true);
         await refresh();
         if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
       } catch (e) {
-        setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "approve failed" });
+        noteGate(step, e instanceof Error ? e.message : "approve failed");
       }
     });
   }
@@ -920,7 +927,7 @@ export default function RunDetail() {
     const reason = rejectReason();
     const invalid = rejectReasonError(reason);
     if (invalid) {
-      setGateNotes({ ...gateNotes(), [step]: invalid });
+      noteGate(step, invalid);
       return;
     }
     void gateActs.run(step, async () => {
@@ -928,10 +935,10 @@ export default function RunDetail() {
         await rejectGate(id(), step, reason.trim());
       } catch (e) {
         // The server's own words; the reason form stays open to fix and retry.
-        setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "reject failed" });
+        noteGate(step, e instanceof Error ? e.message : "reject failed");
         return;
       }
-      setGateNotes({ ...gateNotes(), [step]: "rejected" });
+      noteGate(step, "rejected");
       // The form closes once the run is read again, so its button shows the
       // request running until then. The gate is rejected whether or not that
       // read works: a failed read leaves the note, and the poll reads again.
@@ -1345,8 +1352,8 @@ export default function RunDetail() {
                                   </span>
                                 )}
                               </Show>
-                              <span class="gate-hint" title={gateWaitHint(g(), statusOf)}>
-                                {gateWaitHint(g(), statusOf)}
+                              <span class="gate-hint" title={gateWaitHint(g(), needOf)}>
+                                {gateWaitHint(g(), needOf)}
                               </span>
                               <Show when={approvalReleaseIn(g(), nowTick())}>
                                 {(left) => (
@@ -1377,7 +1384,7 @@ export default function RunDetail() {
                                   </>
                                 )}
                               </Show>
-                              <Show when={gateNotes()[g().id]}>
+                              <Show when={gateNoteFor(g(), gateNotes()[g().id])}>
                                 {(note) => <span class="gate-note">{note()}</span>}
                               </Show>
                               <Show
@@ -1387,7 +1394,7 @@ export default function RunDetail() {
                                     <button
                                       class="btn btn-sm btn-ghost"
                                       onClick={() => openReject(g().id)}
-                                      disabled={gateActs.busy(g().id) || !isRejectable(g(), statusOf)}
+                                      disabled={gateActs.busy(g().id) || !isRejectable(g(), needOf)}
                                       title={
                                         blockersOf(g()).length > 0
                                           ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`

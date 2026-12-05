@@ -29,6 +29,7 @@ const net = vi.hoisted(() => {
 });
 
 import { approveGate, cancelRun, dispatchRun, listRefs, rejectGate, rerunStep, retryStep } from "./api/client";
+import contract from "./fixtures/run-action-requests.json";
 
 const text = (status: number, body: string) => () => new Response(body, { status });
 
@@ -105,4 +106,22 @@ describe("the branch and tag list", () => {
     net.answer = text(400, "no forge configured");
     await expect(listRefs("acme", "web")).rejects.toThrow("no forge configured");
   });
+});
+
+// The server suite sends these same requests (actions_contract.rs).
+describe("the requests Retry, Rerun and Cancel send", () => {
+  const send: Record<string, (run: string) => Promise<unknown>> = {
+    retry: (run) => retryStep(run, "work"),
+    rerun: (run) => rerunStep(run, "work"),
+    cancel: (run) => cancelRun(run),
+  };
+  for (const c of contract.cases) {
+    it(`${c.name} is the request the server is tested with`, async () => {
+      net.answer = () => new Response("{}", { status: 202 });
+      await send[c.name]!("r-contract");
+      expect(net.seen).toEqual([
+        { method: c.method, url: c.path.replace("{run}", "r-contract"), body: c.body === null ? "" : JSON.stringify(c.body) },
+      ]);
+    });
+  }
 });

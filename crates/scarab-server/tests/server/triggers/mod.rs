@@ -5,6 +5,7 @@ mod cron;
 mod dispatch;
 mod dispatch_contract;
 mod params;
+mod relaunch_contract;
 mod trigger;
 mod upstream;
 mod webhook;

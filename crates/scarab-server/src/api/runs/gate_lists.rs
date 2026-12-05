@@ -211,7 +211,8 @@ pub struct GateWaitDto {
     pub expires_at: Option<i64>,
     /// The approvals so far, and how many release the gate.
     pub approvals: GateApprovalsDto,
-    /// A Fork Run approval gate's Run's author: who opened the pull request.
+    /// Who started a Fork Run approval gate's Run (its trigger's actor): the
+    /// person whose push or pull request triggered it, or who dispatched it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_author: Option<String>,
     /// The plugin a `plugin` gate waits on.
