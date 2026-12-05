@@ -1040,6 +1040,29 @@ pub trait IdentityStore: Send + Sync {
         &self,
         org: &str,
     ) -> Result<Vec<ForgeOrgMembership>, IdentityError>;
+    /// Replace `org`'s memberships through `provider` with the Principals
+    /// pinned to `(provider, id)` for each id in `external_ids`, each seen
+    /// at `now_ms`, in one transaction (git-bug 14e1dd0): a background
+    /// listing of the org's members. A member nobody has signed in as (no
+    /// Principal pinned) records nothing and mints nothing; a row for
+    /// someone the listing left out goes. Other orgs and other providers'
+    /// rows are kept.
+    async fn replace_org_forge_members(
+        &self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) -> Result<(), IdentityError>;
+    /// Whether `principal` has a membership through `provider` in any of
+    /// `orgs` (git-bug 14e1dd0): a sign-in that finds none asks the forge
+    /// itself rather than wait for the background listing.
+    async fn has_forge_org_membership(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+    ) -> Result<bool, IdentityError>;
 }
 
 /// The Principal `reference` names, by id or by exact handle (ADR-0080 §3):

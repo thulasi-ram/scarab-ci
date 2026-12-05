@@ -1,0 +1,260 @@
+//! The background listing of GitHub org members (git-bug 14e1dd0).
+//!
+//! On a forge host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org
+//! connections, a sign-in does not ask GitHub about each org (see
+//! [`super::forge_orgs`]). Instead, every [`LISTING_EVERY`], one replica
+//! lists each such org's members with the org's own installation token
+//! (`GET /orgs/{org}/members`, which needs the Organization permission
+//! Members: read) and replaces the org's rows in `forge_org_memberships`
+//! from the listing, for each login provider whose `forge_url` is that host.
+//! A member nobody has signed in as gets no row; someone who left the org
+//! loses theirs without waiting for their next sign-in.
+//!
+//! An org whose listing fails, on any page and on any of its connections
+//! (an error, a redirect, a rate limit, no answer within
+//! [`ORG_LISTING_TIMEOUT`], an installation that has not approved Members:
+//! read), keeps its rows as they are and is listed again next period. A
+//! rate limit ends the pass: the orgs not reached wait for the next one.
+//!
+//! One replica lists: the holder of the [`ORG_LISTING_LEASE`] lease, renewed
+//! before each org, so a pass never outlives it. A replica that takes the
+//! lease over lists at once, then every [`LISTING_EVERY`].
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use scarab_engine::stores::LeaseStore;
+use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind};
+use scarab_identity::IdentityStore;
+
+use super::forge_orgs::SIGN_IN_CHECKS_UP_TO;
+
+/// The lease one replica holds to list org members.
+pub const ORG_LISTING_LEASE: &str = "forge-org-listing";
+
+/// How often each org is listed.
+pub const LISTING_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How often a replica asks for the lease.
+const TICK: Duration = Duration::from_secs(60);
+
+/// The longest one org's listing (every page, every connection) runs.
+pub const ORG_LISTING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The lease's TTL: longer than one org's listing, so the holder renews it
+/// before each org and no other replica lists meanwhile.
+const LEASE_TTL_MS: i64 = 10 * 60 * 1000;
+
+/// What one pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ListingPass {
+    /// Whether this replica held the lease. When it did not, nothing was
+    /// listed.
+    pub led: bool,
+    /// Orgs whose rows were replaced from a full listing.
+    pub listed: usize,
+    /// Orgs whose listing failed; their rows were kept.
+    pub failed: usize,
+}
+
+/// Lists the members of the GitHub orgs on busy forge hosts, on the replica
+/// that holds [`ORG_LISTING_LEASE`].
+pub struct OrgMemberListing {
+    connections: Arc<dyn ForgeConnectionStore>,
+    adapters: Arc<dyn ForgeAdapters>,
+    identities: Arc<dyn IdentityStore>,
+    leases: Arc<dyn LeaseStore>,
+    /// `(provider id, forge_url)` of each login provider on a forge.
+    providers: Vec<(String, String)>,
+    /// This replica, as the lease names it.
+    owner: String,
+}
+
+impl OrgMemberListing {
+    /// `providers`: each login provider's id and `forge_url`; a provider
+    /// without one is left out by the caller.
+    pub fn new(
+        connections: Arc<dyn ForgeConnectionStore>,
+        adapters: Arc<dyn ForgeAdapters>,
+        identities: Arc<dyn IdentityStore>,
+        leases: Arc<dyn LeaseStore>,
+        providers: Vec<(String, String)>,
+        owner: String,
+    ) -> Self {
+        let providers = providers
+            .into_iter()
+            .map(|(id, url)| (id, url.trim_end_matches('/').to_string()))
+            .collect();
+        Self {
+            connections,
+            adapters,
+            identities,
+            leases,
+            providers,
+            owner,
+        }
+    }
+
+    /// Take or renew the lease. `Some(term)` while this replica holds it.
+    async fn lead(&self) -> Option<i64> {
+        match self
+            .leases
+            .lease(ORG_LISTING_LEASE, &self.owner, LEASE_TTL_MS)
+            .await
+        {
+            Ok(lease) if lease.owner == self.owner => Some(lease.term),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!(error = %e, "org listing: could not take the lease");
+                None
+            }
+        }
+    }
+
+    /// One pass, when this replica holds the lease: list every org on each
+    /// host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org connections
+    /// and a login provider, seen at `now_ms`.
+    pub async fn pass(&self, now_ms: i64) -> ListingPass {
+        let mut out = ListingPass::default();
+        if self.lead().await.is_none() {
+            return out;
+        }
+        out.led = true;
+        let all = match self.connections.list_connections().await {
+            Ok(all) => all,
+            Err(e) => {
+                tracing::warn!(error = %e, "org listing: could not list connections");
+                return out;
+            }
+        };
+        for (host, orgs) in busy_hosts(all) {
+            let providers: Vec<&str> = self
+                .providers
+                .iter()
+                .filter(|(_, url)| *url == host)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            if providers.is_empty() {
+                continue;
+            }
+            for (org, connections) in orgs {
+                // Renewed before each org: a pass never outlives the lease.
+                if self.lead().await.is_none() {
+                    return out;
+                }
+                let listed =
+                    tokio::time::timeout(ORG_LISTING_TIMEOUT, self.list(&org, &connections))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(ForgeError::Api(format!(
+                                "no full listing within {}s",
+                                ORG_LISTING_TIMEOUT.as_secs()
+                            )))
+                        });
+                match listed {
+                    Ok(ids) => {
+                        let mut stored = true;
+                        for provider in &providers {
+                            if let Err(e) = self
+                                .identities
+                                .replace_org_forge_members(&org, provider, &ids, now_ms)
+                                .await
+                            {
+                                tracing::warn!(org = %org, provider = %provider, error = %e, "org listing: could not record the org's members");
+                                stored = false;
+                            }
+                        }
+                        if stored {
+                            out.listed += 1;
+                        } else {
+                            out.failed += 1;
+                        }
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        let limited = matches!(e, ForgeError::RateLimited { .. });
+                        tracing::warn!(org = %org, error = %e, "org listing: GitHub did not list the org's members; its rows left as they were until the next listing");
+                        if limited {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every member of `org` (account ids) across all its `connections`, or
+    /// the first failure.
+    async fn list(
+        &self,
+        org: &str,
+        connections: &[ForgeConnection],
+    ) -> Result<Vec<String>, ForgeError> {
+        let mut ids = Vec::new();
+        for c in connections {
+            let adapter = self.adapters.adapter_for_connection(c).await?;
+            // The account's current login; the org's name is the login it
+            // had when assigned.
+            let account = c.account_login.as_deref().unwrap_or(org);
+            ids.extend(adapter.list_org_members(account).await?);
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    /// Run [`pass`](Self::pass) every [`LISTING_EVERY`] on the replica that
+    /// holds the lease, and at once on a replica that takes it over. Its own
+    /// task, until dropped with the process.
+    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut last: Option<(i64, tokio::time::Instant)> = None;
+            loop {
+                if let Some(term) = self.lead().await {
+                    let due = match last {
+                        Some((t, at)) => t != term || at.elapsed() >= LISTING_EVERY,
+                        None => true,
+                    };
+                    if due {
+                        let pass = self.pass(super::now_ms()).await;
+                        if pass.led {
+                            last = Some((term, tokio::time::Instant::now()));
+                        }
+                    }
+                } else {
+                    last = None;
+                }
+                tokio::time::sleep(TICK).await;
+            }
+        })
+    }
+}
+
+/// The hosts with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org
+/// connections, each with its orgs and the connections that serve each.
+fn busy_hosts(
+    all: Vec<ForgeConnection>,
+) -> BTreeMap<String, BTreeMap<String, Vec<ForgeConnection>>> {
+    let mut hosts: BTreeMap<String, (usize, BTreeMap<String, Vec<ForgeConnection>>)> =
+        BTreeMap::new();
+    for c in all {
+        if c.kind != ForgeKind::GitHub {
+            continue;
+        }
+        let Some(org) = c.org.clone() else {
+            continue;
+        };
+        let host = hosts
+            .entry(c.base_url.trim_end_matches('/').to_string())
+            .or_default();
+        host.0 += 1;
+        host.1.entry(org).or_default().push(c);
+    }
+    hosts
+        .into_iter()
+        .filter(|(_, (n, _))| *n > SIGN_IN_CHECKS_UP_TO)
+        .map(|(host, (_, orgs))| (host, orgs))
+        .collect()
+}

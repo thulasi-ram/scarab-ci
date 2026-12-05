@@ -460,6 +460,35 @@ impl IdentitiesState {
         }
     }
 
+    fn replace_org_forge_members(
+        &mut self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) {
+        let members: Vec<String> = external_ids
+            .iter()
+            .filter_map(|id| {
+                self.identities
+                    .get(&(provider.to_string(), id.clone()))
+                    .map(|(p, _)| p.clone())
+            })
+            .collect();
+        self.memberships
+            .retain(|(o, p, prov), _| !(o == org && prov == provider) || members.contains(p));
+        for p in members {
+            self.memberships
+                .insert((org.to_string(), p, provider.to_string()), now_ms);
+        }
+    }
+
+    fn has_forge_org_membership(&self, principal: &str, provider: &str, orgs: &[String]) -> bool {
+        self.memberships
+            .keys()
+            .any(|(o, p, prov)| p == principal && prov == provider && orgs.contains(o))
+    }
+
     fn forge_org_memberships(&self, org: &str) -> Vec<scarab_identity::ForgeOrgMembership> {
         self.memberships
             .iter()
@@ -692,6 +721,29 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         org: &str,
     ) -> Result<Vec<scarab_identity::ForgeOrgMembership>, IdentityError> {
         Ok(self.state().forge_org_memberships(org))
+    }
+
+    async fn replace_org_forge_members(
+        &self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) -> Result<(), IdentityError> {
+        self.state()
+            .replace_org_forge_members(org, provider, external_ids, now_ms);
+        Ok(())
+    }
+
+    async fn has_forge_org_membership(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+    ) -> Result<bool, IdentityError> {
+        Ok(self
+            .state()
+            .has_forge_org_membership(principal, provider, orgs))
     }
 }
 

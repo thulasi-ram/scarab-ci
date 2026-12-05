@@ -1191,6 +1191,66 @@ impl scarab_identity::IdentityStore for PostgresDb {
         tx.commit().await.map_err(identity_err)
     }
 
+    async fn replace_org_forge_members(
+        &self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) -> Result<(), scarab_identity::IdentityError> {
+        let mut tx = self.pool().begin().await.map_err(identity_err)?;
+        let members: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT principal_id FROM principal_identities
+             WHERE provider = $1 AND external_id = ANY($2::TEXT[])",
+        )
+        .bind(provider)
+        .bind(external_ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        sqlx::query(
+            "DELETE FROM forge_org_memberships
+             WHERE org = $1 AND provider = $2 AND NOT (principal_id = ANY($3::TEXT[]))",
+        )
+        .bind(org)
+        .bind(provider)
+        .bind(&members)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        sqlx::query(
+            "INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
+             SELECT $1, p, $2, $3 FROM unnest($4::TEXT[]) AS p
+             ON CONFLICT (org, principal_id, provider) DO UPDATE SET seen_at = EXCLUDED.seen_at",
+        )
+        .bind(org)
+        .bind(provider)
+        .bind(now_ms)
+        .bind(&members)
+        .execute(&mut *tx)
+        .await
+        .map_err(identity_err)?;
+        tx.commit().await.map_err(identity_err)
+    }
+
+    async fn has_forge_org_membership(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+    ) -> Result<bool, scarab_identity::IdentityError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM forge_org_memberships
+             WHERE principal_id = $1 AND provider = $2 AND org = ANY($3::TEXT[]))",
+        )
+        .bind(principal)
+        .bind(provider)
+        .bind(orgs)
+        .fetch_one(self.pool())
+        .await
+        .map_err(identity_err)
+    }
+
     async fn forge_org_memberships(
         &self,
         org: &str,

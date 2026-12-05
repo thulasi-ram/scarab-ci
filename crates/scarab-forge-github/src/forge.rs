@@ -971,6 +971,76 @@ impl ForgePort for GithubForge {
         }
     }
 
+    /// `GET /orgs/{org}/members`, 100 a page through `Link`, with the pinned
+    /// installation's token. Only an App connection pinned to an installation
+    /// lists: GitHub lists concealed members only to a requester that may
+    /// see them, and a shorter list would drop them. So the installation's
+    /// approved permissions are read first (`GET /app/installations/{id}`)
+    /// and the call fails unless they hold Members: read. Any page that is
+    /// not a `200` list from the URL asked (a redirect, a `403`, a rate limit
+    /// after [`send`](Self::send)'s retries) fails the whole call, as does a
+    /// member without an id.
+    async fn list_org_members(&self, org: &str) -> Result<Vec<String>, ForgeError> {
+        let (Auth::App { app, .. }, Some(installation)) = (&self.auth, self.installation) else {
+            return Err(ForgeError::Unsupported(
+                "listing org members needs a GitHub App connection pinned to an installation"
+                    .into(),
+            ));
+        };
+        let jwt = sign_app_jwt(app, now_unix_secs())?;
+        let url = self.url(&format!("/app/installations/{installation}"));
+        let resp = self.send(|| self.client.get(&url), &jwt).await?;
+        let granted = ok_json(resp).await?;
+        let members = granted
+            .pointer("/permissions/members")
+            .and_then(Value::as_str);
+        if !matches!(members, Some("read" | "write")) {
+            return Err(ForgeError::Api(format!(
+                "installation {installation} has not approved the Organization permission \
+                 Members: read"
+            )));
+        }
+        let token = self.connection_token().await?;
+        let mut out = Vec::new();
+        let mut next = Some(self.url(&format!(
+            "/orgs/{}/members?per_page=100",
+            scarab_forge::encode_url_component(org)
+        )));
+        while let Some(url) = next.take() {
+            let asked = reqwest::Url::parse(&url).map_err(|e| ForgeError::Api(e.to_string()))?;
+            let resp = self.send(|| self.client.get(asked.clone()), &token).await?;
+            let answered = resp.url();
+            if answered.origin() != asked.origin() || answered.path() != asked.path() {
+                return Err(ForgeError::Api(format!(
+                    "GitHub redirected the member listing of `{org}`: the installation is not \
+                     in that org"
+                )));
+            }
+            if resp.status() != reqwest::StatusCode::OK {
+                let status = resp.status();
+                return Err(ForgeError::Api(format!(
+                    "{status}: {}",
+                    error_text(resp).await
+                )));
+            }
+            next = next_link(resp.headers());
+            let page = ok_json(resp).await?;
+            let Value::Array(items) = page else {
+                return Err(ForgeError::Api(format!(
+                    "the member listing of `{org}` is not a list"
+                )));
+            };
+            for item in &items {
+                let id = item
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| ForgeError::Api(format!("a member of `{org}` has no id")))?;
+                out.push(id.to_string());
+            }
+        }
+        Ok(out)
+    }
+
     /// `affiliation=all`: outside collaborators, org members with access, and
     /// team-derived access — the whole set, paged through `Link`. Any failed
     /// page fails the call (`get_paginated` propagates), so a re-sync never

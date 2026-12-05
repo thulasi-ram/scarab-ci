@@ -1242,6 +1242,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             })
             .collect();
+        // A forge host with more than 5 GitHub org connections has its orgs'
+        // members listed in the background instead of asked at each sign-in
+        // (git-bug 14e1dd0): one replica, under its own lease.
+        if config.role.runs_driver() {
+            scarab_server::oauth::OrgMemberListing::new(
+                pg.clone(),
+                registry_forge.clone(),
+                pg.clone(),
+                pg.clone(),
+                providers
+                    .iter()
+                    .filter_map(|p| Some((p.provider_id().to_string(), p.forge_url()?.to_string())))
+                    .collect(),
+                replica_id.clone(),
+            )
+            .spawn();
+            tracing::info!(
+                "org listing: loop started (lease {})",
+                scarab_server::oauth::ORG_LISTING_LEASE
+            );
+        }
         // The port-level authenticator is the DEFAULT provider (the
         // unqualified one, else the first); every login path that names its
         // provider routes by id instead, and an unnamed login with several

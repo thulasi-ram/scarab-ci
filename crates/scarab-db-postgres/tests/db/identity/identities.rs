@@ -686,3 +686,69 @@ async fn forge_org_memberships_are_replaced_per_principal_and_provider() {
         .is_empty());
     tdb.cleanup().await;
 }
+
+/// A background listing of an org's members (git-bug 14e1dd0) replaces
+/// that org's rows for one provider: a listed member who signed in gets a
+/// row seen at the listing, a leaver's row goes, a listed account nobody
+/// signed in as records nothing, and other orgs' and other providers' rows
+/// stay. Kills: a delete without the org (one org's listing wipes another);
+/// a delete without the provider; a listing that mints Principals.
+#[tokio::test]
+async fn an_org_listing_replaces_that_orgs_rows_for_its_provider() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let ada = db
+        .sign_in(&ident("11", "ada"), "github:ada", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let bob = db
+        .sign_in(&ident("12", "bob"), "github:bob", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let orgs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    db.replace_forge_org_memberships(&bob, "github", &orgs(&["acme", "globex"]), &[], 5)
+        .await
+        .unwrap();
+    db.replace_forge_org_memberships(&bob, "okta", &orgs(&["acme"]), &[], 5)
+        .await
+        .unwrap();
+
+    // acme lists Ada and someone who never signed in; Bob has left.
+    db.replace_org_forge_members("acme", "github", &orgs(&["11", "99"]), 40)
+        .await
+        .unwrap();
+    let acme = db.forge_org_memberships("acme").await.unwrap();
+    let mut rows: Vec<_> = acme
+        .iter()
+        .map(|m| (m.principal.clone(), m.provider.clone(), m.seen_at))
+        .collect();
+    rows.sort();
+    let mut want = vec![
+        (ada.clone(), "github".to_string(), 40),
+        (bob.clone(), "okta".to_string(), 5),
+    ];
+    want.sort();
+    assert_eq!(rows, want);
+    assert_eq!(db.forge_org_memberships("globex").await.unwrap().len(), 1);
+    assert!(db.pinned("github", "99").await.unwrap().is_none());
+
+    assert!(db
+        .has_forge_org_membership(&ada, "github", &orgs(&["acme", "initech"]))
+        .await
+        .unwrap());
+    assert!(!db
+        .has_forge_org_membership(&ada, "okta", &orgs(&["acme"]))
+        .await
+        .unwrap());
+    assert!(!db
+        .has_forge_org_membership(&bob, "github", &orgs(&["acme"]))
+        .await
+        .unwrap());
+    tdb.cleanup().await;
+}

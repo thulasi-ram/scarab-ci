@@ -37,6 +37,13 @@
 //! [`DEADLINE`]) keeps its earlier row with its earlier `seen_at`, and a
 //! sign-in is never refused over it: membership never decides whether
 //! someone may sign in.
+//!
+//! A forge host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org
+//! connections is listed in the background instead (git-bug 14e1dd0, see
+//! [`super::org_listing`]): a sign-in there asks GitHub nothing, and keeps
+//! the person's rows for those orgs as they are, unless the person has no
+//! row for any of them yet. Then it asks as above, so a new member is
+//! listed at once.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -58,6 +65,11 @@ const DEADLINE: Duration = Duration::from_secs(15);
 
 /// GitHub orgs checked at once.
 const CONCURRENT_CHECKS: usize = 8;
+
+/// A forge host with at most this many GitHub org connections is asked
+/// about each of them at every sign-in; one with more is listed in the
+/// background (git-bug 14e1dd0).
+pub(crate) const SIGN_IN_CHECKS_UP_TO: usize = 5;
 
 /// One org's answer: the org, and whether the person is a member (`Err`:
 /// the forge did not say, and why).
@@ -122,9 +134,24 @@ impl ForgeOrgMemberships {
                 return;
             }
         };
-        let (github, forgejo): (Vec<ForgeConnection>, Vec<ForgeConnection>) = served
+        let (mut github, forgejo): (Vec<ForgeConnection>, Vec<ForgeConnection>) = served
             .into_iter()
             .partition(|c| c.kind == ForgeKind::GitHub);
+        // On a host listed in the background, a person it already lists
+        // somewhere is not asked about; their rows stay as the listing left
+        // them, except one for their own account, which costs no call.
+        let listed = if self
+            .listed_in_background(identities, &github, account, principal)
+            .await
+        {
+            let (own, listed): (Vec<ForgeConnection>, Vec<ForgeConnection>) = github
+                .into_iter()
+                .partition(|c| serves_own_account(c, account));
+            github = own;
+            listed.into_iter().filter_map(|c| c.org).collect()
+        } else {
+            Vec::new()
+        };
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let (github, forgejo) = tokio::join!(
             self.github(&github, account, deadline),
@@ -138,7 +165,8 @@ impl ForgeOrgMemberships {
         for (org, why) in &verdicts.unknown {
             tracing::warn!(provider = %account.provider, org = %org, error = %why, "sign-in: the forge did not say whether the person is a member of the org; its membership row left as it was");
         }
-        let kept: Vec<String> = verdicts.unknown.into_keys().collect();
+        let mut kept: Vec<String> = verdicts.unknown.into_keys().collect();
+        kept.extend(listed);
         if let Err(e) = identities
             .replace_forge_org_memberships(
                 principal,
@@ -150,6 +178,34 @@ impl ForgeOrgMemberships {
             .await
         {
             tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not record org memberships");
+        }
+    }
+
+    /// Whether the GitHub orgs in `github`, all on one host, are listed in
+    /// the background for this sign-in: there are more than
+    /// [`SIGN_IN_CHECKS_UP_TO`] of them and `principal` already has a row
+    /// for one of them through `account`'s provider. A failed read counts as
+    /// no row, so the sign-in asks.
+    async fn listed_in_background(
+        &self,
+        identities: &dyn IdentityStore,
+        github: &[ForgeConnection],
+        account: &ProviderIdentity,
+        principal: &str,
+    ) -> bool {
+        if github.len() <= SIGN_IN_CHECKS_UP_TO {
+            return false;
+        }
+        let orgs: Vec<String> = github.iter().filter_map(|c| c.org.clone()).collect();
+        match identities
+            .has_forge_org_membership(principal, &account.provider, &orgs)
+            .await
+        {
+            Ok(has) => has,
+            Err(e) => {
+                tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not read the person's org memberships; asking the forge");
+                false
+            }
         }
     }
 

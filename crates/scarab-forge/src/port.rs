@@ -141,6 +141,18 @@ pub trait ForgePort: Send + Sync {
         Err(ForgeError::Unsupported("checking org membership".into()))
     }
 
+    /// The forge account ids of **every** member of the org account `org`,
+    /// asked with this connection's own credential (git-bug 14e1dd0): what a
+    /// background listing replaces an org's recorded memberships from.
+    ///
+    /// All or nothing, as [`list_collaborators`](Self::list_collaborators):
+    /// a failed page, or a credential that may see only the public members,
+    /// is an `Err`, never a shorter list, because the caller drops everyone
+    /// absent from it. Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn list_org_members(&self, _org: &str) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported("listing org members".into()))
+    }
+
     /// What this connection's credential is **actually** granted and subscribed
     /// to, as the forge reports it now — the *actual* half of the connection
     /// preflight ([`preflight`]).
