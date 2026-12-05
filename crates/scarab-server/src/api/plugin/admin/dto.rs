@@ -686,9 +686,11 @@ pub struct FetchedPluginUpgradeDto {
     pub diff: ManifestDiffDto,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
     /// manifest asks for that the installed one did not, and a new image
-    /// (any digest other than the installed one is new code). Judged with
-    /// the request's `image`, or the installed image when it has none.
-    /// Empty = a narrowing on the same image, which needs none.
+    /// (any digest other than the installed one is new code); for the
+    /// version installed, a source or connection other than the recorded
+    /// one. Judged with the request's `image`, or the installed image when
+    /// it has none. Empty = a narrowing on the same image, or the version
+    /// installed from its recorded source, which need none.
     pub step_up_reasons: Vec<String>,
     /// Whether `…/upgrade` asks for a step-up: exactly when there is a
     /// reason. Decided again by the server at the upgrade.

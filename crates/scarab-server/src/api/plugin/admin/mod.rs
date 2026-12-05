@@ -735,13 +735,20 @@ pub(crate) async fn fetch_plugin_upgrade(
         },
         None,
     )?;
-    let (diff, reasons) =
-        ManifestDiff::upgrade(&current, &manifest, image.map(|image| image.as_str()));
+    let sha = manifest_sha256(&manifest);
+    let (diff, reasons) = upgrade_step_up(
+        &current,
+        &manifest,
+        &sha,
+        image.map(|image| image.as_str()),
+        &src.to_string(),
+        connection.as_deref(),
+    );
     Ok(Json(FetchedPluginUpgradeDto {
         source: src.to_string(),
         connection,
         content,
-        manifest_sha256: manifest_sha256(&manifest),
+        manifest_sha256: sha,
         manifest: (&*manifest).into(),
         current_manifest_sha256: current.manifest_sha256,
         current_image: current.image,
@@ -851,19 +858,18 @@ pub(crate) async fn upgrade_plugin(
     )?;
     let manifest = manifest.into_manifest();
     let source = src.to_string();
-    let (_, reasons) = ManifestDiff::upgrade(&current, &manifest, Some(&body.image));
+    let (_, reasons) = upgrade_step_up(
+        &current,
+        &manifest,
+        &sha,
+        Some(&body.image),
+        &source,
+        connection,
+    );
     if !reasons.is_empty() {
         guard.require(reasons).await?;
     } else if body.image == current.image && sha == current.manifest_sha256 {
-        // Nothing is replaced, but the recorded source is what the
-        // installation's page says it was read from, and where the next
-        // upgrade review compares from: changing it asks (flow audit B14).
-        let lines = source_change_lines(&current, &source, connection);
-        if lines.is_empty() {
-            guard.exempt("the version installed: nothing is replaced");
-        } else {
-            guard.require(lines).await?;
-        }
+        guard.exempt("the version installed: nothing is replaced");
     } else {
         guard.exempt("a same-or-narrower manifest on the installed image");
     }
@@ -915,6 +921,30 @@ pub(crate) async fn upgrade_plugin(
         "plugin installation upgraded (ADR-0072 §10)"
     );
     Ok(Json(installation_view(&st, &upgraded.installation).await))
+}
+
+/// What upgrading `current` to `manifest` (hash `sha`) on `image` (the
+/// installed one when `None`), read from `source` through `connection`,
+/// changes, and why it needs a step-up: what the manifest or image asks for
+/// that the installed version did not, or, for the version installed, a
+/// source or connection other than the recorded one. Its page says where
+/// the manifest was read and the next review starts there, so changing it
+/// asks (flow audit B14). The review and the upgrade judge with this.
+fn upgrade_step_up(
+    current: &PluginInstallation,
+    manifest: &PluginManifest,
+    sha: &str,
+    image: Option<&str>,
+    source: &str,
+    connection: Option<&str>,
+) -> (ManifestDiff, Vec<String>) {
+    let (diff, reasons) = ManifestDiff::upgrade(current, manifest, image);
+    let installed_version =
+        image.is_none_or(|i| i == current.image) && sha == current.manifest_sha256;
+    if reasons.is_empty() && installed_version {
+        return (diff, source_change_lines(current, source, connection));
+    }
+    (diff, reasons)
 }
 
 /// What recording `source`, read through `connection`, changes on

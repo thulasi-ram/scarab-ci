@@ -232,7 +232,8 @@ async fn an_upgrade_to_the_installed_version_changes_nothing() {
 /// An upgrade to the image and manifest installed, read from another
 /// commit, replaces nothing but would record another source: the
 /// installation's page says where it was read, and the next upgrade review
-/// starts from it. It asks for a passkey (action), naming the source and
+/// starts from it. The review says it needs a passkey, and the upgrade asks
+/// for one (action), naming the source and
 /// the one it replaces; refused, nothing is written. A confirmation for one
 /// source does not stand for another. Confirmed, the source is recorded,
 /// and who approved the installation, its versions and its running plugin
@@ -243,6 +244,25 @@ async fn an_upgrade_to_the_installed_version_from_another_source_needs_a_passkey
         return;
     };
     let before = w.stored().await;
+    // The review says so first: the installed file at commit `f`.
+    let (st, review) =
+        w.h.cookie(
+            "POST",
+            "/v1/orgs/acme/plugins/argocd/upgrade-fetch",
+            Some(json!({ "commit": "f".repeat(40) })),
+            &w.s,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{review}");
+    assert_eq!(review["needs_step_up"], json!(true), "{review}");
+    assert_eq!(
+        review["step_up_reasons"],
+        json!([
+            format!("manifest_source = {}", argocd_at('f')),
+            format!("was manifest_source = {}", argocd_at('e')),
+        ]),
+        "{review}"
+    );
     let to_f = w.body('f', ARGOCD_MANIFEST, digest('a'));
     let (st, b) = w.upgrade(to_f.clone()).await;
     assert_step_up(st, &b, "action");
