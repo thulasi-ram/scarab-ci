@@ -240,7 +240,8 @@ export type PipelineInterface = {
 };
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
  * (parsed onto the offending field by the caller); no run is created on a
- * refusal. `unreached` when no answer, or one with no text from a gateway, came: a run may or may not exist. */
+ * refusal. `unreached` when no answer came, or a 5xx with no text: a run may
+ * or may not exist. */
 export type DispatchResult =
   | { ok: true; id: string }
   | { ok: false; status: number; message: string; code?: string; unreached?: true };

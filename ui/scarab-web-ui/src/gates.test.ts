@@ -32,6 +32,7 @@ import {
   environmentGateLabel,
   isEnvironmentApprovalGate,
   gateNoteFor,
+  gateNoteOn,
   needMet,
   openWait,
   type NeedLike,
@@ -429,6 +430,23 @@ describe("a gate's note belongs to the wait it was left on", () => {
       "1 approval recorded · awaiting more",
     );
     expect(gateNoteFor(waiting, undefined)).toBeNull();
+  });
+
+  // Review L4: Approve clicked after a Rerun re-armed the gate and before the
+  // scheduler opened its new wait. The refusal was stored with no wait and
+  // never shown.
+  it("shows a note left while no wait was open, until the gate's Attempts change", () => {
+    const refused = gateNoteOn(rearmed, "only an approver of `prod` may approve this gate");
+    expect(gateNoteFor(rearmed, refused)).toBe("only an approver of `prod` may approve this gate");
+    // The new wait opens: the note does not speak for it.
+    expect(gateNoteFor(second, refused)).toBeNull();
+    // That wait is rejected and a Rerun re-arms the gate again: no wait is
+    // open, as when the note was left, and the note still does not come back.
+    const rejectedAgain = { attempt_list: [attempt("a1", "failed"), attempt("a2", "failed")] };
+    expect(gateNoteFor(rejectedAgain, refused)).toBeNull();
+    // A note left on an open wait is unchanged.
+    expect(gateNoteFor(waiting, gateNoteOn(waiting, "rejected"))).toBe("rejected");
+    expect(gateNoteFor(rearmed, gateNoteOn(waiting, "rejected"))).toBeNull();
   });
 });
 

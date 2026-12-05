@@ -345,19 +345,30 @@ export function openWait(s: { attempt_list?: readonly { id: string; outcome?: st
   return last?.outcome === "running" ? last.id : null;
 }
 
-/** A note the Run page leaves on a gate's row after an approve or a reject,
- *  and the wait it was left on. */
-export type GateNote = { wait: string | null; text: string };
+type AttemptsLike = { attempt_list?: readonly { id: string; outcome?: string | null }[] | null };
 
-/** The note to show on gate `s`'s row: the one left on its open wait, or
- *  `null`. A note left on an earlier wait (the gate was rejected, then a
- *  Rerun armed it again) does not speak for this one. */
-export function gateNoteFor(
-  s: { attempt_list?: readonly { id: string; outcome?: string | null }[] | null },
-  note: GateNote | undefined,
-): string | null {
+/** A note the Run page leaves on a gate's row after an approve or a reject:
+ *  the wait it was left on, and the gate's latest Attempt then (`null`: it
+ *  had none). */
+export type GateNote = { wait: string | null; latest?: string | null; text: string };
+
+/** The note `text` left on gate `s` as it is now. */
+export function gateNoteOn(s: AttemptsLike, text: string): GateNote {
+  return { wait: openWait(s), latest: s.attempt_list?.[s.attempt_list.length - 1]?.id ?? null, text };
+}
+
+/** The note to show on gate `s`'s row, or `null`. A note left on an open
+ *  wait shows while that wait is open: one left on an earlier wait (the gate
+ *  was rejected, then a Rerun armed it again) does not speak for this one. A
+ *  note left while no wait was open (a Rerun armed the gate and its new wait
+ *  has not opened yet), an approve refused then for one, shows until the
+ *  gate's Attempts change. */
+export function gateNoteFor(s: AttemptsLike, note: GateNote | undefined): string | null {
+  if (!note) return null;
   const wait = openWait(s);
-  return note && wait !== null && note.wait === wait ? note.text : null;
+  if (note.wait !== null) return note.wait === wait ? note.text : null;
+  const latest = s.attempt_list?.[s.attempt_list.length - 1]?.id ?? null;
+  return wait === null && (note.latest ?? null) === latest ? note.text : null;
 }
 
 // --- Runs waiting on a gate, from the run list (git-bug c489346) -------------

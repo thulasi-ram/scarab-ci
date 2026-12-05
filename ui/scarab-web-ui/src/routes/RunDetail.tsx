@@ -82,11 +82,11 @@ import {
   stepGateKind,
   gateBlockers,
   gateNoteFor,
+  gateNoteOn,
   gateStatus,
   gateWaitHint,
   isApprovable,
   isRejectable,
-  openWait,
   rejectReasonError,
   type GateNote,
 } from "../gates";
@@ -898,7 +898,7 @@ export default function RunDetail() {
   const blockersOf = (g: StepStatus) => gateBlockers(g, needOf);
 
   const noteGate = (step: string, text: string) =>
-    setGateNotes({ ...gateNotes(), [step]: { wait: openWait(gateStep(step) ?? {}), text } });
+    setGateNotes({ ...gateNotes(), [step]: gateNoteOn(gateStep(step) ?? {}, text) });
 
   function onApprove(step: string) {
     void gateActs.run(step, async () => {
