@@ -81,7 +81,9 @@ impl PluginStorage {
 
 /// Where an installation's storage stands: what a change of it is judged
 /// against. An installation whose storage was removed remembers its last
-/// storage until it is uninstalled.
+/// storage until it is uninstalled. A store reads the current storage first:
+/// a last storage that differs from it (left by an older server) does not
+/// count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginStorageState {
     /// The installation never had storage.
@@ -90,35 +92,6 @@ pub enum PluginStorageState {
     Set(PluginStorage),
     /// No storage now; this was the last.
     Removed { last: PluginStorage },
-}
-
-impl PluginStorageState {
-    /// From the installation's storage, if it has one, and the last storage
-    /// it had, if any. The current storage wins: a last storage that differs
-    /// from it (left by an older server) does not count.
-    pub fn of(current: Option<PluginStorage>, last: Option<PluginStorage>) -> Self {
-        match (current, last) {
-            (Some(s), _) => Self::Set(s),
-            (None, Some(last)) => Self::Removed { last },
-            (None, None) => Self::NeverSet,
-        }
-    }
-
-    /// The storage it has now, if any.
-    pub fn current(&self) -> Option<&PluginStorage> {
-        match self {
-            Self::Set(s) => Some(s),
-            Self::NeverSet | Self::Removed { .. } => None,
-        }
-    }
-
-    /// The storage it has, or had last; `None` if it never had any.
-    pub fn last(&self) -> Option<&PluginStorage> {
-        match self {
-            Self::NeverSet => None,
-            Self::Set(s) | Self::Removed { last: s } => Some(s),
-        }
-    }
 }
 
 /// What [`PLUGIN_STORAGE_OWNER_ANNOTATION`] must say on a claim for the

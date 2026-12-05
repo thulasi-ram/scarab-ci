@@ -946,9 +946,8 @@ pub(crate) async fn put_plugin_storage(
     let by = org_admin(&st, &headers, &org).await?;
     let storage = body.validated()?;
     let state = storage_state(&st, &org, &name).await?;
-    let same = state.last() == Some(&storage);
-    match &state {
-        PluginStorageState::Set(_) if same => {
+    let was = match &state {
+        PluginStorageState::Set(was) if *was == storage => {
             // Nothing changes, so nothing is written.
             guard.exempt("unchanged");
             let current = store(&st)?
@@ -958,31 +957,35 @@ pub(crate) async fn put_plugin_storage(
                 .ok_or(ApiError::NotFound)?;
             return Ok(Json(installation_view(&st, &current).await));
         }
-        PluginStorageState::Removed { .. } if same => {
-            guard.exempt("sets removed storage back to the last claim and mount path")
+        PluginStorageState::Removed { last } if *last == storage => {
+            guard.exempt("sets removed storage back to the last claim and mount path");
+            describe_storage(last)
         }
         PluginStorageState::NeverSet => {
-            guard.exempt("adds storage to an installation that never had any")
+            guard.exempt("adds storage to an installation that never had any");
+            "(never set)".to_string()
         }
         PluginStorageState::Set(was) => {
+            let was = describe_storage(was);
             guard
                 .require(vec![format!(
-                    "storage moves from {} to {}",
-                    describe_storage(was),
+                    "storage moves from {was} to {}",
                     describe_storage(&storage)
                 )])
-                .await?
+                .await?;
+            was
         }
         PluginStorageState::Removed { last } => {
+            let was = format!("{} (removed)", describe_storage(last));
             guard
                 .require(vec![format!(
-                    "storage moves from {} (removed) to {}",
-                    describe_storage(last),
+                    "storage moves from {was} to {}",
                     describe_storage(&storage)
                 )])
-                .await?
+                .await?;
+            was
         }
-    }
+    };
     let updated = store(&st)?
         .set_installation_storage(&org, &name, Some(&storage), &state)
         .await
@@ -996,11 +999,7 @@ pub(crate) async fn put_plugin_storage(
         by,
         claim = storage.claim,
         mount_path = storage.mount_path,
-        was = state
-            .last()
-            .map(describe_storage)
-            .as_deref()
-            .unwrap_or("(never set)"),
+        was,
         "plugin installation storage set (ADR-0074 §7)"
     );
     Ok(Json(installation_view(&st, &updated).await))
@@ -1032,7 +1031,7 @@ pub(crate) async fn delete_plugin_storage(
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let state = storage_state(&st, &org, &name).await?;
-    let Some(was) = state.current() else {
+    let PluginStorageState::Set(was) = &state else {
         let current = store(&st)?
             .installation(&org, &name)
             .await

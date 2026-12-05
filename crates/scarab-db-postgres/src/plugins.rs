@@ -227,10 +227,14 @@ async fn storage_state(
             mount_path: r.get::<Option<String>, _>(mount_path)?,
         })
     };
-    let state = PluginStorageState::of(
+    let state = match (
         storage("storage_claim", "storage_mount_path"),
         storage("last_claim", "last_mount_path"),
-    );
+    ) {
+        (Some(current), _) => PluginStorageState::Set(current),
+        (None, Some(last)) => PluginStorageState::Removed { last },
+        (None, None) => PluginStorageState::NeverSet,
+    };
     Ok(Some((r.get("id"), state)))
 }
 
@@ -455,7 +459,11 @@ impl PluginStore for PostgresDb {
         // The storage set, or the storage removed, is the last from now on.
         // A removal writes it too: storage a server before 0124 set has no
         // row, or an older one.
-        if let Some(last) = storage.or(current.current()) {
+        let removed = match &current {
+            PluginStorageState::Set(s) => Some(s),
+            PluginStorageState::NeverSet | PluginStorageState::Removed { .. } => None,
+        };
+        if let Some(last) = storage.or(removed) {
             sqlx::query(
                 "INSERT INTO plugin_last_storages (installation_id, claim, mount_path)
                  VALUES ($1, $2, $3)
