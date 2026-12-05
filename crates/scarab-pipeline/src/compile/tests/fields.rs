@@ -38,7 +38,8 @@ fn secrets_without_an_environment_are_refused() {
         &libs,
     );
     assert!(
-        e.iter().any(|d| d.starts_with("step `deploy/up`: declares `secrets:`")),
+        e.iter()
+            .any(|d| d.starts_with("step `deploy/up`: declares `secrets:`")),
         "{e:?}"
     );
     // With an Environment, the same Pipeline compiles.
