@@ -59,8 +59,8 @@ use scarab_identity::Action;
 use scarab_plugin::{
     validate_installation_name, AdmittedManifest, BrokerJournalFilter, ConnectionSlot, ImageToRun,
     InstallationState, ManifestDiff, PluginConnection, PluginConnectionAuthScheme,
-    PluginInstallation, PluginManifest, PluginStorage, PluginStoreError, PluginUpgrade,
-    RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
+    PluginInstallation, PluginManifest, PluginStorage, PluginStorageState, PluginStoreError,
+    PluginUpgrade, RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
     MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
@@ -881,14 +881,44 @@ fn describe_storage(s: &PluginStorage) -> String {
     format!("claim `{}` at `{}`", s.claim, s.mount_path)
 }
 
+/// Where an installation's storage stands, or 404.
+async fn storage_state(
+    st: &PluginState,
+    org: &str,
+    name: &str,
+) -> Result<PluginStorageState, ApiError> {
+    store(st)?
+        .storage_state(org, name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)
+}
+
+/// The 409 for a storage write that lost a race, or the store's own error.
+fn storage_write_error(name: &str, e: PluginStoreError) -> ApiError {
+    match e {
+        PluginStoreError::Changed(_) => ApiError::Conflict(format!(
+            "the storage of plugin installation `{name}` was set, moved or removed by someone \
+             else after this request read it; nothing was saved. Read the installation again \
+             before you save"
+        )),
+        e => plugin_store_api_error(e),
+    }
+}
+
 /// Set the installation's storage (ADR-0074 §7): the PersistentVolumeClaim,
 /// made by an operator in the plugin namespace and annotated for this
 /// installation, that the runtime mounts read-write into its Pod. Scarab does
 /// not create, back up or read it. Administer on the Org.
 ///
-/// Adding storage to an installation that has none needs no step-up; moving
-/// it to another claim or path does (window), since that
-/// re-aims what the plugin reads and writes.
+/// Setting storage on an installation that never had any, or to the claim
+/// and mount path it has or had last, needs no step-up. Any other claim or
+/// mount path needs one of its own (action), since that re-aims what the
+/// plugin reads and writes. A removal keeps the removed storage as the last,
+/// so removing and setting again is a change too. Saving the storage an
+/// installation has writes nothing. The write lands only over the storage as
+/// this request read it, so storage set, moved or removed between the
+/// server's check and its write is 409.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/plugins/{name}/storage",
@@ -903,7 +933,7 @@ fn describe_storage(s: &PluginStorage) -> String {
         (status = 400, description = "invalid claim or mount path"),
         (status = 403, description = "not an org admin, or a step-up is required"),
         (status = 404, description = "no such installation, or plugins not configured"),
-        (status = 409, description = "the storage changed meanwhile")
+        (status = 409, description = "the storage was set, moved or removed between the server's check and its write")
     )
 )]
 pub(crate) async fn put_plugin_storage(
@@ -915,16 +945,26 @@ pub(crate) async fn put_plugin_storage(
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let storage = body.validated()?;
-    let store = store(&st)?;
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    match &current.storage {
-        None => guard.exempt("adds storage to an installation that has none"),
-        Some(was) if *was == storage => guard.exempt("unchanged"),
-        Some(was) => {
+    let state = storage_state(&st, &org, &name).await?;
+    let same = state.last() == Some(&storage);
+    match &state {
+        PluginStorageState::Set(_) if same => {
+            // Nothing changes, so nothing is written.
+            guard.exempt("unchanged");
+            let current = store(&st)?
+                .installation(&org, &name)
+                .await
+                .map_err(plugin_store_api_error)?
+                .ok_or(ApiError::NotFound)?;
+            return Ok(Json(installation_view(&st, &current).await));
+        }
+        PluginStorageState::Removed { .. } if same => {
+            guard.exempt("sets removed storage back to the last claim and mount path")
+        }
+        PluginStorageState::NeverSet => {
+            guard.exempt("adds storage to an installation that never had any")
+        }
+        PluginStorageState::Set(was) => {
             guard
                 .require(vec![format!(
                     "storage moves from {} to {}",
@@ -933,18 +973,34 @@ pub(crate) async fn put_plugin_storage(
                 )])
                 .await?
         }
+        PluginStorageState::Removed { last } => {
+            guard
+                .require(vec![format!(
+                    "storage moves from {} (removed) to {}",
+                    describe_storage(last),
+                    describe_storage(&storage)
+                )])
+                .await?
+        }
     }
-    let updated = store
-        .set_installation_storage(&org, &name, Some(&storage), current.storage.as_ref())
+    let updated = store(&st)?
+        .set_installation_storage(&org, &name, Some(&storage), &state)
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(|e| storage_write_error(&name, e))?
         .ok_or(ApiError::NotFound)?;
-    tracing::info!(
+    // WARN: the rows keep only the current and the last storage, so this
+    // line is the only record of earlier ones.
+    tracing::warn!(
         org,
         installation = name,
         by,
         claim = storage.claim,
         mount_path = storage.mount_path,
+        was = state
+            .last()
+            .map(describe_storage)
+            .as_deref()
+            .unwrap_or("(never set)"),
         "plugin installation storage set (ADR-0074 §7)"
     );
     Ok(Json(installation_view(&st, &updated).await))
@@ -952,7 +1008,8 @@ pub(crate) async fn put_plugin_storage(
 
 /// Remove the installation's storage: the runtime stops mounting the claim.
 /// The claim and its data stay in the cluster; Scarab never deletes them.
-/// Administer on the Org.
+/// The installation keeps the storage as its last, so setting another later
+/// needs a step-up. Administer on the Org; no step-up.
 #[utoipa::path(
     delete,
     path = "/v1/orgs/{org}/plugins/{name}/storage",
@@ -965,7 +1022,7 @@ pub(crate) async fn put_plugin_storage(
         (status = 200, body = PluginInstallationDto),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such installation, or plugins not configured"),
-        (status = 409, description = "the storage changed meanwhile")
+        (status = 409, description = "the storage was set, moved or removed between the server's check and its write")
     )
 )]
 pub(crate) async fn delete_plugin_storage(
@@ -974,25 +1031,26 @@ pub(crate) async fn delete_plugin_storage(
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
-    let store = store(&st)?;
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    let Some(was) = &current.storage else {
+    let state = storage_state(&st, &org, &name).await?;
+    let Some(was) = state.current() else {
+        let current = store(&st)?
+            .installation(&org, &name)
+            .await
+            .map_err(plugin_store_api_error)?
+            .ok_or(ApiError::NotFound)?;
         return Ok(Json(installation_view(&st, &current).await));
     };
-    let updated = store
-        .set_installation_storage(&org, &name, None, Some(was))
+    let updated = store(&st)?
+        .set_installation_storage(&org, &name, None, &state)
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(|e| storage_write_error(&name, e))?
         .ok_or(ApiError::NotFound)?;
-    tracing::info!(
+    tracing::warn!(
         org,
         installation = name,
         by,
         claim = was.claim,
+        mount_path = was.mount_path,
         "plugin installation storage removed (ADR-0074 §7); the claim is left as it is"
     );
     Ok(Json(installation_view(&st, &updated).await))

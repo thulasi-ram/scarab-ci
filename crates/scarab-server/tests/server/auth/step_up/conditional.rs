@@ -1321,87 +1321,202 @@ fn plugin_installation() -> scarab_plugin::PluginInstallation {
     }
 }
 
-/// Adding storage to an installation that has none, and removing it, need
-/// no step-up; moving it to another claim or mount path does (window), and
-/// the human confirms the move. A refused move stores nothing.
-#[tokio::test]
-async fn moving_plugin_storage_needs_a_step_up_and_adding_or_removing_does_not() {
-    let Some(tdb) = fresh_db().await else { return };
-    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
-    pg.migrate().await.unwrap();
-    use scarab_plugin::PluginStore;
-    pg.install(&plugin_installation()).await.unwrap();
-    let plugins = pg.clone();
-    let h = harness_with(move |st| {
-        st.with_plugins(
-            plugins,
-            scarab_server::plugin::policy::PluginPolicy {
-                enabled: true,
-                namespace: "scarab-plugins".into(),
-                dev_allow_tag: false,
-                trusted_publishers: Vec::new(),
-            },
-        )
-    });
-    let (s, mut soft) = signed_in_admin(&h).await;
-    let uri = "/v1/orgs/acme/plugins/argocd/storage";
-    let stored = || async {
-        pg.installation("acme", "argocd")
+/// An enforcing harness on Postgres with [`plugin_installation`] installed
+/// (no storage), and amy signed in from a browser with a passkey.
+struct StorageWorld {
+    tdb: crate::common::TestDb,
+    pg: Arc<PostgresDb>,
+    h: Harness,
+    s: Sess,
+    soft: SoftPasskey,
+}
+
+const STORAGE: &str = "/v1/orgs/acme/plugins/argocd/storage";
+
+impl StorageWorld {
+    async fn new() -> Option<Self> {
+        let tdb = fresh_db().await?;
+        let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+        pg.migrate().await.unwrap();
+        use scarab_plugin::PluginStore;
+        pg.install(&plugin_installation()).await.unwrap();
+        let plugins = pg.clone();
+        let h = harness_with(move |st| {
+            st.with_plugins(
+                plugins,
+                scarab_server::plugin::policy::PluginPolicy {
+                    enabled: true,
+                    namespace: "scarab-plugins".into(),
+                    dev_allow_tag: false,
+                    trusted_publishers: Vec::new(),
+                },
+            )
+        });
+        let (s, soft) = signed_in_admin(&h).await;
+        Some(Self {
+            tdb,
+            pg,
+            h,
+            s,
+            soft,
+        })
+    }
+
+    async fn put(&self, body: Value) -> (StatusCode, Value) {
+        self.h.cookie("PUT", STORAGE, Some(body), &self.s).await
+    }
+
+    /// The PUT of `body` is refused with the always-ask step-up answer whose
+    /// change is `change`, an open window does not stand for it, and nothing
+    /// is stored; then confirmed with amy's passkey and sent again: 200.
+    async fn put_confirmed(&mut self, body: Value, change: &str) {
+        let before = self.stored().await;
+        let (st, b) = self.put(body.clone()).await;
+        assert_step_up(st, &b, "action");
+        assert_eq!(b["op"], "plugin.storage.put", "{b}");
+        assert_eq!(b["summary"]["changes"], json!([change]), "{b}");
+        self.h.open_window(&self.s, &mut self.soft).await;
+        let (st, b) = self.put(body.clone()).await;
+        assert_step_up(st, &b, "action");
+        assert_eq!(
+            self.stored().await,
+            before,
+            "a refused change stores nothing"
+        );
+        let (st, conf) = self
+            .h
+            .answer(&self.s, &mut self.soft, &b["challenge"])
+            .await;
+        assert_eq!(st, StatusCode::OK, "{conf}");
+        let (st, b) = self.put(body).await;
+        assert_ok(st, &b);
+    }
+
+    async fn stored(&self) -> Option<(String, String)> {
+        use scarab_plugin::PluginStore;
+        self.pg
+            .installation("acme", "argocd")
             .await
             .unwrap()
             .unwrap()
             .storage
             .map(|s| (s.claim, s.mount_path))
-    };
-    let claim = |c: &str| (c.to_string(), "/data".to_string());
+    }
+}
 
-    // Added: 200, and the same body again is unchanged: 200.
+fn at(claim: &str, path: &str) -> Option<(String, String)> {
+    Some((claim.to_string(), path.to_string()))
+}
+
+/// Setting storage on an installation that never had any, saving the same
+/// storage again, and removing it need no step-up. Any other claim or mount
+/// path needs one of its own (action): an open window does not stand for
+/// it, and the human confirms the move. A removal keeps the last storage, so
+/// setting another after it is a move too; setting the last one again is
+/// not.
+#[tokio::test]
+async fn moving_plugin_storage_needs_a_passkey_each_time_even_after_a_removal() {
+    let Some(mut w) = StorageWorld::new().await else {
+        return;
+    };
+
+    // Never had storage: no passkey; the same body again is unchanged.
     for _ in 0..2 {
-        let (st, b) = h
-            .cookie("PUT", uri, Some(json!({ "claim": "state-a" })), &s)
-            .await;
+        let (st, b) = w.put(json!({ "claim": "state-a" })).await;
         assert_ok(st, &b);
     }
-    assert_eq!(stored().await, Some(claim("state-a")));
+    assert_eq!(w.stored().await, at("state-a", "/data"));
 
-    // Moved to another claim, or another path: 403.
-    let (st, b) = h
-        .cookie("PUT", uri, Some(json!({ "claim": "state-b" })), &s)
-        .await;
-    assert_refused_for(
-        st,
-        &b,
-        "plugin.storage.put",
+    // Another claim, or only another mount path: a passkey each time.
+    w.put_confirmed(
+        json!({ "claim": "state-b" }),
         "storage moves from claim `state-a` at `/data` to claim `state-b` at `/data`",
-    );
-    let (st, b) = h
-        .cookie(
-            "PUT",
-            uri,
-            Some(json!({ "claim": "state-a", "mount_path": "/srv" })),
-            &s,
+    )
+    .await;
+    assert_eq!(w.stored().await, at("state-b", "/data"));
+    w.put_confirmed(
+        json!({ "claim": "state-b", "mount_path": "/srv" }),
+        "storage moves from claim `state-b` at `/data` to claim `state-b` at `/srv`",
+    )
+    .await;
+    assert_eq!(w.stored().await, at("state-b", "/srv"));
+
+    // Removed: no passkey. Added back as it was: no passkey.
+    let (st, b) = w.h.cookie("DELETE", STORAGE, None, &w.s).await;
+    assert_ok(st, &b);
+    assert_eq!(w.stored().await, None);
+    let (st, b) = w
+        .put(json!({ "claim": "state-b", "mount_path": "/srv/" }))
+        .await;
+    assert_ok(st, &b);
+    assert_eq!(w.stored().await, at("state-b", "/srv"));
+
+    // Removed, then added to another claim, or the same claim at another
+    // path: a move like any other.
+    let (st, b) = w.h.cookie("DELETE", STORAGE, None, &w.s).await;
+    assert_ok(st, &b);
+    w.put_confirmed(
+        json!({ "claim": "state-c", "mount_path": "/srv" }),
+        "storage moves from claim `state-b` at `/srv` (removed) to claim `state-c` at `/srv`",
+    )
+    .await;
+    assert_eq!(w.stored().await, at("state-c", "/srv"));
+    let (st, b) = w.h.cookie("DELETE", STORAGE, None, &w.s).await;
+    assert_ok(st, &b);
+    w.put_confirmed(
+        json!({ "claim": "state-c" }),
+        "storage moves from claim `state-c` at `/srv` (removed) to claim `state-c` at `/data`",
+    )
+    .await;
+    assert_eq!(w.stored().await, at("state-c", "/data"));
+    w.tdb.cleanup().await;
+}
+
+/// Storage set and removed by someone else between the server's check and
+/// its write is answered 409 and nothing is saved. The PUT reads the
+/// installation as never having had storage (no passkey), then waits for the
+/// installation's lock, which the test holds while it leaves a last storage
+/// behind the API's back, as a set and a removal would.
+#[tokio::test]
+async fn a_storage_set_that_loses_a_race_is_409_and_saves_nothing() {
+    let Some(w) = StorageWorld::new().await else {
+        return;
+    };
+    let mut holder = w.tdb.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM plugin_installations WHERE id = '0000000001' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let put = w.put(json!({ "claim": "mine" }));
+    let race = async {
+        // Until the PUT waits for the lock: it has read the storage by then.
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&w.tdb.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        sqlx::query(
+            "INSERT INTO plugin_last_storages (installation_id, claim, mount_path)
+             VALUES ('0000000001', 'theirs', '/data')",
         )
-        .await;
-    assert_refused_for(st, &b, "plugin.storage.put", "to claim `state-a` at `/srv`");
-    assert_eq!(stored().await, Some(claim("state-a")));
-
-    // Removed: 200 (exempt), and re-adding is exempt again.
-    let (st, b) = h.cookie("DELETE", uri, None, &s).await;
-    assert_ok(st, &b);
-    assert_eq!(stored().await, None);
-    let (st, b) = h
-        .cookie("PUT", uri, Some(json!({ "claim": "state-b" })), &s)
-        .await;
-    assert_ok(st, &b);
-
-    // With a window open, the move goes through.
-    h.open_window(&s, &mut soft).await;
-    let (st, b) = h
-        .cookie("PUT", uri, Some(json!({ "claim": "state-a" })), &s)
-        .await;
-    assert_ok(st, &b);
-    assert_eq!(stored().await, Some(claim("state-a")));
-    tdb.cleanup().await;
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+        holder.commit().await.unwrap();
+    };
+    let ((st, b), ()) = tokio::join!(put, race);
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert!(b.to_string().contains("nothing was saved"), "{b}");
+    assert_eq!(w.stored().await, None);
+    w.tdb.cleanup().await;
 }
 
 // ---------------------------------------------------------------------------

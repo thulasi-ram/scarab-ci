@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use crate::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, InstallationState, LinkSlotState,
     PluginConnection, PluginInstallation, PluginLinkBinding, PluginManifest, PluginStorage,
-    RuntimeStatus,
+    PluginStorageState, RuntimeStatus,
 };
 
 /// A list read's page size when none is asked for, and the most one page
@@ -160,18 +160,29 @@ pub trait PluginStore: Send + Sync {
         at: i64,
     ) -> Result<Option<PluginInstallation>, PluginStoreError>;
 
-    /// Set (`Some`) or clear (`None`) the installation's storage claim
-    /// (ADR-0074 §7) — **only if its storage is still `expected`**, what the
-    /// caller read and judged the change against
-    /// ([`PluginStoreError::Changed`] otherwise). `None` if there is no such
-    /// installation.
+    /// Set (`Some`) or remove (`None`) the installation's storage claim
+    /// (ADR-0074 §7) — **only if its storage still stands as `expected`**,
+    /// current and last alike, what the caller read and judged the change
+    /// against; [`PluginStoreError::Changed`] otherwise, read under the
+    /// installation's lock with the write. A set remembers the storage as the
+    /// last; a removal keeps the removed storage as the last
+    /// ([`PluginStorageState::Removed`]) until the installation is
+    /// uninstalled. `None` if there is no such installation.
     async fn set_installation_storage(
         &self,
         org: &str,
         name: &str,
         storage: Option<&PluginStorage>,
-        expected: Option<&PluginStorage>,
+        expected: &PluginStorageState,
     ) -> Result<Option<PluginInstallation>, PluginStoreError>;
+
+    /// Where the installation's storage stands: set, removed with its last
+    /// storage, or never set. `None` if there is no such installation.
+    async fn storage_state(
+        &self,
+        org: &str,
+        name: &str,
+    ) -> Result<Option<PluginStorageState>, PluginStoreError>;
 
     /// Upgrade the installation to `upgrade`'s image and manifest — **only if
     /// its manifest is still `expected_manifest_sha256`**, the one the caller
