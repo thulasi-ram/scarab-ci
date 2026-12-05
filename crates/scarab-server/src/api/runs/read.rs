@@ -7,7 +7,9 @@ use axum::response::sse::{Event, Sse};
 use axum::Json;
 use futures::stream;
 use futures::stream::Stream;
-use scarab_engine::{EventKind, EventPayload, RunId, RunStatus, StepStatus, Timestamp};
+use scarab_engine::{
+    EventKind, EventPayload, RunId, RunStatus, StepStatus, TenantScope, Timestamp,
+};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -715,23 +717,31 @@ pub(crate) async fn list_runs(
     headers: HeaderMap,
     Query(q): Query<ListRunsQuery>,
 ) -> Result<Json<RunListResponse>, ApiError> {
-    // Tenancy scoping (ADR-0049): authenticate, then filter the list to what
-    // the caller may see — global roles see everything; scoped callers see the
-    // runs of orgs/projects their bindings grant Read on, and an issued API
-    // token sees only those its own scope also covers. Untenanted runs (inline
-    // dev submissions) are visible to global roles only.
+    // Tenancy scoping (ADR-0049): global roles see everything; scoped callers
+    // see the runs of orgs/projects their bindings grant Read on, and an
+    // issued API token sees only those its own scope also covers. Untenanted
+    // runs (inline dev submissions) are visible to global roles only. The
+    // store reads only those tenants, so another org's newer Runs never take
+    // a place on the caller's page.
     let caller = authenticate(&st, &headers, Action::Read).await?;
     let limit = q.limit.unwrap_or(DEFAULT_RUNS_LIMIT).min(MAX_RUNS_LIMIT);
-    let mut runs = match q.org.as_deref() {
+    let readable = caller.tenants_where(&st, Action::Read).await?;
+    let tenants = match q.org.as_deref() {
         Some("") => {
             return Err(ApiError::BadRequest(
                 "`org` must name an org; omit it to list every org's runs".into(),
             ))
         }
-        Some(org) => st.db.list_runs_for_org(org, limit).await?,
-        None => st.db.list_runs(limit).await?,
+        Some(org) => readable.intersect(&TenantScope::org(org)),
+        None => readable,
+    };
+    let mut runs = if tenants.is_empty() {
+        Vec::new()
+    } else {
+        st.db.list_runs_in(&tenants, limit).await?
     };
     if !caller.may_globally(Action::Read) {
+        // The store already scoped the page; this check is a second line.
         // Resolve each distinct tenant once, never per run.
         let mut allowed: std::collections::HashMap<(String, String), bool> =
             std::collections::HashMap::new();

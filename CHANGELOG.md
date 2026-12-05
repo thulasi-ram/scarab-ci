@@ -18,6 +18,14 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **The runs list across orgs is no longer cut short by Runs the caller cannot read.**
+  `GET /v1/runs` read the newest Runs on the server and then dropped the ones the caller may not
+  read, so on a server with several orgs, newer Runs elsewhere could push the caller's own off the
+  page and leave it short or empty. The query now reads only the orgs and repositories the caller
+  may read, with an API token's scope and role applied, so the page holds the caller's newest Runs.
+
 ## [0.13.2] - 2026-12-05
 
 ### Enhancement
