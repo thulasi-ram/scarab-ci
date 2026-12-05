@@ -300,7 +300,8 @@ pub trait PolicyStore: Send + Sync {
     ) -> Result<Option<PolicyVersion>, PolicyStoreError>;
 
     /// The live Policies at `checkpoint` that a consultation in `project` of
-    /// `org` evaluates: the org's own, and `project`'s when given. Org
+    /// `org` evaluates: the org's own, and `project`'s when given, the
+    /// Project matched ignoring ASCII case ([`project_name_key`](scarab_forge::project_name_key)). Org
     /// Policies first, then by name, compared bytewise (not by a database
     /// collation). A store may leave out each Policy's `source`, which an
     /// evaluation does not read.

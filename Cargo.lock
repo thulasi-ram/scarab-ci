@@ -2943,6 +2943,7 @@ dependencies = [
  "cel",
  "chrono",
  "regex",
+ "scarab-forge",
  "scarab-pipeline",
  "scarab-project",
  "serde",

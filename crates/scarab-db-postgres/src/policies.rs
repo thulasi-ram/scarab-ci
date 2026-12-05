@@ -404,8 +404,10 @@ impl PolicyStore for PostgresDb {
         let rows = sqlx::query(&format!(
             "SELECT {EVALUATED_POLICY_COLUMNS} FROM policies \
              WHERE org = $1 AND checkpoint = $2 AND NOT deleted \
-               AND (project IS NULL OR project = $3) \
-             ORDER BY project IS NOT NULL, name COLLATE \"C\""
+               AND (project IS NULL OR {} = {}) \
+             ORDER BY project IS NOT NULL, name COLLATE \"C\"",
+            crate::project_key_sql("project"),
+            crate::project_key_sql("$3::text"),
         ))
         .bind(org)
         .bind(checkpoint.as_str())

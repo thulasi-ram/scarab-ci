@@ -7,6 +7,7 @@
 //! so a stored decision's input can be evaluated again (the policy test API).
 //! CEL and typed predicates both read that one value.
 
+use scarab_forge::project_name_key;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,11 +33,19 @@ pub struct MatchContext {
 }
 
 /// Whether `m` selects a consultation in `ctx`. Empty lists match anything;
-/// a Run with no Environment matches only an empty `environments`.
+/// a Run with no Environment matches only an empty `environments`. Project
+/// globs match ignoring ASCII case ([`project_name_key`], flow audit B16),
+/// as Environment eligibility does: `payments-*` selects `Payments-API`.
 pub fn matches(m: &Match, ctx: &MatchContext) -> bool {
     let any = |globs: &[String], v: &str| globs.iter().any(|g| glob_matches(g, v));
-    (m.projects.is_empty() || any(&m.projects, &ctx.project))
-        && !any(&m.except_projects, &ctx.project)
+    let project = project_name_key(&ctx.project);
+    let any_project = |globs: &[String]| {
+        globs
+            .iter()
+            .any(|g| glob_matches(&project_name_key(g), &project))
+    };
+    (m.projects.is_empty() || any_project(&m.projects))
+        && !any_project(&m.except_projects)
         && (m.environments.is_empty()
             || ctx
                 .environment

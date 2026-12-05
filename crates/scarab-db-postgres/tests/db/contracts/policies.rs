@@ -374,6 +374,15 @@ async fn effective_policies(s: &dyn PolicyStore) {
             .unwrap()),
         ["o-a", "o-z", "p-api"]
     );
+    // The Project is matched ignoring ASCII case (flow audit B16): a Run of
+    // `API` is held to the Policies written for `api`.
+    assert_eq!(
+        ids(s
+            .effective("acme", Some("API"), Checkpoint::RunCreate)
+            .await
+            .unwrap()),
+        ["o-a", "o-z", "p-api"]
+    );
     assert_eq!(
         ids(s
             .effective("acme", None, Checkpoint::RunCreate)

@@ -225,7 +225,12 @@ impl PolicyStore for InMemoryPolicies {
                 !p.deleted
                     && p.scope.org() == org
                     && p.body.checkpoint == checkpoint
-                    && (p.scope.project().is_none() || p.scope.project() == project)
+                    && p.scope.project().is_none_or(|own| {
+                        project.is_some_and(|project| {
+                            scarab_forge::project_name_key(own)
+                                == scarab_forge::project_name_key(project)
+                        })
+                    })
             })
             .cloned()
             .collect();
