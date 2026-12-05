@@ -5296,7 +5296,7 @@
           "Plugins"
         ],
         "summary": "Set a plugin installation's storage claim",
-        "description": "Adding storage to an installation that has none needs no step-up; moving\nit to another claim or path does (window), since that\nre-aims what the plugin reads and writes.",
+        "description": "Setting storage on an installation that never had any, or to the claim\nand mount path it has or had last, needs no step-up. Any other claim or\nmount path needs one of its own (action), since that re-aims what the\nplugin reads and writes. A removal keeps the removed storage as the last,\nso removing and setting again is a change too. Saving the storage an\ninstallation has writes nothing. The write lands only over the storage as\nthis request read it, so storage set, moved or removed between the\nserver's check and its write is 409.",
         "operationId": "put_plugin_storage",
         "parameters": [
           {
@@ -5356,7 +5356,7 @@
             "description": "no such installation, or plugins not configured"
           },
           "409": {
-            "description": "the storage changed meanwhile"
+            "description": "the storage was set, moved or removed between the server's check and its write"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -5415,7 +5415,7 @@
             "description": "no such installation, or plugins not configured"
           },
           "409": {
-            "description": "the storage changed meanwhile"
+            "description": "the storage was set, moved or removed between the server's check and its write"
           }
         },
         "security": [

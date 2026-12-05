@@ -1,8 +1,9 @@
 //! [`PluginStore`] on Postgres (ADR-0072, migrations 0055 and 0056): the
 //! PluginInstallation registry with its kill switch, its PluginConnections
 //! and the broker journal. Migration 0068 adds an installation's storage
-//! claim (ADR-0074 §7); 0091 the manifest's source and the versions upgrades
-//! replaced (ADR-0072 §10).
+//! claim (ADR-0074 §7), and 0124 the last storage each installation had,
+//! which a removal keeps; 0091 the manifest's source and the versions
+//! upgrades replaced (ADR-0072 §10).
 //!
 //! **PluginConnections** (ADR-0072 §5, migration 0056): a bind takes the
 //! installation row `FOR UPDATE` before the connection row, and uninstall
@@ -30,9 +31,9 @@ use scarab_plugin::{
     DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore, DelegatedCallerHandle,
     InstallationState, LinkSlotState, PluginConnection, PluginConnectionAuthScheme,
     PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion,
-    PluginLinkBinding, PluginManifest, PluginStorage, PluginStore, PluginStoreError,
-    PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus, UiExtensionPoint,
-    FRAME_SESSION_IDLE_MS, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, PluginStore,
+    PluginStoreError, PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus,
+    UiExtensionPoint, FRAME_SESSION_IDLE_MS, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
 use crate::PostgresDb;
@@ -189,6 +190,52 @@ async fn link_slot_state(
     .await
     .map_err(plugin_store_err)?;
     Ok(LinkSlotState::of(binding, last))
+}
+
+/// The id of the installation `name` in `org` and where its storage stands,
+/// read in one statement. The current storage is read first, so storage a
+/// server before 0124 set (it writes no last storage) stands as set.
+///
+/// A writer takes the installation row's lock in a statement of its own
+/// first, then calls this: under READ COMMITTED a `FOR UPDATE` that waited
+/// re-reads only the row it locked, not the joined last storage, so one
+/// statement that locked and joined would miss a last storage written while
+/// it waited.
+async fn storage_state(
+    conn: &mut sqlx::PgConnection,
+    org: &str,
+    name: &str,
+) -> Result<Option<(String, PluginStorageState)>, PluginStoreError> {
+    let Some(r) = sqlx::query(
+        "SELECT i.id, i.storage_claim, i.storage_mount_path,
+                l.claim AS last_claim, l.mount_path AS last_mount_path
+           FROM plugin_installations i
+           LEFT JOIN plugin_last_storages l ON l.installation_id = i.id
+          WHERE i.org = $1 AND i.name = $2",
+    )
+    .bind(org)
+    .bind(name)
+    .fetch_optional(conn)
+    .await
+    .map_err(plugin_store_err)?
+    else {
+        return Ok(None);
+    };
+    let storage = |claim: &str, mount_path: &str| -> Option<PluginStorage> {
+        Some(PluginStorage {
+            claim: r.get::<Option<String>, _>(claim)?,
+            mount_path: r.get::<Option<String>, _>(mount_path)?,
+        })
+    };
+    let state = match (
+        storage("storage_claim", "storage_mount_path"),
+        storage("last_claim", "last_mount_path"),
+    ) {
+        (Some(current), _) => PluginStorageState::Set(current),
+        (None, Some(last)) => PluginStorageState::Removed { last },
+        (None, None) => PluginStorageState::NeverSet,
+    };
+    Ok(Some((r.get("id"), state)))
 }
 
 const CONNECTION_COLUMNS: &str = "installation_id, slot, base_url, auth_scheme, \
@@ -362,51 +409,89 @@ impl PluginStore for PostgresDb {
         org: &str,
         name: &str,
         storage: Option<&PluginStorage>,
-        expected: Option<&PluginStorage>,
+        expected: &PluginStorageState,
     ) -> Result<Option<PluginInstallation>, PluginStoreError> {
         if let Some(storage) = storage {
             storage
                 .validate()
                 .map_err(|e| PluginStoreError::Invalid(e.to_string()))?;
         }
-        let claim = |s: Option<&PluginStorage>| s.map(|s| s.claim.clone());
-        let path = |s: Option<&PluginStorage>| s.map(|s| s.mount_path.clone());
-        // Conditional on the storage the caller judged the change against:
-        // whether it needed a step-up was decided from that (ADR-0073 §3).
+        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
+        // The installation row first (the module's lock order), held to
+        // commit: a concurrent set, removal or uninstall waits for it. The
+        // state is read after, in a statement of its own, so it sees what a
+        // writer that held the lock committed.
+        let locked: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM plugin_installations WHERE org = $1 AND name = $2 FOR UPDATE",
+        )
+        .bind(org)
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        if locked.is_none() {
+            return Ok(None);
+        }
+        let Some((id, current)) = storage_state(&mut tx, org, name).await? else {
+            return Ok(None);
+        };
+        // Conditional on where the storage stood when the caller judged the
+        // change, current and last alike: whether it needed a step-up was
+        // decided from that (ADR-0073 §3). A set and a removal between that
+        // read and this one leave the current storage as it was, but not
+        // the last.
+        if current != *expected {
+            return Err(PluginStoreError::Changed(name.to_string()));
+        }
         let sql = format!(
             "UPDATE plugin_installations
-                SET storage_claim = $3, storage_mount_path = $4
-              WHERE org = $1 AND name = $2
-                AND storage_claim IS NOT DISTINCT FROM $5
-                AND storage_mount_path IS NOT DISTINCT FROM $6
+                SET storage_claim = $2, storage_mount_path = $3
+              WHERE id = $1
              RETURNING {INSTALLATION_COLUMNS}"
         );
-        let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
-        let updated = sqlx::query(&sql)
-            .bind(org)
-            .bind(name)
-            .bind(claim(storage))
-            .bind(path(storage))
-            .bind(claim(expected))
-            .bind(path(expected))
-            .fetch_optional(&mut *tx)
+        let row = sqlx::query(&sql)
+            .bind(&id)
+            .bind(storage.map(|s| s.claim.as_str()))
+            .bind(storage.map(|s| s.mount_path.as_str()))
+            .fetch_one(&mut *tx)
             .await
             .map_err(plugin_store_err)?;
-        if let Some(row) = updated {
-            tx.commit().await.map_err(plugin_store_err)?;
-            return installation_from_row(&row).map(Some);
+        // The storage set, or the storage removed, is the last from now on.
+        // A removal writes it too: storage a server before 0124 set has no
+        // row, or an older one.
+        let removed = match &current {
+            PluginStorageState::Set(s) => Some(s),
+            PluginStorageState::NeverSet | PluginStorageState::Removed { .. } => None,
+        };
+        if let Some(last) = storage.or(removed) {
+            sqlx::query(
+                "INSERT INTO plugin_last_storages (installation_id, claim, mount_path)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (installation_id) DO UPDATE SET
+                     claim = EXCLUDED.claim,
+                     mount_path = EXCLUDED.mount_path",
+            )
+            .bind(&id)
+            .bind(&last.claim)
+            .bind(&last.mount_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(plugin_store_err)?;
         }
-        let exists: Option<String> =
-            sqlx::query_scalar("SELECT id FROM plugin_installations WHERE org = $1 AND name = $2")
-                .bind(org)
-                .bind(name)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(plugin_store_err)?;
-        match exists {
-            Some(_) => Err(PluginStoreError::Changed(name.to_string())),
-            None => Ok(None),
-        }
+        let updated = installation_from_row(&row)?;
+        tx.commit().await.map_err(plugin_store_err)?;
+        Ok(Some(updated))
+    }
+
+    async fn storage_state(
+        &self,
+        org: &str,
+        name: &str,
+    ) -> Result<Option<PluginStorageState>, PluginStoreError> {
+        let mut conn = self.pool().acquire().await.map_err(plugin_store_err)?;
+        Ok(storage_state(&mut conn, org, name)
+            .await?
+            .map(|(_, state)| state))
     }
 
     async fn upgrade_installation(

@@ -566,3 +566,182 @@ async fn a_run_held_for_an_environment_lists_its_approval_gate_on_postgres() {
     a_run_held_for_an_environment_lists_its_approval_gate(pg).await;
     tdb.cleanup().await;
 }
+
+/// More Runs than `GET /v1/runs` ever reads in one request (200).
+const OVER_THE_PAGE: i64 = 1_100;
+
+/// `GET uri` on `app` with session `id`: the status and the listed Run ids.
+async fn listed_ids(app: &axum::Router, uri: &str, session: &str) -> (StatusCode, Vec<String>) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("cookie", format!("scarab_session={session}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let ids = v["runs"]
+        .as_array()
+        .map(|runs| {
+            runs.iter()
+                .map(|r| r["id"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    (status, ids)
+}
+
+/// A session for `principal` in `sessions`, valid at the app's clock.
+async fn session_of(
+    sessions: &scarab_testkit::InMemorySessions,
+    principal: scarab_identity::Principal,
+) -> String {
+    use scarab_identity::SessionStore;
+    let s = scarab_identity::Session {
+        id: uuid::Uuid::new_v4().to_string(),
+        principal,
+        expires_at: 10_000 + 24 * 60 * 60 * 1000,
+        csrf_hash: scarab_identity::csrf_hash("csrf"),
+        created_at: 10_000,
+        login_kind: scarab_identity::LoginKind::Browser,
+    };
+    sessions.put(&s).await.unwrap();
+    s.id
+}
+
+/// Newer Runs the caller may not read, however many, take no place on the
+/// caller's page: a Viewer of one repository still gets that repository's
+/// Runs with 1100 newer ones in another org, one in an unreadable
+/// repository of their own org and an untenanted one, and none of those.
+#[tokio::test]
+async fn other_tenants_newer_runs_do_not_crowd_the_callers_runs_list() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let db: &dyn Db = pg.as_ref();
+
+    let tenanted = |id: &'static str, at: i64, org: &'static str, project: &'static str| async move {
+        let run = RunId(id.into());
+        db.create_run(&run, 1, 1, scarab_engine::Timestamp(at))
+            .await
+            .unwrap();
+        db.set_run_tenant(&run, org, project).await.unwrap();
+    };
+    tenanted("web-1", 1_000, "acme", "web").await;
+    tenanted("web-2", 1_001, "acme", "web").await;
+    tenanted("secret-1", 2_000, "acme", "secret").await;
+    sqlx::query(
+        "INSERT INTO runs (id, status, ir_version, event_schema_version, created_at, updated_at,
+                           tenant_org, tenant_project)
+         SELECT 'globex-' || g, 'pending', 1, 1, 3000 + g, 3000 + g, 'globex', 'app'
+         FROM generate_series(1, $1) g",
+    )
+    .bind(OVER_THE_PAGE)
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    db.create_run(
+        &RunId("inline".into()),
+        1,
+        1,
+        scarab_engine::Timestamp(9_000),
+    )
+    .await
+    .unwrap();
+
+    // The store reads only the scope's Runs, so the router's own check
+    // never has to drop a row.
+    let ids = |runs: Vec<scarab_engine::RunSummary>| -> Vec<String> {
+        runs.into_iter().map(|r| r.run.0).collect()
+    };
+    let web_only = scarab_engine::TenantScope::project("acme", "web");
+    assert_eq!(
+        ids(db.list_runs_in(&web_only, 200).await.unwrap()),
+        ["web-2", "web-1"]
+    );
+    let acme = scarab_engine::TenantScope::org("acme");
+    assert_eq!(
+        ids(db.list_runs_in(&acme, 200).await.unwrap()),
+        ["secret-1", "web-2", "web-1"]
+    );
+    let none = scarab_engine::TenantScope::none();
+    assert!(db.list_runs_in(&none, 200).await.unwrap().is_empty());
+
+    scarab_identity::RbacStore::grant(
+        pg.as_ref(),
+        &scarab_identity::Binding {
+            subject: "amy".into(),
+            scope: scarab_identity::Scope::Project {
+                org: "acme".into(),
+                name: "web".into(),
+            },
+            role: scarab_identity::Role::Viewer,
+        },
+        scarab_identity::BindingOrigin::Native,
+    )
+    .await
+    .unwrap();
+    let sessions = Arc::new(scarab_testkit::InMemorySessions::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let app = router(
+        AppState::new(pg.clone(), Arc::new(FakeClock::new(10_000)), logs)
+            .with_auth(
+                Arc::new(scarab_testkit::FakeAuthenticator::new()),
+                sessions.clone(),
+            )
+            .with_rbac(pg.clone()),
+    );
+    let principal = |subject: &str, roles| scarab_identity::Principal {
+        subject: subject.into(),
+        handle: String::new(),
+        display_name: None,
+        roles,
+    };
+    let amy = session_of(&sessions, principal("amy", vec![])).await;
+    let root = session_of(
+        &sessions,
+        principal("root", vec![scarab_identity::Role::Owner]),
+    )
+    .await;
+
+    let web = vec!["web-2".to_string(), "web-1".to_string()];
+    for uri in ["/v1/runs", "/v1/runs?org=acme", "/v1/runs?limit=200"] {
+        assert_eq!(
+            listed_ids(&app, uri, &amy).await,
+            (StatusCode::OK, web.clone()),
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        listed_ids(&app, "/v1/runs?limit=1", &amy).await,
+        (StatusCode::OK, vec!["web-2".to_string()])
+    );
+    assert_eq!(
+        listed_ids(&app, "/v1/runs?org=globex", &amy).await,
+        (StatusCode::OK, vec![])
+    );
+
+    // A global owner reads every tenant, the untenanted Run among them.
+    let (st, all) = listed_ids(&app, "/v1/runs?limit=2", &root).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        all,
+        vec!["inline".to_string(), format!("globex-{OVER_THE_PAGE}")]
+    );
+
+    tdb.cleanup().await;
+}

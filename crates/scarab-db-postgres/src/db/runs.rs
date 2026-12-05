@@ -193,15 +193,24 @@ impl RunStore for PostgresDb {
         rows.into_iter().map(run_summary_from_row).collect()
     }
 
-    async fn list_runs_for_org(&self, org: &str, limit: u32) -> Result<Vec<RunSummary>, DbError> {
-        // `runs_tenant_idx` leads with `tenant_org`.
-        let rows = sqlx::query(&run_summaries_sql(
-            "SELECT * FROM runs
-             WHERE tenant_org = $1
+    async fn list_runs_in(
+        &self,
+        tenants: &scarab_engine::TenantScope,
+        limit: u32,
+    ) -> Result<Vec<RunSummary>, DbError> {
+        // The scope is in the WHERE, before the LIMIT, so another tenant's
+        // newer Runs cannot push the scope's own off the page.
+        let (every, orgs, p_orgs, p_names) = tenants.as_arrays();
+        let rows = sqlx::query(&run_summaries_sql(&format!(
+            "SELECT * FROM runs r
+             WHERE {TENANT_SCOPE_CONDITION}
              ORDER BY created_at DESC, id DESC
-             LIMIT $2",
-        ))
-        .bind(org)
+             LIMIT $5"
+        )))
+        .bind(every)
+        .bind(orgs)
+        .bind(p_orgs)
+        .bind(p_names)
         .bind(limit as i64)
         .fetch_all(self.pool())
         .await

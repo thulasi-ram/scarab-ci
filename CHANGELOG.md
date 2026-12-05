@@ -18,6 +18,36 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- **Moving a plugin's storage asks for a passkey each time, also after the storage was removed.**
+  Removing an installation's storage and then setting another claim or mount path needed no
+  passkey, so two calls moved a plugin to any claim. The installation now keeps its last storage
+  when the storage is removed, until it is uninstalled. Setting a claim or mount path other than
+  the one it has, or had last, asks for a passkey, and a passkey given for another action does not
+  count. Adding storage to an installation that never had any, setting the last storage again, and
+  removing storage need none. A change that loses a race with another admin's is answered 409 and
+  saves nothing. Migration 0124 adds the table of last storages and fills it from the current
+  storage; to roll back, run `rollback/0124_revert.sql` before `0123_revert.sql`. During a rolling
+  upgrade an older replica still sets storage on an installation without storage with no passkey:
+  finish the rollout before you rely on it, and check the storage changed during it.
+
+### Bug Fixes
+
+- **The runs list across orgs is no longer cut short by Runs the caller cannot read.**
+  `GET /v1/runs` read the newest Runs on the server and then dropped the ones the caller may not
+  read, so on a server with several orgs, newer Runs elsewhere could push the caller's own off the
+  page and leave it short or empty. The query now reads only the orgs and repositories the caller
+  may read, with an API token's scope and role applied, so the page holds the caller's newest Runs.
+
+### Tests
+
+- **`every_eager_feed_is_counted` counts only its own Pods.** It read a counter every test in its
+  binary bumps, so under `cargo test`'s threads and a loaded machine it failed (8cff1e8).
+- **The Argo CD pass of `just test e2e` waits for its fake Argo CD.** The fake's Pod is Ready only
+  once its server answers, the port-forward to it is started again if it exits, the health check
+  gets a minute instead of 15 s, and a failure prints the port-forward's output (68dc9de).
+
 ## [0.13.2] - 2026-12-05
 
 ### Enhancement

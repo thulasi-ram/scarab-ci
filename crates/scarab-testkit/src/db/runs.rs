@@ -141,11 +141,18 @@ impl InMemoryState {
         Ok(out)
     }
 
-    fn list_runs_for_org(&self, org: &str, limit: u32) -> Result<Vec<RunSummary>, DbError> {
+    fn list_runs_in(
+        &self,
+        tenants: &scarab_engine::TenantScope,
+        limit: u32,
+    ) -> Result<Vec<RunSummary>, DbError> {
         let mut out: Vec<RunSummary> = self
             .runs
             .iter()
-            .filter(|(run, _)| self.run_tenant.get(*run).is_some_and(|(o, _)| o == org))
+            .filter(|(run, _)| match self.run_tenant.get(*run) {
+                Some((org, project)) => tenants.holds(org, project),
+                None => tenants.holds_every(),
+            })
             .map(|(run, status)| self.run_summary(run, *status))
             .collect();
         // Newest first, then id — matches the adapter's ORDER BY.
@@ -489,8 +496,12 @@ impl RunStore for InMemoryDb {
         self.state().list_runs(limit)
     }
 
-    async fn list_runs_for_org(&self, org: &str, limit: u32) -> Result<Vec<RunSummary>, DbError> {
-        self.state().list_runs_for_org(org, limit)
+    async fn list_runs_in(
+        &self,
+        tenants: &scarab_engine::TenantScope,
+        limit: u32,
+    ) -> Result<Vec<RunSummary>, DbError> {
+        self.state().list_runs_in(tenants, limit)
     }
 
     async fn list_runs_for_tenant(

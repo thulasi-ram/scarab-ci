@@ -32,8 +32,10 @@
 //
 // "Storage" names one PersistentVolumeClaim an operator created in the
 // plugin namespace; the runtime mounts it read-write into the plugin's Pod.
-// Scarab does not create, back up or read it. Moving it to another claim or
-// path asks for a step-up; adding or removing it does not.
+// Scarab does not create, back up or read it. Setting a claim or path other
+// than the current one asks for a step-up each time, and so does setting one
+// other than the last after a removal. Adding the first storage, setting the
+// last one again and removing it do not.
 //
 // "Upgrade" reads a new manifest (by default the recorded source's file at a
 // new commit), shows what it adds, removes and keeps against the installed
@@ -526,7 +528,8 @@ function StorageEditor(props: {
         </Field>
         <p class="f-help">
           <Icon icon="shield-check" size={12} /> {STORAGE_NOTE} Moving it to another claim or path
-          asks you to confirm with your passkey.
+          asks you to confirm with your passkey each time, and so does setting other storage after
+          you remove it.
         </p>
         <Show when={error()}>
           <p class="error">{error()}</p>

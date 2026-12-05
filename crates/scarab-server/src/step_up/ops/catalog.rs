@@ -1056,15 +1056,22 @@ pub static PLUGIN_UPGRADE: Op = op(
     &["path:org", "path:name", "body:/image"],
 );
 
+// A plugin installation's storage: the claim its Pod reads and writes.
+// Re-pointing it to another claim or mount path changes what data the plugin
+// sees. Each change asks for its own confirmation, as a link slot's base URL
+// does, and a removal keeps the last storage, so removing and setting again
+// is a change too.
 pub static PLUGIN_STORAGE_PUT: Op = op(
     "plugin.storage.put",
     "Set a plugin's storage",
     Class::Conditional {
-        mode: W,
-        rule: "moves existing storage to another claim or mount path; adding storage to an \
-               installation that has none is exempt",
+        mode: A,
+        rule: "sets a claim or mount path other than the one the installation has, or had \
+               last (a removal keeps it); setting storage on an installation that never had \
+               any, or to the claim and mount path it has or had last, is exempt",
     },
-    "§3 ADR-0074 §7 plugin storage (AMBIG: closest to a plugin upgrade)",
+    "§3 ADR-0074 §7 plugin storage (as plugin_link.put: removing and setting again is a \
+     change)",
     ADMIN,
     OrgOf::Path("org"),
     &[],

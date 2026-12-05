@@ -573,16 +573,6 @@ impl GateStore for PostgresDb {
 }
 
 /// The `runs r` columns a [`scarab_engine::GateRunLabel`] is read from.
-/// Whether the Run `r` is in a [`TenantScope`](scarab_engine::TenantScope)
-/// bound as `$1`..`$4` ([`TenantScope::as_arrays`]): every tenant, one of
-/// its whole orgs, or one of its repositories.
-///
-/// [`TenantScope::as_arrays`]: scarab_engine::TenantScope::as_arrays
-const TENANT_SCOPE_CONDITION: &str = "($1::boolean
-      OR r.tenant_org = ANY($2::text[])
-      OR (r.tenant_org, r.tenant_project) IN
-         (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
-
 const GATE_RUN_LABEL_COLUMNS: &str = "r.tenant_org, r.tenant_project, r.run_number, r.pipeline, \
      r.trigger_title, r.origin_actor, r.deploy_environment";
 

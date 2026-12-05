@@ -79,6 +79,21 @@ impl PluginStorage {
     }
 }
 
+/// Where an installation's storage stands: what a change of it is judged
+/// against. An installation whose storage was removed remembers its last
+/// storage until it is uninstalled. A store reads the current storage first:
+/// a last storage that differs from it (left by an older server) does not
+/// count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStorageState {
+    /// The installation never had storage.
+    NeverSet,
+    /// Its Pod mounts this storage.
+    Set(PluginStorage),
+    /// No storage now; this was the last.
+    Removed { last: PluginStorage },
+}
+
 /// What [`PLUGIN_STORAGE_OWNER_ANNOTATION`] must say on a claim for the
 /// installation `name` in `org` to mount it.
 pub fn storage_owner(org: &str, name: &str) -> String {

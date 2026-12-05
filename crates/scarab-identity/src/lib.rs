@@ -244,6 +244,9 @@ pub trait RbacStore: Send + Sync {
     /// Project-scoped), sorted (ADR-0073 §10: an Owner may reset a member's
     /// passkeys only when Owner of every one of them).
     async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, IdentityError>;
+    /// Every live binding of `subject`, in every Org: one read of the
+    /// subject's own rows, where [`RbacStore::bindings`] reads a whole Org.
+    async fn bindings_of(&self, subject: &str) -> Result<Vec<Binding>, IdentityError>;
     /// A forge import at `scope` through login provider `via` (ADR-0069 §5),
     /// atomically: each `(subject, role)` is seeded as an `import` row — never
     /// clobbering a native grant or a native revoke — recording `via`. With

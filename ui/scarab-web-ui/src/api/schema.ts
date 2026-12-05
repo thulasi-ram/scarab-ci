@@ -1581,9 +1581,14 @@ export interface paths {
         get?: never;
         /**
          * Set a plugin installation's storage claim
-         * @description Adding storage to an installation that has none needs no step-up; moving
-         *     it to another claim or path does (window), since that
-         *     re-aims what the plugin reads and writes.
+         * @description Setting storage on an installation that never had any, or to the claim
+         *     and mount path it has or had last, needs no step-up. Any other claim or
+         *     mount path needs one of its own (action), since that re-aims what the
+         *     plugin reads and writes. A removal keeps the removed storage as the last,
+         *     so removing and setting again is a change too. Saving the storage an
+         *     installation has writes nothing. The write lands only over the storage as
+         *     this request read it, so storage set, moved or removed between the
+         *     server's check and its write is 409.
          */
         put: operations["put_plugin_storage"];
         post?: never;
@@ -12105,7 +12110,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the storage changed meanwhile */
+            /** @description the storage was set, moved or removed between the server's check and its write */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12157,7 +12162,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the storage changed meanwhile */
+            /** @description the storage was set, moved or removed between the server's check and its write */
             409: {
                 headers: {
                     [name: string]: unknown;

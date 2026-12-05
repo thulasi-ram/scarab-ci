@@ -817,6 +817,12 @@ impl TenantScope {
                 .contains(&(org.to_string(), project.to_string()))
     }
 
+    /// Does it hold every tenant, the untenanted Runs (inline dev
+    /// submissions) among them?
+    pub fn holds_every(&self) -> bool {
+        self.every
+    }
+
     /// Does it hold no tenant at all?
     pub fn is_empty(&self) -> bool {
         !self.every && self.orgs.is_empty() && self.projects.is_empty()

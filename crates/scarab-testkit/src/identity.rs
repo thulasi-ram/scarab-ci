@@ -843,6 +843,34 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         Ok(orgs.into_iter().collect())
     }
 
+    async fn bindings_of(
+        &self,
+        subject: &str,
+    ) -> Result<Vec<scarab_identity::Binding>, IdentityError> {
+        let rows = self.rows.lock().unwrap();
+        Ok(rows
+            .iter()
+            .filter_map(|((s, org, project), (role, _))| {
+                let role = (*role)?;
+                if s != subject {
+                    return None;
+                }
+                Some(scarab_identity::Binding {
+                    subject: s.clone(),
+                    scope: if project.is_empty() {
+                        scarab_identity::Scope::Org(org.clone())
+                    } else {
+                        scarab_identity::Scope::Project {
+                            org: org.clone(),
+                            name: project.clone(),
+                        }
+                    },
+                    role,
+                })
+            })
+            .collect())
+    }
+
     async fn import_seeds(
         &self,
         scope: &scarab_identity::Scope,

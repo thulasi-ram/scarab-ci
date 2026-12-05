@@ -102,6 +102,26 @@ pub fn eager_fetch_total() -> u64 {
     EAGER_FETCH_TOTAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// The same count, kept per thread for tests. Every test in this crate's lib
+// binary shares EAGER_FETCH_TOTAL, and under libtest's threads the others bump
+// it while a test reads it (git-bug 8cff1e8). `build_pod` runs on its caller's
+// thread, so this tally moves only with the calling test's own Pods.
+#[cfg(test)]
+thread_local! {
+    static EAGER_FETCH_THIS_THREAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn eager_fetch_this_thread() -> u64 {
+    EAGER_FETCH_THIS_THREAD.with(std::cell::Cell::get)
+}
+
+fn count_eager_fetch() {
+    EAGER_FETCH_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    EAGER_FETCH_THIS_THREAD.with(|n| n.set(n.get() + 1));
+}
+
 /// A Step's workspace-token claims.
 ///
 /// `roots` is exactly the Step's declared inputs, so the service can refuse a
@@ -224,7 +244,7 @@ pub(crate) fn workspace_fetch_container(
     ws_mount: &VolumeMount,
     step_timeout_secs: u32,
 ) -> Container {
-    EAGER_FETCH_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    count_eager_fetch();
     // Every Pod with inputs is fetched this way, so it is normal operation:
     // debug, not a warning on each such Pod (git-bug 0f1ebb2). The counter
     // above still counts them.
@@ -355,8 +375,9 @@ pub(crate) const RESULTS_VOLUME: &str = "scarab-results";
 #[cfg(test)]
 mod tests {
     use super::{
-        eager_fetch_total, egress_done_marker, egress_release_cmd, workspace_feed_is_satisfiable,
-        CTL_MOUNT_PATH, CTL_VOLUME, DEFAULT_STEP_TIMEOUT_SECS, WORKSPACE_TOKEN_VOLUME,
+        eager_fetch_this_thread, eager_fetch_total, egress_done_marker, egress_release_cmd,
+        workspace_feed_is_satisfiable, CTL_MOUNT_PATH, CTL_VOLUME, DEFAULT_STEP_TIMEOUT_SECS,
+        WORKSPACE_TOKEN_VOLUME,
     };
     use crate::names::{WORKSPACE_EGRESS_CONTAINER, WORKSPACE_INIT_CONTAINER};
     use crate::pod::build_pod;
@@ -960,7 +981,8 @@ mod tests {
         let mut spec = busybox();
         spec.workspace_inputs = vec!["tree-a".into()];
         let fetch = sample_fetch();
-        let before = eager_fetch_total();
+        let before = eager_fetch_this_thread();
+        let total_before = eager_fetch_total();
         for _ in 0..2 {
             build_pod(
                 "scarab-x",
@@ -973,9 +995,12 @@ mod tests {
                 Some(&fetch),
             );
         }
-        assert_eq!(eager_fetch_total(), before + 2);
+        assert_eq!(eager_fetch_this_thread(), before + 2);
+        // The process-wide counter a scrape reads moved too. Other tests bump
+        // it concurrently, so only a lower bound holds for it.
+        assert!(eager_fetch_total() >= total_before + 2);
         // A Pod with nothing to fetch is not an eager fetch.
-        let at = eager_fetch_total();
+        let at = eager_fetch_this_thread();
         build_pod(
             "scarab-x",
             "ns",
@@ -986,7 +1011,7 @@ mod tests {
             true,
             Some(&fetch),
         );
-        assert_eq!(eager_fetch_total(), at);
+        assert_eq!(eager_fetch_this_thread(), at);
     }
 
     /// Fail-closed, and the reason it must be: a Step whose `/workspace` is
