@@ -7,6 +7,7 @@ mod decorator_forwarding;
 mod gates;
 mod list_pg;
 mod rerun;
+mod results_contract;
 mod spec_preservation;
 mod step_id_paths;
 mod step_keys;

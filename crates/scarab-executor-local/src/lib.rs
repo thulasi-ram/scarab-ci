@@ -443,8 +443,11 @@ impl Executor for LocalExecutor {
 
     /// Read the step's named results (ADR-0041) from its results dir: every
     /// `<name>.json` file becomes result `<name>` with the file's parsed JSON
-    /// value. An absent dir (the step emitted nothing) yields an empty map; a
-    /// malformed result file fails fast (surfaces rather than being swallowed).
+    /// value. An absent dir (the step emitted nothing) yields an empty map.
+    /// A file not named `<name>.json`, or one that is not valid JSON, is not
+    /// read, and a warning names the Run, the Step and the file (git-bug
+    /// 869e9e3, RS1), as the k8s sidecar skips it; a result the step declares
+    /// and did not deliver fails the step at settle.
     async fn results(
         &self,
         handle: &ExecHandle,
@@ -458,18 +461,38 @@ impl Executor for LocalExecutor {
             Ok(e) => e,
             Err(_) => return Ok(out), // no results emitted
         };
+        let skip = |file: &std::path::Path, why: &str| {
+            let mut fence = handle.0.trim_start_matches("local://").splitn(3, '/');
+            tracing::warn!(
+                run = fence.next().unwrap_or_default(),
+                step = fence.next().unwrap_or_default(),
+                file = %file.display(),
+                "a file in the step's results directory is not read: {why}"
+            );
+        };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            if !path.is_file() {
                 continue;
             }
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|_| path.extension().and_then(|e| e.to_str()) == Some("json"));
+            let Some(name) = name else {
+                skip(
+                    &path,
+                    "a result is read only from a file named `<name>.json`",
+                );
                 continue;
             };
-            let bytes = std::fs::read(&path)
-                .map_err(|e| ExecError::Other(format!("read result `{name}`: {e}")))?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|e| ExecError::Other(format!("parse result `{name}`: {e}")))?;
+            let value = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+            let Some(value) = value else {
+                skip(&path, "it does not hold valid JSON");
+                continue;
+            };
             out.insert(name.to_string(), value);
         }
         Ok(out)

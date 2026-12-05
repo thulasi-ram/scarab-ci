@@ -859,6 +859,10 @@ pub(crate) async fn get_run(
     // from the deploy context and the stored specs, and recorded at launch.
     let deploy_context = st.db.run_deploy_context(&run).await?;
     let withheld_log = scarab_engine::WithheldLog::from_events(&events);
+    // What this server's config withholds, and the stored Pipeline, read
+    // only when a Step needs it.
+    let server_facts = super::withheld_config::ServerFacts::of(&st);
+    let mut stored_pipeline = super::withheld_config::StoredPipeline::default();
     // What `forge_token:` each Step asked for, read from the stored Pipeline
     // only when a Step's stored config is locked to `read`.
     let mut asked_forge_tokens = None;
@@ -894,13 +898,28 @@ pub(crate) async fn get_run(
             }
             _ => None,
         };
-        let withheld = super::withheld::step_withheld(
+        let mut withheld = super::withheld::step_withheld(
             &s,
             spec.as_ref(),
             deploy_context.as_ref(),
             asked,
             &withheld_log,
         );
+        let declared_results: Vec<String> = if server_facts.needs_declared_results() {
+            stored_pipeline
+                .get(st.db.as_ref(), &run)
+                .await?
+                .and_then(|ir| ir.steps.iter().find(|p| p.id == s.step.0))
+                .map(|p| p.results.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for w in server_facts.step_withheld(spec.as_ref(), &declared_results) {
+            if !withheld.contains(&w) {
+                withheld.push(w);
+            }
+        }
         let secrets_withheld = withheld
             .iter()
             .any(|w| w.kind == "secrets" && w.cause == "fork_code");
@@ -934,11 +953,26 @@ pub(crate) async fn get_run(
         });
     }
     let secrets_withheld = step_dtos.iter().any(|s| s.secrets_withheld);
-    let withheld = super::withheld::roll_up(
+    let mut withheld = super::withheld::roll_up(
         step_dtos
             .iter()
             .map(|s| (s.id.as_str(), s.withheld.as_slice())),
     );
+    // A `cancel-in-progress` the Run waits its turn instead of: the stored
+    // Pipeline is read only for a Run held as queue.
+    if let Some((_, policy)) = st.db.run_concurrency(&run).await? {
+        if policy == scarab_engine::ConcurrencyPolicy::Queue {
+            let declared = stored_pipeline
+                .get(st.db.as_ref(), &run)
+                .await?
+                .and_then(|ir| ir.concurrency.as_ref())
+                .map(|c| c.policy.clone());
+            withheld.extend(super::withheld_config::concurrency_overridden(
+                declared.as_deref(),
+                Some(policy),
+            ));
+        }
+    }
     Ok(Json(RunStatusResponse {
         id: run.0,
         status: run_status_name(status).to_string(),

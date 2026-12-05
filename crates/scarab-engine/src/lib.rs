@@ -1650,6 +1650,38 @@ pub struct ArtifactMeta {
     pub object_key: String,
 }
 
+/// Whether artifact glob `pattern` (ADR-0052) matches `name`, a path
+/// under `/scarab/artifacts/`: `*` matches any run of characters
+/// (including `/`); everything else is literal. Enough for `dist/*`,
+/// `*.tar.gz`, `coverage/*.html`. The one matcher: the k8s harvest filters
+/// with it, and the settle names a glob that matched nothing with it.
+pub fn artifact_glob_matches(pattern: &str, name: &str) -> bool {
+    fn inner(p: &[u8], n: &[u8]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => inner(&p[1..], n) || (!n.is_empty() && inner(p, &n[1..])),
+            (Some(pc), Some(nc)) if pc == nc => inner(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    inner(pattern.as_bytes(), name.as_bytes())
+}
+
+#[cfg(test)]
+mod artifact_glob_tests {
+    use super::artifact_glob_matches as glob_match;
+
+    #[test]
+    fn artifact_globs_match_segments_and_extensions() {
+        assert!(glob_match("dist/*", "dist/app.tar.gz"));
+        assert!(glob_match("*.tar.gz", "release.tar.gz"));
+        assert!(glob_match("coverage/*.html", "coverage/index.html"));
+        assert!(!glob_match("*.html", "coverage.txt"));
+        assert!(glob_match("exact.txt", "exact.txt"));
+        assert!(!glob_match("exact.txt", "other.txt"));
+    }
+}
+
 /// A persisted artifact version (ADR-0056): [`ArtifactMeta`] plus the
 /// provenance that makes it immutable per attempt. A retry never overwrites a
 /// prior attempt's version; the name-addressed "of record" download resolves

@@ -4,7 +4,9 @@
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use scarab_engine::{AttemptId, DbError, RunId, StepId};
+use scarab_engine::{
+    AttemptId, DbError, RunId, StepId, StepWithheld, Withheld, WithheldCause, WithheldKind,
+};
 
 use crate::base::error::ApiError;
 use crate::state::AppState;
@@ -14,6 +16,15 @@ const RESULTS_TOKEN_HEADER: &str = "x-scarab-results-token";
 
 /// HTTP header carrying the attempt id the token is scoped to.
 const RESULTS_ATTEMPT_HEADER: &str = "x-scarab-attempt";
+
+/// HTTP header in which the sidecar lists the files under `/scarab/results`
+/// it did not read (git-bug 869e9e3, RS1): a JSON object, ASCII only,
+/// `{"misnamed": [<file>, …], "invalid": [<file>, …]}`. A sidecar from before
+/// it sends none, and a server from before it ignores it.
+const RESULTS_SKIPPED_HEADER: &str = "x-scarab-results-skipped";
+
+/// The most file names of each kind the skipped header is read for.
+const SKIPPED_MAX_FILES: usize = 64;
 
 /// Cap on an ingested results body — results are small consumable values
 /// (ADR-0041), not blobs.
@@ -77,9 +88,28 @@ pub(crate) async fn ingest_step_results(
     scarab_forge_github::verify_signature(secret, message.as_bytes(), token)
         .map_err(|_| ApiError::Unauthorized)?;
 
-    // Bound the payload — results are small values, not blobs.
+    // Bound the payload — results are small values, not blobs. Said on the
+    // step too (git-bug 869e9e3): the sidecar gives up after its retries, and
+    // the settle fails the step with this reason rather than as a delivery
+    // the operator must look at.
     let encoded = serde_json::to_vec(&results).unwrap_or_default();
     if encoded.len() > RESULTS_MAX_BYTES {
+        record_withheld(
+            &st,
+            &run,
+            &step,
+            attempt,
+            Withheld::new(
+                WithheldKind::Results,
+                WithheldCause::TooLarge,
+                format!(
+                    "the step's results are larger than {} KiB together, so none was stored; \
+                     a result is a small value, and a file belongs in `artifacts:`",
+                    RESULTS_MAX_BYTES / 1024
+                ),
+            ),
+        )
+        .await;
         return Err(ApiError::BadRequest(format!(
             "results exceed {RESULTS_MAX_BYTES} bytes"
         )));
@@ -109,13 +139,134 @@ pub(crate) async fn ingest_step_results(
         .ingest_attempt_results(&run, &step, &AttemptId(attempt.to_string()), &results)
         .await
     {
-        Ok(()) => Ok(StatusCode::ACCEPTED),
+        Ok(()) => {
+            // The files the sidecar did not read, said on the step (RS1).
+            if let Some(skipped) = skipped_files(&headers) {
+                let declared = declared_results(&st, &run, &step).await;
+                if let Some(w) = skipped_withheld(&skipped, &declared) {
+                    record_withheld(&st, &run, &step, attempt, w).await;
+                }
+            }
+            Ok(StatusCode::ACCEPTED)
+        }
         Err(DbError::Conflict) => Err(ApiError::Conflict(format!(
             "attempt `{attempt}` of step `{}` is no longer running: its results were \
              already settled",
             step.0
         ))),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// The files under `/scarab/results` the sidecar did not read, from its
+/// [`RESULTS_SKIPPED_HEADER`]. `None` when it sent none, or one that does
+/// not parse.
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+struct SkippedFiles {
+    /// Not named `<name>.json`.
+    #[serde(default)]
+    misnamed: Vec<String>,
+    /// Named `<name>.json`, and not valid JSON.
+    #[serde(default)]
+    invalid: Vec<String>,
+}
+
+fn skipped_files(headers: &HeaderMap) -> Option<SkippedFiles> {
+    let raw = headers.get(RESULTS_SKIPPED_HEADER)?.to_str().ok()?;
+    let mut skipped: SkippedFiles = serde_json::from_str(raw).ok()?;
+    skipped.misnamed.truncate(SKIPPED_MAX_FILES);
+    skipped.invalid.truncate(SKIPPED_MAX_FILES);
+    (!skipped.misnamed.is_empty() || !skipped.invalid.is_empty()).then_some(skipped)
+}
+
+/// The names `step` of `run` declares in `results:`, from the stored IR.
+/// Empty when it declares none, or the IR cannot be read.
+async fn declared_results(st: &AppState, run: &RunId, step: &StepId) -> Vec<String> {
+    let Ok(Some(ir)) = st.db.run_ir(run).await else {
+        return Vec::new();
+    };
+    ir.get("steps")
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+        .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(step.0.as_str()))
+        .and_then(|s| s.get("results"))
+        .and_then(|r| serde_json::from_value::<Vec<String>>(r.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// What the Run page says of the files the sidecar did not read. A file's
+/// name is the step's to choose, so a reason quotes only the result names
+/// the Pipeline declares (a file whose name, without its extension, is
+/// one), and counts the rest.
+fn skipped_withheld(skipped: &SkippedFiles, declared: &[String]) -> Option<Withheld> {
+    let stem = |f: &str| f.split('.').next().unwrap_or(f).to_string();
+    let mut parts: Vec<String> = Vec::new();
+    let mut others = 0usize;
+    let mut misnamed_declared: Vec<&str> = Vec::new();
+    for f in &skipped.misnamed {
+        match declared.iter().find(|d| **d == stem(f)) {
+            Some(d) if !misnamed_declared.contains(&d.as_str()) => {
+                misnamed_declared.push(d.as_str())
+            }
+            Some(_) => {}
+            None => others += 1,
+        }
+    }
+    let mut invalid_declared: Vec<&str> = Vec::new();
+    for f in &skipped.invalid {
+        match declared.iter().find(|d| f.as_str() == format!("{d}.json")) {
+            Some(d) => invalid_declared.push(d.as_str()),
+            None => others += 1,
+        }
+    }
+    for d in misnamed_declared {
+        parts.push(format!(
+            "result `{d}` was written to a file not named `{d}.json`"
+        ));
+    }
+    for d in invalid_declared {
+        parts.push(format!("`{d}.json` does not hold valid JSON"));
+    }
+    match others {
+        0 => {}
+        1 => parts.push("1 other file is not a `<name>.json` file of valid JSON".to_string()),
+        n => parts.push(format!(
+            "{n} other files are not `<name>.json` files of valid JSON"
+        )),
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(Withheld::new(
+        WithheldKind::Results,
+        WithheldCause::Skipped,
+        format!(
+            "{}, so not read: a result is read only from /scarab/results/<name>.json holding \
+             valid JSON",
+            parts.join("; ")
+        ),
+    ))
+}
+
+/// Record `w` on Attempt `attempt` of `step` and warn of it once, naming the
+/// Run and the Step. Best effort: the answer to the sidecar does not wait on
+/// it.
+async fn record_withheld(st: &AppState, run: &RunId, step: &StepId, attempt: &str, w: Withheld) {
+    let record = StepWithheld {
+        step: step.clone(),
+        attempt: AttemptId(attempt.to_string()),
+        withheld: w,
+    };
+    let now = st.clock.now().await;
+    for r in scarab_engine::withheld::record(st.db.as_ref(), run, vec![record], now).await {
+        tracing::warn!(
+            run = %run.0,
+            step = %step.0,
+            attempt = %attempt,
+            reason = %r.withheld.reason,
+            "the step's results were not all read"
+        );
     }
 }
 

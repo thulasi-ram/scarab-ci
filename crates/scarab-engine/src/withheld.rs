@@ -1,6 +1,7 @@
 //! What a Step was given less of than its Pipeline declared (git-bug
 //! 869e9e3): secrets it declares, an OIDC token's Environment, forge write
-//! access, a registry credential. Scarab never does this silently: the launch
+//! access, a registry credential, results or artifacts it wrote that were
+//! not collected, `resources:` the operator's config replaced. Scarab never does this silently: the launch
 //! logs a warning naming the Run and the Step, and the Run page shows the
 //! reason on the Step and in a roll-up for the Run.
 //!
@@ -41,6 +42,12 @@ pub enum WithheldKind {
     ForgeToken,
     /// The registry credential of a `registry_auth` Step.
     RegistryCredential,
+    /// The results the Step writes to `/scarab/results`.
+    Results,
+    /// The files the Step's `artifacts:` globs publish.
+    Artifacts,
+    /// The `resources:` the Step declares.
+    Resources,
 }
 
 impl WithheldKind {
@@ -50,6 +57,9 @@ impl WithheldKind {
             Self::OidcToken => "oidc_token",
             Self::ForgeToken => "forge_token",
             Self::RegistryCredential => "registry_credential",
+            Self::Results => "results",
+            Self::Artifacts => "artifacts",
+            Self::Resources => "resources",
         }
     }
 }
@@ -75,6 +85,19 @@ pub enum WithheldCause {
     NotTrusted,
     /// The Run's ref is unknown.
     NoRef,
+    /// A file the Step wrote was not read: not named `<name>.json`, or not
+    /// valid JSON.
+    Skipped,
+    /// A glob the Step declares matched no file it wrote.
+    NoMatch,
+    /// A file the Step wrote could not be read.
+    Unreadable,
+    /// This server is not set up to collect it.
+    NotCollected,
+    /// The operator's config replaced what the Step declares.
+    Overridden,
+    /// Larger than the server takes.
+    TooLarge,
 }
 
 impl WithheldCause {
@@ -88,6 +111,12 @@ impl WithheldCause {
             Self::Unavailable => "unavailable",
             Self::NotTrusted => "not_trusted",
             Self::NoRef => "no_ref",
+            Self::Skipped => "skipped",
+            Self::NoMatch => "no_match",
+            Self::Unreadable => "unreadable",
+            Self::NotCollected => "not_collected",
+            Self::Overridden => "overridden",
+            Self::TooLarge => "too_large",
         }
     }
 
@@ -95,7 +124,15 @@ impl WithheldCause {
     /// that failed, a secret set since). Any other is the same decision at
     /// every Attempt.
     pub fn varies_by_attempt(self) -> bool {
-        matches!(self, Self::Unavailable | Self::NotSet)
+        matches!(
+            self,
+            Self::Unavailable
+                | Self::NotSet
+                | Self::Skipped
+                | Self::NoMatch
+                | Self::Unreadable
+                | Self::TooLarge
+        )
     }
 }
 
@@ -146,6 +183,12 @@ impl Withheld {
             Unavailable,
             NotTrusted,
             NoRef,
+            Skipped,
+            NoMatch,
+            Unreadable,
+            NotCollected,
+            Overridden,
+            TooLarge,
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)

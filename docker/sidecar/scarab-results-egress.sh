@@ -26,7 +26,33 @@ drain() {
         || echo "scarab-results-egress: skipping invalid JSON in $f" >&2
     done | jq -cs 'add // {}'
   )
-  if [ -z "$payload" ] || [ "$payload" = "{}" ] || [ "$payload" = "null" ]; then
+  # The files the step wrote that are not read as results: not named
+  # <name>.json, or not valid JSON. Sent beside the results so the Run page
+  # can say so (git-bug 869e9e3), as one ASCII-only JSON header:
+  # {"misnamed": [...], "invalid": [...]}, at most 32 names of 200 bytes.
+  skipped=$(
+    cd "$dir" 2>/dev/null || exit 0
+    for f in *; do
+      [ -f "$f" ] || continue
+      case "$f" in
+        (*.json) jq . "$f" >/dev/null 2>&1 || printf 'invalid\t%s\n' "$f" ;;
+        (*) printf 'misnamed\t%s\n' "$f" ;;
+      esac
+    done | head -n 32 | jq -Rnac '
+      reduce inputs as $l ({};
+        ($l | index("\t")) as $i
+        | .[$l[:$i]] += [$l[$i + 1:] | .[:200]])'
+  )
+  if [ "$skipped" = "{}" ]; then
+    skipped=""
+  fi
+  if [ -n "$skipped" ]; then
+    echo "scarab-results-egress: files not read as results (each must be <name>.json holding valid JSON): $skipped" >&2
+  fi
+  if [ -z "$payload" ] || [ "$payload" = "null" ]; then
+    payload="{}"
+  fi
+  if [ "$payload" = "{}" ] && [ -z "$skipped" ]; then
     echo "scarab-results-egress: no results to drain" >&2
     return 0
   fi
@@ -46,6 +72,7 @@ drain() {
       -H "content-type: application/json" \
       -H "x-scarab-results-token: ${SCARAB_RESULTS_TOKEN:?}" \
       -H "x-scarab-attempt: ${SCARAB_ATTEMPT:-0}" \
+      ${skipped:+-H "x-scarab-results-skipped: $skipped"} \
       -d "$payload" \
       "${SCARAB_RESULTS_URL:?}") || out="$out (curl exit $?)"
     answer=$(printf '%s\n' "$out" | tail -n 1)

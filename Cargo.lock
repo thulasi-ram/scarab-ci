@@ -2825,6 +2825,7 @@ dependencies = [
  "scarab-pipeline",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

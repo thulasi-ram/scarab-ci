@@ -438,6 +438,15 @@ async fn write_run_from_ir(
         let policy = if cancellable {
             ConcurrencyPolicy::from_wire(&c.policy)
         } else {
+            // Said on the Run page and here (git-bug 869e9e3, X1).
+            if ConcurrencyPolicy::from_wire(&c.policy) == ConcurrencyPolicy::CancelInProgress {
+                tracing::warn!(
+                    run = %run.0,
+                    group = %group,
+                    "the pipeline's `cancel-in-progress` does not apply: a run an Environment \
+                     governs, or a deploy run, waits its turn and never cancels another"
+                );
+            }
             ConcurrencyPolicy::Queue
         };
         db.set_run_concurrency(run, group, policy).await?;

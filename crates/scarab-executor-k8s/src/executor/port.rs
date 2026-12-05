@@ -305,6 +305,21 @@ impl Executor for K8sExecutor {
         let unplaced = spec.k8s_overlay.is_some().then(|| pod.clone());
         let pod = apply_placement(pod, &step.step.0, spec, &self.placement)
             .map_err(PlacementError::into_exec_error)?;
+        // An operator layer that sets the step container's resources
+        // replaces the ones the Step declares (git-bug 869e9e3, P3).
+        let replacing = self.placement.layers_replacing_resources(spec);
+        let first_attempt = step
+            .current_attempt()
+            .and_then(|a| a.id.number())
+            .is_none_or(|n| n == 1);
+        if !replacing.is_empty() && first_attempt {
+            tracing::warn!(
+                run = %step.run.0,
+                step = %step.step.0,
+                layers = %replacing.join(", "),
+                "the step's declared `resources:` are replaced by the operator's placement config"
+            );
+        }
         // A profile that carries a registry credential, named by a Step the
         // launch found not eligible for one, was left out: the Step runs
         // without it (git-bug 869e9e3). Said here, where the Run is known.

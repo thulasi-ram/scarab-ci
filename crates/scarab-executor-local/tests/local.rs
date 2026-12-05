@@ -215,6 +215,36 @@ async fn named_results_are_read_back_from_the_results_dir() {
     );
 }
 
+/// RS1 (git-bug 869e9e3): a file not named `<name>.json`, or one that is
+/// not valid JSON, is not read, as the k8s sidecar skips it, and the other
+/// results still are. It used to fail the settle with a store-shaped error
+/// the scheduler retried until the Run dead-lettered.
+#[tokio::test]
+async fn a_misnamed_or_invalid_results_file_is_skipped_and_the_rest_are_read() {
+    let exec = LocalExecutor::new();
+    let s = step("r1", "emit-some");
+    let handle = exec
+        .launch(
+            &s,
+            &spec(&[
+                "sh",
+                "-c",
+                "printf 'v1' > \"$SCARAB_RESULTS/tag\"; printf 'not json' > \"$SCARAB_RESULTS/bad.json\"; printf '3' > \"$SCARAB_RESULTS/n.json\"",
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drive(&exec, &handle).await, ExecState::Succeeded);
+    let results = exec
+        .results(&handle)
+        .await
+        .expect("a skipped file is not an error");
+    assert_eq!(
+        results,
+        std::collections::BTreeMap::from([("n".to_string(), serde_json::json!(3))])
+    );
+}
+
 /// A step that emits nothing yields an empty result map (not an error).
 #[tokio::test]
 async fn no_results_emitted_is_an_empty_map() {

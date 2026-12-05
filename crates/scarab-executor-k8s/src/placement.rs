@@ -181,6 +181,43 @@ impl PlacementConfig {
         scarab_pipeline::default_profile(&self.profiles)
     }
 
+    /// The operator layers that replace the `resources:` a Step declares
+    /// (git-bug 869e9e3, P3): the baseline and each profile the Step gets
+    /// (the ones it names, or the `default` one) whose Pod fragment sets the
+    /// step container's `resources`. They are merged after the Step's own
+    /// values, and nothing limits what an operator layer sets, so the
+    /// layer's values win. Empty when the Step declares no resources, or no
+    /// layer sets them. Each is named as the Run page says it: "the
+    /// placement baseline", "placement profile `gpu`".
+    pub fn layers_replacing_resources(&self, spec: &StepSpec) -> Vec<String> {
+        let declared = spec.resources.cpu_millis.is_some() || spec.resources.memory_mib.is_some();
+        if !declared {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if self.baseline.as_ref().is_some_and(sets_step_resources) {
+            out.push("the placement baseline".to_string());
+        }
+        let named: Vec<&str> = if spec.placement_profiles.is_empty() {
+            self.default_profile()
+                .map(|p| p.name.as_str())
+                .into_iter()
+                .collect()
+        } else {
+            spec.placement_profiles.iter().map(String::as_str).collect()
+        };
+        for name in named {
+            if self
+                .profile(name)
+                .and_then(|p| p.k8s.as_ref())
+                .is_some_and(sets_step_resources)
+            {
+                out.push(format!("placement profile `{name}`"));
+            }
+        }
+        out
+    }
+
     pub(crate) fn profile(&self, name: &str) -> Option<&scarab_pipeline::PlacementProfile> {
         // The shared named-registry lookup (ADR-0065 consequence): two
         // operator profile types exist now, so the machinery lives in
@@ -188,6 +225,20 @@ impl PlacementConfig {
         // behavior as the local `find` it replaces.
         scarab_pipeline::profile_named(&self.profiles, name)
     }
+}
+
+/// Whether Pod fragment `layer` sets the step container's `resources`.
+fn sets_step_resources(layer: &serde_json::Value) -> bool {
+    layer
+        .get("spec")
+        .and_then(|s| s.get("containers"))
+        .and_then(|c| c.as_array())
+        .into_iter()
+        .flatten()
+        .any(|c| {
+            c.get("name").and_then(|n| n.as_str()) == Some(crate::names::STEP_CONTAINER)
+                && c.get("resources").is_some_and(|r| !r.is_null())
+        })
 }
 
 /// Whether a `registry_auth_only` profile (one that carries a registry
@@ -917,5 +968,57 @@ mod tests {
         assert!(placement
             .profile_refusals("image/push", &["ecr-push".into(), "big".into()], true)
             .is_empty());
+    }
+
+    /// P3 (git-bug 869e9e3): an operator profile that sets the step
+    /// container's resources replaces the ones the Step declares, because
+    /// the operator's layers are merged after them and nothing limits what
+    /// they set. `layers_replacing_resources` names that profile, so the
+    /// launch and the Run page can say so; a Step that declares none, or a
+    /// profile that sets none, is not named.
+    #[test]
+    fn an_operator_profile_replaces_the_resources_a_step_declares() {
+        let placement = PlacementConfig {
+            profiles: vec![
+                profile(
+                    "small",
+                    serde_json::json!({ "spec": { "containers": [{
+                        "name": STEP_CONTAINER,
+                        "resources": { "limits": { "cpu": "100m" } }
+                    }] } }),
+                ),
+                profile(
+                    "gpu",
+                    serde_json::json!({ "spec": { "nodeSelector": { "gpu": "yes" } } }),
+                ),
+            ],
+            ..PlacementConfig::default()
+        };
+        let mut spec = busybox();
+        spec.resources = scarab_pipeline::Resources {
+            cpu_millis: Some(2000),
+            memory_mib: None,
+        };
+        spec.placement_profiles = vec!["gpu".into(), "small".into()];
+        let pod = apply_placement(pod_for(&spec), "build", &spec, &placement).unwrap();
+        let limits = step_container(pod.spec.as_ref().unwrap())
+            .resources
+            .as_ref()
+            .and_then(|r| r.limits.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            limits.get("cpu").map(|q| q.0.as_str()),
+            Some("100m"),
+            "the profile's value won over the step's 2000m"
+        );
+        assert_eq!(
+            placement.layers_replacing_resources(&spec),
+            vec!["placement profile `small`".to_string()]
+        );
+        spec.resources = scarab_pipeline::Resources::default();
+        assert!(placement.layers_replacing_resources(&spec).is_empty());
+        spec.resources.memory_mib = Some(512);
+        spec.placement_profiles = vec!["gpu".into()];
+        assert!(placement.layers_replacing_resources(&spec).is_empty());
     }
 }
