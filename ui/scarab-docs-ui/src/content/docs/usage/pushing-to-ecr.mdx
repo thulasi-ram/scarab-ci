@@ -262,8 +262,8 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
-Without that trust, `ecr-push` is left out of the push step, and crane pushes with no login, which
-ECR refuses.
+Without that trust, a Run that invokes the build library is refused when it is created, and a
+launch after the trust is revoked fails the push step without starting it.
 
 The push step also needs the server to collect step results: it checks each layout against its
 build step's `image` result, and with no results it refuses (exit 2) with a message that names

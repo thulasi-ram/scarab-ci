@@ -986,7 +986,8 @@ impl ForgeCredentialExecutor {
             withheld.push(withheld::registry(
                 WithheldCause::BeforeApproval,
                 format!(
-                    "no approval of Environment `{}` admits this step now, so it does not get \
+                    "Environment `{}` does not admit this step now (no approval admits it, or \
+                     the Run's ref is no longer allowed), so it does not get \
                      the Environment's `REGISTRY_AUTH`; it gets the repository's or the org's, \
                      when one is set",
                     ctx.environment

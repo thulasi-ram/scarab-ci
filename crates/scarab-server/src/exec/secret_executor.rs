@@ -802,7 +802,8 @@ impl SecretInjectingExecutor {
                     withheld.push(withheld::oidc(
                         WithheldCause::BeforeApproval,
                         format!(
-                            "no approval of Environment `{}` admits this step now, so the \
+                            "Environment `{}` does not admit this step now (no approval \
+                             admits it, or the Run's ref is no longer allowed), so the \
                              subject of its OIDC token names no Environment (`env/{}`)",
                             ctx.environment,
                             scarab_identity::NO_ENVIRONMENT_SUBJECT

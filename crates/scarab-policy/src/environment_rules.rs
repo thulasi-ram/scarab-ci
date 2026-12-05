@@ -268,7 +268,8 @@ pub struct LaunchCheck {
     /// No Environment approval gate upstream admits the Step now, in an
     /// Environment with approvers: none has released, or none that did
     /// passes the checks an authority Step's launch makes (the ref, the
-    /// approver set, the maximum approval age). The Step's OIDC subject is
+    /// approver set, the maximum approval age). In an Environment with no
+    /// approvers, the Run's ref is no longer allowed. The Step's OIDC subject is
     /// `env=none` (ADR-0075 §3); the Step is refused only when it uses the
     /// Environment's authority.
     pub before_approval: bool,
