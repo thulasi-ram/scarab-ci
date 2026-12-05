@@ -857,6 +857,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let executor: Option<Arc<dyn Executor>> = match config.executor {
             ExecutorKind::Local => {
                 tracing::info!("using the local (host-process) executor — dev/CLI backend");
+                // What it does not do, said once (git-bug 869e9e3, X3).
+                tracing::warn!(
+                    "the local executor ignores these step settings: privileged, \
+                     add_capabilities, run_as_root, resources, placement_profiles, k8s_overlay, \
+                     artifacts, cache, outputs and the OIDC token (a minted token is not \
+                     delivered); use the k8s executor for a run that needs them"
+                );
                 Some(Arc::new(
                     LocalExecutor::new().with_default_step_timeout_secs(config.step_timeout_secs),
                 ))
@@ -918,6 +925,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(egress) = results_egress.clone() {
                         exec = exec.with_results_egress(egress);
                         tracing::info!("results egress sidecar enabled (ADR-0042)");
+                    } else {
+                        // Git-bug 869e9e3, RS4.
+                        tracing::warn!(
+                            "no results egress configured (SCARAB_RESULTS_TOKEN_SECRET unset): \
+                             no step's results reach the server, so a step that declares \
+                             `results:` fails, and `${{{{ outputs.… }}}}` reads nothing"
+                        );
                     }
                     Some(Arc::new(exec))
                 }
