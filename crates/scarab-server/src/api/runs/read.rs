@@ -85,9 +85,15 @@ pub struct RunStatusResponse {
     /// The Run is treated as code from a fork (a fork's pull request, or a
     /// run started at a commit rather than a branch or tag), and at least one
     /// of its Steps declares `secrets:`: those Steps get none of the secrets
-    /// they declare. Omitted when false.
+    /// they declare. Omitted when false. The same as a `withheld` entry of
+    /// kind `secrets` and cause `fork_code`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_withheld: bool,
+    /// What the Run's Steps were given less of than its Pipeline declares,
+    /// one entry per kind and cause, naming the Steps: the roll-up of each
+    /// Step's `withheld`. Empty when nothing was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<super::withheld::RunWithheldDto>,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -481,9 +487,15 @@ pub struct StepStatusDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_note: Option<GateNoteDto>,
     /// This Step declares `secrets:` and gets none of them, because the Run
-    /// is treated as code from a fork. Omitted when false.
+    /// is treated as code from a fork. Omitted when false. The same as a
+    /// `withheld` entry of kind `secrets` and cause `fork_code`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_withheld: bool,
+    /// What this Step was given less of than its Pipeline declares, and
+    /// why: what the stored Run says, and what its latest Attempt's launch
+    /// recorded. Empty when nothing was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<super::withheld::WithheldDto>,
 }
 
 /// One of a step's co-located **sidecar services** — a throwaway
@@ -843,19 +855,20 @@ pub(crate) async fn get_run(
     let deploy_steps = st.db.deploy_steps_of_run(&run).await?;
     let environment = run_origin::run_environment(&st, &run, environment).await?;
     let attempt_ends = AttemptEnds::from_events(&events);
-    // A Run locked out of its Environment's secrets (fork code) launches
-    // every Step that declares `secrets:` without them; say which.
-    let locked_out = st
-        .db
-        .run_deploy_context(&run)
-        .await?
-        .is_some_and(|ctx| ctx.locked_out);
+    // What each Step was given less of than the Pipeline declares: derived
+    // from the deploy context and the stored specs, and recorded at launch.
+    let deploy_context = st.db.run_deploy_context(&run).await?;
+    let withheld_log = scarab_engine::WithheldLog::from_events(&events);
+    // What `forge_token:` each Step asked for, read from the stored Pipeline
+    // only when a Step's stored config is locked to `read`.
+    let mut asked_forge_tokens = None;
     let mut step_dtos = Vec::with_capacity(steps.len());
     for s in steps {
         let view = gate_views.remove(&s.step.0).unwrap_or_default();
         let origin_view = origin_views.remove(&s.step.0).unwrap_or_default();
         let deploy = deploy_steps.contains(&s.step);
-        let (services, uses, secrets_withheld) = match st.db.step_spec(&run, &s.step).await? {
+        let spec = st.db.step_spec(&run, &s.step).await?;
+        let (services, uses) = match &spec {
             Some(spec) => (
                 spec.services
                     .iter()
@@ -867,10 +880,30 @@ pub(crate) async fn get_run(
                     })
                     .collect(),
                 spec.uses.clone(),
-                locked_out && !spec.secrets.is_empty(),
             ),
-            None => (Vec::new(), Vec::new(), false),
+            None => (Vec::new(), Vec::new()),
         };
+        let asked = match spec.as_ref().and_then(|s| s.forge_token.as_ref()) {
+            Some(f) if f.read_only => {
+                if asked_forge_tokens.is_none() {
+                    asked_forge_tokens = Some(stored_forge_token_asks(&st, &run).await?);
+                }
+                asked_forge_tokens
+                    .as_ref()
+                    .and_then(|m| m.get(&s.step.0).copied())
+            }
+            _ => None,
+        };
+        let withheld = super::withheld::step_withheld(
+            &s,
+            spec.as_ref(),
+            deploy_context.as_ref(),
+            asked,
+            &withheld_log,
+        );
+        let secrets_withheld = withheld
+            .iter()
+            .any(|w| w.kind == "secrets" && w.cause == "fork_code");
         let attempt_list = s
             .attempts
             .iter()
@@ -897,9 +930,15 @@ pub(crate) async fn get_run(
             approval_release_at: view.approval_release_at,
             gate_note: view.gate_note,
             secrets_withheld,
+            withheld,
         });
     }
     let secrets_withheld = step_dtos.iter().any(|s| s.secrets_withheld);
+    let withheld = super::withheld::roll_up(
+        step_dtos
+            .iter()
+            .map(|s| (s.id.as_str(), s.withheld.as_slice())),
+    );
     Ok(Json(RunStatusResponse {
         id: run.0,
         status: run_status_name(status).to_string(),
@@ -915,7 +954,29 @@ pub(crate) async fn get_run(
         environment,
         plugin_frames,
         secrets_withheld,
+        withheld,
     }))
+}
+
+/// The `forge_token:` each Step of `run` asks for in its stored Pipeline. A
+/// Run with none stored, or one that does not decode, asks for nothing here.
+async fn stored_forge_token_asks(
+    st: &AppState,
+    run: &RunId,
+) -> Result<std::collections::HashMap<String, scarab_pipeline::ForgeToken>, ApiError> {
+    let ir = st
+        .db
+        .run_ir(run)
+        .await?
+        .and_then(|ir| serde_json::from_value::<scarab_pipeline::PipelineIr>(ir).ok());
+    Ok(ir
+        .map(|ir| {
+            ir.steps
+                .into_iter()
+                .filter_map(|s| Some((s.id, s.forge_token?)))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// Server-Sent-Events tail of the run's append-only event log — the status

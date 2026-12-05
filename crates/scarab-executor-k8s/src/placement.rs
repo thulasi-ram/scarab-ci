@@ -211,16 +211,8 @@ pub(crate) fn registry_auth_only_applies(
 ) -> Result<bool, String> {
     match &spec.registry_auth {
         None => Err(registry_auth_only_refusal(step, name)),
-        Some(auth) if !auth.credential_eligible => {
-            tracing::info!(
-                %step,
-                profile = %name,
-                "placement profile left out: it carries a registry credential, and this launch \
-                 did not find the step eligible for one (a fork pull request, a locked-out Run, \
-                 or a step its library's trust does not cover)"
-            );
-            Ok(false)
-        }
+        // The launch warns of it, naming the Run (`port.rs`).
+        Some(auth) if !auth.credential_eligible => Ok(false),
         // A sidecar service would run under the profile's ServiceAccount as
         // `service-N`, which an IRSA skip list does not name (git-bug
         // d2a8efc). The compiler refuses `services:` beside `registry_auth`;

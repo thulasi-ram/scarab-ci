@@ -12,7 +12,9 @@
 //! the launch call.
 //!
 //! A fork-PR run (its deploy context's `locked_out` flag) receives no secrets. A
-//! run without a deploy context (ordinary CI) resolves nothing here.
+//! run without a deploy context (ordinary CI) resolves nothing here. Either
+//! way, and for an OIDC token withheld or narrowed, the launch says so
+//! ([`crate::exec::withheld`]).
 //!
 //! With the Environment governance store wired, **every** launch of a step in a
 //! deploy-context run is **re-admitted**: the Environment must still exist and
@@ -33,9 +35,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState, Executor, LogChunks};
-use scarab_engine::{Db, ExecError, StepRun, StepSpec};
+use scarab_engine::{Db, ExecError, StepRun, StepSpec, Withheld, WithheldCause};
 use scarab_secrets::{SecretProvider, SecretScope};
 
+use crate::exec::withheld::{self, attempt_number};
 use crate::logs::LogService;
 
 /// Wraps an [`Executor`], resolving a step's declared secrets at launch
@@ -424,15 +427,6 @@ async fn step_admit(
     }
 }
 
-/// The number of the Attempt being launched, from 1. The `StepRun` a launch
-/// receives carries only that Attempt (the scheduler rebuilds it fenced to
-/// the one it launches), so its id says which it is, not the list's length.
-fn attempt_number(step: &StepRun) -> u32 {
-    step.current_attempt()
-        .and_then(|a| a.id.number())
-        .unwrap_or(step.attempts.len() as u32)
-}
-
 /// Why a `step.admit` decision refuses the launch, or `None`: the built-in
 /// re-check's own words first, as the Step's failure has said them, else
 /// each enforced Policy's attributed message.
@@ -732,7 +726,8 @@ impl SecretInjectingExecutor {
     /// (org/project/env/ref). A Run bound to no Environment gets the subject
     /// without `env/` only when it builds the repository's own code
     /// ([`subject_without_environment`]). Any other Step gets no token, and
-    /// its launch goes on without one.
+    /// its launch goes on without one. What the token gives the Step less
+    /// of (no token, `env/none`, a shorter life) is pushed onto `withheld`.
     async fn mint_oidc_token(
         &self,
         step: &StepRun,
@@ -740,6 +735,7 @@ impl SecretInjectingExecutor {
         ctx: Option<&scarab_engine::DeployContext>,
         admission: StepAdmission,
         now_ms: i64,
+        withheld: &mut Vec<Withheld>,
     ) -> Result<Option<String>, ExecError> {
         let Some((issuer, audience)) = &self.oidc else {
             return Ok(None);
@@ -789,6 +785,27 @@ impl SecretInjectingExecutor {
                     log_no_token(step, &NoToken::Refused(reason));
                     return Ok(None);
                 }
+                if ctx.locked_out {
+                    withheld.push(withheld::oidc(
+                        WithheldCause::ForkCode,
+                        format!(
+                            "the run is treated as code from a fork, so the subject of this \
+                             step's OIDC token names no Environment (`env/{}`), not `{}`",
+                            scarab_identity::NO_ENVIRONMENT_SUBJECT,
+                            ctx.environment
+                        ),
+                    ));
+                } else if admission.before_approval {
+                    withheld.push(withheld::oidc(
+                        WithheldCause::BeforeApproval,
+                        format!(
+                            "no approval of Environment `{}` admits this step now, so the \
+                             subject of its OIDC token names no Environment (`env/{}`)",
+                            ctx.environment,
+                            scarab_identity::NO_ENVIRONMENT_SUBJECT
+                        ),
+                    ));
+                }
                 let subject =
                     scarab_identity::Claims::run_subject(&ctx.org, &ctx.project, env, &ctx.git_ref);
                 (subject, ctx.git_ref.clone())
@@ -796,6 +813,10 @@ impl SecretInjectingExecutor {
             None => {
                 match subject_without_environment(self.db.as_ref(), step, trigger.as_ref()).await? {
                     Ok(subject_and_ref) => subject_and_ref,
+                    Err(NoToken::Withheld(w)) => {
+                        withheld.push(w);
+                        return Ok(None);
+                    }
                     Err(no_token) => {
                         log_no_token(step, &no_token);
                         return Ok(None);
@@ -834,16 +855,30 @@ impl SecretInjectingExecutor {
             .issue(claims)
             .await
             .map_err(|e| ExecError::Other(format!("oidc mint: {e}")))?;
+        if let Some(timeout) = timeout_seconds.filter(|t| *t > self.oidc_max_ttl_secs) {
+            withheld.push(withheld::oidc(
+                WithheldCause::Capped,
+                format!(
+                    "the step's `timeout:` is {timeout} s, and its OIDC token lives at most {} s, \
+                     this server's limit; a call made with it after that is refused",
+                    self.oidc_max_ttl_secs
+                ),
+            ));
+        }
         Ok(Some(jwt.0))
     }
 }
 
 /// Why a Step gets no OIDC token. Either way its launch goes on without one.
-/// A failed read of the facts is neither: it fails the launch.
+/// A failed read of the facts is none of these: it fails the launch.
 enum NoToken {
-    /// The Run is not one a token is minted for: fork code, a comment
-    /// trigger, no tenant, no known ref. Expected, so logged at debug.
+    /// The Run is not one a token is minted for: a comment trigger, no
+    /// tenant, no recorded trigger. Expected, so logged at debug.
     NotEligible(&'static str),
+    /// The Run builds fork code, or names no branch or tag: the Step is
+    /// told why it has no token, and the launch warns
+    /// ([`withheld::record`]).
+    Withheld(Withheld),
     /// A token was due but is withheld: its subject could be misread.
     /// Logged as a warning.
     Refused(String),
@@ -864,6 +899,8 @@ fn log_no_token(step: &StepRun, why: &NoToken) {
             reason = %reason,
             "OIDC token withheld: the step launches without one"
         ),
+        // Recorded and logged by the launch.
+        NoToken::Withheld(_) => {}
     }
 }
 
@@ -896,15 +933,20 @@ async fn subject_without_environment(
         return Ok(Err(NoToken::NotEligible("a comment-triggered Run")));
     }
     let Some(git_ref) = trigger_protection_ref(trigger) else {
-        return Ok(Err(NoToken::NotEligible("the Run's ref is unknown")));
+        return Ok(Err(NoToken::Withheld(withheld::oidc(
+            WithheldCause::NoRef,
+            "the run names no branch or tag, so this step gets no OIDC token",
+        ))));
     };
     if !builds_repository_code(db, trigger)
         .await
         .map_err(|e| read_failed("upstream chain", e))?
     {
-        return Ok(Err(NoToken::NotEligible(
-            "the Run builds fork code, or its trigger does not say it does not",
-        )));
+        return Ok(Err(NoToken::Withheld(withheld::oidc(
+            WithheldCause::ForkCode,
+            "the run is treated as code from a fork and names no Environment, so this step gets \
+             no OIDC token",
+        ))));
     }
     if let Some(reason) = scarab_identity::Claims::subject_refusal(&org, &repo, None, &git_ref) {
         return Ok(Err(NoToken::Refused(reason)));
@@ -992,8 +1034,18 @@ impl Executor for SecretInjectingExecutor {
             .run_deploy_context(&step.run)
             .await
             .map_err(|e| ExecError::Other(e.to_string()))?;
+        // What this launch gives the Step less of than its Pipeline
+        // declares: recorded and logged before the Step launches.
+        let mut withheld = Vec::new();
         let oidc_token = self
-            .mint_oidc_token(step, spec.timeout_seconds, ctx.as_ref(), admission, now_ms)
+            .mint_oidc_token(
+                step,
+                spec.timeout_seconds,
+                ctx.as_ref(),
+                admission,
+                now_ms,
+                &mut withheld,
+            )
             .await?;
         // The token is mounted into the step container. The value ledger
         // records it from the final spec before the backend writes it.
@@ -1021,17 +1073,29 @@ impl Executor for SecretInjectingExecutor {
             }
         }
         let spec = base.as_ref().unwrap_or(spec);
-        // No declared secrets → nothing further to inject.
-        if spec.secrets.is_empty() {
-            return self.inner.launch(step, spec).await;
+        // A Step of a Run locked out of its Environment (fork code), or of a
+        // Run that names none, gets none of the secrets it declares. The Run
+        // page derives the same from the stored Run (`secrets_withheld` and
+        // the Step's `withheld`); the log says it where an operator reads
+        // launches (git-bug b60d54e), once per Step.
+        if let Some(w) = withheld::stored_secrets(spec, ctx.as_ref()) {
+            withheld::warn(step, &w);
         }
-        // Env-scoped secrets resolve against the run's deploy context. A run
-        // without one (ordinary CI) has no scope here, so it gets none.
-        let Some(ctx) = ctx else {
+        // No declared secrets, or no deploy context to resolve them in (a
+        // Run that names no Environment): nothing further to inject.
+        let Some(ctx) = ctx.filter(|_| !spec.secrets.is_empty()) else {
+            withheld::record(
+                Some(self.db.as_ref()),
+                step,
+                withheld,
+                self.clock.now().await,
+            )
+            .await;
             return self.inner.launch(step, spec).await;
         };
         // One Project within one Environment (ADR-0071 §6) — the Project's
         // name is its repo's forge name (1:1 in v1, ADR-0046).
+        let environment = ctx.environment.clone();
         let scope = SecretScope::EnvironmentProject {
             org: ctx.org,
             project: ctx.project,
@@ -1040,22 +1104,33 @@ impl Executor for SecretInjectingExecutor {
         // Resolve (with inheritance), register each value with the redactor, and
         // honor the fork-PR lockout — all inside `resolve_step_secrets`.
         let keys: Vec<String> = spec.secrets.iter().map(|s| s.name.clone()).collect();
-        // The Run page shows the same fact (`secrets_withheld`); the log says
-        // it where an operator reads launches (git-bug b60d54e: a manual run
-        // got no secrets and nothing said so), once per Step: at its first
-        // try, not again at each retry.
-        if ctx.locked_out && step.attempts.len() <= 1 {
-            tracing::warn!(
-                run = %step.run.0,
-                step = %step.step.0,
-                secrets = ?keys,
-                "secrets withheld: the run is treated as code from a fork, so the step \
-                 gets none of the secrets it declares"
-            );
-        }
-        let resolved = resolve_step_secrets(self.secrets.as_ref(), &scope, &keys, ctx.locked_out)
-            .await
-            .map_err(|e| ExecError::Other(e.to_string()))?;
+        let resolved =
+            match resolve_each(self.secrets.as_ref(), &scope, &keys, ctx.locked_out).await {
+                Ok(resolved) => resolved,
+                // A secret set in no scope the Step reads: the launch fails
+                // as before (the scheduler retries it, then dead-letters the
+                // Run), and the Step says which secret is missing.
+                Err((key, e)) => {
+                    if matches!(e, scarab_secrets::SecretError::NotFound) {
+                        withheld.push(withheld::secret_not_set(&key, &environment));
+                    }
+                    withheld::record(
+                        Some(self.db.as_ref()),
+                        step,
+                        withheld,
+                        self.clock.now().await,
+                    )
+                    .await;
+                    return Err(ExecError::Other(e.to_string()));
+                }
+            };
+        withheld::record(
+            Some(self.db.as_ref()),
+            step,
+            withheld,
+            self.clock.now().await,
+        )
+        .await;
 
         // The values ride the launch copy only. The executor mounts each one
         // as a file and never writes a value into the Pod spec (ADR-0014).
@@ -1290,6 +1365,18 @@ pub async fn resolve_step_secrets(
     keys: &[String],
     locked_out: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, scarab_secrets::SecretError> {
+    resolve_each(provider, scope, keys, locked_out)
+        .await
+        .map_err(|(_, e)| e)
+}
+
+/// [`resolve_step_secrets`], its error naming the key it failed on.
+async fn resolve_each(
+    provider: &dyn scarab_secrets::SecretProvider,
+    scope: &scarab_secrets::SecretScope,
+    keys: &[String],
+    locked_out: bool,
+) -> Result<Vec<(String, Vec<u8>)>, (String, scarab_secrets::SecretError)> {
     // Fork-PR lockout (ADR-0015): untrusted runs get NO secrets, so we never
     // even read them from the provider.
     if locked_out {
@@ -1299,7 +1386,10 @@ pub async fn resolve_step_secrets(
     for key in keys {
         // `resolve` (not `get`) so an env-scoped run inherits repo/org secrets
         // (ADR-0037); the exact scope is tried first, so exact hits are unchanged.
-        let secret = provider.resolve(scope, key).await?;
+        let secret = provider
+            .resolve(scope, key)
+            .await
+            .map_err(|e| (key.clone(), e))?;
         env.push((key.clone(), secret.value));
     }
     Ok(env)

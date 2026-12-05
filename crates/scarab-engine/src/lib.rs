@@ -32,6 +32,7 @@ pub mod render;
 pub mod scheduler;
 pub mod schedules;
 mod state_machine;
+pub mod withheld;
 
 /// The [`Db`] port and the sub-traits it is made of, to import together:
 /// `use scarab_engine::stores::*;` brings every store method into scope on
@@ -84,6 +85,7 @@ pub use scheduler::{
     SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
+pub use withheld::{StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog};
 
 use serde::{Deserialize, Serialize};
 

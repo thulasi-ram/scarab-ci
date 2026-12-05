@@ -47,7 +47,7 @@ use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, Re
 use crate::api::runs::run_gate_view::{
     DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto,
 };
-use crate::api::runs::{refused_runs, run_origin};
+use crate::api::runs::{refused_runs, run_origin, withheld};
 use crate::api::schedules;
 use crate::api::secret_match;
 use crate::api::secrets::{
@@ -740,6 +740,8 @@ impl utoipa::Modify for StepUpResponses {
         libraries::YankImpactRunDto,
         run_origin::OriginLinkDto,
         run_origin::RunYankDto,
+        withheld::WithheldDto,
+        withheld::RunWithheldDto,
         run_origin::RunEnvironmentDto,
         run_origin::GateOutputDto,
         run_origin::PluginGateViewDto,

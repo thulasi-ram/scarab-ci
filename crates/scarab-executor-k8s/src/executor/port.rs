@@ -305,6 +305,29 @@ impl Executor for K8sExecutor {
         let unplaced = spec.k8s_overlay.is_some().then(|| pod.clone());
         let pod = apply_placement(pod, &step.step.0, spec, &self.placement)
             .map_err(PlacementError::into_exec_error)?;
+        // A profile that carries a registry credential, named by a Step the
+        // launch found not eligible for one, was left out: the Step runs
+        // without it (git-bug 869e9e3). Said here, where the Run is known.
+        if spec
+            .registry_auth
+            .as_ref()
+            .is_some_and(|a| !a.credential_eligible)
+        {
+            for name in spec.placement_profiles.iter().filter(|name| {
+                self.placement
+                    .profile(name)
+                    .is_some_and(|p| p.registry_auth_only)
+            }) {
+                tracing::warn!(
+                    run = %step.run.0,
+                    step = %step.step.0,
+                    profile = %name,
+                    "placement profile left out: it carries a registry credential, and this \
+                     launch did not find the step eligible for one (a fork pull request, a \
+                     locked-out Run, or a step its library's trust does not cover)"
+                );
+            }
+        }
         // On the host network the kubelet ignores the hosts entries set
         // above (git-bug 4f065ab): the Step would resolve its services
         // through the node's DNS. The operator's placement is the cause, and

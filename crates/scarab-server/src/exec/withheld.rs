@@ -1,0 +1,222 @@
+//! The launch side of "no silent downgrades" (git-bug 869e9e3): a launch
+//! that gives a Step less than its Pipeline declares logs a warning naming
+//! the Run, the Step and the reason, and, when the decision rests on state
+//! read at that moment, records it on the Run's event log
+//! ([`scarab_engine::withheld`]). A decision the stored Run already says is
+//! derived when the Run is read, from the functions here that start with
+//! `stored_`, so the Run page and the log say the same thing.
+//!
+//! Only notices: nothing here refuses or fails a launch. A record that cannot
+//! be written is logged and the launch goes on.
+
+use scarab_engine::{
+    Db, DeployContext, EventKind, StepRun, StepSpec, StepWithheld, Timestamp, Withheld,
+    WithheldCause as Cause, WithheldKind as Kind, WithheldLog, EVENT_VERSION,
+};
+
+/// The number of the Attempt being launched, from 1. The `StepRun` a launch
+/// receives carries only that Attempt (the scheduler rebuilds it fenced to
+/// the one it launches), so its id says which it is, not the list's length.
+pub(crate) fn attempt_number(step: &StepRun) -> u32 {
+    step.current_attempt()
+        .and_then(|a| a.id.number())
+        .unwrap_or(step.attempts.len() as u32)
+}
+
+/// Log that `step` launches with `w`: a warning naming the Run, the Step
+/// and the reason, never a value.
+fn log(step: &StepRun, w: &Withheld) {
+    tracing::warn!(
+        run = %step.run.0,
+        step = %step.step.0,
+        attempt = attempt_number(step),
+        kind = %w.kind,
+        cause = %w.cause,
+        reason = %w.reason,
+        "the step launches with less than its pipeline declares"
+    );
+}
+
+/// Warn of `w`, a decision the stored Run says, once per Step: at its first
+/// Attempt, not again at each retry.
+pub(crate) fn warn(step: &StepRun, w: &Withheld) {
+    if attempt_number(step) == 1 {
+        log(step, w);
+    }
+}
+
+/// Record each of `items` for the Attempt `step` launches, on the Run's event
+/// log in `db`, and warn of it: at the first Attempt, or at each one for a
+/// cause that can differ between Attempts. A record already in the log (a
+/// redelivered launch of the same Attempt) is neither written nor logged
+/// again. Best effort: a failed read or write is logged, and the launch goes
+/// on. With no `db`, it only warns.
+pub(crate) async fn record(
+    db: Option<&dyn Db>,
+    step: &StepRun,
+    items: Vec<Withheld>,
+    at: Timestamp,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let attempt = step.current_attempt().map(|a| a.id.clone());
+    let (Some(db), Some(attempt)) = (db, attempt) else {
+        for w in &items {
+            warn(step, w);
+        }
+        return;
+    };
+    let recorded = match db.events(&step.run).await {
+        Ok(events) => Some(WithheldLog::from_events(&events)),
+        Err(e) => {
+            tracing::warn!(run = %step.run.0, step = %step.step.0, error = %e, "reading a Run's event log to record what a step is withheld failed");
+            None
+        }
+    };
+    for withheld in items {
+        let record = StepWithheld {
+            step: step.step.clone(),
+            attempt: attempt.clone(),
+            withheld,
+        };
+        if recorded.as_ref().is_some_and(|l| l.holds(&record)) {
+            continue;
+        }
+        let per_attempt = record
+            .withheld
+            .known_cause()
+            .is_some_and(|c| c.varies_by_attempt());
+        if per_attempt {
+            log(step, &record.withheld);
+        } else {
+            warn(step, &record.withheld);
+        }
+        let appended = db
+            .append_event(&EventKind {
+                version: EVENT_VERSION,
+                run: step.run.clone(),
+                kind: record.payload(),
+                at,
+            })
+            .await;
+        if let Err(e) = appended {
+            tracing::warn!(run = %step.run.0, step = %step.step.0, error = %e, "recording what a step is withheld failed; the Run page does not show it");
+        }
+    }
+}
+
+/// Backticked names, comma-separated.
+fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names
+        .into_iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The secrets a Step with stored `spec` gets none of, in a Run with deploy
+/// context `ctx`: all it declares, when the Run is fork code (locked out of
+/// its Environment), or names no Environment.
+pub(crate) fn stored_secrets(spec: &StepSpec, ctx: Option<&DeployContext>) -> Option<Withheld> {
+    if spec.secrets.is_empty() {
+        return None;
+    }
+    let declared = names(spec.secrets.iter().map(|s| s.name.as_str()));
+    match ctx {
+        Some(ctx) if ctx.locked_out => Some(Withheld::new(
+            Kind::Secrets,
+            Cause::ForkCode,
+            format!(
+                "the run is treated as code from a fork, so this step gets none of the secrets it \
+                 declares: {declared}"
+            ),
+        )),
+        Some(_) => None,
+        None => Some(Withheld::new(
+            Kind::Secrets,
+            Cause::NoEnvironment,
+            format!(
+                "the run names no Environment, and only a run an Environment governs is given \
+                 secrets, so this step gets none of the secrets it declares: {declared}"
+            ),
+        )),
+    }
+}
+
+/// A `forge_token: write` Step given `read`: its stored config is locked to
+/// read (fork code), and `asked` (from the stored Pipeline) is `write`.
+pub(crate) fn stored_forge_token(
+    spec: &StepSpec,
+    asked: Option<scarab_pipeline::ForgeToken>,
+) -> Option<Withheld> {
+    let config = spec.forge_token.as_ref()?;
+    (config.read_only && asked == Some(scarab_pipeline::ForgeToken::Write)).then(|| {
+        Withheld::new(
+            Kind::ForgeToken,
+            Cause::ForkCode,
+            "the run is treated as code from a fork, so this step's `forge_token: write` gives \
+             read access only; a push from it fails",
+        )
+    })
+}
+
+/// A `registry_auth` Step its stored `config` gives no credential at any
+/// launch: fork code, or a Step no trusted library defines.
+pub(crate) fn stored_registry_credential(
+    config: &scarab_engine::RegistryAuthConfig,
+) -> Option<Withheld> {
+    if config.locked_out {
+        return Some(registry_fork_code());
+    }
+    config.library.is_none().then(|| {
+        Withheld::new(
+            Kind::RegistryCredential,
+            Cause::NotTrusted,
+            "this step is written in the pipeline file, or in a library the org does not trust \
+             with the registry credential, so it gets none; a push from it fails at the registry",
+        )
+    })
+}
+
+/// A `registry_auth` Step of fork code gets no credential.
+pub(crate) fn registry_fork_code() -> Withheld {
+    Withheld::new(
+        Kind::RegistryCredential,
+        Cause::ForkCode,
+        "the run is treated as code from a fork, so this step gets no registry credential, and \
+         a build library pushes nothing from it",
+    )
+}
+
+/// A secret the Step declares is set in no scope it reads.
+pub(crate) fn secret_not_set(name: &str, environment: &str) -> Withheld {
+    Withheld::new(
+        Kind::Secrets,
+        Cause::NotSet,
+        format!(
+            "secret `{name}` is not set for Environment `{environment}`, this repository or its \
+             org, so the step was not started"
+        ),
+    )
+}
+
+/// The Step's OIDC token, or its subject's Environment, withheld.
+pub(crate) fn oidc(cause: Cause, reason: impl Into<String>) -> Withheld {
+    Withheld::new(Kind::OidcToken, cause, reason)
+}
+
+/// The Step's registry credential withheld.
+pub(crate) fn registry(cause: Cause, reason: impl Into<String>) -> Withheld {
+    Withheld::new(Kind::RegistryCredential, cause, reason)
+}
+
+/// The Step's forge read token could not be minted.
+pub(crate) fn forge_read_unavailable() -> Withheld {
+    Withheld::new(
+        Kind::ForgeToken,
+        Cause::Unavailable,
+        "the forge gave no read token for this repository, so the step starts without one; \
+         cloning a private repository fails",
+    )
+}
