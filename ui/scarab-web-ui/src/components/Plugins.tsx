@@ -171,10 +171,11 @@ function InstallDialog(props: {
   onClose: () => void;
   onInstalled: (p: PluginInstallation) => void;
 }) {
-  // A private repository is read through a connection of this org.
+  // A private repository is read through a connection of this org. A list
+  // that could not be read says so, rather than offering none.
   const [connections] = createResource(
     () => props.org,
-    (o) => listConnections(o).catch(() => []),
+    (o) => listConnections(o),
   );
   const [source, setSource] = createSignal<ManifestFetchForm>({ source: "", connection: "" });
   const [fetched, setFetched] = createSignal<FetchedPluginManifest | null>(null);
@@ -299,10 +300,17 @@ function InstallDialog(props: {
             onValue={(v) => setSourceField("source", v)}
           />
         </Field>
-        <Field label="Connection (private repository)">
+        <Field
+          label="Connection (private repository)"
+          error={
+            connections.error
+              ? `Could not load this org's connections: ${connections.error instanceof Error ? connections.error.message : String(connections.error)}. A public repository can still be read.`
+              : null
+          }
+        >
           <Select value={source().connection} onValue={(v) => setSourceField("connection", v)}>
             <option value="">none: read it anonymously</option>
-            <For each={connections() ?? []}>
+            <For each={connections.error ? [] : (connections() ?? [])}>
               {(c) => (
                 <option value={c.id}>
                   {c.id} ({c.kind}, {c.base_url})

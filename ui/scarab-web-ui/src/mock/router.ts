@@ -624,9 +624,13 @@ export function route(pathname: string, search: string, method: string, body = "
     if (method === "DELETE") {
       const removed = list[i]!.binding;
       if (!removed) {
-        return new Response(`plugin installation \`${found.name}\` has no base URL set for link slot \`${slot}\``, {
-          status: 404,
-        });
+        return json(
+          {
+            code: "link_not_set",
+            message: `plugin installation \`${found.name}\` has no base URL set for link slot \`${slot}\``,
+          },
+          { status: 404 },
+        );
       }
       // A clear keeps the last base URL, as on the server.
       list[i] = pluginLink(slot, null, removed.base_url);

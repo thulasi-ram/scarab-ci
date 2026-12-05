@@ -38,12 +38,14 @@
 // last one again and removing it do not.
 //
 // "Upgrade" reads a new manifest (by default the recorded source's file at a
-// new commit), shows what it adds, removes and keeps against the installed
-// one, and applies it with a new image. The installation keeps its name, id,
-// config, storage, connections and links. The server decides whether it needs a
-// passkey: a new image digest is new code and always does, as an install
-// does, and so does a manifest that asks for more; only a narrower manifest
-// on the installed image needs none.
+// new commit), shows what it adds, removes, changes and keeps against the
+// installed one, and applies it with a new image. The installation keeps its
+// name, id, storage and state; a config value, connection (with its
+// credential) or link base URL the new manifest does not declare is deleted,
+// and the dialog lists each one this upgrade deletes. The server decides
+// whether it needs a passkey: a new image digest is new code and always
+// does, as an install does, and so does a manifest that asks for more; only
+// a narrower manifest on the installed image needs none.
 import { createEffect, createMemo, createResource, createSignal, For, on, Show, type Resource } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
 import {
@@ -104,6 +106,9 @@ import {
   linkClearedNotice,
   linkFieldRefill,
   linkSavedNotice,
+  toLinkBody,
+  upgradeDrops,
+  upgradeKeepsLine,
   type DiffGroupView,
   type UpgradeFetchForm,
 } from "../plugins";
@@ -219,6 +224,17 @@ function Installation(props: {
     () =>
       p().manifest.connections.length > 0 ? { org: props.org, name: p().name, epoch: connectionsEpoch() } : false,
     (k) => listPluginConnections(k.org, k.name),
+  );
+  // The link slots, read for the Links section and for what an upgrade
+  // would delete; read again after a save or clear, and after an upgrade
+  // (the manifest's hash is part of the key).
+  const [linksEpoch, setLinksEpoch] = createSignal(0);
+  const [links] = createResource(
+    () =>
+      (p().manifest.links ?? []).length > 0
+        ? { org: props.org, name: p().name, manifest: p().manifest_sha256, epoch: linksEpoch() }
+        : false,
+    (k) => listPluginLinks(k.org, k.name),
   );
 
   const enabling = useAction(async () => {
@@ -378,6 +394,8 @@ function Installation(props: {
           <Links
             org={props.org}
             installation={p().name}
+            links={links}
+            onReload={() => setLinksEpoch((e) => e + 1)}
             connections={() => (connections.error ? [] : (connections() ?? []))}
           />
         </Section>
@@ -403,6 +421,8 @@ function Installation(props: {
         <UpgradeDialog
           org={props.org}
           plugin={p()}
+          connections={connections}
+          links={links}
           onClose={() => setUpgrading(false)}
           onUpgraded={(u) => {
             setUpgrading(false);
@@ -463,6 +483,20 @@ function StorageEditor(props: {
     claim: current()?.claim ?? "",
     mount_path: current()?.mount_path ?? "",
   });
+  // The installation is read again after every change on the page, and an
+  // upgrade or another admin may have moved its storage: the form follows
+  // the stored storage when it changes. A removal leaves the form as it
+  // was, so the last storage can be set again.
+  createEffect(
+    on(
+      () => (current() ? `${current()!.claim}\n${current()!.mount_path}` : null),
+      () => {
+        const s = current();
+        if (s) setForm({ claim: s.claim, mount_path: s.mount_path });
+      },
+      { defer: true },
+    ),
+  );
   const [error, setError] = createSignal<string | null>(null);
   const built = () => toStorageBody(form());
   const set = (k: keyof StorageForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
@@ -925,15 +959,15 @@ function ConnectionRow(props: {
 function Links(props: {
   org: string;
   installation: string;
+  /** The installation's link slots, read by the page. */
+  links: Resource<PluginLink[] | undefined>;
+  /** Read the link slots again. */
+  onReload: () => void;
   /** The installation's connections, as the Connections section has them
    *  now (empty while they load or when they could not be read). */
   connections: () => readonly PluginConnection[];
 }) {
-  const [epoch, setEpoch] = createSignal(0);
-  const [links] = createResource(
-    () => ({ org: props.org, name: props.installation, epoch: epoch() }),
-    (k) => listPluginLinks(k.org, k.name),
-  );
+  const links = props.links;
   // The named connection's base URL, to fill a slot's form from.
   const prefillOf = (l: PluginLink) => {
     const from = l.prefill_from_connection;
@@ -945,14 +979,14 @@ function Links(props: {
   const changed = (msg: string) => {
     setError(null);
     setNotice(msg);
-    setEpoch((e) => e + 1);
+    props.onReload();
   };
   // Someone else's change beat a save: say so and show the links as they
   // are now.
   const stale = (msg: string) => {
     setNotice(null);
     setError(msg);
-    setEpoch((e) => e + 1);
+    props.onReload();
   };
 
   return (
@@ -1026,12 +1060,12 @@ function LinkRow(props: {
   const problem = () => connectionBaseUrlError(url());
 
   const saving = useAction(async () => {
-    const base = url().trim();
-    if (!base || problem()) return;
+    const body = toLinkBody(url()).body;
+    if (!body) return;
     try {
-      const set = await putPluginLink(props.org, props.installation, l().slot, base);
+      const set = await putPluginLink(props.org, props.installation, l().slot, body);
       setEditing(false);
-      props.onChanged(linkSavedNotice(l().slot, set.binding?.base_url ?? base));
+      props.onChanged(linkSavedNotice(l().slot, set.binding?.base_url ?? body.base_url));
     } catch (e) {
       if (e instanceof LinkChangedError) props.onStale(e.message);
       else props.onError(e instanceof Error ? e.message : `Could not set the ${l().slot} link.`);
@@ -1131,7 +1165,7 @@ function LinkRow(props: {
               class="btn btn-primary btn-sm"
               busy={saving.busy()}
               busyLabel="Saving…"
-              disabled={!url().trim() || !!problem()}
+              disabled={!toLinkBody(url()).body}
               onClick={() => void saving.run()}
             >
               Save
@@ -1165,6 +1199,10 @@ function LinkRow(props: {
 function UpgradeDialog(props: {
   org: string;
   plugin: PluginInstallation;
+  /** The installation's connections and link slots, as the page read them:
+   *  what is bound or set there is what an upgrade can delete. */
+  connections: Resource<PluginConnection[] | undefined>;
+  links: Resource<PluginLink[] | undefined>;
   onClose: () => void;
   onUpgraded: (p: PluginInstallation) => void;
 }) {
@@ -1187,6 +1225,17 @@ function UpgradeDialog(props: {
   const groups = () => {
     const f = fetched();
     return f ? upgradeDiffView(f.diff) : [];
+  };
+  // What this upgrade deletes, once the new manifest is read: the values,
+  // credentials and base URLs set now that it no longer declares.
+  const keeps = () => {
+    const f = fetched();
+    if (!f) return upgradeKeepsLine(null);
+    const bound = (props.connections.error ? [] : (props.connections() ?? []))
+      .filter((c) => c.base_url)
+      .map((c) => c.slot);
+    const set = (props.links.error ? [] : (props.links() ?? [])).filter((l) => l.binding).map((l) => l.slot);
+    return upgradeKeepsLine(upgradeDrops(f, { config: p().config, boundConnections: bound, setLinks: set }));
   };
   const imageProblem = () =>
     imageError(form().image.trim()) ??
@@ -1228,7 +1277,7 @@ function UpgradeDialog(props: {
       purpose="Read the new manifest, review what changes, and run it with a new image."
       busy={busy()}
       onClose={props.onClose}
-      after={{ label: "Kept", value: "the name, id, config, storage, state, connections and links" }}
+      after={keeps()}
       footer={
         <>
           <Show when={error()}>
@@ -1347,7 +1396,8 @@ function UpgradeDiff(props: { groups: DiffGroupView[] }) {
   return (
     <div class="plg-diff">
       <p class="subtle">
-        {counts().added} added · {counts().removed} removed · {counts().unchanged} unchanged
+        {counts().added} added · {counts().removed} removed · {counts().changed} changed ·{" "}
+        {counts().unchanged} unchanged
       </p>
       <For each={props.groups}>
         {(g) => (
@@ -1365,6 +1415,15 @@ function UpgradeDiff(props: { groups: DiffGroupView[] }) {
                 {(x) => (
                   <li class="plg-diff-del" title="Removed">
                     − {x}
+                  </li>
+                )}
+              </For>
+              <For each={g.changed}>
+                {(c) => (
+                  <li class="plg-diff-add" title="Changed">
+                    ~ {c.line}
+                    <div class="subtle mono">was: {c.was}</div>
+                    <div class="subtle mono">now: {c.now}</div>
                   </li>
                 )}
               </For>
