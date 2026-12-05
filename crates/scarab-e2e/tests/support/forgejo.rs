@@ -144,7 +144,9 @@ pub async fn connect_and_bind(
     owner: &str,
     name: &str,
 ) -> (String, String) {
+    // An org takes connections to one Forgejo address only.
     reclaim_connections_for(http, base, forgejo).await;
+    reclaim_quick_tunnel_connections(http, base).await;
     let created = json_ok(
         http.post(format!("{base}/v1/connections"))
             .json(&serde_json::json!({ "org": owner, "kind": "forgejo", "base_url": forgejo, "credential": token }))

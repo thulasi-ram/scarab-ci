@@ -51,6 +51,9 @@ async fn a_real_forgejo_repo_onboards_and_its_push_becomes_a_run() {
 
     // --- 0. the tier is re-runnable: the Postgres outlives the Forgejo -------
     reclaim_connections_for(&http, &base, &server_side).await;
+    // An org takes connections to one Forgejo address only: drop the
+    // quick-tunnel one an earlier run's forgejo_tunnel case left.
+    reclaim_quick_tunnel_connections(&http, &base).await;
 
     // --- 1. add the connection (the admin's form) ----------------------------
     let created = json_ok(
