@@ -1,0 +1,108 @@
+// The Run page's actions show the server's words when it refuses one, and a
+// dispatch that never reached the server says so. Each call goes through the
+// real API client; only `fetch` is replaced (flow audit B3, B7, B8, C7).
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The client keeps the `fetch` and `Request` it finds when it is created, so
+// they are replaced before it loads. Node's `Request` refuses a path alone.
+const net = vi.hoisted(() => {
+  const state = {
+    seen: [] as { method: string; url: string; body: string }[],
+    answer: (_r: Request): Promise<Response> | Response => new Response(null, { status: 500 }),
+  };
+  (globalThis as { document?: unknown }).document = { cookie: "" };
+  const Base = globalThis.Request;
+  globalThis.Request = class extends Base {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      super(typeof input === "string" && input.startsWith("/") ? `http://scarab.test${input}` : input, init);
+    }
+  } as typeof Request;
+  globalThis.fetch = (async (input: Request) => {
+    state.seen.push({
+      method: input.method,
+      url: new URL(input.url).pathname,
+      body: await input.clone().text(),
+    });
+    return state.answer(input);
+  }) as typeof fetch;
+  return state;
+});
+
+import { approveGate, cancelRun, dispatchRun, listRefs, rejectGate, rerunStep, retryStep } from "./api/client";
+
+const text = (status: number, body: string) => () => new Response(body, { status });
+
+beforeEach(() => {
+  net.seen.length = 0;
+});
+
+describe("a refused run action shows the server's text", () => {
+  it("rerun", async () => {
+    net.answer = text(409, "the run is still running; cancel it or wait");
+    await expect(rerunStep("r1", "build")).rejects.toThrow("the run is still running; cancel it or wait");
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/rerun", body: "" }]);
+  });
+
+  it("retry", async () => {
+    net.answer = text(409, "the services of `build` were torn down; rerun it to start them again");
+    await expect(retryStep("r1", "build")).rejects.toThrow(
+      "the services of `build` were torn down; rerun it to start them again",
+    );
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/retry", body: "" }]);
+  });
+
+  it("cancel", async () => {
+    net.answer = text(409, "run already finished");
+    await expect(cancelRun("r1")).rejects.toThrow("run already finished");
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/cancel", body: "" }]);
+  });
+
+  it("approve, where the approval was recorded but the gate holds", async () => {
+    net.answer = text(403, "approval recorded, but the gate does not release: policy `cab` denies");
+    await expect(approveGate("r1", "approve-prod")).rejects.toThrow(
+      "approval recorded, but the gate does not release: policy `cab` denies",
+    );
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/gates/approve-prod/approve", body: "" }]);
+  });
+
+  it("reject", async () => {
+    net.answer = text(409, "the gate is not pending");
+    await expect(rejectGate("r1", "approve-prod", "no")).rejects.toThrow("the gate is not pending");
+  });
+
+  it("says what failed, with the status, when the server gives no text", async () => {
+    net.answer = text(502, "");
+    await expect(rerunStep("r1", "build")).rejects.toThrow("Could not rerun build (502).");
+    await expect(retryStep("r1", "build")).rejects.toThrow("Could not retry build (502).");
+    await expect(cancelRun("r1")).rejects.toThrow("Could not cancel the run (502).");
+    await expect(approveGate("r1", "g")).rejects.toThrow("Could not approve g (502).");
+  });
+});
+
+describe("a dispatch that does not reach the server", () => {
+  it("says the run may have started, and where to look", async () => {
+    net.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    const res = await dispatchRun("acme", "web", {
+      ref: "refs/heads/main",
+      sha: "1234567890abcdef1234567890abcdef12345678",
+      pipeline: "deploy",
+      params: {},
+      kind: "manual",
+    });
+    expect(res).toEqual({
+      ok: false,
+      status: 0,
+      unreached: true,
+      message:
+        "Could not reach the server (Failed to fetch), so the run may or may not have started. " +
+        "Check the repository's runs before you run it again.",
+    });
+  });
+});
+
+describe("the branch and tag list", () => {
+  it("fails with the server's text, so a caller can say it could not check", async () => {
+    net.answer = text(400, "no forge configured");
+    await expect(listRefs("acme", "web")).rejects.toThrow("no forge configured");
+  });
+});

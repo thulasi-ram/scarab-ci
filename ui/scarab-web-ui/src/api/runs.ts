@@ -239,10 +239,11 @@ export type PipelineInterface = {
   inputs: ParamSpec[];
 };
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
- * (parsed onto the offending field by the caller). No run is created on error. */
+ * (parsed onto the offending field by the caller); no run is created on a
+ * refusal. `unreached` when no answer came: a run may or may not exist. */
 export type DispatchResult =
   | { ok: true; id: string }
-  | { ok: false; status: number; message: string; code?: string };
+  | { ok: false; status: number; message: string; code?: string; unreached?: true };
 
 /** The `code` of the 409 a dispatch answers when its ref moved since the form
  * was read: the dialog offers to read the form again for it alone. */
@@ -254,17 +255,18 @@ export type ForgeRef = components["schemas"]["RefDto"];
 /** The repo's branches + tags for the ref picker (`GET …/refs?q=`), optionally
  * narrowed by a case-insensitive name substring. Branches sort before tags,
  * each group name-ascending, server-side, plus the repo's default branch when
- * the forge names it. Returns no refs and no default branch on error, so the
- * picker degrades to plain free-text entry rather than blocking dispatch. */
+ * the forge names it. Throws the server's text on error: the launcher then
+ * takes a typed ref as it is and says the list could not be read, and the
+ * Run dialog says it could not check that a branch still exists. */
 export async function listRefs(
   org: string,
   repo: string,
   q?: string,
 ): Promise<{ refs: ForgeRef[]; defaultBranch: string | null }> {
-  const { data, error } = await api.GET("/v1/repos/{org}/{repo}/refs", {
+  const { data, error, response } = await api.GET("/v1/repos/{org}/{repo}/refs", {
     params: { path: { org, repo }, query: q ? { q } : {} },
   });
-  if (error || !data) return { refs: [], defaultBranch: null };
+  if (error !== undefined || !data) throw refusal(error, response, "list branches and tags");
   return { refs: data.refs, defaultBranch: data.default_branch ?? null };
 }
 
@@ -330,12 +332,28 @@ export async function dispatchRun(
     reason?: string;
   },
 ): Promise<DispatchResult> {
-  const { data, error, response } = await api.POST("/v1/repos/{org}/{repo}/dispatch", {
-    params: { path: { org, repo } },
-    // The generated body types `params` opaquely (`Record<string, never>`); our
-    // typed map is the intended JSON payload.
-    body: body as never,
-  });
+  let sent;
+  try {
+    sent = await api.POST("/v1/repos/{org}/{repo}/dispatch", {
+      params: { path: { org, repo } },
+      // The generated body types `params` opaquely (`Record<string, never>`); our
+      // typed map is the intended JSON payload.
+      body: body as never,
+    });
+  } catch (e) {
+    // No answer: the request may have reached the server before the
+    // connection failed, so a run may exist.
+    const why = e instanceof Error && e.message ? ` (${e.message})` : "";
+    return {
+      ok: false,
+      status: 0,
+      unreached: true,
+      message:
+        `Could not reach the server${why}, so the run may or may not have started. ` +
+        "Check the repository's runs before you run it again.",
+    };
+  }
+  const { data, error, response } = sent;
   if (data) return { ok: true, id: data.id };
   const code = (error as { code?: unknown } | undefined)?.code;
   return {
@@ -405,16 +423,22 @@ export async function runManifest(run: string): Promise<RunManifest> {
   return data;
 }
 
+/** The server's text for a refused run action, or what failed and the
+ * status when it sent none. */
+function refusal(error: unknown, response: Response, what: string): Error {
+  return new Error(errorText(error) || `Could not ${what} (${response.status}).`);
+}
+
 /** Rerun a step and its transitive descendants (`POST …/steps/{step}/rerun`).
  * The 202 body is the EXECUTED plan (git-bug 4afaa3e) — what actually re-armed,
  * so a widening between preview and confirm can be disclosed after the fact.
  * `null` if the server answered without a readable plan body (older server, or
  * the mock's catch-all) — the caller treats that as "nothing to compare". */
 export async function rerunStep(id: string, step: string): Promise<RerunPlan | null> {
-  const { data, error } = await api.POST("/v1/runs/{id}/steps/{step}/rerun", {
+  const { data, error, response } = await api.POST("/v1/runs/{id}/steps/{step}/rerun", {
     params: { path: { id, step: stepSegment(id, step) } },
   });
-  if (error) throw new Error(`failed to rerun ${step}`);
+  if (error !== undefined || !response.ok) throw refusal(error, response, `rerun ${step}`);
   return data && Array.isArray(data.invalidated) ? data : null;
 }
 
@@ -422,10 +446,10 @@ export async function rerunStep(id: string, step: string): Promise<RerunPlan | n
  * Take, no fork. 409 if the step is not failed (rerun it instead). Returns the
  * EXECUTED plan like `rerunStep`. */
 export async function retryStep(id: string, step: string): Promise<RerunPlan | null> {
-  const { data, error } = await api.POST("/v1/runs/{id}/steps/{step}/retry", {
+  const { data, error, response } = await api.POST("/v1/runs/{id}/steps/{step}/retry", {
     params: { path: { id, step: stepSegment(id, step) } },
   });
-  if (error) throw new Error(`failed to retry ${step}`);
+  if (error !== undefined || !response.ok) throw refusal(error, response, `retry ${step}`);
   return data && Array.isArray(data.invalidated) ? data : null;
 }
 
@@ -462,10 +486,10 @@ export async function unpinSnapshots(id: string): Promise<RetentionInfo> {
 
 /** Cancel a run — steps settle Cancelled, Pods tear down (`POST …/cancel`). */
 export async function cancelRun(id: string): Promise<void> {
-  const { error } = await api.POST("/v1/runs/{id}/cancel", {
+  const { error, response } = await api.POST("/v1/runs/{id}/cancel", {
     params: { path: { id } },
   });
-  if (error) throw new Error(`failed to cancel run ${id}`);
+  if (error !== undefined || !response.ok) throw refusal(error, response, "cancel the run");
 }
 
 /** The approvals recorded on a manual gate, and whether they released it.
@@ -482,10 +506,12 @@ export type GateApproval = components["schemas"]["GateApprovalDto"];
  * (a released or terminal gate cannot be reopened). `timer`/`external` gates are
  * NOT approvable — they release by other means. */
 export async function approveGate(id: string, step: string): Promise<GateApproval> {
-  const { data, error } = await api.POST("/v1/runs/{id}/gates/{step}/approve", {
+  const { data, error, response } = await api.POST("/v1/runs/{id}/gates/{step}/approve", {
     params: { path: { id, step: stepSegment(id, step) } },
   });
-  if (error || !data) throw new Error(`failed to approve gate ${step}`);
+  // A refusal can say the approval was recorded and the gate holds ("approval
+  // recorded, but the gate does not release: …"): the text is shown as sent.
+  if (error !== undefined || !data) throw refusal(error, response, `approve ${step}`);
   return data;
 }
 
@@ -501,7 +527,7 @@ export async function rejectGate(id: string, step: string, reason: string): Prom
     body: { reason },
   });
   if (error !== undefined || !response.ok) {
-    throw new Error(errorText(error) || `could not reject gate ${step} (${response.status})`);
+    throw refusal(error, response, `reject ${step}`);
   }
 }
 
