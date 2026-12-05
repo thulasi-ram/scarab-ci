@@ -92,15 +92,7 @@ async fn harness_at(
     forge: Arc<FakeForge>,
     seed_credential: bool,
 ) -> Harness {
-    harness_with_adapters(
-        public_url,
-        bound,
-        forge,
-        seed_credential,
-        None,
-        Some(FORGEJO_WEBHOOK_SECRET),
-    )
-    .await
+    harness_with_adapters(public_url, bound, forge, seed_credential, None).await
 }
 
 /// The same stack with a connection-scoped adapter factory wired, which is
@@ -111,7 +103,6 @@ async fn harness_with_adapters(
     forge: Arc<FakeForge>,
     seed_credential: bool,
     adapters: Option<Arc<dyn ForgeAdapters>>,
-    forgejo_webhook_secret: Option<&[u8]>,
 ) -> Harness {
     let db = Arc::new(InMemoryDb::new());
     db.put_connection(&ForgeConnection {
@@ -195,11 +186,6 @@ async fn harness_with_adapters(
     if let Some(adapters) = adapters {
         state = state.with_forge_adapters(adapters);
     }
-    // The Forgejo ingest endpoint's own verification secret (ADR-0046) —
-    // wired so an onboarding test can drive a real signed delivery.
-    if let Some(secret) = forgejo_webhook_secret {
-        state = state.with_forgejo_webhook_secret(secret.to_vec());
-    }
     let app = router(
         state
             // Note what is NOT here: `with_oauth_login`. Browser login is off in
@@ -210,6 +196,9 @@ async fn harness_with_adapters(
             .with_rbac(rbac.clone())
             .with_secrets(secrets.clone())
             .with_forge(forge.clone())
+            // The Forgejo ingest endpoint's own verification secret (ADR-0046) —
+            // wired so an onboarding test can drive a real signed delivery.
+            .with_forgejo_webhook_secret(FORGEJO_WEBHOOK_SECRET.to_vec())
             .with_forge_connections(db.clone()),
     );
     Harness {
@@ -795,7 +784,6 @@ async fn github_app_info(
         Arc::new(FakeForge::new()),
         true,
         Some(Arc::new(GithubAppAdapters(app))),
-        Some(FORGEJO_WEBHOOK_SECRET),
     )
     .await;
     if code == "orgadmin-code" {
@@ -1060,36 +1048,6 @@ async fn a_second_connection_to_the_same_host_is_refused() {
     assert_eq!(again.status(), StatusCode::CONFLICT);
     // The seeded GitHub installation plus exactly one Forgejo connection.
     assert_eq!(h.db.list_connections().await.unwrap().len(), 2);
-}
-
-/// An Org served by one forge does not take a connection to another: an
-/// account of the same name there is not known to be the same account. The
-/// rule `PUT …/org` applies, applied on create too (flow audit C15).
-#[tokio::test]
-async fn a_connection_to_another_forge_than_the_orgs_is_refused() {
-    // The harness's GitHub installation serves `acme`.
-    let h = harness(&[], Arc::new(FakeForge::new()), true).await;
-    let root = login(&h.app, "root-code").await;
-
-    let resp = h
-        .app
-        .clone()
-        .oneshot(authed_json(
-            "POST",
-            "/v1/connections",
-            &root,
-            create_forgejo("https://git.acme.test"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::CONFLICT);
-    let msg = body_bytes(resp).await;
-    assert!(msg.contains("another forge or host"), "{msg}");
-    assert_eq!(
-        h.db.list_connections().await.unwrap().len(),
-        1,
-        "nothing stored"
-    );
 }
 
 #[tokio::test]
@@ -1719,69 +1677,6 @@ async fn a_failed_webhook_leaves_the_project_and_says_so() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-}
-
-/// With no Forgejo webhook secret the server refuses every Forgejo delivery
-/// (401), so a hook made then could never start a Run. Enabling a repo keeps
-/// the Project, creates no hook and says why; the retry is refused the same
-/// way (flow audit C14).
-#[tokio::test]
-async fn no_forgejo_secret_creates_no_hook_and_says_why() {
-    let h = harness_with_adapters(
-        DEV_PUBLIC_URL,
-        &[],
-        Arc::new(FakeForge::new().with_accessible_repos(&[("acme", "web")])),
-        true,
-        None,
-        None,
-    )
-    .await;
-    h.set_github_org(None).await;
-    let root = login(&h.app, "root-code").await;
-    let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
-
-    let result: serde_json::Value = serde_json::from_str(
-        &body_bytes(
-            bind(
-                &h,
-                &root,
-                &id,
-                serde_json::json!({ "owner": "acme", "name": "web" }),
-            )
-            .await,
-        )
-        .await,
-    )
-    .unwrap();
-    assert_eq!(result["project"], "web", "{result}");
-    assert_eq!(result["webhook_registered"], false, "{result}");
-    assert!(
-        result["webhook_error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("SCARAB_FORGEJO_WEBHOOK_SECRET"),
-        "the reason names the setting: {result}"
-    );
-    assert!(
-        h.forge.webhooks().is_empty(),
-        "no unsigned hook was created"
-    );
-
-    let resp = h
-        .app
-        .clone()
-        .oneshot(authed(
-            "POST",
-            &format!("/v1/connections/{id}/repos/acme/web/webhook"),
-            &root,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        h.forge.webhooks().is_empty(),
-        "no unsigned hook was created"
-    );
 }
 
 /// **Regression: the dead-on-arrival hook.** `SCARAB_PUBLIC_URL` reached

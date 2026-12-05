@@ -37,6 +37,7 @@ const WEBHOOK_SECRET: &[u8] = b"topsecret";
 struct Harness {
     app: axum::Router,
     db: Arc<InMemoryDb>,
+    forge: Arc<FakeForge>,
 }
 
 fn repo(owner: &str, name: &str) -> RepoRef {
@@ -69,6 +70,7 @@ fn conn(
 /// GitHub installation. `forge` is what every connection's credential
 /// reaches.
 async fn harness(forge: FakeForge) -> Harness {
+    let forge = Arc::new(forge);
     let db = Arc::new(InMemoryDb::new());
     let secrets = Arc::new(FakeSecrets::new());
     for (c, bound) in [
@@ -192,11 +194,11 @@ async fn harness(forge: FakeForge) -> Harness {
             .with_rbac(rbac)
             .with_api_tokens(tokens)
             .with_secrets(secrets)
-            .with_forge(Arc::new(forge))
+            .with_forge(forge.clone())
             .with_forge_connections(db.clone())
             .with_github_webhook_secret(WEBHOOK_SECRET.to_vec()),
     );
-    Harness { app, db }
+    Harness { app, db, forge }
 }
 
 /// Deliver a signed GitHub `installation` event: installation `id` on the
@@ -531,6 +533,82 @@ async fn one_host_serves_two_orgs_but_not_one_org_twice() {
     assert_eq!(st, StatusCode::CREATED);
     let (st, _) = call(&h, "POST", "/v1/connections", &root, Some(create("newco"))).await;
     assert_eq!(st, StatusCode::CONFLICT);
+}
+
+/// An Org served by one forge takes no connection to another: an account
+/// of the same name there is not known to be the same account. The rule
+/// `PUT …/org` applies, applied on create too (flow audit C15).
+#[tokio::test]
+async fn an_org_takes_no_connection_to_another_forge_or_host() {
+    let h = harness(forge()).await;
+    let root = login(&h.app, "root-code").await;
+    // `acme` is served by a GitHub installation, `globex` by git.globex.test.
+    for (org, base) in [
+        ("acme", "https://git.acme.test"),
+        ("globex", "https://codeberg.org"),
+    ] {
+        let (st, b) = call(
+            &h,
+            "POST",
+            "/v1/connections",
+            &root,
+            Some(serde_json::json!({
+                "org": org, "kind": "forgejo", "base_url": base, "credential": "t"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{org}: {b}");
+        assert!(
+            b.to_string().contains("another forge or host"),
+            "{org}: {b}"
+        );
+    }
+    assert_eq!(
+        h.db.list_connections().await.unwrap().len(),
+        3,
+        "nothing stored"
+    );
+}
+
+/// With no Forgejo webhook secret the server refuses every Forgejo delivery
+/// (401), so a hook made then could never start a Run. Enabling a repo keeps
+/// the Project, creates no hook and says why; the retry is refused the same
+/// way (flow audit C14). This harness sets no Forgejo secret.
+#[tokio::test]
+async fn no_forgejo_secret_creates_no_hook_and_says_why() {
+    let h = harness(forge()).await;
+    let globex = login(&h.app, "globex-code").await;
+    let (st, b) = call(
+        &h,
+        "POST",
+        "/v1/connections/fj-globex/repos",
+        &globex,
+        Some(serde_json::json!({ "owner": "globex", "name": "other" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["project"], "other", "the Project stands: {b}");
+    assert_eq!(b["webhook_registered"], false, "{b}");
+    assert!(
+        b["webhook_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("SCARAB_FORGEJO_WEBHOOK_SECRET"),
+        "the reason names the setting: {b}"
+    );
+    let (st, b) = call(
+        &h,
+        "POST",
+        "/v1/connections/fj-globex/repos/globex/other/webhook",
+        &globex,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(
+        h.forge.webhooks().is_empty(),
+        "no unsigned hook was created"
+    );
 }
 
 /// A connection binds only its own Org's repos: a repo of another owner,
