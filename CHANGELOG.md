@@ -18,8 +18,46 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A step with `secrets:` needs its pipeline to name an `environment:`.** Such a step got none of
+  its secrets and said nothing. Validation and Run creation now refuse it and name the step; an
+  inline `POST /v1/runs` step with `secrets` gets 400. Add an `environment:` to the pipeline.
+- **A step that declares a result and does not deliver it fails.** A declared result the step did
+  not write fails the step as a config failure that names the file. Results the sidecar could not
+  deliver fail it as an infrastructure failure, and the Run dead-letters. A Kubernetes server
+  without `SCARAB_RESULTS_TOKEN_SECRET` fails every step that declares results, and says so at
+  start.
+- **A step that asks for `registry_auth` must come from a library the org trusts with the registry
+  credential.** Before, the credential was left out without a word. The Run is now refused at
+  creation, and a step whose library lost that trust fails without starting. Runs of
+  `lib:scarab-ci::image::build` need both `build_sandbox` and `registry_credential` trust.
+- **Request bodies with a key the server does not read are refused.** `POST /v1/runs`,
+  `POST /v1/repos/{org}/{repo}/dispatch`, `POST /v1/secrets`, and the `GET` and `DELETE
+  /v1/secrets` query answer 400 and name the key. An external gate's release body must name
+  `passed`, and only `passed` and `reason`; a release with no body still releases.
+- **Forgejo hooks move to each connection's own endpoint.** At start the server moves every
+  existing Forgejo hook to `/webhooks/forgejo/<connection id>`. If a Forgejo cannot be reached,
+  its hooks stay on `/webhooks/forgejo` and keep working, and the move is tried again at the next
+  start. During a rolling upgrade older servers answer the new path with 404, so replay from
+  Forgejo any push they received. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook
+  has moved.
+
 ### Security
 
+- **A Forgejo connection has its own webhook secret.** One server-wide secret was sent to every
+  connected Forgejo, so the admin of one Forgejo could sign a push for another org's repository
+  and start a Run there. Each connection now signs with its own secret, and a delivery reaches only
+  repositories enabled through that connection. A delivery signed by one forge no longer starts a
+  Run in a repository bound through another kind of forge.
+- **A misspelt key no longer releases an external gate.** `{"pass": false}` released it.
+- **An overlay or Policy for a Project typed in another case was shown but not enforced.**
+  `web-api` did not match `Web-API`. Project names are now matched ignoring case, so stored
+  overlays, grants and Policies start to apply; where two spellings of one Project collided in one
+  Environment, one is kept and the others move to the table `environment_project_case_duplicates`.
+- **Setting a plugin link slot for the first time asks for a passkey.**
+- **An upgrade to the installed plugin version that records another source asks for a passkey.**
+- **Forgejo errors no longer quote the forge's response body.**
 - **Moving a plugin's storage asks for a passkey each time, also after the storage was removed.**
   Removing an installation's storage and then setting another claim or mount path needed no
   passkey, so two calls moved a plugin to any claim. The installation now keeps its last storage
@@ -32,7 +70,54 @@ release.yml uses that version's section as the GitHub Release text. See
   upgrade an older replica still sets storage on an installation without storage with no passkey:
   finish the rollout before you rely on it, and check the storage changed during it.
 
+### Enhancement
+
+- **The Run page says what a step got less of than its pipeline declared, and the server logs
+  it.** A WARN names the run, the step and the reason, and the Run page shows it on the step and
+  in one notice for the run: secrets and the OIDC token withheld from code from a fork or before
+  approval, forge write access cut to read, no registry credential, results files not read,
+  artifact globs that matched nothing, `resources:` a placement profile replaced, and a deploy
+  Run's queued `cancel-in-progress`. The notices about results need the new sidecar image.
+- **A forge host with more than 5 GitHub org connections lists their members in the background.**
+  Every 6 hours one server lists each org's members with its installation token and replaces the
+  org's Members rows from the list, so someone who left drops off without signing in again.
+  Sign-in on that host asks GitHub nothing, except for someone not yet recorded in any of its
+  orgs. An org whose list fails keeps its rows until the next listing.
+
 ### Bug Fixes
+
+- **A boolean input whose default is written `"false"` starts unchecked in the Run dialog.** The
+  dialog read the string as true and dispatched `true`. The compiler now stores the default as a
+  boolean, and the dialog reads one as the server does. Numbers and empty strings go as typed.
+- **Rerun, Retry, Cancel, Approve and Reject show the server's reason when it refuses**, including
+  "approval recorded, but the gate does not release". A dispatch that gets no answer says the run
+  may have started.
+- **"New run with these inputs" on a pull request's run warns before it runs.** A run started at a
+  commit is code from a fork, and its steps get no secrets.
+- **Approve and Reject work on a gate that waits behind a step whose failure is allowed.**
+- **On an Environment approval gate, someone who is not one of its approvers is refused** before
+  any passkey is asked, and the approval count shows only approvals that count.
+- **A gate's note on the Run page belongs to its current wait**, so after a Rerun it no longer
+  shows the previous wait's "rejected" or approval count.
+- **The dashboard calls a Fork Run approval gate "code from a fork, started by" a person**, not a
+  pull request by an author.
+- **A rerun into an Environment with no approvers checks its allowed refs again**, and is refused
+  with the text the approvers case gives.
+- **A plugin upgrade that needs no passkey can no longer put back an older image** that another
+  upgrade replaced meanwhile; it answers 409. An upgrade to the version installed changes nothing.
+- **The plugin upgrade review and passkey prompt say what a changed endpoint operation may now
+  use**, and the dialog names each config value, connection credential and link URL the upgrade
+  deletes instead of saying they are kept. Binding a connection slot that an upgrade dropped at the
+  same moment stores nothing.
+- **Saving Environment protection, eligibility or an overlay from a form opened before another
+  admin's change is refused** with 412; reload and save again.
+- **A privilege grant typed in another case applies**, and an overlay or grant for a name that is
+  not a Project of the org is refused with 409.
+- **Secret names a pipeline cannot reference are refused**, and secret errors show the server's
+  text. Allowed refs that can never match, such as `main` for `refs/heads/main`, show a warning.
+- **An org connected to one forge cannot add a connection to another.**
+- **Disable repository says what it does:** the repository stops running, and its settings stay.
+- **The secrets-withheld warning in the server log no longer repeats at every retry.**
 
 - **The runs list across orgs is no longer cut short by Runs the caller cannot read.**
   `GET /v1/runs` read the newest Runs on the server and then dropped the ones the caller may not

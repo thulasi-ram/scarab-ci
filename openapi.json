@@ -2799,7 +2799,7 @@
           "Environments"
         ],
         "summary": "Tighten an org Environment for one project",
-        "description": "Refused (409) for a Project the Environment does not admit and which\nholds no overlay there yet: a Project that may not deploy here has\nnothing to tighten, and an overlay pins the Environment against deletion\n(ON DELETE RESTRICT), so a stray one would let any Project admin block an\norg admin's delete. An existing overlay stays editable after eligibility\nis withdrawn.",
+        "description": "Refused (409) for a Project the Environment does not admit and which\nholds no overlay there yet: a Project that may not deploy here has\nnothing to tighten, and an overlay pins the Environment against deletion\n(ON DELETE RESTRICT), so a stray one would let any Project admin block an\norg admin's delete. An existing overlay stays editable after eligibility\nis withdrawn.\n\n`{project}` is matched ignoring ASCII case and stored as the Project is\nspelled (`web-api` writes `Web-API`'s overlay); a name that is no\nProject of the org is refused (409), since no Run would read it.",
         "operationId": "put_environment_project_overlay",
         "parameters": [
           {
@@ -2900,7 +2900,7 @@
             "description": "no such Environment, or not configured"
           },
           "409": {
-            "description": "the project is not eligible for the Environment"
+            "description": "the org has no such project, or the project is not eligible for the Environment"
           },
           "412": {
             "description": "`If-Match` or `If-None-Match: *` did not hold: the overlay changed since it was read; reload"
@@ -3120,7 +3120,7 @@
             "description": "no such Environment, or not configured"
           },
           "409": {
-            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+            "description": "the org has no such project"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -5239,7 +5239,7 @@
           "Plugins"
         ],
         "summary": "Bind a plugin link slot to a base URL",
-        "description": "Setting a slot that was never set, or to the base URL it has or had last\n(compared as normalized), needs no step-up; any other base URL needs one\nof its own (action). Saving the base URL a slot has writes nothing. The\nwrite lands only over the slot as this request read it, so a slot set,\nchanged or cleared between the server's check and its write is 409.",
+        "description": "Setting a slot to the base URL it has or had last (compared as\nnormalized) needs no step-up; any other base URL, the first one set on a\nslot included, needs one of its own (action). Saving the base URL a slot\nhas writes nothing. The\nwrite lands only over the slot as this request read it, so a slot set,\nchanged or cleared between the server's check and its write is 409.",
         "operationId": "put_plugin_link",
         "parameters": [
           {
@@ -5523,7 +5523,7 @@
           "Plugins"
         ],
         "summary": "Upgrade a plugin installation to a reviewed manifest and image",
-        "description": "A new image digest is new code and is confirmed like an install, whatever\nthe manifest; so is a manifest that asks for more.\nOnly a same-or-narrower manifest on the installed image needs no step-up.\nThe server decides from the installed installation and the manifest it\nreads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.\n409 when the installed manifest is no longer `expected_current_sha256`,\nwhen the source no longer reads as `manifest_sha256`, and when another\nupgrade landed between the server's check and its write. An upgrade to\nthe image and manifest installed replaces nothing: it records the source\nit was read from, and keeps who approved the installation and its\nrunning plugin.",
+        "description": "A new image digest is new code and is confirmed like an install, whatever\nthe manifest; so is a manifest that asks for more.\nOnly a same-or-narrower manifest on the installed image needs no step-up.\nThe server decides from the installed installation and the manifest it\nreads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.\n409 when the installed manifest is no longer `expected_current_sha256`,\nwhen the source no longer reads as `manifest_sha256`, and when another\nupgrade landed between the server's check and its write. An upgrade to\nthe image and manifest installed replaces nothing and keeps who approved\nthe installation and its running plugin; it needs a step-up only when\nit records another source or connection than the installed one has.",
         "operationId": "upgrade_plugin",
         "parameters": [
           {
@@ -5570,7 +5570,7 @@
             "description": "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"
           },
           "403": {
-            "description": "not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "description": "not an org admin, a step-up is required (a new image, a manifest that asks for more, or the installed version read from another source or connection), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9271,7 +9271,7 @@
           "Runs"
         ],
         "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token is `HMAC-SHA256(secret, \"{run}:{step}\")`\n(`sha256=<hex>`), verified in constant time; no per-gate storage. The endpoint\nis 404 when no token secret is configured, and only releases gates of kind\n`external` (manual gates stay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
-        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.",
+        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body without `passed`, or with a key other than `passed` and `reason`,\nis 400 and changes nothing.",
         "operationId": "release_gate_external",
         "parameters": [
           {
@@ -9294,7 +9294,7 @@
           }
         ],
         "requestBody": {
-          "description": "external gate (`x-scarab-gate-token`): optional, `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`",
+          "description": "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`",
           "content": {
             "application/json": {
               "schema": {
@@ -9315,7 +9315,7 @@
             "description": "gate released (or, with a fail body, failed)"
           },
           "400": {
-            "description": "malformed body, or a fail without a 1..1024-byte reason"
+            "description": "malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason"
           },
           "401": {
             "description": "bad or missing token"
@@ -11079,7 +11079,7 @@
         "tags": [
           "Webhooks"
         ],
-        "summary": "Forgejo webhook ingest (HMAC-verified)",
+        "summary": "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified)",
         "operationId": "forgejo_webhook",
         "responses": {
           "202": {
@@ -11089,7 +11089,48 @@
             "description": "malformed delivery, or no delivery id"
           },
           "401": {
-            "description": "bad signature"
+            "description": "bad signature, or no server-wide Forgejo secret"
+          },
+          "409": {
+            "description": "another try is processing this delivery; redeliver later"
+          },
+          "502": {
+            "description": "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"
+          },
+          "503": {
+            "description": "too many deliveries running; redeliver later"
+          }
+        },
+        "security": []
+      }
+    },
+    "/webhooks/forgejo/{connection}": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Forgejo webhook ingest for one connection (HMAC-verified with its own secret)",
+        "operationId": "forgejo_connection_webhook",
+        "parameters": [
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "connection id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "delivery accepted"
+          },
+          "400": {
+            "description": "malformed delivery, or no delivery id"
+          },
+          "401": {
+            "description": "bad signature, or no such Forgejo connection"
           },
           "409": {
             "description": "another try is processing this delivery; redeliver later"
@@ -12192,7 +12233,7 @@
       },
       "CreateRunRequest": {
         "type": "object",
-        "description": "`POST /v1/runs` body: an inline pipeline to run immediately, plus any launch\nparameters declared by the pipeline's `interface`.",
+        "description": "`POST /v1/runs` body: an inline pipeline to run immediately, plus any launch\nparameters declared by the pipeline's `interface`. A key this body, its\npipeline or a step does not name is 400, naming it (flow audit B9).",
         "required": [
           "pipeline"
         ],
@@ -12211,7 +12252,8 @@
             ],
             "description": "Optional caller-supplied **reason** for this inline run,\nstamped as the run **Headline** (`trigger_title`) for this `api`-style\ndispatch. Accepted and stamped verbatim, no requiredness check. Absent =\nno headline."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CreateRunResponse": {
         "type": "object",
@@ -12301,7 +12343,7 @@
       },
       "DispatchRequest": {
         "type": "object",
-        "description": "`POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at\na `ref`, supplying its declared launch parameters. Unlike\nthe inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile\n→ admission machinery — a dispatched deploy hits Environment governance.",
+        "description": "`POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at\na `ref`, supplying its declared launch parameters. Unlike\nthe inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile\n→ admission machinery — a dispatched deploy hits Environment governance. A\nkey this body does not name is 400, naming it (flow audit B9).",
         "required": [
           "ref",
           "pipeline"
@@ -12337,7 +12379,8 @@
             ],
             "description": "The commit the caller read the pipeline's form at: 40 lowercase hex\ncharacters. When given and `ref` now resolves to another commit, the\ndispatch is refused with 409 and no run is created. Absent = no check."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "DuplicateCopiedDto": {
         "type": "object",
@@ -12820,11 +12863,14 @@
       },
       "ExternalGateVerdict": {
         "type": "object",
-        "description": "Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's\nverdict. Absent (or `passed: true`) releases the gate; `passed: false`\nfails it with `reason`.",
+        "description": "Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's\nverdict. No body, or `passed: true`, releases the gate; `passed: false`\nfails it with `reason`. A body must name `passed`, and a key other than\nthese two is 400 (flow audit B1): a misspelt `pass` must not release.",
+        "required": [
+          "passed"
+        ],
         "properties": {
           "passed": {
             "type": "boolean",
-            "description": "`false` fails the gate; `true` (the default) releases it."
+            "description": "`false` fails the gate; `true` releases it."
           },
           "reason": {
             "type": [
@@ -12833,7 +12879,8 @@
             ],
             "description": "Why the gate failed — required (1 to 1024 bytes, trimmed) with\n`passed: false`; ignored on a release."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "FetchLibraryRequest": {
         "type": "object",
@@ -13082,7 +13129,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why `…/upgrade` asks for a step-up, each as a sentence: what the new\nmanifest asks for that the installed one did not, and a new image\n(any digest other than the installed one is new code). Judged with\nthe request's `image`, or the installed image when it has none.\nEmpty = a narrowing on the same image, which needs none."
+            "description": "Why `…/upgrade` asks for a step-up, each as a sentence: what the new\nmanifest asks for that the installed one did not, and a new image\n(any digest other than the installed one is new code); for the\nversion installed, a source or connection other than the recorded\none. Judged with the request's `image`, or the installed image when\nit has none. Empty = a narrowing on the same image, or the version\ninstalled from its recorded source, which need none."
           }
         }
       },
@@ -14334,7 +14381,7 @@
           },
           "links": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
-            "description": "Link slot names. An added slot asks for a step-up: the first base\nURL set on a slot that was never set needs no passkey. A removed\nslot's binding is deleted when the upgrade applies, and its last base\nURL is kept."
+            "description": "Link slot names. An added slot asks for a step-up. A removed\nslot's binding is deleted when the upgrade applies, and its last base\nURL is kept."
           },
           "links_changed": {
             "type": "array",
@@ -15538,7 +15585,8 @@
               "$ref": "#/components/schemas/StepDto"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "PipelineInterfaceResponse": {
         "type": "object",
@@ -17388,7 +17436,7 @@
       },
       "PutSecretRequest": {
         "type": "object",
-        "description": "`POST /v1/secrets` body: define (or overwrite) a secret at a scope. The\n`value` is **write-only** — no endpoint ever returns it.",
+        "description": "`POST /v1/secrets` body: define (or overwrite) a secret at a scope. The\n`value` is **write-only** — no endpoint ever returns it. Another key is\n400, naming it (flow audit C21): a dropped `project` would store the\norg's value.",
         "required": [
           "org",
           "name",
@@ -17421,7 +17469,8 @@
             "type": "string",
             "description": "Secret value — stored envelope-encrypted, never returned."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "RefDto": {
         "type": "object",
@@ -17518,7 +17567,7 @@
           },
           "reason_kind": {
             "type": "string",
-            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`approval_gate`, `schedule` or `upstream` (a loop or too long a chain\nof follow-ups)."
+            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`registry_credential`, `approval_gate`, `schedule` or `upstream` (a\nloop or too long a chain of follow-ups)."
           },
           "sha": {
             "type": [
@@ -18912,7 +18961,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Secret keys to resolve and inject at launch."
+            "description": "Secret keys. An inline run names no Environment, and only a Run an\nEnvironment governs is given secrets, so a step that lists any is\nrefused (400)."
           },
           "security": {
             "type": "object",
@@ -18938,7 +18987,8 @@
             },
             "description": "Shared-service opt-in: names of pipeline-level shared services\nthis step reaches over the network (DNS `<name>:<port>` + readiness gate)."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "StepOriginDto": {
         "type": "object",
@@ -19677,7 +19727,7 @@
         "properties": {
           "cause": {
             "type": "string",
-            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval`\n| `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref`.\nOther values may follow."
+            "description": "Why, as a token: `fork_code` | `before_approval` | `not_set` |\n`capped` | `unavailable` | `no_ref`. Other values may follow."
           },
           "kind": {
             "type": "string",

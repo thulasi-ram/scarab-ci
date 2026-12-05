@@ -271,7 +271,10 @@ async fn a_misnamed_scope_key_is_refused_on_write_and_delete() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     for (method, uri) in [
-        ("DELETE", "/v1/secrets?org=acme&project=web&environment=prod&name=K"),
+        (
+            "DELETE",
+            "/v1/secrets?org=acme&project=web&environment=prod&name=K",
+        ),
         ("GET", "/v1/secrets?org=acme&project=web"),
     ] {
         let resp = app

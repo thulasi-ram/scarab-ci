@@ -1056,6 +1056,10 @@ export interface paths {
          *     (ON DELETE RESTRICT), so a stray one would let any Project admin block an
          *     org admin's delete. An existing overlay stays editable after eligibility
          *     is withdrawn.
+         *
+         *     `{project}` is matched ignoring ASCII case and stored as the Project is
+         *     spelled (`web-api` writes `Web-API`'s overlay); a name that is no
+         *     Project of the org is refused (409), since no Run would read it.
          */
         put: operations["put_environment_project_overlay"];
         post?: never;
@@ -1558,9 +1562,10 @@ export interface paths {
         get?: never;
         /**
          * Bind a plugin link slot to a base URL
-         * @description Setting a slot that was never set, or to the base URL it has or had last
-         *     (compared as normalized), needs no step-up; any other base URL needs one
-         *     of its own (action). Saving the base URL a slot has writes nothing. The
+         * @description Setting a slot to the base URL it has or had last (compared as
+         *     normalized) needs no step-up; any other base URL, the first one set on a
+         *     slot included, needs one of its own (action). Saving the base URL a slot
+         *     has writes nothing. The
          *     write lands only over the slot as this request read it, so a slot set,
          *     changed or cleared between the server's check and its write is 409.
          */
@@ -1620,9 +1625,9 @@ export interface paths {
          *     409 when the installed manifest is no longer `expected_current_sha256`,
          *     when the source no longer reads as `manifest_sha256`, and when another
          *     upgrade landed between the server's check and its write. An upgrade to
-         *     the image and manifest installed replaces nothing: it records the source
-         *     it was read from, and keeps who approved the installation and its
-         *     running plugin.
+         *     the image and manifest installed replaces nothing and keeps who approved
+         *     the installation and its running plugin; it needs a step-up only when
+         *     it records another source or connection than the installed one has.
          */
         post: operations["upgrade_plugin"];
         delete?: never;
@@ -2611,6 +2616,8 @@ export interface paths {
          *     `{"passed": false, "reason": "…"}` rejects it (journalled `by
          *     external:{step}`). A fail is never held — it only stops the deploy — so it
          *     skips the Environment check. No body, or `"passed": true`, is a release.
+         *     A body without `passed`, or with a key other than `passed` and `reason`,
+         *     is 400 and changes nothing.
          */
         post: operations["release_gate_external"];
         delete?: never;
@@ -3164,8 +3171,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Forgejo webhook ingest (HMAC-verified) */
+        /** Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified) */
         post: operations["forgejo_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/forgejo/{connection}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Forgejo webhook ingest for one connection (HMAC-verified with its own secret) */
+        post: operations["forgejo_connection_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3851,7 +3875,8 @@ export interface components {
         };
         /**
          * @description `POST /v1/runs` body: an inline pipeline to run immediately, plus any launch
-         *     parameters declared by the pipeline's `interface`.
+         *     parameters declared by the pipeline's `interface`. A key this body, its
+         *     pipeline or a step does not name is 400, naming it (flow audit B9).
          */
         CreateRunRequest: {
             /**
@@ -3922,7 +3947,8 @@ export interface components {
          * @description `POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at
          *     a `ref`, supplying its declared launch parameters. Unlike
          *     the inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile
-         *     → admission machinery — a dispatched deploy hits Environment governance.
+         *     → admission machinery — a dispatched deploy hits Environment governance. A
+         *     key this body does not name is 400, naming it (flow audit B9).
          */
         DispatchRequest: {
             /**
@@ -4164,12 +4190,13 @@ export interface components {
         };
         /**
          * @description Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
-         *     verdict. Absent (or `passed: true`) releases the gate; `passed: false`
-         *     fails it with `reason`.
+         *     verdict. No body, or `passed: true`, releases the gate; `passed: false`
+         *     fails it with `reason`. A body must name `passed`, and a key other than
+         *     these two is 400 (flow audit B1): a misspelt `pass` must not release.
          */
         ExternalGateVerdict: {
-            /** @description `false` fails the gate; `true` (the default) releases it. */
-            passed?: boolean;
+            /** @description `false` fails the gate; `true` releases it. */
+            passed: boolean;
             /**
              * @description Why the gate failed — required (1 to 1024 bytes, trimmed) with
              *     `passed: false`; ignored on a release.
@@ -4335,9 +4362,11 @@ export interface components {
             /**
              * @description Why `…/upgrade` asks for a step-up, each as a sentence: what the new
              *     manifest asks for that the installed one did not, and a new image
-             *     (any digest other than the installed one is new code). Judged with
-             *     the request's `image`, or the installed image when it has none.
-             *     Empty = a narrowing on the same image, which needs none.
+             *     (any digest other than the installed one is new code); for the
+             *     version installed, a source or connection other than the recorded
+             *     one. Judged with the request's `image`, or the installed image when
+             *     it has none. Empty = a narrowing on the same image, or the version
+             *     installed from its recorded source, which need none.
              */
             step_up_reasons: string[];
         };
@@ -4958,8 +4987,7 @@ export interface components {
             /** @description The image repository the manifest names. */
             image: components["schemas"]["ManifestDiffGroupDto"];
             /**
-             * @description Link slot names. An added slot asks for a step-up: the first base
-             *     URL set on a slot that was never set needs no passkey. A removed
+             * @description Link slot names. An added slot asks for a step-up. A removed
              *     slot's binding is deleted when the upgrade applies, and its last base
              *     URL is kept.
              */
@@ -6577,7 +6605,9 @@ export interface components {
         };
         /**
          * @description `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
-         *     `value` is **write-only** — no endpoint ever returns it.
+         *     `value` is **write-only** — no endpoint ever returns it. Another key is
+         *     400, naming it (flow audit C21): a dropped `project` would store the
+         *     org's value.
          */
         PutSecretRequest: {
             /**
@@ -6640,8 +6670,8 @@ export interface components {
             /**
              * @description `compile`, `when` (a `when:` that could not be decided), `yanked`,
              *     `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
-             *     `approval_gate`, `schedule` or `upstream` (a loop or too long a chain
-             *     of follow-ups).
+             *     `registry_credential`, `approval_gate`, `schedule` or `upstream` (a
+             *     loop or too long a chain of follow-ups).
              */
             reason_kind: string;
             sha?: string | null;
@@ -7428,7 +7458,11 @@ export interface components {
              *     failures auto-retry regardless.
              */
             retry?: Record<string, never>;
-            /** @description Secret keys to resolve and inject at launch. */
+            /**
+             * @description Secret keys. An inline run names no Environment, and only a Run an
+             *     Environment governs is given secrets, so a step that lists any is
+             *     refused (400).
+             */
             secrets?: string[];
             /**
              * @description Privilege escalation requested above the hardened baseline.
@@ -7828,9 +7862,8 @@ export interface components {
         /** @description One thing a Step was given less of than its Pipeline declares. */
         WithheldDto: {
             /**
-             * @description Why, as a token: `fork_code` | `no_environment` | `before_approval`
-             *     | `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref`.
-             *     Other values may follow.
+             * @description Why, as a token: `fork_code` | `before_approval` | `not_set` |
+             *     `capped` | `unavailable` | `no_ref`. Other values may follow.
              */
             cause: string;
             /**
@@ -10327,7 +10360,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the project is not eligible for the Environment */
+            /** @description the org has no such project, or the project is not eligible for the Environment */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10489,7 +10522,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            /** @description the org has no such project */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12339,7 +12372,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            /** @description not an org admin, a step-up is required (a new image, a manifest that asks for more, or the installed version read from another source or connection), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14938,7 +14971,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description external gate (`x-scarab-gate-token`): optional, `{"passed": false, "reason": "…"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
+        /** @description external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{"passed": false, "reason": "…"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
         requestBody?: {
             content: {
                 "application/json": null | components["schemas"]["ExternalGateVerdict"];
@@ -14952,7 +14985,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description malformed body, or a fail without a 1..1024-byte reason */
+            /** @description malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16194,7 +16227,63 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description bad signature */
+            /** @description bad signature, or no server-wide Forgejo secret */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another try is processing this delivery; redeliver later */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description too many deliveries running; redeliver later */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    forgejo_connection_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description connection id */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description delivery accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description malformed delivery, or no delivery id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad signature, or no such Forgejo connection */
             401: {
                 headers: {
                     [name: string]: unknown;

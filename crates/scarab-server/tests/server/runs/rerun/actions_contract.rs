@@ -49,12 +49,7 @@ impl Harness {
         }
     }
 
-    async fn send(
-        &self,
-        method: &str,
-        uri: &str,
-        body: Option<&Value>,
-    ) -> (StatusCode, String) {
+    async fn send(&self, method: &str, uri: &str, body: Option<&Value>) -> (StatusCode, String) {
         let mut req = Request::builder().method(method).uri(uri);
         if body.is_some() {
             req = req.header("content-type", "application/json");
@@ -152,7 +147,10 @@ async fn the_run_pages_action_requests() {
             "rerun" => {
                 let (status, text) = h.send(method, &path, body.as_ref()).await;
                 assert_eq!(status, StatusCode::ACCEPTED, "{name}: {text}");
-                assert!(!h.status(&id).await.is_terminal(), "{name}: the run runs again");
+                assert!(
+                    !h.status(&id).await.is_terminal(),
+                    "{name}: the run runs again"
+                );
             }
             "cancel" => {
                 let (status, text) = h.send(method, &path, body.as_ref()).await;
@@ -181,9 +179,7 @@ async fn the_run_pages_action_requests() {
     h.exec.script_outcome(ExecState::Succeeded);
     h.exec.script_outcome(ExecState::Succeeded);
     assert_eq!(h.settle(&run2).await, RunStatus::Succeeded);
-    let (status, text) = h
-        .send("POST", &retry.replace(&id, &run2), None)
-        .await;
+    let (status, text) = h.send("POST", &retry.replace(&id, &run2), None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(!text.trim().is_empty(), "a refused retry says why");
 }
