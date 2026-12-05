@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import contract from "./fixtures/dispatch-requests.json";
-import { dispatchRequest, formRefOfRun, formRefTyped, type FormRef } from "./dispatch-request";
+import {
+  dispatchRequest,
+  formRefOfRun,
+  formRefTyped,
+  matchRefs,
+  relaunchAt,
+  type FormRef,
+} from "./dispatch-request";
 
 // The server suite posts these same bodies (dispatch_contract.rs): a change
 // to what the dialog sends fails one side or the other.
@@ -86,5 +93,49 @@ describe("where a new run with a run's inputs is read", () => {
     expect(formRefOfRun({ branch: sha, sha })).toEqual({ kind: "commit" });
     expect(formRefOfRun({ sha })).toEqual({ kind: "commit" });
     expect(formRefOfRun({ branch: "refs/pull/7/head", sha })).toEqual({ kind: "commit" });
+  });
+});
+
+// Enter in the launcher's ref field loads the first suggestion: a ref named
+// exactly what was typed comes first, ahead of names that contain it
+// (flow audit C1).
+describe("the launcher's ref suggestions", () => {
+  const listed = [
+    { name: "backport/main-1.x", kind: "branch", short_sha: "1234567" },
+    { name: "main", kind: "branch", short_sha: "1234567" },
+    { name: "Main-docs", kind: "branch", short_sha: "1234567" },
+  ];
+  it("put the exact name first", () => {
+    expect(matchRefs("main", listed).map((r) => r.name)).toEqual(["main", "backport/main-1.x", "Main-docs"]);
+  });
+  it("keep the server's order otherwise, and list all for an empty field", () => {
+    expect(matchRefs("MAIN-", listed).map((r) => r.name)).toEqual(["backport/main-1.x", "Main-docs"]);
+    expect(matchRefs(" ", listed)).toEqual(listed);
+  });
+});
+
+// "New run with these inputs" reads the form where the run started: its
+// branch, else its commit, else the tag a tag push or a release recorded.
+// A comment's run records none of them (flow audit C5).
+describe("where a new run with a run's inputs starts", () => {
+  const sha = contract.sha;
+  it("is the branch, with the default branch as the fallback when it is gone", () => {
+    expect(relaunchAt({ branch: "main", sha })).toEqual({
+      gitRef: "main",
+      refName: "main",
+      at: { kind: "branch", name: "main" },
+      branchMayBeGone: true,
+    });
+  });
+  it("is the commit for a pull request's run", () => {
+    expect(relaunchAt({ sha })).toEqual({ gitRef: sha, refName: null, at: { kind: "commit" }, branchMayBeGone: false });
+  });
+  it("is the tag for a tag push's run and a release's run, which record no commit", () => {
+    const at = { gitRef: "refs/tags/v1.0.0", refName: "refs/tags/v1.0.0", at: { kind: "tag", name: "v1.0.0" }, branchMayBeGone: false };
+    expect(relaunchAt({ ref: "refs/tags/v1.0.0" })).toEqual(at);
+    expect(relaunchAt({ tag: "v1.0.0" })).toEqual(at);
+  });
+  it("is nowhere for a comment's run", () => {
+    expect(relaunchAt({})).toBeNull();
   });
 });

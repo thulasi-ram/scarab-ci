@@ -65,12 +65,20 @@ export default function RunPipelineDialog(props: {
   const nav = useNavigate();
   // The ref the form reads. A branch that no longer exists is replaced by the
   // default branch, and `gone` names it for the notice. When the refs call
-  // cannot tell (no forge, an error), the branch is tried as given.
+  // fails, the branch is tried as given and `unchecked` says why it was not
+  // checked.
+  type Target = { ref: string; name: string | null; gone: string | null; unchecked?: string };
   const [target] = createResource(
     () => ({ ref: props.gitRef, name: props.refName ?? null, check: !!props.branchMayBeGone }),
-    async (k): Promise<{ ref: string; name: string | null; gone: string | null }> => {
+    async (k): Promise<Target> => {
       if (!k.check) return { ref: k.ref, name: k.name, gone: null };
-      const r = await listRefs(props.org, props.repo, k.ref);
+      let r;
+      try {
+        r = await listRefs(props.org, props.repo, k.ref);
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        return { ref: k.ref, name: k.name, gone: null, unchecked: why };
+      }
       const exists = r.refs.some((x) => x.kind === "branch" && x.name === k.ref);
       if (exists || !r.defaultBranch) return { ref: k.ref, name: k.name, gone: null };
       return { ref: r.defaultBranch, name: r.defaultBranch, gone: k.ref };
@@ -160,6 +168,11 @@ export default function RunPipelineDialog(props: {
       if (res.ok) {
         props.onClose();
         nav(`/${props.org}/${props.repo}/runs/${res.id}`);
+        return;
+      }
+      // No answer came: the run may exist, and the message says where to look.
+      if (res.unreached) {
+        setFormError(res.message);
         return;
       }
       // The branch moved since the form was read: the server's words, and a
@@ -266,6 +279,27 @@ export default function RunPipelineDialog(props: {
         </>
       }
     >
+      <Show when={target()?.unchecked}>
+        {(why) => (
+          <p class="rpd-notice">
+            <Icon icon="info" size={13} />
+            <span>Could not check that the branch <span class="mono">{props.gitRef}</span> still
+            exists ({why()}), so this form reads it as given.</span>
+          </p>
+        )}
+      </Show>
+      <Show when={at().kind === "commit"}>
+        <p class="rpd-notice">
+          <Icon icon="info" size={13} />
+          <span>This run starts at a commit, not at a branch or tag, so it is treated as code
+          from a fork: its steps get none of their secrets, and an Environment that limits
+          refs refuses it. To run with secrets,{" "}
+          <a href={launcher} onClick={() => props.onClose()}>
+            start it from a branch or tag
+          </a>
+          .</span>
+        </p>
+      </Show>
       <Show when={target()?.gone}>
         {(g) => (
           <p class="rpd-notice">
@@ -336,7 +370,10 @@ export default function RunPipelineDialog(props: {
                   n={(required().length > 0 ? 1 : 0) + (optional().length > 0 ? 1 : 0) + 1}
                   title="Reason"
                 >
-                  <Field label="Why this run" help="Shown as the run's title. Optional.">
+                  <Field
+                    label="Why this run"
+                    help="Shown as the run's title. Optional, unless the pipeline's Environment requires a reason."
+                  >
                     <Input value={reason()} onValue={setReason} placeholder="e.g. Re-run after fixing the registry login" />
                   </Field>
                 </ModalSection>

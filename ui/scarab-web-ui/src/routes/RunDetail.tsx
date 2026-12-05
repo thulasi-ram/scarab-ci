@@ -145,7 +145,7 @@ import RunActivity from "../components/RunActivity";
 import RunManifest from "../components/RunManifest";
 import RunInputs from "../components/RunInputs";
 import RunPipelineDialog from "../components/RunPipelineDialog";
-import { formRefOfRun, type FormRef } from "../dispatch-request";
+import { relaunchAt, type FormRef } from "../dispatch-request";
 
 const POLL_MS = 1200;
 
@@ -994,6 +994,8 @@ export default function RunDetail() {
   } | null => {
     for (const e of events()) {
       const k = e.kind as unknown;
+    /** The tag a tag push or a release recorded. */
+    tag?: string;
       if (k && typeof k === "object" && "Raw" in (k as Record<string, unknown>)) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const t = (k as any).Raw?.trigger?.event;
@@ -1011,6 +1013,7 @@ export default function RunDetail() {
       }
     }
     return null;
+          tag: t.tag,
   };
   // The trigger in words: "PR #131", "push", "manual".
   const triggerWords = (): string | null => {
@@ -1027,8 +1030,10 @@ export default function RunDetail() {
   // "New run with these inputs": the run form for this run's pipeline at the
   // latest commit on this run's branch (the run's own commit when it names no
   // branch; the default branch when the run's branch has since been deleted),
-  // filled in with this run's inputs. Without a pipeline name or a commit (an
-  // inline run), the launcher page instead.
+  // filled in with this run's inputs; a tag push's or a release's run, at its
+  // tag. Without a pipeline name (an inline run), or with nothing recorded to
+  // start from (a comment's run), the launcher page instead, saying the inputs
+  // were not carried over.
   const [relaunch, setRelaunch] = createSignal<{
     pipeline: string;
     gitRef: string;
@@ -1040,19 +1045,10 @@ export default function RunDetail() {
   const newRunWithInputs = () => {
     const r = run();
     const t = triggerInfo();
-    if (r?.pipeline && t?.sha) {
-      const branch = headBranch(t);
-      const at = formRefOfRun(t);
-      setRelaunch({
-        pipeline: r.pipeline,
-        gitRef: branch ?? t.sha,
-        refName: branch,
-        at,
-        branchMayBeGone: at.kind === "branch",
-        params: runParams(r),
-      });
-    } else {
-      nav(`/${org()}/${repo()}/run`);
+    const start = t ? relaunchAt(t) : null;
+    if (r?.pipeline && start) {
+      setRelaunch({ pipeline: r.pipeline, ...start, params: runParams(r) });
+      return;
     }
   };
 
@@ -1061,6 +1057,9 @@ export default function RunDetail() {
   const places = createMemo(() => attemptPlaces(events()));
 
   // The version a step carried over from an earlier version was reused
+    // The launcher says why the inputs did not come along.
+    const dropped = !!r?.pipeline && Object.keys(runParams(r)).length > 0;
+    nav(`/${org()}/${repo()}/run`, dropped ? { state: { inputsNotCarried: true } } : undefined);
   // from (the List view's "from v2" tag); null for a step that ran here.
   const carriedFrom = (stepId: string): number | null => {
     const d = dagSteps().find((x) => x.id === stepId);

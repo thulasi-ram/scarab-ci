@@ -98,3 +98,39 @@ export function formRefOfRun(t: { branch?: string; sha?: string }): FormRef {
   const at = formRefOf(branch);
   return at.kind === "branch" || at.kind === "tag" ? at : { kind: "commit" };
 }
+
+/** The launcher's suggestions for the typed text: refs whose name contains
+ * it, any case, with one named exactly that first, so Enter on `main` loads
+ * `main` and not `backport/main-1.x`. Every ref for an empty field. */
+export function matchRefs(typed: string, listed: ForgeRef[]): ForgeRef[] {
+  const q = typed.trim().toLowerCase();
+  if (!q) return listed;
+  const hits = listed.filter((r) => r.name.toLowerCase().includes(q));
+  const exact = hits.filter((r) => r.name === typed.trim());
+  return [...exact, ...hits.filter((r) => !exact.includes(r))];
+}
+
+/** What a run's trigger recorded about where it started. */
+export type RunStart = { branch?: string; ref?: string; sha?: string; tag?: string };
+
+/** Where "New run with these inputs" reads the form for a run: `gitRef` to
+ * read at, `refName` for the header, `at` for the dispatch, and whether the
+ * branch may since have been deleted. A run with a commit starts from its
+ * branch, or the commit when it names none (a pull request's run). A tag
+ * push or a release records a tag and no commit: the tag. A comment's run
+ * records none of these: null. */
+export function relaunchAt(t: RunStart): {
+  gitRef: string;
+  refName: string | null;
+  at: FormRef;
+  branchMayBeGone: boolean;
+} | null {
+  if (t.sha) {
+    const branch = t.branch && t.branch !== t.sha ? t.branch : null;
+    const at = formRefOfRun(t);
+    return { gitRef: branch ?? t.sha, refName: branch, at, branchMayBeGone: at.kind === "branch" };
+  }
+  const tagRef = t.ref?.startsWith("refs/tags/") ? t.ref : t.tag ? `refs/tags/${t.tag}` : null;
+  if (!tagRef) return null;
+  return { gitRef: tagRef, refName: tagRef, at: formRefOf(tagRef), branchMayBeGone: false };
+}
