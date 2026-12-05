@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   initialValues,
   paramInitialValue,
+  priorParamsAsWritten,
   reconcilePrefill,
   toRequestParams,
   validateField,
@@ -77,5 +78,35 @@ describe("an emptied optional input", () => {
   ];
   it("sends an empty string, and leaves a number or choice to its default", () => {
     expect(toRequestParams(specs, { note: "", n: "", channel: "" })).toEqual({ note: "" });
+  });
+});
+
+// Review L2: "New run with these inputs" read the prior params through
+// `JSON.parse`, so 9007199254740993 came back as 9007199254740992 and 1.0 as
+// 1, and the new run ran with another number.
+describe("a prior run's params as the server wrote them", () => {
+  const specs: ParamSpec[] = [
+    { name: "build_id", type: "number", required: true },
+    { name: "ratio", type: "number", required: true },
+    { name: "dry_run", type: "boolean", required: false },
+    { name: "version", type: "string", required: true },
+  ];
+  const run = '{"id":"r1","params":{"build_id":9007199254740993,"ratio":1.0,"dry_run":true,"version":"1.0"},"steps":[]}';
+
+  it("keeps each number's text, so the form is filled with it", () => {
+    const prior = priorParamsAsWritten(run);
+    expect(prior).toEqual({ build_id: "9007199254740993", ratio: "1.0", dry_run: true, version: "1.0" });
+    const filled = reconcilePrefill(specs, prior);
+    expect(filled.reset).toEqual([]);
+    expect(toRequestParams(specs, filled.values)).toEqual({
+      build_id: "9007199254740993",
+      ratio: "1.0",
+      dry_run: true,
+      version: "1.0",
+    });
+  });
+
+  it("is empty for a run with no params", () => {
+    expect(priorParamsAsWritten('{"id":"r1","steps":[]}')).toEqual({});
   });
 });

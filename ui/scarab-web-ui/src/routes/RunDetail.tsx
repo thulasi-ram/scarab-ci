@@ -41,6 +41,7 @@ import {
   approveGate,
   rejectGate,
   isTerminal,
+  relaunchParams,
   runParams,
   listArtifacts,
   artifactUrl,
@@ -1052,7 +1053,7 @@ export default function RunDetail() {
     const t = triggerInfo();
     const start = t ? relaunchAt(t) : null;
     if (r?.pipeline && start) {
-      setRelaunch({ pipeline: r.pipeline, ...start, params: runParams(r) });
+      setRelaunch({ pipeline: r.pipeline, ...start, params: relaunchParams(r) });
       return;
     }
     // The launcher says why the inputs did not come along.

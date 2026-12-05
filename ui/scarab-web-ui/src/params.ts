@@ -143,6 +143,20 @@ export function mapServerError(
   return { fieldErrors, formError: mapped ? null : message.trim() };
 }
 
+/** A run's launch params (the `params` of `GET /v1/runs/{id}`) read from the
+ * answer's text, each number as the text the server wrote: `JSON.parse`
+ * rounds `9007199254740993` to `9007199254740992` and turns `1.0` into `1`,
+ * and a new run filled in with those would run with another number. A
+ * browser whose `JSON.parse` does not give a reviver each value's source
+ * text gives the parsed number, which `reconcilePrefill` carries as before. */
+export function priorParamsAsWritten(runJson: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(runJson, (_key, value: unknown, context?: { source?: unknown }) =>
+    typeof value === "number" && typeof context?.source === "string" ? context.source : value,
+  );
+  const params = (parsed as { params?: unknown } | null)?.params;
+  return params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+}
+
 /** Reconcile a prior run's frozen params against the CURRENT interface for a
  * new run with the same inputs: pre-fill values that still pass the static
  * checks, drop prior params the interface no longer declares, and start a

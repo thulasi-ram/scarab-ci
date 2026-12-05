@@ -2,7 +2,7 @@
 // Run-Pipeline flow, and the actions a person takes on a run (rerun, retry,
 // cancel, gates).
 import type { components } from "./schema";
-import type { ParamSpec } from "../params";
+import { priorParamsAsWritten, type ParamSpec } from "../params";
 import { api, errorText, rememberStepKeys, stepPath, stepSegment } from "./http";
 
 export type RunStatus = components["schemas"]["RunStatusResponse"];
@@ -198,14 +198,21 @@ export function workspaceFileUrl(
   return attempt ? `${base}&attempt=${encodeURIComponent(attempt)}` : base;
 }
 
+/** The text of the answer each run read by [`getRun`] was parsed from, for
+ * [`relaunchParams`]. */
+const answerText = new WeakMap<RunStatus, string>();
+
 /** Fetch a run's status + steps (dogfoods `GET /v1/runs/{id}`). */
 export async function getRun(id: string): Promise<RunStatus> {
-  const { data, error } = await api.GET("/v1/runs/{id}", {
+  const { data: text, error } = await api.GET("/v1/runs/{id}", {
     params: { path: { id } },
+    parseAs: "text",
   });
-  if (error || !data) {
+  if (error || !text) {
     throw new Error(`failed to load run ${id}`);
   }
+  const data = JSON.parse(text) as RunStatus;
+  answerText.set(data, text);
   rememberStepKeys(id, data.steps);
   return data;
 }
@@ -224,6 +231,14 @@ export async function createRun(req: CreateRunRequest): Promise<string> {
  * are plain JSON scalars. Empty when the run took none. */
 export function runParams(run: RunStatus): Record<string, unknown> {
   return (run.params ?? {}) as Record<string, unknown>;
+}
+
+/** A run's launch parameters for "New run with these inputs": as
+ * [`runParams`], each number as the text the server wrote, so a large
+ * integer keeps its digits and `1.0` stays a float. */
+export function relaunchParams(run: RunStatus): Record<string, unknown> {
+  const text = answerText.get(run);
+  return text === undefined ? runParams(run) : priorParamsAsWritten(text);
 }
 
 // --- Run-Pipeline flow: repo → ref → catalog → pipeline →

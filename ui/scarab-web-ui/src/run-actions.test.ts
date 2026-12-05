@@ -28,7 +28,7 @@ const net = vi.hoisted(() => {
   return state;
 });
 
-import { approveGate, cancelRun, dispatchRun, listRefs, rejectGate, rerunStep, retryStep } from "./api/client";
+import { approveGate, cancelRun, dispatchRun, getRun, listRefs, rejectGate, relaunchParams, rerunStep, retryStep } from "./api/client";
 import contract from "./fixtures/run-action-requests.json";
 
 const text = (status: number, body: string) => () => new Response(body, { status });
@@ -132,6 +132,16 @@ describe("a dispatch refused with no text", () => {
         "Could not start the run (502), and the answer does not say whether it started. " +
         "Check the repository's runs before you run it again.",
     });
+  });
+});
+
+// "New run with these inputs" fills the form from the run the page read,
+// each number with the text the server wrote.
+describe("a run's params for a new run", () => {
+  it("keep each number's text from the answer", async () => {
+    net.answer = text(200, '{"id":"r1","status":"succeeded","steps":[],"params":{"build_id":9007199254740993,"ratio":1.0}}');
+    const run = await getRun("r1");
+    expect(relaunchParams(run)).toEqual({ build_id: "9007199254740993", ratio: "1.0" });
   });
 });
 
