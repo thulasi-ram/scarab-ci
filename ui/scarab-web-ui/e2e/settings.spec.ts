@@ -1882,7 +1882,7 @@ test("an admin disables an unreachable repository from its Settings tab", async 
 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Disable acme/messaging?" })).toBeVisible();
-  await expect(dialog).toContainText("environments, secrets and access grants");
+  await expect(dialog).toContainText("Its settings stay");
   const go = dialog.getByRole("button", { name: "Disable repository" });
   await expect(go).toBeDisabled();
   await dialog.getByRole("textbox").fill("acme/messaging");

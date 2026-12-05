@@ -155,9 +155,11 @@ runs in the last 24 hours, and runs waiting on a gate. An org admin sees:
   (`POST /v1/connections/{id}/repos`). For Forgejo it also registers the repository's webhook.
   Pushes start runs from then on.
 - **Disable**, which unbinds it (`DELETE /v1/connections/{id}/repos/{owner}/{name}`) after you
-  type `<org>/<repository>` to confirm. The project goes with its Environment overlays, secrets and
-  access grants. Disabling sticks: no later installation event or re-sync enables the repository
-  again. Enabling it again creates a new project without the old one's settings.
+  type `<org>/<repository>` to confirm. Pushes stop starting runs. Only the binding is deleted: the
+  repository's Environment overlays, privilege grants, secrets and role bindings stay, and apply
+  again if it, or a new repository of the same name, is enabled later. Remove them first if they
+  should not. Disabling sticks: no later installation event or re-sync enables the repository
+  again.
 
 Anyone who can read the org sees the same list without the buttons. The list comes from
 `GET /v1/orgs/{org}/repos?page=&per_page=&q=&connection=`, which asks each connection's forge on
@@ -187,7 +189,7 @@ is unreachable, its events are ignored like those of a repository that is not en
 run answers 409, and any other forge call for it (a status post, a clone) fails with an error that
 names the reason. The mark clears when GitHub covers the repository again (an
 `installation_repositories` delivery that adds it, or an `unsuspend`), or when a re-sync lists it.
-To remove the project, disable the repository, on the org page or on its Settings tab.
+To stop its runs, disable the repository, on the org page or on its Settings tab.
 
 ### Connections without an org
 

@@ -40,7 +40,7 @@ export default function DisableRepository(props: {
     <ConfirmDestructive
       eyebrow={`${props.org} · ${props.repo.connection_id}`}
       title={`Disable ${props.repo.owner}/${props.repo.name}?`}
-      purpose="It stops running. Its settings stay, and apply again if it is enabled later."
+      purpose="Its settings stay, and apply again if it is enabled later."
       name={`${props.repo.owner}/${props.repo.project ?? props.repo.name}`}
       confirmLabel="Disable repository"
       busyLabel="Disabling repository…"
