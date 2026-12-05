@@ -697,10 +697,17 @@ pub(crate) async fn policy_test(
     }
     // Without org Read, Read on the input's Project evaluates that
     // Project's Policies: the decision a refused Run of the Project shows.
-    // Checked before the input is compiled or evaluated.
+    // Checked before the input is compiled or evaluated. The Project is the
+    // one the registry has under that name ignoring case, whose Policies
+    // the evaluation reads (flow audit B16): a role on `payments` does not
+    // read those of `Payments`.
     let project_allowed = |project: String| {
         let (st, caller, org) = (&st, &caller, &org);
         async move {
+            let project = super::project_named(st, org, &project)
+                .await?
+                .flatten()
+                .unwrap_or(project);
             let scope = rbac_scope(org, Some(&project));
             if org_allowed || caller.may(st, Action::Read, &scope).await? {
                 Ok(())
@@ -840,7 +847,9 @@ pub(crate) async fn policy_test(
             return Err(ApiError::Forbidden);
         }
         // A Project typed setting applies to its own Project's Runs only.
-        if let Some(project) = p.scope.project().filter(|p| *p != ctx.project) {
+        if let Some(project) = p.scope.project().filter(|p| {
+            scarab_forge::project_name_key(p) != scarab_forge::project_name_key(&ctx.project)
+        }) {
             return Err(ApiError::BadRequest(format!(
                 "policy `{id}` is a typed setting of project `{project}`; the input is for \
                  project `{}`",

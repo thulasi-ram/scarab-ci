@@ -24,7 +24,10 @@ struct State {
 impl State {
     fn name_taken(&self, scope: &PolicyScope, name: &str, except: Option<&str>) -> bool {
         self.policies.values().any(|p| {
-            !p.deleted && &p.scope == scope && p.name == name && Some(p.id.as_str()) != except
+            !p.deleted
+                && p.scope.same_project_as(scope)
+                && p.name == name
+                && Some(p.id.as_str()) != except
         })
     }
 }
@@ -61,7 +64,10 @@ impl InMemoryPolicies {
             Some((b, s)) => (b.clone(), s.map(str::to_string)),
             None => (current.body.clone(), current.source.clone()),
         };
-        if !deleted && st.name_taken(&current.scope, &body.name, Some(id)) {
+        if !deleted
+            && body.name != current.name
+            && st.name_taken(&current.scope, &body.name, Some(id))
+        {
             return Err(PolicyStoreError::NameTaken(body.name.clone()));
         }
         let version = current.version + 1;
@@ -168,16 +174,7 @@ impl PolicyStore for InMemoryPolicies {
             .policies
             .values()
             .filter(|p| {
-                !p.deleted
-                    && p.scope.org() == scope.org()
-                    && match (p.scope.project(), scope.project()) {
-                        (None, None) => true,
-                        (Some(own), Some(asked)) => {
-                            scarab_forge::project_name_key(own)
-                                == scarab_forge::project_name_key(asked)
-                        }
-                        _ => false,
-                    }
+                !p.deleted && p.scope.same_project_as(scope)
             })
             .cloned()
             .collect();

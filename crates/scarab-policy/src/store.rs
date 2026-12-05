@@ -57,6 +57,21 @@ impl PolicyScope {
             PolicyScope::Project { .. } => Level::Project,
         }
     }
+
+    /// Whether `other` is this scope with a Project's name compared as
+    /// Scarab compares Project names ([`scarab_forge::project_name_key`],
+    /// flow audit B16): `web-api` and `Web-API` are one Project, so their
+    /// Policies are one Project's.
+    pub fn same_project_as(&self, other: &PolicyScope) -> bool {
+        self.org() == other.org()
+            && match (self.project(), other.project()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    scarab_forge::project_name_key(a) == scarab_forge::project_name_key(b)
+                }
+                _ => false,
+            }
+    }
 }
 
 /// A Policy as stored: its current version.
@@ -256,12 +271,15 @@ pub enum PolicyStoreError {
 #[async_trait]
 pub trait PolicyStore: Send + Sync {
     /// Creates a Policy at version 1. [`PolicyStoreError::NameTaken`] when a
-    /// live Policy in the scope has `body.name`.
+    /// live Policy in the scope has `body.name`, a Project's name matched
+    /// ignoring ASCII case ([`PolicyScope::same_project_as`]): two
+    /// spellings of one Project hold one set of names.
     async fn create(&self, new: &NewPolicy) -> Result<StoredPolicy, PolicyStoreError>;
 
     /// Replaces a live Policy's body and source, if its version is
     /// `expected_version`. `source` is the YAML `body` was parsed from, or
-    /// `None` for JSON (which drops any stored source).
+    /// `None` for JSON (which drops any stored source). A rename is
+    /// [`PolicyStoreError::NameTaken`] as a create is.
     async fn update(
         &self,
         id: &str,

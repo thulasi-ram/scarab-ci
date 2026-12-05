@@ -7,7 +7,12 @@
 //! - **Project typed settings** (`/v1/orgs/{org}/projects/{project}/policies`)
 //!   take a typed setting only (§7): a CEL body is a 400. Read on the
 //!   Project to read them, Administer on the Project to write; an org admin
-//!   passes both.
+//!   passes both. The Project in the path is looked up in the org's
+//!   Projects ignoring ASCII case, as enforcement matches it (flow audit
+//!   B16): every route authorizes, reads and writes at the Project as the
+//!   registry spells it, and answers a Policy stored under another spelling
+//!   under that one. A create for a name no Project of the org has is a
+//!   409.
 //! - Every body is compiled before it is saved, for its level: a Policy whose
 //!   checkpoint the engine does not consult yet is refused there (400).
 //!
@@ -388,16 +393,112 @@ fn org_scope(org: &str) -> PolicyScope {
     }
 }
 
-fn project_scope(org: &str, project: &str) -> PolicyScope {
-    PolicyScope::Project {
-        org: org.to_string(),
-        project: project.to_string(),
+/// Where a Policy route reads and writes: its scope, and how the Project
+/// in its path was found.
+///
+/// A Project's Policies are enforced and listed by its name ignoring ASCII
+/// case (flow audit B16), so a Project route looks the typed name up in
+/// the org's Projects first, and reads, writes and authorizes at the
+/// Project as the registry spells it: a role on `payments` does not reach
+/// the Policies of `Payments`, and the admin of `Payments` reaches each of
+/// its Policies whatever spelling it was stored under.
+struct At {
+    scope: PolicyScope,
+    project: ProjectFound,
+}
+
+enum ProjectFound {
+    /// The org's own Policies.
+    OrgLevel,
+    /// The registry has the Project; `scope` spells it as stored there.
+    Named,
+    /// No Project of the org has the name: reads and deletes use the name
+    /// as typed and compare it exactly, so a Policy left behind by a
+    /// removed Project can still be read and removed; a create is 409.
+    NoSuchProject,
+    /// No forge registry is wired: the name as typed, compared exactly.
+    Unchecked,
+}
+
+impl At {
+    fn org(org: &str) -> Self {
+        At {
+            scope: org_scope(org),
+            project: ProjectFound::OrgLevel,
+        }
+    }
+
+    /// The Project route for `typed` in `org`, looked up as above.
+    async fn project(st: &AppState, org: &str, typed: &str) -> Result<Self, ApiError> {
+        let (project, found) = match project_named(st, org, typed).await? {
+            Some(Some(stored)) => (stored, ProjectFound::Named),
+            Some(None) => (typed.to_string(), ProjectFound::NoSuchProject),
+            None => (typed.to_string(), ProjectFound::Unchecked),
+        };
+        Ok(At {
+            scope: PolicyScope::Project {
+                org: org.to_string(),
+                project,
+            },
+            project: found,
+        })
+    }
+
+    /// The RBAC scope its Policies are read and written at.
+    fn rbac(&self) -> scarab_identity::Scope {
+        rbac_scope(self.scope.org(), self.scope.project())
+    }
+
+    /// Whether `p` is one of its Policies.
+    fn holds(&self, p: &StoredPolicy) -> bool {
+        match self.project {
+            ProjectFound::Named => p.scope.same_project_as(&self.scope),
+            _ => p.scope == self.scope,
+        }
+    }
+
+    /// `p` as a route here answers it: a Policy stored under another
+    /// spelling of the Project is shown under the Project's own.
+    fn shown(&self, p: StoredPolicy) -> PolicyDto {
+        let mut dto = PolicyDto::from(p);
+        if matches!(self.project, ProjectFound::Named) {
+            dto.project = self.scope.project().map(str::to_string);
+        }
+        dto
+    }
+
+    /// 409 for a create at a name no Project of the org has: it would be
+    /// stored and listed, and no Run would ever read it. Asked after the
+    /// caller is authorized, so one with no role learns nothing about
+    /// which Projects exist.
+    fn refuse_no_project(&self) -> Result<(), ApiError> {
+        match (&self.project, self.scope.project()) {
+            (ProjectFound::NoSuchProject, Some(typed)) => Err(ApiError::Conflict(format!(
+                "`{}` has no project `{typed}`; enable its repository on the org's \
+                 Repositories page first, or check the name",
+                self.scope.org()
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 
-/// The RBAC scope a Policy at `scope` is read and written at.
-fn rbac_scope_of(scope: &PolicyScope) -> scarab_identity::Scope {
-    rbac_scope(scope.org(), scope.project())
+/// The Project of `org` that `typed` names, as the forge registry stores
+/// it, matched by [`scarab_forge::project_name_key`]: `Some(None)` when the
+/// org has no such Project, `None` when no registry is wired.
+async fn project_named(
+    st: &AppState,
+    org: &str,
+    typed: &str,
+) -> Result<Option<Option<String>>, ApiError> {
+    let Some(connections) = st.connections.as_deref() else {
+        return Ok(None);
+    };
+    connections
+        .project_named(org, typed)
+        .await
+        .map(Some)
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
 }
 
 /// Runs CEL checking or evaluation off the async workers: both run on the
@@ -505,18 +606,14 @@ fn create_loosenings(policy: &Policy) -> Result<&'static str, Vec<String>> {
     }
 }
 
-/// The Policy `id` at exactly `scope`; 404 for another scope's.
-async fn stored_at(
-    store: &dyn PolicyStore,
-    scope: &PolicyScope,
-    id: &str,
-) -> Result<StoredPolicy, ApiError> {
+/// The Policy `id` held at `at`; 404 for another scope's.
+async fn stored_at(store: &dyn PolicyStore, at: &At, id: &str) -> Result<StoredPolicy, ApiError> {
     let p = store
         .get(id)
         .await
         .map_err(store_api_error)?
         .ok_or(ApiError::NotFound)?;
-    if &p.scope != scope {
+    if !at.holds(&p) {
         return Err(ApiError::NotFound);
     }
     Ok(p)
@@ -526,11 +623,11 @@ async fn stored_at(
 /// against.
 async fn live_at_version(
     store: &dyn PolicyStore,
-    scope: &PolicyScope,
+    at: &At,
     id: &str,
     expected_version: u64,
 ) -> Result<StoredPolicy, ApiError> {
-    let p = stored_at(store, scope, id).await?;
+    let p = stored_at(store, at, id).await?;
     if p.deleted {
         return Err(ApiError::NotFound);
     }
@@ -608,37 +705,37 @@ async fn judge(
 async fn list_at(
     st: &AppState,
     headers: &HeaderMap,
-    scope: PolicyScope,
+    at: At,
 ) -> Result<Json<Vec<PolicyDto>>, ApiError> {
-    authorize_scoped(st, headers, Action::Read, Some(&rbac_scope_of(&scope))).await?;
-    let list = store(st)?.list(&scope).await.map_err(store_api_error)?;
-    Ok(Json(list.into_iter().map(Into::into).collect()))
+    authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
+    let list = store(st)?.list(&at.scope).await.map_err(store_api_error)?;
+    Ok(Json(
+        list.into_iter()
+            .filter(|p| at.holds(p))
+            .map(|p| at.shown(p))
+            .collect(),
+    ))
 }
 
 async fn create_at(
     st: &AppState,
     guard: &GuardCtx,
     headers: &HeaderMap,
-    scope: PolicyScope,
+    at: At,
     body: CreatePolicyRequest,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
-    let principal = authorize_scoped(
-        st,
-        headers,
-        Action::Administer,
-        Some(&rbac_scope_of(&scope)),
-    )
-    .await?;
+    let principal = authorize_scoped(st, headers, Action::Administer, Some(&at.rbac())).await?;
+    at.refuse_no_project()?;
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
-    let Authored { policy, source } = authored(body.policy, body.yaml, scope.level()).await?;
+    let Authored { policy, source } = authored(body.policy, body.yaml, at.scope.level()).await?;
     if source.is_some() {
         // The catalog reads the name from `policy.name`, which a YAML body
         // does not have.
         guard.name_target(&policy.name);
     }
     // A soft cap: two creates racing at the limit can both pass.
-    let live = store.list(&scope).await.map_err(store_api_error)?.len();
+    let live = store.list(&at.scope).await.map_err(store_api_error)?.len();
     if live >= MAX_POLICIES_PER_SCOPE {
         return Err(ApiError::Conflict(format!(
             "this scope already has {live} Policies, the most it may hold \
@@ -646,12 +743,12 @@ async fn create_at(
         )));
     }
     judge(guard, create_loosenings(&policy)).await?;
-    crate::base::orgs::note_org(st.connections.as_deref(), scope.org()).await?;
+    crate::base::orgs::note_org(st.connections.as_deref(), at.scope.org()).await?;
     let now = st.clock.now().await.0;
     let stored = store
         .create(&NewPolicy {
             id: uuid::Uuid::now_v7().to_string(),
-            scope,
+            scope: at.scope.clone(),
             body: policy,
             source,
             author: principal.subject,
@@ -661,28 +758,28 @@ async fn create_at(
         })
         .await
         .map_err(store_api_error)?;
-    Ok((StatusCode::CREATED, Json(stored.into())))
+    Ok((StatusCode::CREATED, Json(at.shown(stored))))
 }
 
 async fn get_at(
     st: &AppState,
     headers: &HeaderMap,
-    scope: PolicyScope,
+    at: At,
     id: &str,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    authorize_scoped(st, headers, Action::Read, Some(&rbac_scope_of(&scope))).await?;
-    Ok(Json(stored_at(store(st)?, &scope, id).await?.into()))
+    authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
+    Ok(Json(at.shown(stored_at(store(st)?, &at, id).await?)))
 }
 
 async fn versions_at(
     st: &AppState,
     headers: &HeaderMap,
-    scope: PolicyScope,
+    at: At,
     id: &str,
 ) -> Result<Json<Vec<PolicyVersionDto>>, ApiError> {
-    authorize_scoped(st, headers, Action::Read, Some(&rbac_scope_of(&scope))).await?;
+    authorize_scoped(st, headers, Action::Read, Some(&at.rbac())).await?;
     let store = store(st)?;
-    stored_at(store, &scope, id).await?;
+    stored_at(store, &at, id).await?;
     let versions = store.versions(id).await.map_err(store_api_error)?;
     let dtos: Vec<PolicyVersionDto> = versions.into_iter().map(Into::into).collect();
     Ok(Json(
@@ -703,24 +800,18 @@ async fn update_at(
     st: &AppState,
     guard: &GuardCtx,
     headers: &HeaderMap,
-    scope: PolicyScope,
+    at: At,
     id: &str,
     body: UpdatePolicyRequest,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    let principal = authorize_scoped(
-        st,
-        headers,
-        Action::Administer,
-        Some(&rbac_scope_of(&scope)),
-    )
-    .await?;
+    let principal = authorize_scoped(st, headers, Action::Administer, Some(&at.rbac())).await?;
     let store = store(st)?;
     let reason = reason_of(body.reason)?;
-    let stored = live_at_version(store, &scope, id, body.expected_version).await?;
+    let stored = live_at_version(store, &at, id, body.expected_version).await?;
     // The catalog names the Policy by its id; the step-up and
     // `op.completed` name it by its name too (`acme/<id>/no-forks`).
     guard.name_target(&stored.name);
-    let Authored { policy, source } = authored(body.policy, body.yaml, scope.level()).await?;
+    let Authored { policy, source } = authored(body.policy, body.yaml, at.scope.level()).await?;
     if stored.body == policy && stored.source == source {
         return Err(ApiError::Conflict(
             "nothing changed: the Policy and its YAML are the stored ones".into(),
@@ -743,27 +834,21 @@ async fn update_at(
         )
         .await
         .map_err(store_api_error)?;
-    Ok(Json(saved.into()))
+    Ok(Json(at.shown(saved)))
 }
 
 async fn delete_at(
     st: &AppState,
     guard: &GuardCtx,
     headers: &HeaderMap,
-    scope: PolicyScope,
+    at: At,
     id: &str,
     q: DeletePolicyQuery,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    let principal = authorize_scoped(
-        st,
-        headers,
-        Action::Administer,
-        Some(&rbac_scope_of(&scope)),
-    )
-    .await?;
+    let principal = authorize_scoped(st, headers, Action::Administer, Some(&at.rbac())).await?;
     let store = store(st)?;
     let reason = reason_of(q.reason)?;
-    let stored = live_at_version(store, &scope, id, q.expected_version).await?;
+    let stored = live_at_version(store, &at, id, q.expected_version).await?;
     guard.name_target(&stored.name);
     // ADR-0075 §10: deleting an enforced Policy loosens; an audit-mode one
     // enforces nothing.
@@ -790,7 +875,7 @@ async fn delete_at(
         )
         .await
         .map_err(store_api_error)?;
-    Ok(Json(deleted.into()))
+    Ok(Json(at.shown(deleted)))
 }
 
 // ---------------------------------------------------------------------------
@@ -814,7 +899,7 @@ pub(crate) async fn list_org_policies(
     headers: HeaderMap,
     Path(org): Path<String>,
 ) -> Result<Json<Vec<PolicyDto>>, ApiError> {
-    list_at(&st, &headers, org_scope(&org)).await
+    list_at(&st, &headers, At::org(&org)).await
 }
 
 /// Add an org Policy: CEL rules or a typed setting, as JSON or YAML,
@@ -842,7 +927,7 @@ pub(crate) async fn create_org_policy(
     Path(org): Path<String>,
     Json(body): Json<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
-    create_at(&st, &guard, &headers, org_scope(&org), body).await
+    create_at(&st, &guard, &headers, At::org(&org), body).await
 }
 
 /// One org Policy, deleted or not.
@@ -865,7 +950,7 @@ pub(crate) async fn get_org_policy(
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    get_at(&st, &headers, org_scope(&org), &id).await
+    get_at(&st, &headers, At::org(&org), &id).await
 }
 
 /// Replace an org Policy, from JSON or YAML. A step-up is needed unless the
@@ -896,7 +981,7 @@ pub(crate) async fn update_org_policy(
     Path((org, id)): Path<(String, String)>,
     Json(body): Json<UpdatePolicyRequest>,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    update_at(&st, &guard, &headers, org_scope(&org), &id, body).await
+    update_at(&st, &guard, &headers, At::org(&org), &id, body).await
 }
 
 /// Delete an org Policy (its history stays). A step-up is needed unless the
@@ -925,7 +1010,7 @@ pub(crate) async fn delete_org_policy(
     Path((org, id)): Path<(String, String)>,
     Query(q): Query<DeletePolicyQuery>,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    delete_at(&st, &guard, &headers, org_scope(&org), &id, q).await
+    delete_at(&st, &guard, &headers, At::org(&org), &id, q).await
 }
 
 /// Every version of an org Policy, oldest first.
@@ -948,7 +1033,7 @@ pub(crate) async fn list_org_policy_versions(
     headers: HeaderMap,
     Path((org, id)): Path<(String, String)>,
 ) -> Result<Json<Vec<PolicyVersionDto>>, ApiError> {
-    versions_at(&st, &headers, org_scope(&org), &id).await
+    versions_at(&st, &headers, At::org(&org), &id).await
 }
 
 // ---------------------------------------------------------------------------
@@ -975,7 +1060,7 @@ pub(crate) async fn list_project_policies(
     headers: HeaderMap,
     Path((org, project)): Path<(String, String)>,
 ) -> Result<Json<Vec<PolicyDto>>, ApiError> {
-    list_at(&st, &headers, project_scope(&org, &project)).await
+    list_at(&st, &headers, At::project(&st, &org, &project).await?).await
 }
 
 /// Add a Project typed setting, as JSON or YAML. Project admins write typed
@@ -996,7 +1081,7 @@ pub(crate) async fn list_project_policies(
         (status = 400, description = "not exactly one of `policy` and `yaml`, the YAML is refused, not a typed setting, or it does not compile, or `reason` is over 2,000 bytes or holds NUL"),
         (status = 403, description = "not a Project admin"),
         (status = 404, description = "policies not configured"),
-        (status = 409, description = "a live Policy here has that name, or the scope holds its 256 Policies")
+        (status = 409, description = "the org has no such project, a live Policy of the Project (under any spelling of its name) has that name, or the scope holds its 256 Policies")
     )
 )]
 pub(crate) async fn create_project_policy(
@@ -1006,7 +1091,7 @@ pub(crate) async fn create_project_policy(
     Path((org, project)): Path<(String, String)>,
     Json(body): Json<CreatePolicyRequest>,
 ) -> Result<(StatusCode, Json<PolicyDto>), ApiError> {
-    create_at(&st, &guard, &headers, project_scope(&org, &project), body).await
+    create_at(&st, &guard, &headers, At::project(&st, &org, &project).await?, body).await
 }
 
 /// One Project typed setting, deleted or not.
@@ -1030,7 +1115,7 @@ pub(crate) async fn get_project_policy(
     headers: HeaderMap,
     Path((org, project, id)): Path<(String, String, String)>,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    get_at(&st, &headers, project_scope(&org, &project), &id).await
+    get_at(&st, &headers, At::project(&st, &org, &project).await?, &id).await
 }
 
 /// Replace a Project typed setting, from JSON or YAML; step-up and the
@@ -1064,7 +1149,7 @@ pub(crate) async fn update_project_policy(
         &st,
         &guard,
         &headers,
-        project_scope(&org, &project),
+        At::project(&st, &org, &project).await?,
         &id,
         body,
     )
@@ -1097,7 +1182,7 @@ pub(crate) async fn delete_project_policy(
     Path((org, project, id)): Path<(String, String, String)>,
     Query(q): Query<DeletePolicyQuery>,
 ) -> Result<Json<PolicyDto>, ApiError> {
-    delete_at(&st, &guard, &headers, project_scope(&org, &project), &id, q).await
+    delete_at(&st, &guard, &headers, At::project(&st, &org, &project).await?, &id, q).await
 }
 
 /// Every version of a Project typed setting, oldest first.
@@ -1121,7 +1206,7 @@ pub(crate) async fn list_project_policy_versions(
     headers: HeaderMap,
     Path((org, project, id)): Path<(String, String, String)>,
 ) -> Result<Json<Vec<PolicyVersionDto>>, ApiError> {
-    versions_at(&st, &headers, project_scope(&org, &project), &id).await
+    versions_at(&st, &headers, At::project(&st, &org, &project).await?, &id).await
 }
 
 // ---------------------------------------------------------------------------

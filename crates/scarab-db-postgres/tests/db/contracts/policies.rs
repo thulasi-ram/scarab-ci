@@ -50,6 +50,10 @@ contract_test!(decisions_round_trip_and_page, decisions);
 contract_test!(names_order_bytewise_in_both_stores, bytewise_name_order);
 contract_test!(decision_log_filters_and_counts, filters_and_counts);
 contract_test!(yaml_sources_are_kept_per_version, yaml_sources);
+contract_test!(
+    names_are_unique_across_spellings_of_a_project,
+    names_across_spellings
+);
 
 /// A server from before migration 0120 updates a Policy's body and leaves
 /// its stored YAML: that YAML no longer describes the Policy and is not
@@ -300,6 +304,39 @@ async fn unique_names(s: &dyn PolicyStore) {
         names,
         [("p7".into(), "a".into()), ("p6".into(), "b".into())]
     );
+}
+
+/// A Project's Policies are read by its name ignoring ASCII case (flow
+/// audit B16), so one Project holds one set of names whatever spelling a
+/// Policy was stored under: `a` at `web-api` refuses `a` at `Web-API`, by
+/// create and by rename. An edit that keeps the name is not refused by a
+/// row stored under another spelling before this check (two such rows
+/// can exist from before).
+/// Kills: the exact `(org, project, name)` unique index alone.
+async fn names_across_spellings(s: &dyn PolicyStore) {
+    let a = body("a", "run.create", "true");
+    s.create(&new("p1", project("acme", "web-api"), a.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.create(&new("p2", project("acme", "Web-API"), a.clone()))
+            .await,
+        Err(PolicyStoreError::NameTaken("a".into()))
+    );
+    let b = body("b", "run.create", "true");
+    s.create(&new("p3", project("acme", "WEB-api"), b.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.update("p3", 1, &a, None, &change(2_000, None)).await,
+        Err(PolicyStoreError::NameTaken("a".into()))
+    );
+    // Keeping its own name, an edit passes.
+    let mut a2 = a.clone();
+    a2.mode = Mode::Audit;
+    s.update("p1", 1, &a2, None, &change(3_000, None))
+        .await
+        .unwrap();
 }
 
 /// Both stores order names by their bytes, not by a database collation
