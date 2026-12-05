@@ -179,7 +179,9 @@ scarab:
   #
   # Each `repos:` entry binds `owner/name` as a Project (ADR-0046) — the
   # declarative repo-onboarding path, and the only way Forgejo repos become
-  # Projects without clicking through the UI.
+  # Projects without clicking through the UI. The server registers each
+  # Forgejo repo's webhook at startup, on the connection's own endpoint and
+  # secret, so the token needs permission to manage the repo's hooks.
   #
   # A connection serves one org: `org:`, or the one owner of its `repos:`.
   # Every repo must be owned by that org; a repo of another owner, repos of
@@ -484,10 +486,14 @@ secrets:
   # scarab_secrets_rows_under_nonactive_key gauge reaching 0, then drop <old>.
   masterKeys: ""
   # HMAC secrets for webhook verification / gate + results token minting.
-  # Each forge binds its own secret (ADR-0046): githubWebhookSecret renders
-  # SCARAB_GITHUB_WEBHOOK_SECRET (/webhooks/github) and forgejoWebhookSecret
-  # renders SCARAB_FORGEJO_WEBHOOK_SECRET (/webhooks/forgejo). Set only the ones
-  # whose adapter you actually deliver to.
+  # githubWebhookSecret renders SCARAB_GITHUB_WEBHOOK_SECRET (/webhooks/github).
+  # forgejoWebhookSecret renders SCARAB_FORGEJO_WEBHOOK_SECRET, the shared
+  # secret of the old /webhooks/forgejo endpoint. It is needed only while
+  # older Forgejo hooks move: each Forgejo connection now has a secret of
+  # its own, made by the server, and its hooks post to
+  # /webhooks/forgejo/<connection id>. The server moves the old hooks at
+  # startup; once every repository's hook has moved, the old endpoint takes
+  # nothing and this can be left empty. A new install leaves it empty.
   githubWebhookSecret: ""
   forgejoWebhookSecret: ""
   gateTokenSecret: ""

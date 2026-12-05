@@ -81,7 +81,7 @@ but none of them has carried production load.
 - **Tested against a *fake* forge.** The forge-native flow end-to-end: signed webhook →
   in-repo `.scarab` config → run → commit statuses posted back → OAuth-gated reads.
 - **Implemented, and run against real forges by hand.** Two forge adapters, GitHub
-  (`/webhooks/github`) and Forgejo (`/webhooks/forgejo`), each with HMAC webhook ingest and
+  (`/webhooks/github`) and Forgejo (`/webhooks/forgejo/<connection id>`), each with HMAC webhook ingest and
   commit-status posting over real HTTP. `just test e2e` drives a real Forgejo, running in the kind
   cluster, through add-connection → bind → hook → signed push → Run. It doesn't check status
   posting. CI runs it only on PRs labelled `ci:full` and weekly. The [live demo](#live-demo)

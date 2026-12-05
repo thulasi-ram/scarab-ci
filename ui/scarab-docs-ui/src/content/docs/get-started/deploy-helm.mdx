@@ -152,8 +152,8 @@ with a few counts for the org above it: enabled repositories, runs in the last 2
 runs in the last 24 hours, and runs waiting on a gate. An org admin sees:
 
 - **Enable**, which binds the repository through the connection that reaches it
-  (`POST /v1/connections/{id}/repos`). For Forgejo it also registers the repository's webhook.
-  Pushes start runs from then on.
+  (`POST /v1/connections/{id}/repos`). For Forgejo it also registers the repository's webhook
+  (see [Forgejo webhooks](#forgejo-webhooks)). Pushes start runs from then on.
 - **Disable**, which unbinds it (`DELETE /v1/connections/{id}/repos/{owner}/{name}`) after you
   type `<org>/<repository>` to confirm. Pushes stop starting runs. Only the binding is deleted: the
   repository's Environment overlays, privilege grants, secrets and role bindings stay, and apply
@@ -229,9 +229,47 @@ When every repository has moved, remove the old connection. Removing a connectio
 holds a repository of another org is refused (409, naming it): that org re-syncs or adds it on
 its own connection first.
 
+### Forgejo webhooks
+
+Each Forgejo connection has a webhook secret of its own. Scarab makes it when the connection is
+created, keeps it in the secret store beside the connection's token, never returns it from the
+API, and deletes it with the connection. The hook Scarab registers on a repository posts to
+`/webhooks/forgejo/<connection id>`, signed with that secret, and that endpoint takes a delivery
+only for a repository enabled through that connection. A delivery that names a repository of
+another connection is answered `200 {"ignored": "repository not enabled"}` and logged as a
+warning with its delivery id. An unknown connection id and a wrong signature are both answered
+401.
+
+**Register webhook** on a repository's Settings tab, and a **Re-sync** of its connection,
+register the hook again with the connection's secret. Scarab deletes the repository's older
+Scarab hooks once the new one is made.
+
+A connection declared in `scarab.connections` cannot be changed from the UI, and nobody can
+read its secret, so the server registers the hook of each repository in its `repos:` at startup.
+Its token needs permission to manage the repository's hooks.
+
+#### Hooks from before each connection had its own secret
+
+Before, every Forgejo hook posted to `/webhooks/forgejo`, signed with the one server-wide
+`SCARAB_FORGEJO_WEBHOOK_SECRET` (`secrets.forgejoWebhookSecret`). At startup, one server replica
+moves each such hook: it registers the hook on the connection's own endpoint and deletes the old
+one, and logs each step with the connection id. Until a repository's hook has moved,
+`/webhooks/forgejo` still takes that repository's deliveries with the old secret; once it has
+moved, it refuses them. With the old secret unset, `/webhooks/forgejo` refuses every delivery.
+
+If the server cannot reach a Forgejo at startup, that connection's hooks stay on
+`/webhooks/forgejo` and keep working, a warning names the connection, and the move is tried
+again at the next start, at a re-sync of the connection, and by **Register webhook**. Once every
+hook has moved, the old secret is no longer needed.
+
+A repository an older server enabled while the new one was rolling out keeps a hook on
+`/webhooks/forgejo` that the new server refuses: press **Register webhook** on it once the
+rollout is done.
+
 ### Webhook deliveries
 
-The forge posts each event to `/webhooks/github` or `/webhooks/forgejo`. Scarab keeps the
+The forge posts each event to `/webhooks/github` or to a Forgejo connection's
+`/webhooks/forgejo/<connection id>`. Scarab keeps the
 delivery's id (`X-GitHub-Delivery`, `X-Forgejo-Delivery` or `X-Gitea-Delivery`) and, for each
 Pipeline file, what that delivery decided: a Run, a refusal, not run, or no match. A redelivery
 with the same id decides only the files no earlier try decided, so it creates the Runs the
@@ -242,7 +280,7 @@ delivery is missing and no Run twice. The forge's delivery log shows the answer:
 | 202 | Runs were created; the body lists their ids. `earlier` lists what an earlier try of the same delivery decided | Nothing |
 | 200 | Nothing started: `{"ignored": "<reason>"}` (for example `no matching pipeline`, or `duplicate delivery` when every Pipeline is already decided), or `refused` lists the Pipelines that were refused | Nothing |
 | 400 | A Pipeline file does not compile (the text says why; its check is posted as failed), the body is not an event Scarab reads, or the delivery has no id header (with forge connections configured) | Fix the Pipeline and push again; a hand-made request needs the forge's delivery id header |
-| 401 | The signature does not match the webhook secret | Check the secret on both sides |
+| 401 | The signature does not match the webhook secret, or (Forgejo) the URL names no Forgejo connection | GitHub: check the secret on both sides. Forgejo: press **Register webhook** on the repository |
 | 409 | Another try of this delivery is running, on this server replica or another, or a Run of it is still being created. The lease of a try lasts 10 minutes | Redeliver it later |
 | 502 | The forge could not be read (three tries, 0.5 and 2 seconds apart), or a Pipeline was left undecided: its file could not be read, or its Run could not be created. The body lists `run_ids`, `refused`, `earlier` and `undecided` | Redeliver it from the forge's webhook page |
 | 503 | 64 deliveries were already running and none ended within 10 seconds. Nothing was recorded | Redeliver it later |
@@ -330,7 +368,17 @@ org is renamed and someone creates a new org under the old name, that org's memb
 while the connection names the old login. A connection to a user account lists its owner only when it has
 recorded the account's id. The row of someone with no role says when the forge last confirmed the
 membership ("last checked 3d ago"); a sign-in the forge did not answer for leaves that time as it
-was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing. **Grant role**, at the right of the list's header,
+was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing.
+
+When a GitHub host has more than 5 org connections, sign-in no longer asks about each org.
+Instead, every 6 hours one server replica lists each org's members with the org's installation
+token (`GET /orgs/{org}/members`, the same **Members: read** permission) and replaces the org's
+rows from the list, so someone who left drops off without signing in again. Someone with no row
+yet for any of that host's orgs is still checked at sign-in, so a new member is listed at once. An
+org whose list fails on any page, or that GitHub rate-limits, keeps its rows until the next
+listing.
+
+**Grant role**, at the right of the list's header,
 grants an org role to anyone in a dialog. **Manage** on a row opens the person's page
 (`/orgs/<org>/settings/members/<subject>/manage`), where you change or revoke their org role
 (revoking asks you to type the subject) and see their repository roles, each linking to that
