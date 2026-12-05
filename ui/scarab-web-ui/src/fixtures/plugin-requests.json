@@ -131,7 +131,7 @@
       "body": {
         "base_url": "https://argo.example/applications"
       },
-      "step_up": false,
+      "step_up": true,
       "status": 200
     },
     {

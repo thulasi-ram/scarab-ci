@@ -9,8 +9,9 @@
 //! sends everyone who clicks the plugin's link somewhere else, and the
 //! viewer cannot tell. A clear, and an upgrade that drops the slot, keep its
 //! last base URL ([`LinkSlotState::Cleared`]), so clearing and setting again
-//! is a change too. Setting a slot that was never set, setting it to the
-//! base URL it has or had last, and clearing it need none. Administer on the
+//! is a change too, and so is the first base URL set on a slot that was
+//! never set. Setting a slot to the base URL it has or had last, and
+//! clearing it, need none. Administer on the
 //! Org, as for the installation's other settings. Every bind and clear is
 //! logged at WARN with the base URL, as connection binds are.
 
@@ -190,9 +191,10 @@ pub(crate) async fn list_plugin_links(
 /// views a Run with the plugin's page can then open links under it.
 /// Administer on the Org.
 ///
-/// Setting a slot that was never set, or to the base URL it has or had last
-/// (compared as normalized), needs no step-up; any other base URL needs one
-/// of its own (action). Saving the base URL a slot has writes nothing. The
+/// Setting a slot to the base URL it has or had last (compared as
+/// normalized) needs no step-up; any other base URL, the first one set on a
+/// slot included, needs one of its own (action). Saving the base URL a slot
+/// has writes nothing. The
 /// write lands only over the slot as this request read it, so a slot set,
 /// changed or cleared between the server's check and its write is 409.
 #[utoipa::path(
@@ -250,8 +252,10 @@ pub(crate) async fn put_plugin_link(
         LinkSlotState::Cleared { .. } if same => {
             guard.exempt("sets a cleared link slot to its last base URL")
         }
-        LinkSlotState::NeverSet => guard.exempt("sets a link slot that was never set"),
-        LinkSlotState::Set(_) | LinkSlotState::Cleared { .. } => {
+        // A slot never set asks too (flow audit C19): its first base URL
+        // is where every viewer who clicks the link goes, as much as a
+        // later one is.
+        LinkSlotState::NeverSet | LinkSlotState::Set(_) | LinkSlotState::Cleared { .. } => {
             guard.require(change_lines(&base_url, &state)).await?
         }
     }

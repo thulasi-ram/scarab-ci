@@ -64,9 +64,8 @@ map from slot name to what the link opens:
 
 `links` needs `contribute_ui`, and a manifest has at most 8 slots. The install review lists each
 slot with its description. An upgrade that adds a slot is a wider upgrade, and asks for a
-passkey: the first base URL set on a slot that was never set needs none, so the slot is asked
-about when it arrives. Removing a slot, or changing its description or prefill, is not wider. An
-upgrade that removes a slot clears its base URL.
+passkey. Removing a slot, or changing its description or prefill, is not wider. An upgrade that
+removes a slot clears its base URL.
 
 An org admin sets each slot on the plugin's page under Settings > Plugins > Links, or with
 `PUT /v1/orgs/{org}/plugins/{name}/links/{slot}` and `{"base_url": "https://argocd.example.com"}`.
@@ -79,10 +78,10 @@ next mint their frame session.
 A slot that was cleared, or that an upgrade dropped, keeps its last base URL until the plugin is
 uninstalled; the Links section shows it, and the form starts from it. Setting a base URL other
 than the one a slot has, or had last, asks the admin to confirm with a passkey, each time, because
-everyone who clicks your page's link would then go to the new address; an open confirmation for
-another action does not count. Setting a slot that was never set, saving the base URL it has or had
-last, and clearing a slot need no passkey: the link opens in the viewer's browser, and your plugin
-never calls it. Both URLs are compared in the form they are stored in, so a trailing `/`, the case
+everyone who clicks your page's link would then go to that address; an open confirmation for
+another action does not count. That includes the first base URL set on a slot that was never set.
+Saving the base URL a slot has or had last, and clearing a slot, need no passkey: the link opens
+in the viewer's browser, and your plugin never calls it. Both URLs are compared in the form they are stored in, so a trailing `/`, the case
 of the scheme or host, a default port, an internationalized host in Unicode or in punycode, or
 surrounding spaces do not count as a change. If someone else sets, changes or clears the slot
 between the server's check and its write, the save is refused with 409 and nothing is saved; the
@@ -92,7 +91,9 @@ manifest no longer declares.
 Servers before 0.13.1 set any slot with no passkey and keep no last base URL. During a rolling
 upgrade to 0.13.1, an older replica can still set or clear a slot that way, and a slot it set and
 then cleared can count as never set, or as cleared from the base URL it had before. Finish the
-rollout before you rely on the passkey, and check the link slots changed during it.
+rollout before you rely on the passkey, and check the link slots changed during it. Servers up
+to 0.13.2 also set a slot that was never set with no passkey, and an older replica still does
+during a rolling upgrade.
 
 ## Where it shows
 

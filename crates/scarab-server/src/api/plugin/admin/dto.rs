@@ -553,8 +553,7 @@ pub struct ManifestDiffDto {
     /// UI contributions by point (`step_panel`), each compared whole; one
     /// whose page or height changed is both removed and added.
     pub ui: ManifestDiffGroupDto,
-    /// Link slot names. An added slot asks for a step-up: the first base
-    /// URL set on a slot that was never set needs no passkey. A removed
+    /// Link slot names. An added slot asks for a step-up. A removed
     /// slot's binding is deleted when the upgrade applies, and its last base
     /// URL is kept.
     pub links: ManifestDiffGroupDto,

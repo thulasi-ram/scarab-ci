@@ -22,9 +22,9 @@
 // not set. A slot can name a connection whose base URL fills the form; it
 // is bound only when an admin saves it. A cleared slot keeps its last base
 // URL, and its form starts from it. Setting a base URL other than the one a
-// slot has, or had last, asks for a passkey every time; setting a slot never
-// set, saving the same URL again, or clearing one does not. A save that
-// someone else's change beat (409) reads the list again.
+// slot has, or had last, asks for a passkey every time, and so does setting
+// a slot never set; saving the same URL again, or clearing one, does not. A
+// save that someone else's change beat (409) reads the list again.
 //
 // "Broker journal" lists the requests the plugin sent to the broker in the
 // last 14 days, newest first: what was forwarded, what was refused and why.
@@ -1142,11 +1142,12 @@ function LinkRow(props: {
                 </Show>
                 Everyone who can view a Run of this org can see this address, and the plugin's page can
                 open links under it.
-                <Show when={l().binding || l().last_base_url}>
-                  {" "}
-                  {l().binding ? "Changing it" : "Setting a URL other than the last one"} asks you to confirm with
-                  your passkey, each time.
-                </Show>
+                {" "}
+                {l().binding
+                  ? "Changing it asks you to confirm with your passkey, each time."
+                  : l().last_base_url
+                    ? "Setting a URL other than the last one asks you to confirm with your passkey, each time."
+                    : "Setting it asks you to confirm with your passkey."}
               </>
             }
           >

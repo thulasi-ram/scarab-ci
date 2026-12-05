@@ -1079,8 +1079,8 @@ pub static PLUGIN_STORAGE_PUT: Op = op(
 );
 
 // A plugin link slot's base URL: what the plugin's page may ask the Run page
-// to open, for everyone who views a Run. Re-aiming a slot that is or was set
-// sends every viewer who clicks the plugin's link somewhere else. Each
+// to open, for everyone who views a Run. Setting it, the first time
+// included, sends every viewer who clicks the plugin's link there. Each
 // change asks for its own confirmation, as a plugin connection's
 // destination does.
 pub static PLUGIN_LINK_PUT: Op = op(
@@ -1089,8 +1089,8 @@ pub static PLUGIN_LINK_PUT: Op = op(
     Class::Conditional {
         mode: A,
         rule: "sets a base URL other than the one the slot has, or had last (a clear, or an \
-               upgrade that dropped the slot, keeps it); setting a slot that was never set, \
-               or to the base URL it has or had last, is exempt",
+               upgrade that dropped the slot, keeps it), a slot's first base URL included; \
+               setting a slot to the base URL it has or had last is exempt",
     },
     "framed plugin UI (as plugin_connection.put: a link is a destination every viewer \
      follows)",

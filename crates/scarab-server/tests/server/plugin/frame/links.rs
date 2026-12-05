@@ -1,8 +1,8 @@
 //! Link slots over HTTP: an org admin binds a plugin's link slots to base
 //! URLs, a mint hands the page the bound ones, an upgrade that drops a slot
-//! deletes its binding, one that adds a slot needs a step-up, and changing
-//! a slot's base URL from one it has or had needs a step-up. The world and
-//! its fakes are [`super`]'s.
+//! deletes its binding, one that adds a slot needs a step-up, and setting
+//! a slot's base URL to one other than it has or had, the first included,
+//! needs a step-up. The world and its fakes are [`super`]'s.
 
 use super::*;
 
@@ -408,9 +408,7 @@ impl Enforced {
 
 /// With step-up enforced, on the installed image. An upgrade that drops
 /// link slot `docs` and rewords `dashboard` needs no passkey. The upgrade
-/// that adds `docs` back does, as an install does: the first base URL set
-/// on a slot that was never set needs none, so a hijacked session could
-/// otherwise add a slot and bind it with no passkey. Refused, it writes
+/// that adds `docs` back does, as an install does. Refused, it writes
 /// nothing; confirmed, it goes through.
 #[tokio::test]
 async fn an_upgrade_that_adds_a_link_slot_needs_a_passkey() {
@@ -504,8 +502,8 @@ fn linked_installation() -> scarab_plugin::PluginInstallation {
     }
 }
 
-/// With step-up enforced. Setting a slot that was never set needs no
-/// passkey, and nor does saving its base URL again in any spelling that
+/// With step-up enforced. Setting a slot that was never set needs a
+/// passkey (flow audit C19); saving its base URL again in any spelling that
 /// normalizes to it (a trailing `/`, the case of the scheme or host, the
 /// default port, an IDN host in Unicode or punycode); that save writes
 /// nothing. Any other base URL is refused with the always-ask step-up
@@ -520,14 +518,32 @@ async fn changing_a_link_that_is_or_was_set_needs_a_passkey_each_time() {
         return;
     };
 
-    // Never set: no passkey.
+    // Never set: a passkey, for this base URL; refused, nothing is stored.
     let (st, b) = e.put(DASHBOARD, "https://a.example/argo/").await;
-    assert_eq!(st, StatusCode::OK, "{b}");
+    crate::step_up_harness::assert_step_up(st, &b, "action");
+    assert_eq!(e.bound("dashboard").await, None);
+    e.put_confirmed(
+        DASHBOARD,
+        "https://a.example/argo/",
+        &[
+            "base_url = https://a.example/argo",
+            "base_url host = a.example",
+        ],
+    )
+    .await;
     assert_eq!(
         e.bound("dashboard").await.as_deref(),
         Some("https://a.example/argo")
     );
-    let set_at = b["binding"]["updated_at"].clone();
+    let (_, list) =
+        e.h.cookie(
+            "GET",
+            "/v1/orgs/acme/plugins/argocd-prod/links",
+            None,
+            &e.amy,
+        )
+        .await;
+    let set_at = list[0]["binding"]["updated_at"].clone();
 
     // The same base URL, however spelled: no passkey, and nothing written.
     e.h.clock.advance(60_000);
@@ -748,8 +764,12 @@ async fn a_requested_link_change_runs_only_over_the_base_url_its_human_saw() {
     let Some(mut e) = enforced().await else {
         return;
     };
-    let (st, b) = e.put(DASHBOARD, "https://a.example").await;
-    assert_eq!(st, StatusCode::OK, "{b}");
+    e.put_confirmed(
+        DASHBOARD,
+        "https://a.example",
+        &["base_url = https://a.example/", "base_url host = a.example"],
+    )
+    .await;
     let cli =
         e.h.session(
             crate::step_up_harness::owner("amy"),
@@ -847,9 +867,9 @@ async fn a_requested_link_change_runs_only_over_the_base_url_its_human_saw() {
 }
 
 /// A slot set by someone else between the server's check and its write is
-/// answered 409 and nothing is saved. The PUT reads the slot as never set
-/// (no passkey), then waits for the installation's lock, which the test
-/// holds while it sets the slot behind the API's back.
+/// answered 409 and nothing is saved. The PUT (step-up not enforced here)
+/// reads the slot as never set, then waits for the installation's lock,
+/// which the test holds while it sets the slot behind the API's back.
 #[tokio::test]
 async fn a_set_that_loses_a_race_is_409_and_saves_nothing() {
     let Some(w) = world().await else { return };

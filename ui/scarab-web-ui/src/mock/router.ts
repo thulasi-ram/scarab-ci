@@ -648,13 +648,26 @@ export function route(pathname: string, search: string, method: string, body = "
     };
     const base = stored(req.base_url ?? "");
     if (!base) return new Response("base_url must be an http or https URL", { status: 400 });
+    // A save to host `lost-a-race.example` loses a race: another admin set
+    // the slot between the server's read and its write. The slot keeps
+    // their base URL, and the answer is the server's 409. Answered before
+    // the passkey the server would ask first, which the mock cannot take.
+    if (new URL(base).hostname === "lost-a-race.example") {
+      list[i] = pluginLink(slot, "https://argocd.other-admin.example");
+      return new Response(
+        `the \`${slot}\` link of plugin installation \`${found.name}\` was set, changed or cleared ` +
+          "by someone else after this request read it; nothing was saved. Read the links again before you save",
+        { status: 409 },
+      );
+    }
     const bound = list[i]!.binding?.base_url;
     const was = bound ?? list[i]!.last_base_url;
     // As on the server: a base URL other than the one the slot has, or had
     // last before a clear, needs a passkey every time. Answer with the
     // refusal so the step-up dialog can be eyeballed (Cancel returns the 403
-    // to the page). A slot never set, or the same URL, needs none.
-    if (was && stored(was) !== base) {
+    // to the page). A slot's first base URL asks too; the same URL needs
+    // none.
+    if (!was || stored(was) !== base) {
       const lines = (key: string, url: string) => {
         const u = new URL(url);
         return [`${key} = ${u.href}`, `${key} host = ${u.hostname}`];
@@ -668,7 +681,10 @@ export function route(pathname: string, search: string, method: string, body = "
           summary: {
             operation: "Set a plugin link",
             target: `acme/${found.name}/${slot}`,
-            changes: [...lines("base_url", base), ...lines(bound ? "was" : "was (cleared)", was)],
+            changes: [
+              ...lines("base_url", base),
+              ...(was ? lines(bound ? "was" : "was (cleared)", was) : []),
+            ],
           },
           challenge: {
             id: "mock-challenge",
@@ -682,17 +698,6 @@ export function route(pathname: string, search: string, method: string, body = "
           },
         },
         { status: 403 },
-      );
-    }
-    // A save to host `lost-a-race.example` loses a race: another admin set
-    // the slot between the server's read and its write. The slot keeps
-    // their base URL, and the answer is the server's 409.
-    if (new URL(base).hostname === "lost-a-race.example") {
-      list[i] = pluginLink(slot, "https://argocd.other-admin.example");
-      return new Response(
-        `the \`${slot}\` link of plugin installation \`${found.name}\` was set, changed or cleared ` +
-          "by someone else after this request read it; nothing was saved. Read the links again before you save",
-        { status: 409 },
       );
     }
     list[i] = pluginLink(slot, base);

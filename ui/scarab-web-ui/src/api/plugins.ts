@@ -378,8 +378,9 @@ export class LinkChangedError extends Error {
 
 /** Bind a link slot to a base URL, replacing any earlier one
  *  (`PUT …/links/{slot}`). A base URL other than the one the slot has, or
- *  had last before a clear, asks for a step-up every time; a slot never set,
- *  or the same URL, does not. Throws [`LinkChangedError`] on a 409. */
+ *  had last before a clear, asks for a step-up every time, the first one
+ *  set on a slot included; the same URL does not. Throws
+ *  [`LinkChangedError`] on a 409. */
 export async function putPluginLink(
   org: string,
   name: string,
