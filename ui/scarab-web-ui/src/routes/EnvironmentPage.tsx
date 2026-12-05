@@ -113,8 +113,8 @@ export function EnvironmentRedirect() {
 /** The Environment by name (`GET …/environments/{env}`). `undefined` while
  *  loading; `null` when there is none of that name. */
 function useEnvironment(org: string, name: string) {
-  const [env, { refetch }] = createResource(() => getOrgEnvironment(org, name));
-  return [env, refetch] as const;
+  const [env, { refetch, mutate }] = createResource(() => getOrgEnvironment(org, name));
+  return [env, refetch, mutate] as const;
 }
 
 /** The trail at the top of the settings main column. It shows the display
@@ -189,11 +189,9 @@ export function EnvironmentManage() {
 }
 
 function Manage(props: { org: string; name: string }) {
-  const [env, refetch] = useEnvironment(props.org, props.name);
+  const [env, refetch, mutate] = useEnvironment(props.org, props.name);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [duplicating, setDuplicating] = createSignal(false);
-  // Bumped by Discard changes: the form is built again from what is stored.
-  const [formKey, setFormKey] = createSignal(0);
   const [grantsEpoch, setGrantsEpoch] = createSignal(0);
   return (
     <>
@@ -218,20 +216,21 @@ function Manage(props: { org: string; name: string }) {
                 protects it: only each project's own overlay does. Set a baseline below.
               </p>
             </Show>
-            <Show when={formKey() + 1} keyed>
-              {(_k) => (
-                <EditForm
-                  org={props.org}
-                  env={e}
-                  onEdited={() => setNotice(null)}
-                  onDiscard={() => setFormKey((k) => k + 1)}
-                  onSaved={() => {
-                    setNotice(`${shownName(e)} is saved.`);
-                    void refetch();
-                  }}
-                />
-              )}
-            </Show>
+            <EditForm
+              org={props.org}
+              env={e}
+              onEdited={() => setNotice(null)}
+              // Read again, so the form and its tag are what is stored now:
+              // a part of a Save, or another admin, may have changed it since
+              // the page read it. The new record renders the page afresh.
+              onDiscard={async () => {
+                mutate(await getOrgEnvironment(props.org, props.name));
+              }}
+              onSaved={() => {
+                setNotice(`${shownName(e)} is saved.`);
+                void refetch();
+              }}
+            />
             <GrantsSection
               org={props.org}
               env={e.name}
@@ -313,12 +312,13 @@ function ProjectsPanel(props: {
 
 /** The Environment's details as one form: display name, description,
  *  baseline, approval gate and eligibility. Save sends only the parts that
- *  changed; Discard changes builds the form again from what is stored. */
+ *  changed; Discard changes reads the Environment again and builds the form
+ *  from what is stored. */
 function EditForm(props: {
   org: string;
   env: Tagged<OrgEnvironment>;
   onSaved: () => void;
-  onDiscard: () => void;
+  onDiscard: () => Promise<void>;
   /** Any change to the form: a "saved" notice no longer describes it. */
   onEdited: () => void;
 }) {
@@ -371,7 +371,9 @@ function EditForm(props: {
     props.onSaved();
   });
   const saving = saveAction.busy;
-  const error = () => problem() ?? saveAction.failure();
+  const discardAction = useAction(() => props.onDiscard());
+  const discarding = discardAction.busy;
+  const error = () => problem() ?? saveAction.failure() ?? discardAction.failure();
   const save = () => {
     const writes = plan().writes;
     if (writes && writes.length > 0) void saveAction.run(writes);
@@ -609,14 +611,20 @@ function EditForm(props: {
               class="btn btn-primary"
               busy={saving()}
               busyLabel="Saving…"
-              disabled={!!plan().error || !pending()}
+              disabled={!!plan().error || !pending() || discarding()}
               onClick={save}
             >
               Save
             </BusyButton>
-            <button class="btn btn-ghost" disabled={!pending() || saving()} onClick={props.onDiscard}>
+            <BusyButton
+              class="btn btn-ghost"
+              busy={discarding()}
+              busyLabel="Reading…"
+              disabled={!pending() || saving()}
+              onClick={() => void discardAction.run()}
+            >
               Discard changes
-            </button>
+            </BusyButton>
           </div>
         </div>
       </div>

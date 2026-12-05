@@ -242,6 +242,34 @@ test("an org the caller does not administer shows no org sections", async ({ pag
   await expect(nav.getByRole("link", { name: "Members" })).toHaveCount(0);
 });
 
+// Review M2: Discard changes rebuilt the form from the read the page started
+// with, and its tag, so after a part of a Save stored (or another admin's
+// change) the next Save was refused 412. It reads the Environment again.
+test("Discard changes reads the environment again", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __scarabMockSlow: unknown }).__scarabMockSlow = {
+      method: "GET",
+      path: "^/v1/orgs/acme/environments/production$",
+      delayMs: 400,
+    };
+  });
+  await page.goto("/orgs/acme/settings/environments/production/manage");
+  const manage = page.locator("section.page");
+  const description = manage.getByRole("textbox", { name: "description", exact: true });
+  await expect(description).toHaveValue("customer-facing, eu-west-1 + us-east-1");
+  const reads = () =>
+    page.evaluate(() => (window as unknown as { __scarabMockSlow: { seen: number } }).__scarabMockSlow.seen);
+  expect(await reads()).toBe(1);
+  await description.fill("customer-facing, eu-west-1");
+  const discard = manage.getByRole("button", { name: "Discard changes" });
+  await discard.click();
+  // The button says it is reading while the request runs.
+  await expect(manage.getByRole("button", { name: "Reading…" })).toHaveAttribute("aria-busy", "true");
+  await expect(description).toHaveValue("customer-facing, eu-west-1 + us-east-1");
+  expect(await reads()).toBe(2);
+  await expect(manage.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+});
+
 test("an environment is managed on one page, and its old addresses redirect there", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments");
