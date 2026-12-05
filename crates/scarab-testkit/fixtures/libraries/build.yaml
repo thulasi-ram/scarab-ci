@@ -3,8 +3,8 @@
 # list, and push it when asked. One Step holds the registry credential and
 # makes every registry write. An org admin installs it like any library,
 # from github.com/scarab-ci/image//build.yaml at a tagged
-# commit, and trusts that source for the build sandbox before any Run may
-# use it, and with the registry credential before any Run may push with it.
+# commit, and trusts that source for the build sandbox and with the
+# registry credential before any Run may use it, `push: false` included.
 #
 # One platform, the node's own (`platforms` defaults to `native`):
 #
@@ -81,13 +81,14 @@
 #              `image`'s tag and each extra tag. With two or more it pushes
 #              the index that joins them under `image`'s tag, tags each
 #              image <tag>-<architecture> (with `arch_tags`), then tags the
-#              index with each extra tag. It asks for `registry_auth: true`:
-#              Scarab mounts the Run's registry credential (the
-#              REGISTRY_AUTH secret at Repo scope, then Org scope, else the
-#              forge's own registry credential when the org trusts this
-#              source with forge credentials) at /scarab/registry/config.json
-#              and points DOCKER_CONFIG at it, when the org trusts this
-#              file's source with the registry credential. It runs no code
+#              index with each extra tag. It asks for `registry_auth: true`,
+#              so Run creation refuses the Run unless the org trusts this
+#              file's source with the registry credential. Scarab mounts
+#              the Run's registry credential (the REGISTRY_AUTH secret at
+#              Repo scope, then Org scope, else the forge's own registry
+#              credential when the org trusts this source with forge
+#              credentials) at /scarab/registry/config.json and points
+#              DOCKER_CONFIG at it. It runs no code
 #              from the repository. It receives only the build Steps'
 #              workspaces (`inputs: [build]`), so it needs disk for every
 #              layout, and it removes them from its own workspace after it

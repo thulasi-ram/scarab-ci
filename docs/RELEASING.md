@@ -79,6 +79,7 @@ Name the audit, its date and its findings in the release pull request.
 
 | Date | Release | Findings |
 |---|---|---|
+| 2026-12-05 | 0.13.2 (first run, after the release) | 2 high, 17 medium, 22 low; git-bug a1bc9e9, bc5bfbb, 3558d96, 062187a, 976a8e9, 75ecb50, 0364456, 8d1b97b |
 
 ## 3. Tag
 
@@ -102,4 +103,3 @@ The tag starts three workflows:
 To change the Release text afterwards, edit CHANGELOG.md on main and edit the
 Release by hand; a re-run of release.yml leaves an existing Release's text as
 it is.
-| 2026-12-05 | 0.13.2 (first run, after the release) | 2 high, 17 medium, 22 low; git-bug a1bc9e9, bc5bfbb, 3558d96, 062187a, 976a8e9, 75ecb50, 0364456, 8d1b97b |
