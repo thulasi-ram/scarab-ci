@@ -401,6 +401,11 @@ async fn effective_policies(s: &dyn PolicyStore) {
         ids(s.list(&project("acme", "web")).await.unwrap()),
         ["p-web"]
     );
+    assert_eq!(
+        ids(s.list(&project("acme", "WEB")).await.unwrap()),
+        ["p-web"],
+        "listed for any spelling of the Project, as `effective` reads it"
+    );
     // Every live Policy of the org at any level: the Org's by name, then each
     // Project's (what an Environment duplicate checks).
     assert_eq!(

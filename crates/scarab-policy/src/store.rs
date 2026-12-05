@@ -283,7 +283,9 @@ pub trait PolicyStore: Send + Sync {
     /// A Policy by id, deleted or not.
     async fn get(&self, id: &str) -> Result<Option<StoredPolicy>, PolicyStoreError>;
 
-    /// The live Policies attached at exactly `scope`, by name (bytewise).
+    /// The live Policies attached at exactly `scope`, by name (bytewise),
+    /// a Project scope's name matched ignoring ASCII case, as
+    /// [`effective`](Self::effective) matches it.
     async fn list(&self, scope: &PolicyScope) -> Result<Vec<StoredPolicy>, PolicyStoreError>;
 
     /// Every live Policy in `org` at any level: the Org's first, then each

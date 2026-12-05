@@ -167,7 +167,18 @@ impl PolicyStore for InMemoryPolicies {
         let mut out: Vec<StoredPolicy> = st
             .policies
             .values()
-            .filter(|p| !p.deleted && &p.scope == scope)
+            .filter(|p| {
+                !p.deleted
+                    && p.scope.org() == scope.org()
+                    && match (p.scope.project(), scope.project()) {
+                        (None, None) => true,
+                        (Some(own), Some(asked)) => {
+                            scarab_forge::project_name_key(own)
+                                == scarab_forge::project_name_key(asked)
+                        }
+                        _ => false,
+                    }
+            })
             .cloned()
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));

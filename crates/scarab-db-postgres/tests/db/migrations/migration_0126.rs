@@ -116,6 +116,13 @@ async fn migration_0126_keeps_the_row_runs_read_and_sets_the_others_aside() {
             .await
             .unwrap();
     assert_eq!(kept, ["b"], "the bound spelling's row is kept");
+    // The key folds ASCII only, as `project_name_key` does.
+    let folded: String = sqlx::query_scalar("SELECT lower('Web-API-É' COLLATE \"C\")")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(folded, scarab_forge::project_name_key("Web-API-É"));
+    assert_eq!(folded, "web-api-É");
     assert_eq!(
         projects(&pool, "environment_project_privilege_grants").await,
         ["X-Svc"],

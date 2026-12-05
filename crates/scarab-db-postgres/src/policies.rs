@@ -340,8 +340,11 @@ impl PolicyStore for PostgresDb {
     async fn list(&self, scope: &PolicyScope) -> Result<Vec<StoredPolicy>, PolicyStoreError> {
         let rows = sqlx::query(&format!(
             "SELECT {POLICY_COLUMNS} FROM policies \
-             WHERE org = $1 AND project IS NOT DISTINCT FROM $2 AND NOT deleted \
-             ORDER BY name COLLATE \"C\""
+             WHERE org = $1 AND NOT deleted \
+               AND (project IS NULL AND $2::text IS NULL OR {} = {}) \
+             ORDER BY name COLLATE \"C\"",
+            crate::project_key_sql("project"),
+            crate::project_key_sql("$2::text"),
         ))
         .bind(scope.org())
         .bind(scope.project())
