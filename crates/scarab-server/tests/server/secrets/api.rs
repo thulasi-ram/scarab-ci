@@ -123,6 +123,33 @@ async fn an_environment_without_a_repo_is_the_orgs_value_for_it() {
         .is_err());
 }
 
+/// A name no pipeline can reference is refused, and nothing is stored: a
+/// step's `secrets:` entry is a file name of `[A-Za-z0-9._-]`, not starting
+/// with `.` (flow audit C22).
+#[tokio::test]
+async fn a_secret_name_no_pipeline_can_reference_is_refused() {
+    let secrets = Arc::new(FakeSecrets::new());
+    let app = router(state(Some(secrets.clone())));
+    for name in ["NPM TOKEN", "a/b", ".hidden", "DB:URL", "ÄPI_KEY"] {
+        let body = serde_json::json!({ "org": "acme", "name": name, "value": "v" }).to_string();
+        let resp = app.clone().oneshot(put(&body)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
+        let msg = body_string(resp).await;
+        assert!(msg.contains("A-Z"), "the refusal says the rule: {msg}");
+    }
+    assert!(secrets
+        .list_scoped(&SecretScope::Org { org: "acme".into() })
+        .await
+        .unwrap()
+        .is_empty());
+    let resp = app
+        .clone()
+        .oneshot(put(r#"{"org":"acme","name":"db.url-2_X","value":"v"}"#))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+}
+
 /// An empty `environment` names no Environment, with a repo or without: 400,
 /// and nothing is stored.
 #[tokio::test]

@@ -201,6 +201,16 @@ pub(crate) async fn put_secret(
     if req.name.is_empty() {
         return Err(ApiError::BadRequest("name is required".into()));
     }
+    // A name a step's `secrets:` entry cannot name would be stored and never
+    // delivered (flow audit C22). Refused on write only: a stored one can
+    // still be listed and deleted.
+    if !scarab_pipeline::is_secret_file_name(&req.name) {
+        return Err(ApiError::BadRequest(format!(
+            "secret name `{}` cannot be referenced by a pipeline: use `A-Z`, `a-z`, `0-9`, \
+             `.`, `_` and `-`, not starting with `.`, at most 253 characters",
+            req.name.escape_debug()
+        )));
+    }
     note_org(st.connections.as_deref(), &req.org).await?;
     let scope = secret_scope(req.org, req.repo, req.environment)?;
     // An Environment secret lives only while its Environment does (git-bug
