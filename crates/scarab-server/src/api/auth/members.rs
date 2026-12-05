@@ -52,7 +52,8 @@ pub struct OrgMemberDto {
 }
 
 /// `GET /v1/orgs/{org}/members`: one row per person who holds a role in the
-/// org, or whom the forge listed as a member at their last sign-in.
+/// org, or whom the forge listed as a member at their last sign-in or, on a
+/// host listed in the background, at the org's last listing.
 /// Administer, as the bindings it reads are. Nobody else is listed: a person
 /// who only opened the org is not a member of it. By handle.
 #[utoipa::path(get, path = "/v1/orgs/{org}/members", summary = "List an org's members", params(("org" = String, Path, description = "org")), responses((status = 200, body = [OrgMemberDto]), (status = 403, description = "not an org admin"), (status = 404, description = "no role store (authorization off)")))]

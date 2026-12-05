@@ -478,8 +478,12 @@ impl IdentitiesState {
         self.memberships
             .retain(|(o, p, prov), _| !(o == org && prov == provider) || members.contains(p));
         for p in members {
-            self.memberships
-                .insert((org.to_string(), p, provider.to_string()), now_ms);
+            // Never back, as Postgres's GREATEST.
+            let seen = self
+                .memberships
+                .entry((org.to_string(), p, provider.to_string()))
+                .or_insert(now_ms);
+            *seen = (*seen).max(now_ms);
         }
     }
 

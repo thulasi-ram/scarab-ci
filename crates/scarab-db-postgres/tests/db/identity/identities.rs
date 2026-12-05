@@ -752,3 +752,49 @@ async fn an_org_listing_replaces_that_orgs_rows_for_its_provider() {
         .unwrap());
     tdb.cleanup().await;
 }
+
+/// A listing never moves a row's `seen_at` back (review F6): a sign-in that
+/// wrote a later time while the listing ran keeps it, and an older row
+/// takes the listing's time.
+#[tokio::test]
+async fn an_org_listing_never_moves_seen_at_back() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    let ada = db
+        .sign_in(&ident("11", "ada"), "github:ada", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let bob = db
+        .sign_in(&ident("12", "bob"), "github:bob", Placeholder::Never, 1)
+        .await
+        .unwrap()
+        .id;
+    let orgs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    db.replace_forge_org_memberships(&ada, "github", &orgs(&["acme"]), &[], 90)
+        .await
+        .unwrap();
+    db.replace_forge_org_memberships(&bob, "github", &orgs(&["acme"]), &[], 10)
+        .await
+        .unwrap();
+
+    db.replace_org_forge_members("acme", "github", &orgs(&["11", "12"]), 40)
+        .await
+        .unwrap();
+    let mut rows: Vec<_> = db
+        .forge_org_memberships("acme")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.principal, m.seen_at))
+        .collect();
+    rows.sort();
+    let mut want = vec![(ada, 90), (bob, 40)];
+    want.sort();
+    assert_eq!(rows, want);
+    tdb.cleanup().await;
+}

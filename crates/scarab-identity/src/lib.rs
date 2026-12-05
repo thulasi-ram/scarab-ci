@@ -1042,7 +1042,8 @@ pub trait IdentityStore: Send + Sync {
     ) -> Result<Vec<ForgeOrgMembership>, IdentityError>;
     /// Replace `org`'s memberships through `provider` with the Principals
     /// pinned to `(provider, id)` for each id in `external_ids`, each seen
-    /// at `now_ms`, in one transaction (git-bug 14e1dd0): a background
+    /// at `now_ms` or its later stored time (a sign-in during the listing
+    /// is not moved back), in one transaction (git-bug 14e1dd0): a background
     /// listing of the org's members. A member nobody has signed in as (no
     /// Principal pinned) records nothing and mints nothing; a row for
     /// someone the listing left out goes. Other orgs and other providers'

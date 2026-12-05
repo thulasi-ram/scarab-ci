@@ -114,8 +114,10 @@ impl OrgMemberListing {
 
     /// One pass, when this replica holds the lease: list every org on each
     /// host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org connections
-    /// and a login provider, seen at `now_ms`.
-    pub async fn pass(&self, now_ms: i64) -> ListingPass {
+    /// and a login provider. Each org's rows are seen at `now_ms()` read
+    /// when its listing finished, not when the pass began: a pass can run
+    /// for hours.
+    pub async fn pass(&self, now_ms: impl Fn() -> i64) -> ListingPass {
         let mut out = ListingPass::default();
         if self.lead().await.is_none() {
             return out;
@@ -154,11 +156,12 @@ impl OrgMemberListing {
                         });
                 match listed {
                     Ok(ids) => {
+                        let seen = now_ms();
                         let mut stored = true;
                         for provider in &providers {
                             if let Err(e) = self
                                 .identities
-                                .replace_org_forge_members(&org, provider, &ids, now_ms)
+                                .replace_org_forge_members(&org, provider, &ids, seen)
                                 .await
                             {
                                 tracing::warn!(org = %org, provider = %provider, error = %e, "org listing: could not record the org's members");
@@ -218,7 +221,7 @@ impl OrgMemberListing {
                         None => true,
                     };
                     if due {
-                        let pass = self.pass(super::now_ms()).await;
+                        let pass = self.pass(super::now_ms).await;
                         if pass.led {
                             last = Some((term, tokio::time::Instant::now()));
                         }

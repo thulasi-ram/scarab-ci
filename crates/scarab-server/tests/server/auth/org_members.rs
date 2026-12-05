@@ -780,7 +780,9 @@ async fn a_listing_replaces_the_orgs_rows_and_drops_a_leaver() {
     assert_eq!(both, want);
 
     f.lists("acme", vec![Ok(vec![11, 500]), Ok(vec![77])]);
-    let pass = listing("replica-a").pass(5_000).await;
+    // After the sign-ins, which stamp the wall clock.
+    let later = wall_ms() + 60_000;
+    let pass = listing("replica-a").pass(|| later).await;
     assert!(pass.led);
     assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
 
@@ -788,7 +790,22 @@ async fn a_listing_replaces_the_orgs_rows_and_drops_a_leaver() {
     let rows = list.as_array().unwrap();
     assert_eq!(rows.len(), 1, "{list}");
     assert_eq!(rows[0]["id"], ada.as_str());
-    assert_eq!(rows[0]["seen_at"], 5_000);
+    assert_eq!(rows[0]["seen_at"], later);
+
+    // A listing stamped before her sign-in does not move her time back
+    // (review F6).
+    let pass = listing("replica-a").pass(|| 5_000).await;
+    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    assert_eq!(list.as_array().unwrap()[0]["seen_at"], later, "{list}");
+}
+
+/// Milliseconds since the epoch, as a sign-in stamps them.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 /// A listing that fails on its second page, or from an installation that
@@ -810,7 +827,7 @@ async fn a_failed_listing_keeps_the_orgs_rows() {
         vec![Ok(vec![]), Err(StatusCode::INTERNAL_SERVER_ERROR)],
     );
     f.no_members_read.lock().unwrap().push(GLOBEX.1);
-    let pass = listing("replica-a").pass(5_000).await;
+    let pass = listing("replica-a").pass(|| 5_000).await;
     assert_eq!((pass.listed, pass.failed), (4, 2), "{pass:?}");
 
     assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada.clone()]);
@@ -840,7 +857,7 @@ async fn up_to_five_orgs_are_checked_at_each_sign_in() {
     assert_eq!(f.checks.load(Ordering::SeqCst) - before, 5);
     assert!(member_ids(&app, &boss, "acme").await.is_empty());
 
-    let pass = listing("replica-a").pass(5_000).await;
+    let pass = listing("replica-a").pass(|| 5_000).await;
     assert_eq!((pass.listed, pass.failed), (0, 0));
     assert_eq!(f.lists.load(Ordering::SeqCst), 0);
 }
@@ -895,13 +912,13 @@ async fn a_replica_without_the_lease_lists_nothing() {
     db.lease(ORG_LISTING_LEASE, "replica-b", 60_000)
         .await
         .unwrap();
-    let pass = listing("replica-a").pass(5_000).await;
+    let pass = listing("replica-a").pass(|| 5_000).await;
     assert!(!pass.led);
     assert_eq!(f.lists.load(Ordering::SeqCst), 0);
     assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada]);
 
     // The holder lists (acme lists nobody) and drops her.
-    let pass = listing("replica-b").pass(5_000).await;
+    let pass = listing("replica-b").pass(|| 5_000).await;
     assert!(pass.led);
     assert!(member_ids(&app, &boss, "acme").await.is_empty());
 }

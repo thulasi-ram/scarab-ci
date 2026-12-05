@@ -1218,10 +1218,13 @@ impl scarab_identity::IdentityStore for PostgresDb {
         .execute(&mut *tx)
         .await
         .map_err(identity_err)?;
+        // Never back: a sign-in may have written a later time while the
+        // listing ran.
         sqlx::query(
             "INSERT INTO forge_org_memberships (org, principal_id, provider, seen_at)
              SELECT $1, p, $2, $3 FROM unnest($4::TEXT[]) AS p
-             ON CONFLICT (org, principal_id, provider) DO UPDATE SET seen_at = EXCLUDED.seen_at",
+             ON CONFLICT (org, principal_id, provider)
+             DO UPDATE SET seen_at = GREATEST(forge_org_memberships.seen_at, EXCLUDED.seen_at)",
         )
         .bind(org)
         .bind(provider)
