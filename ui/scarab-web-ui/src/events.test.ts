@@ -280,6 +280,23 @@ describe("Raw note", () => {
     expect(describeEvent(failed)).toBe("shared service `db` failed: its launch was refused: no");
     expect(eventCategory(failed)).toBe("err");
   });
+
+  it("renders what a launch withheld from a step, with its reason, as a warning", () => {
+    const withheld = ev(14, {
+      Raw: {
+        event: "StepWithheld",
+        step: "ship",
+        attempt: "a1",
+        kind: "secrets",
+        cause: "not_set",
+        reason: "secret `TOKEN` is not set for Environment `prod`, this repository or its org, so the step was not started",
+      },
+    });
+    expect(describeEvent(withheld)).toBe(
+      "ship — secret `TOKEN` is not set for Environment `prod`, this repository or its org, so the step was not started",
+    );
+    expect(eventCategory(withheld)).toBe("warning");
+  });
 });
 
 describe("RunCreationFailed", () => {

@@ -57,7 +57,8 @@ test("a new run with a run's inputs sends the run's branch", async ({ page }) =>
 });
 
 // A run treated as code from a fork starts the steps that declare secrets
-// without them. The Run page says so, and so does each such step's pane
+// without them, and their OIDC tokens name no Environment. The Run page says
+// so in one notice, and so does each such step's pane
 // (`__scarabMockSecretsWithheld` in src/mock/runs.ts marks the ENVIRONMENT
 // GATE run and its `ship` step).
 test("a run whose steps get no secrets says so, on the run and on the step", async ({ page }) => {
@@ -65,9 +66,9 @@ test("a run whose steps get no secrets says so, on the run and on the step", asy
     (window as unknown as { __scarabMockSecretsWithheld: string }).__scarabMockSecretsWithheld = "ship";
   });
   await page.goto("/acme/scarab/runs/0190f8a2000071fb8c00e7a9b0c1d2e3");
-  await expect(page.getByRole("status").filter({ hasText: "Secrets withheld" })).toContainText(
-    "start it from a branch or tag of this repository",
-  );
+  const notice = page.getByRole("status").filter({ hasText: "treated as code from a fork" });
+  await expect(notice).toContainText("Withheld: secrets (ship); the OIDC token (ship).");
+  await expect(notice).toContainText("start it from a branch or tag of this repository");
   await page.getByRole("button", { name: /^ship/ }).first().click();
   await expect(page.getByText("so this step gets none of the secrets it declares")).toBeVisible();
   await page.getByRole("button", { name: /^build/ }).first().click();

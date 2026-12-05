@@ -152,6 +152,12 @@ const MX_CELLS: [string, string, "ok" | "fail" | "fail2"][] = [
 const mxId = (cluster: string, phase: string) => `plan[cluster=${cluster},phase=${phase}]`;
 const MX_T0 = 12 * min; // the run started 12 minutes ago
 const MX_PLAN_AT = MX_T0 - 61_000; // the plan cells start when checkout/git finishes
+const MX_TTL_CAPPED = {
+  kind: "oidc_token",
+  cause: "capped",
+  reason:
+    "the step's `timeout:` is 7200 s, and its OIDC token lives at most 3600 s, this server's limit; a call made with it after that is refused",
+};
 export const matrixRunStatus: RunStatusDto = {
   id: MATRIX_RUN_ID,
   status: "failed",
@@ -224,9 +230,13 @@ export const matrixRunStatus: RunStatusDto = {
         attempts: attempt_list.length,
         needs: ["checkout/git"],
         attempt_list,
+        withheld: [MX_TTL_CAPPED],
       };
     }),
   ],
+  // Each plan cell's `timeout:` outlives the server's OIDC token limit: the
+  // Run page's notice for what steps got less than the pipeline declares.
+  withheld: [{ kind: "oidc_token", cause: "capped", steps: MX_CELLS.map(([c, p]) => mxId(c, p)) }],
 };
 const mxv = sse(MATRIX_RUN_ID);
 export const matrixEventsBody = (() => {

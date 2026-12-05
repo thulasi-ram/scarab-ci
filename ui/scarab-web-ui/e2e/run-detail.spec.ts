@@ -288,6 +288,18 @@ test("a failed matrix run names where it failed and opens on the first failure",
   await expect(page.locator(".sp-name")).toHaveText("plan · treebo-production · aws-cluster");
 });
 
+// Each plan cell of the MATRIX run has a `timeout:` longer than the server's
+// OIDC token limit. The Run page says so once for the run, and the step's
+// pane gives the reason.
+test("a run whose steps got less than the pipeline declares says what and where", async ({ page }) => {
+  await page.goto(`/acme/scarab/runs/${MATRIX_RUN_ID}`);
+  const notice = page.getByRole("status").filter({ hasText: "got less than the pipeline declares" });
+  await expect(notice).toContainText(
+    "the OIDC token: lifetime capped (plan · superhero-tools-common · aws-cluster, plan · superhero-tools-common · aws-post-cluster, plan · treebo-production · aws-cluster and 3 more)",
+  );
+  await expect(page.getByText("its OIDC token lives at most 3600 s")).toBeVisible();
+});
+
 // The MATRIX run's treebo-staging × aws-cluster cell printed a large plan
 // (5.5 MiB, 130,004 lines). The pane asks for the last 2 MiB and says so; it
 // gets them from the start of the stored chunk that holds the cut.

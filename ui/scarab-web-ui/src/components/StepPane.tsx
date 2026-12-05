@@ -79,6 +79,7 @@ import Icon from "./Icon";
 import { loadRunManifest } from "./RunManifest";
 import { pipelineShortName } from "../schedules";
 import TryStrip from "./TryStrip";
+import { StepWithheld } from "./Withheld";
 import { type FilmstripTry } from "../attempts";
 import Pill from "./Pill";
 import { LogError, LogLoading, LogMarkerRow, LogSkeleton } from "./LogStates";
@@ -817,12 +818,7 @@ export default function StepPane(props: {
               </Show>
             </div>
             {props.note}
-            <Show when={s().secrets_withheld}>
-              <p class="subtle rd-widened">
-                <Icon icon="key-round" size={12} /> Secrets withheld: this run is treated as code from a fork,
-                so this step gets none of the secrets it declares.
-              </p>
-            </Show>
+            <StepWithheld step={s()} />
             <Show when={props.gateLabel}>
               {(label) => (
                 <div class="gate-status gate-env-line">

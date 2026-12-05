@@ -123,6 +123,7 @@ import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
 import RunPolicies, { useRunPolicyDecisions } from "../components/RunPolicies";
+import { RunWithheldNotices } from "../components/Withheld";
 import { GateKindChip } from "../components/GateInbox";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
@@ -1468,19 +1469,9 @@ export default function RunDetail() {
                 <RunPolicies views={policyViews()} />
               </div>
             </Show>
-            {/* The Run is treated as code from a fork, and steps of it that
-                declare secrets get none: say so, and what to start instead. */}
-            <Show when={r().secrets_withheld}>
-              <p class="rp-notice rd-withheld" role="status">
-                <Icon icon="key-round" size={13} />
-                <span>
-                  Secrets withheld: this run is treated as code from a fork, so steps that declare
-                  secrets get none of them. A fork's pull request, or a run started at a commit rather
-                  than a branch or tag, is treated this way. To give a run its secrets, start it from a
-                  branch or tag of this repository.
-                </span>
-              </p>
-            </Show>
+            {/* What steps got less of than the pipeline declares: for fork
+                code, with what to start instead; then the rest. */}
+            <RunWithheldNotices run={r()} />
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
                 installed version. */}
