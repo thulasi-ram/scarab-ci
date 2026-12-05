@@ -1124,10 +1124,19 @@ function EnvDialog(props: {
       waitTimerS: waitTimer(),
       requireReason: requireReason(),
     });
-  const problem = () => (picked() ? (built().error ?? null) : "Pick an environment.");
+  // Save waits for the stored overlay: before it is in, the form holds the
+  // blank rules, and saving them would replace the stored ones.
+  const problem = () =>
+    envs.state !== "ready"
+      ? "The stored rules have not loaded."
+      : picked()
+        ? (built().error ?? null)
+        : "Pick an environment.";
 
   const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
-    await putEnvironmentOverlay(props.org, picked(), props.repo, body);
+    // The tag of the overlay the form was filled from (none: it had none),
+    // so a save never replaces one another admin made or changed since.
+    await putEnvironmentOverlay(props.org, picked(), props.repo, body, pickedEnv()?.overlay_etag ?? null);
     props.onSaved();
     props.onClose();
   });

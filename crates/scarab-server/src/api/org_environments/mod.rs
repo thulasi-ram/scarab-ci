@@ -318,6 +318,9 @@ pub struct ProjectEnvironmentDto {
     pub baseline: EnvironmentProtectionRulesDto,
     /// This Project's tighten-only overlay, if it has one.
     pub overlay: Option<EnvironmentProtectionRulesDto>,
+    /// The overlay's entity tag, for `If-Match` on its PUT; `null` with no
+    /// overlay (send `If-None-Match: *` to create one).
+    pub overlay_etag: Option<String>,
     /// What admission enforces: the baseline merged with the overlay.
     pub effective: EffectiveProtectionDto,
     /// This Project's privileges here, if an admin granted any.
@@ -335,6 +338,7 @@ impl From<&DeployGovernance> for ProjectEnvironmentDto {
                 .overlay
                 .as_ref()
                 .map(|o| EnvironmentProtectionRulesDto::overlay(&o.rules)),
+            overlay_etag: g.overlay.as_ref().map(governance::overlay_etag),
             effective: (&g.effective_protection()).into(),
             privilege_grant: g.privilege_grant.as_ref().map(Into::into),
         }
@@ -405,7 +409,7 @@ pub(crate) async fn get_org_environment(
 }
 
 /// The `ETag` response header for `env`.
-fn etag_header(env: &OrgEnvironment) -> HeaderMap {
+pub(super) fn etag_header(env: &OrgEnvironment) -> HeaderMap {
     let mut h = HeaderMap::new();
     if let Ok(v) = axum::http::HeaderValue::from_str(&env.etag()) {
         h.insert(axum::http::header::ETAG, v);
@@ -417,7 +421,7 @@ fn etag_header(env: &OrgEnvironment) -> HeaderMap {
 /// *` creates only, `If-Match: <etag>` replaces only the Environment the
 /// client read. Neither: create or replace, as before. Both, or an
 /// `If-None-Match` other than `*`, is refused 400.
-fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, ApiError> {
+pub(super) fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, ApiError> {
     let header = |name: axum::http::HeaderName| -> Result<Option<String>, ApiError> {
         headers
             .get(&name)

@@ -27,13 +27,12 @@ import {
   getOrgEnvironment,
   listEnvironmentProjects,
   listOrgEnvironments,
-  putEnvironmentEligibility,
-  putEnvironmentProtection,
-  putOrgEnvironment,
   putPrivilegeGrant,
+  sendEnvironmentWrite,
   type DuplicateEnvironmentResult,
   type EnvironmentDeleteBlockers,
   type OrgEnvironment,
+  type Tagged,
 } from "../api/client";
 import {
   isPermissive,
@@ -153,10 +152,10 @@ function Head(props: { org: string; name: string; env?: OrgEnvironment | null })
 function Guard(props: {
   org: string;
   name: string;
-  env: OrgEnvironment | null | undefined;
+  env: Tagged<OrgEnvironment> | null | undefined;
   loading: boolean;
   error: unknown;
-  children: (env: OrgEnvironment) => JSX.Element;
+  children: (env: Tagged<OrgEnvironment>) => JSX.Element;
 }) {
   return (
     <Show when={!props.error} fallback={<p class="error">Could not load this environment.</p>}>
@@ -316,7 +315,7 @@ function ProjectsPanel(props: {
  *  changed; Discard changes builds the form again from what is stored. */
 function EditForm(props: {
   org: string;
-  env: OrgEnvironment;
+  env: Tagged<OrgEnvironment>;
   onSaved: () => void;
   onDiscard: () => void;
   /** Any change to the form: a "saved" notice no longer describes it. */
@@ -352,15 +351,13 @@ function EditForm(props: {
   const saveAction = useAction(async (writes: NonNullable<ReturnType<typeof plan>["writes"]>) => {
     setProblem(null);
     const refusal = await runSave(writes, {
+      // The tag of the record the form was read from: a Save from a form
+      // read before another admin's change is refused, not applied over it.
+      etag: props.env.etag,
       // Re-read first: the details write would recreate an
       // Environment another admin deleted since this page loaded.
       stillThere: async () => (await getOrgEnvironment(props.org, props.env.name)) !== null,
-      send: (w) =>
-        w.part === "details"
-          ? putOrgEnvironment(props.org, props.env.name, w.body)
-          : w.part === "baseline"
-            ? putEnvironmentProtection(props.org, props.env.name, w.body)
-            : putEnvironmentEligibility(props.org, props.env.name, w.body),
+      send: (w, etag) => sendEnvironmentWrite(props.org, props.env.name, w, etag),
     });
     if (refusal !== null) {
       setProblem(refusal);

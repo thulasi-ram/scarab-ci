@@ -1,0 +1,378 @@
+//! The web UI's secret write and Environment edits against the server
+//! (git-bug a58dadf), and a Save from a stale form (flow audit B15).
+//!
+//! The requests live in one fixture both sides read: the UI suite checks the
+//! manage page, the overlay dialog and the New secret dialog build and send
+//! exactly them (`environment-requests.test.ts`), and this suite posts them
+//! with the precondition the UI sends and asserts the outcome and whether a
+//! step-up is asked.
+//!
+//! The Environment governance runs on a real Postgres store (skipped without
+//! `SCARAB_TEST_DATABASE_URL`), as in `auth/step_up/conditional.rs`.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use serde_json::Value;
+use tower::ServiceExt;
+
+use scarab_db_postgres::PostgresDb;
+use scarab_identity::{Role, Scope};
+use scarab_project::{
+    EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
+    EnvironmentProjectOverlay, EnvironmentProtectionRules, NewEnvironmentProjectEligibility,
+    OrgEnvironment, OrgEnvironmentStore,
+};
+use scarab_webauthn::soft::SoftPasskey;
+
+use crate::common::{fresh_db, TestDb};
+use crate::step_up_harness::*;
+
+/// The UI's requests, one per edit.
+const CONTRACT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../ui/scarab-web-ui/src/fixtures/environment-requests.json"
+));
+
+/// Every case this suite has an expectation for.
+const CASES: &[&str] = &[
+    "details",
+    "baseline-tightened",
+    "baseline-loosened",
+    "eligibility-widened",
+    "overlay-created",
+    "secret",
+];
+
+fn contract() -> Value {
+    serde_json::from_str(CONTRACT).expect("the fixture is JSON")
+}
+
+fn case(name: &str) -> Value {
+    contract()["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("the fixture has a `{name}` case"))
+        .clone()
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+struct Stack {
+    h: Harness,
+    pg: Arc<PostgresDb>,
+    tdb: TestDb,
+}
+
+/// An enforcing harness over Postgres governance holding the fixture's
+/// `stored` Environment in `acme`.
+async fn stack() -> Option<Stack> {
+    let tdb = fresh_db().await?;
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    pg.put_org_environment(&OrgEnvironment {
+        org: "acme".into(),
+        name: "prod".into(),
+        display_name: None,
+        description: String::new(),
+        protection: Default::default(),
+        eligibility: Default::default(),
+        created_at: 0,
+        updated_at: 0,
+        updated_by: "seed".into(),
+    })
+    .await
+    .unwrap();
+    let stored = &contract()["stored"];
+    let rules = EnvironmentProtectionRules {
+        approvers: strings(&stored["protection"]["approvers"]),
+        allowed_refs: strings(&stored["protection"]["allowed_refs"]),
+        ..Default::default()
+    };
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &rules,
+            expected: None,
+        },
+        "seed",
+        0,
+    )
+    .await
+    .unwrap();
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Eligibility {
+            org: "acme",
+            environment: "prod",
+            eligibility: &NewEnvironmentProjectEligibility::parse(
+                EnvironmentProjectEligibility::Projects(strings(
+                    &stored["eligibility"]["projects"],
+                )),
+            )
+            .unwrap(),
+            expected: None,
+        },
+        "seed",
+        0,
+    )
+    .await
+    .unwrap();
+    let envs = pg.clone();
+    let gov = pg.clone();
+    let h = harness_with(move |st| {
+        st.with_org_environments(envs)
+            .with_environment_governance(gov)
+    });
+    Some(Stack { h, pg, tdb })
+}
+
+/// An org admin in a browser with a passkey enrolled and no window open.
+async fn admin(h: &Harness) -> (Sess, SoftPasskey) {
+    h.grant("amy", Scope::Org("acme".into()), Role::Owner).await;
+    let s = h.browser_session(owner("amy")).await;
+    let mut soft = passkey();
+    h.enroll(&s, &mut soft, "Laptop").await;
+    (s, soft)
+}
+
+/// The Environment's `ETag`, as the manage page reads it.
+async fn environment_tag(h: &Harness, s: &Sess) -> String {
+    let resp = h
+        .app
+        .clone()
+        .oneshot(cookie_req(
+            "GET",
+            "/v1/orgs/acme/environments/prod",
+            None,
+            s,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.headers()["etag"].to_str().unwrap().to_string()
+}
+
+/// Send the fixture's `request` with the precondition the UI sends (`tag`
+/// for `if_match`): the status, the body, and the `ETag` answered.
+async fn send(
+    h: &Harness,
+    s: &Sess,
+    request: &Value,
+    tag: &str,
+) -> (StatusCode, Value, Option<String>) {
+    let mut req = cookie_req(
+        request["method"].as_str().unwrap(),
+        request["path"].as_str().unwrap(),
+        Some(request["body"].clone()),
+        s,
+    );
+    let header = match request["precondition"].as_str() {
+        Some("if_match") => Some(("if-match", tag.to_string())),
+        Some("if_none_match") => Some(("if-none-match", "*".to_string())),
+        None => None,
+        Some(other) => panic!("unknown precondition `{other}`"),
+    };
+    if let Some((name, value)) = header {
+        req.headers_mut()
+            .insert(name, axum::http::HeaderValue::from_str(&value).unwrap());
+    }
+    let resp = h.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let etag = resp
+        .headers()
+        .get("etag")
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, body, etag)
+}
+
+#[tokio::test]
+async fn every_case_in_the_fixture_has_an_expectation_here() {
+    let names: Vec<String> = contract()["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, CASES, "change both sides together");
+}
+
+/// Each request the UI sends, against the Environment it was read from:
+/// admitted, or refused with a step-up naming what loosens.
+#[tokio::test]
+async fn each_ui_request_has_the_outcome_and_step_up_the_fixture_names() {
+    for name in CASES {
+        let Some(stack) = stack().await else { return };
+        let h = &stack.h;
+        let (s, _soft) = admin(h).await;
+        let c = case(name);
+        let tag = environment_tag(h, &s).await;
+        let (status, body, etag) = send(h, &s, &c["request"], &tag).await;
+        let expect = &c["expect"];
+        assert_eq!(
+            status.as_u16() as u64,
+            expect["status"].as_u64().unwrap(),
+            "{name}: {body}"
+        );
+        assert_eq!(
+            is_step_up(status, &body),
+            expect["step_up"].as_bool().unwrap(),
+            "{name}: {body}"
+        );
+        if let Some(change) = expect["change"].as_str() {
+            let changes = body["summary"]["changes"].to_string();
+            assert!(
+                changes.contains(change),
+                "{name}: want `{change}` in {changes}"
+            );
+        }
+        // A Save sends its writes in turn: each answer carries the tag the
+        // next one is sent with.
+        if status == StatusCode::OK {
+            assert!(etag.is_some(), "{name}: no ETag in the answer");
+        }
+        stack.tdb.cleanup().await;
+    }
+}
+
+/// The finding's scenario. Admin A opens `prod`; admin B then adds approver
+/// carol. A, with a step-up window open from something else, ticks
+/// "Require a reason" and saves: A's baseline still lists only amy and bob.
+/// Sent with the tag A read, it is refused (412) and carol stays; nothing
+/// else on the page saves either. Without the precondition the same body
+/// would have removed carol under the open window.
+#[tokio::test]
+async fn a_save_from_a_form_read_before_another_admins_change_is_refused() {
+    let Some(stack) = stack().await else { return };
+    let (h, pg) = (&stack.h, &stack.pg);
+    let (s, mut soft) = admin(h).await;
+    let read = environment_tag(h, &s).await;
+
+    // B adds carol: a tightening, so no step-up.
+    let b_rules = EnvironmentProtectionRules {
+        approvers: vec!["amy".into(), "bob".into(), "carol".into()],
+        allowed_refs: vec!["refs/heads/main".into()],
+        ..Default::default()
+    };
+    let current = pg
+        .get_org_environment("acme", "prod")
+        .await
+        .unwrap()
+        .unwrap();
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &b_rules,
+            expected: Some(&current.protection),
+        },
+        "bob",
+        1,
+    )
+    .await
+    .unwrap();
+
+    h.open_window(&s, &mut soft).await;
+    for name in ["baseline-tightened", "eligibility-widened", "details"] {
+        let (status, body, _) = send(h, &s, &case(name)["request"], &read).await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{name}: {body}");
+        assert!(
+            body.to_string().contains("reload"),
+            "{name}: the refusal says to reload: {body}"
+        );
+    }
+    let stored = pg
+        .get_org_environment("acme", "prod")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.protection.approvers, b_rules.approvers);
+    assert!(!stored.protection.require_reason);
+    assert_eq!(
+        stored.eligibility,
+        EnvironmentProjectEligibility::Projects(vec!["web".into()])
+    );
+
+    // Read again, the same edit saves.
+    let fresh = environment_tag(h, &s).await;
+    let mut request = case("baseline-tightened")["request"].clone();
+    request["body"]["approvers"] = serde_json::json!(["amy", "bob", "carol"]);
+    let (status, body, _) = send(h, &s, &request, &fresh).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    stack.tdb.cleanup().await;
+}
+
+/// The overlay dialog read "no overlay"; another admin then made one. The
+/// dialog's create (`If-None-Match: *`) is refused and theirs stays.
+#[tokio::test]
+async fn an_overlay_made_after_the_dialog_read_none_is_not_replaced() {
+    let Some(stack) = stack().await else { return };
+    let (h, pg) = (&stack.h, &stack.pg);
+    let (s, _soft) = admin(h).await;
+    let theirs = EnvironmentProtectionRules {
+        approvers: vec!["dave".into()],
+        ..Default::default()
+    };
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: theirs.clone(),
+            },
+            expected: None,
+        },
+        "bob",
+        1,
+    )
+    .await
+    .unwrap();
+
+    let (status, body, _) = send(h, &s, &case("overlay-created")["request"], "").await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    let overlay = pg
+        .deploy_governance("acme", "web", "prod")
+        .await
+        .unwrap()
+        .unwrap()
+        .overlay
+        .unwrap();
+    assert_eq!(overlay.rules.approvers, theirs.approvers);
+
+    // The repository's Environments list carries the tag to replace it with.
+    let (status, list) = h
+        .cookie("GET", "/v1/repos/acme/web/environments", None, &s)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let tag = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "prod")
+        .unwrap()["overlay_etag"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut request = case("overlay-created")["request"].clone();
+    request["precondition"] = Value::String("if_match".into());
+    request["body"]["approvers"] = serde_json::json!(["dave", "carol"]);
+    let (status, body, _) = send(h, &s, &request, &tag).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    stack.tdb.cleanup().await;
+}

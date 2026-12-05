@@ -446,9 +446,11 @@ describe("runSave", () => {
   it("sends nothing and says so when the environment was deleted since the page loaded", async () => {
     const sent: EnvironmentWrite[] = [];
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => false,
       send: async (w) => {
         sent.push(w);
+        return null;
       },
     });
     expect(problem).toBe(DELETED_ELSEWHERE);
@@ -458,20 +460,39 @@ describe("runSave", () => {
   it("sends every write in order when the environment is still there", async () => {
     const sent: string[] = [];
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => true,
       send: async (w) => {
         sent.push(w.part);
+        return null;
       },
     });
     expect(problem).toBeNull();
     expect(sent).toEqual(["details", "eligibility"]);
   });
 
+  // Each write changes the Environment's tag: the first carries the tag the
+  // form was read with, each later one the tag the write before it answered.
+  it("sends each write with the tag the one before it answered", async () => {
+    const sent: (string | null)[] = [];
+    await runSave(writes, {
+      etag: '"read"',
+      stillThere: async () => true,
+      send: async (w, etag) => {
+        sent.push(etag);
+        return `"after-${w.part}"`;
+      },
+    });
+    expect(sent).toEqual(['"read"', '"after-details"']);
+  });
+
   it("stops at the first failed write and names what saved", async () => {
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => true,
       send: async (w) => {
         if (w.part === "eligibility") throw new Error("pattern list is empty");
+        return null;
       },
     });
     expect(problem).toBe(
@@ -482,11 +503,13 @@ describe("runSave", () => {
   it("sends nothing when the check itself fails", async () => {
     const sent: EnvironmentWrite[] = [];
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => {
         throw new Error("network down");
       },
       send: async (w) => {
         sent.push(w);
+        return null;
       },
     });
     expect(problem).toBe("Could not check the environment before saving: network down.");

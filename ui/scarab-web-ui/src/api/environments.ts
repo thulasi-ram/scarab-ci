@@ -1,7 +1,7 @@
 // Environments: a repository's overlays and the org-level Environments
 // deploys land in.
 import type { components } from "./schema";
-import { isDeleteBlockers } from "../org-environments";
+import { isDeleteBlockers, type EnvironmentWrite } from "../org-environments";
 import { api, errorText, send, setUnauthenticated } from "./http";
 
 // --- A repository's Environments. Since the migration an
@@ -39,18 +39,34 @@ const envPath = (org: string, env: string) =>
 const projectPath = (org: string, env: string, project: string) =>
   `${envPath(org, env)}/projects/${encodeURIComponent(project)}`;
 
+/** A record with the `ETag` it was read or written with (`null` when the
+ *  server sent none). A form sends the tag back as `If-Match`, so a Save
+ *  from a form read before another admin's change is refused (412) instead
+ *  of undoing it. */
+export type Tagged<T> = T & { etag: string | null };
+
+/** The precondition headers for a write of a record read with `etag`:
+ *  `If-Match: <etag>`, or `If-None-Match: *` when there was no record to
+ *  read (`null`), so a write never replaces one made since. */
+export function preconditionHeaders(etag: string | null): Record<string, string> {
+  return etag === null ? { "If-None-Match": "*" } : { "If-Match": etag };
+}
+
 /** Tighten an Environment for one Project — create or replace its overlay
- *  (Administer on the Project or Org). Through `send`: the server's 400
- *  (an approver who is not a Scarab user) and 409 (not eligible) are the
- *  answer to "why will this not save", shown verbatim. */
+ *  (Administer on the Project or Org). `etag` is the overlay's as listed
+ *  (`overlay_etag`), `null` when the Project had none. Through `send`: the
+ *  server's 400 (an approver who is not a Scarab user), 409 (not eligible)
+ *  and 412 (changed since it was read) are the answer to "why will this not
+ *  save", shown verbatim. */
 export async function putEnvironmentOverlay(
   org: string,
   env: string,
   project: string,
   body: PutOverlayRequest,
-): Promise<EnvironmentOverlay> {
-  const res = await send(`${projectPath(org, env, project)}/overlay`, "PUT", body);
-  return (await res.json()) as EnvironmentOverlay;
+  etag: string | null,
+): Promise<Tagged<EnvironmentOverlay>> {
+  const res = await send(`${projectPath(org, env, project)}/overlay`, "PUT", body, preconditionHeaders(etag));
+  return { ...((await res.json()) as EnvironmentOverlay), etag: res.headers.get("etag") };
 }
 
 /** Remove a Project's overlay: its deploys fall back to the baseline. */
@@ -105,7 +121,7 @@ export async function listOrgEnvironments(org: string): Promise<OrgEnvironment[]
  * org has no Environment of that name, or the server has no org-Environment
  * store (both are a 404).
  */
-export async function getOrgEnvironment(org: string, env: string): Promise<OrgEnvironment | null> {
+export async function getOrgEnvironment(org: string, env: string): Promise<Tagged<OrgEnvironment> | null> {
   const { data, error, response } = await api.GET("/v1/orgs/{org}/environments/{env}", {
     params: { path: { org, env } },
   });
@@ -114,7 +130,7 @@ export async function getOrgEnvironment(org: string, env: string): Promise<OrgEn
   if (error || !data) {
     throw new Error(errorText(error) || `failed to load ${env} (${response.status})`);
   }
-  return data;
+  return { ...data, etag: response.headers.get("etag") };
 }
 
 /**
@@ -126,15 +142,19 @@ export async function putOrgEnvironment(
   org: string,
   env: string,
   body: PutOrgEnvironmentRequest,
-): Promise<OrgEnvironment> {
+  etag?: string | null,
+): Promise<Tagged<OrgEnvironment>> {
   const { data, error, response } = await api.PUT("/v1/orgs/{org}/environments/{env}", {
     params: { path: { org, env } },
     body,
+    // A replace from a form sends the tag it was read with; a create sends
+    // none (`undefined`).
+    headers: etag ? { "If-Match": etag } : {},
   });
   if (error || !data) {
     throw new Error(errorText(error) || `could not save ${env} (${response.status})`);
   }
-  return data;
+  return { ...data, etag: response.headers.get("etag") };
 }
 
 /** Delete an Environment (`DELETE /v1/orgs/{org}/environments/{env}`), org
@@ -186,24 +206,45 @@ export type PrivilegeGrant = components["schemas"]["EnvironmentProjectPrivilegeG
 export type PutPrivilegeGrantRequest =
   components["schemas"]["PutEnvironmentProjectPrivilegeGrantRequest"];
 
-/** Replace an Environment's baseline. Returns the Environment as stored. */
+/** Replace an Environment's baseline, if it is still the one read with
+ *  `etag`. Returns the Environment as stored. */
 export async function putEnvironmentProtection(
   org: string,
   env: string,
   body: PutProtectionRequest,
-): Promise<OrgEnvironment> {
-  const res = await send(`${envPath(org, env)}/protection`, "PUT", body);
-  return (await res.json()) as OrgEnvironment;
+  etag: string | null,
+): Promise<Tagged<OrgEnvironment>> {
+  const res = await send(`${envPath(org, env)}/protection`, "PUT", body, etag ? { "If-Match": etag } : {});
+  return { ...((await res.json()) as OrgEnvironment), etag: res.headers.get("etag") };
 }
 
-/** Replace an Environment's eligibility. */
+/** Replace an Environment's eligibility, if it is still the one read with
+ *  `etag`. */
 export async function putEnvironmentEligibility(
   org: string,
   env: string,
   body: EnvironmentEligibility,
-): Promise<EnvironmentEligibility> {
-  const res = await send(`${envPath(org, env)}/eligibility`, "PUT", body);
-  return (await res.json()) as EnvironmentEligibility;
+  etag: string | null,
+): Promise<Tagged<EnvironmentEligibility>> {
+  const res = await send(`${envPath(org, env)}/eligibility`, "PUT", body, etag ? { "If-Match": etag } : {});
+  return { ...((await res.json()) as EnvironmentEligibility), etag: res.headers.get("etag") };
+}
+
+/** Send one write of the manage page's Save with `If-Match: etag`, and
+ *  answer the Environment's tag after it: the next write's precondition. */
+export async function sendEnvironmentWrite(
+  org: string,
+  env: string,
+  write: EnvironmentWrite,
+  etag: string | null,
+): Promise<string | null> {
+  const stored =
+    write.part === "details"
+      ? await putOrgEnvironment(org, env, write.body, etag)
+      : write.part === "baseline"
+        ? await putEnvironmentProtection(org, env, write.body, etag)
+        : await putEnvironmentEligibility(org, env, write.body, etag);
+  return stored.etag;
 }
 
 /** Every Project holding an overlay or grant in an Environment. */

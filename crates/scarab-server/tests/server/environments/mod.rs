@@ -3,6 +3,7 @@ mod approval_gate;
 mod delete;
 mod deploy_marker;
 mod duplicate;
+mod edit_contract;
 mod effective_protection_cases;
 mod org_environments;
 mod protection_rules;
