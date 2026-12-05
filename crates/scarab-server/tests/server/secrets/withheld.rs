@@ -1,5 +1,7 @@
-//! A Step given less than its Pipeline declares says so (git-bug 869e9e3):
-//! the Run detail lists, on the Step and in the Run's roll-up, what was
+//! A Step given fewer credentials than its Pipeline declares says so
+//! (git-bug 869e9e3): secrets, the OIDC token, the forge token, the
+//! registry credential. (`injection.rs` tests the secrets decorator alone.)
+//! The Run detail lists, on the Step and in the Run's roll-up, what was
 //! withheld and why, and the launch logs a warning naming the Run and the
 //! Step, once per Step.
 //!
