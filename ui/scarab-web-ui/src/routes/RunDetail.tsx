@@ -991,6 +991,8 @@ export default function RunDetail() {
     branch?: string;
     ref?: string;
     sha?: string;
+    /** The tag a tag push or a release recorded. */
+    tag?: string;
     owner?: string;
     name?: string;
     /** PR number, when the trigger was a pull request. */
@@ -998,8 +1000,6 @@ export default function RunDetail() {
   } | null => {
     for (const e of events()) {
       const k = e.kind as unknown;
-    /** The tag a tag push or a release recorded. */
-    tag?: string;
       if (k && typeof k === "object" && "Raw" in (k as Record<string, unknown>)) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const t = (k as any).Raw?.trigger?.event;
@@ -1010,6 +1010,7 @@ export default function RunDetail() {
           branch: t.branch,
           ref: t.ref,
           sha: t.sha,
+          tag: t.tag,
           owner: t.repo?.owner,
           name: t.repo?.name,
           pr: t.pr ?? t.pr_number ?? t.number ?? undefined,
@@ -1017,7 +1018,6 @@ export default function RunDetail() {
       }
     }
     return null;
-          tag: t.tag,
   };
   // The trigger in words: "PR #131", "push", "manual".
   const triggerWords = (): string | null => {
@@ -1054,6 +1054,9 @@ export default function RunDetail() {
       setRelaunch({ pipeline: r.pipeline, ...start, params: runParams(r) });
       return;
     }
+    // The launcher says why the inputs did not come along.
+    const dropped = !!r?.pipeline && Object.keys(runParams(r)).length > 0;
+    nav(`/${org()}/${repo()}/run`, dropped ? { state: { inputsNotCarried: true } } : undefined);
   };
 
   // Every attempt's version and try number, so an artifact names the try that
@@ -1061,9 +1064,6 @@ export default function RunDetail() {
   const places = createMemo(() => attemptPlaces(events()));
 
   // The version a step carried over from an earlier version was reused
-    // The launcher says why the inputs did not come along.
-    const dropped = !!r?.pipeline && Object.keys(runParams(r)).length > 0;
-    nav(`/${org()}/${repo()}/run`, dropped ? { state: { inputsNotCarried: true } } : undefined);
   // from (the List view's "from v2" tag); null for a step that ran here.
   const carriedFrom = (stepId: string): number | null => {
     const d = dagSteps().find((x) => x.id === stepId);
