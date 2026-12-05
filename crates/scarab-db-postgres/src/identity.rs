@@ -276,6 +276,41 @@ impl scarab_identity::RbacStore for PostgresDb {
         .map_err(identity_err)
     }
 
+    async fn bindings_of(
+        &self,
+        subject: &str,
+    ) -> Result<Vec<scarab_identity::Binding>, scarab_identity::IdentityError> {
+        // The primary key leads with `subject`. Tombstones (role NULL) grant
+        // nothing.
+        let rows = sqlx::query(
+            "SELECT org, project, role FROM rbac_bindings
+             WHERE subject = $1 AND role IS NOT NULL
+             ORDER BY org, project",
+        )
+        .bind(subject)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let role = role_from_str(&r.get::<String, _>("role"))?;
+                let org = r.get::<String, _>("org");
+                let project = r.get::<String, _>("project");
+                let scope = if project.is_empty() {
+                    scarab_identity::Scope::Org(org)
+                } else {
+                    scarab_identity::Scope::Project { org, name: project }
+                };
+                Some(scarab_identity::Binding {
+                    subject: subject.to_string(),
+                    scope,
+                    role,
+                })
+            })
+            .collect())
+    }
+
     async fn import_seeds(
         &self,
         scope: &scarab_identity::Scope,
