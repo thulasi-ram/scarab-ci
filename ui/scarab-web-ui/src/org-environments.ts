@@ -280,6 +280,26 @@ export function idleTimerWarning(rules: { approvers: readonly string[]; wait_tim
   return `The ${durationText(rules.wait_timer_s)} wait timer does nothing until this environment has approvers: it waits on the approval gate, which only an environment with approvers has.`;
 }
 
+/** The warning for allowed refs that can never match, or `null`. A Run's
+ *  ref is matched whole against each pattern (`*` matches any run of
+ *  characters), and it is always a full ref (`refs/heads/main`,
+ *  `refs/tags/v1`). A pattern whose text before its first `*` neither
+ *  starts with `refs/` nor is the start of `refs/` can match none: `main`,
+ *  `heads/*`. They are warned about, not refused: an Environment that already
+ *  stores one must still save. Each comes with the full ref it likely
+ *  means. */
+export function unmatchableRefsWarning(allowedRefs: string): string | null {
+  const bad = splitList(allowedRefs).filter((p) => {
+    const literal = p.split("*")[0]!;
+    return !(literal.startsWith("refs/") || "refs/".startsWith(literal));
+  });
+  if (bad.length === 0) return null;
+  const hint = (p: string) =>
+    p.startsWith("heads/") || p.startsWith("tags/") ? `refs/${p}` : `refs/heads/${p}`;
+  const each = bad.map((p) => `${p} (did you mean ${hint(p)}?)`).join(", ");
+  return `${bad.length === 1 ? "This ref matches" : "These refs match"} no run: ${each}. Refs are matched whole, so use full refs.`;
+}
+
 /** What the manage page's form holds: the display name, the description, the
  *  baseline and its approval gate settings, eligibility. */
 export type EnvironmentEditForm = {

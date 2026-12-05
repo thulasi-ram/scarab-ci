@@ -119,7 +119,7 @@ import {
   type RunListRow,
   type StatusSegment,
 } from "../runs-filter";
-import { environmentLabel, nameBeside, shownName } from "../org-environments";
+import { environmentLabel, nameBeside, shownName, unmatchableRefsWarning } from "../org-environments";
 import { refusalSummary } from "../compile-errors";
 import { fireOutcome, isScheduled, pipelineShortName, scheduledRunsHref } from "../schedules";
 import ponderIdle from "../../../brand/ascii/generated/ponder-ponder.json";
@@ -1249,6 +1249,13 @@ function EnvDialog(props: {
         >
           <Input mono value={allowedRefs()} onValue={setAllowedRefs} placeholder="blank allows any ref" />
         </Field>
+        <Show when={unmatchableRefsWarning(allowedRefs())}>
+          {(w) => (
+            <p class="tok-warn env-warn" role="status">
+              <Icon icon="alert-triangle" size={14} /> {w()}
+            </p>
+          )}
+        </Show>
         <Field label="Wait timer" help="A minimum wait on the approval gate. The longer of this and the baseline's applies, and only when there are approvers." error={waitError()}>
           <Input mono inputmode="numeric" suffix="seconds" value={waitTimer()} onValue={setWaitTimer} />
         </Field>

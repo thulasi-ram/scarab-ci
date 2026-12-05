@@ -49,6 +49,7 @@ import {
   displayNameError,
   formHasApprovers,
   idleTimerWarning,
+  unmatchableRefsWarning,
   requiredApprovalsError,
   type ApprovalGateForm,
   duplicateChecklist,
@@ -449,6 +450,13 @@ function EditForm(props: {
                 onValue={(v) => setRule({ allowedRefs: v })}
               />
             </Field>
+            <Show when={unmatchableRefsWarning(baseline().allowedRefs)}>
+              {(w) => (
+                <p class="tok-warn env-warn" role="status">
+                  <Icon icon="alert-triangle" size={14} /> {w()}
+                </p>
+              )}
+            </Show>
             <Field
               id="env-wait"
               label="Wait timer"
@@ -656,6 +664,17 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const [project, setProject] = createSignal("");
   const [rows, setRows] = createSignal<ImageGrantRow[]>([blank()]);
   const [permitOverlay, setPermitOverlay] = createSignal(false);
+  // The project whose grant the form was loaded with. Typing another name
+  // starts a blank grant, so a loaded grant is never saved to another project.
+  const [loadedFor, setLoadedFor] = createSignal<string | null>(null);
+  const retype = (name: string) => {
+    setProject(name);
+    if (loadedFor() !== null && name.trim() !== loadedFor()) {
+      setLoadedFor(null);
+      setRows([blank()]);
+      setPermitOverlay(false);
+    }
+  };
   const [error, setError] = createSignal<string | null>(null);
   const built = () => toGrantBody(rows(), permitOverlay());
   const problem = () => (project().trim() ? (built().error ?? null) : "Name a project.");
@@ -671,6 +690,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
         (p) => p.project === name,
       )?.privilege_grant;
       setProject(name);
+      setLoadedFor(name);
       setPermitOverlay(grant?.permit_k8s_overlay ?? false);
       setRows(
         grant && grant.privileged_images.length > 0
@@ -745,7 +765,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
             grant.
           </p>
           <Field id="env-grant-project" label="Project">
-            <Input mono placeholder="project (repository) name" value={project()} onValue={setProject} />
+            <Input mono placeholder="project (repository) name" value={project()} onValue={retype} />
           </Field>
           <div class="f">
             <div class="f-l">

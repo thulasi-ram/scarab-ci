@@ -24,6 +24,7 @@ import {
   toDuplicateBody,
   toEditForm,
   toPutBody,
+  unmatchableRefsWarning,
   type DeleteBlockersLike,
   type DuplicateResultLike,
   type EditableEnvironmentLike,
@@ -559,5 +560,21 @@ describe("delete blockers", () => {
       "Secrets of api: DB_PASSWORD",
       "Secrets of web: API_KEY, DB_PASSWORD",
     ]);
+  });
+});
+
+describe("unmatchableRefsWarning", () => {
+  it("is null for full refs, globs over them and blank", () => {
+    expect(unmatchableRefsWarning("")).toBeNull();
+    expect(unmatchableRefsWarning("refs/heads/main, refs/tags/*, *, refs/*, r*, *main")).toBeNull();
+  });
+
+  it("names a short ref with the full ref it likely means", () => {
+    expect(unmatchableRefsWarning("refs/heads/main, main")).toBe(
+      "This ref matches no run: main (did you mean refs/heads/main?). Refs are matched whole, so use full refs.",
+    );
+    expect(unmatchableRefsWarning("heads/*, tags/v1")).toBe(
+      "These refs match no run: heads/* (did you mean refs/heads/*?), tags/v1 (did you mean refs/tags/v1?). Refs are matched whole, so use full refs.",
+    );
   });
 });
