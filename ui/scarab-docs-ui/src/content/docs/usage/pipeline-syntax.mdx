@@ -1266,8 +1266,11 @@ manual gate is the approval mechanism for a governed environment:
 ```
 
 Any gate can fail with a reason: by expiry, by a human reject, or by an external gate released
-with `{"passed": false, "reason": "..."}`. A waiting gate holds only the steps that depend on it,
-and each gate has its own clock, measured from when its `needs` finished.
+with `{"passed": false, "reason": "..."}`. An external gate's release with no body, or with
+`{"passed": true}`, passes it. A body without `passed`, or with a key other than `passed` and
+`reason`, is refused with 400 naming the key, and the gate keeps waiting. A waiting gate holds only
+the steps that depend on it, and each gate has its own clock, measured from when its `needs`
+finished.
 
 ### Plugin gates
 

@@ -346,8 +346,7 @@ async fn published_artifacts_are_indexed_through_the_decorated_executor_stack() 
                             "steps": [{
                                 "id": "build",
                                 "image": "busybox",
-                                "command": ["true"],
-                                "artifacts": ["dist/*"]
+                                "command": ["true"]
                             }]
                         }
                     })
@@ -470,8 +469,7 @@ async fn a_failing_steps_artifacts_are_indexed_and_downloadable() {
                             "steps": [{
                                 "id": "test",
                                 "image": "busybox",
-                                "command": ["false"],
-                                "artifacts": ["junit.xml"]
+                                "command": ["false"]
                             }]
                         }
                     })

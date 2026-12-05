@@ -14,7 +14,6 @@ use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::forge::repos::default_true;
 use crate::api::runs::rerun::rerun_outcome;
 use crate::auth::authorize_scoped_caller;
 use crate::base::error::ApiError;
@@ -581,26 +580,18 @@ fn gate_reject_outcome(res: Result<bool, RerunError>) -> Result<(), ApiError> {
 pub(crate) const GATE_TOKEN_HEADER: &str = "x-scarab-gate-token";
 
 /// Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
-/// verdict. Absent (or `passed: true`) releases the gate; `passed: false`
-/// fails it with `reason`.
+/// verdict. No body, or `passed: true`, releases the gate; `passed: false`
+/// fails it with `reason`. A body must name `passed`, and a key other than
+/// these two is 400 (flow audit B1): a misspelt `pass` must not release.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExternalGateVerdict {
-    /// `false` fails the gate; `true` (the default) releases it.
-    #[serde(default = "default_true")]
+    /// `false` fails the gate; `true` releases it.
     pub passed: bool,
     /// Why the gate failed — required (1 to 1024 bytes, trimmed) with
     /// `passed: false`; ignored on a release.
     #[serde(default)]
     pub reason: Option<String>,
-}
-
-impl Default for ExternalGateVerdict {
-    fn default() -> Self {
-        Self {
-            passed: true,
-            reason: None,
-        }
-    }
 }
 
 /// Release an **external** gate by presenting its token — the path an
@@ -617,6 +608,8 @@ impl Default for ExternalGateVerdict {
 /// `{"passed": false, "reason": "…"}` rejects it (journalled `by
 /// external:{step}`). A fail is never held — it only stops the deploy — so it
 /// skips the Environment check. No body, or `"passed": true`, is a release.
+/// A body without `passed`, or with a key other than `passed` and `reason`,
+/// is 400 and changes nothing.
 #[utoipa::path(
     post,
     path = "/v1/runs/{id}/gates/{step}/release",
@@ -624,10 +617,10 @@ impl Default for ExternalGateVerdict {
         ("id" = String, Path, description = "run id"),
         ("step" = String, Path, description = "the gate step's key (preferred) or its authored step id, percent-encoded")
     ),
-    request_body(content = Option<ExternalGateVerdict>, description = "external gate (`x-scarab-gate-token`): optional, `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`"),
+    request_body(content = Option<ExternalGateVerdict>, description = "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`"),
     responses(
         (status = 202, description = "gate released (or, with a fail body, failed)"),
-        (status = 400, description = "malformed body, or a fail without a 1..1024-byte reason"),
+        (status = 400, description = "malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason"),
         (status = 401, description = "bad or missing token"),
         (status = 404, description = "no such external gate, or token release disabled"),
         (status = 409, description = "the gate is not pending or not reached yet, or (a release) the run's Environment no longer exists or no longer admits its project")
@@ -671,8 +664,12 @@ pub(crate) async fn release_gate_external(
 
     // A fail verdict (only read once the token verifies): reject with the
     // reason. Never held by the Environment — it only stops the deploy.
+    // No body is a release; a body must say `passed`.
     let verdict: ExternalGateVerdict = if body.iter().all(u8::is_ascii_whitespace) {
-        ExternalGateVerdict::default()
+        ExternalGateVerdict {
+            passed: true,
+            reason: None,
+        }
     } else {
         serde_json::from_slice(&body)
             .map_err(|e| ApiError::BadRequest(format!("bad gate verdict body: {e}")))?

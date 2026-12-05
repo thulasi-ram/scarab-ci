@@ -234,3 +234,60 @@ async fn the_plugin_connection_scope_is_not_reachable_through_the_secrets_api() 
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(body_string(resp).await.contains("github-app"));
 }
+
+/// A scope key the secrets API does not read is 400 naming it, on a write
+/// and on a delete (flow audit C21). `project` for `repo` was dropped, so
+/// `{"org","project":"web","environment":"prod"}` stored the org's value
+/// for `prod`, which every eligible project's Runs there get, and the
+/// delete removed that org value. Nothing is stored or deleted.
+#[tokio::test]
+async fn a_misnamed_scope_key_is_refused_on_write_and_delete() {
+    let secrets = Arc::new(FakeSecrets::new());
+    let app = router(state(Some(secrets.clone())));
+    let org_prod = SecretScope::OrgEnvironment {
+        org: "acme".into(),
+        environment: "prod".into(),
+    };
+
+    let resp = app
+        .clone()
+        .oneshot(put(
+            r#"{"org":"acme","project":"web","environment":"prod","name":"K","value":"v"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let msg = body_string(resp).await;
+    assert!(msg.contains("`project`"), "{msg}");
+    assert!(secrets.get(&org_prod, "K").await.is_err());
+
+    // The org's own prod value, then a delete that names `project`.
+    let resp = app
+        .clone()
+        .oneshot(put(
+            r#"{"org":"acme","environment":"prod","name":"K","value":"org"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    for (method, uri) in [
+        ("DELETE", "/v1/secrets?org=acme&project=web&environment=prod&name=K"),
+        ("GET", "/v1/secrets?org=acme&project=web"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let msg = body_string(resp).await;
+        assert!(msg.contains("`project`"), "{uri}: {msg}");
+    }
+    assert_eq!(secrets.get(&org_prod, "K").await.unwrap().value, b"org");
+}

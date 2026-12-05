@@ -11,14 +11,17 @@ use utoipa::ToSchema;
 
 use crate::api::org_environments::release_claim;
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::base::people;
 use crate::state::AppState;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
-/// `value` is **write-only** — no endpoint ever returns it.
+/// `value` is **write-only** — no endpoint ever returns it. Another key is
+/// 400, naming it (flow audit C21): a dropped `project` would store the
+/// org's value.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PutSecretRequest {
     /// Owning org (required).
     pub org: String,
@@ -36,8 +39,10 @@ pub struct PutSecretRequest {
     pub value: String,
 }
 
-/// Scope selector for listing/deleting secrets (query params).
+/// Scope selector for listing/deleting secrets (query params). Another
+/// parameter is 400, naming it.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretScopeQuery {
     pub org: String,
     pub repo: Option<String>,
@@ -192,7 +197,7 @@ fn scope_environment(scope: &scarab_secrets::SecretScope) -> Option<(&str, &str)
 pub(crate) async fn put_secret(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<PutSecretRequest>,
+    StrictJson(req): StrictJson<PutSecretRequest>,
 ) -> Result<StatusCode, ApiError> {
     let scope = rbac_scope(&req.org, req.repo.as_deref());
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;

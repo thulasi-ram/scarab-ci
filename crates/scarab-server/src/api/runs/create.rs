@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use crate::api::runs::results::refuse_nul_reason;
 use crate::auth::authorize_scoped_caller;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::run_facts::run_status_name;
 use crate::launch::dispatch::dispatch_run_via;
 use crate::launch::governance::{admit_k8s_overlay, admit_step_grants, placement_profile_refusals};
@@ -25,8 +25,10 @@ use crate::launch::persist::{end_run_creation, DispatchKind};
 use crate::state::AppState;
 
 /// `POST /v1/runs` body: an inline pipeline to run immediately, plus any launch
-/// parameters declared by the pipeline's `interface`.
+/// parameters declared by the pipeline's `interface`. A key this body, its
+/// pipeline or a step does not name is 400, naming it (flow audit B9).
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRunRequest {
     pub pipeline: PipelineDto,
     /// Supplied launch parameters, `name → value`. Resolved against
@@ -45,6 +47,7 @@ pub struct CreateRunRequest {
 
 /// The inline pipeline (IR subset).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineDto {
     /// IR schema version.
     pub ir_version: u32,
@@ -64,6 +67,7 @@ pub struct PipelineDto {
 
 /// One step (IR subset): the step contract is an OCI `image` + `command`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StepDto {
     pub id: String,
     pub image: String,
@@ -154,8 +158,10 @@ pub struct CreateRunResponse {
 /// `POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at
 /// a `ref`, supplying its declared launch parameters. Unlike
 /// the inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile
-/// → admission machinery — a dispatched deploy hits Environment governance.
+/// → admission machinery — a dispatched deploy hits Environment governance. A
+/// key this body does not name is 400, naming it (flow audit B9).
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DispatchRequest {
     /// The ref to dispatch at (branch/tag/sha). Resolved to a concrete commit;
     /// the run pins to that commit. A branch or tag is recorded as
@@ -200,7 +206,7 @@ pub struct DispatchRequest {
 pub(crate) async fn create_run(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<CreateRunRequest>,
+    StrictJson(req): StrictJson<CreateRunRequest>,
 ) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
     // The caller, for the DelegationTrail its Run's start records (ADR-0086
     // §6). Global roles only: an inline Run names no org or Project.
@@ -460,7 +466,7 @@ pub(crate) async fn dispatch(
     State(st): State<AppState>,
     Path((org, repo)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(req): Json<DispatchRequest>,
+    StrictJson(req): StrictJson<DispatchRequest>,
 ) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
     let scope = scarab_identity::Scope::Project {
         org: org.clone(),
