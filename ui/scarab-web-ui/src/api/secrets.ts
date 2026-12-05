@@ -20,7 +20,8 @@ export async function listSecrets(scope: SecretScope): Promise<string[]> {
 /** Define/overwrite a secret (`POST /v1/secrets`). */
 export async function putSecret(req: SecretScope & { name: string; value: string }): Promise<void> {
   const { error, response } = await api.POST("/v1/secrets", { body: req });
-  if (error !== undefined) {
+  // A refusal with no body (a proxy's 502) carries no `error`.
+  if (error !== undefined || !response.ok) {
     // The server's own text: "environment `prod` does not exist in `acme`:
     // create it before setting its secrets" is what the admin needs.
     throw new Error(errorText(error) || `could not save the secret (${response.status})`);
@@ -32,7 +33,7 @@ export async function deleteSecret(scope: SecretScope, name: string): Promise<vo
   const { error, response } = await api.DELETE("/v1/secrets", {
     params: { query: { ...scope, name } },
   });
-  if (error !== undefined) {
+  if (error !== undefined || !response.ok) {
     throw new Error(errorText(error) || `could not delete the secret (${response.status})`);
   }
 }

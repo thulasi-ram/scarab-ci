@@ -240,7 +240,7 @@ export type PipelineInterface = {
 };
 /** Dispatch outcome: the new run id, or the server's fail-closed 4xx message
  * (parsed onto the offending field by the caller); no run is created on a
- * refusal. `unreached` when no answer came: a run may or may not exist. */
+ * refusal. `unreached` when no answer, or one with no text from a gateway, came: a run may or may not exist. */
 export type DispatchResult =
   | { ok: true; id: string }
   | { ok: false; status: number; message: string; code?: string; unreached?: true };
@@ -356,10 +356,23 @@ export async function dispatchRun(
   const { data, error, response } = sent;
   if (data) return { ok: true, id: data.id };
   const code = (error as { code?: unknown } | undefined)?.code;
+  const text = errorText(error);
+  if (!text && response.status >= 500) {
+    // No text from the server: a gateway in front of it (502, 504) may
+    // have passed the request on before it failed, so a run may exist.
+    return {
+      ok: false,
+      status: response.status,
+      unreached: true,
+      message:
+        `Could not start the run (${response.status}), and the answer does not say whether it started. ` +
+        "Check the repository's runs before you run it again.",
+    };
+  }
   return {
     ok: false,
     status: response.status,
-    message: errorText(error),
+    message: text || `Could not start the run (${response.status}).`,
     ...(typeof code === "string" ? { code } : {}),
   };
 }

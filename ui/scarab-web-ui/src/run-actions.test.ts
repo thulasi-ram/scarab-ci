@@ -101,6 +101,40 @@ describe("a dispatch that does not reach the server", () => {
   });
 });
 
+describe("a dispatch refused with no text", () => {
+  const body = {
+    ref: "refs/heads/main",
+    sha: "1234567890abcdef1234567890abcdef12345678",
+    pipeline: "deploy",
+    params: {},
+    kind: "manual" as const,
+  };
+
+  const empty = (status: number) => () =>
+    new Response(null, { status, headers: { "content-length": "0" } });
+
+  it("says what failed, with the status", async () => {
+    net.answer = empty(403);
+    const res = await dispatchRun("acme", "web", body);
+    expect(res).toEqual({ ok: false, status: 403, message: "Could not start the run (403)." });
+  });
+
+  // A gateway in front of the server answers 502 or 504 with no body, and it
+  // may have passed the request on before it failed.
+  it("from a gateway, says the run may have started", async () => {
+    net.answer = empty(502);
+    const res = await dispatchRun("acme", "web", body);
+    expect(res).toEqual({
+      ok: false,
+      status: 502,
+      unreached: true,
+      message:
+        "Could not start the run (502), and the answer does not say whether it started. " +
+        "Check the repository's runs before you run it again.",
+    });
+  });
+});
+
 describe("the branch and tag list", () => {
   it("fails with the server's text, so a caller can say it could not check", async () => {
     net.answer = text(400, "no forge configured");
