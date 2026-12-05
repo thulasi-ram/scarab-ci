@@ -914,9 +914,12 @@ held at zero replicas and its status names the claim. A claim that hasn't bound 
 waiting. The plugin runs as uid and gid 65532 with `fsGroup: 65532`; a volume type that ignores
 `fsGroup` (hostPath, some local provisioners) needs to be writable by that uid.
 
-Adding storage to an installation that has none, or removing it, needs no step-up. Moving it
-to another claim or mount path asks for a passkey step-up. Removing it leaves the claim and its
-data in place.
+Adding storage to an installation that never had any, or removing it, needs no step-up. Moving
+it to another claim or mount path asks for a passkey each time; a passkey given in the last few
+minutes for something else does not count. Removing storage leaves the claim and its data in
+place, and the installation remembers it: setting it back to the same claim and mount path needs
+no passkey, and setting any other needs one, as a move does. The installation forgets it only when
+it is uninstalled.
 
 ## A minimal `values.yaml`
 

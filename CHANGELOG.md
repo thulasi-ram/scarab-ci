@@ -18,6 +18,20 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Security
+
+- **Moving a plugin's storage asks for a passkey each time, also after the storage was removed.**
+  Removing an installation's storage and then setting another claim or mount path needed no
+  passkey, so two calls moved a plugin to any claim. The installation now keeps its last storage
+  when the storage is removed, until it is uninstalled. Setting a claim or mount path other than
+  the one it has, or had last, asks for a passkey, and a passkey given for another action does not
+  count. Adding storage to an installation that never had any, setting the last storage again, and
+  removing storage need none. A change that loses a race with another admin's is answered 409 and
+  saves nothing. Migration 0124 adds the table of last storages and fills it from the current
+  storage; to roll back, run `rollback/0124_revert.sql` before `0123_revert.sql`. During a rolling
+  upgrade an older replica still sets storage on an installation without storage with no passkey:
+  finish the rollout before you rely on it, and check the storage changed during it.
+
 ### Bug Fixes
 
 - **The runs list across orgs is no longer cut short by Runs the caller cannot read.**
