@@ -194,8 +194,7 @@ export default function RunDetail() {
   const [events, setEvents] = createSignal<RunEvent[]>([]);
   const [live, setLive] = createSignal(true);
   const [sel, setSel] = createSignal<string | null>(null);
-  // Per gate, the note its last approve or reject left, with the wait it
-  // was left on: a gate armed again by a Rerun does not show it.
+  // Each gate's last approve/reject note, kept with its wait (gateNoteFor).
   const [gateNotes, setGateNotes] = createSignal<Record<string, GateNote>>({});
   // Reject: the gate whose in-page reason form is open, its draft reason, and
   // the gate a reject is in flight for. Confirmation is the form itself (a
@@ -897,10 +896,8 @@ export default function RunDetail() {
 
   const blockersOf = (g: StepStatus) => gateBlockers(g, needOf);
 
-  const noteGate = (step: string, text: string) => {
-    const g = gateStep(step);
-    setGateNotes({ ...gateNotes(), [step]: { wait: g ? openWait(g) : null, text } });
-  };
+  const noteGate = (step: string, text: string) =>
+    setGateNotes({ ...gateNotes(), [step]: { wait: openWait(gateStep(step) ?? {}), text } });
 
   function onApprove(step: string) {
     void gateActs.run(step, async () => {
