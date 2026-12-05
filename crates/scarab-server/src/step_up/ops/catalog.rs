@@ -630,7 +630,7 @@ pub static CONNECTION_CREATE: Op = op(
     Class::CrownJewel(W),
     "§3 ForgeConnection edits",
     ADMIN,
-    OrgOf::Body("/org"),
+    OrgOf::BodyTrimmed("/org"),
     &["/credential"],
     &["body:/org", "body:/kind", "body:/base_url"],
 );
@@ -652,7 +652,7 @@ pub static CONNECTION_ASSIGN_ORG: Op = op(
     Class::CrownJewel(W),
     "§3 ForgeConnection edits",
     ADMIN,
-    OrgOf::Body("/org"),
+    OrgOf::BodyTrimmed("/org"),
     &[],
     &["path:id", "body:/org"],
 )

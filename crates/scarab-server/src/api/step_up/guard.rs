@@ -221,6 +221,7 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
         OrgOf::Path(name) => param(name).map(Scope::Org),
         OrgOf::Query(name) => query_param(name).map(Scope::Org),
         OrgOf::Body(ptr) => body_str(ptr).map(Scope::Org),
+        OrgOf::BodyTrimmed(ptr) => body_str(ptr).map(|o| Scope::Org(o.trim().to_string())),
         OrgOf::Resource(ptr) => body_str(ptr)
             .and_then(|r| crate::plugin::endpoint_address::parse_resource(&st.public_url, &r))
             .map(|(org, _, _)| Scope::Org(org)),
