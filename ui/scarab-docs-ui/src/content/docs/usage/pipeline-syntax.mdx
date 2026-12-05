@@ -1066,22 +1066,36 @@ result's name is the filename minus `.json`, and the file must hold **valid JSON
   command: ["sh", "-c", 'echo "release $TAG"']
 ```
 
-A step can also list the results it writes, with `results: [tag, build]`. The list is a
-declaration, not a filter: a step that declares nothing still publishes every file it writes.
+A step can also list the results it writes, with `results: [tag, build]`. Each result it lists
+must arrive: a step that exits 0 without one fails, and the failure names the result and the file
+to write. That failure is not retried, and `allow_failure` does not cover it, because it is not an
+exit code. The list is not a filter: a step that declares nothing still publishes every file it
+writes.
 
 Beyond writing the file, capture needs no setup in the pipeline: on Kubernetes a trusted per-Pod egress sidecar
 drains the step's results back to the control plane. The build library's step
 publishes an `image` result (BuildKit writes `--metadata-file /scarab/results/image.json`);
 its caller writes nothing.
 
-### The trap: a bare filename publishes nothing, and the step still goes green
+### A bare filename publishes nothing
 
-The sidecar drains **`*.json` files only**. Writing a bare `/scarab/results/tag`, the obvious
-guess, publishes **nothing**: the glob matches no file, the sidecar logs only
-`no results to drain`, and the step still **exits 0**. A step that reads
-`${{ outputs.version.tag }}` then fails before it starts, as a config failure with the reason,
-and the Run fails. The step that wrote the file stays green, so the fix is there: write
-`/scarab/results/tag.json`.
+The sidecar reads **`<name>.json` files only**. Writing a bare `/scarab/results/tag`, the obvious
+guess, publishes **nothing**. The Run page says so on the step: "result `tag` was written to a
+file not named `tag.json`". A file of invalid JSON is not read either. If the step declares `tag`
+in `results:`, the step fails there. If it does not, it exits 0 and stays green, and a step that
+reads `${{ outputs.version.tag }}` fails before it starts. Declare the results a step writes, so
+the step that wrote the wrong file is the one that fails.
+
+### When results do not arrive
+
+- **The sidecar could not deliver them.** Its retries ran out, or it was stopped first. The step
+  fails as an infrastructure failure with the sidecar's reason, and the Run is dead-lettered
+  unless the step's `retry:` runs it again.
+- **They are too large.** The server takes at most 64 KiB of results per step. Larger ones are
+  refused, and the step fails with that reason. A file belongs in `artifacts:`.
+- **The server collects none.** A server without results egress (`SCARAB_RESULTS_TOKEN_SECRET`
+  unset) never receives a step's results. It warns when it starts, the Run page says so on each
+  step that declares results, and such a step fails.
 
 A result that is published can still be empty. To fail where the value is used, check it in the
 consumer. The value goes in through `env:`, not into the script (see
