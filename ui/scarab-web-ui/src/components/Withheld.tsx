@@ -49,7 +49,7 @@ export function RunWithheldNotices(props: { run: RunStatus }) {
         <p class="rp-notice rd-withheld" role="status">
           <Icon icon="alert-triangle" size={13} />
           <span>
-            Some steps got less than the pipeline declares:{" "}
+            {namesSteps(split().other) ? "Some steps got" : "This run got"} less than the pipeline declares:{" "}
             <For each={split().other}>
               {(w, i) => (
                 <>

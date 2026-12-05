@@ -346,9 +346,10 @@ async fn a_declared_result_not_written_fails_its_step_on_postgres() {
 
 /// The result posted through the ingest route, as a k8s sidecar does: the
 /// Step succeeds, and `ship` launches with the value rendered.
-#[tokio::test]
-async fn a_result_posted_by_the_sidecar_lets_its_step_succeed() {
-    let s = Stack::new(Store::InMemory, CI).await.unwrap();
+async fn a_result_posted_by_the_sidecar_lets_its_step_succeed(store: Store) {
+    let Some(s) = Stack::new(store, CI).await else {
+        return;
+    };
     let run = s.trigger().await;
     let answer = s.post_at_next_poll(&run, "build", r#"{"tag":"v1.2.3"}"#.into(), None);
     s.run_to_end(&run, vec![ExecState::Succeeded; 2]).await;
@@ -371,6 +372,16 @@ async fn a_result_posted_by_the_sidecar_lets_its_step_succeed() {
         "{:?}",
         shipped.env
     );
+}
+
+#[tokio::test]
+async fn a_result_posted_by_the_sidecar_lets_its_step_succeed_in_memory() {
+    a_result_posted_by_the_sidecar_lets_its_step_succeed(Store::InMemory).await;
+}
+
+#[tokio::test]
+async fn a_result_posted_by_the_sidecar_lets_its_step_succeed_on_postgres() {
+    a_result_posted_by_the_sidecar_lets_its_step_succeed(Store::Postgres).await;
 }
 
 /// Attempt 1 posts `tag` and exits 1; its retry exits 0 having written

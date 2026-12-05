@@ -187,8 +187,9 @@ impl PlacementConfig {
     /// step container's `resources`. They are merged after the Step's own
     /// values, and nothing limits what an operator layer sets, so the
     /// layer's values win. Empty when the Step declares no resources, or no
-    /// layer sets them. Each is named as the Run page says it: "the
-    /// placement baseline", "placement profile `gpu`".
+    /// layer sets them. Each is named as the Run page says it, quoting only
+    /// what the Pipeline names: "the placement baseline", "the operator's
+    /// default placement profile", "placement profile `gpu`".
     pub fn layers_replacing_resources(&self, spec: &StepSpec) -> Vec<String> {
         let declared = spec.resources.cpu_millis.is_some() || spec.resources.memory_mib.is_some();
         if !declared {
@@ -198,15 +199,17 @@ impl PlacementConfig {
         if self.baseline.as_ref().is_some_and(sets_step_resources) {
             out.push("the placement baseline".to_string());
         }
-        let named: Vec<&str> = if spec.placement_profiles.is_empty() {
-            self.default_profile()
-                .map(|p| p.name.as_str())
-                .into_iter()
-                .collect()
-        } else {
-            spec.placement_profiles.iter().map(String::as_str).collect()
-        };
-        for name in named {
+        if spec.placement_profiles.is_empty() {
+            if self
+                .default_profile()
+                .and_then(|p| p.k8s.as_ref())
+                .is_some_and(sets_step_resources)
+            {
+                out.push("the operator's default placement profile".to_string());
+            }
+            return out;
+        }
+        for name in &spec.placement_profiles {
             if self
                 .profile(name)
                 .and_then(|p| p.k8s.as_ref())
@@ -1020,5 +1023,14 @@ mod tests {
         spec.resources.memory_mib = Some(512);
         spec.placement_profiles = vec!["gpu".into()];
         assert!(placement.layers_replacing_resources(&spec).is_empty());
+        // The default profile a Step gets without naming one is not quoted
+        // by name: its name is the operator's, not the Pipeline's.
+        let mut placement = placement;
+        placement.profiles[0].default = true;
+        spec.placement_profiles = Vec::new();
+        assert_eq!(
+            placement.layers_replacing_resources(&spec),
+            vec!["the operator's default placement profile".to_string()]
+        );
     }
 }
