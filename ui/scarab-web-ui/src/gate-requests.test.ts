@@ -9,7 +9,7 @@ import contract from "./fixtures/gate-requests.json";
 // stand-in for the server is in place before the import below runs. Node's
 // `Request` refuses the page-relative URLs a browser resolves.
 const sent = vi.hoisted(() => {
-  const sent: { method: string; url: string; body: string }[] = [];
+  const sent: { method: string; url: string; body: string; contentType: string | null }[] = [];
   const NodeRequest = globalThis.Request;
   class PageRequest extends NodeRequest {
     constructor(input: RequestInfo | URL, init?: RequestInit) {
@@ -19,7 +19,7 @@ const sent = vi.hoisted(() => {
   vi.stubGlobal("Request", PageRequest);
   vi.stubGlobal("document", { cookie: "" });
   vi.stubGlobal("fetch", async (req: Request) => {
-    sent.push({ method: req.method, url: req.url, body: await req.text() });
+    sent.push({ method: req.method, url: req.url, body: await req.text(), contentType: req.headers.get("content-type") });
     const answer = req.url.endsWith("/approve") ? { released: true } : { rejected: true };
     return new Response(JSON.stringify(answer), {
       status: 202,
@@ -47,6 +47,7 @@ describe("the Run page's gate requests", () => {
     expect(new URL(sent[0]!.url).pathname).toBe(`/v1/runs/r-1/gates/approve-prod/${r.action}`);
     expect(r.body).toBeNull();
     expect(sent[0]!.body).toBe("");
+    expect(sent[0]!.contentType).toBe(r.content_type);
   });
 
   it("reject sends the fixture's request", async () => {
@@ -57,6 +58,7 @@ describe("the Run page's gate requests", () => {
     expect(sent[0]!.method).toBe("POST");
     expect(new URL(sent[0]!.url).pathname).toBe(`/v1/runs/r-1/gates/approve-prod/${r.action}`);
     expect(JSON.parse(sent[0]!.body)).toStrictEqual(r.body);
+    expect(sent[0]!.contentType).toBe(r.content_type);
   });
 
   it("covers every request in the fixture", () => {

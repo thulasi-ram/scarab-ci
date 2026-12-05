@@ -46,22 +46,24 @@ const READ = '"read"';
 
 type Case = (typeof contract.cases)[number];
 
-/** The request `c` makes, as the fixture names its precondition. */
+/** The request `c` makes, as the fixture names its content type and
+ *  precondition. */
 const expected = (c: Case) => {
   const headers: Record<string, string> = {};
+  if (c.request.content_type) headers["content-type"] = c.request.content_type;
   if (c.request.precondition === "if_match") headers["if-match"] = READ;
   if (c.request.precondition === "if_none_match") headers["if-none-match"] = "*";
   return { method: c.request.method, path: c.request.path, body: c.request.body, headers };
 };
 
-/** What the UI sent, its precondition headers only. */
+/** What the UI sent, its content type and precondition headers only. */
 const sent = () =>
   net.seen.map((r) => ({
     method: r.method,
     path: r.path,
     body: r.body,
     headers: Object.fromEntries(
-      Object.entries(r.headers).filter(([k]) => k === "if-match" || k === "if-none-match"),
+      Object.entries(r.headers).filter(([k]) => ["content-type", "if-match", "if-none-match"].includes(k)),
     ),
   }));
 
@@ -108,7 +110,7 @@ describe("the UI's secret and Environment requests", () => {
 it("sends no precondition for an overlay whose tag is not known", async () => {
   const body = toProtectionBody({ approvers: "carol", allowedRefs: "", waitTimerS: "", requireReason: false }).body!;
   await putEnvironmentOverlay(contract.org, "prod", contract.project, body, undefined);
-  expect(sent()[0]!.headers).toStrictEqual({});
+  expect(sent()[0]!.headers).toStrictEqual({ "content-type": "application/json" });
 });
 
 // A proxy that compresses the answer (Cloudflare in front of the dogfood

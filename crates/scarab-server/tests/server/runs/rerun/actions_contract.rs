@@ -3,8 +3,9 @@
 //!
 //! The requests live in one fixture both sides read: the UI suite checks
 //! the client sends exactly them (`run-actions.test.ts`), and this suite
-//! sends them. A refusal answers with text, which the Run page now shows
-//! as sent. Hermetic: InMemoryDb and FakeExecutor.
+//! sends them, with the content type the fixture names. A refusal answers
+//! with text, which the Run page now shows as sent. Hermetic: InMemoryDb
+//! and FakeExecutor.
 
 use std::sync::Arc;
 
@@ -49,10 +50,18 @@ impl Harness {
         }
     }
 
-    async fn send(&self, method: &str, uri: &str, body: Option<&Value>) -> (StatusCode, String) {
+    /// Send `body` with `content_type` (none: no header), as the fixture
+    /// says the Run page does.
+    async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<&Value>,
+        content_type: Option<&str>,
+    ) -> (StatusCode, String) {
         let mut req = Request::builder().method(method).uri(uri);
-        if body.is_some() {
-            req = req.header("content-type", "application/json");
+        if let Some(t) = content_type {
+            req = req.header("content-type", t);
         }
         let req = req
             .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
@@ -76,7 +85,9 @@ impl Harness {
                 ]
             }
         });
-        let (status, text) = self.send("POST", "/v1/runs", Some(&body)).await;
+        let (status, text) = self
+            .send("POST", "/v1/runs", Some(&body), Some("application/json"))
+            .await;
         assert_eq!(status, StatusCode::CREATED, "{text}");
         serde_json::from_str::<Value>(&text).unwrap()["id"]
             .as_str()
@@ -136,16 +147,17 @@ async fn the_run_pages_action_requests() {
         let path = case["path"].as_str().unwrap().replace("{run}", &id);
         let method = case["method"].as_str().unwrap();
         let body = (!case["body"].is_null()).then(|| case["body"].clone());
+        let content_type = case["content_type"].as_str();
         match name {
             "retry" => {
-                let (status, text) = h.send(method, &path, body.as_ref()).await;
+                let (status, text) = h.send(method, &path, body.as_ref(), content_type).await;
                 assert_eq!(status, StatusCode::ACCEPTED, "{name}: {text}");
                 h.exec.script_outcome(ExecState::Succeeded);
                 h.exec.script_outcome(ExecState::Succeeded);
                 assert_eq!(h.settle(&id).await, RunStatus::Succeeded);
             }
             "rerun" => {
-                let (status, text) = h.send(method, &path, body.as_ref()).await;
+                let (status, text) = h.send(method, &path, body.as_ref(), content_type).await;
                 assert_eq!(status, StatusCode::ACCEPTED, "{name}: {text}");
                 assert!(
                     !h.status(&id).await.is_terminal(),
@@ -153,11 +165,11 @@ async fn the_run_pages_action_requests() {
                 );
             }
             "cancel" => {
-                let (status, text) = h.send(method, &path, body.as_ref()).await;
+                let (status, text) = h.send(method, &path, body.as_ref(), content_type).await;
                 assert_eq!(status, StatusCode::ACCEPTED, "{name}: {text}");
                 assert_eq!(h.status(&id).await, RunStatus::Cancelled);
                 // Sent again, it is refused with text the Run page shows.
-                let (status, text) = h.send(method, &path, body.as_ref()).await;
+                let (status, text) = h.send(method, &path, body.as_ref(), content_type).await;
                 assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
                 assert!(!text.trim().is_empty(), "{name}: a refusal says why");
             }
@@ -179,7 +191,9 @@ async fn the_run_pages_action_requests() {
     h.exec.script_outcome(ExecState::Succeeded);
     h.exec.script_outcome(ExecState::Succeeded);
     assert_eq!(h.settle(&run2).await, RunStatus::Succeeded);
-    let (status, text) = h.send("POST", &retry.replace(&id, &run2), None).await;
+    let (status, text) = h
+        .send("POST", &retry.replace(&id, &run2), None, None)
+        .await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(!text.trim().is_empty(), "a refused retry says why");
 }

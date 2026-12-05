@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // they are replaced before it loads. Node's `Request` refuses a path alone.
 const net = vi.hoisted(() => {
   const state = {
-    seen: [] as { method: string; url: string; body: string }[],
+    seen: [] as { method: string; url: string; body: string; contentType: string | null }[],
     answer: (_r: Request): Promise<Response> | Response => new Response(null, { status: 500 }),
   };
   (globalThis as { document?: unknown }).document = { cookie: "" };
@@ -22,6 +22,7 @@ const net = vi.hoisted(() => {
       method: input.method,
       url: new URL(input.url).pathname,
       body: await input.clone().text(),
+      contentType: input.headers.get("content-type"),
     });
     return state.answer(input);
   }) as typeof fetch;
@@ -41,7 +42,7 @@ describe("a refused run action shows the server's text", () => {
   it("rerun", async () => {
     net.answer = text(409, "the run is still running; cancel it or wait");
     await expect(rerunStep("r1", "build")).rejects.toThrow("the run is still running; cancel it or wait");
-    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/rerun", body: "" }]);
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/rerun", body: "", contentType: null }]);
   });
 
   it("retry", async () => {
@@ -49,13 +50,13 @@ describe("a refused run action shows the server's text", () => {
     await expect(retryStep("r1", "build")).rejects.toThrow(
       "the services of `build` were torn down; rerun it to start them again",
     );
-    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/retry", body: "" }]);
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/retry", body: "", contentType: null }]);
   });
 
   it("cancel", async () => {
     net.answer = text(409, "run already finished");
     await expect(cancelRun("r1")).rejects.toThrow("run already finished");
-    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/cancel", body: "" }]);
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/cancel", body: "", contentType: null }]);
   });
 
   it("approve, where the approval was recorded but the gate holds", async () => {
@@ -63,7 +64,7 @@ describe("a refused run action shows the server's text", () => {
     await expect(approveGate("r1", "approve-prod")).rejects.toThrow(
       "approval recorded, but the gate does not release: policy `cab` denies",
     );
-    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/gates/approve-prod/approve", body: "" }]);
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/gates/approve-prod/approve", body: "", contentType: null }]);
   });
 
   it("reject", async () => {
@@ -152,7 +153,8 @@ describe("the branch and tag list", () => {
   });
 });
 
-// The server suite sends these same requests (actions_contract.rs).
+// The server suite sends these same requests, with the same content type
+// (rerun/actions_contract.rs).
 describe("the requests Retry, Rerun and Cancel send", () => {
   const send: Record<string, (run: string) => Promise<unknown>> = {
     retry: (run) => retryStep(run, "work"),
@@ -164,7 +166,12 @@ describe("the requests Retry, Rerun and Cancel send", () => {
       net.answer = () => new Response("{}", { status: 202 });
       await send[c.name]!("r-contract");
       expect(net.seen).toEqual([
-        { method: c.method, url: c.path.replace("{run}", "r-contract"), body: c.body === null ? "" : JSON.stringify(c.body) },
+        {
+          method: c.method,
+          url: c.path.replace("{run}", "r-contract"),
+          body: c.body === null ? "" : JSON.stringify(c.body),
+          contentType: c.content_type,
+        },
       ]);
     });
   }

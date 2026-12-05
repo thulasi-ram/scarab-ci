@@ -5,7 +5,9 @@
 //! send live in one fixture both sides read: the UI suite checks the pages
 //! build exactly them (`plugin-requests.test.ts`), and this suite posts them
 //! in order to a server that enforces step-up, checking the status and
-//! whether a passkey was asked. A case that asks is then confirmed with the
+//! whether a passkey was asked. Before an install and each upgrade it sends
+//! the page's read (`fetch`) and checks the answer has the `reviewed`
+//! values the next body is built from. A case that asks is then confirmed with the
 //! admin's passkey and sent again.
 //!
 //! Real Postgres (skipped without `SCARAB_TEST_DATABASE_URL`); the forge a
@@ -79,6 +81,35 @@ async fn send(
     }
 }
 
+/// Every field of `want` is in `answer` with the same value; a `null` in
+/// `want` also matches a field `answer` leaves out. Arrays and scalars
+/// compare whole.
+fn assert_has(answer: &Value, want: &Value, at: &str) {
+    match want {
+        Value::Object(fields) => {
+            for (k, v) in fields {
+                assert_has(answer.get(k).unwrap_or(&Value::Null), v, &format!("{at}.{k}"));
+            }
+        }
+        _ => assert_eq!(answer, want, "{at}"),
+    }
+}
+
+/// The read before an install or an upgrade (`case["fetch"]["body"]` to
+/// `uri`): it stores nothing and asks for no passkey, and its answer has the
+/// `reviewed` values the page builds the next body from. A renamed field
+/// (`current_manifest_sha256`, say) fails here, where the page would send
+/// `undefined`.
+async fn read_for_review(h: &Harness, s: &Sess, uri: &str, case: &Value) -> Value {
+    let name = case["name"].as_str().unwrap_or("install");
+    let (st, b) = h
+        .cookie("POST", uri, Some(case["fetch"]["body"].clone()), s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{name}: read: {b}");
+    assert_has(&b, &case["reviewed"], &format!("{name}.reviewed"));
+    b
+}
+
 #[tokio::test]
 async fn the_plugin_pages_requests_do_what_the_fixture_says() {
     let fx = contract();
@@ -116,6 +147,7 @@ async fn the_plugin_pages_requests_do_what_the_fixture_says() {
     let org = fx["org"].as_str().unwrap();
 
     let install = &fx["install"];
+    read_for_review(&h, &s, &format!("/v1/orgs/{org}/plugin-fetch"), install).await;
     let installed = send(
         &h,
         &s,
@@ -150,6 +182,18 @@ async fn the_plugin_pages_requests_do_what_the_fixture_says() {
     }
 
     for case in fx["upgrades"].as_array().unwrap() {
+        let read = read_for_review(
+            &h,
+            &s,
+            &format!("/v1/orgs/{org}/plugins/{name}/upgrade-fetch"),
+            case,
+        )
+        .await;
+        assert_eq!(
+            read["needs_step_up"], case["step_up"],
+            "{}: the review says whether the upgrade asks for a passkey",
+            case["name"]
+        );
         let b = send(
             &h,
             &s,

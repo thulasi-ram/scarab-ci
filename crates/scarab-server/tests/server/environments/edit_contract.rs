@@ -3,8 +3,9 @@
 //!
 //! The requests live in one fixture both sides read: the UI suite checks the
 //! manage page, the overlay dialog and the New secret dialog build and send
-//! exactly them (`environment-requests.test.ts`), and this suite posts them
-//! with the precondition the UI sends and asserts the outcome and whether a
+//! exactly them (`environment-requests.test.ts`), and this suite reads the
+//! fixture's `stored` Environment back, posts the requests with the content
+//! type and precondition the UI sends, and asserts the outcome and whether a
 //! step-up is asked.
 //!
 //! The Environment governance runs on a real Postgres store (skipped without
@@ -161,8 +162,9 @@ async fn environment_tag(h: &Harness, s: &Sess) -> String {
     resp.headers()["etag"].to_str().unwrap().to_string()
 }
 
-/// Send the fixture's `request` with the precondition the UI sends (`tag`
-/// for `if_match`): the status, the body, and the `ETag` answered.
+/// Send the fixture's `request` with the content type and the precondition
+/// the UI sends (`tag` for `if_match`): the status, the body, and the `ETag`
+/// answered.
 async fn send(
     h: &Harness,
     s: &Sess,
@@ -175,6 +177,12 @@ async fn send(
         Some(request["body"].clone()),
         s,
     );
+    // The content type the fixture names, as the UI sends it.
+    req.headers_mut().remove("content-type");
+    if let Some(t) = request["content_type"].as_str() {
+        req.headers_mut()
+            .insert("content-type", axum::http::HeaderValue::from_str(t).unwrap());
+    }
     let header = match request["precondition"].as_str() {
         Some("if_match") => Some(("if-match", tag.to_string())),
         Some("if_none_match") => Some(("if-none-match", "*".to_string())),
@@ -197,6 +205,37 @@ async fn send(
     let body = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
     (status, body, etag)
+}
+
+/// Every field of `want` is in `answer` with the same value; a `null` in
+/// `want` also matches a field `answer` leaves out. Arrays and scalars
+/// compare whole.
+fn assert_has(answer: &Value, want: &Value, at: &str) {
+    match want {
+        Value::Object(fields) => {
+            for (k, v) in fields {
+                assert_has(answer.get(k).unwrap_or(&Value::Null), v, &format!("{at}.{k}"));
+            }
+        }
+        _ => assert_eq!(answer, want, "{at}"),
+    }
+}
+
+/// The manage page builds its form, and so every request below, from
+/// `GET /v1/orgs/acme/environments/prod`: the fixture's `stored` is what
+/// that answers. A renamed field (`wait_timer_s`, say) fails here, where the
+/// UI would build its body from `undefined`.
+#[tokio::test]
+async fn the_stored_environment_is_what_the_manage_page_reads() {
+    let Some(stack) = stack().await else { return };
+    let h = &stack.h;
+    let (s, _soft) = admin(h).await;
+    let (status, body) = h
+        .cookie("GET", "/v1/orgs/acme/environments/prod", None, &s)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_has(&body, &contract()["stored"], "stored");
+    stack.tdb.cleanup().await;
 }
 
 #[tokio::test]

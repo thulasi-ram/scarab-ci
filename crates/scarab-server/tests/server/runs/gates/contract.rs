@@ -3,11 +3,11 @@
 //!
 //! The requests the page sends live in one fixture both sides read: the UI
 //! suite checks `approveGate` and `rejectGate` send exactly them
-//! (`gate-requests.test.ts`), and this suite posts each of them to a gate
-//! of each kind a person decides, with step-up enforced: an Environment
-//! approval gate of `prod`, whose approver is amy, and a plain `manual`
-//! gate. A request in the fixture this suite has no expectation for fails
-//! it.
+//! (`gate-requests.test.ts`), and this suite posts each of them, with the
+//! content type the fixture names, to a gate of each kind a person decides,
+//! with step-up enforced: an Environment approval gate of `prod`, whose
+//! approver is amy, and a plain `manual` gate. A request in the fixture
+//! this suite has no expectation for fails it.
 //!
 //! Hermetic, as the other step-up tests: in-memory stores and Db, a
 //! `FakeForge` and a `FakeExecutor`, the real router, engine and step-up
@@ -176,6 +176,21 @@ async fn at_gate(w: &World, gate: Gate) -> RunId {
     run
 }
 
+/// `request` as the Run page sends it to `uri`: its body, and the content
+/// type the fixture names (none for a POST with no body).
+fn page_request(uri: &str, request: &Value, s: &Sess) -> axum::http::Request<axum::body::Body> {
+    let body = Some(request["body"].clone()).filter(|b| !b.is_null());
+    let mut req = cookie_req("POST", uri, body, s);
+    req.headers_mut().remove("content-type");
+    if let Some(t) = request["content_type"].as_str() {
+        req.headers_mut().insert(
+            "content-type",
+            axum::http::HeaderValue::from_str(t).unwrap(),
+        );
+    }
+    req
+}
+
 async fn gate_status(w: &World, run: &RunId) -> StepStatus {
     w.h.db
         .steps_of_run(run)
@@ -213,7 +228,6 @@ async fn the_run_pages_gate_requests() {
                 run.0,
                 request["action"].as_str().unwrap()
             );
-            let body = Some(request["body"].clone()).filter(|b| !b.is_null());
             let what = format!("{name} on {gate:?}");
 
             // The Run page keys a gate's note to its open wait: the latest
@@ -235,14 +249,14 @@ async fn the_run_pages_gate_requests() {
                 "{what}: {waiting}"
             );
 
-            let (st, b) = w.h.cookie("POST", &uri, body.clone(), &s).await;
+            let (st, b) = w.h.send(page_request(&uri, request, &s)).await;
             match expect {
                 Expect::StepUpThenReleased => {
                     assert_step_up(st, &b, "window");
                     assert_eq!(b["op"], "gate.approve", "{what}: {b}");
                     assert_eq!(gate_status(&w, &run).await, StepStatus::Pending, "{what}");
                     w.h.open_window(&s, &mut soft).await;
-                    let (st, b) = w.h.cookie("POST", &uri, body, &s).await;
+                    let (st, b) = w.h.send(page_request(&uri, request, &s)).await;
                     assert_eq!(st, StatusCode::ACCEPTED, "{what}: {b}");
                     assert_eq!(b["released"], true, "{what}: {b}");
                     assert_eq!(gate_status(&w, &run).await, StepStatus::Succeeded);
