@@ -301,6 +301,25 @@ async fn ingest_event(
             Ok(bound) => bound,
             Err(e) => return (Err(ApiError::Db(DbError::Other(e.to_string()))), false),
         };
+        // A delivery reaches only a repository bound through a connection
+        // of the endpoint's forge (flow audit A1): the signature says which
+        // forge sent it, and a GitHub-signed body naming a Forgejo-bound
+        // `owner/name`, or the reverse, is answered as for a repository
+        // nobody enabled.
+        let bound = match bound {
+            Some(r) if r.connection.kind != kind => {
+                tracing::warn!(
+                    delivery = %delivery_id,
+                    endpoint = kind.as_str(),
+                    connection = %r.connection.id,
+                    connection_kind = r.connection.kind.as_str(),
+                    repo = %format!("{}/{}", repo.owner, repo.name),
+                    "a delivery named a repository bound through another forge; ignored"
+                );
+                None
+            }
+            bound => bound,
+        };
         match bound {
             None => {
                 return (
