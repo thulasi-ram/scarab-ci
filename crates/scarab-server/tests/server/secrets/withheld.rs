@@ -488,6 +488,132 @@ async fn a_missing_secret_is_named_on_its_step() {
     );
 }
 
+/// Two Steps, no Environment: what a Run an earlier release stored is
+/// written over `publish`'s stored spec.
+const OLD_RUN_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: publish, image: busybox, command: ["true"], needs: [build] }
+"#;
+
+/// `publish`'s latest Attempt of `run` succeeded, launched with no secret
+/// and no registry credential.
+async fn launched_as_before(s: &Stack, run: &RunId, take: &str) {
+    let publish = scarab_engine::StepId("publish".into());
+    let attempts = s.db.attempts_of_step(run, &publish).await.unwrap();
+    let last = attempts
+        .last()
+        .unwrap_or_else(|| panic!("{take}: never tried"));
+    assert_eq!(last.failure, None, "{take}: {:?}", last.failure_detail);
+    let handle = scarab_engine::ports::ExecHandle(format!("fake://{}/publish/{}", run.0, last.id.0));
+    let launched = s
+        .backend
+        .launched_spec(&handle)
+        .unwrap_or_else(|| panic!("{take}: not launched"));
+    assert!(launched.resolved_secrets.is_empty(), "{take}");
+    assert!(
+        !launched.env.iter().any(|(k, _)| k == "NPM_TOKEN"),
+        "{take}: {:?}",
+        launched.env
+    );
+    let auth = launched.registry_auth.unwrap();
+    assert_eq!(
+        (auth.registry_auth_json, auth.derived_auth),
+        (None, None),
+        "{take}"
+    );
+}
+
+/// Flow audit S2 and R2 refuse, at Run creation, a Step that declares
+/// secrets in a Run no Environment governs, and the repository's own
+/// `registry_auth` Step. A Run created before the upgrade is not stranded:
+/// its next Step launches as it did (no secrets, no registry credential)
+/// and the Run page says why, and so does a rerun of that Step after the
+/// Run finished. On Postgres, where the stored spec is written over as an
+/// earlier release stored it.
+#[tokio::test]
+async fn a_run_stored_before_the_s2_and_r2_refusals_launches_as_it_did() {
+    use scarab_secrets::{Secret, SecretProvider, SecretScope};
+    let Some(s) = Stack::new(Store::Postgres, OLD_RUN_YAML, Default::default()).await else {
+        return;
+    };
+    for (scope, key, value) in [
+        (
+            SecretScope::Org { org: "acme".into() },
+            "NPM_TOKEN",
+            b"npm-s3cr3t".to_vec(),
+        ),
+        (
+            SecretScope::Repo {
+                org: "acme".into(),
+                repo: "web".into(),
+            },
+            "REGISTRY_AUTH",
+            br#"{"auths":{"registry.corp":{"auth":"eDp5"}}}"#.to_vec(),
+        ),
+    ] {
+        s.secrets
+            .put(
+                &scope,
+                Secret {
+                    key: key.into(),
+                    value,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let run = s.trigger(&push()).await;
+    // In flight: `build` runs, then the servers roll.
+    s.tick(&run, 1).await.unwrap();
+    let publish = scarab_engine::StepId("publish".into());
+    let mut spec = s.db.step_spec(&run, &publish).await.unwrap().unwrap();
+    spec.secrets = vec![scarab_pipeline::SecretRef::file_and_env("NPM_TOKEN")];
+    spec.registry_auth = Some(scarab_engine::RegistryAuthConfig {
+        owner: "acme".into(),
+        name: "web".into(),
+        ..Default::default()
+    });
+    let pool = &s._pg.as_ref().unwrap().pool;
+    sqlx::query("UPDATE step_runs SET spec = $1 WHERE run_id = $2 AND step_id = 'publish'")
+        .bind(serde_json::to_value(&spec).unwrap())
+        .bind(&run.0)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    s.tick(&run, 4).await.unwrap();
+    assert_eq!(
+        s.db.run_status(&run).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
+    launched_as_before(&s, &run, "in flight").await;
+    let detail = s.detail(&run).await;
+    let secrets = reason(&detail, "publish", "secrets", "no_environment");
+    assert!(
+        secrets.contains("names no Environment") && secrets.contains("`NPM_TOKEN`"),
+        "{secrets}"
+    );
+    reason(&detail, "publish", "registry_credential", "not_trusted");
+
+    // A rerun of the old Run's Step launches its stored spec the same way.
+    scarab_engine::rerun_step(s.db.as_ref(), s.clock.as_ref(), &run, &publish, None)
+        .await
+        .unwrap();
+    s.tick(&run, 4).await.unwrap();
+    assert_eq!(
+        s.db.run_status(&run).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
+    assert_eq!(
+        s.db.attempts_of_step(&run, &publish).await.unwrap().len(),
+        2
+    );
+    launched_as_before(&s, &run, "rerun").await;
+}
+
 // ---------------------------------------------------------------------------
 // The registry credential of the build library's push Step
 // ---------------------------------------------------------------------------

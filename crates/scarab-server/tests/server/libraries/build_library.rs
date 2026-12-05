@@ -1056,7 +1056,7 @@ async fn an_untrusted_wrapper_gets_no_sandbox_for_its_own_step_beside_a_trusted_
     assert!(!reason.contains("lib:acme/outer"), "{reason}");
 }
 
-// Attack: a Step written in the Pipeline file sets `registry_auth: true` with its own command (`cat /scarab/registry/config.json`) in a Run with no Environment, where `secrets:` resolves nothing, to read the org's `REGISTRY_AUTH` secret. Safe outcome: the secret reaches no Step the repository wrote. Since flow audit R2 the Run is refused when it is created, naming the Step, and a spec stored with no library by an earlier release is refused at launch.
+// Attack: a Step written in the Pipeline file sets `registry_auth: true` with its own command (`cat /scarab/registry/config.json`) in a Run with no Environment, where `secrets:` resolves nothing, to read the org's `REGISTRY_AUTH` secret. Safe outcome: the secret reaches no Step the repository wrote. Since flow audit R2 the Run is refused when it is created, naming the Step; a spec an earlier release stored with no library (a Run in flight across the upgrade, or retried or rerun after it) still launches, as it did, with no credential.
 #[tokio::test]
 async fn the_registry_auth_secret_does_not_reach_a_step_written_in_the_pipeline_file() {
     let libs = InMemoryLibraries::new();
@@ -1084,9 +1084,10 @@ async fn the_registry_auth_secret_does_not_reach_a_step_written_in_the_pipeline_
     let mut spec = push_spec(false);
     spec.command = vec!["cat".into(), "/scarab/registry/config.json".into()];
     spec.registry_auth.as_mut().unwrap().library = None;
-    let err = exec.launch(&step, &spec).await.unwrap_err();
-    assert!(matches!(err, ExecError::Refused(_)), "{err:?}");
-    assert_eq!(inner.launch_count(&FakeExecutor::handle_for(&step)), 0);
+    let handle = exec.launch(&step, &spec).await.unwrap();
+    let auth = inner.launched_spec(&handle).unwrap().registry_auth.unwrap();
+    assert_eq!((auth.registry_auth_json, auth.derived_auth), (None, None));
+    assert!(!auth.credential_eligible);
 }
 
 // Attack: a fork pull request, whose Pipeline is read at the PR head, calls the build library with `push: true` (to a registry that takes anonymous pushes, or one a placement profile's init container logs in to). The removed `build` kind forced `push` off for a fork. Safe outcome: every Step launches with SCARAB_FORK_PR=true, which the build Step reads to write no layout and export no cache, and the push Step reads to push nothing (`the_build_step_writes_a_layout_only_for_a_push_and_never_for_a_fork` and `the_push_step_does_not_push_when_not_asked_or_for_a_fork` in scarab-executor-k8s); the rendered `push` input stays what the caller wrote, so the decision is Scarab's, not the Pipeline's.

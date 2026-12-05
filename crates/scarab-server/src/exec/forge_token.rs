@@ -869,26 +869,16 @@ impl ForgeCredentialExecutor {
         )
     }
 
-    /// Why a `registry_auth` Step may not launch (flow audit R2, R3), or
-    /// `None` when it may: the org still trusts the source of the library
-    /// version Run creation admitted it from with the registry credential.
-    /// Revoking the trust stops retries, reruns and re-drives, as it does
-    /// for the sandbox. A Step stored with no library (the repository's own
-    /// Step, admitted by a release that ran it without the credential) is
-    /// refused as Run creation now refuses it.
+    /// Why a `registry_auth` Step from the library version `library` may
+    /// not launch (flow audit R3), or `None` when it may: the org still
+    /// trusts the source of the library version Run creation admitted it
+    /// from with the registry credential. Revoking the trust stops retries,
+    /// reruns and re-drives, as it does for the sandbox.
     async fn registry_refusal(
         &self,
         config: &scarab_engine::RegistryAuthConfig,
+        library: &str,
     ) -> Result<Option<String>, ExecError> {
-        let Some(library) = &config.library else {
-            return Ok(Some(
-                "the step asks for `registry_auth`, and it is the repository's own Step or its \
-                 library was not trusted with the registry credential when the Run was created; \
-                 only a Step from a library whose source an org admin trusts with it (Org \
-                 settings > Libraries) receives it; nothing was launched"
-                    .to_string(),
-            ));
-        };
         Ok(
             match self
                 .library_still_trusted(&config.owner, library, TrustGrant::RegistryCredential)
@@ -913,14 +903,15 @@ impl ForgeCredentialExecutor {
 
     /// A `registry_auth` Step's credential for this launch (ADR-0018,
     /// amendment of 2026-11-12): none for a fork pull request (the stored
-    /// lock, or the Run's recorded trigger) or a Run locked out of its
-    /// Environment's secrets; a refusal for a Step whose library the org no
-    /// longer trusts with the registry credential (or never did: a Step the
-    /// repository wrote, [`Self::registry_refusal`]); else the
-    /// `REGISTRY_AUTH` secret, or the
-    /// forge-derived credential when the org still trusts the Step's
-    /// library with forge credentials too. The value ledger records each
-    /// value from the final spec.
+    /// lock, or the Run's recorded trigger), a Run locked out of its
+    /// Environment's secrets, or a Step stored with no library (the
+    /// repository's own Step, which Run creation now refuses, flow audit
+    /// R2: only a Run created before that refusal still launches one, as
+    /// it did); a refusal for a Step whose library the org no longer trusts
+    /// with the registry credential ([`Self::registry_refusal`]); else the
+    /// `REGISTRY_AUTH` secret, or the forge-derived credential when the org
+    /// still trusts the Step's library with forge credentials too. The
+    /// value ledger records each value from the final spec.
     ///
     /// `admission` is the Environment re-admission this launch made (`None`
     /// when no governance store is wired). The Environment's `REGISTRY_AUTH`
@@ -953,7 +944,13 @@ impl ForgeCredentialExecutor {
             }
             return Ok(out);
         }
-        if let Some(reason) = self.registry_refusal(config).await? {
+        let Some(library) = &config.library else {
+            if let Some(w) = withheld::stored_registry_credential(config) {
+                withheld::warn(step, &w);
+            }
+            return Ok(out);
+        };
+        if let Some(reason) = self.registry_refusal(config, library).await? {
             return Err(ExecError::Refused(reason));
         }
         // The Run's deploy context, read now and used as stored, when this

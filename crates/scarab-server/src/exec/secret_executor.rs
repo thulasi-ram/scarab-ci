@@ -1038,17 +1038,6 @@ impl Executor for SecretInjectingExecutor {
             .run_deploy_context(&step.run)
             .await
             .map_err(|e| ExecError::Other(e.to_string()))?;
-        // Flow audit S2: a Step that declares secrets in a Run that names no
-        // Environment is refused, as Run creation refuses it; a Run stored
-        // before that refusal does not launch it without them.
-        if ctx.is_none() && !spec.secrets.is_empty() {
-            return Err(ExecError::Refused(
-                "the step declares `secrets:`, and the Run names no Environment; only a Run an \
-                 Environment governs is given secrets, so add `environment:` to the Pipeline and \
-                 start a new Run; nothing was launched"
-                    .to_string(),
-            ));
-        }
         // What this launch gives the Step less of than its Pipeline
         // declares: recorded and logged before the Step launches.
         let mut withheld = Vec::new();
@@ -1089,15 +1078,18 @@ impl Executor for SecretInjectingExecutor {
         }
         let spec = base.as_ref().unwrap_or(spec);
         // A Step of a Run locked out of its Environment (fork code) gets
-        // none of the secrets it declares. The Run page derives the same
-        // from the stored Run (`secrets_withheld` and the Step's
-        // `withheld`); the log says it where an operator reads launches
-        // (git-bug b60d54e), once per Step.
+        // none of the secrets it declares, nor does one of a Run that names
+        // no Environment: Run creation refuses such a Step (flow audit S2),
+        // so only a Run created before that refusal (in flight across the
+        // upgrade, or retried or rerun after it) still launches one, as it
+        // did. The Run page derives the same from the stored Run
+        // (`secrets_withheld` and the Step's `withheld`); the log says it
+        // where an operator reads launches (git-bug b60d54e), once per Step.
         if let Some(w) = withheld::stored_secrets(spec, ctx.as_ref()) {
             withheld::warn(step, &w);
         }
-        // No declared secrets, or no deploy context (then none are declared,
-        // refused above): nothing further to inject.
+        // No declared secrets, or no deploy context to resolve them in:
+        // nothing further to inject.
         let Some(ctx) = ctx.filter(|_| !spec.secrets.is_empty()) else {
             withheld::record(
                 Some(self.db.as_ref()),
