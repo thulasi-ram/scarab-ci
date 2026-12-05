@@ -53,8 +53,11 @@ pub struct RejectGateRequest {
 /// Run's Environment's authority) releases only once the accumulated
 /// approvals satisfy the Environment's effective rules for the run's Project
 /// (`admits`) and its wait timer has run out on the gate's wait
-/// clock. Approvals that complete the rules early are kept: the gate is
-/// released by the scheduler when the timer runs out. On release the
+/// clock. Only its approvers approve it: anyone else is refused (403
+/// `not_an_approver`) before a step-up is asked, and the approvals a 202
+/// lists are the approvers' only. Approvals that complete the rules early
+/// are kept: the gate is released by the scheduler when the timer runs out.
+/// On release the
 /// deployment is written to the legacy history. Every other `manual` gate is
 /// a plain gate: it releases on the first approval, with no step-up. An API
 /// token never approves a gate by itself: its approval of any gate, a plain
@@ -70,7 +73,7 @@ pub struct RejectGateRequest {
     ),
     responses(
         (status = 202, body = GateApprovalDto, description = "approval recorded: the gate released, or it waits for more approvals or for its wait timer"),
-        (status = 403, description = "the caller may not approve (insufficient role), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)"),
+        (status = 403, description = "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)"),
         (status = 404, description = "no such run or gate"),
         (status = 409, description = "not an approvable gate (not a manual gate, not pending, or not reached yet), or the run's Environment no longer exists or no longer admits its project")
     )
@@ -143,8 +146,23 @@ pub(crate) async fn approve_gate(
         "approval recorded, but the gate cannot release",
     )
     .await;
-    let governance = release.environment;
-    match (ApprovalRule::of(approval_gate, &governance), &ctx) {
+    // Approver lists and approvals compare as ids, whichever form each was
+    // stored in (ADR-0080 §3).
+    let governance = match release.environment {
+        Ok(Some(p)) => Ok(Some(
+            people::canonical_protection(st.identities.as_deref(), &p).await,
+        )),
+        other => other,
+    };
+    let rule = ApprovalRule::of(approval_gate, &governance);
+    // An approval from someone whose approval cannot count is refused with
+    // the reason, before a passkey is asked of them, and is not recorded.
+    if let (ApprovalRule::Approvers(p), Some(c)) = (&rule, &ctx) {
+        if !rule.counts_approval_of(&principal.subject) {
+            return Err(not_an_approver(&st, principal.handle(), &c.environment, p).await);
+        }
+    }
+    match (&rule, &ctx) {
         (ApprovalRule::Approvers(_), Some(c)) => {
             guard
                 .require(vec![format!(
@@ -187,17 +205,8 @@ pub(crate) async fn approve_gate(
     //    gate.
     // A held gate (its Environment's rules cannot be resolved) still takes
     // the approval, and answers with the reason after recording it.
-    let (protection, held) = match governance {
-        Ok(p) => (p, None),
-        Err(e) => (None, Some(e)),
-    };
-    // Approver lists and approvals compare as ids, whichever form each was
-    // stored in (ADR-0080 §3).
-    let protection = match protection {
-        Some(p) => Some(people::canonical_protection(st.identities.as_deref(), &p).await),
-        None => None,
-    };
-    let rules = match (&ctx, &protection) {
+    let protection = governance.as_ref().ok().and_then(Option::as_ref);
+    let rules = match (&ctx, protection) {
         (Some(c), Some(p)) if approval_gate => Some((c, p)),
         _ => None,
     };
@@ -361,7 +370,7 @@ pub(crate) async fn approve_gate(
     //    deleted Environment — governs the release. Another approval recorded
     //    since the decision was made changes the approvals: decide again.
     let approvers = current_gate_approvers(&st, &run, &step).await?;
-    if let Some(e) = held {
+    if let Err(e) = governance {
         return Err(e);
     }
     if approvers != decided.0 {
@@ -394,7 +403,7 @@ pub(crate) async fn approve_gate(
                 StatusCode::ACCEPTED,
                 Json(GateApprovalDto {
                     released: false,
-                    approvals: Some(approval_handles(&st, &approvers).await),
+                    approvals: Some(counted_handles(&st, &rule, &approvers).await),
                     releases_at: None,
                 }),
             )
@@ -441,7 +450,7 @@ pub(crate) async fn approve_gate(
                 StatusCode::ACCEPTED,
                 Json(GateApprovalDto {
                     released: false,
-                    approvals: Some(approval_handles(&st, &approvers).await),
+                    approvals: Some(counted_handles(&st, &rule, &approvers).await),
                     releases_at: Some(met.release_at),
                 }),
             )
@@ -744,6 +753,47 @@ async fn approval_handles(st: &AppState, approvers: &[String]) -> Vec<String> {
     st.people(approvers.iter().map(String::as_str))
         .await
         .handles(approvers)
+}
+
+/// The handles of the `approvals` (ids) that count under `rule`: an
+/// approval recorded from someone who is not, or no longer, one of the
+/// Environment's approvers is left out.
+async fn counted_handles(
+    st: &AppState,
+    rule: &ApprovalRule<'_>,
+    approvals: &[String],
+) -> Vec<String> {
+    let counted: Vec<String> = approvals
+        .iter()
+        .filter(|a| rule.counts_approval_of(a))
+        .cloned()
+        .collect();
+    approval_handles(st, &counted).await
+}
+
+/// The refusal of an approval from `who`, who is not one of
+/// `environment`'s approvers (`rules`, ids): 403 `not_an_approver`, naming
+/// the approvers.
+async fn not_an_approver(
+    st: &AppState,
+    who: &str,
+    environment: &str,
+    rules: &scarab_project::EffectiveProtection,
+) -> ApiError {
+    let approvers = approval_handles(st, &rules.approvers)
+        .await
+        .iter()
+        .map(|a| format!("`{a}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    ApiError::Coded {
+        status: StatusCode::FORBIDDEN,
+        code: "not_an_approver",
+        message: format!(
+            "`{who}` is not an approver of `{environment}`, so their approval would not count; \
+             its approvers are {approvers}"
+        ),
+    }
 }
 
 /// Whether a `manual` gate is an **Environment approval gate** (ADR-0078

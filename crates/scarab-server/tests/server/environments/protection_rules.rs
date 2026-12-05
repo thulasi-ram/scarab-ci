@@ -622,7 +622,8 @@ async fn deploy_gate_releases_only_when_admitted() {
         .oneshot(approve("deploy-blocked"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    // Not an approver: refused, nothing recorded (flow audit B4).
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         pg.run_status(&run1).await.unwrap(),
         Some(RunStatus::Suspended),

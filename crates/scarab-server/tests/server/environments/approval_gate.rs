@@ -455,9 +455,13 @@ async fn only_an_approval_gate_needs_the_approvers() {
     assert_eq!(body["released"], true, "a plain gate: {body}");
     assert_eq!(s.status(&run, "qa").await, StepStatus::Succeeded);
 
+    // Only carol approves it: anyone else is refused (flow audit B4).
     let (status, body) = s.approve(&run, "approve").await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["released"], false, "carol must approve: {body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body["code"], "not_an_approver",
+        "carol must approve: {body}"
+    );
     assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
 }
 
@@ -934,8 +938,11 @@ async fn a_run_from_before_the_mark_counts_its_manual_gate_as_an_approval_gate()
     s.tick(&run, 6).await;
 
     let (status, body) = s.approve(&run, "approve").await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["released"], false, "carol must approve: {body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body["code"], "not_an_approver",
+        "carol must approve: {body}"
+    );
 
     // Released as the server did before approvals were recorded with their
     // approver set.

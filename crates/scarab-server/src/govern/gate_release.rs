@@ -200,6 +200,21 @@ impl<'a> ApprovalRule<'a> {
         }
     }
 
+    /// Whether `person`'s approval can count on this wait at all, whoever
+    /// else has approved: on an Environment approval gate with approvers,
+    /// only if they are one of them (an approval that would meet one more
+    /// rule on a wait nobody has approved yet,
+    /// [`awaits_approval_of`](EffectiveProtection::awaits_approval_of)).
+    /// Anyone with write may approve a plain or Fork Run approval gate, and
+    /// a held gate's approvers are not known, so both answer yes. Ids, as
+    /// for [`waiting_on`](Self::waiting_on).
+    pub(crate) fn counts_approval_of(&self, person: &str) -> bool {
+        match self {
+            ApprovalRule::Approvers(p) => p.awaits_approval_of(&[], person),
+            ApprovalRule::Plain | ApprovalRule::Held => true,
+        }
+    }
+
     /// The approvals that count on a wait that still waits on `person`'s
     /// approval, `given` who approved it so far, for a person with write on
     /// the Run's repository; `None` when the wait does not wait on them.

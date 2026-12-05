@@ -1141,6 +1141,83 @@ async fn approving_a_gate_of_an_environment_with_approvers_needs_a_step_up() {
     assert_eq!(approvals(&h, &run).await, strings(&["amy"]));
 }
 
+/// Flow audit B4 (062187a): on an Environment approval gate, someone who is
+/// not one of the Environment's approvers is refused with the reason,
+/// before any passkey is asked of them, and nothing is recorded. The
+/// approvals the 202 lists are only the ones that count: an approval a
+/// non-approver left on the wait (recorded by an older server) is not one.
+#[tokio::test]
+async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
+    let governance = prod_governance();
+    let h = gated(governance.clone());
+    let (s, mut soft) = signed_in_admin(&h).await;
+    let run = at_gate(&h, &governance, "deploy").await;
+    require_approvers(&governance, &["carol", "dan"]).await;
+
+    let refused = |st: StatusCode, b: &Value| {
+        assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+        assert_eq!(b["code"], "not_an_approver", "{b}");
+        assert_eq!(
+            b["message"],
+            "`amy` is not an approver of `prod`, so their approval would not count; its \
+             approvers are `carol`, `dan`",
+            "{b}"
+        );
+    };
+    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    refused(st, &b);
+    assert!(approvals(&h, &run).await.is_empty());
+    assert!(
+        h.events_of("step_up.refused").is_empty(),
+        "no passkey is asked of someone whose approval cannot count"
+    );
+    // Nor once a window is open.
+    h.open_window(&s, &mut soft).await;
+    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    refused(st, &b);
+    assert!(approvals(&h, &run).await.is_empty());
+
+    // An approval amy left before this check existed stays in the journal
+    // and counts for nothing: carol's 202 lists carol's alone.
+    scarab_engine::record_gate_approval(
+        h.db.as_ref(),
+        h.clock.as_ref(),
+        &run,
+        &StepId("approve".into()),
+        "amy",
+        None,
+    )
+    .await
+    .unwrap();
+    h.grant("carol", Scope::Org("acme".into()), Role::Owner)
+        .await;
+    let carol = h.browser_session(owner("carol")).await;
+    let mut carols = passkey();
+    h.enroll(&carol, &mut carols, "Laptop").await;
+    h.open_window(&carol, &mut carols).await;
+    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &carol).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["released"], false, "{b}");
+    assert_eq!(b["approvals"], json!(["carol"]), "{b}");
+}
+
+/// A plain gate in a governed Run, and a plain gate in a Run no Environment
+/// governs, take the approval of anyone with write on the repository: an
+/// Environment's approvers are not asked there.
+#[tokio::test]
+async fn a_plain_gate_takes_a_non_approvers_approval() {
+    let governance = prod_governance();
+    let h = gated(governance.clone());
+    let (s, _soft) = signed_in_admin(&h).await;
+    require_approvers(&governance, &["carol"]).await;
+    for pipeline in ["qa", "plain"] {
+        let run = at_gate(&h, &governance, pipeline).await;
+        let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{pipeline}: {b}");
+        assert_eq!(b["released"], true, "{pipeline}: {b}");
+    }
+}
+
 /// An Environment with no approvers, or a plain gate: no step-up, even for
 /// a caller with no passkey at all.
 #[tokio::test]

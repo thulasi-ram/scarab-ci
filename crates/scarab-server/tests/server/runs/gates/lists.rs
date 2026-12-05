@@ -767,8 +767,8 @@ async fn a_fork_run_approval_gate_lists_with_the_fork_s_author() {
 /// An Environment approval gate of an Environment with approvers waits on
 /// its approvers, not on a writer who is not one; once an approver
 /// approved, it no longer waits on them, and the other approver sees the
-/// approval counted. A writer who is not an approver may still approve, and
-/// the approval counts for nothing.
+/// approval counted. A writer who is not an approver is refused (flow audit
+/// B4), and the list counts nothing for them.
 #[tokio::test]
 async fn an_environment_approval_gate_waits_on_its_approvers_only() {
     let w = world().await;
@@ -796,16 +796,18 @@ async fn an_environment_approval_gate_waits_on_its_approvers_only() {
     assert!(!run_ids(&page).contains(&run.0), "{page}");
     assert_eq!(page["total"], 0, "{page}");
 
-    // amy and bob approve, each after a step-up (the Environment has
-    // approvers); neither releases the gate.
-    for s in [&amy, &bob] {
-        let mut soft = passkey();
-        w.h.enroll(s, &mut soft, "Laptop").await;
-        w.h.open_window(s, &mut soft).await;
-        let (st, b) = w.h.cookie("POST", &approve_uri(&run), None, s).await;
-        assert_eq!(st, StatusCode::ACCEPTED, "{b}");
-        assert_eq!(b["released"], false, "{b}");
-    }
+    // amy approves after a step-up (the Environment has approvers), which
+    // does not release the gate; bob, who is not an approver, is refused
+    // before any step-up.
+    let mut soft = passkey();
+    w.h.enroll(&amy, &mut soft, "Laptop").await;
+    w.h.open_window(&amy, &mut soft).await;
+    let (st, b) = w.h.cookie("POST", &approve_uri(&run), None, &amy).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["released"], false, "{b}");
+    let (st, b) = w.h.cookie("POST", &approve_uri(&run), None, &bob).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "not_an_approver", "{b}");
 
     let page = waiting(&amy).await;
     assert!(!run_ids(&page).contains(&run.0), "amy approved: {page}");
