@@ -443,11 +443,13 @@ export interface paths {
         post?: never;
         /**
          * Unbind a repo from a connection, removing its Project
-         * @description The inverse of the bind above, and destructive in the same measure: the
-         *     binding is the Project, so its Environments, scoped secrets and RBAC go with
-         *     it. That is why re-sync never does this on a forge's say-so and why this is an
-         *     explicit, human-addressed endpoint. It is permanent: no installation delivery
-         *     or re-sync binds the repo again; only another explicit bind does.
+         * @description The inverse of the bind above: the binding is the Project, so the repo
+         *     stops running. Only the binding is deleted: the Project's overlays,
+         *     privilege grants, scoped secrets and role bindings are keyed by its name
+         *     and stay, and apply again if the repo (or a new one of that name) is bound
+         *     later (flow audit B10). Re-sync never does this on a forge's say-so; this is
+         *     an explicit, human-addressed endpoint. It is permanent: no installation
+         *     delivery or re-sync binds the repo again; only another explicit bind does.
          *
          *     The forge-side webhook is deliberately **left in place**. Deleting hooks is
          *     not in the forge port (it exposes registration only), and a stale hook is
@@ -1616,7 +1618,11 @@ export interface paths {
          *     The server decides from the installed installation and the manifest it
          *     reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
          *     409 when the installed manifest is no longer `expected_current_sha256`,
-         *     and when the source no longer reads as `manifest_sha256`.
+         *     when the source no longer reads as `manifest_sha256`, and when another
+         *     upgrade landed between the server's check and its write. An upgrade to
+         *     the image and manifest installed replaces nothing: it records the source
+         *     it was read from, and keeps who approved the installation and its
+         *     running plugin.
          */
         post: operations["upgrade_plugin"];
         delete?: never;
@@ -2533,8 +2539,11 @@ export interface paths {
          *     Run's Environment's authority) releases only once the accumulated
          *     approvals satisfy the Environment's effective rules for the run's Project
          *     (`admits`) and its wait timer has run out on the gate's wait
-         *     clock. Approvals that complete the rules early are kept: the gate is
-         *     released by the scheduler when the timer runs out. On release the
+         *     clock. Only its approvers approve it: anyone else is refused (403
+         *     `not_an_approver`) before a step-up is asked, and the approvals a 202
+         *     lists are the approvers' only. Approvals that complete the rules early
+         *     are kept: the gate is released by the scheduler when the timer runs out.
+         *     On release the
          *     deployment is written to the legacy history. Every other `manual` gate is
          *     a plain gate: it releases on the first approval, with no step-up. An API
          *     token never approves a gate by itself: its approval of any gate, a plain
@@ -4219,9 +4228,10 @@ export interface components {
              */
             commit?: string | null;
             /**
-             * @description A ForgeConnection id to read it through. Omitted with `source`: read
-             *     anonymously. Omitted with `commit`: the connection the recorded source
-             *     was read through.
+             * @description A ForgeConnection id to read it through. Omitted with `commit`, or
+             *     with a `source` in the repository the recorded source is in: the
+             *     connection the recorded source was read through. Omitted with a
+             *     `source` in another repository: read anonymously.
              */
             connection?: string | null;
             /**
@@ -4363,8 +4373,9 @@ export interface components {
         /** @description The answer to a gate approval. */
         GateApprovalDto: {
             /**
-             * @description The approvers recorded on the gate so far. Absent when the gate had
-             *     already released.
+             * @description The approvals recorded on the gate's current wait that count: on an
+             *     Environment approval gate, its approvers' only. Absent when the gate
+             *     had already released.
              */
             approvals?: string[] | null;
             /** @description The gate has released (now or before this approval). */
@@ -4563,7 +4574,10 @@ export interface components {
              * @description When the wait expires and fails the gate (Unix ms), if it does.
              */
             expires_at?: number | null;
-            /** @description A Fork Run approval gate's Run's author: who opened the pull request. */
+            /**
+             * @description Who started a Fork Run approval gate's Run (its trigger's actor): the
+             *     person whose push or pull request triggered it, or who dispatched it.
+             */
             fork_author?: string | null;
             gate_note?: null | components["schemas"]["GateNoteDto"];
             /** @description The gate's step key: the `{step}` of the approve and reject routes. */
@@ -4927,10 +4941,20 @@ export interface components {
              */
             endpoint_operations: components["schemas"]["ManifestDiffGroupDto"];
             /**
+             * @description Endpoint operations in both manifests whose definition changed, with
+             *     the approval line in each.
+             */
+            endpoint_operations_changed: components["schemas"]["ManifestItemChangeDto"][];
+            /**
              * @description Gate names; a gate whose definition changed is both removed and
              *     added.
              */
             gates: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description Gates in both manifests whose definition changed, with the
+             *     description and interface in each.
+             */
+            gates_changed: components["schemas"]["ManifestItemChangeDto"][];
             /** @description The image repository the manifest names. */
             image: components["schemas"]["ManifestDiffGroupDto"];
             /**
@@ -4947,6 +4971,11 @@ export interface components {
              */
             links_changed: components["schemas"]["LinkSlotChangeDto"][];
             /**
+             * @description Endpoint operations only the new manifest has, each with its approval
+             *     line: match, what it may use, writes.
+             */
+            new_endpoint_operations: components["schemas"]["ManifestItemDto"][];
+            /**
              * @description `<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key
              *     is a new rule.
              */
@@ -4956,6 +4985,11 @@ export interface components {
              *     whose page or height changed is both removed and added.
              */
             ui: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description UI contributions at a point both manifests use whose page, tier or
+             *     height changed, with each.
+             */
+            ui_changed: components["schemas"]["ManifestItemChangeDto"][];
         };
         /** @description One group of an upgrade's manifest diff. */
         ManifestDiffGroupDto: {
@@ -4965,6 +4999,22 @@ export interface components {
             removed: string[];
             /** @description In both. */
             unchanged: string[];
+        };
+        /** @description An item both manifests name whose definition changed. */
+        ManifestItemChangeDto: {
+            name: string;
+            /** @description Its approval line in the new manifest. */
+            new: string;
+            /** @description Its approval line in the installed manifest. */
+            old: string;
+            /** @description What changed, short: `may now also: repo.dispatch, run.cancel`. */
+            what: string;
+        };
+        /** @description An item only the new manifest has. */
+        ManifestItemDto: {
+            /** @description Its approval line. */
+            line: string;
+            name: string;
         };
         /** @description The authenticated principal — powers the UI's identity menu. */
         MeResponse: {
@@ -6391,6 +6441,11 @@ export interface components {
             eligible: boolean;
             name: string;
             overlay?: null | components["schemas"]["EnvironmentProtectionRulesDto"];
+            /**
+             * @description The overlay's entity tag, for `If-Match` on its PUT; `null` with no
+             *     overlay (send `If-None-Match: *` to create one).
+             */
+            overlay_etag?: string | null;
             privilege_grant?: null | components["schemas"]["EnvironmentProjectPrivilegeGrantDto"];
         };
         /**
@@ -6823,7 +6878,8 @@ export interface components {
              * @description The Run is treated as code from a fork (a fork's pull request, or a
              *     run started at a commit rather than a branch or tag), and at least one
              *     of its Steps declares `secrets:`: those Steps get none of the secrets
-             *     they declare. Omitted when false.
+             *     they declare. Omitted when false. The same as a `withheld` entry of
+             *     kind `secrets` and cause `fork_code`.
              */
             secrets_withheld?: boolean;
             /**
@@ -6841,6 +6897,12 @@ export interface components {
              *     trigger carried no headline and on runs created before headline-stamping.
              */
             trigger_title?: string | null;
+            /**
+             * @description What the Run's Steps were given less of than its Pipeline declares,
+             *     one entry per kind and cause, naming the Steps: the roll-up of each
+             *     Step's `withheld`. Empty when nothing was.
+             */
+            withheld?: components["schemas"]["RunWithheldDto"][];
             /**
              * @description The library versions this Run uses that are yanked in its org now.
              *     A Rerun or Retry of a Step from one is refused at
@@ -6969,6 +7031,13 @@ export interface components {
              *     terminal or queued Run).
              */
             waiting_gates?: components["schemas"]["WaitingGateDto"][];
+        };
+        /** @description One kind of thing withheld from Steps of a Run, for one cause. */
+        RunWithheldDto: {
+            cause: string;
+            kind: string;
+            /** @description The Steps it was withheld from, in the Run's order. */
+            steps: string[];
         };
         /** @description A library version a Run uses that is yanked in its org. */
         RunYankDto: {
@@ -7501,7 +7570,8 @@ export interface components {
             plugin_gate?: null | components["schemas"]["PluginGateViewDto"];
             /**
              * @description This Step declares `secrets:` and gets none of them, because the Run
-             *     is treated as code from a fork. Omitted when false.
+             *     is treated as code from a fork. Omitted when false. The same as a
+             *     `withheld` entry of kind `secrets` and cause `fork_code`.
              */
             secrets_withheld?: boolean;
             /**
@@ -7517,6 +7587,12 @@ export interface components {
              *     — the DAG's service edges. Empty for a step that uses none.
              */
             uses?: string[];
+            /**
+             * @description What this Step was given less of than its Pipeline declares, and
+             *     why: what the stored Run says, and what its latest Attempt's launch
+             *     recorded. Empty when nothing was.
+             */
+            withheld?: components["schemas"]["WithheldDto"][];
         };
         /** @description `POST /v1/me/step-up`. */
         StepUpConfirmRequest: {
@@ -7748,6 +7824,25 @@ export interface components {
              *     for enrollment) — feed it to `parse*OptionsFromJSON`.
              */
             public_key: Record<string, never>;
+        };
+        /** @description One thing a Step was given less of than its Pipeline declares. */
+        WithheldDto: {
+            /**
+             * @description Why, as a token: `fork_code` | `no_environment` | `before_approval`
+             *     | `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref`.
+             *     Other values may follow.
+             */
+            cause: string;
+            /**
+             * @description What: `secrets` | `oidc_token` | `forge_token` |
+             *     `registry_credential`. Other values may follow; show one as it is.
+             */
+            kind: string;
+            /**
+             * @description The sentence the Run page shows. It names only what the Pipeline
+             *     file names (secrets, steps, the Environment).
+             */
+            reason: string;
         };
         /**
          * @description One entry in a workspace directory listing — the merkle-tree children under a
@@ -8291,7 +8386,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the org already has a connection to that forge and base URL */
+            /** @description the org already has a connection to that forge and base URL, or one to another forge or host */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10020,7 +10115,10 @@ export interface operations {
     put_environment_eligibility: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only if the Environment's `ETag` is this one */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -10037,13 +10135,15 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the Environment's entity tag as stored */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["EnvironmentEligibilityDto"];
                 };
             };
-            /** @description an empty, `*`-only or duplicated pattern (after trimming, case ignored), or patterns with all_projects */
+            /** @description an empty, `*`-only or duplicated pattern (after trimming, case ignored), patterns with all_projects, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10068,6 +10168,13 @@ export interface operations {
             };
             /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Environment changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10138,6 +10245,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the overlay's entity tag, for `If-Match` on its PUT */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -10163,7 +10272,12 @@ export interface operations {
     put_environment_project_overlay: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only the overlay whose `ETag` this is */
+                "If-Match"?: string | null;
+                /** @description `*`: create only, when the project has no overlay */
+                "If-None-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -10182,13 +10296,15 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the overlay's entity tag as stored */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["EnvironmentProjectOverlayDto"];
                 };
             };
-            /** @description an approver who is not a Scarab user, or an empty entry */
+            /** @description an approver who is not a Scarab user, an empty entry, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10213,6 +10329,13 @@ export interface operations {
             };
             /** @description the project is not eligible for the Environment */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` or `If-None-Match: *` did not hold: the overlay changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10462,7 +10585,10 @@ export interface operations {
     put_environment_protection: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only if the Environment's `ETag` is this one */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -10479,13 +10605,15 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the Environment's entity tag as stored */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["OrgEnvironmentDto"];
                 };
             };
-            /** @description an approver who is not a Scarab user, or an empty entry */
+            /** @description an approver who is not a Scarab user, an empty entry, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10510,6 +10638,13 @@ export interface operations {
             };
             /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Environment changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12052,7 +12187,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such installation, or no binding for the slot, or plugins not configured */
+            /** @description no such installation, or plugins not configured; or `{code: "link_not_set", message}` when the slot has no base URL to clear */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -14711,7 +14846,7 @@ export interface operations {
                     "application/json": components["schemas"]["GateApprovalDto"];
                 };
             };
-            /** @description the caller may not approve (insufficient role), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy) */
+            /** @description the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy) */
             403: {
                 headers: {
                     [name: string]: unknown;
