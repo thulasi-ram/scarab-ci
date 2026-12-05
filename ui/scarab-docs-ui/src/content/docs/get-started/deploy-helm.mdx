@@ -246,7 +246,9 @@ Scarab hooks once the new one is made.
 
 A connection declared in `scarab.connections` cannot be changed from the UI, and nobody can
 read its secret, so the server registers the hook of each repository in its `repos:` at startup.
-Its token needs permission to manage the repository's hooks.
+Its token needs permission to manage the repository's hooks. **Register webhook** and **Re-sync**
+are refused for such a connection, so a registration that failed is tried again only at the next
+start.
 
 #### Hooks from before each connection had its own secret
 
@@ -262,9 +264,12 @@ If the server cannot reach a Forgejo at startup, that connection's hooks stay on
 again at the next start, at a re-sync of the connection, and by **Register webhook**. Once every
 hook has moved, the old secret is no longer needed.
 
-A repository an older server enabled while the new one was rolling out keeps a hook on
-`/webhooks/forgejo` that the new server refuses: press **Register webhook** on it once the
-rollout is done.
+During a rolling upgrade, the first new server moves the hooks while older servers still take
+requests. An older server answers `/webhooks/forgejo/<connection id>` with 404, and Forgejo does
+not deliver again on its own, so a push that reaches an older server in that window starts no
+Run: replay it from the hook's page in Forgejo (**Settings › Webhooks**) once the rollout is done.
+A repository an older server enabled during the rollout keeps a hook on `/webhooks/forgejo` that
+the new servers refuse: press **Register webhook** on it once the rollout is done.
 
 ### Webhook deliveries
 
@@ -370,7 +375,7 @@ recorded the account's id. The row of someone with no role says when the forge l
 membership ("last checked 3d ago"); a sign-in the forge did not answer for leaves that time as it
 was. Someone who leaves the forge org drops off the list at their next sign-in. Being listed grants nothing.
 
-When a GitHub host has more than 5 org connections, sign-in no longer asks about each org.
+When a GitHub host has more than 5 org connections, sign-in does not ask about each org.
 Instead, every 6 hours one server replica lists each org's members with the org's installation
 token (`GET /orgs/{org}/members`, the same **Members: read** permission) and replaces the org's
 rows from the list, so someone who left drops off without signing in again. Someone with no row

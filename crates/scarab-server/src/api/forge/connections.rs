@@ -886,16 +886,16 @@ pub(crate) async fn resync_connection(
             Some(_) => skipped.push(label),
         }
     }
-    // A hook that has not reached the connection's own endpoint (its move
-    // at the server's start failed, or an older server made it) is
-    // registered again (flow audit A1).
+    // A hook still on the shared endpoint (its move at the server's start
+    // failed) is moved now (flow audit A1). A repo with no hook recorded is
+    // left alone: it may have been enabled without one.
     if conn.kind == scarab_forge::ForgeKind::Forgejo {
         let hooks = connections
             .repo_hooks(&id)
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         for (repo, hook) in hooks {
-            if hook != Some(scarab_forge::RepoHook::Own) && !moved_repo(&moved, &repo) {
+            if hook == Some(scarab_forge::RepoHook::Shared) && !moved_repo(&moved, &repo) {
                 hook_or_warn(&st, &conn, &repo, Vec::new()).await;
             }
         }

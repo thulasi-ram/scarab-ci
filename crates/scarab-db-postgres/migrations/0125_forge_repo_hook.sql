@@ -22,7 +22,11 @@
 -- server makes on `/webhooks/forgejo`, is refused there by the newer
 -- servers. Register that repo's webhook again once the rollout is done
 -- (the repository's Settings tab, or
--- `POST /v1/connections/{id}/repos/{owner}/{name}/webhook`).
+-- `POST /v1/connections/{id}/repos/{owner}/{name}/webhook`). The first
+-- newer server moves the hooks to `/webhooks/forgejo/{id}` at its start,
+-- while older servers still serve; an older server answers that path 404,
+-- and Forgejo does not deliver again on its own, so a push one of them
+-- receives then starts nothing until it is replayed from Forgejo.
 
 SET LOCAL lock_timeout = '5s';
 

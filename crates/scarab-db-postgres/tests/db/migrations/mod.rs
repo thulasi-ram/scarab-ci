@@ -12,3 +12,4 @@ mod migration_0101;
 mod migration_0104;
 mod migration_0106;
 mod migration_0111;
+mod migration_0125;
