@@ -80,7 +80,10 @@ echo "    plugin-argocd at $PLUGIN_ARGOCD_COMMIT: $image"
 # plugins/fake-argocd.py, from a ConfigMap, as a Pod and a Service in the
 # release namespace. The broker, in the server Pod, reads it at the
 # Service's address; this script reads its record of requests (`/_fake/…`)
-# through a port-forward.
+# through a port-forward. Its startup probe reads /_fake/healthz, so Ready
+# means the server answers, not only that the container started; nothing
+# probes it after that, so a slow answer later cannot take it out of the
+# Service.
 fake_name=fake-argocd
 # Set before the fake starts, so no exit path leaves it running. The cluster
 # calls run in subshells, because kc exits when the cluster is gone and that
@@ -119,6 +122,7 @@ kc -n "$ns" run "$fake_name" --restart=Never --image="$fake_image" \
           {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"}
         ],
         "ports": [{"containerPort": 18080}],
+        "startupProbe": {"httpGet": {"path": "/_fake/healthz", "port": 18080}, "periodSeconds": 1, "failureThreshold": 120},
         "volumeMounts": [{"name": "script", "mountPath": "/fake", "readOnly": true}],
         "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}}
       }],
@@ -127,10 +131,10 @@ kc -n "$ns" run "$fake_name" --restart=Never --image="$fake_image" \
 kc -n "$ns" expose pod "$fake_name" --port=18080 --target-port=18080 >/dev/null
 kc -n "$ns" wait --for=condition=Ready "pod/$fake_name" --timeout=180s >/dev/null \
   || { ( kc -n "$ns" describe pod "$fake_name" | tail -20 >&2 ) || true; fail "the fake Argo CD Pod did not become Ready"; }
-forward "$fake_name" 18080
+# The startup probe above makes Ready mean the server answers; the forward
+# still gets a minute, the time the cluster tests give a new Pod on kind.
+forward_http "$fake_name" 18080 /_fake/healthz 60
 fake="http://127.0.0.1:$fwd_port"
-for _ in $(seq 1 30); do curl -sf "$fake/_fake/healthz" >/dev/null && break; sleep 0.5; done
-curl -sf "$fake/_fake/healthz" >/dev/null || fail "the fake Argo CD does not answer through its port-forward"
 fake_for_server="http://$fake_name.$ns.svc.cluster.local:18080"
 # The broker's port, for the whoami checks from the host.
 forward "$release-broker" 8090

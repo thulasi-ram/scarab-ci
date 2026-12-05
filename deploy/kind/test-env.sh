@@ -8,6 +8,11 @@
 #                      kubeconfig); sets fwd_port. stop_forwards ends them all,
 #                      and the probe listener below; the recipes call it from
 #                      their EXIT trap.
+#   forward_http SVC PORT PATH [SECS]
+#                      forward, then wait until GET PATH through it answers
+#                      2xx, for SECS (60 by default). A port-forward that
+#                      exits meanwhile is started again on the same port; on
+#                      failure its output is printed.
 #   probe_pod_host     the host name or address a Pod reaches the host at, for
 #                      a test that is itself a server (a fake forge, a results
 #                      listener); sets pod_host.
@@ -24,18 +29,53 @@ free_port() {
   python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
 
+# Start a port-forward of svc/$1:$2 on $fwd_port, its output appended to $3,
+# and wait until kubectl prints `Forwarding from`: its listener is open. Sets
+# fwd_pid. Returns 1 when the process exits first or nothing is printed in
+# 15 s. Waiting on the line rather than connecting to the port matters: a
+# connection opens a stream to the Pod, and kubectl can exit when that stream
+# fails, as it may while the Pod's server is still starting (git-bug 68dc9de).
+forward_open() { # $1 Service name, $2 its port, $3 log
+  local from
+  from=$(($(wc -l <"$3") + 1))
+  kc port-forward -n "$ns" "svc/$1" "$fwd_port:$2" --address 127.0.0.1 >>"$3" 2>&1 &
+  fwd_pid=$!
+  fwd_pids="$fwd_pids $fwd_pid"
+  for _ in $(seq 1 30); do
+    tail -n +"$from" "$3" | grep -q '^Forwarding from' && return 0
+    kill -0 "$fwd_pid" 2>/dev/null || return 1
+    sleep 0.5
+  done
+  return 1
+}
+
 forward() { # $1 Service name, $2 its port
   local log
   fwd_port="$(free_port)"
   log="$kind_dir/.state/forward-$1.log"
-  kc port-forward -n "$ns" "svc/$1" "$fwd_port:$2" --address 127.0.0.1 >"$log" 2>&1 &
-  fwd_pids="$fwd_pids $!"
-  for _ in $(seq 1 30); do
-    (exec 3<>"/dev/tcp/127.0.0.1/$fwd_port") 2>/dev/null && return 0
-    sleep 0.5
-  done
+  : >"$log"
+  forward_open "$1" "$2" "$log" && return 0
   cat "$log" >&2
   die "the port-forward to svc/$1:$2 did not open 127.0.0.1:$fwd_port"
+}
+
+forward_http() { # $1 Service name, $2 its port, $3 path, $4 seconds (default 60)
+  local log secs="${4:-60}" deadline
+  forward "$1" "$2"
+  log="$kind_dir/.state/forward-$1.log"
+  deadline=$((SECONDS + secs))
+  while :; do
+    curl -sf -m 5 -o /dev/null "http://127.0.0.1:$fwd_port$3" && return 0
+    [ "$SECONDS" -lt "$deadline" ] || break
+    if ! kill -0 "$fwd_pid" 2>/dev/null; then
+      echo "---- the port-forward exited; starting it again ----" >>"$log"
+      forward_open "$1" "$2" "$log" || true
+    fi
+    sleep 1
+  done
+  echo "---- the port-forward's output ----" >&2
+  cat "$log" >&2
+  die "svc/$1:$2 did not answer $3 through 127.0.0.1:$fwd_port in ${secs}s"
 }
 
 read_step_ns() {

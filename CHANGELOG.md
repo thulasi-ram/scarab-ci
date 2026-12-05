@@ -26,6 +26,14 @@ release.yml uses that version's section as the GitHub Release text. See
   page and leave it short or empty. The query now reads only the orgs and repositories the caller
   may read, with an API token's scope and role applied, so the page holds the caller's newest Runs.
 
+### Tests
+
+- **`every_eager_feed_is_counted` counts only its own Pods.** It read a counter every test in its
+  binary bumps, so under `cargo test`'s threads and a loaded machine it failed (8cff1e8).
+- **The Argo CD pass of `just test e2e` waits for its fake Argo CD.** The fake's Pod is Ready only
+  once its server answers, the port-forward to it is started again if it exits, the health check
+  gets a minute instead of 15 s, and a failure prints the port-forward's output (68dc9de).
+
 ## [0.13.2] - 2026-12-05
 
 ### Enhancement
