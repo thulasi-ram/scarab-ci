@@ -458,6 +458,27 @@ async fn a_connection_is_created_only_for_an_org_the_caller_administers() {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "a new org");
+    // `globex` is served by `git.globex.test`, and an Org takes no connection
+    // to another host (flow audit C15)...
+    let (st, b) = call(
+        &h,
+        "POST",
+        "/v1/connections",
+        &globex,
+        Some(create("globex")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    // ...so with its connection unassigned, its admin adds one.
+    h.db.put_connection(&conn(
+        "fj-globex",
+        ForgeKind::Forgejo,
+        "https://git.globex.test",
+        None,
+        None,
+    ))
+    .await
+    .unwrap();
     let (st, b) = call(
         &h,
         "POST",
@@ -496,11 +517,19 @@ async fn one_host_serves_two_orgs_but_not_one_org_twice() {
             "org": org, "kind": "forgejo", "base_url": "https://codeberg.org", "credential": "t"
         })
     };
-    let (st, _) = call(&h, "POST", "/v1/connections", &root, Some(create("acme"))).await;
+    // Two Orgs no connection serves yet (the harness's are on other hosts).
+    let (st, _) = call(&h, "POST", "/v1/connections", &root, Some(create("newco"))).await;
     assert_eq!(st, StatusCode::CREATED);
-    let (st, _) = call(&h, "POST", "/v1/connections", &root, Some(create("globex"))).await;
+    let (st, _) = call(
+        &h,
+        "POST",
+        "/v1/connections",
+        &root,
+        Some(create("initech")),
+    )
+    .await;
     assert_eq!(st, StatusCode::CREATED);
-    let (st, _) = call(&h, "POST", "/v1/connections", &root, Some(create("acme"))).await;
+    let (st, _) = call(&h, "POST", "/v1/connections", &root, Some(create("newco"))).await;
     assert_eq!(st, StatusCode::CONFLICT);
 }
 

@@ -962,7 +962,7 @@ fn mint_connection_ids(kind: scarab_forge::ForgeKind) -> (String, String) {
         (status = 400, description = "unknown kind, non-creatable kind, a malformed base URL, or a missing or reserved org"),
         (status = 403, description = "requires Administer on the org; a new org needs a global admin"),
         (status = 404, description = "no connection registry or secret store wired"),
-        (status = 409, description = "the org already has a connection to that forge and base URL")
+        (status = 409, description = "the org already has a connection to that forge and base URL, or one to another forge or host")
     )
 )]
 pub(crate) async fn create_connection(
@@ -1039,6 +1039,28 @@ pub(crate) async fn create_connection(
     }
 
     let (id, credential_ref) = mint_connection_ids(kind);
+    let connection = scarab_forge::ForgeConnection {
+        id: id.clone(),
+        kind,
+        base_url,
+        credential_ref: credential_ref.clone(),
+        org: Some(org.clone()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    };
+    // The rule `PUT …/org` applies ([`assign_base_refusal`]): an Org served
+    // by one forge or host takes no connection to another (flow audit C15).
+    if let Some(other) = existing
+        .iter()
+        .find(|c| c.org.as_deref() == Some(org.as_str()) && !same_forge(c, &connection))
+    {
+        return Err(ApiError::Conflict(format!(
+            "org `{org}` has connection `{}` to {}, another forge or host than {}; an \
+             account of the same name there is not known to be the same account",
+            other.id, other.base_url, connection.base_url
+        )));
+    }
     secrets
         .put(
             &scarab_secrets::SecretScope::Org {
@@ -1052,16 +1074,7 @@ pub(crate) async fn create_connection(
         .await
         .map_err(secret_err)?;
     connections
-        .put_connection(&scarab_forge::ForgeConnection {
-            id: id.clone(),
-            kind,
-            base_url,
-            credential_ref: credential_ref.clone(),
-            org: Some(org),
-            installation_id: None,
-            account_id: None,
-            account_login: None,
-        })
+        .put_connection(&connection)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok((
