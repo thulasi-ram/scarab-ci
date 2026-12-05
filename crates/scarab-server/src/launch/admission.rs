@@ -372,6 +372,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::EventField { messages } => ("event_field", messages),
         AdmissionRefusal::ForgeToken { messages } => ("forge_token", messages),
         AdmissionRefusal::Sandbox { messages } => ("sandbox", messages),
+        AdmissionRefusal::RegistryCredential { messages } => ("registry_credential", messages),
         AdmissionRefusal::MissingApprovalGate { messages } => ("approval_gate", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
@@ -491,6 +492,7 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::EventField { .. }
         | AdmissionRefusal::ForgeToken { .. }
         | AdmissionRefusal::Sandbox { .. }
+        | AdmissionRefusal::RegistryCredential { .. }
         | AdmissionRefusal::MissingApprovalGate { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
@@ -735,6 +737,11 @@ pub(crate) async fn library_admission(
     let registry = forge_token::registry_libraries(ports.libraries, &repo.owner, ir)
         .await
         .map_err(store)?;
+    if !registry.refusals.is_empty() {
+        return Ok(Err(AdmissionRefusal::RegistryCredential {
+            messages: registry.refusals,
+        }));
+    }
     Ok(Ok(LibraryAdmission {
         clone_url,
         tokens,

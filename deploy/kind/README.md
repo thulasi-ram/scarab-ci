@@ -197,7 +197,8 @@ checklist` prints it again). On an existing database it compares the clone
 and build libraries installed in the org with their pinned copies in the
 checkout (read with `psql` in the Postgres Pod) and
 prints the step for each one that differs, and prints step 5 whenever the
-build library's source is not trusted for the build sandbox:
+build library's source is not trusted for the build sandbox and with the
+registry credential:
 
 1. Sign in at `http://localhost:<port>` as the Owner and enroll a passkey in
    Settings > Security. Every new database needs a new one.
@@ -219,10 +220,12 @@ build library's source is not trusted for the build sandbox:
    dogfood pipeline's `build` step invokes it: `build/build[arch=native]` builds and
    `build/push` would push.
 5. On the build library's page, trust its source,
-   `github.com/scarab-ci/image//build.yaml`, for the build sandbox.
-   The dogfood build does not push (its push Step exits without pushing), so
-   the source needs no trust with the registry credential or forge
-   credentials.
+   `github.com/scarab-ci/image//build.yaml`, for the build sandbox and with
+   the registry credential. The dogfood build does not push (its push Step
+   exits without pushing), but the push Step asks for the registry
+   credential, and Scarab refuses a Run with a Step that asks for it from a
+   source the org does not trust with it. The source needs no trust with
+   forge credentials.
 6. To call the API, issue a token in Org settings > API tokens.
 
 To check that the member is refused an admin action, sign in as the member and
@@ -580,9 +583,11 @@ pushed first.
   source with forge credentials through `/library-trust`, so its Step receives
   the connection's token. It installs `build.yaml` the same way as
   `lib:scarab-ci::image::build` and trusts that source for the build
-  sandbox, so its build Step may run rootless BuildKit. The build library is not trusted with
-  the registry credential or forge credentials: no pipeline of the stack
-  pushes, so its push Step exits without pushing. Both Steps pull the images
+  sandbox, so its build Step may run rootless BuildKit, and with the registry
+  credential, since Scarab refuses a Run whose push Step asks for it from a
+  source the org does not trust with it. No pipeline of the stack pushes, so
+  its push Step exits without pushing. The build library is not trusted with
+  forge credentials. Both Steps pull the images
   the library pins by digest (BuildKit from Docker Hub, crane from gcr.io).
   `just stack up` runs it for `SCARAB_DEV_ORG`; `just test e2e` runs it for
   `scarab-admin`, the org of the forge_token cases.

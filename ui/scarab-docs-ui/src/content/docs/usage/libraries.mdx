@@ -230,13 +230,14 @@ source the trust its steps need:
 2. Keep the default name, `scarab-ci::image::build`. Review the file and install it.
    Confirm with your passkey.
 3. Trust its source for the build sandbox
-   ([below](#trusting-a-library-for-the-build-sandbox)). Without that, a Run that invokes it is
-   refused with the reason.
-4. To push, trust its source with the registry credential
-   ([below](#trusting-a-library-with-the-registry-credential)), so its push step receives the
-   `REGISTRY_AUTH` secret. Without that the push runs anonymously and fails at a registry that
-   needs a login. To push to the forge's own registry (GHCR, the Forgejo package registry) with
-   no `REGISTRY_AUTH` secret, also trust its source with forge credentials
+   ([below](#trusting-a-library-for-the-build-sandbox)) and with the registry credential
+   ([below](#trusting-a-library-with-the-registry-credential)). Without both, a Run that invokes
+   it is refused with the reason, also with `push: false`: its push step asks for the registry
+   credential whether or not it pushes.
+4. To push, set a `REGISTRY_AUTH` secret, which the push step receives. Without one the push
+   runs anonymously and fails at a registry that needs a login. To push to the forge's own
+   registry (GHCR, the Forgejo package registry) with no `REGISTRY_AUTH` secret, also trust its
+   source with forge credentials
    ([below](#trusting-a-library-with-forge-credentials)). The build steps never receive a
    credential, so they pull only public base images, unless a placement profile logs their Pods
    in to ECR ([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
@@ -407,9 +408,10 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
-A step that may not have the credential is not refused: it runs without one, and a push fails at
-the registry. Each launch checks the trust again. A fork pull request never receives a registry
-credential. Settings › Libraries shows this trust on the library's page under **Registry
+A step with `registry_auth: true` that may not have the credential is refused: Scarab refuses the
+Run when it is created, and a step whose library's trust was removed since then fails when it
+launches, as for the build sandbox. A fork pull request's push step is not refused: it gets no
+registry credential and pushes nothing. Settings › Libraries shows this trust on the library's page under **Registry
 credential**.
 
 ## A matrix from an input

@@ -96,31 +96,22 @@ fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 
 /// The secrets a Step with stored `spec` gets none of, in a Run with deploy
 /// context `ctx`: all it declares, when the Run is fork code (locked out of
-/// its Environment), or names no Environment.
+/// its Environment). A Step that declares secrets in a Run that names no
+/// Environment is refused, at Run creation and at launch, not run without
+/// them.
 pub(crate) fn stored_secrets(spec: &StepSpec, ctx: Option<&DeployContext>) -> Option<Withheld> {
-    if spec.secrets.is_empty() {
+    if spec.secrets.is_empty() || !ctx.is_some_and(|ctx| ctx.locked_out) {
         return None;
     }
     let declared = names(spec.secrets.iter().map(|s| s.name.as_str()));
-    match ctx {
-        Some(ctx) if ctx.locked_out => Some(Withheld::new(
-            Kind::Secrets,
-            Cause::ForkCode,
-            format!(
-                "the run is treated as code from a fork, so this step gets none of the secrets it \
-                 declares: {declared}"
-            ),
-        )),
-        Some(_) => None,
-        None => Some(Withheld::new(
-            Kind::Secrets,
-            Cause::NoEnvironment,
-            format!(
-                "the run names no Environment, and only a run an Environment governs is given \
-                 secrets, so this step gets none of the secrets it declares: {declared}"
-            ),
-        )),
-    }
+    Some(Withheld::new(
+        Kind::Secrets,
+        Cause::ForkCode,
+        format!(
+            "the run is treated as code from a fork, so this step gets none of the secrets it \
+             declares: {declared}"
+        ),
+    ))
 }
 
 /// A `forge_token: write` Step given `read`: its stored config is locked to
@@ -141,21 +132,12 @@ pub(crate) fn stored_forge_token(
 }
 
 /// A `registry_auth` Step its stored `config` gives no credential at any
-/// launch: fork code, or a Step no trusted library defines.
+/// launch: fork code. (A Step no trusted library defines is refused, at Run
+/// creation and at launch, not run without it.)
 pub(crate) fn stored_registry_credential(
     config: &scarab_engine::RegistryAuthConfig,
 ) -> Option<Withheld> {
-    if config.locked_out {
-        return Some(registry_fork_code());
-    }
-    config.library.is_none().then(|| {
-        Withheld::new(
-            Kind::RegistryCredential,
-            Cause::NotTrusted,
-            "this step is written in the pipeline file, or in a library the org does not trust \
-             with the registry credential, so it gets none; a push from it fails at the registry",
-        )
-    })
+    config.locked_out.then(registry_fork_code)
 }
 
 /// A `registry_auth` Step of fork code gets no credential.

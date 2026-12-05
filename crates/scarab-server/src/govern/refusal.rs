@@ -34,6 +34,8 @@ pub(crate) enum Refusal<'a> {
     ForgeToken(&'a [String]),
     /// A Step asks for a sandbox it may not have.
     Sandbox(&'a [String]),
+    /// A Step asks for the registry credential, which it may not have.
+    RegistryCredential(&'a [String]),
 }
 
 impl fmt::Display for Refusal<'_> {
@@ -83,6 +85,11 @@ impl fmt::Display for Refusal<'_> {
             Refusal::Sandbox(messages) => write!(
                 f,
                 "this Run asks for a sandbox it may not have: {}",
+                messages.join("; ")
+            ),
+            Refusal::RegistryCredential(messages) => write!(
+                f,
+                "this Run asks for a registry credential it may not have: {}",
                 messages.join("; ")
             ),
         }

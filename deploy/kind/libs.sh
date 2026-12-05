@@ -138,11 +138,13 @@ if [ "$cmd" = connection ]; then
   exit 0
 fi
 
-# install_lib FILE NAME GRANT: fetch FILE.yaml from the seeded repo through
-# the connection, install it as lib:NAME (or upgrade what is there), and
-# trust its source with GRANT (forge_credentials or build_sandbox).
+# install_lib FILE NAME GRANT...: fetch FILE.yaml from the seeded repo
+# through the connection, install it as lib:NAME (or upgrade what is there),
+# and trust its source with each GRANT (forge_credentials, build_sandbox,
+# registry_credential).
 install_lib() {
-  local file="$1" name="$2" grant="$3" source fetched hash current replaces carry
+  local file="$1" name="$2" source fetched hash current replaces carry grant
+  shift 2
   source="$host/$org/$libs_repo//$file.yaml@$commit"
   echo "==> installing lib:$name into $org from $source"
   if ! fetched="$(call POST "/v1/orgs/$org/libraries/fetch" \
@@ -168,10 +170,14 @@ install_lib() {
     echo "    ${hash:0:12} is installed already"
   fi
   # Trust is per source and grant, without the commit: later seeds keep it.
-  call POST "/v1/orgs/$org/library-trust" \
-    "{\"source\":\"${source%@*}\",\"grant\":\"$grant\"}" >/dev/null
-  echo "    trusted ${source%@*} with $grant"
+  for grant in "$@"; do
+    call POST "/v1/orgs/$org/library-trust" \
+      "{\"source\":\"${source%@*}\",\"grant\":\"$grant\"}" >/dev/null
+    echo "    trusted ${source%@*} with $grant"
+  done
 }
 
 install_lib clone scarab-ci::source::clone forge_credentials
-install_lib build scarab-ci::image::build build_sandbox
+# The push Step asks for the registry credential even with `push: false`,
+# and a Step that asks for it from an untrusted source is refused.
+install_lib build scarab-ci::image::build build_sandbox registry_credential

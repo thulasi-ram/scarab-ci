@@ -98,10 +98,12 @@ TXT
 build_source=github.com/scarab-ci/image//build.yaml
 trust_step() { # $1 the step's number
   cat <<TXT
-    $1. Org settings > Libraries > scarab-ci::image::build > Build sandbox: trust
-       $build_source, or Runs that build an image are refused. The dogfood
-       pipeline does not push (the library's push Step exits without
-       pushing), so it needs no registry-credential trust.
+    $1. Org settings > Libraries > scarab-ci::image::build: trust
+       $build_source for the Build sandbox and with the Registry credential,
+       or Runs that build an image are refused. The dogfood pipeline does not
+       push, but the library's push Step asks for the registry credential,
+       and Scarab refuses a Step that asks for it from a source the org does
+       not trust with it.
 TXT
 }
 
@@ -146,15 +148,17 @@ else
       echo "warning: could not read the $name library installed in $org; check Org settings > Libraries" >&2
     fi
   done
-  # The build library's source needs the build-sandbox grant whatever version
-  # is installed: checked on its own, not only when the version differs.
-  if have="$(printf '%s\n' "SELECT count(*) FROM library_source_grants
-      WHERE org = :'org' AND source = :'source' AND trust_grant = 'build_sandbox';" \
+  # The build library's source needs the build-sandbox and the
+  # registry-credential grants whatever version is installed: checked on
+  # their own, not only when the version differs.
+  if have="$(printf '%s\n' "SELECT count(DISTINCT trust_grant) FROM library_source_grants
+      WHERE org = :'org' AND source = :'source'
+        AND trust_grant IN ('build_sandbox', 'registry_credential');" \
     | kc exec -i -n "$ns" deploy/scarab-postgres -- \
         psql -U scarab -d scarab_dogfood -v ON_ERROR_STOP=1 -v org="$org" \
           -v source="$build_source" -tA)"; then
-    if [ "$have" = 0 ]; then
-      echo "==> $org does not trust $build_source for the build sandbox (needs a passkey confirmation)"
+    if [ "$have" != 2 ]; then
+      echo "==> $org does not trust $build_source for the build sandbox and with the registry credential (needs a passkey confirmation)"
       trust_step "$step"
     fi
   else

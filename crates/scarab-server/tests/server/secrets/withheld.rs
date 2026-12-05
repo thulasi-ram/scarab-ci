@@ -39,26 +39,31 @@ use scarab_testkit::{
 
 const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
-/// An ordinary CI Pipeline: no Environment. `build` declares a secret and a
-/// timeout longer than the server's OIDC limit, `fetch` asks for a forge
-/// read token, `publish` is the repository's own `registry_auth` Step.
+/// An ordinary CI Pipeline: no Environment. `build` has a timeout longer
+/// than the server's OIDC limit, `fetch` asks for a forge read token. (A
+/// Step that declares secrets, or the repository's own `registry_auth`
+/// Step, is refused when the Run is created: flow audit S2, R2.)
 const CI_YAML: &str = r#"
 on:
   push: {}
 steps:
-  - { id: build, image: busybox, command: ["true"], secrets: [NPM_TOKEN], timeout: 7200 }
+  - { id: build, image: busybox, command: ["true"], timeout: 7200 }
   - { id: fetch, image: busybox, command: ["true"], forge_token: read }
-  - { id: publish, image: busybox, command: ["true"], registry_auth: true }
 "#;
 
-/// A deploy into `prod` that runs on pull requests too.
+/// A deploy into `prod` that runs on pull requests too, and builds with the
+/// build library, whose push Step asks for the registry credential.
 const FORK_DEPLOY_YAML: &str = r#"
 on:
   pull_request: {}
 environment: prod
 steps:
   - { id: ship, image: busybox, command: ["true"], secrets: [DEPLOY_TOKEN], forge_token: write }
-  - { id: push, image: busybox, command: ["true"], registry_auth: true }
+  - id: image
+    invoke: lib:scarab-ci::image::build
+    with:
+      image: "ghcr.io/acme/web:1"
+      push: "true"
 "#;
 
 /// CI on pull requests, naming no Environment.
@@ -66,7 +71,7 @@ const FORK_CI_YAML: &str = r#"
 on:
   pull_request: {}
 steps:
-  - { id: test, image: busybox, command: ["true"], secrets: [NPM_TOKEN] }
+  - { id: test, image: busybox, command: ["true"] }
 "#;
 
 /// A deploy into `prod`, whose approvers add an approval gate before `ship`.
@@ -331,10 +336,9 @@ fn rolled_up(detail: &Value, kind: &str, cause: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A Run that names no Environment: `build`'s declared secret is dropped
-/// (S2) and its OIDC token is capped below its timeout (O7); `fetch`'s read
-/// token cannot be minted (F2); `publish`, the repository's own
-/// `registry_auth` Step, gets no credential (R2). On both stores.
+/// A Run that names no Environment: `build`'s OIDC token is capped below
+/// its timeout (O7); `fetch`'s read token cannot be minted (F2). On both
+/// stores, so a launch's record is read back from the events table.
 async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
     let Some(s) = Stack::new(store, CI_YAML, Default::default()).await else {
         return;
@@ -344,11 +348,6 @@ async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
     s.tick(&run, 4).await.unwrap();
     let detail = s.detail(&run).await;
 
-    let secrets = reason(&detail, "build", "secrets", "no_environment");
-    assert!(
-        secrets.contains("names no Environment") && secrets.contains("`NPM_TOKEN`"),
-        "{secrets}"
-    );
     let ttl = reason(&detail, "build", "oidc_token", "capped");
     assert!(
         ttl.contains("7200 s") && ttl.contains(&format!("{OIDC_MAX_TTL} s")),
@@ -360,10 +359,9 @@ async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
         !forge.contains("credential material"),
         "the forge's error stays in the log: {forge}"
     );
-    reason(&detail, "publish", "registry_credential", "not_trusted");
     // Not fork code: no fork notice.
     assert!(detail.get("secrets_withheld").is_none(), "{detail}");
-    assert_eq!(rolled_up(&detail, "secrets", "no_environment"), ["build"]);
+    assert_eq!(rolled_up(&detail, "oidc_token", "capped"), ["build"]);
     assert_eq!(rolled_up(&detail, "forge_token", "unavailable"), ["fetch"]);
 }
 
@@ -379,15 +377,17 @@ async fn an_ungoverned_run_says_what_its_steps_are_withheld_on_postgres() {
 
 /// A fork's pull request into a deploy Pipeline: `ship` gets none of its
 /// secrets (S1), the `env/none` OIDC subject (O1) and `read` for the
-/// `write` it asks (F1); `push` gets no registry credential (R1). The Run's
-/// roll-up names each, all for the cause `fork_code`.
+/// `write` it asks (F1); the build library's push Step gets no registry
+/// credential (R1). The Run's roll-up names each, all for the cause
+/// `fork_code`.
 #[tokio::test]
 async fn a_governed_fork_run_lists_everything_withheld_as_fork_code() {
     let s = Stack::new(Store::InMemory, FORK_DEPLOY_YAML, Default::default())
         .await
         .unwrap();
+    s.install_build_library().await;
     let run = s.trigger(&fork_pr()).await;
-    s.tick(&run, 3).await.unwrap();
+    s.tick(&run, 4).await.unwrap();
     let detail = s.detail(&run).await;
 
     assert_eq!(detail["secrets_withheld"], true, "{detail}");
@@ -397,20 +397,22 @@ async fn a_governed_fork_run_lists_everything_withheld_as_fork_code() {
     assert!(subject.contains("`env/none`"), "{subject}");
     let write = reason(&detail, "ship", "forge_token", "fork_code");
     assert!(write.contains("`forge_token: write`"), "{write}");
-    reason(&detail, "push", "registry_credential", "fork_code");
+    reason(&detail, PUSH_STEP, "registry_credential", "fork_code");
     assert_eq!(rolled_up(&detail, "secrets", "fork_code"), ["ship"]);
-    let mut token = rolled_up(&detail, "oidc_token", "fork_code");
-    token.sort();
-    assert_eq!(token, ["push", "ship"]);
+    let token = rolled_up(&detail, "oidc_token", "fork_code");
+    assert!(
+        token.iter().any(|t| t == "ship") && token.iter().any(|t| t == PUSH_STEP),
+        "{token:?}"
+    );
     assert_eq!(rolled_up(&detail, "forge_token", "fork_code"), ["ship"]);
     assert_eq!(
         rolled_up(&detail, "registry_credential", "fork_code"),
-        ["push"]
+        [PUSH_STEP]
     );
 }
 
 /// A fork's pull request into a Pipeline that names no Environment: `test`
-/// gets no OIDC token (O5) and none of its secrets (S2).
+/// gets no OIDC token (O5).
 #[tokio::test]
 async fn an_ungoverned_fork_run_says_its_steps_get_no_oidc_token() {
     let s = Stack::new(Store::InMemory, FORK_CI_YAML, Default::default())
@@ -422,10 +424,7 @@ async fn an_ungoverned_fork_run_says_its_steps_get_no_oidc_token() {
 
     let token = reason(&detail, "test", "oidc_token", "fork_code");
     assert!(token.contains("no OIDC token"), "{token}");
-    reason(&detail, "test", "secrets", "no_environment");
-    // Its secrets are withheld for want of an Environment, not as fork
-    // code: the fork notice's advice (start it from a branch) would not
-    // give them.
+    // No secrets are declared, so none are withheld.
     assert!(detail.get("secrets_withheld").is_none(), "{detail}");
 }
 
@@ -576,8 +575,9 @@ impl Stack {
 use scarab_policy::library::{trust_key, LibraryStore, TrustGrant};
 
 /// A trusted push Step with no `REGISTRY_AUTH` set gets no credential
-/// (R5); in a Run created before the org revoked the library's trust and
-/// launched after, it gets none for that reason (R3).
+/// (R5). In a Run created before the org revoked the library's trust and
+/// launched after, the push Step is refused, with the reason, and lists
+/// nothing withheld (flow audit R3: one behaviour, the refusal).
 #[tokio::test]
 async fn a_push_step_says_why_it_gets_no_registry_credential() {
     let s = Stack::new(Store::InMemory, &build_yaml(None), Default::default())
@@ -605,9 +605,19 @@ async fn a_push_step_says_why_it_gets_no_registry_credential() {
         .await
         .unwrap();
     s.tick(&run, 4).await.unwrap();
+    let attempts =
+        s.db.attempts_of_step(&run, &scarab_engine::StepId(PUSH_STEP.into()))
+            .await
+            .unwrap();
+    let last = attempts.last().expect("the push Step was tried");
+    assert_eq!(last.failure, Some(scarab_engine::FailureKind::Config));
+    let why = last.failure_detail.clone().unwrap_or_default();
+    assert!(
+        why.contains("no longer trusts") && why.contains("registry credential"),
+        "{why}"
+    );
     let detail = s.detail(&run).await;
-    let revoked = reason(&detail, PUSH_STEP, "registry_credential", "not_trusted");
-    assert!(revoked.contains("no longer trusts"), "{revoked}");
+    assert!(step_withheld(&detail, PUSH_STEP).is_empty(), "{detail}");
 }
 
 /// In a Run of an Environment with approvers, a push Step no approval
@@ -702,7 +712,7 @@ async fn the_warning_names_run_and_step_once_per_step() {
     let run = s.trigger(&fork_pr()).await;
     s.tick(&run, 2).await.unwrap();
     let first = out.lines();
-    assert_eq!(first.len(), 2, "secrets and the OIDC token: {first:#?}");
+    assert_eq!(first.len(), 1, "the OIDC token: {first:#?}");
     for line in &first {
         assert!(
             line.contains(" WARN ")

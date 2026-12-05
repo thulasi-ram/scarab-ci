@@ -381,7 +381,8 @@ the Run's launch parameters (see [Reuse: `invoke`](#reuse-invoke)).
 The step contract is an OCI `image` plus a `command`; everything else is a modifier. `env` is a list
 of `[NAME, VALUE]` pairs; `artifacts` publishes globs of files the step wrote to `/scarab/artifacts/`.
 A step names the secrets it needs with `secrets: [KEY, ...]`; each one is a file,
-`/scarab/secrets/KEY` (resolution, scoping and the env form are covered under
+`/scarab/secrets/KEY`, and the pipeline must name an `environment:` (resolution, scoping and the
+env form are covered under
 [Environments & gates](#environments--gates)).
 
 ```yaml
@@ -476,7 +477,8 @@ The `clone` step kind is gone. A `clone:` step fails the pipeline check with a m
 
 Scarab's build library, `lib:scarab-ci::image::build`, builds an image from the Run's workspace with
 rootless BuildKit, for the node's own platform or for each platform you list, and pushes it when you
-ask. An org admin installs it and trusts its source for the build sandbox; no org has it until then
+ask. An org admin installs it and trusts its source for the build sandbox and with the registry
+credential; no org has it until then
 ([Install Scarab's build library](/scarab-ci/usage/libraries/#install-scarabs-build-library)).
 
 ```yaml
@@ -609,8 +611,9 @@ request's push step exit 0 before this check.
 
 - **The registry credential.** Only the push step asks for `registry_auth: true`. It receives a
   credential only when the org trusts the library's source with the registry credential
-  ([Libraries](/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)); a
-  step written in your Pipeline file never receives one. Each time it launches, Scarab resolves
+  ([Libraries](/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
+  Scarab refuses a Run with a `registry_auth` step written in your Pipeline file, or from a source
+  the org does not trust with the registry credential. Each time it launches, Scarab resolves
   the `REGISTRY_AUTH` secret: a Step that the Environment admits (approved, or no approvers) uses
   the Run's Environment chain
   ([Secrets](/scarab-ci/usage/secrets/#scoping-and-inheritance)); any other Step uses the
@@ -1232,7 +1235,9 @@ checked against its protection rules at admission, get its scoped secrets, and a
 by newest-wins. It does not mark them as deploys; for that, see
 [Deploys: `deploy: true`](#deploys-deploy-true). **Secrets** a step needs are named with
 `secrets: [KEY, ...]`; each key is resolved against the run's scope (a run from a fork's pull
-request is locked out and receives none).
+request is locked out and receives none). Only a run an environment governs is given secrets, so
+a pipeline with a step that lists `secrets:` must name an `environment:`. `scarab validate` and
+Run creation refuse one that does not, naming the step.
 
 Each secret is a file, `/scarab/secrets/KEY`, on a read-only in-memory volume in the step's
 container; `$SCARAB_SECRETS` names the directory. The values come from a Kubernetes Secret for the

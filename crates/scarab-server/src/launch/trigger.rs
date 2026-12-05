@@ -1048,6 +1048,7 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::EventField { messages }
         | AdmissionRefusal::ForgeToken { messages }
         | AdmissionRefusal::Sandbox { messages }
+        | AdmissionRefusal::RegistryCredential { messages }
         | AdmissionRefusal::MissingApprovalGate { messages } => {
             tracing::warn!(
                 org = %repo.owner,
