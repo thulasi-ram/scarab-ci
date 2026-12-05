@@ -397,6 +397,14 @@ fn lease_of(r: &sqlx::postgres::PgRow) -> Lease {
     }
 }
 
+/// The SQL form of [`scarab_forge::project_name_key`] over `column`: the
+/// name with ASCII folded. Under the `"C"` collation `lower` folds ASCII
+/// only, so it agrees with the Rust key on every name; the expression
+/// indexes of migration 0126 are built on exactly this text.
+pub(crate) fn project_key_sql(column: &str) -> String {
+    format!("lower({column} COLLATE \"C\")")
+}
+
 fn reg_err(e: sqlx::Error) -> RegistryError {
     RegistryError::Store(e.to_string())
 }

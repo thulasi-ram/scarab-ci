@@ -22,7 +22,7 @@ use crate::org_environments::{
     baseline_rules_from_row, eligible_project_patterns_of, org_environment_from_row,
     org_environment_store_err, protection_rules_from_row, ORG_ENVIRONMENT_COLUMNS,
 };
-use crate::PostgresDb;
+use crate::{project_key_sql, PostgresDb};
 
 /// Postgres' `foreign_key_violation`: a governance write naming an
 /// Environment that does not exist.
@@ -62,6 +62,11 @@ fn wait_timer_column(rules: &EnvironmentProtectionRules) -> Result<i32, OrgEnvir
 /// columns sit between. Every statement on the table is built from that one
 /// list, so a value column cannot be written by one statement and left out
 /// of another's compare.
+///
+/// The Project is matched by its key ([`project_key_sql`], flow audit B16):
+/// a row stored as `web-api` is `Web-API`'s, and a write for `Web-API`
+/// replaces it and stores the name as written. Migration 0126 keeps one row
+/// per key.
 struct ProjectTable {
     /// The key and value columns, for a `SELECT`.
     columns: String,
@@ -85,17 +90,22 @@ impl ProjectTable {
             .map(|i| format!("${i}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let key = project_key_sql("project");
         let insert = format!(
             "INSERT INTO {table} (org, environment, project, {list}, updated_at, updated_by) \
-             VALUES ({placeholders}) ON CONFLICT (org, environment, project) DO"
+             VALUES ({placeholders}) ON CONFLICT (org, environment, ({key})) DO"
         );
-        let excluded = written()
+        let excluded = std::iter::once("project")
+            .chain(written())
             .map(|c| format!("{c} = EXCLUDED.{c}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let set = written()
-            .enumerate()
-            .map(|(i, c)| format!("{c} = ${}", i + 4))
+        let set = std::iter::once("project = $3".to_string())
+            .chain(
+                written()
+                    .enumerate()
+                    .map(|(i, c)| format!("{c} = ${}", i + 4)),
+            )
             .collect::<Vec<_>>()
             .join(", ");
         let unchanged: String = values
@@ -108,7 +118,8 @@ impl ProjectTable {
             insert_if_absent: format!("{insert} NOTHING"),
             update_if_unchanged: format!(
                 "UPDATE {table} SET {set} \
-                 WHERE org = $1 AND environment = $2 AND project = $3{unchanged}"
+                 WHERE org = $1 AND environment = $2 AND {key} = {}{unchanged}",
+                project_key_sql("$3::text")
             ),
             upsert: format!("{insert} UPDATE SET {excluded}"),
         }
@@ -721,8 +732,10 @@ impl EnvironmentGovernanceStore for PostgresDb {
         let env = stored_environment(&mut tx, &row, org, environment).await?;
         let overlay = sqlx::query(&format!(
             "SELECT {} FROM environment_project_overlays
-             WHERE org = $1 AND environment = $2 AND project = $3",
-            OVERLAYS.columns
+             WHERE org = $1 AND environment = $2 AND {} = {}",
+            OVERLAYS.columns,
+            project_key_sql("project"),
+            project_key_sql("$3::text"),
         ))
         .bind(org)
         .bind(environment)
@@ -735,8 +748,10 @@ impl EnvironmentGovernanceStore for PostgresDb {
         .transpose()?;
         let grant = sqlx::query(&format!(
             "SELECT {} FROM environment_project_privilege_grants
-             WHERE org = $1 AND environment = $2 AND project = $3",
-            GRANTS.columns
+             WHERE org = $1 AND environment = $2 AND {} = {}",
+            GRANTS.columns,
+            project_key_sql("project"),
+            project_key_sql("$3::text"),
         ))
         .bind(org)
         .bind(environment)
@@ -768,8 +783,10 @@ impl EnvironmentGovernanceStore for PostgresDb {
             std::collections::HashMap::new();
         for row in sqlx::query(&format!(
             "SELECT {} FROM environment_project_overlays
-             WHERE org = $1 AND project = $2",
-            OVERLAYS.columns
+             WHERE org = $1 AND {} = {}",
+            OVERLAYS.columns,
+            project_key_sql("project"),
+            project_key_sql("$2::text"),
         ))
         .bind(org)
         .bind(project)
@@ -784,8 +801,10 @@ impl EnvironmentGovernanceStore for PostgresDb {
             std::collections::HashMap::new();
         for row in sqlx::query(&format!(
             "SELECT {} FROM environment_project_privilege_grants
-             WHERE org = $1 AND project = $2",
-            GRANTS.columns
+             WHERE org = $1 AND {} = {}",
+            GRANTS.columns,
+            project_key_sql("project"),
+            project_key_sql("$2::text"),
         ))
         .bind(org)
         .bind(project)
@@ -818,10 +837,12 @@ impl EnvironmentGovernanceStore for PostgresDb {
         environment: &str,
         project: &str,
     ) -> Result<bool, OrgEnvironmentError> {
-        let deleted = sqlx::query(
+        let deleted = sqlx::query(&format!(
             "DELETE FROM environment_project_overlays
-             WHERE org = $1 AND environment = $2 AND project = $3",
-        )
+                 WHERE org = $1 AND environment = $2 AND {} = {}",
+            project_key_sql("project"),
+            project_key_sql("$3::text"),
+        ))
         .bind(org)
         .bind(environment)
         .bind(project)
@@ -838,10 +859,12 @@ impl EnvironmentGovernanceStore for PostgresDb {
         environment: &str,
         project: &str,
     ) -> Result<bool, OrgEnvironmentError> {
-        let deleted = sqlx::query(
+        let deleted = sqlx::query(&format!(
             "DELETE FROM environment_project_privilege_grants
-             WHERE org = $1 AND environment = $2 AND project = $3",
-        )
+                 WHERE org = $1 AND environment = $2 AND {} = {}",
+            project_key_sql("project"),
+            project_key_sql("$3::text"),
+        ))
         .bind(org)
         .bind(environment)
         .bind(project)

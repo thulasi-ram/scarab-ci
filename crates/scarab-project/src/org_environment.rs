@@ -522,20 +522,21 @@ impl Default for EnvironmentProjectEligibility {
 impl EnvironmentProjectEligibility {
     /// Whether `project` may run Deploy Runs into this Environment.
     ///
-    /// A pattern matches a Project name **ignoring ASCII case**. Project
-    /// names keep the case the forge reported, and GitHub and Forgejo both
-    /// treat a repository name case-insensitively, so `Web*` admits
-    /// `web-api`. A pattern is matched as stored: a row written before
+    /// A pattern matches a Project name **ignoring ASCII case**
+    /// ([`project_name_key`](scarab_forge::project_name_key), the rule every
+    /// Project-keyed lookup uses). Project names keep the case the forge
+    /// reported, and GitHub and Forgejo both treat a repository name
+    /// case-insensitively, so `Web*` admits `web-api`. A pattern is matched as stored: a row written before
     /// patterns were trimmed on write is not trimmed here, so it admits no
     /// Project it did not admit before.
     pub fn admits(&self, project: &str) -> bool {
         match self {
             Self::AllProjects => true,
             Self::Projects(patterns) => {
-                let project = project.to_ascii_lowercase();
+                let project = scarab_forge::project_name_key(project);
                 patterns
                     .iter()
-                    .any(|p| glob_match(&p.to_ascii_lowercase(), &project))
+                    .any(|p| glob_match(&scarab_forge::project_name_key(p), &project))
             }
         }
     }

@@ -397,6 +397,30 @@ pub trait ForgeConnectionStore: Send + Sync {
         Ok(self.repos_of(connection_id).await?.len() as u64)
     }
 
+    /// The Project of `org` that `name` names, as the registry stores it
+    /// (flow audit B16): matched by [`project_name_key`](crate::project_name_key),
+    /// so `web-api` finds `Web-API`. `None` when `org` has no such Project.
+    /// Should the registry hold two bindings whose names differ only in
+    /// case (bound before binds refused that), the one spelled exactly as
+    /// `name` wins, then the first in byte order.
+    ///
+    /// The default walks every binding; Postgres asks in SQL.
+    async fn project_named(&self, org: &str, name: &str) -> Result<Option<String>, RegistryError> {
+        let key = crate::project_name_key(name);
+        let mut found: Vec<String> = Vec::new();
+        for conn in self.list_connections().await? {
+            for repo in self.repos_of(&conn.id).await? {
+                if let Some(resolved) = self.resolve(&repo).await? {
+                    if resolved.org == org && crate::project_name_key(&resolved.project) == key {
+                        found.push(resolved.project);
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| (a != name).cmp(&(b != name)).then_with(|| a.cmp(b)));
+        Ok(found.into_iter().next())
+    }
+
     /// Resolve a forge coordinate to its owning Project + serving connection —
     /// *which forge, which base URL, which credentials* (ADR-0046). `None` for
     /// an unregistered repo (its webhooks are dropped).

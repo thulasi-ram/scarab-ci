@@ -296,6 +296,22 @@ impl ForgeConnectionStore for PostgresDb {
         Ok(n as u64)
     }
 
+    async fn project_named(&self, org: &str, name: &str) -> Result<Option<String>, RegistryError> {
+        sqlx::query_scalar(&format!(
+            "SELECT project FROM forge_repos
+             WHERE org = $1 AND {} = {}
+             ORDER BY project <> $2, project COLLATE \"C\"
+             LIMIT 1",
+            crate::project_key_sql("project"),
+            crate::project_key_sql("$2::text"),
+        ))
+        .bind(org)
+        .bind(name)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(reg_err)
+    }
+
     async fn resolve(&self, repo: &RepoRef) -> Result<Option<ResolvedRepo>, RegistryError> {
         let row = sqlx::query(
             "SELECT c.id, c.kind, c.base_url, c.credential_ref, c.org AS conn_org,

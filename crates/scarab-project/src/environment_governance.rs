@@ -491,7 +491,10 @@ pub struct EnvironmentProjectRecord {
 
 impl EnvironmentProjectRecord {
     /// One record per Project holding an overlay or a grant in
-    /// `environment`, by Project name, eligibility decided by the
+    /// `environment`, by Project name compared as
+    /// [`project_name_key`](scarab_forge::project_name_key) does (an overlay
+    /// stored as `web-api` and a grant as `Web-API` are one Project's, shown
+    /// under the overlay's spelling), eligibility decided by the
     /// Environment's own matcher — so every store answers the same way.
     pub fn collect(
         environment: &OrgEnvironment,
@@ -506,7 +509,7 @@ impl EnvironmentProjectRecord {
             project: &str,
         ) -> &'a mut EnvironmentProjectRecord {
             records
-                .entry(project.to_string())
+                .entry(scarab_forge::project_name_key(project))
                 .or_insert_with(|| EnvironmentProjectRecord {
                     project: project.to_string(),
                     eligible: environment.eligibility.admits(project),

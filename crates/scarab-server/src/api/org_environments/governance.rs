@@ -231,6 +231,41 @@ pub(super) async fn stored_environment(
         .ok_or(ApiError::NotFound)
 }
 
+/// The Project of `org` that `typed` names, spelled as the forge registry
+/// stores it (flow audit B16): `web-api` finds `Web-API`, the one rule
+/// being [`scarab_forge::project_name_key`]. `Ok(None)` when the org has no
+/// such Project. A server with no registry wired (some tests) has no
+/// Project list to check against, and answers `typed` as given.
+async fn stored_project_name(
+    st: &GovernState,
+    org: &str,
+    typed: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(connections) = st.connections.as_deref() else {
+        return Ok(Some(typed.to_string()));
+    };
+    connections
+        .project_named(org, typed)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
+}
+
+/// The Project name an overlay or grant read or delete uses: the stored
+/// spelling when the org has the Project, else the name as typed, so a row
+/// left behind by a Project since removed can still be read and removed.
+async fn project_or_typed(st: &GovernState, org: &str, typed: String) -> Result<String, ApiError> {
+    Ok(stored_project_name(st, org, &typed).await?.unwrap_or(typed))
+}
+
+/// 409 for an overlay or grant write naming no Project of `org`: it would
+/// be stored and listed, and no Run would ever read it.
+fn no_such_project(org: &str, typed: &str) -> ApiError {
+    ApiError::Conflict(format!(
+        "`{org}` has no project `{typed}`; enable its repository on the org's \
+         Repositories page first, or check the name"
+    ))
+}
+
 /// ADR-0073 §3: a conditional crown jewel's one decision. A write that
 /// loosens nothing is exempt; one that loosens needs a step-up, and the
 /// human confirms exactly what loosens (the summary's changes).
@@ -567,6 +602,7 @@ pub(crate) async fn get_environment_project_overlay(
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<(HeaderMap, Json<EnvironmentProjectOverlayDto>), ApiError> {
+    let project = project_or_typed(&st, &org, project).await?;
     let scope = rbac_scope(&org, Some(&project));
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
@@ -592,6 +628,10 @@ pub(crate) async fn get_environment_project_overlay(
 /// (ON DELETE RESTRICT), so a stray one would let any Project admin block an
 /// org admin's delete. An existing overlay stays editable after eligibility
 /// is withdrawn.
+///
+/// `{project}` is matched ignoring ASCII case and stored as the Project is
+/// spelled (`web-api` writes `Web-API`'s overlay); a name that is no
+/// Project of the org is refused (409), since no Run would read it.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/environments/{env}/projects/{project}/overlay",
@@ -611,7 +651,7 @@ pub(crate) async fn get_environment_project_overlay(
         (status = 400, description = "an approver who is not a Scarab user, an empty entry, or a malformed precondition"),
         (status = 403, description = "not an admin of the project or org"),
         (status = 404, description = "no such Environment, or not configured"),
-        (status = 409, description = "the project is not eligible for the Environment"),
+        (status = 409, description = "the org has no such project, or the project is not eligible for the Environment"),
         (status = 412, description = "`If-Match` or `If-None-Match: *` did not hold: the overlay changed since it was read; reload")
     )
 )]
@@ -622,8 +662,13 @@ pub(crate) async fn put_environment_project_overlay(
     Path((org, env, project)): Path<(String, String, String)>,
     Json(body): Json<PutEnvironmentProjectOverlayRequest>,
 ) -> Result<(HeaderMap, Json<EnvironmentProjectOverlayDto>), ApiError> {
-    let scope = rbac_scope(&org, Some(&project));
+    // Authorized on the Project as stored, so a role on it covers any
+    // spelling of its name; refused only after that, so a caller with no
+    // role there learns nothing about which Projects exist.
+    let stored = stored_project_name(&st, &org, &project).await?;
+    let scope = rbac_scope(&org, Some(stored.as_deref().unwrap_or(&project)));
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let project = stored.ok_or_else(|| no_such_project(&org, &project))?;
     let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let governance = store
@@ -715,6 +760,7 @@ pub(crate) async fn delete_environment_project_overlay(
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
+    let project = project_or_typed(&st, &org, project).await?;
     let scope = rbac_scope(&org, Some(&project));
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     if governance_store(&st)?
@@ -762,8 +808,10 @@ pub(crate) async fn get_environment_project_privilege_grant(
     Ok(Json(grant.into()))
 }
 
-/// Create or replace one Project's privilege grant. Administer on the
-/// **Org** only: a Project admin who could grant their own images
+/// Create or replace one Project's privilege grant. `{project}` is matched
+/// ignoring ASCII case and stored as the Project is spelled; a name that is
+/// no Project of the org is refused (409), since no Run would read it.
+/// Administer on the **Org** only: a Project admin who could grant their own images
 /// `privileged` would hold node-escape power nobody else approved (ADR-0071
 /// §8; under ADR-0037 a Project admin could — owner default 6 retires that).
 #[utoipa::path(
@@ -780,7 +828,8 @@ pub(crate) async fn get_environment_project_privilege_grant(
         (status = 200, body = EnvironmentProjectPrivilegeGrantDto),
         (status = 400, description = "a digest that is not `sha256:…`, or one listed twice"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such Environment, or not configured")
+        (status = 404, description = "no such Environment, or not configured"),
+        (status = 409, description = "the org has no such project")
     )
 )]
 pub(crate) async fn put_environment_project_privilege_grant(
@@ -792,6 +841,9 @@ pub(crate) async fn put_environment_project_privilege_grant(
 ) -> Result<Json<EnvironmentProjectPrivilegeGrantDto>, ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let project = stored_project_name(&st, &org, &project)
+        .await?
+        .ok_or_else(|| no_such_project(&org, &project))?;
     let store = governance_store(&st)?;
     let mut privileged_images: Vec<ImageGrant> = Vec::with_capacity(body.privileged_images.len());
     for g in body.privileged_images {
