@@ -52,6 +52,7 @@ import {
 } from "../api/client";
 import {
   isPermissive,
+  listedOverlayTag,
   rulesSummary,
   rulesToForm,
   tightenable,
@@ -1136,7 +1137,8 @@ function EnvDialog(props: {
   const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
     // The tag of the overlay the form was filled from (none: it had none),
     // so a save never replaces one another admin made or changed since.
-    await putEnvironmentOverlay(props.org, picked(), props.repo, body, pickedEnv()?.overlay_etag ?? null);
+    const listed = pickedEnv();
+    await putEnvironmentOverlay(props.org, picked(), props.repo, body, listed ? listedOverlayTag(listed) : null);
     props.onSaved();
     props.onClose();
   });

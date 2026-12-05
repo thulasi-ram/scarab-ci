@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   eligibilityLabel,
   isPermissive,
+  listedOverlayTag,
   refLayersLabel,
   rulesToForm,
   tightenable,
@@ -144,5 +145,19 @@ describe("unprotected environments", () => {
   it("says nothing when every open environment has a baseline", () => {
     expect(unprotectedBanner([env(guarded, true), env(permissive, false)])).toBeNull();
     expect(unprotectedBanner([])).toBeNull();
+  });
+});
+
+// The overlay dialog sends back the tag of the overlay it was filled from.
+// A list from an older server has the overlay and no `overlay_etag`: sending
+// `If-None-Match: *` ("there was none") would be refused 412 by a newer one.
+describe("the overlay tag the dialog sends", () => {
+  const rules = { approvers: ["carol"], allowed_refs: [], wait_timer_s: 0, require_reason: false };
+  it("is the listed tag, none for no overlay, unknown for an overlay listed without one", () => {
+    expect(listedOverlayTag({ overlay: rules, overlay_etag: '"o1"' })).toBe('"o1"');
+    expect(listedOverlayTag({ overlay: null, overlay_etag: null })).toBeNull();
+    expect(listedOverlayTag({})).toBeNull();
+    expect(listedOverlayTag({ overlay: rules })).toBeUndefined();
+    expect(listedOverlayTag({ overlay: rules, overlay_etag: null })).toBeUndefined();
   });
 });

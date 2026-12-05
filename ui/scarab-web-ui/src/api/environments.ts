@@ -55,14 +55,18 @@ function answeredTag(res: Response): string | null {
 
 /** The precondition headers for a write of a record read with `etag`:
  *  `If-Match: <etag>`, or `If-None-Match: *` when there was no record to
- *  read (`null`), so a write never replaces one made since. */
-export function preconditionHeaders(etag: string | null): Record<string, string> {
+ *  read (`null`), so a write never replaces one made since. `undefined`:
+ *  there was a record and no tag came with it, so none (the server then
+ *  writes as it did before tags). */
+export function preconditionHeaders(etag: string | null | undefined): Record<string, string> {
+  if (etag === undefined) return {};
   return etag === null ? { "If-None-Match": "*" } : { "If-Match": etag };
 }
 
 /** Tighten an Environment for one Project — create or replace its overlay
  *  (Administer on the Project or Org). `etag` is the overlay's as listed
- *  (`overlay_etag`), `null` when the Project had none. Through `send`: the
+ *  (`listedOverlayTag`): its `overlay_etag`, `null` when the Project had
+ *  none, `undefined` for one listed without a tag. Through `send`: the
  *  server's 400 (an approver who is not a Scarab user), 409 (not eligible)
  *  and 412 (changed since it was read) are the answer to "why will this not
  *  save", shown verbatim. */
@@ -71,7 +75,7 @@ export async function putEnvironmentOverlay(
   env: string,
   project: string,
   body: PutOverlayRequest,
-  etag: string | null,
+  etag: string | null | undefined,
 ): Promise<Tagged<EnvironmentOverlay>> {
   const res = await send(`${projectPath(org, env, project)}/overlay`, "PUT", body, preconditionHeaders(etag));
   return { ...((await res.json()) as EnvironmentOverlay), etag: answeredTag(res) };

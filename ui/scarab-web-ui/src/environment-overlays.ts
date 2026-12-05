@@ -172,6 +172,19 @@ export function toEligibilityBody(
   return { body: { all_projects: false, projects } };
 }
 
+/** The tag of the overlay a repository's Environments list shows, as the
+ *  overlay dialog sends it back: the listed `overlay_etag`, `null` when the
+ *  Project has no overlay, or `undefined` when it has one and the list
+ *  carries no tag (a list from an older server). `undefined` sends no
+ *  precondition. */
+export function listedOverlayTag(e: {
+  overlay?: unknown;
+  overlay_etag?: string | null;
+}): string | null | undefined {
+  if (!e.overlay) return null;
+  return e.overlay_etag ?? undefined;
+}
+
 /** The Environments a Project may tighten: the eligible ones, plus any it
  *  already holds an overlay in (editable after eligibility is withdrawn,
  *  as the server allows), sorted by name. */

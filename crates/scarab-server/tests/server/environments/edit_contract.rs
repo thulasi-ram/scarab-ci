@@ -388,6 +388,51 @@ async fn an_overlay_made_after_the_dialog_read_none_is_not_replaced() {
     stack.tdb.cleanup().await;
 }
 
+/// The overlay dialog filled from a list that shows the overlay and no
+/// `overlay_etag` (served by an older replica during a rolling upgrade)
+/// sends no precondition, and the replace is admitted as before tags. With
+/// `If-None-Match: *` it would be refused 412 with nobody else writing.
+#[tokio::test]
+async fn an_overlay_listed_without_its_tag_is_replaced_with_no_precondition() {
+    let Some(stack) = stack().await else { return };
+    let (h, pg) = (&stack.h, &stack.pg);
+    let (s, _soft) = admin(h).await;
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::ProjectOverlay {
+            overlay: &EnvironmentProjectOverlay {
+                org: "acme".into(),
+                environment: "prod".into(),
+                project: "web".into(),
+                rules: EnvironmentProtectionRules {
+                    approvers: vec!["dave".into()],
+                    ..Default::default()
+                },
+            },
+            expected: None,
+        },
+        "amy",
+        1,
+    )
+    .await
+    .unwrap();
+    // A tightening of dave's overlay, so no step-up is asked.
+    let mut request = case("overlay-created")["request"].clone();
+    request["precondition"] = Value::Null;
+    request["body"]["approvers"] = serde_json::json!(["dave", "carol"]);
+    let (status, body, _) = send(h, &s, &request, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let overlay = pg
+        .deploy_governance("acme", "web", "prod")
+        .await
+        .unwrap()
+        .unwrap()
+        .overlay
+        .unwrap();
+    assert_eq!(overlay.rules.approvers, vec!["dave".to_string(), "carol".to_string()]);
+    assert!(overlay.rules.require_reason);
+    stack.tdb.cleanup().await;
+}
+
 /// A Save sends its parts in turn, each with the tag the one before it
 /// answered, as the manage page does: every part saves.
 #[tokio::test]

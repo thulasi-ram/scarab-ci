@@ -103,6 +103,14 @@ describe("the UI's secret and Environment requests", () => {
   }
 });
 
+// An overlay listed without its tag (a list from an older server): the
+// dialog sends no precondition, as the server took before tags.
+it("sends no precondition for an overlay whose tag is not known", async () => {
+  const body = toProtectionBody({ approvers: "carol", allowedRefs: "", waitTimerS: "", requireReason: false }).body!;
+  await putEnvironmentOverlay(contract.org, "prod", contract.project, body, undefined);
+  expect(sent()[0]!.headers).toStrictEqual({});
+});
+
 // A proxy that compresses the answer (Cloudflare in front of the dogfood
 // stack) marks its ETag weak. The server matches `If-Match` strongly, so a
 // weak tag sent back would refuse every Save; the tag is a hash of the record,
