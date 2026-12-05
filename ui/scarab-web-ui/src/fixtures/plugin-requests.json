@@ -1,0 +1,192 @@
+{
+  "about": "The bodies the plugin pages send for install (POST /v1/orgs/{org}/plugins), upgrade (POST …/plugins/{name}/upgrade) and a link slot's base URL (PUT …/plugins/{name}/links/{slot}), each with the form or review it is built from and whether the server asks for a passkey. src/plugin-requests.test.ts checks the pages build exactly these bodies; crates/scarab-server/tests/server/plugin/install/contract.rs serves the manifests below at their sources, posts the bodies in order against an enforcing server, and checks the status and whether a passkey was asked. Each manifest_sha256 is the hash of the manifest it names, which the server test checks first. Change both sides together.",
+  "org": "acme",
+  "manifests": [
+    {
+      "source": "github.com/acme/scarab-plugin-argocd//manifest.json@1111111111111111111111111111111111111111",
+      "manifest_sha256": "29888ec015f85bc0e20032bbff7deea3c11efe8bf69d4478bd16bde11bc21c07",
+      "manifest": {
+        "plugin": "argocd",
+        "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd",
+        "capabilities": [
+          "use_connection",
+          "contribute_ui"
+        ],
+        "connections": [
+          {
+            "name": "argocd",
+            "auth_schemes": [
+              "bearer"
+            ],
+            "read_rules": [
+              {
+                "method": "GET",
+                "path": "/api/version"
+              },
+              {
+                "method": "GET",
+                "path": "/api/v1/applications",
+                "query": [
+                  "projects"
+                ]
+              }
+            ]
+          }
+        ],
+        "config_keys": [
+          "ARGOCD_UI_URL"
+        ],
+        "ui": [
+          {
+            "point": "run_panel",
+            "entry": "run.html",
+            "height": 120
+          }
+        ],
+        "links": {
+          "dashboard": {
+            "description": "The Application in Argo CD"
+          }
+        }
+      }
+    },
+    {
+      "source": "github.com/acme/scarab-plugin-argocd//manifest.json@2222222222222222222222222222222222222222",
+      "manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
+      "manifest": {
+        "plugin": "argocd",
+        "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd",
+        "capabilities": [
+          "use_connection",
+          "contribute_ui"
+        ],
+        "connections": [
+          {
+            "name": "argocd",
+            "auth_schemes": [
+              "bearer"
+            ],
+            "read_rules": [
+              {
+                "method": "GET",
+                "path": "/api/v1/applications",
+                "query": [
+                  "projects"
+                ]
+              }
+            ]
+          }
+        ],
+        "config_keys": [
+          "ARGOCD_UI_URL"
+        ],
+        "ui": [
+          {
+            "point": "run_panel",
+            "entry": "run.html",
+            "height": 120
+          }
+        ],
+        "links": {
+          "dashboard": {
+            "description": "The Application in Argo CD"
+          }
+        }
+      }
+    }
+  ],
+  "install": {
+    "form": {
+      "name": "argocd",
+      "image": " ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+      "config": {
+        "ARGOCD_UI_URL": " https://argo.example "
+      },
+      "storage": {
+        "claim": "",
+        "mount_path": ""
+      }
+    },
+    "reviewed": {
+      "source": "github.com/acme/scarab-plugin-argocd//manifest.json@1111111111111111111111111111111111111111",
+      "manifest_sha256": "29888ec015f85bc0e20032bbff7deea3c11efe8bf69d4478bd16bde11bc21c07"
+    },
+    "body": {
+      "name": "argocd",
+      "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source": "github.com/acme/scarab-plugin-argocd//manifest.json@1111111111111111111111111111111111111111",
+      "manifest_sha256": "29888ec015f85bc0e20032bbff7deea3c11efe8bf69d4478bd16bde11bc21c07",
+      "config": {
+        "ARGOCD_UI_URL": "https://argo.example"
+      }
+    },
+    "step_up": true,
+    "status": 201
+  },
+  "links": [
+    {
+      "name": "first-set",
+      "slot": "dashboard",
+      "input": " https://argo.example/applications ",
+      "body": {
+        "base_url": "https://argo.example/applications"
+      },
+      "step_up": false,
+      "status": 200
+    },
+    {
+      "name": "change",
+      "slot": "dashboard",
+      "input": "https://argo.internal.example",
+      "body": {
+        "base_url": "https://argo.internal.example"
+      },
+      "step_up": true,
+      "status": 200
+    }
+  ],
+  "upgrades": [
+    {
+      "name": "narrower-same-image",
+      "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reviewed": {
+        "source": "github.com/acme/scarab-plugin-argocd//manifest.json@2222222222222222222222222222222222222222",
+        "connection": null,
+        "manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
+        "current_manifest_sha256": "29888ec015f85bc0e20032bbff7deea3c11efe8bf69d4478bd16bde11bc21c07",
+        "manifest": {
+          "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd"
+        }
+      },
+      "body": {
+        "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "github.com/acme/scarab-plugin-argocd//manifest.json@2222222222222222222222222222222222222222",
+        "manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
+        "expected_current_sha256": "29888ec015f85bc0e20032bbff7deea3c11efe8bf69d4478bd16bde11bc21c07"
+      },
+      "step_up": false,
+      "status": 200
+    },
+    {
+      "name": "new-image",
+      "image": " ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "reviewed": {
+        "source": "github.com/acme/scarab-plugin-argocd//manifest.json@2222222222222222222222222222222222222222",
+        "connection": null,
+        "manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
+        "current_manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
+        "manifest": {
+          "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd"
+        }
+      },
+      "body": {
+        "image": "ghcr.io/thulasi-ram/scarab-plugin-argocd@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "source": "github.com/acme/scarab-plugin-argocd//manifest.json@2222222222222222222222222222222222222222",
+        "manifest_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b",
+        "expected_current_sha256": "fe1cfa150d6e52263bde40e2ccc1ffdee1b4e01aeb44caa01187e287547e022b"
+      },
+      "step_up": true,
+      "status": 200
+    }
+  ]
+}

@@ -147,6 +147,26 @@ pub struct PluginEndpointJsonPresence {
     pub exists: bool,
 }
 
+impl PluginEndpointRequestRule {
+    /// The method and the JSON checks, as the approval screen shows them:
+    /// `POST "/method"="tools/call"`.
+    pub fn describe(&self) -> String {
+        let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
+        let mut line = self.method.clone();
+        for (pointer, check) in &self.json {
+            match check {
+                PluginEndpointJsonCheck::Equals(v) => {
+                    line.push_str(&format!(" {}={}", quoted(pointer), quoted(v)))
+                }
+                PluginEndpointJsonCheck::Presence(_) => {
+                    line.push_str(&format!(" {} exists", quoted(pointer)))
+                }
+            }
+        }
+        line
+    }
+}
+
 impl PluginExtensionRegistration {
     pub(crate) fn validate(&self) -> Result<(), PluginError> {
         let invalid = |m: String| Err(PluginError::InvalidManifest(m));
@@ -282,18 +302,7 @@ impl PluginEndpointOperation {
     /// strings, so a space, `=` or `;` inside one cannot pass for another
     /// check.
     pub fn describe(&self) -> String {
-        let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
-        let mut line = self.request_rule.method.clone();
-        for (pointer, check) in &self.request_rule.json {
-            match check {
-                PluginEndpointJsonCheck::Equals(v) => {
-                    line.push_str(&format!(" {}={}", quoted(pointer), quoted(v)))
-                }
-                PluginEndpointJsonCheck::Presence(_) => {
-                    line.push_str(&format!(" {} exists", quoted(pointer)))
-                }
-            }
-        }
+        let mut line = self.request_rule.describe();
         let mut may = self.may.clone();
         may.sort();
         if may.is_empty() {

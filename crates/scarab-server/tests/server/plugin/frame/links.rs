@@ -643,7 +643,10 @@ async fn a_slot_an_upgrade_dropped_and_another_added_back_keeps_its_last_base_ur
             pg.upgrade_installation(
                 "acme",
                 "argocd-prod",
-                &expected,
+                &scarab_plugin::UpgradeBase {
+                    manifest_sha256: expected,
+                    image: linked_image(),
+                },
                 &scarab_plugin::PluginUpgrade {
                     image: linked_image(),
                     manifest: serde_json::from_str(&manifest).unwrap(),

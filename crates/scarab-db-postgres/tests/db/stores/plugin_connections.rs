@@ -172,6 +172,43 @@ async fn a_bind_to_a_gone_installation_stores_nothing() {
     tdb.cleanup().await;
 }
 
+/// A bind reads the slot from the manifest the installation has under its
+/// lock, as a link bind does: a slot an upgrade dropped after the handler
+/// read the manifest stores nothing (flow audit C20). The handler's own
+/// check ran against the manifest before; here the row says otherwise.
+#[tokio::test]
+async fn a_bind_to_a_slot_the_manifest_no_longer_declares_stores_nothing() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    db.install(&installation("acme", "argocd", "0000000001"))
+        .await
+        .unwrap();
+    let mut other = binding("0000000001", "https://argo.test", "pc-x");
+    other.slot = "github".into();
+    assert_eq!(
+        db.put_connection(&other).await,
+        Err(PluginStoreError::NotFound)
+    );
+    // An upgrade that dropped `argocd` landed between the handler's read
+    // and the bind.
+    sqlx::query(
+        "UPDATE plugin_installations
+            SET manifest = jsonb_set(manifest, '{connections}', '[]'::jsonb)
+          WHERE id = '0000000001'",
+    )
+    .execute(&tdb.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        db.put_connection(&binding("0000000001", "https://argo.test", "pc-y"))
+            .await,
+        Err(PluginStoreError::NotFound)
+    );
+    assert!(db.connections("0000000001").await.unwrap().is_empty());
+    tdb.cleanup().await;
+}
+
 #[tokio::test]
 async fn the_schema_admits_bearer_only() {
     let Some((tdb, db)) = migrated().await else {

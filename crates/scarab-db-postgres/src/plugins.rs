@@ -6,7 +6,8 @@
 //! upgrades replaced (ADR-0072 §10).
 //!
 //! **PluginConnections** (ADR-0072 §5, migration 0056): a bind takes the
-//! installation row `FOR UPDATE` before the connection row, and uninstall
+//! installation row `FOR UPDATE` before the connection row, and stores
+//! nothing for a slot the manifest it reads there does not declare; uninstall
 //! takes the installation row before deleting the connections (returning
 //! their credential keys, which live in the SecretProvider). The broker's
 //! journal is append-only and keyed by nothing it locks.
@@ -33,7 +34,7 @@ use scarab_plugin::{
     PluginFrameSession, PluginFrameSessionStore, PluginInstallation, PluginInstallationVersion,
     PluginLinkBinding, PluginManifest, PluginStorage, PluginStorageState, PluginStore,
     PluginStoreError, PluginUninstall, PluginUpgrade, PluginUpgraded, RuntimeStatus,
-    UiExtensionPoint, FRAME_SESSION_IDLE_MS, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    UiExtensionPoint, UpgradeBase, FRAME_SESSION_IDLE_MS, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
 use crate::PostgresDb;
@@ -498,7 +499,7 @@ impl PluginStore for PostgresDb {
         &self,
         org: &str,
         name: &str,
-        expected_manifest_sha256: &str,
+        expected: &UpgradeBase,
         upgrade: &PluginUpgrade,
     ) -> Result<Option<PluginUpgraded>, PluginStoreError> {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
@@ -519,10 +520,42 @@ impl PluginStore for PostgresDb {
             return Ok(None);
         };
         let current = installation_from_row(&row)?;
-        // Conditional on the manifest the caller judged the upgrade against:
-        // whether it needed a step-up was decided from that (ADR-0073 §3).
-        if current.manifest_sha256 != expected_manifest_sha256 {
+        // Conditional on the manifest and image the caller judged the
+        // upgrade against: whether it needed a step-up was decided from both
+        // (ADR-0073 §3). Read under the installation's lock, which every
+        // upgrade takes, so an upgrade that landed after the caller's read
+        // is never undone by this one.
+        if UpgradeBase::of(&current) != *expected {
             return Err(PluginStoreError::Changed(name.to_string()));
+        }
+        // The version installed: nothing is replaced, approved or restarted.
+        // Only where it was read is recorded, when that changed.
+        if current.image == upgrade.image && current.manifest_sha256 == upgrade.manifest_sha256 {
+            let mut installation = current;
+            if installation.source.as_deref() != Some(upgrade.source.as_str())
+                || installation.source_connection != upgrade.source_connection
+            {
+                let sql = format!(
+                    "UPDATE plugin_installations
+                        SET manifest_source = $2, manifest_connection = $3
+                      WHERE id = $1
+                     RETURNING {INSTALLATION_COLUMNS}"
+                );
+                let row = sqlx::query(&sql)
+                    .bind(&installation.id)
+                    .bind(&upgrade.source)
+                    .bind(&upgrade.source_connection)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(plugin_store_err)?;
+                installation = installation_from_row(&row)?;
+            }
+            tx.commit().await.map_err(plugin_store_err)?;
+            return Ok(Some(PluginUpgraded {
+                installation,
+                replaced: false,
+                connection_credential_refs: Vec::new(),
+            }));
         }
         let mut next = current.clone();
         next.image = upgrade.image.clone();
@@ -634,6 +667,7 @@ impl PluginStore for PostgresDb {
         tx.commit().await.map_err(plugin_store_err)?;
         Ok(Some(PluginUpgraded {
             installation,
+            replaced: true,
             connection_credential_refs,
         }))
     }
@@ -824,14 +858,21 @@ impl PluginStore for PostgresDb {
         let mut tx = self.pool().begin().await.map_err(plugin_store_err)?;
         // The installation row first (the module's lock order): an uninstall
         // that holds it wins and this finds nothing, and one that comes later
-        // sees — and deletes — the binding written here.
-        let installed: Option<String> =
-            sqlx::query_scalar("SELECT id FROM plugin_installations WHERE id = $1 FOR UPDATE")
-                .bind(&c.installation_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(plugin_store_err)?;
-        if installed.is_none() {
+        // sees — and deletes — the binding written here. The slot must be
+        // declared in the manifest read under that lock, as a link bind
+        // checks: a bind that raced an upgrade dropping its slot stores
+        // nothing.
+        let declared: Option<bool> = sqlx::query_scalar(
+            "SELECT COALESCE(manifest->'connections' @> jsonb_build_array(
+                                 jsonb_build_object('name', $2::text)), false)
+               FROM plugin_installations WHERE id = $1 FOR UPDATE",
+        )
+        .bind(&c.installation_id)
+        .bind(&c.slot)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(plugin_store_err)?;
+        if declared != Some(true) {
             return Err(PluginStoreError::NotFound);
         }
         let previous: Option<String> = sqlx::query_scalar(

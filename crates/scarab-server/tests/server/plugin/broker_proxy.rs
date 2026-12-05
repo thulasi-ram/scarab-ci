@@ -1246,11 +1246,11 @@ impl scarab_plugin::PluginStore for HeldJournal {
         &self,
         org: &str,
         name: &str,
-        expected_manifest_sha256: &str,
+        expected: &scarab_plugin::UpgradeBase,
         upgrade: &scarab_plugin::PluginUpgrade,
     ) -> Result<Option<scarab_plugin::PluginUpgraded>, scarab_plugin::PluginStoreError> {
         self.inner
-            .upgrade_installation(org, name, expected_manifest_sha256, upgrade)
+            .upgrade_installation(org, name, expected, upgrade)
             .await
     }
     async fn installation_versions(

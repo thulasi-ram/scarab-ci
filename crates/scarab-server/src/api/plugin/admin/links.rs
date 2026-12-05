@@ -292,6 +292,9 @@ pub(crate) async fn put_plugin_link(
     ))
 }
 
+/// The code of the 404 a clear answers when the slot has no base URL.
+const LINK_NOT_SET: &str = "link_not_set";
+
 /// Clear a link slot's base URL: the plugin's page shows no link there from
 /// the next mint on. The slot keeps the base URL as its last, so setting it
 /// to another later needs a step-up. A binding is cleared even when the
@@ -309,7 +312,7 @@ pub(crate) async fn put_plugin_link(
     responses(
         (status = 204, description = "cleared"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, or no binding for the slot, or plugins not configured")
+        (status = 404, description = "no such installation, or plugins not configured; or `{code: \"link_not_set\", message}` when the slot has no base URL to clear")
     )
 )]
 pub(crate) async fn delete_plugin_link(
@@ -323,11 +326,15 @@ pub(crate) async fn delete_plugin_link(
         .delete_link_binding(&installation.id, &slot)
         .await
         .map_err(plugin_store_api_error)?
-        .ok_or_else(|| {
-            ApiError::NotFoundWith(format!(
+        .ok_or_else(|| ApiError::Coded {
+            // Coded, so a client can tell "someone cleared it first" from
+            // "no such installation", which is a plain 404.
+            status: StatusCode::NOT_FOUND,
+            code: LINK_NOT_SET,
+            message: format!(
                 "plugin installation `{}` has no base URL set for link slot `{slot}`",
                 installation.name
-            ))
+            ),
         })?;
     // WARN: the binding is gone, so this line is the only record of who
     // cleared it.

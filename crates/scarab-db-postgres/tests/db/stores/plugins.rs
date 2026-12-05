@@ -18,7 +18,7 @@ use scarab_plugin::{
     DelegatedCallerHandle, InstallationState, LinkSlotState, PluginCapability, PluginConnection,
     PluginConnectionAuthScheme, PluginInstallation, PluginLinkBinding, PluginManifest,
     PluginStorage, PluginStorageState, PluginStore, PluginStoreError, PluginUpgrade, RequestRule,
-    RuntimeStatus,
+    RuntimeStatus, UpgradeBase,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -591,8 +591,16 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
 
     // Judged against another manifest: refused, nothing written.
     assert_eq!(
-        db.upgrade_installation("acme", "argocd", &"f".repeat(64), &upgrade)
-            .await,
+        db.upgrade_installation(
+            "acme",
+            "argocd",
+            &UpgradeBase {
+                manifest_sha256: "f".repeat(64),
+                image: argo.image.clone(),
+            },
+            &upgrade
+        )
+        .await,
         Err(PluginStoreError::Changed("argocd".into()))
     );
     let unchanged = db.installation("acme", "argocd").await.unwrap().unwrap();
@@ -600,13 +608,13 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
     assert_eq!(db.connections(&argo.id).await.unwrap().len(), 2);
     assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
     assert_eq!(
-        db.upgrade_installation("acme", "nope", &argo.manifest_sha256, &upgrade)
+        db.upgrade_installation("acme", "nope", &UpgradeBase::of(&argo), &upgrade)
             .await,
         Ok(None)
     );
 
     let done = db
-        .upgrade_installation("acme", "argocd", &argo.manifest_sha256, &upgrade)
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &upgrade)
         .await
         .unwrap()
         .unwrap();
@@ -669,6 +677,76 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
 
     // The history goes with the installation.
     db.uninstall("acme", "argocd", "amy", 10_000).await.unwrap();
+    assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
+    tdb.cleanup().await;
+}
+
+/// An upgrade is written only over the image it was judged against too: one
+/// judged on an image another upgrade has since replaced would put the old
+/// image back (flow audit B14). An upgrade to the version installed
+/// replaces nothing: it records where it was read, and keeps who approved
+/// the installation, its runtime record and its versions.
+#[tokio::test]
+async fn an_upgrade_is_conditional_on_the_image_and_the_installed_version_replaces_nothing() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let argo = installation("acme", "argocd", "0000000001");
+    db.install(&argo).await.unwrap();
+    db.set_runtime_status(
+        &argo.id,
+        InstallationState::Enabled,
+        0,
+        RuntimeStatus::Running,
+        "",
+        Some(5_000),
+    )
+    .await
+    .unwrap();
+    let same = PluginUpgrade {
+        image: argo.image.clone(),
+        manifest: argo.manifest.clone(),
+        manifest_sha256: argo.manifest_sha256.clone(),
+        source: format!("github.com/acme/argocd//manifest.json@{}", "2".repeat(40)),
+        source_connection: None,
+        approved_by: "bob".into(),
+        approved_at: 9_000,
+        step_up_ref: None,
+    };
+
+    // Judged on another image: refused, nothing written.
+    let other_image = UpgradeBase {
+        manifest_sha256: argo.manifest_sha256.clone(),
+        image: format!("ghcr.io/acme/argocd@sha256:{}", "b".repeat(64)),
+    };
+    assert_eq!(
+        db.upgrade_installation("acme", "argocd", &other_image, &same)
+            .await,
+        Err(PluginStoreError::Changed("argocd".into()))
+    );
+    assert_eq!(
+        db.installation("acme", "argocd")
+            .await
+            .unwrap()
+            .unwrap()
+            .source,
+        argo.source
+    );
+
+    // The version installed: the source is recorded, nothing else moves.
+    let done = db
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &same)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!done.replaced);
+    let now = db.installation("acme", "argocd").await.unwrap().unwrap();
+    assert_eq!(done.installation, now);
+    assert_eq!(now.source.as_deref(), Some(same.source.as_str()));
+    assert_eq!((now.approved_by.as_str(), now.approved_at), ("amy", 1_000));
+    assert_eq!(now.runtime_status, RuntimeStatus::Running);
+    assert_eq!(now.probe_passed_at, Some(5_000));
+    assert_eq!(now.state_version, 0);
     assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
     tdb.cleanup().await;
 }

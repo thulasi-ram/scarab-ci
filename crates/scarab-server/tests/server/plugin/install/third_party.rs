@@ -469,7 +469,9 @@ async fn an_upgrade_or_enable_of_an_endpoint_plugin_needs_its_publisher_listed()
         fetched["step_up_reasons"]
             .as_array()
             .unwrap()
-            .contains(&json!("adds endpoint operation `mcp/read_run`")),
+            .contains(&json!(
+                "adds endpoint operation `mcp/read_run`, which may: run.read"
+            )),
         "{fetched}"
     );
     let body = json!({

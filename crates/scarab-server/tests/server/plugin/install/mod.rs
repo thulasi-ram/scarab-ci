@@ -14,8 +14,10 @@
 //! cleanly when `SCARAB_TEST_DATABASE_URL` is unset.
 
 mod broker_access;
+mod contract;
 mod third_party;
 mod upgrade;
+mod upgrade_step_up;
 
 use std::sync::Arc;
 

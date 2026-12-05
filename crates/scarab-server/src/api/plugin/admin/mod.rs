@@ -46,10 +46,10 @@ pub use dto::{
     ConnectionSlotDto, FetchPluginManifestRequest, FetchPluginUpgradeRequest,
     FetchedPluginManifestDto, FetchedPluginUpgradeDto, GateDefinitionDto, GateFieldDto,
     InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, LinkSlotChangeDto,
-    LinkSlotDto, ManifestDiffDto, ManifestDiffGroupDto, PluginCapabilityDto, PluginConnectionDto,
-    PluginInstallationDto, PluginManifestDto, PluginStorageDto, PluginStorageRequest,
-    PluginUiContributionDto, PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto,
-    UninstalledPluginDto, UpgradePluginRequest,
+    LinkSlotDto, ManifestDiffDto, ManifestDiffGroupDto, ManifestItemChangeDto, ManifestItemDto,
+    PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto, PluginManifestDto,
+    PluginStorageDto, PluginStorageRequest, PluginUiContributionDto, PutPluginConnectionRequest,
+    RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto, UpgradePluginRequest,
 };
 
 use axum::extract::{Path, Query, State};
@@ -60,8 +60,8 @@ use scarab_plugin::{
     validate_installation_name, AdmittedManifest, BrokerJournalFilter, ConnectionSlot, ImageToRun,
     InstallationState, ManifestDiff, PluginConnection, PluginConnectionAuthScheme,
     PluginInstallation, PluginManifest, PluginStorage, PluginStorageState, PluginStoreError,
-    PluginUpgrade, RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
-    MAX_CONNECTION_CREDENTIAL_BYTES,
+    PluginUpgrade, RuntimeStatus, UpgradeBase, MAX_CONNECTION_BASE_URL_CHARS,
+    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
 use crate::auth::authorize_scoped;
@@ -643,7 +643,20 @@ fn upgrade_source(
             .map(String::from)
     };
     if let Some(source) = given(&body.source) {
-        return Ok((source, given(&body.connection)));
+        // Another file or commit of the repository the recorded source is
+        // in is read through the connection that one was read through, as
+        // a bare commit is: a private repository stays readable.
+        let connection = given(&body.connection).or_else(|| {
+            let same_repository = |a: &LibrarySource, b: &LibrarySource| {
+                (&a.host, &a.owner, &a.repo) == (&b.host, &b.owner, &b.repo)
+            };
+            let new = LibrarySource::parse_manifest(&source).ok()?;
+            let recorded = LibrarySource::parse_manifest(current.source.as_deref()?).ok()?;
+            same_repository(&new, &recorded)
+                .then(|| current.source_connection.clone())
+                .flatten()
+        });
+        return Ok((source, connection));
     }
     let Some(commit) = given(&body.commit) else {
         return Err(ApiError::BadRequest(
@@ -763,7 +776,11 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
 /// The server decides from the installed installation and the manifest it
 /// reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
 /// 409 when the installed manifest is no longer `expected_current_sha256`,
-/// and when the source no longer reads as `manifest_sha256`.
+/// when the source no longer reads as `manifest_sha256`, and when another
+/// upgrade landed between the server's check and its write. An upgrade to
+/// the image and manifest installed replaces nothing: it records the source
+/// it was read from, and keeps who approved the installation and its
+/// running plugin.
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/plugins/{name}/upgrade",
@@ -834,17 +851,21 @@ pub(crate) async fn upgrade_plugin(
     )?;
     let manifest = manifest.into_manifest();
     let (_, reasons) = ManifestDiff::upgrade(&current, &manifest, Some(&body.image));
-    if reasons.is_empty() {
-        guard.exempt("a same-or-narrower manifest on the installed image");
-    } else {
+    if !reasons.is_empty() {
         guard.require(reasons).await?;
+    } else if body.image == current.image && sha == current.manifest_sha256 {
+        guard.exempt("the version installed: nothing is replaced");
+    } else {
+        guard.exempt("a same-or-narrower manifest on the installed image");
     }
     let now = st.clock.now().await.0;
+    // Written only over the manifest and image judged here: an upgrade that
+    // landed since `current` was read is 409, never undone.
     let upgraded = store
         .upgrade_installation(
             &org,
             &name,
-            &body.expected_current_sha256,
+            &UpgradeBase::of(&current),
             &PluginUpgrade {
                 image: body.image.clone(),
                 manifest,
@@ -857,8 +878,18 @@ pub(crate) async fn upgrade_plugin(
             },
         )
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(|e| match e {
+            PluginStoreError::Changed(_) => ApiError::Conflict(format!(
+                "installation `{name}` was upgraded by someone else after this request read \
+                 it; nothing was saved. Review the upgrade again"
+            )),
+            e => plugin_store_api_error(e),
+        })?
         .ok_or(ApiError::NotFound)?;
+    if !upgraded.replaced {
+        // The version installed: nothing was approved again or restarted.
+        return Ok(Json(installation_view(&st, &upgraded.installation).await));
+    }
     for credential_ref in &upgraded.connection_credential_refs {
         delete_connection_credential(&st, credential_ref).await;
     }
@@ -1376,5 +1407,65 @@ mod tests {
         for _ in 0..32 {
             assert!(scarab_plugin::is_installation_id(&mint_installation_id()));
         }
+    }
+
+    /// An upgrade read from a whole source in the repository the recorded
+    /// source is in keeps the connection that one was read through, as a
+    /// bare commit does: the upgrade dialog has no connection field, and a
+    /// private repository read anonymously fails (flow audit C18). Another
+    /// repository is read anonymously unless one is named.
+    #[test]
+    fn a_whole_source_in_the_recorded_repository_keeps_its_connection() {
+        let commit = |c: char| c.to_string().repeat(40);
+        let mut current: PluginInstallation = PluginInstallation {
+            id: "0000000001".into(),
+            org: "acme".into(),
+            name: "argocd".into(),
+            plugin: "argocd".into(),
+            image: format!("ghcr.io/acme/argocd@sha256:{}", "a".repeat(64)),
+            manifest: serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap(),
+            manifest_sha256: "0".repeat(64),
+            source: Some(format!(
+                "github.com/acme/private//plugin/manifest.json@{}",
+                commit('1')
+            )),
+            source_connection: Some("gh-acme".into()),
+            config: Default::default(),
+            state: InstallationState::Enabled,
+            state_version: 0,
+            runtime_status: RuntimeStatus::Pending,
+            runtime_message: String::new(),
+            probe_passed_at: None,
+            approved_by: "amy".into(),
+            approved_at: 1,
+            killed_by: None,
+            killed_at: None,
+            storage: None,
+        };
+        let read = |current: &PluginInstallation, source: &str, connection: Option<&str>| {
+            let body = FetchPluginUpgradeRequest {
+                source: Some(source.into()),
+                commit: None,
+                connection: connection.map(String::from),
+                image: None,
+            };
+            let Ok((_, connection)) = upgrade_source(current, &body) else {
+                panic!("a whole source reads");
+            };
+            connection
+        };
+        let same_repo = format!(
+            "github.com/acme/private//other/manifest.yaml@{}",
+            commit('2')
+        );
+        let other_repo = format!("github.com/acme/public//manifest.json@{}", commit('2'));
+        assert_eq!(read(&current, &same_repo, None).as_deref(), Some("gh-acme"));
+        assert_eq!(read(&current, &other_repo, None), None);
+        assert_eq!(
+            read(&current, &other_repo, Some("gh-other")).as_deref(),
+            Some("gh-other")
+        );
+        current.source = None;
+        assert_eq!(read(&current, &same_repo, None), None);
     }
 }
