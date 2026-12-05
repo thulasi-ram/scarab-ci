@@ -6,6 +6,7 @@ import {
   formRefTyped,
   matchRefs,
   relaunchAt,
+  startsAtCommit,
   type FormRef,
 } from "./dispatch-request";
 
@@ -76,6 +77,25 @@ describe("where the launcher's form was read", () => {
     expect(formRefTyped("both", listed)).toEqual({ kind: "name", name: "both" });
     expect(formRefTyped("1234567", listed)).toEqual({ kind: "name", name: "1234567" });
     expect(formRefTyped("refs/heads/dev", [])).toEqual({ kind: "branch", name: "dev" });
+  });
+});
+
+// The server records a name that is no branch or tag as the commit it
+// resolves to, and a run started at a commit is treated as code from a fork:
+// the dialog says so for a short SHA as for a full one.
+describe("whether a dispatch starts at a commit", () => {
+  const sha = contract.sha;
+  it("is true for a commit and for a short SHA of the commit the form was read at", () => {
+    expect(startsAtCommit({ kind: "commit" }, sha)).toBe(true);
+    expect(startsAtCommit({ kind: "name", name: sha.slice(0, 7) }, sha)).toBe(true);
+    expect(startsAtCommit({ kind: "name", name: sha.slice(0, 7).toUpperCase() }, sha)).toBe(true);
+  });
+  it("is false for a branch, a tag, HEAD, and before the commit is known", () => {
+    expect(startsAtCommit({ kind: "branch", name: "main" }, sha)).toBe(false);
+    expect(startsAtCommit({ kind: "tag", name: "v1.0.0" }, sha)).toBe(false);
+    expect(startsAtCommit({ kind: "name", name: "HEAD" }, sha)).toBe(false);
+    expect(startsAtCommit({ kind: "name", name: "main" }, sha)).toBe(false);
+    expect(startsAtCommit({ kind: "name", name: sha.slice(0, 7) }, undefined)).toBe(false);
   });
 });
 

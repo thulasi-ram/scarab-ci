@@ -33,7 +33,7 @@ import { Checkbox, Field, Input } from "./Field";
 import SearchSelect from "./SearchSelect";
 import Icon from "./Icon";
 import BusyButton from "./BusyButton";
-import { dispatchRequest, type FormRef } from "../dispatch-request";
+import { dispatchRequest, startsAtCommit, type FormRef } from "../dispatch-request";
 
 /** A choice shows as one row of buttons when its options are few and short
  * (this many characters in all); otherwise as a dropdown. */
@@ -288,7 +288,7 @@ export default function RunPipelineDialog(props: {
           </p>
         )}
       </Show>
-      <Show when={at().kind === "commit"}>
+      <Show when={startsAtCommit(at(), ifaceValue()?.sha)}>
         <p class="rpd-notice">
           <Icon icon="info" size={13} />
           <span>This run starts at a commit, not at a branch or tag, so it is treated as code

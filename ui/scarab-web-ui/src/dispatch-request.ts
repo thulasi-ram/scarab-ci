@@ -60,6 +60,18 @@ export function dispatchRequest(
   };
 }
 
+/** Whether a dispatch from `at`, the form read at commit `sha`, starts at a
+ * commit: a commit, or a name that is the start of that commit (a short SHA
+ * typed in the launcher). The server records a name that is no branch or tag
+ * as the commit it resolves to, and treats a run started at a commit as code
+ * from a fork. `false` until the commit is known. */
+export function startsAtCommit(at: FormRef, sha: string | undefined): boolean {
+  if (at.kind === "commit") return true;
+  if (at.kind !== "name" || !sha) return false;
+  const name = at.name.trim().toLowerCase();
+  return /^[0-9a-f]{4,}$/.test(name) && sha.toLowerCase().startsWith(name);
+}
+
 /** A ref as a run records it: `refs/heads/<name>`, `refs/tags/<name>`, a
  * commit SHA, or anything else as a name. */
 export function formRefOf(ref: string): FormRef {
