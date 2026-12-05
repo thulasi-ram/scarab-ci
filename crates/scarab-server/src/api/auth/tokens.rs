@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::auth::roles::live_role_in;
 use crate::auth::tokens::token_owner_roles;
 use crate::auth::{authenticate, authorize_scoped, Caller};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::note_org;
 use crate::base::people;
 use crate::state::flush_api_token_uses;
@@ -28,8 +28,10 @@ use crate::step_up;
 
 /// `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
 /// credential with no verb and no expiry is the shape this repo already learned
-/// not to mint twice.
+/// not to mint twice. A key it does not name is 400: a misspelt `project` or
+/// `operations` must not mint a wider token.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MintTokenRequest {
     /// Human label — what makes the token revocable in practice. "demo
     /// keepalive", "amy's laptop".
@@ -53,8 +55,9 @@ pub struct MintTokenRequest {
 }
 
 /// `POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the
-/// personal route cannot take from its path.
+/// personal route cannot take from its path. Unknown keys are 400, as there.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MintOwnTokenRequest {
     /// The org the token is scoped to (or the org of its project).
     pub org: String,
@@ -194,7 +197,7 @@ pub(crate) async fn mint_api_token(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(req): Json<MintTokenRequest>,
+    StrictJson(req): StrictJson<MintTokenRequest>,
 ) -> Result<Response, ApiError> {
     mint_personal_token(&st, &headers, org, req).await
 }
@@ -217,7 +220,7 @@ pub(crate) async fn mint_api_token(
 pub(crate) async fn mint_own_api_token(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<MintOwnTokenRequest>,
+    StrictJson(req): StrictJson<MintOwnTokenRequest>,
 ) -> Result<Response, ApiError> {
     let MintOwnTokenRequest {
         org,

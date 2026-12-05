@@ -589,3 +589,94 @@ async fn an_import_with_no_provider_for_the_forge_is_a_409() {
     assert!(msg.contains("SCARAB_OAUTH_FORGE_URL"), "{msg}");
     assert!(h.identities.by_handle("carol").await.unwrap().is_empty());
 }
+
+/// A scope key the bindings API does not read is 400 naming it (review
+/// RT-M1). `repo` for `project` was dropped, so the grant made amy admin of
+/// the whole org and the revoke removed her org-wide role; `subject` for
+/// `subjects` turned a one-person import into a re-sync of everyone.
+#[tokio::test]
+async fn a_misnamed_scope_key_grants_revokes_and_imports_nothing() {
+    let h = harness();
+    let root = login(&h.app, "root-code").await;
+    let send = |method: &str, uri: &str, body: Option<serde_json::Value>| {
+        let b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {root}"));
+        match body {
+            Some(body) => b
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    };
+    let text = |resp: axum::response::Response| async move {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+
+    let resp = h
+        .app
+        .clone()
+        .oneshot(send(
+            "PUT",
+            "/v1/orgs/acme/bindings",
+            Some(serde_json::json!({ "subject": "amy", "role": "admin", "repo": "app" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let msg = text(resp).await;
+    assert!(msg.contains("`repo`"), "{msg}");
+    assert!(h.rbac.bindings_of("amy").await.unwrap().is_empty());
+
+    // amy's org role, then a revoke that names `repo`.
+    h.rbac
+        .grant(
+            &Binding {
+                subject: "amy".into(),
+                scope: Scope::Org("acme".into()),
+                role: Role::Viewer,
+            },
+            BindingOrigin::Native,
+        )
+        .await
+        .unwrap();
+    let resp = h
+        .app
+        .clone()
+        .oneshot(send(
+            "DELETE",
+            "/v1/orgs/acme/bindings?subject=amy&repo=app",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        h.rbac
+            .role_of("amy", &Scope::Org("acme".into()))
+            .await
+            .unwrap(),
+        Some(Role::Viewer)
+    );
+
+    h.forge.set_collaborators(&[("3003", "carol", "admin")]);
+    let resp = h
+        .app
+        .clone()
+        .oneshot(send(
+            "POST",
+            "/v1/repos/acme/app/bindings/import",
+            Some(serde_json::json!({ "subject": ["dan"] })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let msg = text(resp).await;
+    assert!(msg.contains("`subject`"), "{msg}");
+    assert!(h.identities.by_handle("carol").await.unwrap().is_empty());
+}

@@ -18,7 +18,7 @@ use crate::api::forge::hooks::try_register_webhook;
 use crate::auth::{authenticate, Caller};
 use crate::base::connections_config;
 use crate::base::connections_config::{connection_adapter, connection_credential};
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
 use crate::state::AppState;
 
@@ -217,8 +217,9 @@ pub struct ConnectionDto {
 /// `credential` is **write-only** — it is written through to `SecretProvider`
 /// under a server-generated handle and never appears in any response. There is
 /// deliberately no "update the credential" field on the read DTO: a secret you
-/// can read back is a secret you have leaked.
+/// can read back is a secret you have leaked. A key it does not name is 400.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateConnectionRequest {
     /// The Org the connection serves (git-bug 19b0a45): the forge owner whose
     /// repositories it binds. The caller must administer it; the first
@@ -982,7 +983,7 @@ fn mint_connection_ids(kind: scarab_forge::ForgeKind) -> (String, String) {
 pub(crate) async fn create_connection(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<CreateConnectionRequest>,
+    StrictJson(req): StrictJson<CreateConnectionRequest>,
 ) -> Result<(StatusCode, Json<CreatedConnectionDto>), ApiError> {
     let (caller, global) = connection_caller(&st, &headers).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
@@ -1103,8 +1104,9 @@ pub(crate) async fn create_connection(
     ))
 }
 
-/// `PUT /v1/connections/{id}/org` body.
+/// `PUT /v1/connections/{id}/org` body. A key it does not name is 400.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AssignConnectionOrgRequest {
     /// The Org the connection is to serve: the forge owner whose
     /// repositories it binds.
@@ -1144,7 +1146,7 @@ pub(crate) async fn assign_connection_org(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(req): Json<AssignConnectionOrgRequest>,
+    StrictJson(req): StrictJson<AssignConnectionOrgRequest>,
 ) -> Result<Json<ConnectionOrgDto>, ApiError> {
     let caller = authenticate(&st, &headers, Action::Administer).await?;
     if !caller.may_globally(Action::Administer) {
@@ -1176,8 +1178,9 @@ pub(crate) async fn assign_connection_org(
 }
 
 /// Query for [`delete_connection`]: the acknowledgement that removing a
-/// connection removes the Projects it serves.
+/// connection removes the Projects it serves. A key it does not name is 400.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeleteConnectionQuery {
     /// Confirm that the connection's repo bindings — i.e. its **Projects**, and
     /// the Environments, secrets and RBAC hanging off them — go with it.

@@ -14,7 +14,7 @@ use crate::api::forge::connections::{
 use crate::api::forge::hooks::try_register_webhook;
 use crate::auth::authenticate;
 use crate::base::connections_config::connection_adapter;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::refuse_reserved_org;
 use crate::state::AppState;
 
@@ -138,7 +138,9 @@ pub struct AvailableRepoDto {
 }
 
 /// `POST /v1/connections/{id}/repos` body: the repo to bring under governance.
+/// A key it does not name is 400.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BindRepoRequest {
     pub owner: String,
     pub name: String,
@@ -515,7 +517,7 @@ pub(crate) async fn bind_repo(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(req): Json<BindRepoRequest>,
+    StrictJson(req): StrictJson<BindRepoRequest>,
 ) -> Result<Json<BindRepoResultDto>, ApiError> {
     let conn = authorize_connection(&st, &headers, &id).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
