@@ -440,3 +440,104 @@ async fn a_cron_fire_reads_changed_paths_known_as_false() {
     assert_eq!(status("image"), scarab_engine::StepStatus::Skipped);
     assert_ne!(status("test"), scarab_engine::StepStatus::Skipped);
 }
+
+/// A cron slot reads the repository from the forge with the connection's
+/// credential, so the forge id recorded when it was enabled is compared
+/// first, as a push's is (flow audit B11). A repository deleted and created
+/// again under the name (another id) gets no Run and its Pipelines are not
+/// read; the slot is recorded as skipped with the reason. Before, the next
+/// tick indexed the new repository's `on: cron:` Pipelines and fired them as
+/// the Project, with its secrets.
+#[tokio::test]
+async fn a_repository_created_again_under_the_name_fires_no_cron_slot() {
+    use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
+    let db = Arc::new(InMemoryDb::new());
+    let clock = Arc::new(FakeClock::new(T0));
+    let forge = Arc::new(
+        FakeForge::new()
+            .with_file(PATH, hourly("\"0 * * * *\""))
+            .with_commit("main", SHA1),
+    );
+    db.put_connection(&ForgeConnection {
+        id: "forgejo-a".into(),
+        kind: ForgeKind::Forgejo,
+        base_url: "https://git.acme.test".into(),
+        credential_ref: "forgejo-a-credential".into(),
+        org: Some("acme".into()),
+        installation_id: None,
+        account_id: None,
+        account_login: None,
+    })
+    .await
+    .unwrap();
+    db.bind_repo("forgejo-a", &repo(), "acme", "app")
+        .await
+        .unwrap();
+    db.record_repo_forge_id("forgejo-a", &repo(), 7)
+        .await
+        .unwrap();
+    let store = Arc::new(InMemorySchedules::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        db.clone(),
+    ));
+    let st = AppState::new(db.clone(), clock.clone(), logs)
+        .with_forge(forge.clone())
+        .with_forge_connections(db.clone())
+        .with_schedules(store.clone());
+    let leader = CronScheduler::new(st.launch_ports(), "replica-a");
+    let advance_to = |at: i64| {
+        let clock = clock.clone();
+        async move {
+            let now = scarab_engine::Clock::now(clock.as_ref()).await.0;
+            clock.advance(at - now);
+        }
+    };
+    let eleven = T0 + 30 * MIN;
+
+    // A push indexes the schedule; the same repository's slot fires.
+    let files = schedules::read_pipeline_files(forge.as_ref(), &repo(), SHA1)
+        .await
+        .unwrap();
+    let push = Event::Push {
+        actor: "dev".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        r#ref: "refs/heads/main".into(),
+        after: SHA1.into(),
+        message: String::new(),
+        before: String::new(),
+        changed_paths: Default::default(),
+    };
+    schedules::index_push(
+        forge.as_ref(),
+        store.as_ref(),
+        clock.as_ref(),
+        &push,
+        &files,
+    )
+    .await;
+    forge.set_repo_id("acme", "app", 7);
+    advance_to(eleven + 2_000).await;
+    tick(&leader).await;
+    assert_eq!(db.list_runs(50).await.unwrap().len(), 1);
+
+    // Created again: the next slot fires nothing and is recorded skipped.
+    forge.set_repo_id("acme", "app", 8);
+    let noon = eleven + 60 * MIN;
+    advance_to(noon + 2_000).await;
+    tick(&leader).await;
+    assert_eq!(db.list_runs(50).await.unwrap().len(), 1, "no Run");
+    let refused = db.refused_runs_for_tenant("acme", "app", 10).await.unwrap();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].trigger_kind, "cron");
+    assert!(
+        refused[0].message.contains("created again"),
+        "{}",
+        refused[0].message
+    );
+    let fires = store.fires();
+    assert_eq!(fires.last().unwrap().outcome, "missed");
+    let rows = store.project_schedules("acme", "app").await.unwrap();
+    assert_eq!(rows[0].next_fire_at.0, noon + 60 * MIN, "moved on");
+}

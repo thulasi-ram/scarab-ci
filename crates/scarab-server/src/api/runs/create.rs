@@ -467,6 +467,47 @@ async fn refuse_unreachable_repo(st: &AppState, owner: &str, name: &str) -> Resu
     Ok(())
 }
 
+/// `409` when `owner/name` was deleted and created again on the forge: the
+/// forge answers another id for it than the one recorded when it was
+/// enabled (flow audit B11). A dispatch reads the Pipeline from the
+/// repository holding the name now, and the dispatcher's role is on the
+/// Project, not on that repository, so none is started. A binding with no id
+/// recorded, or an adapter that cannot read ids, dispatches as before.
+async fn refuse_recreated_repo(
+    st: &AppState,
+    forge: &dyn scarab_forge::ForgePort,
+    owner: &str,
+    name: &str,
+) -> Result<(), ApiError> {
+    let Some(connections) = st.connections.as_ref() else {
+        return Ok(());
+    };
+    let repo = scarab_forge::RepoRef {
+        owner: owner.to_string(),
+        name: name.to_string(),
+    };
+    let recorded = connections
+        .resolve(&repo)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))?
+        .and_then(|r| r.forge_repo_id);
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    match forge.repository_id(&repo).await {
+        Ok(now) if now != recorded => Err(ApiError::Conflict(format!(
+            "{owner}/{name} was deleted and created again on the forge (id {recorded} when it \
+             was enabled, {now} now), so no run of it starts. Disable and enable it to make \
+             the new repository this Project."
+        ))),
+        Ok(_) | Err(scarab_forge::ForgeError::Unsupported(_)) => Ok(()),
+        // As any other forge error of a dispatch: 400, no Run.
+        Err(e) => Err(ApiError::BadRequest(format!(
+            "the forge could not say which repository {owner}/{name} is: {e}"
+        ))),
+    }
+}
+
 /// Dispatch a named repo pipeline at a ref. Authorized as a
 /// write (like [`create_run`]); a dispatch is a *trigger*, so a deploy pipeline
 /// still hits its Environment's protection rules at admission. Returns the new
@@ -482,7 +523,7 @@ async fn refuse_unreachable_repo(st: &AppState, owner: &str, name: &str) -> Resu
     responses(
         (status = 201, description = "Run created", body = CreateRunResponse),
         (status = 400, description = "the request is malformed (a `sha` that is not 40 lowercase hex characters, a `ref` that is a different commit than `sha`, a `pipeline` that is not a name, a file name or a path of a file directly under `.scarab/`), the pipeline is not dispatchable, an input fails, or the ref may not deploy to the pipeline's Environment; the body says why. No run is created"),
-        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`. No run is created"),
+        (status = 409, description = "the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: \"dispatch_ref_moved\", message}`. No run is created"),
         (status = 403, description = "the caller may not dispatch, the pipeline's Environment does not exist in the org or does not admit this project, or a run.create Policy denied the Run; the body says why. No run is created")
     )
 )]
@@ -507,6 +548,7 @@ pub(crate) async fn dispatch(
         .forge
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("no forge configured".into()))?;
+    refuse_recreated_repo(&st, forge.as_ref(), &org, &repo).await?;
 
     let run = dispatch_run_via(
         forge.as_ref(),
