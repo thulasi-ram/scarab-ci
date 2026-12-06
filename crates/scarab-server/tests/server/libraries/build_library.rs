@@ -539,10 +539,11 @@ async fn executor_with(
             EnvironmentProjectEligibility::AllProjects,
         );
     }
-    executor_over(inner, libs, secrets, fork, deploy, governance).await
+    executor_over(inner, libs, secrets, fork, deploy, governance, None).await
 }
 
-/// [`executor_with`] over the Environment store `governance`.
+/// [`executor_with`] over the Environment store `governance`, for a Run
+/// whose stored pipeline is `ir` (none when `None`).
 async fn executor_over(
     inner: Arc<FakeExecutor>,
     libs: Arc<InMemoryLibraries>,
@@ -550,10 +551,16 @@ async fn executor_over(
     fork: bool,
     deploy: Option<DeployContext>,
     governance: InMemoryEnvironmentGovernance,
+    ir: Option<&scarab_pipeline::PipelineIr>,
 ) -> ForgeCredentialExecutor {
     let db = Arc::new(InMemoryDb::new());
     let run = RunId("r1".into());
     db.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    if let Some(ir) = ir {
+        db.store_run_ir(&run, &serde_json::to_value(ir).unwrap())
+            .await
+            .unwrap();
+    }
     if let Some(ctx) = &deploy {
         db.set_run_deploy_context(&run, ctx).await.unwrap();
     }
@@ -888,9 +895,11 @@ async fn registry_auth_takes_the_environments_value_first() {
 }
 
 /// A push Step its Environment does not admit yet resolves the repository's
-/// value, not the Environment's. The Environment has approvers and the Run
-/// has no stored pipeline, so no approval gate is upstream of the Step and
-/// it is before approval. Only a Step the Environment admits (approved, or
+/// value, not the Environment's. The Environment has approvers and the
+/// Run's stored pipeline has no approval gate upstream of the Step, so it
+/// is before approval; the push Step uses no Environment authority, so it
+/// still launches. (A Run with no stored pipeline is refused here since
+/// flow audit 0.14.0 L18.) Only a Step the Environment admits (approved, or
 /// no approvers) reads the Environment's chain.
 #[tokio::test]
 async fn a_push_step_before_approval_takes_the_repository_value() {
@@ -916,6 +925,7 @@ async fn a_push_step_before_approval_takes_the_repository_value() {
         false,
         Some(prod(false)),
         governance,
+        Some(&compiled(BUILD_YAML)),
     )
     .await;
     let handle = exec
