@@ -155,6 +155,12 @@ async fn the_0129_revert_restores_the_rows_runs_twice_and_0129_runs_again() {
     seed_spellings(&pool).await;
     db.migrate().await.unwrap();
     assert_eq!(rows(&pool).await.len(), 4);
+    // The server says at start how many rows wait in each set-aside table
+    // (flow audit 0.14.0 L46).
+    assert_eq!(
+        db.set_aside_rows().await.unwrap(),
+        vec![("rbac_binding_case_duplicates", 4)]
+    );
 
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)

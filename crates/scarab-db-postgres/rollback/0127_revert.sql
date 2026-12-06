@@ -11,7 +11,10 @@
 -- (so psql exits non-zero when a statement fails).
 --
 -- What changes: the secrets 0127 set aside go back, still sealed as they
--- were, unless a row of the same exact scope and key is there now. The
+-- were, unless a row of the same exact scope and key is there now, or the
+-- row belongs to an Environment deleted since (`env:{org}/{project}/{name}`
+-- with no `org_environments` row `(org, name)`): deleting an Environment
+-- deleted its secrets, so such a row is dropped with the table. The
 -- older server reads secrets by the exact scope again, so a value stored
 -- under a Project spelled differently from its repository stops being
 -- delivered to that repository's Runs. A value a newer server wrote for a
@@ -35,6 +38,18 @@ BEGIN
         INSERT INTO secrets
         SELECT (jsonb_populate_record(NULL::secrets, d.row_data)).*
         FROM secret_project_case_duplicates d
+        CROSS JOIN LATERAL (
+            SELECT substr(d.row_data->>'scope', 5) AS rest
+        ) r
+        WHERE NOT starts_with(d.row_data->>'scope', 'env:')
+           OR EXISTS (
+                SELECT 1 FROM org_environments e
+                WHERE e.org = split_part(r.rest, '/', 1)
+                  -- The Environment: what follows the org and the Project.
+                  AND e.name = substr(r.rest,
+                                      length(split_part(r.rest, '/', 1))
+                                        + length(split_part(r.rest, '/', 2)) + 3)
+           )
         ON CONFLICT DO NOTHING;
     END IF;
 END $$;

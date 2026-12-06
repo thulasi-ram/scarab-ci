@@ -132,6 +132,19 @@ async fn seed_spellings(pool: &PgPool) {
     .unwrap();
 }
 
+/// The org Environment `name` of `acme`, as the Environments API stores it.
+async fn environment(pool: &PgPool, name: &str) {
+    sqlx::query(
+        "INSERT INTO org_environments
+             (org, name, created_at, updated_at, updated_by)
+         VALUES ('acme', $1, 1, 1, 'root')",
+    )
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn value(secrets: &PostgresSecrets, scope: &SecretScope, key: &str) -> String {
     String::from_utf8(secrets.get(scope, key).await.unwrap().value).unwrap()
 }
@@ -216,6 +229,7 @@ async fn the_0127_revert_restores_the_secrets_runs_twice_and_0127_runs_again() {
     // As an upgrade runs it: through the migrator.
     db.migrate().await.unwrap();
     assert_eq!(stored(&pool).await.len(), 4);
+    environment(&pool, "prod").await;
 
     sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT)
@@ -270,6 +284,39 @@ async fn the_0127_revert_restores_the_secrets_runs_twice_and_0127_runs_again() {
 
     db.migrate().await.expect("the migrator runs 0127 again");
     assert_eq!(stored(&pool).await.len(), 4);
+    tdb.cleanup().await;
+}
+
+/// A set-aside secret of an Environment deleted since 0127 ran is not put
+/// back: the delete removed that Environment's secrets, and a row put back
+/// would come back to life if an Environment of that name were made again
+/// (flow audit 0.14.0 L46).
+/// Kills: restoring every set-aside row whatever its Environment.
+#[tokio::test]
+async fn the_0127_revert_leaves_out_secrets_of_a_deleted_environment() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = tdb.pool.clone();
+    let db = PostgresDb::with_pool(pool.clone());
+    db.migrate().await.unwrap();
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    seed_spellings(&pool).await;
+    db.migrate().await.unwrap();
+    // No Environment `prod` in `acme` now.
+    sqlx::raw_sql(REVERT).execute(&pool).await.unwrap();
+    assert_eq!(
+        stored(&pool).await,
+        [
+            "env:acme/X-Svc/prod TOKEN",
+            "env:acme/x-svc/Prod TOKEN",
+            "repo:acme/WEB-API TOKEN",
+            "repo:acme/Web-API TOKEN",
+            "repo:acme/web-api OTHER",
+            "repo:acme/web-api TOKEN",
+        ]
+    );
     tdb.cleanup().await;
 }
 

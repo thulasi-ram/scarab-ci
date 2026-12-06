@@ -127,6 +127,13 @@ pub struct PostgresDb {
 /// follower that finds the lease live never does (git-bug aaf4e3e).
 const TAKEOVER_WAIT: &str = "1s";
 
+/// The tables migrations 0126, 0127 and 0129 move rows to.
+const SET_ASIDE_TABLES: [&str; 3] = [
+    "environment_project_case_duplicates",
+    "secret_project_case_duplicates",
+    "rbac_binding_case_duplicates",
+];
+
 impl PostgresDb {
     /// Construct from an existing connection pool.
     pub fn with_pool(pool: PgPool) -> Self {
@@ -307,8 +314,55 @@ impl PostgresDb {
 
     /// Apply all pending migrations (the production expand-contract path),
     /// then build again any index of [`CONCURRENT_INDEXES`] an earlier
-    /// build left invalid. On one connection, under [`MIGRATE_LOCK`].
+    /// build left invalid. On one connection, under [`MIGRATE_LOCK`]. Then
+    /// warns of the rows [`Self::set_aside_rows`] counts, at every start.
     pub async fn migrate(&self) -> Result<(), DbError> {
+        self.apply_migrations().await?;
+        match self.set_aside_rows().await {
+            Ok(tables) => {
+                for (table, rows) in tables {
+                    tracing::warn!(
+                        table,
+                        rows,
+                        "a migration set rows aside because they named one Project in two \
+                         spellings; they apply to nothing. Read them in this table, and \
+                         delete them once checked; the rollback script puts them back"
+                    );
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "counting set-aside rows failed"),
+        }
+        Ok(())
+    }
+
+    /// Rows waiting in each table a migration moved rows to when one
+    /// Project's name matched ignoring case (0126 overlays and privilege
+    /// grants, 0127 secrets, 0129 role bindings): only
+    /// tables that exist and hold rows, in that order.
+    pub async fn set_aside_rows(&self) -> Result<Vec<(&'static str, i64)>, DbError> {
+        let mut out = Vec::new();
+        for table in SET_ASIDE_TABLES {
+            let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(self.pool())
+                .await
+                .map_err(db_err)?;
+            if !exists {
+                continue;
+            }
+            // `table` is one of `SET_ASIDE_TABLES`, never input.
+            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(self.pool())
+                .await
+                .map_err(db_err)?;
+            if rows > 0 {
+                out.push((table, rows));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn apply_migrations(&self) -> Result<(), DbError> {
         let mut conn = self.pool().acquire().await.map_err(db_err)?;
         sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
             .bind(MIGRATE_LOCK)
