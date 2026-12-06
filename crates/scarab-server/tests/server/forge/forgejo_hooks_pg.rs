@@ -1162,3 +1162,59 @@ async fn unsigned_and_repeated_bad_posts_do_not_read_the_secret_each_time() {
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     s.tdb.cleanup().await;
 }
+
+/// The id a delivery is recorded under during a hook move is made by the
+/// server, so a delivery id a sender chose may not take its form (review
+/// A1): the signature covers only the body, and anyone holding any
+/// connection's secret could send a signed no-op under another
+/// connection's move id and mark it finished, so the real copies of that
+/// event would be answered as duplicates. Such a delivery is refused 400
+/// on both endpoints and under both headers, before it is recorded, and
+/// the event it names still runs.
+/// Kills: recording a header id in the move ids' namespace.
+#[tokio::test]
+async fn a_delivery_id_in_the_form_of_a_move_id_is_refused() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+    let forged = format!("hook-move:{id}:{}", "0".repeat(64));
+
+    let body = tag("cccc001");
+    for (uri, key) in [
+        (own.as_str(), secret.as_bytes()),
+        ("/webhooks/forgejo", SHARED_SECRET),
+    ] {
+        let (st, answer) = s
+            .send(forgejo_event(uri, key, "push", &forged, &body))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+        let mut gitea = forgejo_event(uri, key, "push", "unused", &body);
+        gitea.headers_mut().remove("x-forgejo-delivery");
+        gitea
+            .headers_mut()
+            .insert("x-gitea-delivery", forged.parse().unwrap());
+        let (st, answer) = s.send(gitea).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{uri} (gitea): {answer}");
+    }
+    let (st, answer) = s
+        .send(forgejo_event(
+            &own,
+            secret.as_bytes(),
+            "push",
+            "real-1",
+            &body,
+        ))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{answer}");
+    s.tdb.cleanup().await;
+}

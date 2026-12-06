@@ -21,12 +21,29 @@ use crate::state::AppState;
 /// Forgejo `X-Forgejo-Delivery` / `X-Gitea-Delivery` on every delivery, so
 /// only a hand-made request lacks it. With no registry (dev) nothing is
 /// deduplicated and no id is needed.
+///
+/// An id that starts with [`HOOK_MOVE_ID_PREFIX`] is refused on every
+/// endpoint: those ids are the server's own ([`moving_hook_try_id`]), and
+/// the signature covers only the body, so a sender holding any connection's
+/// secret could otherwise record a delivery under another connection's
+/// move id and have the real copies of that event answered as duplicates.
+/// Forgejo and GitHub send UUIDs.
 fn require_delivery_id(st: &AppState, delivery_id: &str) -> Result<(), ApiError> {
     if st.connections.is_some() && delivery_id.is_empty() {
         return Err(ApiError::BadRequest("missing delivery id".into()));
     }
+    if delivery_id.starts_with(HOOK_MOVE_ID_PREFIX) {
+        return Err(ApiError::BadRequest(format!(
+            "a delivery id may not start with `{HOOK_MOVE_ID_PREFIX}`"
+        )));
+    }
     Ok(())
 }
+
+/// What every id the server records a delivery under during a hook move
+/// starts with ([`moving_hook_try_id`]); no sender's delivery id may
+/// ([`require_delivery_id`]).
+const HOOK_MOVE_ID_PREFIX: &str = "hook-move:";
 
 /// The answer to a delivery whose id was already recorded.
 fn duplicate_delivery() -> (StatusCode, Json<serde_json::Value>) {
@@ -1039,7 +1056,7 @@ async fn moving_hook_try_id(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&identity);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let id = format!("hook-move:{}:{hex}", bound.connection.id);
+    let id = format!("{HOOK_MOVE_ID_PREFIX}{}:{hex}", bound.connection.id);
     match bound.hook {
         Some(scarab_forge::RepoHook::Shared) => Ok(Some(id)),
         // Only the connection's endpoint can take a late copy: the shared
