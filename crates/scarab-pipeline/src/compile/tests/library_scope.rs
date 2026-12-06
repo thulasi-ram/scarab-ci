@@ -1197,4 +1197,17 @@ fn a_library_when_binds_only_the_inputs_it_reads() {
     };
     assert_eq!(on("main"), Ok(Vec::new()));
     assert_eq!(on("dev"), Ok(vec!["c/s".to_string()]));
+
+    // Through a caller: the outer library forwards both inputs, and only
+    // the one the inner `when:` reads is bound in each scope.
+    let outer = "interface: { inputs: [{ name: go, type: boolean, required: false, default: false }, { name: url, type: string, required: false, default: x }] }\nsteps:\n  - { id: i, invoke: file:l.yaml, with: { go: \"${{ inputs.go }}\", url: \"${{ inputs.url }}\" } }\n";
+    let caller = caller.replace("file:l.yaml", "file:o.yaml");
+    let ir = compile_with(&caller, &libs(&[("o.yaml", outer), ("l.yaml", lib)]));
+    let on = |branch: &str| {
+        let ctx =
+            json!({ "event": { "branch": branch, "repo": { "owner": "acme", "name": "web" } } });
+        excluded_steps_with_params(&ir, &ctx, &BTreeMap::new()).map_err(|e| e.to_string())
+    };
+    assert_eq!(on("main"), Ok(Vec::new()));
+    assert_eq!(on("dev"), Ok(vec!["c/i/s".to_string()]));
 }
