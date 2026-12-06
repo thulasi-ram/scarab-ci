@@ -184,6 +184,13 @@ async fn guard_route(table: &[RouteEntry], st: AppState, req: Request, next: Nex
             }
         }
     }
+    // The same for a strict query (pre-release review 0.14.0 B-6): a
+    // misspelt `cascade` is 400 before the passkey, not after it.
+    if let (false, Some(check)) = (conditional, entry.query_check) {
+        if let Err(e) = check(&parts.uri) {
+            return e.into_response();
+        }
+    }
     let canonical = op_canonical_form(
         op,
         parts.method.as_str(),

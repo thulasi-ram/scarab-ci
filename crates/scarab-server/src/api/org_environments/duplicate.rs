@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 
 use crate::api::org_environments::governance::project_or_typed;
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, BodyRules, StrictJson};
 use crate::base::orgs::rbac_scope;
 use crate::govern::state::GovernState;
 
@@ -39,6 +39,20 @@ pub struct DuplicateOrgEnvironmentRequest {
     /// " (copy)".
     #[serde(default)]
     pub display_name: Option<String>,
+}
+
+/// The name rule the handler applies before it reads any store, so the
+/// step-up guard refuses a bad name before it asks for a passkey. The
+/// display name's rule needs the old Environment, so the handler alone
+/// applies it.
+impl BodyRules for DuplicateOrgEnvironmentRequest {
+    fn refusal(&self) -> Option<String> {
+        match NewOrgEnvironmentName::parse(&self.name) {
+            Ok(_) => None,
+            Err(OrgEnvironmentError::Invalid(why)) => Some(why),
+            Err(e) => Some(e.to_string()),
+        }
+    }
 }
 
 /// One Project's secrets the duplicate copied, by key. Never a value.
@@ -294,7 +308,7 @@ pub(crate) async fn duplicate_org_environment(
     State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
-    Json(body): Json<DuplicateOrgEnvironmentRequest>,
+    StrictJson(body): StrictJson<DuplicateOrgEnvironmentRequest>,
 ) -> Result<(StatusCode, Json<DuplicateOrgEnvironmentResponse>), ApiError> {
     let mut claim = None;
     let answer = duplicate_org_environment_holding(st, headers, org, env, body, &mut claim).await;

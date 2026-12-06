@@ -208,6 +208,16 @@ pub trait BodyRules: serde::de::DeserializeOwned {
     }
 }
 
+/// `uri`'s query read as the handler's `Query<T>` reads it: 400 with
+/// axum's text when it does not fit `T` (an unknown key under
+/// `#[serde(deny_unknown_fields)]`, a missing or mistyped one), as the
+/// handler answers.
+pub fn check_query<T: serde::de::DeserializeOwned>(uri: &axum::http::Uri) -> Result<(), ApiError> {
+    axum::extract::Query::<T>::try_from_uri(uri)
+        .map(|_| ())
+        .map_err(|e| ApiError::BadRequest(e.body_text()))
+}
+
 /// `bytes` read as [`StrictJson`] reads a body, then `T`'s
 /// [`BodyRules::refusal`]: 400 with the handler's text either way.
 pub fn check_body<T: BodyRules>(bytes: &[u8]) -> Result<(), ApiError> {

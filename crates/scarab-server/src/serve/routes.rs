@@ -25,7 +25,7 @@ use axum::Router;
 use crate::api::libraries as lib;
 use crate::api::org_environments as oe;
 use crate::api::policies as pol;
-use crate::base::error::{check_body, BodyRules};
+use crate::base::error::{check_body, check_query, BodyRules};
 use crate::state::AppState;
 use crate::step_up::guard::RouteEntry;
 use crate::step_up::ops::{self, Op};
@@ -77,6 +77,7 @@ impl Routes {
             path,
             op,
             body_check: None,
+            query_check: None,
         });
         self.last = Some(self.table.len() - 1);
         self
@@ -88,6 +89,17 @@ impl Routes {
     fn strict_body<B: BodyRules>(mut self) -> Self {
         if let Some(i) = self.last {
             self.table[i].body_check = Some(check_body::<B>);
+        }
+        self
+    }
+
+    /// The route just added reads a strict `Q` query (it denies unknown
+    /// keys): the step-up guard checks it before a crown jewel asks for a
+    /// passkey, as [`Self::strict_body`] does for a body (pre-release
+    /// review 0.14.0 B-6).
+    fn strict_query<Q: serde::de::DeserializeOwned>(mut self) -> Self {
+        if let Some(i) = self.last {
+            self.table[i].query_check = Some(check_query::<Q>);
         }
         self
     }
@@ -434,6 +446,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::BINDING_DELETE,
             delete_binding,
         )
+        .strict_query::<crate::api::auth::rbac::BindingQuery>()
         .get(
             "/v1/orgs/{org}/principals",
             &ops::ACCESS_READ,
@@ -618,6 +631,7 @@ fn route_list(routes: Routes) -> Routes {
         .strict_body::<crate::api::secrets::PutSecretRequest>()
         .get("/v1/secrets", &ops::SECRET_NAMES_READ, list_secrets)
         .delete("/v1/secrets", &ops::SECRET_DELETE, delete_secret)
+        .strict_query::<crate::api::secrets::SecretScopeQuery>()
         .get(
             "/v1/repos/{org}/{repo}/environments",
             &ops::SETTINGS_READ,
@@ -673,11 +687,13 @@ fn route_list(routes: Routes) -> Routes {
             &ops::ENVIRONMENT_DELETE,
             oe::delete::delete_org_environment,
         )
+        .strict_query::<oe::delete::DeleteOrgEnvironmentQuery>()
         .post(
             "/v1/orgs/{org}/environments/{env}/duplicate",
             &ops::ENVIRONMENT_DUPLICATE,
             oe::duplicate::duplicate_org_environment,
         )
+        .strict_body::<oe::duplicate::DuplicateOrgEnvironmentRequest>()
         .put(
             "/v1/orgs/{org}/environments/{env}/eligibility",
             &ops::ELIGIBILITY_PUT,
@@ -1026,6 +1042,7 @@ fn route_list(routes: Routes) -> Routes {
             &ops::CONNECTION_DELETE,
             delete_connection,
         )
+        .strict_query::<crate::api::forge::connections::DeleteConnectionQuery>()
         .put(
             "/v1/connections/{id}/org",
             &ops::CONNECTION_ASSIGN_ORG,
