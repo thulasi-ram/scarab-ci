@@ -44,8 +44,9 @@
 //! the person's rows for those orgs as they are, unless the person has no
 //! row for any of them yet. Then it asks as above, so a new member is
 //! listed at once. An org there that the listing cannot serve (a token-mode
-//! connection, or one with no installation recorded) is asked about at
-//! every sign-in, so someone who left it does not keep its row.
+//! connection, or an App connection with no installation recorded beside
+//! one that has it) is asked about at every sign-in, so someone who left it
+//! does not keep its row.
 //!
 //! An org whose members nothing can check (a GitHub App connection with no
 //! installation recorded, [`members_unchecked`]) fails closed on any host:

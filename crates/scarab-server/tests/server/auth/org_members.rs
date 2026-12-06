@@ -1096,7 +1096,13 @@ async fn a_sign_in_drops_the_row_of_an_org_whose_app_is_not_installed() {
 
     unpin(&db, &f, "acme", ACME).await;
     f.signs_in(ada);
+    let before = f.checks.load(Ordering::SeqCst);
     sign_in(&app).await;
+    assert_eq!(
+        f.checks.load(Ordering::SeqCst) - before,
+        1,
+        "globex is asked, acme is not"
+    );
     assert!(member_ids(&app, &boss, "acme").await.is_empty());
     assert_eq!(member_ids(&app, &boss, "globex").await, vec![id]);
 }

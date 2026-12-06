@@ -10,10 +10,10 @@
 //! A member nobody has signed in as gets no row; someone who left the org
 //! loses theirs without waiting for their next sign-in.
 //!
-//! An org the listing can never serve (a connection of it that is not a
-//! GitHub App connection pinned to an installation: token mode, or no
-//! installation recorded) is skipped, and a sign-in checks it as on a
-//! smaller host ([`listing_serves`]). An installation on a user account is
+//! An org the listing can never serve but a sign-in can check (a
+//! connection of it in token mode, or one App connection of it with no
+//! installation recorded beside another that has one) is skipped, and a
+//! sign-in checks it as on a smaller host ([`listing_serves`]). An installation on a user account is
 //! skipped too: a user account has no members but its owner, whom a
 //! sign-in records by account id without a call.
 //!
@@ -105,14 +105,16 @@ pub(crate) async fn listing_serves(
 /// installation there is no token to ask GitHub with, at sign-in or in a
 /// listing, so such an org counts nobody as a member but the connection's
 /// own account (by id). Decided from the stored connection and whether the
-/// server runs in App mode, without a call. In token mode every connection
+/// server runs in App mode, without a call to the forge. In token mode every connection
 /// can be checked with its own token.
 pub(crate) async fn members_unchecked(adapters: &dyn ForgeAdapters, c: &ForgeConnection) -> bool {
     c.kind == ForgeKind::GitHub
         && c.installation_id
             .or_else(|| installation_id_of(&c.id))
             .is_none()
-        && matches!(adapters.github_app().await, Ok(Some(_)))
+        // `Ok(None)` only in token mode: an `Err` (the App's key not
+        // readable) is still App mode, and the org still cannot be checked.
+        && !matches!(adapters.github_app().await, Ok(None))
 }
 
 /// Why [`members_unchecked`] is true, as the WARN says it.
