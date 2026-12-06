@@ -56,7 +56,8 @@ release.yml uses that version's section as the GitHub Release text. See
   its hooks stay on `/webhooks/forgejo` and keep working, and the move is tried again at the next
   start. During a rolling upgrade older servers answer the new path with 404: replay from Forgejo
   any push they received, and press **Register webhook** on a repository an older server enabled
-  during the rollout. A push sent to both hooks during the move starts one Run. Each start warns
+  during the rollout. An event sent to both hooks during the move (a push, a tag, a pull request, a
+  release or a comment) starts one Run. Each start warns
   of Forgejo repositories whose hook has not moved, and the org page marks them; unset the old
   secret once none is listed. A connection declared in the config needs a token that may manage the
   repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved.

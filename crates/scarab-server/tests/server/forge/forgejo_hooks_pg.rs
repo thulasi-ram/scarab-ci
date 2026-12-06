@@ -43,6 +43,10 @@ const SHARED_SECRET: &[u8] = b"shared-forgejo-secret";
 const CI_YAML: &str = r#"
 on:
   push: {}
+  pull_request: {}
+  tag: {}
+  release: {}
+  comment: {}
 steps:
   - { id: build, image: busybox, command: ["true"] }
 "#;
@@ -751,14 +755,6 @@ async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     assert_eq!(ignored(&body), "duplicate delivery", "{body}");
     assert_eq!(s.runs().await, 1);
 
-    // Only a push is matched to its copy: a tag pushed twice (deleted and
-    // pushed again) is two events with the same fields, and each is taken.
-    for delivery in ["tag-1", "tag-2"] {
-        let (st, body) = s.send(tag_push(&own, secret.as_bytes(), delivery)).await;
-        assert!(st.is_success(), "{st} {body}");
-        assert_ne!(ignored(&body), "duplicate delivery", "{body}");
-    }
-
     s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
     let (st, body) = s
         .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-2"))
@@ -767,25 +763,154 @@ async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     s.tdb.cleanup().await;
 }
 
-/// A push of tag `v1` of `acme/app`, posted to `uri` and signed with `secret`.
-fn tag_push(uri: &str, secret: &[u8], delivery: &str) -> Request<Body> {
-    let body = serde_json::to_vec(&json!({
-        "ref": "refs/tags/v1",
-        "after": "c0ffee1",
-        "repository": { "name": "app", "owner": { "username": "acme" } },
-        "sender": { "username": "pusher", "id": 7 }
-    }))
-    .unwrap();
+/// A delivery of Forgejo event `event` with `body`, posted to `uri` and
+/// signed with `secret`.
+fn forgejo_event(
+    uri: &str,
+    secret: &[u8],
+    event: &str,
+    delivery: &str,
+    body: &Value,
+) -> Request<Body> {
+    let body = serde_json::to_vec(body).unwrap();
     let sig = scarab_forge_forgejo::sign_hex(secret, &body);
     Request::builder()
         .method("POST")
         .uri(uri)
         .header("content-type", "application/json")
-        .header("x-forgejo-event", "push")
+        .header("x-forgejo-event", event)
         .header("x-forgejo-delivery", delivery)
         .header("x-forgejo-signature", sig)
         .body(Body::from(body))
         .unwrap()
+}
+
+/// `acme/app` as a Forgejo payload names it, and who sent the event.
+fn payload(fields: Value) -> Value {
+    let mut body = json!({
+        "repository": { "name": "app", "owner": { "username": "acme" }, "full_name": "acme/app" },
+        "sender": { "username": "pusher", "id": 7 }
+    });
+    for (k, v) in fields.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    body
+}
+
+/// Pull request #7 of `acme/app`, `action` at `head`, as Forgejo sends it.
+fn pull_request(action: &str, head: &str, updated_at: &str) -> Value {
+    payload(json!({
+        "action": action,
+        "number": 7,
+        "pull_request": {
+            "number": 7,
+            "title": "feat: the widget",
+            "updated_at": updated_at,
+            "base": { "ref": "main" },
+            "head": { "sha": head, "ref": "widget", "repo": { "full_name": "acme/app" } }
+        }
+    }))
+}
+
+/// A push of tag `v1` at `after`.
+fn tag(after: &str) -> Value {
+    payload(json!({
+        "ref": "refs/tags/v1",
+        "before": "0000000000000000000000000000000000000000",
+        "after": after
+    }))
+}
+
+/// Release `id` of tag `v1`, published.
+fn release(id: u64) -> Value {
+    payload(json!({ "action": "published", "release": { "id": id, "tag_name": "v1" } }))
+}
+
+/// Comment `id` on issue #3, reading `/retest`.
+fn comment(id: u64) -> Value {
+    payload(json!({
+        "action": "created",
+        "is_pull": false,
+        "issue": { "number": 3 },
+        "comment": { "id": id, "body": "/retest" }
+    }))
+}
+
+/// Every event kind a Forgejo delivery can start a Run from, sent to both
+/// hooks during the move (review A1): each pair of copies starts one Run,
+/// and a second event of the same kind that differs in what identifies it
+/// (the pull request at a new head, the tag at a new commit, another
+/// release, another comment with the same text) starts its own.
+/// Kills: a key per kind that leaves a kind out (its copy starts a second
+/// Run), and a key built from the normalized event (a tag carries no
+/// commit and a comment no id there, so the second event is taken for a
+/// copy).
+#[tokio::test]
+async fn every_event_sent_to_both_hooks_during_the_move_starts_one_run() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let app = RepoRef {
+        owner: "acme".into(),
+        name: "app".into(),
+    };
+    s.pg.set_repo_hook(&id, &app, RepoHook::Shared)
+        .await
+        .unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+
+    let events = [
+        (
+            "pull_request",
+            pull_request("opened", "aaaa001", "2026-12-06T10:00:00Z"),
+            pull_request("synchronized", "aaaa002", "2026-12-06T10:05:00Z"),
+        ),
+        ("push", tag("bbbb001"), tag("bbbb002")),
+        ("release", release(41), release(42)),
+        ("issue_comment", comment(51), comment(52)),
+    ];
+    let mut runs = 0;
+    for (i, (event, first, second)) in events.iter().enumerate() {
+        let (st, body) = s
+            .send(forgejo_event(
+                "/webhooks/forgejo",
+                SHARED_SECRET,
+                event,
+                &format!("old-hook-{i}"),
+                first,
+            ))
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{event}: {body}");
+        runs += 1;
+        let (st, body) = s
+            .send(forgejo_event(
+                &own,
+                secret.as_bytes(),
+                event,
+                &format!("new-hook-{i}"),
+                first,
+            ))
+            .await;
+        assert_eq!(st, StatusCode::OK, "{event}: {body}");
+        assert_eq!(ignored(&body), "duplicate delivery", "{event}: {body}");
+        assert_eq!(s.runs().await, runs, "{event}: one Run for both copies");
+
+        let (st, body) = s
+            .send(forgejo_event(
+                &own,
+                secret.as_bytes(),
+                event,
+                &format!("new-hook-{i}-next"),
+                second,
+            ))
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{event}: {body}");
+        runs += 1;
+        assert_eq!(s.runs().await, runs, "{event}: the next event runs");
+    }
+    s.tdb.cleanup().await;
 }
 
 /// A post to a connection's endpoint is unauthenticated until its signature
