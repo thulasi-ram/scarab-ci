@@ -461,6 +461,37 @@ async fn a_failed_sidecar_after_its_write_landed_is_not_a_failure() {
     assert_eq!(s.detail(&run).await["status"], "succeeded");
 }
 
+/// RS3 is the contract of a Step that declares results. One that declares
+/// none (a stray file left in /scarab/results, or a results endpoint down)
+/// succeeds, and its page says the delivery failed; its dependents run.
+#[tokio::test]
+async fn results_not_delivered_by_a_step_that_declares_none_is_a_notice() {
+    let yaml = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: ship, image: busybox, command: ["true"], needs: [build] }
+"#;
+    let s = Stack::new(Store::InMemory, yaml).await.unwrap();
+    s.exec.set_results_delivery_failure(
+        "build",
+        "the results sidecar `scarab-results-egress` exited 1 (Error)",
+    );
+    let run = s.trigger().await;
+    s.run_to_end(&run, vec![ExecState::Succeeded; 2]).await;
+
+    let detail = s.detail(&run).await;
+    assert_eq!(detail["status"], "succeeded", "{detail:#}");
+    let items = withheld(&detail, "build");
+    let notice = items
+        .iter()
+        .find(|(k, c, _)| k == "results" && c == "unavailable")
+        .unwrap_or_else(|| panic!("{items:#?}"));
+    assert!(notice.2.contains("not delivered"), "{}", notice.2);
+    assert_eq!(s.ship_launches(&run), 1);
+}
+
 /// Results over the ingest's 64 KiB, refused with 400 at each of the
 /// sidecar's tries: the Step fails as `Config` with the reason the ingest
 /// recorded, not as a delivery the operator must look at.
@@ -473,6 +504,34 @@ async fn results_too_large_fail_the_step_as_the_authors() {
     );
     let run = s.trigger().await;
     let big = serde_json::json!({ "tag": "x".repeat(70 * 1024) }).to_string();
+    let answer = s.post_at_next_poll(&run, "build", big, None);
+    s.run_to_end(&run, vec![ExecState::Succeeded]).await;
+
+    assert_eq!(*answer.lock().unwrap(), Some(StatusCode::BAD_REQUEST));
+    let detail = s.detail(&run).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let tries = attempts(&detail, "build");
+    assert_eq!(tries[0]["failure"], "config", "{tries:#?}");
+    assert!(
+        tries[0]["failure_detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("larger than 64 KiB")),
+        "{tries:#?}"
+    );
+}
+
+/// Results over axum's default 2 MiB body limit: the ingest still records
+/// why, so the Step fails as `Config`, the author's to fix, and the Run is
+/// `failed`, not dead-lettered as a delivery the operator must look at.
+#[tokio::test]
+async fn results_over_two_mib_fail_the_step_as_the_authors() {
+    let s = Stack::new(Store::InMemory, CI).await.unwrap();
+    s.exec.set_results_delivery_failure(
+        "build",
+        "the results sidecar `scarab-results-egress` exited 1 (Error)",
+    );
+    let run = s.trigger().await;
+    let big = serde_json::json!({ "tag": "x".repeat(3 * 1024 * 1024) }).to_string();
     let answer = s.post_at_next_poll(&run, "build", big, None);
     s.run_to_end(&run, vec![ExecState::Succeeded]).await;
 
@@ -529,6 +588,37 @@ async fn files_the_sidecar_did_not_read_are_named_on_the_step(store: Store) {
         "a file name the pipeline does not declare is not quoted: {reason}"
     );
     assert_eq!(attempts(&detail, "build")[0]["failure"], "config");
+}
+
+/// Review F3 and the header cap: a dotfile named like the declared result
+/// (`.tag.json`) is named as `tag` written to the wrong file; a
+/// sub-directory and the names the sidecar left out of its capped header
+/// (`more`) are counted.
+#[tokio::test]
+async fn a_dotfile_a_sub_directory_and_names_left_out_are_counted() {
+    let s = Stack::new(Store::InMemory, CI).await.unwrap();
+    let run = s.trigger().await;
+    let answer = s.post_at_next_poll(
+        &run,
+        "build",
+        "{}".into(),
+        Some(r#"{"misnamed":[".tag.json","out/"],"more":3}"#),
+    );
+    s.run_to_end(&run, vec![ExecState::Succeeded]).await;
+
+    assert_eq!(*answer.lock().unwrap(), Some(StatusCode::ACCEPTED));
+    let detail = s.detail(&run).await;
+    let items = withheld(&detail, "build");
+    let reason = &items
+        .iter()
+        .find(|(k, c, _)| k == "results" && c == "skipped")
+        .unwrap_or_else(|| panic!("{items:#?}"))
+        .2;
+    assert!(
+        reason.contains("result `tag` was written to a file not named `tag.json`")
+            && reason.contains("4 other files"),
+        "{reason}"
+    );
 }
 
 #[tokio::test]
@@ -699,4 +789,86 @@ steps:
     let run = s.trigger().await;
     let detail = s.detail(&run).await;
     assert!(detail.get("withheld").is_none(), "{detail:#}");
+}
+
+// ---------------------------------------------------------------------------
+// The local executor, through the production executor stack
+// ---------------------------------------------------------------------------
+
+/// On the local executor, through the decorators a server wraps it in: a
+/// results file that is not valid JSON is named on the Step (RS1), as the
+/// k8s sidecar's list is, and `artifacts:` is said once to be not collected
+/// on this executor, not each glob to have matched nothing (the file is
+/// there). The Step succeeds.
+#[tokio::test]
+async fn the_local_executor_says_what_it_did_not_read_or_collect() {
+    let yaml = r#"
+on:
+  push: {}
+steps:
+  - id: build
+    image: busybox
+    command: ["sh", "-c", "echo nope > \"$SCARAB_RESULTS/bad.json\"; mkdir -p dist; echo x > dist/app.tgz"]
+    artifacts: ["dist/*", "coverage/*"]
+"#;
+    let s = Stack::new(Store::InMemory, yaml).await.unwrap();
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        s.db.clone(),
+    ));
+    let db = s.db.clone();
+    let exec = scarab_server::build_executor_stack(
+        Arc::new(scarab_executor_local::LocalExecutor::new()),
+        logs.clone(),
+        s.clock.clone(),
+        move |ledger| {
+            scarab_server::SecretInjectingExecutor::new(
+                ledger,
+                db,
+                Arc::new(scarab_testkit::FakeSecrets::new()),
+                logs,
+            )
+        },
+        move |with_secrets, ledger_logs| {
+            scarab_server::forge_token::ForgeCredentialExecutor::new(
+                with_secrets,
+                Arc::new(FakeForge::new()),
+                ledger_logs,
+            )
+        },
+    );
+    let run = s.trigger().await;
+    let sched = Scheduler::new(
+        s.db.as_ref(),
+        s.clock.as_ref() as &dyn Clock,
+        exec.as_ref(),
+        "sched",
+    )
+    // A unit still running is polled again once its claim is visible again.
+    .with_outbox_visibility_ms(10);
+    let start = std::time::Instant::now();
+    while !s.db.run_status(&run).await.unwrap().unwrap().is_terminal() {
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            panic!("the Run did not end: {:#}", s.detail(&run).await);
+        }
+        sched.tick(&run).await.expect("tick");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let detail = s.detail(&run).await;
+    assert_eq!(detail["status"], "succeeded", "{detail:#}");
+    let items = withheld(&detail, "build");
+    let skipped = items
+        .iter()
+        .find(|(k, c, _)| k == "results" && c == "skipped")
+        .unwrap_or_else(|| panic!("{items:#?}"));
+    assert!(skipped.2.contains("1 other file"), "{}", skipped.2);
+    let artifacts: Vec<_> = items.iter().filter(|(k, _, _)| k == "artifacts").collect();
+    assert_eq!(artifacts.len(), 1, "{items:#?}");
+    assert_eq!(artifacts[0].1, "not_collected", "{items:#?}");
+    assert!(
+        artifacts[0].2.contains("`dist/*`") && artifacts[0].2.contains("`coverage/*`"),
+        "{}",
+        artifacts[0].2
+    );
 }

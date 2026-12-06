@@ -507,7 +507,8 @@ async fn launched_as_before(s: &Stack, run: &RunId, take: &str) {
         .last()
         .unwrap_or_else(|| panic!("{take}: never tried"));
     assert_eq!(last.failure, None, "{take}: {:?}", last.failure_detail);
-    let handle = scarab_engine::ports::ExecHandle(format!("fake://{}/publish/{}", run.0, last.id.0));
+    let handle =
+        scarab_engine::ports::ExecHandle(format!("fake://{}/publish/{}", run.0, last.id.0));
     let launched = s
         .backend
         .launched_spec(&handle)

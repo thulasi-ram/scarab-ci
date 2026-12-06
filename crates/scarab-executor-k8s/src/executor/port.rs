@@ -920,6 +920,12 @@ impl Executor for K8sExecutor {
 
     /// The artifacts the step published (ADR-0052), from the Pod annotation
     /// the harvest recorded (durable with the Pod across restarts).
+    /// Only with an artifact store: without one nothing the step writes to
+    /// /scarab/artifacts is published.
+    fn collects_artifacts(&self) -> bool {
+        self.artifact_store.is_some()
+    }
+
     async fn artifacts(
         &self,
         handle: &ExecHandle,

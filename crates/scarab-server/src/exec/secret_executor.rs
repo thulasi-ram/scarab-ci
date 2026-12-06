@@ -1073,6 +1073,11 @@ impl Executor for SecretInjectingExecutor {
                     cache.use_approved_scope();
                 } else {
                     cache.approved = None;
+                    tracing::info!(
+                        run = %step.run.0,
+                        step = %step.step.0,
+                        "the Environment's cache scope is not used; the ref's is"
+                    );
                 }
             }
         }
@@ -1264,6 +1269,18 @@ impl Executor for SecretInjectingExecutor {
         // named-results capture (ADR-0041) must pass straight through, or a
         // secrets-wired deployment would silently drop every step's results.
         self.inner.results(handle).await
+    }
+
+    async fn results_skipped(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<scarab_engine::SkippedResults, ExecError> {
+        // Forward: the default would hide the wrapped executor's list.
+        self.inner.results_skipped(handle).await
+    }
+
+    fn collects_artifacts(&self) -> bool {
+        self.inner.collects_artifacts()
     }
 
     async fn results_delivery_failure(

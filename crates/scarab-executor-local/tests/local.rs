@@ -245,6 +245,36 @@ async fn a_misnamed_or_invalid_results_file_is_skipped_and_the_rest_are_read() {
     );
 }
 
+/// Every entry not read is listed for the scheduler to say on the Step, as
+/// the k8s sidecar lists them (review F3, F4): a misnamed file, invalid
+/// JSON, a sub-directory and a dotfile named like a result, which is not
+/// read as one.
+#[tokio::test]
+async fn every_entry_not_read_is_listed() {
+    let exec = LocalExecutor::new();
+    let s = step("r1", "emit-strays");
+    let handle = exec
+        .launch(
+            &s,
+            &spec(&[
+                "sh",
+                "-c",
+                "cd \"$SCARAB_RESULTS\"; printf 'v1' > tag; printf 'nope' > bad.json; mkdir out; printf '{}' > out/digest.json; printf '1' > .digest.json; printf '3' > n.json",
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drive(&exec, &handle).await, ExecState::Succeeded);
+    assert_eq!(
+        exec.results(&handle).await.unwrap(),
+        std::collections::BTreeMap::from([("n".to_string(), serde_json::json!(3))])
+    );
+    let skipped = exec.results_skipped(&handle).await.unwrap();
+    assert_eq!(skipped.misnamed, [".digest.json", "out/", "tag"]);
+    assert_eq!(skipped.invalid, ["bad.json"]);
+    assert!(!exec.collects_artifacts());
+}
+
 /// A step that emits nothing yields an empty result map (not an error).
 #[tokio::test]
 async fn no_results_emitted_is_an_empty_map() {

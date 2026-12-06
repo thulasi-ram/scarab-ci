@@ -70,7 +70,9 @@ pub enum WithheldCause {
     /// The Run is treated as code from a fork: a fork's pull request, or a
     /// run started at a commit rather than a branch or tag.
     ForkCode,
-    /// The Run names no Environment.
+    /// The Run names no Environment. Run creation now refuses a Step that
+    /// declares secrets in such a Run (flow audit S2); a Run created before
+    /// that refusal still launches one, without its secrets, and says so.
     NoEnvironment,
     /// No approval admits the Step yet (or the one that did went stale).
     BeforeApproval,
@@ -78,10 +80,14 @@ pub enum WithheldCause {
     NotSet,
     /// What the Step gets is shorter or smaller than it asks for.
     Capped,
-    /// The forge could not give it at this launch.
+    /// The forge could not give it at this launch, or the results the Step
+    /// wrote were not delivered (a Step that declares no `results:` does not
+    /// fail for it).
     Unavailable,
-    /// The Step's library is not trusted with it, or the Step is the
-    /// repository's own.
+    /// The Step is the repository's own, or its library was not trusted
+    /// with it when the Run was created. Run creation now refuses such a
+    /// `registry_auth` Step (flow audit R2); a Run created before that
+    /// refusal still launches one, without the credential, and says so.
     NotTrusted,
     /// The Run's ref is unknown.
     NoRef,
@@ -192,6 +198,105 @@ impl Withheld {
         ]
         .into_iter()
         .find(|c| c.as_str() == self.cause)
+    }
+}
+
+/// The most file names of each kind a [`SkippedResults`] keeps; the rest
+/// are counted in [`SkippedResults::more`].
+pub const SKIPPED_MAX_FILES: usize = 64;
+
+/// The files under `/scarab/results` a backend did not read as results
+/// (git-bug 869e9e3, RS1): the k8s results sidecar lists them to the ingest,
+/// the local executor returns them from
+/// [`Executor::results_skipped`](crate::ports::Executor::results_skipped).
+/// As JSON it is the sidecar's `x-scarab-results-skipped` header.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedResults {
+    /// Not named `<name>.json`: a dotfile, a sub-directory (`<dir>/`), any
+    /// other name.
+    #[serde(default)]
+    pub misnamed: Vec<String>,
+    /// Named `<name>.json`, and not valid JSON or not readable.
+    #[serde(default)]
+    pub invalid: Vec<String>,
+    /// Names left out of a capped list, counted only.
+    #[serde(default)]
+    pub more: usize,
+}
+
+impl SkippedResults {
+    pub fn is_empty(&self) -> bool {
+        self.misnamed.is_empty() && self.invalid.is_empty() && self.more == 0
+    }
+
+    /// The same list with at most [`SKIPPED_MAX_FILES`] names of each kind,
+    /// the rest counted in `more`.
+    pub fn capped(mut self) -> Self {
+        for list in [&mut self.misnamed, &mut self.invalid] {
+            if list.len() > SKIPPED_MAX_FILES {
+                self.more = self.more.saturating_add(list.len() - SKIPPED_MAX_FILES);
+                list.truncate(SKIPPED_MAX_FILES);
+            }
+        }
+        self
+    }
+
+    /// What the Run page says of these files, for a Step that declares
+    /// `declared` in `results:`. A file's name is the Step's to choose, so a
+    /// reason quotes only the result names the Pipeline declares (a file
+    /// whose name, without a leading dot, a trailing `/` or its extension,
+    /// is one), and counts the rest.
+    pub fn withheld(&self, declared: &[String]) -> Option<Withheld> {
+        let stem = |f: &str| {
+            let f = f.trim_start_matches('.').trim_end_matches('/');
+            f.split('.').next().unwrap_or(f).to_string()
+        };
+        let mut parts: Vec<String> = Vec::new();
+        let mut others = self.more;
+        let mut misnamed_declared: Vec<&str> = Vec::new();
+        for f in &self.misnamed {
+            match declared.iter().find(|d| **d == stem(f)) {
+                Some(d) if !misnamed_declared.contains(&d.as_str()) => {
+                    misnamed_declared.push(d.as_str())
+                }
+                Some(_) => {}
+                None => others += 1,
+            }
+        }
+        let mut invalid_declared: Vec<&str> = Vec::new();
+        for f in &self.invalid {
+            match declared.iter().find(|d| f.as_str() == format!("{d}.json")) {
+                Some(d) => invalid_declared.push(d.as_str()),
+                None => others += 1,
+            }
+        }
+        for d in misnamed_declared {
+            parts.push(format!(
+                "result `{d}` was written to a file not named `{d}.json`"
+            ));
+        }
+        for d in invalid_declared {
+            parts.push(format!("`{d}.json` does not hold valid JSON"));
+        }
+        match others {
+            0 => {}
+            1 => parts.push("1 other file is not a `<name>.json` file of valid JSON".to_string()),
+            n => parts.push(format!(
+                "{n} other files are not `<name>.json` files of valid JSON"
+            )),
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(Withheld::new(
+            WithheldKind::Results,
+            WithheldCause::Skipped,
+            format!(
+                "{}, so not read: a result is read only from /scarab/results/<name>.json holding \
+                 valid JSON",
+                parts.join("; ")
+            ),
+        ))
     }
 }
 

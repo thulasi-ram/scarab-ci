@@ -85,7 +85,9 @@ pub use scheduler::{
     SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
-pub use withheld::{StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog};
+pub use withheld::{
+    SkippedResults, StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog,
+};
 
 use serde::{Deserialize, Serialize};
 
