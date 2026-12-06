@@ -52,13 +52,15 @@ pub struct RunWithheldDto {
 
 /// What `step` (stored `spec`, `None` for a gate) was given less of: what
 /// its stored Run says (in a Run with deploy context `ctx`, where it asked
-/// `asked_forge_token` in the stored Pipeline), then what its latest
-/// Attempt's launch recorded in `log`. Each once.
+/// `asked_forge_token` in the stored Pipeline, and is the repository's own
+/// Step when `written_by_repository`), then what its latest Attempt's launch
+/// recorded in `log`. Each once.
 pub(crate) fn step_withheld(
     step: &StepRun,
     spec: Option<&StepSpec>,
     ctx: Option<&DeployContext>,
     asked_forge_token: Option<scarab_pipeline::ForgeToken>,
+    written_by_repository: bool,
     log: &WithheldLog,
 ) -> Vec<WithheldDto> {
     let mut out: Vec<Withheld> = Vec::new();
@@ -68,7 +70,7 @@ pub(crate) fn step_withheld(
         out.extend(
             spec.registry_auth
                 .as_ref()
-                .and_then(stored::stored_registry_credential),
+                .and_then(|c| stored::stored_registry_credential(c, written_by_repository)),
         );
     }
     if let Some(attempt) = step.current_attempt() {

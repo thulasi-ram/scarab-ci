@@ -597,7 +597,12 @@ async fn a_run_stored_before_the_s2_and_r2_refusals_launches_as_it_did() {
         secrets.contains("names no Environment") && secrets.contains("`NPM_TOKEN`"),
         "{secrets}"
     );
-    reason(&detail, "publish", "registry_credential", "not_trusted");
+    // The repository wrote `publish`: the notice blames no library.
+    let registry = reason(&detail, "publish", "registry_credential", "not_trusted");
+    assert!(
+        registry.contains("written in the repository") && !registry.contains("library is not"),
+        "{registry}"
+    );
 
     // A rerun of the old Run's Step launches its stored spec the same way.
     scarab_engine::rerun_step(s.db.as_ref(), s.clock.as_ref(), &run, &publish, None)

@@ -623,6 +623,22 @@ impl ForgeCredentialExecutor {
         self
     }
 
+    /// Whether the Run's stored Pipeline says `step` is the repository's own
+    /// ([`withheld::written_by_repository`]). `false` when there is no store
+    /// or no stored Pipeline to read: the notice then names a library.
+    async fn stored_step_written_by_repository(&self, step: &StepRun) -> bool {
+        let Some((db, _)) = &self.libraries else {
+            return false;
+        };
+        let Ok(Some(ir)) = db.run_ir(&step.run).await else {
+            return false;
+        };
+        serde_json::from_value::<scarab_pipeline::PipelineIr>(ir)
+            .ok()
+            .and_then(|ir| ir.steps.into_iter().find(|s| s.id == step.step.0))
+            .is_some_and(|s| withheld::written_by_repository(&s))
+    }
+
     async fn ensure_not_yanked(&self, step: &StepRun) -> Result<(), ExecError> {
         let Some((db, libraries)) = &self.libraries else {
             return Ok(());
@@ -910,7 +926,8 @@ impl ForgeCredentialExecutor {
             return Ok(out);
         }
         let Some(library) = &config.library else {
-            if let Some(w) = withheld::stored_registry_credential(config) {
+            let written_by_repository = self.stored_step_written_by_repository(step).await;
+            if let Some(w) = withheld::stored_registry_credential(config, written_by_repository) {
                 withheld::warn(step, &w);
             }
             return Ok(out);

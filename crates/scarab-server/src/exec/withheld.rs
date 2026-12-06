@@ -146,21 +146,42 @@ pub(crate) fn stored_forge_token(
 /// launch: fork code, or a Step no trusted library defines. The second is a
 /// Step from a library the org did not trust with the registry credential
 /// when the Run was created, or, in a Run created before Run creation
-/// refused it (flow audit R2), the repository's own Step.
+/// refused it (flow audit R2), the repository's own Step, which
+/// `written_by_repository` says ([`written_by_repository`] of the stored
+/// Pipeline's Step). The two are told apart: the repository's own Step has
+/// no library to blame.
 pub(crate) fn stored_registry_credential(
     config: &scarab_engine::RegistryAuthConfig,
+    written_by_repository: bool,
 ) -> Option<Withheld> {
     if config.locked_out {
         return Some(registry_fork_code());
     }
-    config.library.is_none().then(|| {
-        Withheld::new(
-            Kind::RegistryCredential,
-            Cause::NotTrusted,
+    if config.library.is_some() {
+        return None;
+    }
+    Some(Withheld::new(
+        Kind::RegistryCredential,
+        Cause::NotTrusted,
+        if written_by_repository {
+            "this step is written in the repository (in the Pipeline file or a `file:` \
+             library), and such a step never gets the registry credential; a push from it \
+             fails at the registry"
+        } else {
             "this step's library is not one the org trusts with the registry credential, so it \
-             gets none; a push from it fails at the registry",
-        )
-    })
+             gets none; a push from it fails at the registry"
+        },
+    ))
+}
+
+/// Whether the stored Pipeline's `step` is the repository's own: written
+/// in the Pipeline file or reached only through `invoke: file:`, so no
+/// installed library defines it.
+pub(crate) fn written_by_repository(step: &scarab_pipeline::StepSpec) -> bool {
+    !step
+        .origin
+        .last()
+        .is_some_and(|link| link.kind == scarab_pipeline::OriginKind::Library)
 }
 
 /// A `registry_auth` Step of fork code gets no credential.

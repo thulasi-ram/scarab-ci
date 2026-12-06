@@ -910,11 +910,24 @@ pub(crate) async fn get_run(
         let skipped = s.status == scarab_engine::StepStatus::Skipped;
         let mut withheld = Vec::new();
         if !skipped {
+            // A `registry_auth` Step stored with no library: the stored
+            // Pipeline says whether the repository wrote it.
+            let unlibraried = spec
+                .as_ref()
+                .and_then(|s| s.registry_auth.as_ref())
+                .is_some_and(|r| r.library.is_none() && !r.locked_out);
+            let written_by_repository = unlibraried
+                && stored_pipeline
+                    .get(st.db.as_ref(), &run)
+                    .await?
+                    .and_then(|ir| ir.steps.iter().find(|p| p.id == s.step.0))
+                    .is_some_and(crate::exec::withheld::written_by_repository);
             withheld = withheld::step_withheld(
                 &s,
                 spec.as_ref(),
                 deploy_context.as_ref(),
                 asked,
+                written_by_repository,
                 &withheld_log,
             );
             let declared_results: Vec<String> = if server_facts.needs_declared_results() {
