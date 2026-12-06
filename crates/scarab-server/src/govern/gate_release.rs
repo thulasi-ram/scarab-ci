@@ -169,8 +169,11 @@ impl<'a> GateReleaseChecks<'a> {
 /// Whose approval counts on a `manual` gate's wait, from its kind
 /// ([`is_environment_approval_gate`](crate::api::runs::gates::is_environment_approval_gate)) and the Environment's rules resolved
 /// now ([`GateRelease::environment`]). The approve route decides the
-/// step-up and the release from it; the dashboard's waiting list decides
-/// whom a wait waits on ([`ApprovalRule::waiting_on`]).
+/// step-up and the release from it, and asks an Environment's rules whose
+/// approval counts
+/// ([`counts_approval_of`](EffectiveProtection::counts_approval_of)); the
+/// dashboard's waiting list decides whom a wait waits on
+/// ([`ApprovalRule::waiting_on`]).
 pub(crate) enum ApprovalRule<'a> {
     /// A plain gate, a Fork Run approval gate, or an Environment approval
     /// gate of an Environment with no approvers: the first approval of a
@@ -197,21 +200,6 @@ impl<'a> ApprovalRule<'a> {
             Ok(Some(p)) if !p.approvers.is_empty() => ApprovalRule::Approvers(p),
             Ok(_) => ApprovalRule::Plain,
             Err(_) => ApprovalRule::Held,
-        }
-    }
-
-    /// Whether `person`'s approval can count on this wait at all, whoever
-    /// else has approved: on an Environment approval gate with approvers,
-    /// only if they are one of them (an approval that would meet one more
-    /// rule on a wait nobody has approved yet,
-    /// [`waiting_on`](EffectiveProtection::waiting_on)).
-    /// Anyone with write may approve a plain or Fork Run approval gate, and
-    /// a held gate's approvers are not known, so both answer yes. Ids, as
-    /// for [`waiting_on`](Self::waiting_on).
-    pub(crate) fn counts_approval_of(&self, person: &str) -> bool {
-        match self {
-            ApprovalRule::Approvers(p) => p.waiting_on(&[], person).is_some(),
-            ApprovalRule::Plain | ApprovalRule::Held => true,
         }
     }
 

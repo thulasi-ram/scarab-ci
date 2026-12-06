@@ -300,6 +300,14 @@ impl EffectiveProtection {
             })
     }
 
+    /// Whether an approval from `who` can count toward these rules at all,
+    /// whoever else approved: adding it to a wait nobody has approved yet
+    /// meets one more of [`approval_violations`](Self::approval_violations).
+    /// False for someone who is not an approver.
+    pub fn counts_approval_of(&self, who: &str) -> bool {
+        self.awaits_approval_of(&[], who)
+    }
+
     /// Whether the release still waits on `who`'s approval, given
     /// `approvals`: adding it would meet one more of
     /// [`approval_violations`](Self::approval_violations). False for someone

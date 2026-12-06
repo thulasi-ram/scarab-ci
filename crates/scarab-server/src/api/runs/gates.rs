@@ -194,8 +194,8 @@ pub(crate) async fn approve_gate(
     let rule = ApprovalRule::of(approval_gate, &governance);
     // An approval from someone whose approval cannot count is refused with
     // the reason, before a passkey is asked of them, and is not recorded.
-    if let (ApprovalRule::Approvers(_), Some(c)) = (&rule, &ctx) {
-        if !rule.counts_approval_of(&principal.subject) {
+    if let (ApprovalRule::Approvers(p), Some(c)) = (&rule, &ctx) {
+        if !p.counts_approval_of(&principal.subject) {
             return Err(not_an_approver(principal.handle(), &c.environment));
         }
     }
@@ -887,9 +887,11 @@ async fn approval_handles(st: &AppState, approvers: &[String]) -> Vec<String> {
         .handles(approvers)
 }
 
-/// The handles of the `approvals` (ids) that count under `rule`: an
-/// approval recorded from someone who is not, or no longer, one of the
-/// Environment's approvers is left out.
+/// The handles of the `approvals` (ids) that count under `rule`: on an
+/// Environment approval gate with approvers, an approval recorded from
+/// someone who is not, or no longer, one of them is left out. Anyone with
+/// write may approve a plain or Fork Run approval gate, and a held gate's
+/// approvers are not known, so all of theirs are kept.
 async fn counted_handles(
     st: &AppState,
     rule: &ApprovalRule<'_>,
@@ -897,7 +899,10 @@ async fn counted_handles(
 ) -> Vec<String> {
     let counted: Vec<String> = approvals
         .iter()
-        .filter(|a| rule.counts_approval_of(a))
+        .filter(|a| match rule {
+            ApprovalRule::Approvers(p) => p.counts_approval_of(a),
+            ApprovalRule::Plain | ApprovalRule::Held => true,
+        })
         .cloned()
         .collect();
     approval_handles(st, &counted).await
