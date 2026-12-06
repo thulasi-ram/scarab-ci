@@ -78,7 +78,7 @@ async fn approving_a_skipped_gate_is_rejected_and_records_nothing() {
         .await
         .unwrap();
 
-    let err = record_gate_approval(&db, &clock, &run, &gate, "alice", None)
+    let err = record_gate_approval(&db, &clock, &run, &gate, "alice", None, None)
         .await
         .expect_err("approving a skipped gate must be rejected");
     match err {
@@ -113,7 +113,7 @@ async fn approving_a_released_gate_is_rejected() {
         .await
         .unwrap();
 
-    let err = record_gate_approval(&db, &clock, &run, &gate, "alice", None)
+    let err = record_gate_approval(&db, &clock, &run, &gate, "alice", None, None)
         .await
         .expect_err("approving a released gate must be rejected");
     assert!(matches!(err, RerunError::GateNotPending { .. }));
@@ -136,13 +136,13 @@ async fn approving_a_pending_gate_works_and_is_idempotent() {
     db.set_step_gate(&run, &gate, "manual", None).await.unwrap();
     // Left Pending (awaiting approval).
 
-    record_gate_approval(&db, &clock, &run, &gate, "alice", None)
+    record_gate_approval(&db, &clock, &run, &gate, "alice", None, None)
         .await
         .expect("a pending gate accepts an approval");
     assert_eq!(gate_approved_count(&db, &run).await, 1);
 
     // Idempotent: same principal again is a no-op.
-    record_gate_approval(&db, &clock, &run, &gate, "alice", None)
+    record_gate_approval(&db, &clock, &run, &gate, "alice", None, None)
         .await
         .expect("duplicate approval is a no-op, not an error");
     assert_eq!(
@@ -167,7 +167,7 @@ async fn approving_a_non_gate_step_distinguishes_from_unknown() {
         .await
         .unwrap();
 
-    let err = record_gate_approval(&db, &clock, &run, &build, "alice", None)
+    let err = record_gate_approval(&db, &clock, &run, &build, "alice", None, None)
         .await
         .expect_err("approving a non-gate step must be rejected");
     match err {
@@ -177,7 +177,7 @@ async fn approving_a_non_gate_step_distinguishes_from_unknown() {
 
     // An unknown step is still a genuine 404-mapped StepNotFound.
     let ghost = StepId("ghost".into());
-    let err = record_gate_approval(&db, &clock, &run, &ghost, "alice", None)
+    let err = record_gate_approval(&db, &clock, &run, &ghost, "alice", None, None)
         .await
         .expect_err("approving an unknown step must be StepNotFound");
     assert!(matches!(err, RerunError::StepNotFound(s) if s == ghost));

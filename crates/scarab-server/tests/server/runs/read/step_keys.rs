@@ -298,11 +298,15 @@ async fn gated_run() -> (
 }
 
 fn post(path: &str) -> Request<Body> {
+    post_body(path, &serde_json::json!({}))
+}
+
+fn post_body(path: &str, body: &serde_json::Value) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(path)
         .header("content-type", "application/json")
-        .body(Body::from("{}"))
+        .body(Body::from(body.to_string()))
         .unwrap()
 }
 
@@ -311,12 +315,13 @@ async fn a_gate_is_approved_and_a_step_rerun_through_their_keys() {
     use scarab_engine::{Clock, RunStatus, Scheduler};
     let (app, db, run, keys, clock, exec) = gated_run().await;
 
+    let body = crate::common::approve_body(db.as_ref(), &run, "approve").await;
     let resp = app
         .clone()
-        .oneshot(post(&format!(
-            "/v1/runs/{}/gates/{}/approve",
-            run.0, keys["approve"]
-        )))
+        .oneshot(post_body(
+            &format!("/v1/runs/{}/gates/{}/approve", run.0, keys["approve"]),
+            &body,
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);

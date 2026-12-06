@@ -243,6 +243,7 @@ impl Stack {
     }
 
     async fn approve(&self, run: &RunId, gate: &str) -> (StatusCode, Value) {
+        let body = crate::common::approve_body(self.db.as_ref(), run, gate).await;
         let resp = self
             .app
             .clone()
@@ -251,7 +252,7 @@ impl Stack {
                     .method("POST")
                     .uri(format!("/v1/runs/{}/gates/{gate}/approve", run.0))
                     .header("content-type", "application/json")
-                    .body(Body::from("{}"))
+                    .body(Body::from(body.to_string()))
                     .unwrap(),
             )
             .await
@@ -417,7 +418,7 @@ async fn a_racing_approval_cannot_slip_past_a_gate_resolve_deny() {
     let gate = scarab_engine::StepId("approve".into());
     let (db, r) = (s.db.clone(), run.clone());
     s.db.interleave_before_next(
-        "append_event",
+        "append_on_open_wait",
         Box::new(move || {
             Box::pin(async move {
                 db.append_event(&scarab_engine::EventKind {

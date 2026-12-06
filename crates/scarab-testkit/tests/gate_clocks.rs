@@ -208,7 +208,7 @@ async fn gate_waits_while_an_independent_sibling_runs_then_the_run_suspends() {
         "only the gate's wait is left — now the run suspends"
     );
 
-    release_gate(&db, &clock, &run_id(), &id("approve"))
+    release_gate(&db, &clock, &run_id(), &id("approve"), None)
         .await
         .unwrap();
     exec.script_outcome(ExecState::Succeeded); // deploy
@@ -262,7 +262,7 @@ async fn budget_bills_only_while_the_sibling_ran_not_the_gate_wait() {
     assert_eq!(run_status(&db).await, RunStatus::Suspended);
     assert_eq!(running_ms(&events(&db).await, clock.now().await.0), 40_000);
 
-    release_gate(&db, &clock, &run_id(), &id("approve"))
+    release_gate(&db, &clock, &run_id(), &id("approve"), None)
         .await
         .unwrap();
     tick(&db, &clock, &exec).await; // deploy launches
@@ -523,7 +523,7 @@ async fn retrying_an_expired_gate_opens_a_fresh_attempt_and_forgets_old_approval
     for _ in 0..3 {
         tick(&db, &clock, &exec).await;
     }
-    record_gate_approval(&db, &clock, &run_id(), &g, "alice", None)
+    record_gate_approval(&db, &clock, &run_id(), &g, "alice", None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -560,7 +560,7 @@ async fn retrying_an_expired_gate_opens_a_fresh_attempt_and_forgets_old_approval
 
     // Alice must approve again — and her new approval is recorded, not deduped
     // against the one she gave the expired wait.
-    record_gate_approval(&db, &clock, &run_id(), &g, "alice", None)
+    record_gate_approval(&db, &clock, &run_id(), &g, "alice", None, None)
         .await
         .unwrap();
     let alice_approvals = events(&db)
@@ -680,13 +680,15 @@ async fn a_gate_that_is_not_reached_refuses_approve_release_and_reject() {
     let before = events(&db).await.len();
 
     let not_reached = |e: RerunError| matches!(e, RerunError::GateNotReached { step } if step == g);
-    let err = record_gate_approval(&db, &clock, &run_id(), &g, "alice", None)
+    let err = record_gate_approval(&db, &clock, &run_id(), &g, "alice", None, None)
         .await
         .unwrap_err();
     assert!(not_reached(err));
-    let err = release_gate(&db, &clock, &run_id(), &g).await.unwrap_err();
+    let err = release_gate(&db, &clock, &run_id(), &g, None)
+        .await
+        .unwrap_err();
     assert!(not_reached(err));
-    let err = reject_gate(&db, &clock, &run_id(), &g, "alice", "no", None)
+    let err = reject_gate(&db, &clock, &run_id(), &g, "alice", "no", None, None)
         .await
         .unwrap_err();
     assert!(not_reached(err));

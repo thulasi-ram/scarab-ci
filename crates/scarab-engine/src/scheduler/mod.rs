@@ -36,9 +36,10 @@ pub use self::gate_wait::{
     current_gate_wait, is_waiting_gate, waiting_gates, CurrentGateWait, GateWaitState,
 };
 pub use self::gates::{
-    environment_approval_met, gate_approvers, gate_released_at, note_plugin_gate,
-    record_gate_approval, reject_gate, release_gate, releases_plugin_gate, resolve_plugin_gate,
-    wait_began_at, EnvironmentApproval, PluginGateError, PluginGateVerdict, GATE_NO_LONGER_NEEDED,
+    approvable_gate_wait, environment_approval_met, gate_approvers, gate_released_at,
+    note_plugin_gate, record_gate_approval, reject_gate, release_gate, releases_plugin_gate,
+    resolve_plugin_gate, wait_began_at, EnvironmentApproval, PluginGateError, PluginGateVerdict,
+    GATE_NO_LONGER_NEEDED,
 };
 pub use self::rerun::{
     pin_run_snapshots, plan_rerun, rerun_step, rerun_step_widened, retry_step, retry_step_widened,
@@ -280,6 +281,12 @@ pub enum RerunError {
     /// gate. Mapped to 409.
     #[error("step {0:?} is not a gate that can be rejected")]
     NotARejectableGate(StepId),
+    /// Gate approval, release or reject refused: the request names wait
+    /// `wait`, and the gate is no longer waiting on it (a Rerun or a retry
+    /// closed it, and the gate waits again, or will). A decision is about
+    /// one wait, so it never moves the next one. Mapped to 409.
+    #[error("gate {step:?} is no longer waiting on `{}`: read the Run again", .wait.0)]
+    StaleWait { step: StepId, wait: AttemptId },
     /// Rerun, retry or a gate action refused: the run's creation never
     /// finished ([`RunCreationStore::run_creation_unfinished`]) — it failed partway, or is
     /// still being written. Its step set may be partial, and the scheduler

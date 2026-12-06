@@ -398,13 +398,14 @@ async fn a_gate_from_a_yanked_version_does_not_release() {
         db.clone(),
     ));
     let app = router(AppState::new(db.clone(), clock, logs).with_libraries(libs.clone()));
+    let approve = crate::common::approve_body(db.as_ref(), &run, "ship/approve").await;
     let resp = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/runs/{}/gates/ship%2Fapprove/approve", run.0))
                 .header("content-type", "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(approve.to_string()))
                 .unwrap(),
         )
         .await

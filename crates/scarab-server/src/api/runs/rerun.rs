@@ -45,7 +45,8 @@ pub(crate) fn rerun_outcome<T>(res: Result<T, RerunError>) -> Result<T, ApiError
             e @ (RerunError::NotAManualGate(_)
             | RerunError::GateNotPending { .. }
             | RerunError::GateNotReached { .. }
-            | RerunError::NotARejectableGate(_)),
+            | RerunError::NotARejectableGate(_)
+            | RerunError::StaleWait { .. }),
         ) => Err(ApiError::Conflict(e.to_string())),
         Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
     }

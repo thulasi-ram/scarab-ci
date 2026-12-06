@@ -135,3 +135,56 @@ fn swap_db(url: &str, dbname: &str) -> String {
 
 /// Seeding org-level Environment governance (ADR-0071) on real Postgres.
 pub mod governance;
+
+/// The open wait of gate `step` of `run`: the id of its latest Attempt while
+/// that Attempt runs. An approve or a reject names it (flow audit 0.14.0
+/// L10). Panics when the gate has no open wait.
+pub async fn open_wait(
+    db: &dyn scarab_engine::Db,
+    run: &scarab_engine::RunId,
+    step: &str,
+) -> String {
+    let steps = db.steps_of_run(run).await.expect("read the steps");
+    let gate = steps
+        .iter()
+        .find(|s| s.step.0 == step)
+        .unwrap_or_else(|| panic!("no step `{step}`"));
+    let last = gate
+        .attempts
+        .last()
+        .unwrap_or_else(|| panic!("gate `{step}` has no wait"));
+    assert_eq!(
+        last.outcome,
+        scarab_engine::AttemptOutcome::Running,
+        "gate `{step}`'s wait is open"
+    );
+    last.id.0.clone()
+}
+
+/// The body that approves gate `step`'s open wait: `{"attempt": …}`. A
+/// gate with no open wait (not reached, released, not a gate) gets a wait
+/// id that names none, so the request reaches the route's own refusal.
+pub async fn approve_body(
+    db: &dyn scarab_engine::Db,
+    run: &scarab_engine::RunId,
+    step: &str,
+) -> serde_json::Value {
+    let steps = db.steps_of_run(run).await.expect("read the steps");
+    let wait = steps
+        .iter()
+        .find(|s| s.step.0 == step)
+        .and_then(|s| s.attempts.last())
+        .filter(|a| a.outcome == scarab_engine::AttemptOutcome::Running)
+        .map_or_else(|| "no-open-wait".to_string(), |a| a.id.0.clone());
+    serde_json::json!({ "attempt": wait })
+}
+
+/// The body that rejects gate `step`'s open wait with `reason`.
+pub async fn reject_body(
+    db: &dyn scarab_engine::Db,
+    run: &scarab_engine::RunId,
+    step: &str,
+    reason: &str,
+) -> serde_json::Value {
+    serde_json::json!({ "attempt": open_wait(db, run, step).await, "reason": reason })
+}

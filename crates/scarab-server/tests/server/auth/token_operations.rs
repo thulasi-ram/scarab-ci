@@ -443,7 +443,8 @@ async fn a_token_approval_waits_for_its_owner() {
 
     for run in [plain, deploy] {
         let uri = format!("/v1/runs/{}/gates/approve/approve", run.0);
-        let (st, b) = h.bearer("POST", &uri, None, &bearer).await;
+        let body = json!({ "attempt": open_wait(&h, &run).await });
+        let (st, b) = h.bearer("POST", &uri, Some(body), &bearer).await;
         assert_step_up(st, &b, "window");
         assert_eq!(b["op"], "gate.approve", "{b}");
         let id = b["request_id"].as_str().expect("a request id").to_string();
@@ -464,6 +465,60 @@ async fn a_token_approval_waits_for_its_owner() {
     }
 }
 
+async fn open_wait(h: &Harness, run: &RunId) -> String {
+    crate::common::open_wait(h.db.as_ref(), run, "approve").await
+}
+
+/// A token's approval names the wait it was asked on. amy confirms it
+/// after a Rerun armed the gate again: the replay is refused (409) and
+/// nothing is recorded on the new wait, which still waits.
+/// Kills: a confirmation raised on one wait that approves the next one
+/// (flow audit 0.14.0 L10, old C9).
+#[tokio::test]
+async fn a_token_approval_confirmed_after_a_rerun_does_not_approve_the_new_wait() {
+    let (h, governance, amy, mut soft) = world().await;
+    let run = at_gate(&h, &governance, "plain").await;
+    let bearer = issued(&h, "approver", Some(&["gate.approve"])).await;
+    let first = open_wait(&h, &run).await;
+
+    let uri = format!("/v1/runs/{}/gates/approve/approve", run.0);
+    let (st, b) = h
+        .bearer("POST", &uri, Some(json!({ "attempt": first })), &bearer)
+        .await;
+    assert_step_up(st, &b, "window");
+    let id = b["request_id"].as_str().expect("a request id").to_string();
+
+    // A Rerun of the gate closes the first wait; the next pass opens another.
+    scarab_engine::rerun_step(
+        h.db.as_ref(),
+        h.clock.as_ref(),
+        &run,
+        &StepId("approve".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    let exec = FakeExecutor::new();
+    Scheduler::new(
+        h.db.as_ref(),
+        h.clock.as_ref() as &dyn Clock,
+        &exec,
+        "sched",
+    )
+    .tick(&run)
+    .await
+    .unwrap();
+    let second = open_wait(&h, &run).await;
+    assert_ne!(first, second);
+
+    let (st, done) = confirm(&h, &amy, &mut soft, &id).await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["result_status"], 409, "{done}");
+    assert!(approvals(&h, &run).await.is_empty(), "nothing recorded");
+    assert_eq!(gate_status(&h, &run).await, StepStatus::Pending);
+    assert_eq!(open_wait(&h, &run).await, second);
+}
+
 // ---------------------------------------------------------------------------
 // The DelegationTrail
 // ---------------------------------------------------------------------------
@@ -477,7 +532,7 @@ async fn a_token_write_records_its_trail() {
     let bearer = issued(&h, "writer", None).await;
     let cancel = |run: &RunId| format!("/v1/runs/{}/cancel", run.0);
     let reject = |run: &RunId| format!("/v1/runs/{}/gates/approve/reject", run.0);
-    let reason = json!({ "reason": "not today" });
+    let reason = |wait: String| json!({ "attempt": wait, "reason": "not today" });
 
     let by_token = at_gate(&h, &governance, "plain").await;
     let by_session = at_gate(&h, &governance, "plain").await;
@@ -501,12 +556,14 @@ async fn a_token_write_records_its_trail() {
 
     let by_token = at_gate(&h, &governance, "plain").await;
     let by_session = at_gate(&h, &governance, "plain").await;
+    let body = reason(open_wait(&h, &by_token).await);
     let (st, b) = h
-        .bearer("POST", &reject(&by_token), Some(reason.clone()), &bearer)
+        .bearer("POST", &reject(&by_token), Some(body), &bearer)
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    let body = reason(open_wait(&h, &by_session).await);
     let (st, b) = h
-        .cookie("POST", &reject(&by_session), Some(reason), &amy)
+        .cookie("POST", &reject(&by_session), Some(body), &amy)
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     for (run, want) in [(&by_token, trail("writer")), (&by_session, None)] {

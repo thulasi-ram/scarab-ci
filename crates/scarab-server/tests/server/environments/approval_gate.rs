@@ -266,6 +266,11 @@ impl Stack {
     }
 
     async fn call(&self, method: &str, uri: &str) -> (StatusCode, Value) {
+        let body = if method == "POST" { "{}" } else { "" };
+        self.send(method, uri, body.to_string()).await
+    }
+
+    async fn send(&self, method: &str, uri: &str, body: String) -> (StatusCode, Value) {
         let resp = self
             .app
             .clone()
@@ -274,7 +279,7 @@ impl Stack {
                     .method(method)
                     .uri(uri)
                     .header("content-type", "application/json")
-                    .body(Body::from(if method == "POST" { "{}" } else { "" }))
+                    .body(Body::from(body))
                     .unwrap(),
             )
             .await
@@ -292,8 +297,13 @@ impl Stack {
     }
 
     async fn approve(&self, run: &RunId, gate: &str) -> (StatusCode, Value) {
-        self.call("POST", &format!("/v1/runs/{}/gates/{gate}/approve", run.0))
-            .await
+        let body = crate::common::approve_body(self.db.as_ref(), run, gate).await;
+        self.send(
+            "POST",
+            &format!("/v1/runs/{}/gates/{gate}/approve", run.0),
+            body.to_string(),
+        )
+        .await
     }
 
     async fn step_dto(&self, run: &RunId, step: &str) -> Value {
@@ -520,6 +530,7 @@ async fn an_external_release_alone_never_hands_over_the_authority() {
         s.clock.as_ref(),
         &run,
         &StepId("change".into()),
+        None,
     )
     .await
     .unwrap();
@@ -850,6 +861,7 @@ async fn two_of_three_baseline_approvers_release_the_gate() {
         &StepId("approve".into()),
         "carol",
         None,
+        None,
     )
     .await
     .unwrap();
@@ -951,6 +963,7 @@ async fn a_run_from_before_the_mark_counts_its_manual_gate_as_an_approval_gate()
         s.clock.as_ref(),
         &run,
         &StepId("approve".into()),
+        None,
     )
     .await
     .unwrap();
@@ -982,6 +995,7 @@ async fn two_racing_approvals_are_both_recorded_and_release_once() {
                 &run,
                 &StepId("approve".into()),
                 "carol",
+                None,
                 None,
             )
             .await

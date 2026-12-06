@@ -1086,6 +1086,11 @@ fn approve_uri(run: &RunId) -> String {
     format!("/v1/runs/{}/gates/approve/approve", run.0)
 }
 
+/// The body that approves the `approve` gate's open wait.
+async fn approve_body(h: &Harness, run: &RunId) -> Value {
+    crate::common::approve_body(h.db.as_ref(), run, "approve").await
+}
+
 async fn approvals(h: &Harness, run: &RunId) -> Vec<String> {
     scarab_engine::gate_approvers(&h.db.events(run).await.unwrap(), &StepId("approve".into()))
 }
@@ -1126,7 +1131,14 @@ async fn approving_a_gate_of_an_environment_with_approvers_needs_a_step_up() {
     let run = at_gate(&h, &governance, "deploy").await;
     require_approvers(&governance, &["amy"]).await;
 
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     assert_step_up(st, &b, "window");
     assert_eq!(b["op"], "gate.approve");
     assert!(
@@ -1135,7 +1147,14 @@ async fn approving_a_gate_of_an_environment_with_approvers_needs_a_step_up() {
     );
 
     h.open_window(&s, &mut soft).await;
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(b["released"], true, "{b}");
     assert_eq!(approvals(&h, &run).await, strings(&["amy"]));
@@ -1165,7 +1184,14 @@ async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
             "{b}"
         );
     };
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     refused(st, &b);
     assert!(approvals(&h, &run).await.is_empty());
     assert!(
@@ -1174,7 +1200,14 @@ async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
     );
     // Nor once a window is open.
     h.open_window(&s, &mut soft).await;
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     refused(st, &b);
     assert!(approvals(&h, &run).await.is_empty());
 
@@ -1187,6 +1220,7 @@ async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
         &StepId("approve".into()),
         "amy",
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1196,7 +1230,14 @@ async fn a_non_approver_is_refused_before_a_step_up_and_not_counted() {
     let mut carols = passkey();
     h.enroll(&carol, &mut carols, "Laptop").await;
     h.open_window(&carol, &mut carols).await;
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &carol).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &carol,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(b["released"], false, "{b}");
     assert_eq!(b["approvals"], json!(["carol"]), "{b}");
@@ -1213,7 +1254,14 @@ async fn a_plain_gate_takes_a_non_approvers_approval() {
     require_approvers(&governance, &["carol"]).await;
     for pipeline in ["qa", "plain"] {
         let run = at_gate(&h, &governance, pipeline).await;
-        let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+        let (st, b) = h
+            .cookie(
+                "POST",
+                &approve_uri(&run),
+                Some(approve_body(&h, &run).await),
+                &s,
+            )
+            .await;
         assert_eq!(st, StatusCode::ACCEPTED, "{pipeline}: {b}");
         assert_eq!(b["released"], true, "{pipeline}: {b}");
     }
@@ -1229,12 +1277,26 @@ async fn approving_a_gate_without_approvers_or_environment_is_exempt() {
     let s = h.browser_session(owner("amy")).await;
 
     let deploy = at_gate(&h, &governance, "deploy").await;
-    let (st, b) = h.cookie("POST", &approve_uri(&deploy), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&deploy),
+            Some(approve_body(&h, &deploy).await),
+            &s,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(gate_status(&h, &deploy).await, StepStatus::Succeeded);
 
     let plain = at_gate(&h, &governance, "plain").await;
-    let (st, b) = h.cookie("POST", &approve_uri(&plain), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&plain),
+            Some(approve_body(&h, &plain).await),
+            &s,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(gate_status(&h, &plain).await, StepStatus::Succeeded);
 
@@ -1252,7 +1314,14 @@ async fn approving_a_plain_gate_in_a_governed_run_is_exempt() {
     require_approvers(&governance, &["carol"]).await;
     let run = at_gate(&h, &governance, "qa").await;
 
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{b}");
     assert_eq!(b["released"], true, "{b}");
     assert_eq!(gate_status(&h, &run).await, StepStatus::Succeeded);
@@ -1270,12 +1339,26 @@ async fn approving_a_gate_of_a_deleted_environment_needs_a_step_up() {
     let run = at_gate(&h, &governance, "deploy").await;
     governance.remove_environment("acme", "prod");
 
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     assert_step_up(st, &b, "window");
     assert!(approvals(&h, &run).await.is_empty());
 
     h.open_window(&s, &mut soft).await;
-    let (st, b) = h.cookie("POST", &approve_uri(&run), None, &s).await;
+    let (st, b) = h
+        .cookie(
+            "POST",
+            &approve_uri(&run),
+            Some(approve_body(&h, &run).await),
+            &s,
+        )
+        .await;
     assert_eq!(st, StatusCode::CONFLICT, "{b}");
     assert_eq!(approvals(&h, &run).await, strings(&["amy"]));
     assert_ne!(gate_status(&h, &run).await, StepStatus::Succeeded);
@@ -1296,7 +1379,9 @@ async fn exempt_operations_never_need_a_step_up() {
         .cookie(
             "POST",
             &format!("/v1/runs/{}/gates/approve/reject", rejected.0),
-            Some(json!({ "reason": "not today" })),
+            Some(
+                crate::common::reject_body(h.db.as_ref(), &rejected, "approve", "not today").await,
+            ),
             &s,
         )
         .await;

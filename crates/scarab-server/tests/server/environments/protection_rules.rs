@@ -596,12 +596,8 @@ async fn deploy_gate_releases_only_when_admitted() {
         git_ref: "refs/heads/main".into(),
         locked_out: false,
     };
-    let approve = |id: &str| {
-        json_req(
-            "POST",
-            &format!("/v1/runs/{id}/gates/gate/approve"),
-            serde_json::json!({}),
-        )
+    let approve = |id: &str, body: serde_json::Value| {
+        json_req("POST", &format!("/v1/runs/{id}/gates/gate/approve"), body)
     };
 
     // --- Case 1: approver requirement NOT met by the anonymous approver ---
@@ -620,7 +616,10 @@ async fn deploy_gate_releases_only_when_admitted() {
 
     let resp = app
         .clone()
-        .oneshot(approve("deploy-blocked"))
+        .oneshot(approve(
+            "deploy-blocked",
+            crate::common::approve_body(pg.as_ref(), &run1, "gate").await,
+        ))
         .await
         .unwrap();
     // Not an approver: refused, nothing recorded (flow audit B4).
@@ -644,7 +643,12 @@ async fn deploy_gate_releases_only_when_admitted() {
     drive_to_gate(&pg, &run2).await;
     pg.set_run_deploy_context(&run2, &ctx).await.unwrap();
 
-    let resp = app.clone().oneshot(approve("deploy-ok")).await.unwrap();
+    let body = crate::common::approve_body(pg.as_ref(), &run2, "gate").await;
+    let resp = app
+        .clone()
+        .oneshot(approve("deploy-ok", body))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     assert_eq!(
         pg.run_status(&run2).await.unwrap(),

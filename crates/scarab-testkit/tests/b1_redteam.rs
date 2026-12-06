@@ -179,7 +179,7 @@ async fn an_approval_given_before_an_upstream_rerun_does_not_carry_into_the_next
     assert_eq!(step_of(&db, "build").await.status, StepStatus::Succeeded);
     assert!(step_of(&db, "approve").await.attempts.is_empty());
 
-    record_gate_approval(&db, &clock, &run_id(), &g, "alice", None)
+    record_gate_approval(&db, &clock, &run_id(), &g, "alice", None, None)
         .await
         .unwrap();
 
@@ -232,7 +232,7 @@ async fn releasing_one_of_two_waiting_gates_keeps_the_run_suspended() {
     }
     assert_eq!(run_status(&db).await, RunStatus::Suspended);
 
-    release_gate(&db, &clock, &run_id(), &id("g1"))
+    release_gate(&db, &clock, &run_id(), &id("g1"), None)
         .await
         .unwrap();
     assert_eq!(step_of(&db, "g1").await.status, StepStatus::Succeeded);

@@ -705,11 +705,18 @@ async fn a_failed_rerun_writes_nothing_and_a_re_armed_fork_gate_leaves_no_old_ta
     assert_eq!(w.step("approve").await.status, Pending);
     assert!(w.live_services().is_empty(), "{:?}", w.live_services());
 
-    assert!(
-        reject_gate(&*w.db, &*w.clock, &run, &id("approve"), "amy", "no", None)
-            .await
-            .unwrap()
-    );
+    assert!(reject_gate(
+        &*w.db,
+        &*w.clock,
+        &run,
+        &id("approve"),
+        "amy",
+        "no",
+        None,
+        None
+    )
+    .await
+    .unwrap());
     w.tick_to_end().await;
     w.sched().reconcile_cancellations().await.unwrap();
     assert_eq!(w.status().await, RunStatus::Failed);

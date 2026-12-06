@@ -581,7 +581,8 @@ async fn deploy_suspended_at_gate(
     (app, db, run)
 }
 
-async fn approve(app: &axum::Router, run: &RunId) -> (StatusCode, String) {
+async fn approve(app: &axum::Router, db: &InMemoryDb, run: &RunId) -> (StatusCode, String) {
+    let body = crate::common::approve_body(db, run, "approve").await;
     let resp = app
         .clone()
         .oneshot(
@@ -589,7 +590,7 @@ async fn approve(app: &axum::Router, run: &RunId) -> (StatusCode, String) {
                 .method("POST")
                 .uri(format!("/v1/runs/{}/gates/approve/approve", run.0))
                 .header("content-type", "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(body.to_string()))
                 .unwrap(),
         )
         .await
@@ -635,7 +636,7 @@ async fn approve_gate_refuses_to_release_once_the_project_is_ineligible() {
         .await
         .unwrap();
 
-    let (status, body) = approve(&app, &run).await;
+    let (status, body) = approve(&app, &db, &run).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(
         body.contains("must make `web` eligible for `prod`"),
@@ -654,7 +655,7 @@ async fn approve_gate_refuses_to_release_once_the_environment_is_gone() {
     let (app, db, run) = deploy_suspended_at_gate(governance.clone()).await;
     governance.remove_environment("acme", "prod");
 
-    let (status, body) = approve(&app, &run).await;
+    let (status, body) = approve(&app, &db, &run).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("does not exist in org `acme`"), "{body}");
     assert_ne!(gate_status(&db, &run).await, StepStatus::Succeeded);
@@ -740,7 +741,7 @@ async fn external_gate_release_is_held_once_the_project_is_ineligible() {
 async fn approve_gate_releases_while_the_project_stays_eligible() {
     let governance = Arc::new(prod_for_everyone());
     let (app, db, run) = deploy_suspended_at_gate(governance).await;
-    let (status, body) = approve(&app, &run).await;
+    let (status, body) = approve(&app, &db, &run).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(gate_status(&db, &run).await, StepStatus::Succeeded);
 }

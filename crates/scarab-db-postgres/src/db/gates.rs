@@ -165,6 +165,40 @@ impl GateStore for PostgresDb {
         }))
     }
 
+    async fn append_on_open_wait(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        event: &EventKind,
+    ) -> Result<bool, DbError> {
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        // The step row first, as every gate-wait write takes it, then the
+        // wait's own row: a re-arm that closes the wait waits for this
+        // transaction, so its boundary lands after the event.
+        if !lock_pending_step(&mut tx, run, step).await? {
+            return Ok(false);
+        }
+        let open = sqlx::query(&format!(
+            "SELECT 1 FROM attempts
+             WHERE run_id = $1 AND step_id = $2 AND attempt_id = $3 AND {ATTEMPT_IS_RUNNING}
+             FOR UPDATE"
+        ))
+        .bind(&run.0)
+        .bind(&step.0)
+        .bind(&attempt.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .is_some();
+        if !open {
+            return Ok(false);
+        }
+        insert_event(&mut *tx, event).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
     async fn pending_plugin_gates(
         &self,
         org: &str,

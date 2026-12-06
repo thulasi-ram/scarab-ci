@@ -232,7 +232,7 @@ async fn a_legacy_gate_with_no_attempt_still_releases() {
     // Released with no scheduler tick in between.
     let direct = RunId("run-legacy-direct".into());
     seed_legacy_suspended_run(&db, &direct).await;
-    release_gate(&db, &clock, &direct, &id("gate"))
+    release_gate(&db, &clock, &direct, &id("gate"), None)
         .await
         .unwrap();
     assert_eq!(status(&db, &direct).await, RunStatus::Running, "resumed");
@@ -263,7 +263,7 @@ async fn a_legacy_gate_with_no_attempt_still_releases() {
     assert_eq!(gate.attempts[0].started_at, Timestamp(2_000));
     assert_eq!(gate.attempts[0].outcome, AttemptOutcome::Running);
 
-    release_gate(&db, &clock, &adopted, &id("gate"))
+    release_gate(&db, &clock, &adopted, &id("gate"), None)
         .await
         .unwrap();
     let gate = step_of(&db, &adopted, "gate").await;

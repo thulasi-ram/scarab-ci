@@ -450,7 +450,7 @@ async fn launch_in_flight_at_a_cancel(w: World, blip: bool) {
     assert_eq!(w.step("ra", "c_bump").await.status, StepStatus::Pending);
     // The gate is released; admission claims c_bump (Running, a1,
     // LAUNCH_STEP pending, no handle yet) — its launch not yet drained.
-    release_gate(&*w.db, &w.clock, &rid("ra"), &id("hold"))
+    release_gate(&*w.db, &w.clock, &rid("ra"), &id("hold"), None)
         .await
         .unwrap();
     {

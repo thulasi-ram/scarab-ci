@@ -38,7 +38,9 @@ use crate::api::runs::gate_lists::{
     GateApprovalsDto, GateFailureDto, GateFailureOutcome, GateFailuresPage, GatePluginDto,
     GateRunDto, GateWaitDto, GateWaitsPage,
 };
-use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto, RejectGateRequest};
+use crate::api::runs::gates::{
+    ApproveGateRequest, ExternalGateVerdict, GateApprovalDto, RejectGateRequest,
+};
 use crate::api::runs::read::gate_view::{
     DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto,
 };
@@ -638,6 +640,7 @@ impl utoipa::Modify for StepUpResponses {
         WorkspaceEntryDto,
         WorkspaceListing,
         PutSecretRequest,
+        ApproveGateRequest,
         RejectGateRequest,
         ExternalGateVerdict,
         api::plugin::gates::PluginGateRelease,

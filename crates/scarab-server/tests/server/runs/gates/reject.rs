@@ -166,7 +166,7 @@ async fn rejecting_a_waiting_manual_gate_fails_it_with_the_reason_and_fails_the_
     let (status, body) = post(
         &app,
         &reject_uri("r-reject", "gate"),
-        Some(serde_json::json!({ "reason": "  not on a Friday  " })),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "  not on a Friday  " })),
         None,
     )
     .await;
@@ -209,7 +209,7 @@ async fn rejecting_a_waiting_manual_gate_fails_it_with_the_reason_and_fails_the_
     let (status, _) = post(
         &app,
         &reject_uri("r-reject", "gate"),
-        Some(serde_json::json!({ "reason": "again" })),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "again" })),
         None,
     )
     .await;
@@ -235,8 +235,13 @@ async fn a_reject_needs_a_reason_a_gate_and_a_reached_wait() {
     seed(&pg, &waiting, "manual", true).await;
     let uri = reject_uri("r-waiting", "gate");
     for bad in [
-        Some(serde_json::json!({ "reason": "   " })),
-        Some(serde_json::json!({ "reason": "x".repeat(1025) })),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "   " })),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "x".repeat(1025) })),
+        Some(serde_json::json!({ "attempt": "a1" })),
+        // The wait is named (flow audit 0.14.0 L10), and no other key is
+        // taken (L19).
+        Some(serde_json::json!({ "reason": "no" })),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "no", "force": true })),
         Some(serde_json::json!({})),
         None,
     ] {
@@ -250,7 +255,7 @@ async fn a_reject_needs_a_reason_a_gate_and_a_reached_wait() {
     );
     assert!(verdicts(&pg, &waiting).await.is_empty());
 
-    let reason = Some(serde_json::json!({ "reason": "no" }));
+    let reason = Some(serde_json::json!({ "attempt": "a1", "reason": "no" }));
     // A plain step is not a gate; an unknown step is a 404.
     let (status, _) = post(&app, &reject_uri("r-waiting", "a"), reason.clone(), None).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -289,9 +294,17 @@ async fn retrying_a_rejected_gate_opens_a_fresh_wait_with_no_approvals() {
     seed(&pg, &run, "manual", true).await;
 
     // An approval of the first wait (recorded, not enough to release) ...
-    record_gate_approval(pg.as_ref(), &FakeClock::new(1_500), &run, &g, "alice", None)
-        .await
-        .unwrap();
+    record_gate_approval(
+        pg.as_ref(),
+        &FakeClock::new(1_500),
+        &run,
+        &g,
+        "alice",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         gate_approvers(&pg.events(&run).await.unwrap(), &g),
         vec!["alice".to_string()]
@@ -300,7 +313,7 @@ async fn retrying_a_rejected_gate_opens_a_fresh_wait_with_no_approvals() {
     let (status, _) = post(
         &app,
         &reject_uri("r-retry", "gate"),
-        Some(serde_json::json!({ "reason": "wrong build" })),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "wrong build" })),
         None,
     )
     .await;
@@ -321,6 +334,77 @@ async fn retrying_a_rejected_gate_opens_a_fresh_wait_with_no_approvals() {
     assert!(
         gate_approvers(&pg.events(&run).await.unwrap(), &g).is_empty(),
         "alice's approval of the rejected wait does not carry into a2"
+    );
+
+    tdb.cleanup().await;
+}
+
+/// A decision names the wait it is about (flow audit 0.14.0 L10, old C9):
+/// once a retry opened a2, a reject or an approval of a1 is a 409 and moves
+/// nothing; an approval of a2 releases the gate.
+/// Kills: a stale page's click deciding the wait a retry opened since.
+#[tokio::test]
+async fn a_decision_about_a_closed_wait_does_not_move_the_open_one() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let app = app(pg.clone());
+    let run = RunId("r-stale".into());
+    seed(&pg, &run, "manual", true).await;
+    let (status, _) = post(
+        &app,
+        &reject_uri("r-stale", "gate"),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "wrong build" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    drive(&pg, &run).await;
+    let (status, body) = post(&app, "/v1/runs/r-stale/steps/gate/retry", None, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    drive(&pg, &run).await;
+    assert_eq!(
+        step_of(&pg, &run, "gate").await.attempts[1].id,
+        AttemptId("a2".into())
+    );
+
+    let approve = "/v1/runs/r-stale/gates/gate/approve";
+    let (status, body) = post(
+        &app,
+        &reject_uri("r-stale", "gate"),
+        Some(serde_json::json!({ "attempt": "a1", "reason": "again" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("no longer waiting on `a1`"), "{body}");
+    let (status, body) = post(
+        &app,
+        approve,
+        Some(serde_json::json!({ "attempt": "a1" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let gate = step_of(&pg, &run, "gate").await;
+    assert_eq!(gate.status, StepStatus::Pending);
+    assert_eq!(gate.attempts[1].outcome, AttemptOutcome::Running);
+    assert!(gate_approvers(&pg.events(&run).await.unwrap(), &StepId("gate".into())).is_empty());
+
+    let (status, body) = post(
+        &app,
+        approve,
+        Some(serde_json::json!({ "attempt": "a2" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        step_of(&pg, &run, "gate").await.status,
+        StepStatus::Succeeded
     );
 
     tdb.cleanup().await;

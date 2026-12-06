@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use scarab_engine::{
-    EventKind, EventPayload, RerunError, RunId, StepId, StepStatus, Timestamp, EVENT_VERSION,
+    AttemptId, EventKind, EventPayload, RunId, StepId, StepStatus, Timestamp, EVENT_VERSION,
 };
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
@@ -38,9 +38,24 @@ pub struct GateApprovalDto {
     pub releases_at: Option<i64>,
 }
 
-/// `POST /v1/runs/{id}/gates/{step}/reject` body: why the gate is failed.
+/// `POST /v1/runs/{id}/gates/{step}/approve` body: the wait the approval
+/// is of.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveGateRequest {
+    /// The gate's open wait: the id of its latest Attempt while that
+    /// Attempt runs (`attempt_list` on the Run's step). The approval counts
+    /// for that wait only; any other wait is a 409.
+    pub attempt: String,
+}
+
+/// `POST /v1/runs/{id}/gates/{step}/reject` body: the wait being failed,
+/// and why.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RejectGateRequest {
+    /// The gate's open wait, as for an approval. Any other wait is a 409.
+    pub attempt: String,
     /// The human reason, journalled on the gate's verdict and its Attempt.
     /// Required: 1 to 1024 bytes once trimmed.
     pub reason: String,
@@ -48,6 +63,12 @@ pub struct RejectGateRequest {
 
 /// Approve a `manual` gate. The authenticated principal's
 /// approval is recorded on the event log (append-only, idempotent).
+///
+/// The body names the wait the approval is of (`attempt`). The step must be
+/// a waiting `manual` gate (404 no such step, 409 otherwise) and the wait
+/// its open one (409 when a Rerun or a retry closed it): both are checked
+/// before a step-up is asked, and the approval and the release are fenced
+/// on that wait, so a decision about one wait never moves the next.
 ///
 /// An **Environment approval gate** (a Step after it uses the
 /// Run's Environment's authority) releases only once the accumulated
@@ -71,11 +92,13 @@ pub struct RejectGateRequest {
         ("id" = String, Path, description = "run id"),
         ("step" = String, Path, description = "the gate step's key (preferred) or its authored step id, percent-encoded")
     ),
+    request_body = ApproveGateRequest,
     responses(
         (status = 202, body = GateApprovalDto, description = "approval recorded: the gate released, or it waits for more approvals or for its wait timer"),
+        (status = 400, description = "a body without `attempt`, or with another key"),
         (status = 403, description = "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)"),
-        (status = 404, description = "no such run or gate"),
-        (status = 409, description = "not an approvable gate (not a manual gate, not pending, or not reached yet), or the run's Environment no longer exists or no longer admits its project")
+        (status = 404, description = "no such run or step"),
+        (status = 409, description = "not an approvable gate (not a manual gate, not pending, or not reached yet), `attempt` is not the gate's open wait, or the run's Environment no longer exists or no longer admits its project")
     )
 )]
 pub(crate) async fn approve_gate(
@@ -83,6 +106,7 @@ pub(crate) async fn approve_gate(
     Extension(guard): Extension<crate::step_up::GuardCtx>,
     headers: HeaderMap,
     crate::state::step_path::RunStep { run: id, step }: crate::state::step_path::RunStep,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let run = RunId(id);
     let scope = run_scope(st.db.as_ref(), &run).await;
@@ -117,6 +141,19 @@ pub(crate) async fn approve_gate(
                     .into(),
             })
         }
+    };
+
+    // The step must take an approval, and the body name its open wait,
+    // before anything else is asked: a step-up for a step that does not
+    // exist, or for a wait a Rerun closed, would confirm nothing.
+    let steps = st.db.steps_of_run(&run).await.map_err(ApiError::Db)?;
+    let open = rerun_outcome(scarab_engine::approvable_gate_wait(&steps, &step))?;
+    let req: ApproveGateRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::BadRequest(format!("bad approve body: {e}")))?;
+    let wait = AttemptId(req.attempt);
+    // The wait timer counts from when the wait began.
+    let Some(wait_began) = open.filter(|a| a.id == wait).map(|a| a.started_at.0) else {
+        return Err(stale_wait(&step, &wait));
     };
 
     // 0. The governing Environment's effective rules for this Project
@@ -226,23 +263,6 @@ pub(crate) async fn approve_gate(
         None
     };
     let now = st.clock.now().await.0;
-    // The gate's current wait: its open Attempt. When it began is what the
-    // wait timer counts from (no open wait yet: count from now, which only
-    // waits longer).
-    let wait_began = st
-        .db
-        .steps_of_run(&run)
-        .await
-        .map_err(ApiError::Db)?
-        .into_iter()
-        .find(|s| s.step == step)
-        .and_then(|s| {
-            s.attempts
-                .last()
-                .filter(|a| a.outcome == scarab_engine::AttemptOutcome::Running)
-                .map(|a| a.started_at.0)
-        })
-        .unwrap_or(now);
     let release_rule = |approvals: &[String]| {
         rules.map(|(c, p)| {
             scarab_policy::environment_rules::gate_release(
@@ -310,38 +330,22 @@ pub(crate) async fn approve_gate(
         }
     }
 
-    // 2. Record this principal's approval — append-only, no resume, idempotent
-    //    per (step, subject).
-    match scarab_engine::record_gate_approval(
-        st.db.as_ref(),
-        st.clock.as_ref(),
-        &run,
-        &step,
-        &principal.subject,
-        caller.delegation_trail(),
-    )
-    .await
-    {
-        Ok(()) => {}
-        Err(RerunError::StepNotFound(_)) => return Err(ApiError::NotFound),
-        // The step exists but can't take an approval right now — not a manual
-        // gate, or a gate that is no longer awaiting approval (skipped/terminal/
-        // already released). 409, and NO phantom `GateApproved` was appended.
-        Err(
-            e @ (RerunError::DependencyNotSatisfied { .. }
-            | RerunError::NotFailed { .. }
-            | RerunError::NotAManualGate(_)
-            | RerunError::GateNotPending { .. }
-            | RerunError::GateNotReached { .. }
-            | RerunError::NotARejectableGate(_)
-            | RerunError::CreationUnfinished
-            | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }
-            | RerunError::Contended),
-        ) => return Err(ApiError::Conflict(e.to_string())),
-        Err(RerunError::Db(e)) => return Err(ApiError::Db(e)),
-    }
+    // 2. Record this principal's approval of the wait — append-only, no
+    //    resume, idempotent per (step, subject). A gate that stopped taking
+    //    approvals since the check above, or whose wait closed, is a 409,
+    //    and NO phantom `GateApproved` is appended.
+    rerun_outcome(
+        scarab_engine::record_gate_approval(
+            st.db.as_ref(),
+            st.clock.as_ref(),
+            &run,
+            &step,
+            &principal.subject,
+            caller.delegation_trail(),
+            Some(&wait),
+        )
+        .await,
+    )?;
 
     // If the gate is already released, this is a late/duplicate approval — the
     // deploy already happened; nothing more to do (avoids double history).
@@ -424,25 +428,35 @@ pub(crate) async fn approve_gate(
             )),
             None => None,
         };
+        // Fenced on the wait, like the approval: a record appended after a
+        // Rerun closed the wait would let the next wait release on the
+        // timer with none of its own approvals.
         if recorded
             .as_ref()
             .map(|(approvers, required, release_at)| (approvers, *required, *release_at))
             != Some((&met.approvers, met.required, met.release_at))
-        {
-            st.db
-                .append_event(&EventKind {
-                    version: EVENT_VERSION,
-                    run: run.clone(),
-                    kind: EventPayload::EnvironmentApprovalMet {
-                        step: step.clone(),
-                        approvers: met.approvers,
-                        required: met.required,
-                        release_at: met.release_at,
+            && !st
+                .db
+                .append_on_open_wait(
+                    &run,
+                    &step,
+                    &wait,
+                    &EventKind {
+                        version: EVENT_VERSION,
+                        run: run.clone(),
+                        kind: EventPayload::EnvironmentApprovalMet {
+                            step: step.clone(),
+                            approvers: met.approvers,
+                            required: met.required,
+                            release_at: met.release_at,
+                        },
+                        at: Timestamp(now),
                     },
-                    at: Timestamp(now),
-                })
+                )
                 .await
-                .map_err(ApiError::Db)?;
+                .map_err(ApiError::Db)?
+        {
+            return Err(stale_wait(&step, &wait));
         }
         if release.result.outcome != scarab_policy::decision::PolicyOutcome::Passed {
             // The scheduler releases the gate when the timer runs out.
@@ -458,25 +472,11 @@ pub(crate) async fn approve_gate(
         }
     }
 
-    // 5. Finalize the gate and resume the run (exactly-once).
-    match scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), &run, &step).await {
-        Ok(()) => {}
-        Err(RerunError::StepNotFound(_)) => return Err(ApiError::NotFound),
-        Err(
-            e @ (RerunError::DependencyNotSatisfied { .. }
-            | RerunError::NotFailed { .. }
-            | RerunError::NotAManualGate(_)
-            | RerunError::GateNotPending { .. }
-            | RerunError::GateNotReached { .. }
-            | RerunError::NotARejectableGate(_)
-            | RerunError::CreationUnfinished
-            | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }
-            | RerunError::Contended),
-        ) => return Err(ApiError::Conflict(e.to_string())),
-        Err(RerunError::Db(e)) => return Err(ApiError::Db(e)),
-    }
+    // 5. Finalize the gate's wait and resume the run (exactly-once).
+    rerun_outcome(
+        scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), &run, &step, Some(&wait))
+            .await,
+    )?;
 
     // Derive `released` from the real post-release state rather than assuming:
     // `release_gate` swallows a non-Pending CAS as an exactly-once no-op, so a
@@ -494,19 +494,30 @@ pub(crate) async fn approve_gate(
         StatusCode::ACCEPTED,
         Json(GateApprovalDto {
             released,
-            approvals: Some(
-                approvers
-                    .into_iter()
-                    .filter(|a| rule.counts_approval_of(a))
-                    .collect(),
-            ),
+            approvals: Some(counted_handles(&st, &rule, &approvers).await),
             releases_at: None,
         }),
     )
         .into_response())
 }
 
-/// Reject a waiting gate: fail it with a reason.
+/// The refusal of a decision about wait `wait` of gate `step`, which is no
+/// longer the gate's open wait: 409.
+fn stale_wait(step: &StepId, wait: &AttemptId) -> ApiError {
+    ApiError::Conflict(
+        scarab_engine::RerunError::StaleWait {
+            step: step.clone(),
+            wait: wait.clone(),
+        }
+        .to_string(),
+    )
+}
+
+/// Reject a waiting gate: fail its open wait with a reason.
+///
+/// The body names the wait (`attempt`) and the reason; a wait that is no
+/// longer open (a Rerun or a retry closed it) is a 409, and the fail is
+/// fenced on that wait.
 ///
 /// For any gate — `manual`, `timer` or `external` — that is pending and
 /// reached (every step it needs has succeeded or is an allowed failure; slice
@@ -529,9 +540,9 @@ pub(crate) async fn approve_gate(
     request_body = RejectGateRequest,
     responses(
         (status = 202, description = "this call rejected the gate: `{\"rejected\": true}`"),
-        (status = 400, description = "missing, empty or over-long reason"),
+        (status = 400, description = "a body without `attempt` or `reason`, with another key, or a missing, empty or over-long reason"),
         (status = 404, description = "no such run or step"),
-        (status = 409, description = "not a rejectable gate, not pending, or not reached yet")
+        (status = 409, description = "not a rejectable gate, not pending, not reached yet, or `attempt` is not the gate's open wait")
     )
 )]
 pub(crate) async fn reject_gate(
@@ -555,6 +566,7 @@ pub(crate) async fn reject_gate(
             &caller.principal.subject,
             reason,
             caller.delegation_trail(),
+            Some(&AttemptId(req.attempt)),
         )
         .await,
     )?;
@@ -567,7 +579,7 @@ pub(crate) async fn reject_gate(
 
 /// Map a [`scarab_engine::reject_gate`] outcome: `Ok(false)` (a racing
 /// resolver got there first) is a 409 like any other not-pending gate.
-fn gate_reject_outcome(res: Result<bool, RerunError>) -> Result<(), ApiError> {
+fn gate_reject_outcome(res: Result<bool, scarab_engine::RerunError>) -> Result<(), ApiError> {
     match rerun_outcome(res)? {
         true => Ok(()),
         false => Err(ApiError::Conflict(
@@ -596,10 +608,13 @@ pub struct ExternalGateVerdict {
 
 /// Release an **external** gate by presenting its token — the path an
 /// outside system (a deploy webhook, a change-management tool) uses instead of an
-/// interactive approval. The token is `HMAC-SHA256(secret, "{run}:{step}")`
-/// (`sha256=<hex>`), verified in constant time; no per-gate storage. The endpoint
-/// is 404 when no token secret is configured, and only releases gates of kind
-/// `external` (manual gates stay approval-only). In a Deploy Run, the gate is
+/// interactive approval. The token, in `x-scarab-gate-token`, is
+/// `sha256=<hex of HMAC-SHA256(SCARAB_GATE_TOKEN_SECRET, "{run}:{step}")>`,
+/// where `{step}` is the gate's authored step id even when the path names
+/// it by its key; verified in constant time, before the step is looked up;
+/// no per-gate storage. The endpoint is 404 when no token secret is
+/// configured, and only releases gates of kind `external` (manual gates
+/// stay approval-only). In a Deploy Run, the gate is
 /// held (409) when the run's Environment no longer exists or no longer admits
 /// its Project — the same check `approve_gate` makes. The token
 /// proves who is releasing, not that the deploy is still allowed.
@@ -609,7 +624,8 @@ pub struct ExternalGateVerdict {
 /// external:{step}`). A fail is never held — it only stops the deploy — so it
 /// skips the Environment check. No body, or `"passed": true`, is a release.
 /// A body without `passed`, or with a key other than `passed` and `reason`,
-/// is 400 and changes nothing.
+/// is 400 and changes nothing, as is an empty body sent as
+/// `application/json` (a fail verdict a proxy dropped must not release).
 #[utoipa::path(
     post,
     path = "/v1/runs/{id}/gates/{step}/release",
@@ -620,8 +636,8 @@ pub struct ExternalGateVerdict {
     request_body(content = Option<ExternalGateVerdict>, description = "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`"),
     responses(
         (status = 202, description = "gate released (or, with a fail body, failed)"),
-        (status = 400, description = "malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason"),
-        (status = 401, description = "bad or missing token"),
+        (status = 400, description = "malformed body, a body without `passed` or with another key (the message names it), an empty body sent as `application/json`, or a fail without a 1..1024-byte reason"),
+        (status = 401, description = "bad or missing token (checked before the step is looked up)"),
         (status = 404, description = "no such external gate, or token release disabled"),
         (status = 409, description = "the gate is not pending or not reached yet, or (a release) the run's Environment no longer exists or no longer admits its project")
     )
@@ -645,6 +661,16 @@ pub(crate) async fn release_gate_external(
     let run = RunId(id);
     let step = StepId(step);
 
+    // Verify the token = HMAC(secret, "{run}:{authored step id}"),
+    // constant-time, before anything about the step is answered: without a
+    // valid token a caller learns nothing, not even whether the step is an
+    // external gate. The path may name the step by its key; the token signs
+    // its authored id either way.
+    let message = format!("{}:{}", run.0, step.0);
+    let token = headers.get(GATE_TOKEN_HEADER).and_then(|v| v.to_str().ok());
+    scarab_forge_github::verify_signature(secret, message.as_bytes(), token)
+        .map_err(|_| ApiError::Unauthorized)?;
+
     // Only external gates are token-releasable; manual/timer are not.
     let is_external = st
         .db
@@ -656,16 +682,20 @@ pub(crate) async fn release_gate_external(
         return Err(ApiError::NotFound);
     }
 
-    // Verify the token = HMAC(secret, "{run}:{step}"), constant-time.
-    let message = format!("{}:{}", run.0, step.0);
-    let token = headers.get(GATE_TOKEN_HEADER).and_then(|v| v.to_str().ok());
-    scarab_forge_github::verify_signature(secret, message.as_bytes(), token)
-        .map_err(|_| ApiError::Unauthorized)?;
-
     // A fail verdict (only read once the token verifies): reject with the
     // reason. Never held by the Environment — it only stops the deploy.
-    // No body is a release; a body must say `passed`.
-    let verdict: ExternalGateVerdict = if body.iter().all(u8::is_ascii_whitespace) {
+    // No body is a release; a body must say `passed`. A request that says
+    // it carries JSON and carries none is refused: a fail verdict whose
+    // body a proxy dropped must not release the gate.
+    let empty = body.iter().all(u8::is_ascii_whitespace);
+    if empty && declares_json(&headers) {
+        return Err(ApiError::BadRequest(
+            "the request says it carries JSON and has no body: send `{\"passed\": true}`, \
+             or no body and no JSON content type, to release the gate"
+                .into(),
+        ));
+    }
+    let verdict: ExternalGateVerdict = if empty {
         ExternalGateVerdict {
             passed: true,
             reason: None,
@@ -684,6 +714,7 @@ pub(crate) async fn release_gate_external(
                 &step,
                 &format!("external:{}", step.0),
                 reason,
+                None,
                 None,
             )
             .await,
@@ -710,24 +741,20 @@ pub(crate) async fn release_gate_external(
     // ADR-0076 §6: nor does one inlined from a yanked library version.
     release.step?;
 
-    match scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), &run, &step).await {
-        Ok(()) => Ok(StatusCode::ACCEPTED),
-        Err(RerunError::StepNotFound(_)) => Err(ApiError::NotFound),
-        Err(
-            e @ (RerunError::DependencyNotSatisfied { .. }
-            | RerunError::NotFailed { .. }
-            | RerunError::NotAManualGate(_)
-            | RerunError::GateNotPending { .. }
-            | RerunError::GateNotReached { .. }
-            | RerunError::NotARejectableGate(_)
-            | RerunError::CreationUnfinished
-            | RerunError::Replaced(_)
-            | RerunError::WhenExcluded(_)
-            | RerunError::ServicesTornDown { .. }
-            | RerunError::Contended),
-        ) => Err(ApiError::Conflict(e.to_string())),
-        Err(RerunError::Db(e)) => Err(ApiError::Db(e)),
-    }
+    rerun_outcome(
+        scarab_engine::release_gate(st.db.as_ref(), st.clock.as_ref(), &run, &step, None).await,
+    )?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Whether the request's `Content-Type` is JSON (`application/json`, any
+/// parameters, any case).
+fn declares_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
 }
 
 /// The distinct principals who have approved a `manual` gate `step` in its

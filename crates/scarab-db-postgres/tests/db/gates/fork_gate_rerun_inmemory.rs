@@ -516,7 +516,7 @@ async fn a_rerun_leaves_a_when_skipped_step_in_its_cascade_skipped() {
     }
     tick(&db, &clock, &exec, &run).await; // the gate's wait opens
     assert_eq!(statuses_below(&db, &run).await[1], Pending, "build waits");
-    release_gate(&db, &clock, &run, &id("approve"))
+    release_gate(&db, &clock, &run, &id("approve"), None)
         .await
         .unwrap();
     tick_to_end(&db, &clock, &exec, &run, 10).await;
@@ -891,13 +891,13 @@ async fn a_rerun_that_re_arms_the_gate_then_a_reject_stops_the_other_branch() {
         tick(&db, &clock, &exec, &run).await; // the gate's wait opens
         assert_eq!(attempts(&db, &run, "test").await, 0, "test waits");
         if approve {
-            release_gate(&db, &clock, &run, &id("approve"))
+            release_gate(&db, &clock, &run, &id("approve"), None)
                 .await
                 .unwrap();
             exec.script_outcome(ExecState::Succeeded);
             exec.script_outcome(ExecState::Succeeded);
         } else {
-            scarab_engine::reject_gate(&db, &clock, &run, &id("approve"), "bob", "no", None)
+            scarab_engine::reject_gate(&db, &clock, &run, &id("approve"), "bob", "no", None, None)
                 .await
                 .unwrap();
         }
@@ -1005,7 +1005,7 @@ async fn a_rerun_or_retry_of_a_failed_need_leaves_a_when_skipped_step_skipped() 
         }
         tick(&db, &clock, &exec, &run).await;
         if !retry {
-            release_gate(&db, &clock, &run, &id("approve"))
+            release_gate(&db, &clock, &run, &id("approve"), None)
                 .await
                 .unwrap();
         }
@@ -1106,7 +1106,7 @@ async fn a_pass_inside_a_rerun_never_skips_a_step_behind_the_re_armed_gate() {
     );
 
     tick(&db, &clock, &exec, &run).await;
-    release_gate(&*db, &*clock, &run, &id("approve"))
+    release_gate(&*db, &*clock, &run, &id("approve"), None)
         .await
         .unwrap();
     exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
@@ -1162,7 +1162,7 @@ async fn a_step_re_armed_behind_a_gate_skipped_as_unneeded_waits_for_it() {
     assert_eq!(after_pass[1..3], [Pending, Pending], "{after_pass:?}");
 
     tick(&db, &clock, &exec, &run).await;
-    release_gate(&*db, &*clock, &run, &id("approve"))
+    release_gate(&*db, &*clock, &run, &id("approve"), None)
         .await
         .unwrap();
     exec.mark_service_ready(&FakeExecutor::service_handle("run-1", 2, "db"));
@@ -1244,7 +1244,7 @@ async fn two_reruns_of_a_settled_run_racing_a_pass_never_skip_the_target() {
         [Pending, Pending, Pending, Succeeded],
         "the gate waits again and `test` waits for it"
     );
-    release_gate(&*db, &*clock, &run, &id("approve"))
+    release_gate(&*db, &*clock, &run, &id("approve"), None)
         .await
         .unwrap();
     for take in [2, 3] {
@@ -1359,7 +1359,7 @@ async fn a_rerun_that_names_a_gate_skipped_as_unneeded_never_skips_its_target() 
         [Pending, Pending, Pending, Pending],
         "the gate waits again and `test` waits for it"
     );
-    release_gate(&*db, &*clock, &run, &id("approve"))
+    release_gate(&*db, &*clock, &run, &id("approve"), None)
         .await
         .unwrap();
     for take in 1..=3 {
