@@ -127,7 +127,9 @@ impl ApproverStanding<'_> {
         {
             return Ok(true);
         }
-        let names = crate::base::people::principal_names(self.identities, approver).await;
+        let names = crate::base::people::principal_names(self.identities, approver)
+            .await
+            .map_err(|e| format!("identities: {e}"))?;
         if self.owners.iter().any(|o| names.iter().any(|n| n == o)) {
             return Ok(true);
         }
@@ -157,7 +159,9 @@ impl ApproverStanding<'_> {
         let Some(log) = self.security_events else {
             return Ok(false);
         };
-        let names = crate::base::people::principal_names(self.identities, approver).await;
+        let names = crate::base::people::principal_names(self.identities, approver)
+            .await
+            .map_err(|e| format!("identities: {e}"))?;
         let filter = SecurityEventFilter {
             org: Some(org.to_string()),
             subject: Some(approver.to_string()),
@@ -176,5 +180,60 @@ impl ApproverStanding<'_> {
         Ok(events
             .iter()
             .any(|e| e.target.as_deref() == Some(environment)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scarab_identity::{Placeholder, ProviderIdentity};
+
+    /// Pre-release verification 0.14.0 F5: carol holds Write only through
+    /// an owners entry naming her handle, and the identity store cannot be
+    /// read. Whether she holds Write, and whether she left the org, are
+    /// errors, not a verdict: the approve route answers 503 and the timer
+    /// release tries again at its next tick.
+    /// Kills: a store error read as "no names", which fails the gate for
+    /// good (no Write) or hides a kept leaver's event (counts her).
+    #[tokio::test]
+    async fn an_identity_store_error_is_an_error_not_a_verdict() {
+        let store = scarab_testkit::InMemoryIdentities::new();
+        let carol = store
+            .sign_in(
+                &ProviderIdentity {
+                    provider: "github".into(),
+                    external_id: "3".into(),
+                    handle: "carol".into(),
+                    email: None,
+                    email_verified: false,
+                    display_name: None,
+                },
+                "github:carol",
+                Placeholder::Never,
+                0,
+            )
+            .await
+            .unwrap();
+        let log = scarab_testkit::InMemorySecurityEvents::new();
+        let owners = vec!["github:carol".to_string()];
+        let standing = ApproverStanding {
+            rbac: None,
+            identities: Some(&store),
+            owners: &owners,
+            security_events: Some(&log),
+        };
+        assert_eq!(
+            standing.holds_write("acme", "web", &carol.id).await,
+            Ok(true)
+        );
+        store.fail_reads(true);
+        assert!(standing
+            .holds_write("acme", "web", &carol.id)
+            .await
+            .is_err());
+        assert!(standing
+            .left_org_after("acme", "prod", &carol.id, 0)
+            .await
+            .is_err());
     }
 }

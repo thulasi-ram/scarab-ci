@@ -176,10 +176,15 @@ pub(crate) async fn token_owner_roles<S: AuthState + ?Sized>(
 ) -> Vec<scarab_identity::Role> {
     let st = st.auth_ports();
     // An owners entry naming an id since merged into this Principal still
-    // means them (ADR-0069 §6). A store failure only ever costs authority.
-    // An entry is typed as a handle and may be an id (ADR-0080 §4), so both
-    // of each name count.
-    let names = crate::base::people::principal_names(st.identities, subject).await;
+    // means them (ADR-0069 §6). A store failure leaves only the subject's
+    // id, which only ever costs authority. An entry is typed as a handle and
+    // may be an id (ADR-0080 §4), so both of each name count.
+    let names = crate::base::people::principal_names(st.identities, subject)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(subject, error = %e, "could not read the Principal's names; only its id is matched against the owners entries");
+            vec![subject.to_string()]
+        });
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     // The owners list is install-wide (ADR-0069), so any provider's view of it
     // answers; `max` keeps this correct should they ever differ.

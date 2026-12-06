@@ -220,6 +220,9 @@ impl scarab_identity::ApiTokenStore for InMemoryApiTokens {
 #[derive(Default)]
 pub struct InMemoryIdentities {
     inner: Mutex<IdentitiesState>,
+    /// While set, reading a Principal or its aliases fails, as a store that
+    /// cannot be reached does.
+    reads_fail: std::sync::atomic::AtomicBool,
 }
 
 /// The Principals and the identities pinned to them. Every change goes
@@ -617,6 +620,23 @@ impl InMemoryIdentities {
     pub fn seed_placeholder(&self, handle: &str) -> String {
         self.state().seed_placeholder(handle)
     }
+
+    /// Make [`principal`](scarab_identity::IdentityStore::principal) and
+    /// [`aliases_of`](scarab_identity::IdentityStore::aliases_of) fail
+    /// while `fail` holds.
+    pub fn fail_reads(&self, fail: bool) {
+        self.reads_fail
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn read_failure(&self) -> Result<(), IdentityError> {
+        if self.reads_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(IdentityError::Issuance(
+                "the identity store is unavailable".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -675,6 +695,7 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         &self,
         id: &str,
     ) -> Result<Vec<scarab_identity::PrincipalRecord>, IdentityError> {
+        self.read_failure()?;
         Ok(self.state().aliases_of(id))
     }
 
@@ -682,6 +703,7 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
         &self,
         id: &str,
     ) -> Result<Option<scarab_identity::PrincipalRecord>, IdentityError> {
+        self.read_failure()?;
         Ok(self.state().principal(id))
     }
 
