@@ -135,11 +135,14 @@ release.yml uses that version's section as the GitHub Release text. See
   roll back, run `rollback/0129_revert.sql`. `PUT /v1/orgs/{org}/bindings` for a project that is no
   enabled repository answers 409. A second spelling of an enabled repository is refused when it is
   bound, declared in the config or found by a re-sync, within one org. Two spellings bound before
-  the upgrade do not stop the start; the start lists them, and you remove the stale one (disable it,
-  or take it out of the config). During a rolling upgrade, an older server's write of a second
-  spelling of a Project that already has a row (overlays and grants, secrets, role bindings, library
-  trust) fails on the new unique index: a binding `PUT` or `DELETE` answers 400 and a forge import
-  of that scope fails whole. Finish the rollout before you edit these.
+  the upgrade do not stop the start; the start lists them on every connection, and you remove the
+  spelling the forge no longer names: on a connection added in Settings, disable it; on one declared
+  in `scarab.connections`, take it out of `repos:` and delete its `forge_repos` row (see "Two
+  spellings of one repository" on the Deploy with Helm page). During a rolling upgrade, an older
+  server's write of a second spelling of a Project that already has a row (overlays and grants,
+  secrets, role bindings, library trust) fails on the new unique index: a binding `PUT` or `DELETE`
+  answers 400 and a forge import of that scope fails whole. Finish the rollout before you edit
+  these.
 - **A library trust names its source ignoring case in the host, owner and repository**, as a
   Policy's source pattern does; the file path keeps its case. A trust stored in another case of
   its owner or repository starts to apply at the upgrade. Where two spellings of a source held the
@@ -215,6 +218,14 @@ release.yml uses that version's section as the GitHub Release text. See
   them. A repository enabled before 0.14.0 takes deliveries as before until its id is read.
   Migration 0131 adds the id and a trigger that clears it, and the recorded hook, when any server
   version moves the binding to another connection; to roll back, run `rollback/0131_revert.sql`.
+- **A repository deleted on the forge and created again under an enabled name fires no cron slot
+  and takes no manual run.** Each due slot is recorded as a refused run that names both forge ids,
+  and a dispatch answers 409; Scarab reads none of the new repository's files.
+- **A Forgejo connection's account id is read by the org's name only when an admin names the
+  account** (create, or assign to an Org), **or when the account owns a repository enabled through
+  the connection whose recorded forge id the forge confirms.** Before, the first re-sync or sign-in
+  kept whatever account held the name, so an org renamed with its old name taken by another org
+  had its members offboarded at their next sign-in.
 - **Webhook delivery ids that contain `:` are refused**, so a holder of the shared Forgejo secret
   cannot write ids in a connection's key space.
 - **A misspelt key no longer releases an external gate.** `{"pass": false}` released it.
@@ -349,7 +360,10 @@ release.yml uses that version's section as the GitHub Release text. See
   back.
 - **Enabling a repository moved off another Forgejo connection replaces its old hook.** The 410
   answer and the start's warnings no longer advise a re-sync, which does not register webhooks.
-- **A Forgejo connection assigned to another org drops the old org's account id and login.**
+- **A Forgejo connection assigned to another org drops the old org's account id and login.** A
+  connection declared in `scarab.connections` whose `base_url` moves to another Forgejo forgets
+  each repository's forge id and hook, and its account id and login, so the start registers new
+  hooks and reads the new ids.
 - **"New run with these inputs" opens the run's pipeline file**, also when its `name:` differs
   from the file name.
 - **`deploy.yaml` and `deploy.yml` side by side are two pipelines.** A bare name that matches both

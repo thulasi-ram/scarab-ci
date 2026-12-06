@@ -14427,7 +14427,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the repository is unreachable (its forge connection no longer covers it), or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`. No run is created */
+            /** @description the repository is unreachable (its forge connection no longer covers it) or was deleted and created again on the forge, or `ref` no longer points at `sha`, the commit the form was read at: then the body is JSON `{code: "dispatch_ref_moved", message}`. No run is created */
             409: {
                 headers: {
                     [name: string]: unknown;
