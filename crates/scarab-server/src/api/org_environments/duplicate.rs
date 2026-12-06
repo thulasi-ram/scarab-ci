@@ -13,6 +13,7 @@ use scarab_project::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::api::org_environments::governance::project_or_typed;
 use crate::auth::authorize_scoped;
 use crate::base::error::ApiError;
 use crate::base::orgs::rbac_scope;
@@ -137,14 +138,22 @@ fn environment_scope(org: &str, project: Option<&str>, env: &str) -> scarab_secr
 /// The keys of every secret of `env`: the org's own, then each Project's
 /// with the Project's name, by Project. Keys are sorted, and a Project is
 /// listed only when it holds one.
+///
+/// A Project is named as the org's repository is spelled: the store lists
+/// values kept under several spellings of one name once, under the
+/// spelling first in byte order, which this replaces. A repository that is
+/// no Project of the org keeps that stored spelling. A secret store that
+/// cannot list its scopes answers `unreadable` of its error.
 pub(super) async fn environment_secret_keys(
+    st: &GovernState,
     secrets: &dyn scarab_secrets::SecretProvider,
     org: &str,
     env: &str,
-) -> Result<(Vec<String>, Vec<(String, Vec<String>)>), scarab_secrets::SecretError> {
+    unreadable: impl FnOnce(scarab_secrets::SecretError) -> ApiError,
+) -> Result<(Vec<String>, Vec<(String, Vec<String>)>), ApiError> {
     let mut org_keys = Vec::new();
     let mut projects = Vec::new();
-    for (scope, keys) in secrets.secret_scopes(org).await? {
+    for (scope, keys) in secrets.secret_scopes(org).await.map_err(unreadable)? {
         match scope {
             scarab_secrets::SecretScope::OrgEnvironment { environment, .. }
                 if environment == env =>
@@ -155,10 +164,13 @@ pub(super) async fn environment_secret_keys(
                 project,
                 environment,
                 ..
-            } if environment == env => projects.push((project, keys)),
+            } if environment == env => {
+                projects.push((project_or_typed(st, org, project).await?, keys))
+            }
             _ => {}
         }
     }
+    projects.sort();
     Ok((org_keys, projects))
 }
 
@@ -168,13 +180,13 @@ pub(super) async fn environment_secret_keys(
 /// values nobody set for it. Called under the name's claim, by a create and
 /// by a Duplicate.
 pub(super) async fn refuse_leftover_secrets(
+    st: &GovernState,
     secrets: &dyn scarab_secrets::SecretProvider,
     org: &str,
     name: &str,
 ) -> Result<(), ApiError> {
-    let (org_left, left) = environment_secret_keys(secrets, org, name)
-        .await
-        .map_err(crate::base::orgs::secret_err)?;
+    let (org_left, left) =
+        environment_secret_keys(st, secrets, org, name, crate::base::orgs::secret_err).await?;
     if !left.is_empty() {
         let projects: Vec<String> = left.into_iter().map(|(project, _)| project).collect();
         return Err(ApiError::Conflict(format!(
@@ -196,13 +208,13 @@ pub(super) async fn refuse_leftover_secrets(
 /// Every secret of `env`, value included: the org's own (`None`) first,
 /// then each Project's, by key.
 async fn environment_secrets(
+    st: &GovernState,
     secrets: &dyn scarab_secrets::SecretProvider,
     org: &str,
     env: &str,
 ) -> Result<Vec<(Option<String>, scarab_secrets::Secret)>, ApiError> {
-    let (org_keys, projects) = environment_secret_keys(secrets, org, env)
-        .await
-        .map_err(crate::base::orgs::secret_err)?;
+    let (org_keys, projects) =
+        environment_secret_keys(st, secrets, org, env, crate::base::orgs::secret_err).await?;
     let mut out = Vec::new();
     let held = std::iter::once((None, org_keys))
         .chain(projects.into_iter().map(|(p, keys)| (Some(p), keys)));
@@ -331,8 +343,8 @@ async fn duplicate_org_environment_holding(
     let projects = store.environment_projects(&org, &env).await?;
     let to_copy = match st.secrets.as_deref() {
         Some(secrets) => {
-            refuse_leftover_secrets(secrets, &org, &new_name).await?;
-            environment_secrets(secrets, &org, &env).await?
+            refuse_leftover_secrets(&st, secrets, &org, &new_name).await?;
+            environment_secrets(&st, secrets, &org, &env).await?
         }
         None => Vec::new(),
     };

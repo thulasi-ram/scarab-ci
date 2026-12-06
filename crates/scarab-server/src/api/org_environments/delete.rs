@@ -135,9 +135,8 @@ async fn environment_holdings(
                 "cannot check environment `{env}` for secrets, so it is not deleted: {e}"
             ))
         };
-        let (org_keys, projects) = environment_secret_keys(secrets, org, env)
-            .await
-            .map_err(cannot_check)?;
+        let (org_keys, projects) =
+            environment_secret_keys(st, secrets, org, env, cannot_check).await?;
         holdings.secrets = projects
             .into_iter()
             .map(|(project, keys)| EnvironmentProjectSecretKeysDto { project, keys })

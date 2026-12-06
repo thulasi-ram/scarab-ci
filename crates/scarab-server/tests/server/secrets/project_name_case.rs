@@ -429,6 +429,56 @@ async fn the_orphaned_list_names_the_repository_as_it_is_spelled() {
     );
 }
 
+/// An Environment's delete, refused while a Project holds secrets in it,
+/// and a new Environment refused while secrets of an earlier one of its
+/// name are left, both name the repository as the registry spells it.
+/// Kills: naming the stored spelling first in byte order (`WEB-API`).
+#[tokio::test]
+async fn the_environment_refusals_name_the_repository_as_it_is_spelled() {
+    let Some(s) = setup().await else {
+        return;
+    };
+    for (project, environment, key) in [
+        ("web-api", "prod", "TOKEN"),
+        ("WEB-API", "prod", "OTHER"),
+        ("WEB-API", "staging", "LEFT"),
+    ] {
+        s.secrets
+            .put(
+                &SecretScope::EnvironmentProject {
+                    org: "acme".into(),
+                    project: project.into(),
+                    environment: environment.into(),
+                },
+                Secret {
+                    key: key.into(),
+                    value: b"held".to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let (status, body) = send(&s.app, "DELETE", "/v1/orgs/acme/environments/prod", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body["secrets"],
+        serde_json::json!([{ "project": "Web-API", "keys": ["OTHER", "TOKEN"] }]),
+        "{body}"
+    );
+
+    let (status, body) = send(
+        &s.app,
+        "PUT",
+        "/v1/orgs/acme/environments/staging",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("(projects: Web-API)"), "{body}");
+}
+
 /// A request as `s` that confirms with `key` when the step-up guard asks.
 async fn stepped(
     h: &crate::step_up_harness::Harness,
