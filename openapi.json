@@ -16107,6 +16107,17 @@
               "null"
             ]
           },
+          "last_storage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginStorageDto",
+                "description": "With no storage set, the storage removed last: setting it again\nneeds no passkey, setting other storage asks for one. Absent while\nstorage is set, and when none was ever set (or it was removed by a\nserver before 0.14.0)."
+              }
+            ]
+          },
           "manifest": {
             "$ref": "#/components/schemas/PluginManifestDto"
           },
