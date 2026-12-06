@@ -1096,14 +1096,16 @@ fn a_library_when_reads_the_triggers_event() {
     let go = "interface: { inputs: [{ name: go, type: boolean, required: false, default: false }, { name: tag, type: string, required: false, default: x, validate: 'value.matches(\"^[0-9a-f]+$|^x$\")' }] }\nsteps:\n  - { id: s, image: busybox, env: [[SCARAB_TAG, \"${{ inputs.tag }}\"]], when: inputs.go }\n";
     let on_main = "has(event.branch) && event.branch == 'main'";
     for (lib, with) in [
-        (go.to_string(), format!("{{ go: \"${{{{ {on_main} }}}}\" }}")),
+        (
+            go.to_string(),
+            format!("{{ go: \"${{{{ {on_main} }}}}\" }}"),
+        ),
         (
             format!("steps:\n  - {{ id: s, image: busybox, when: \"{on_main}\" }}\n"),
             "{}".to_string(),
         ),
         (
-            "steps:\n  - { id: s, image: busybox, when: \"event.branch == 'main'\" }\n"
-                .to_string(),
+            "steps:\n  - { id: s, image: busybox, when: \"event.branch == 'main'\" }\n".to_string(),
             "{}".to_string(),
         ),
         (
