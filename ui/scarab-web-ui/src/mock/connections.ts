@@ -142,6 +142,7 @@ const orgRepo = (
   repo_url:
     connection === "gh-acme" ? `https://github.com/acme/${name}` : `https://git.acme.dev/acme/${name}`,
   can_change: true,
+  webhook_not_moved: false,
 });
 export const orgRepos: OrgRepoDto[] = [
   ...projects.map((p) => orgRepo(p.name, "gh-acme", true, p.unreachable_since)),

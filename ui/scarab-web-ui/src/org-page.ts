@@ -94,5 +94,8 @@ export function paginate<T>(items: readonly T[], page: number, perPage: number):
  * connection no longer reaches it. Its project is kept until an admin
  * disables it.
  */
+export const HOOK_NOT_MOVED_NOTE =
+  "Webhook not yet moved to this connection's own secret: it still posts to the shared endpoint, which any Forgejo host given the old server-wide secret can sign for. Register webhook on the repository's Settings tab moves it.";
+
 export const UNREACHABLE_NOTE =
   "The GitHub App no longer covers this repository, so its events are ignored and no run can start. Add it back to the App's installation on GitHub, or disable it to remove it from Scarab.";

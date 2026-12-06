@@ -268,8 +268,9 @@ impl Stack {
         self.pg.active_runs().await.unwrap().len()
     }
 
-    /// The server's startup move, run to its end.
-    async fn move_hooks(&self) {
+    /// The server's startup move, run to its end: per connection, the
+    /// repositories whose hook it left on the shared endpoint.
+    async fn move_hooks(&self) -> BTreeMap<String, Vec<RepoRef>> {
         spawn_hook_move(HookMove {
             db: self.pg.clone(),
             connections: self.pg.clone(),
@@ -279,7 +280,8 @@ impl Stack {
             owner: "replica-a".into(),
         })
         .await
-        .unwrap();
+        .unwrap()
+        .not_moved
     }
 }
 
@@ -534,7 +536,27 @@ async fn the_start_moves_a_shared_hook_and_the_shared_endpoint_then_refuses_it()
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     assert_eq!(s.runs().await, 1);
 
-    s.move_hooks().await;
+    let not_moved = s.move_hooks().await;
+    // What the start's warning lists (review RT-L2): only the one it could
+    // not move.
+    assert_eq!(
+        not_moved,
+        BTreeMap::from([("forgejo-down".to_string(), vec![down.clone()])])
+    );
+    // The org's repositories page says which hook has not moved.
+    for (org, repo, want) in [("acme", "app", false), ("globex", "site", true)] {
+        let (st, b) = s.call("GET", &format!("/v1/orgs/{org}/repos"), None).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        let page: Value = serde_json::from_str(&b).unwrap();
+        let row = page["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == repo)
+            .unwrap_or_else(|| panic!("{b}"))
+            .clone();
+        assert_eq!(row["webhook_not_moved"], want, "{row}");
+    }
 
     let secret = s
         .stored_secret("forgejo-old")

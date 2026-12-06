@@ -257,12 +257,18 @@ Before, every Forgejo hook posted to `/webhooks/forgejo`, signed with the one se
 moves each such hook: it registers the hook on the connection's own endpoint and deletes the old
 one, and logs each step with the connection id. Until a repository's hook has moved,
 `/webhooks/forgejo` still takes that repository's deliveries with the old secret; once it has
-moved, it refuses them. With the old secret unset, `/webhooks/forgejo` refuses every delivery.
+moved, it refuses them. With the old secret unset or empty, `/webhooks/forgejo` refuses every
+delivery. A push made while a repository's hook moves reaches both endpoints; the second copy is
+answered as a duplicate and starts no Run.
 
 If the server cannot reach a Forgejo at startup, that connection's hooks stay on
 `/webhooks/forgejo` and keep working, a warning names the connection, and the move is tried
-again at the next start, at a re-sync of the connection, and by **Register webhook**. Once every
-hook has moved, the old secret is no longer needed.
+again at the next start, at a re-sync of the connection, and by **Register webhook**. At each
+start the server logs a warning that lists, per connection, the repositories whose hook has not
+moved, and the org's **Repositories** page marks each such repository. Every Forgejo host the old
+secret was given to can still sign a delivery for those repositories, so treat the old secret as
+known to them. Once no repository is listed, remove `secrets.forgejoWebhookSecret` (or set
+`SCARAB_FORGEJO_WEBHOOK_SECRET` to nothing).
 
 During a rolling upgrade, the first new server moves the hooks while older servers still take
 requests. An older server answers `/webhooks/forgejo/<connection id>` with 404, and Forgejo does

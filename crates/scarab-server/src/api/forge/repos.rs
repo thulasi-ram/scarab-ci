@@ -274,6 +274,11 @@ pub struct OrgRepoDto {
     /// May the caller enable or disable it here? Needs Administer on the
     /// connection's org, and a connection not managed by configuration.
     pub can_change: bool,
+    /// An enabled Forgejo repository whose webhook still posts to the shared
+    /// `/webhooks/forgejo`, signed with the server-wide secret, because it
+    /// has not moved to its connection's own endpoint and secret yet.
+    /// Register webhook moves it.
+    pub webhook_not_moved: bool,
 }
 
 /// A connection of the org that could not list its repositories, and why.
@@ -389,6 +394,7 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
+                    webhook_not_moved: resolved.hook == Some(scarab_forge::RepoHook::Shared),
                 },
             );
         }
@@ -443,6 +449,7 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
+                    webhook_not_moved: false,
                 });
         }
     }

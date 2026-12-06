@@ -1,6 +1,7 @@
 //! The startup move of Forgejo hooks off the shared `/webhooks/forgejo`
 //! onto each connection's own endpoint and secret (flow audit A1).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scarab_forge::{
@@ -16,6 +17,18 @@ pub const HOOK_MOVE_LEASE: &str = "forgejo-hook-move";
 /// How long the move holds its lease without renewing it; renewed before
 /// each repository.
 const HOOK_MOVE_LEASE_TTL_MS: i64 = 5 * 60 * 1000;
+
+/// What a startup hook move did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HookMoveReport {
+    /// Whether this replica held the lease and moved hooks.
+    pub led: bool,
+    /// Per Forgejo connection, the repositories whose hook still posts to
+    /// the shared `/webhooks/forgejo` after the move: what the start's
+    /// warning lists. Empty when this replica did not lead, or lost the
+    /// lease, or could not read the connections.
+    pub not_moved: BTreeMap<String, Vec<RepoRef>>,
+}
 
 /// What the startup hook move needs.
 pub struct HookMove {
@@ -38,7 +51,11 @@ pub struct HookMove {
 /// A config-owned connection's hooks are registered here too, when none is
 /// recorded: its repositories cannot be enabled or re-registered through
 /// the API, and nobody can read its secret to make a hook by hand.
-pub fn spawn_hook_move(job: HookMove) -> tokio::task::JoinHandle<()> {
+///
+/// At the end it warns once per connection whose repositories still have a
+/// hook on the shared endpoint, naming them (review RT-L2): anyone holding
+/// the server-wide secret can sign a delivery for those until they move.
+pub fn spawn_hook_move(job: HookMove) -> tokio::task::JoinHandle<HookMoveReport> {
     tokio::spawn(async move { job.run().await })
 }
 
@@ -58,16 +75,21 @@ impl HookMove {
         }
     }
 
-    async fn run(self) {
+    async fn run(self) -> HookMoveReport {
+        let mut report = HookMoveReport::default();
         if !self.lead().await {
-            tracing::info!("forgejo hook move: another replica moves the hooks");
-            return;
+            tracing::info!(
+                "forgejo hook move: another replica moves the hooks, and warns of any left on \
+                 /webhooks/forgejo"
+            );
+            return report;
         }
+        report.led = true;
         let connections = match self.connections.list_connections().await {
             Ok(all) => all,
             Err(e) => {
                 tracing::warn!(error = %e, "forgejo hook move: the connections could not be read");
-                return;
+                return report;
             }
         };
         let config_owned = self
@@ -78,17 +100,64 @@ impl HookMove {
                 tracing::warn!(error = %e, "forgejo hook move: config-owned connections unknown");
                 Vec::new()
             });
-        for conn in connections.iter().filter(|c| c.kind == ForgeKind::Forgejo) {
+        let forgejo: Vec<&ForgeConnection> = connections
+            .iter()
+            .filter(|c| c.kind == ForgeKind::Forgejo)
+            .collect();
+        let mut finished = true;
+        for conn in &forgejo {
             if !self
                 .move_connection(conn, config_owned.contains(&conn.id))
                 .await
             {
+                // The replica that took the lease over goes on, and warns.
+                finished = false;
                 break;
             }
+        }
+        if finished {
+            report.not_moved = self.not_moved(&forgejo).await;
         }
         if let Err(e) = self.db.release_lease(HOOK_MOVE_LEASE, &self.owner).await {
             tracing::warn!(error = %e, "forgejo hook move: releasing the lease failed");
         }
+        report
+    }
+
+    /// Per connection, the repositories still marked as posting to the
+    /// shared endpoint, each connection warned of with their names.
+    async fn not_moved(&self, forgejo: &[&ForgeConnection]) -> BTreeMap<String, Vec<RepoRef>> {
+        let mut out = BTreeMap::new();
+        for conn in forgejo {
+            let hooks = match self.connections.repo_hooks(&conn.id).await {
+                Ok(hooks) => hooks,
+                Err(e) => {
+                    tracing::warn!(connection = %conn.id, error = %e, "forgejo hook move: could not read which hooks have not moved");
+                    continue;
+                }
+            };
+            let shared: Vec<RepoRef> = hooks
+                .into_iter()
+                .filter(|(_, hook)| *hook == Some(RepoHook::Shared))
+                .map(|(repo, _)| repo)
+                .collect();
+            if shared.is_empty() {
+                continue;
+            }
+            let names: Vec<String> = shared
+                .iter()
+                .map(|r| format!("{}/{}", r.owner, r.name))
+                .collect();
+            tracing::warn!(
+                connection = %conn.id,
+                repos = %names.join(", "),
+                "forgejo hook move: these repositories' hooks still post to /webhooks/forgejo, \
+                 signed with SCARAB_FORGEJO_WEBHOOK_SECRET, which every Forgejo host it was \
+                 given to holds; keep the variable set until none is listed, then unset it"
+            );
+            out.insert(conn.id.clone(), shared);
+        }
+        out
     }
 
     /// Move `conn`'s hooks; `false` when the lease was lost.

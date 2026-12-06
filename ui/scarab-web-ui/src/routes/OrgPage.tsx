@@ -16,7 +16,7 @@
 import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
 import { A, useParams, useSearchParams } from "@solidjs/router";
 import { bindRepo, listOrgRepos, listRuns, type OrgRepo } from "../api/client";
-import { UNREACHABLE_NOTE, clampPage, orgRunStats, pageCount, pageSpan } from "../org-page";
+import { HOOK_NOT_MOVED_NOTE, UNREACHABLE_NOTE, clampPage, orgRunStats, pageCount, pageSpan } from "../org-page";
 import { FIRST_ORG_SECTION, decodeParam, orgHref } from "../settings-nav";
 import { me } from "../session";
 import BusyButton, { useBusy } from "../components/BusyButton";
@@ -262,6 +262,11 @@ export default function OrgPage() {
                         unreachable
                       </Pill>
                     </Show>
+                    <Show when={r.webhook_not_moved}>
+                      <Pill tone="warn" look="dashed" title={HOOK_NOT_MOVED_NOTE}>
+                        webhook not moved
+                      </Pill>
+                    </Show>
                     <span class="rr-coord mono" title={`through connection ${r.connection_id}`}>
                       {r.kind}
                     </span>
@@ -300,6 +305,11 @@ export default function OrgPage() {
                     <Show when={r.unreachable_since != null}>
                       <span class="repo-unreachable-note org-repo-note">
                         <Icon icon="alert-triangle" size={12} /> {UNREACHABLE_NOTE}
+                      </span>
+                    </Show>
+                    <Show when={r.webhook_not_moved}>
+                      <span class="repo-unreachable-note org-repo-note">
+                        <Icon icon="alert-triangle" size={12} /> {HOOK_NOT_MOVED_NOTE}
                       </span>
                     </Show>
                     <Show when={notes()[rowKey(r)]}>

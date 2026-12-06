@@ -492,8 +492,12 @@ secrets:
   # older Forgejo hooks move: each Forgejo connection now has a secret of
   # its own, made by the server, and its hooks post to
   # /webhooks/forgejo/<connection id>. The server moves the old hooks at
-  # startup; once every repository's hook has moved, the old endpoint takes
-  # nothing and this can be left empty. A new install leaves it empty.
+  # startup and logs a warning that lists each repository whose hook has
+  # not moved yet. Until then anyone who holds this secret (every Forgejo
+  # host it was given to) can sign a delivery for those repositories. Once
+  # none is listed, set this to "": the chart then leaves the variable out,
+  # and the server treats an empty value as unset either way. A new install
+  # leaves it "".
   githubWebhookSecret: ""
   forgejoWebhookSecret: ""
   gateTokenSecret: ""
