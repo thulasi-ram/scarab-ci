@@ -2749,6 +2749,8 @@ dependencies = [
  "scarab-plugin",
  "scarab-policy",
  "scarab-project",
+ "scarab-secrets",
+ "scarab-secrets-postgres",
  "scarab-storage",
  "scarab-storage-s3",
  "scarab-testkit",
@@ -2968,6 +2970,7 @@ name = "scarab-secrets"
 version = "0.13.2"
 dependencies = [
  "async-trait",
+ "scarab-forge",
  "serde",
  "serde_json",
  "thiserror",

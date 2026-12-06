@@ -24,7 +24,14 @@ impl std::fmt::Debug for Secret {
 }
 
 /// The scope at which a secret is defined; more specific scopes win.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The Project of a [`SecretScope::Repo`] or [`SecretScope::EnvironmentProject`]
+/// scope is matched ignoring ASCII case ([`scarab_forge::project_name_key`],
+/// the rule every Project-keyed lookup uses): a value set for `web-api` is
+/// `Web-API`'s. A store reads, writes and deletes by
+/// [`project_folded`](SecretScope::project_folded); the org and the
+/// Environment are matched exactly.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SecretScope {
     Org {
         org: String,
@@ -64,6 +71,29 @@ pub enum SecretScope {
 }
 
 impl SecretScope {
+    /// This scope with its Project's name folded by
+    /// [`scarab_forge::project_name_key`]: two scopes are one scope exactly
+    /// when these are equal. The org and the Environment are kept as they
+    /// are.
+    pub fn project_folded(&self) -> SecretScope {
+        match self {
+            SecretScope::Repo { org, repo } => SecretScope::Repo {
+                org: org.clone(),
+                repo: scarab_forge::project_name_key(repo),
+            },
+            SecretScope::EnvironmentProject {
+                org,
+                project,
+                environment,
+            } => SecretScope::EnvironmentProject {
+                org: org.clone(),
+                project: scarab_forge::project_name_key(project),
+                environment: environment.clone(),
+            },
+            SecretScope::Org { .. } | SecretScope::OrgEnvironment { .. } => self.clone(),
+        }
+    }
+
     /// The lookup chain from most to least specific (ADR-0014, 0037): an
     /// `EnvironmentProject` scope falls back to its Environment's
     /// `OrgEnvironment` scope, then its Project's `Repo` scope, then `Org`;
@@ -161,10 +191,29 @@ fn listing_order(scope: &SecretScope) -> (u8, &str, &str) {
 
 /// `rows` (`(scope key, secret key)`) as the scopes of `org` with their
 /// keys. Rows of any other key are left out.
+///
+/// One Project's scope may be stored in several spellings (`web-api` and
+/// `Web-API`, written before a Project was matched ignoring case, each
+/// holding other keys). It is listed once, under the spelling first in byte
+/// order, with the keys of all of them.
 fn scopes_with_keys(org: &str, rows: Vec<(String, String)>) -> Vec<(SecretScope, Vec<String>)> {
-    let mut parsed: Vec<(SecretScope, String)> = rows
+    let stored: Vec<(SecretScope, String)> = rows
         .into_iter()
         .filter_map(|(scope_key, key)| Some((scope_of_key(&scope_key, org)?, key)))
+        .collect();
+    let mut shown: std::collections::HashMap<SecretScope, SecretScope> =
+        std::collections::HashMap::new();
+    for (scope, _) in &stored {
+        let entry = shown
+            .entry(scope.project_folded())
+            .or_insert_with(|| scope.clone());
+        if listing_order(scope) < listing_order(entry) {
+            *entry = scope.clone();
+        }
+    }
+    let mut parsed: Vec<(SecretScope, String)> = stored
+        .into_iter()
+        .map(|(scope, key)| (shown[&scope.project_folded()].clone(), key))
         .collect();
     parsed.sort_by(|(a, ak), (b, bk)| (listing_order(a), ak).cmp(&(listing_order(b), bk)));
     parsed.dedup();
@@ -537,6 +586,43 @@ mod tests {
                 (project("a"), keys(&["A"])),
                 (project("a-b"), keys(&["A"])),
                 (project("web"), keys(&["A", "B"])),
+            ]
+        );
+    }
+
+    /// A Project stored in two spellings, each with its own keys, is listed
+    /// once with all of them; the Environment is matched exactly.
+    #[test]
+    fn a_project_stored_in_two_spellings_is_listed_once() {
+        let row = |scope: &str, key: &str| (scope.to_string(), key.to_string());
+        let listed = scopes_with_keys(
+            "acme",
+            vec![
+                row("repo:acme/web-api", "B"),
+                row("repo:acme/Web-API", "A"),
+                row("env:acme/WEB-API/prod", "A"),
+                row("env:acme/web-api/prod", "B"),
+                row("env:acme/web-api/Prod", "C"),
+            ],
+        );
+        let keys = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let env = |project: &str, environment: &str| SecretScope::EnvironmentProject {
+            org: "acme".into(),
+            project: project.into(),
+            environment: environment.into(),
+        };
+        assert_eq!(
+            listed,
+            vec![
+                (
+                    SecretScope::Repo {
+                        org: "acme".into(),
+                        repo: "Web-API".into()
+                    },
+                    keys(&["A", "B"])
+                ),
+                (env("WEB-API", "prod"), keys(&["A", "B"])),
+                (env("web-api", "Prod"), keys(&["C"])),
             ]
         );
     }

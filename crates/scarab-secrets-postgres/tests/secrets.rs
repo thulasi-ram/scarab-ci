@@ -949,3 +949,184 @@ async fn sweep_rewraps_unread_rows_and_skips_unreadable() {
 
     tdb.cleanup().await;
 }
+
+/// The flat form a scope is stored under, written out here rather than
+/// read from the adapter, so the test pins it.
+fn flat(scope: &SecretScope) -> String {
+    match scope {
+        SecretScope::Org { org } => format!("org:{org}"),
+        SecretScope::Repo { org, repo } => format!("repo:{org}/{repo}"),
+        SecretScope::EnvironmentProject {
+            org,
+            project,
+            environment,
+        } => format!("env:{org}/{project}/{environment}"),
+        SecretScope::OrgEnvironment { org, environment } => {
+            format!("orgenv:{org}/{environment}")
+        }
+    }
+}
+
+/// A secret's Project is matched ignoring ASCII case (owner decision
+/// 2026-12-06, as B16 did for overlays and grants): a value written for
+/// `web-api` is read for `Web-API`, a write for `WEB-API` overwrites that
+/// row under the spelling it was sealed with (so it still opens), and the
+/// list and the delete find it. The org and the Environment stay exact.
+/// Kills: an exact `scope = $1` read (the value is never delivered to
+/// `Web-API`), or a write that seals under the typed spelling while the
+/// row keeps the stored one (the row no longer opens).
+#[tokio::test]
+async fn a_projects_secret_is_matched_ignoring_case_and_keeps_its_spelling() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let secrets = PostgresSecrets::with_master(tdb.pool.clone(), [7u8; 32]);
+    secrets.migrate().await.unwrap();
+    let env = |project: &str, environment: &str| SecretScope::EnvironmentProject {
+        org: "acme".into(),
+        project: project.into(),
+        environment: environment.into(),
+    };
+    let put = |scope: SecretScope, value: &'static str| {
+        let secrets = &secrets;
+        async move {
+            secrets
+                .put(
+                    &scope,
+                    Secret {
+                        key: "TOKEN".into(),
+                        value: value.as_bytes().to_vec(),
+                    },
+                )
+                .await
+                .unwrap()
+        }
+    };
+    put(repo_scope("web-api"), "repo-1").await;
+    put(env("web-api", "prod"), "env-1").await;
+
+    assert_eq!(
+        secrets
+            .get(&repo_scope("Web-API"), "TOKEN")
+            .await
+            .unwrap()
+            .value,
+        b"repo-1"
+    );
+    assert_eq!(
+        secrets
+            .resolve(&env("Web-API", "prod"), "TOKEN")
+            .await
+            .unwrap()
+            .value,
+        b"env-1"
+    );
+
+    put(repo_scope("WEB-API"), "repo-2").await;
+    put(env("WEB-API", "prod"), "env-2").await;
+    let stored: Vec<String> = sqlx::query_scalar("SELECT scope FROM secrets ORDER BY scope")
+        .fetch_all(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, ["env:acme/web-api/prod", "repo:acme/web-api"]);
+    assert_eq!(
+        secrets
+            .get(&repo_scope("web-api"), "TOKEN")
+            .await
+            .unwrap()
+            .value,
+        b"repo-2",
+        "the overwrite opens under the row's own spelling"
+    );
+    assert_eq!(
+        secrets
+            .get(&env("Web-API", "prod"), "TOKEN")
+            .await
+            .unwrap()
+            .value,
+        b"env-2"
+    );
+
+    // The Environment and the org are matched exactly.
+    assert!(matches!(
+        secrets.get(&env("web-api", "Prod"), "TOKEN").await,
+        Err(SecretError::NotFound)
+    ));
+    let other_org = SecretScope::Repo {
+        org: "ACME".into(),
+        repo: "web-api".into(),
+    };
+    assert!(matches!(
+        secrets.get(&other_org, "TOKEN").await,
+        Err(SecretError::NotFound)
+    ));
+
+    assert_eq!(
+        secrets.list_scoped(&repo_scope("Web-API")).await.unwrap(),
+        ["TOKEN"]
+    );
+    secrets
+        .delete(&repo_scope("Web-Api"), "TOKEN")
+        .await
+        .unwrap();
+    assert!(matches!(
+        secrets.get(&repo_scope("web-api"), "TOKEN").await,
+        Err(SecretError::NotFound)
+    ));
+    tdb.cleanup().await;
+}
+
+/// The SQL fold the store matches rows by is
+/// [`SecretScope::project_folded`]'s, for every scope kind, an Environment
+/// holding `/`, an org in capitals, a reserved org and a scope of no known
+/// kind.
+/// Kills: a fold that lowers the org or the Environment, or one that cuts
+/// the Project at the wrong `/`.
+#[tokio::test]
+async fn the_sql_fold_agrees_with_project_folded() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let secrets = PostgresSecrets::with_master(tdb.pool.clone(), [7u8; 32]);
+    secrets.migrate().await.unwrap();
+    let scopes = [
+        SecretScope::Org { org: "Acme".into() },
+        SecretScope::Org {
+            org: "_forge".into(),
+        },
+        SecretScope::Repo {
+            org: "Acme".into(),
+            repo: "Web-API-É".into(),
+        },
+        SecretScope::OrgEnvironment {
+            org: "Acme".into(),
+            environment: "Prod/EU".into(),
+        },
+        SecretScope::EnvironmentProject {
+            org: "Acme".into(),
+            project: "Web-API".into(),
+            environment: "Prod/EU".into(),
+        },
+    ];
+    for scope in scopes {
+        let folded: String = sqlx::query_scalar("SELECT scarab_secret_scope_match($1)")
+            .bind(flat(&scope))
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap();
+        assert_eq!(folded, flat(&scope.project_folded()), "{scope:?}");
+    }
+    for other in ["plugin:Acme/Web", "repo:Acme", "env:Acme"] {
+        let folded: String = sqlx::query_scalar("SELECT scarab_secret_scope_match($1)")
+            .bind(other)
+            .fetch_one(&tdb.pool)
+            .await
+            .unwrap();
+        assert_eq!(folded, other);
+    }
+    // `migrate` runs again on a database it already set up.
+    secrets.migrate().await.unwrap();
+    tdb.cleanup().await;
+}
