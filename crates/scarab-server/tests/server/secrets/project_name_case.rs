@@ -552,13 +552,14 @@ async fn stepped(
     h.cookie(method, uri, body, s).await
 }
 
-/// With authorization enforced, a role on `web-api` (a name no Project
-/// has) reaches none of `Web-API`'s values, though the store now matches
-/// that spelling: not to write, list, read the matrix of, or delete them.
-/// The admin of `Web-API` writes them under either spelling.
-/// Kills: authorizing on the repository as typed.
+/// With authorization enforced, a role on `web-api` is a role on `Web-API`
+/// (flow audit 0.14.0 M7): its holder writes, lists, reads the matrix of
+/// and deletes `Web-API`'s values under either spelling, as `Web-API`'s
+/// own admin does. A role on another Project reaches none of them.
+/// Kills: a role binding matched by the exact name, and authorizing on a
+/// Project other than the one the value is stored under.
 #[tokio::test]
-async fn a_role_on_another_spelling_does_not_reach_the_projects_secrets() {
+async fn a_role_on_another_spelling_reaches_the_projects_secrets() {
     use crate::step_up_harness::*;
     use scarab_identity::{Role, Scope};
 
@@ -596,12 +597,16 @@ async fn a_role_on_another_spelling_does_not_reach_the_projects_secrets() {
     };
     h.grant("pat", project("Web-API"), Role::Admin).await;
     h.grant("xavier", project("web-api"), Role::Admin).await;
+    h.grant("olga", project("Mobile"), Role::Admin).await;
     let pat = h.browser_session(scoped("pat")).await;
     let mut pat_key = passkey();
     h.enroll(&pat, &mut pat_key, "pat's key").await;
     let xavier = h.browser_session(scoped("xavier")).await;
     let mut xavier_key = passkey();
     h.enroll(&xavier, &mut xavier_key, "xavier's key").await;
+    let olga = h.browser_session(scoped("olga")).await;
+    let mut olga_key = passkey();
+    h.enroll(&olga, &mut olga_key, "olga's key").await;
 
     let write = |repo: &str, value: &str| serde_json::json!({ "org": "acme", "repo": repo, "name": "TOKEN", "value": value });
     let (st, b) = stepped(
@@ -635,24 +640,28 @@ async fn a_role_on_another_spelling_does_not_reach_the_projects_secrets() {
         Some(write("web-api", "xavier's")),
     )
     .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
     for uri in [
         "/v1/secrets?org=acme&repo=web-api",
         "/v1/repos/acme/web-api/secrets/matrix",
     ] {
         let (st, b) = h.cookie("GET", uri, None, &xavier).await;
+        assert_eq!(st, StatusCode::OK, "{uri}: {b}");
+        let (st, b) = h.cookie("GET", uri, None, &olga).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {b}");
     }
-    let (st, b) = stepped(
-        &h,
-        &xavier,
-        &mut xavier_key,
-        "DELETE",
-        "/v1/secrets?org=acme&repo=web-api&name=TOKEN",
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    for repo in ["Web-API", "web-api"] {
+        let (st, b) = stepped(
+            &h,
+            &olga,
+            &mut olga_key,
+            "POST",
+            "/v1/secrets",
+            Some(write(repo, "olga's")),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{repo}: {b}");
+    }
 
     let kept = secrets
         .get(
@@ -664,6 +673,16 @@ async fn a_role_on_another_spelling_does_not_reach_the_projects_secrets() {
         )
         .await
         .unwrap();
-    assert_eq!(kept.value, b"pat's");
+    assert_eq!(kept.value, b"xavier's");
+    let (st, b) = stepped(
+        &h,
+        &xavier,
+        &mut xavier_key,
+        "DELETE",
+        "/v1/secrets?org=acme&repo=web-api&name=TOKEN",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
     tdb.cleanup().await;
 }
