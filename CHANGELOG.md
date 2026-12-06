@@ -124,6 +124,12 @@ release.yml uses that version's section as the GitHub Release text. See
   credential" notice, and a `registry_auth_only` placement profile routed to its push step is left
   out instead of refusing the Run
   ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
+- **A library can name the Scarab versions it works with:** `requires: { scarab: ">=0.14.0" }`.
+  A server outside the range refuses the library at fetch, install and Run creation with a
+  message that names both versions ("library `scarab-ci::image::build` needs Scarab >=0.14.0;
+  this server is 0.13.2"), even when the rest of the library uses syntax that server cannot parse.
+  A library with no `requires:` works on any version
+  ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#requiring-a-scarab-version)).
 
 ### Enhancement
 
