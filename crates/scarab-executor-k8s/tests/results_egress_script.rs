@@ -79,9 +79,14 @@ fn drain_files_to(url: &str, files: &[(&str, &str)]) -> (Option<i32>, String) {
     for (name, content) in files {
         std::fs::write(results.path().join(name), content).unwrap();
     }
+    drain_dir_to(url, results.path())
+}
+
+/// [`drain_to`] with `results` as the results dir.
+fn drain_dir_to(url: &str, results: &std::path::Path) -> (Option<i32>, String) {
     let mut child = Command::new("/bin/sh")
         .args(["-c", SCRIPT, "scarab-results-egress"])
-        .env("SCARAB_RESULTS", results.path())
+        .env("SCARAB_RESULTS", results)
         .env("SCARAB_RESULTS_URL", url)
         .env("SCARAB_RESULTS_TOKEN", "token")
         .env("SCARAB_ATTEMPT", "a1")
@@ -194,4 +199,70 @@ fn an_empty_results_dir_posts_nothing() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains("no results to drain"), "{stderr}");
     assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+/// The `x-scarab-results-skipped` header of the one request in `received`.
+fn skipped_header(received: &Received) -> String {
+    let (headers, _) = received.lock().unwrap()[0].clone();
+    headers
+        .iter()
+        .find_map(|h| h.strip_prefix("x-scarab-results-skipped: "))
+        .unwrap_or_else(|| panic!("no skipped header: {headers:#?}"))
+        .to_string()
+}
+
+/// RS1, review F3: a sub-directory and a dotfile under `/scarab/results`
+/// are not read either, and are listed, not dropped without a word. A
+/// dotfile named like a result (`.digest.json`) is misnamed, not read.
+#[test]
+fn a_sub_directory_and_a_dotfile_are_listed_as_misnamed() {
+    let (base, count, received) =
+        serve_recording("HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    let results = tempfile::tempdir().unwrap();
+    std::fs::create_dir(results.path().join("out")).unwrap();
+    std::fs::write(results.path().join("out/digest.json"), "{}").unwrap();
+    std::fs::write(results.path().join(".digest.json"), r#""sha256:ab""#).unwrap();
+    let (code, stderr) = drain_dir_to(
+        &format!("{base}/v1/runs/r/steps/build/results"),
+        results.path(),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(count.load(Ordering::SeqCst), 1, "{stderr}");
+    assert_eq!(received.lock().unwrap()[0].1, "{}");
+    let skipped: serde_json::Value = serde_json::from_str(&skipped_header(&received)).unwrap();
+    let mut misnamed: Vec<String> = serde_json::from_value(skipped["misnamed"].clone()).unwrap();
+    misnamed.sort();
+    assert_eq!(misnamed, [".digest.json", "out/"], "{skipped}");
+    assert!(skipped.get("invalid").is_none(), "{skipped}");
+}
+
+/// Review: the skipped header stays a few KiB whatever the step writes.
+/// 40 files with 150-character names of non-ASCII text (6 to 12 bytes each
+/// once escaped) are sent as the first names that fit, cut short, and the
+/// count of the rest in `more`.
+#[test]
+fn the_skipped_header_is_capped_and_counts_what_it_leaves_out() {
+    let (base, count, received) =
+        serve_recording("HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    let results = tempfile::tempdir().unwrap();
+    for i in 0..40 {
+        let name = format!("{i:02}{}", "\u{1F600}".repeat(60));
+        std::fs::write(results.path().join(name), "x").unwrap();
+    }
+    let (code, stderr) = drain_dir_to(
+        &format!("{base}/v1/runs/r/steps/build/results"),
+        results.path(),
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(count.load(Ordering::SeqCst), 1, "{stderr}");
+    let header = skipped_header(&received);
+    assert!(header.len() <= 4096, "{} bytes", header.len());
+    let skipped: serde_json::Value = serde_json::from_str(&header).unwrap();
+    let listed = skipped["misnamed"].as_array().unwrap().len();
+    assert!(listed >= 1, "{skipped}");
+    assert_eq!(
+        listed as u64 + skipped["more"].as_u64().unwrap(),
+        40,
+        "{skipped}"
+    );
 }

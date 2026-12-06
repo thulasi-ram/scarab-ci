@@ -27,22 +27,49 @@ drain() {
     done | jq -cs 'add // {}'
   )
   # The files the step wrote that are not read as results: not named
-  # <name>.json, or not valid JSON. Sent beside the results so the Run page
-  # can say so (git-bug 869e9e3), as one ASCII-only JSON header:
-  # {"misnamed": [...], "invalid": [...]}, at most 32 names of 200 bytes.
-  skipped=$(
+  # <name>.json (a dotfile, a sub-directory, listed as `<dir>/`, or any other
+  # name), or not valid JSON. Sent beside the results so the Run page can say
+  # so (git-bug 869e9e3), as one ASCII-only JSON header:
+  # {"misnamed": [...], "invalid": [...], "more": <n>}, each name cut to 100
+  # characters, at most 32 names and 4096 bytes; `more` counts the names left
+  # out.
+  unread=$(
     cd "$dir" 2>/dev/null || exit 0
-    for f in *; do
-      [ -f "$f" ] || continue
+    for f in * .*; do
+      case "$f" in (.|..) continue ;; esac
+      # An unmatched glob stays as written and names nothing.
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      if [ -d "$f" ]; then
+        printf 'misnamed\t%s/\n' "$f"
+        continue
+      fi
       case "$f" in
-        (*.json) jq . "$f" >/dev/null 2>&1 || printf 'invalid\t%s\n' "$f" ;;
+        (.*) printf 'misnamed\t%s\n' "$f" ;;
+        (*.json)
+          if [ -f "$f" ] && jq . "$f" >/dev/null 2>&1; then :; else
+            printf 'invalid\t%s\n' "$f"
+          fi ;;
         (*) printf 'misnamed\t%s\n' "$f" ;;
       esac
-    done | head -n 32 | jq -Rnac '
-      reduce inputs as $l ({};
-        ($l | index("\t")) as $i
-        | .[$l[:$i]] += [$l[$i + 1:] | .[:200]])'
+    done
   )
+  skipped=""
+  if [ -n "$unread" ]; then
+    keep=32
+    while :; do
+      skipped=$(printf '%s\n' "$unread" | jq -Rnac --argjson keep "$keep" '
+        [inputs | select(index("\t") != null)] as $all
+        | reduce $all[:$keep][] as $l ({};
+            ($l | index("\t")) as $i
+            | .[$l[:$i]] += [$l[$i + 1:] | .[:100]])
+        | if ($all | length) > $keep then .more = (($all | length) - $keep) else . end')
+      # jq -a writes ASCII only, so the length is the header's bytes.
+      if [ "${#skipped}" -le 4096 ] || [ "$keep" -le 1 ]; then
+        break
+      fi
+      keep=$((keep / 2))
+    done
+  fi
   if [ "$skipped" = "{}" ]; then
     skipped=""
   fi
