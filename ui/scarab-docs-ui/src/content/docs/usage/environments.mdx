@@ -206,8 +206,10 @@ behind only those is refused at launch.
 
 A gate held by the wait timer is checked the same way when the timer runs out: if the Run's ref
 was taken out of the allowed refs, or the approver set changed, while it waited, the gate fails
-with the reason a launch behind it would give, instead of releasing. Rerun the gate to ask the
-approvers again.
+with the reason a launch behind it would give, instead of releasing. The timer is the
+Environment's as it is when it runs out: if the timer was made longer while the gate waited, the
+gate fails too, rather than release before the new timer runs out. A shorter timer only means the
+gate released later than it had to. Rerun the gate to ask the approvers again.
 
 The OIDC subject `env=<name>` is authority too: a cloud role that trusts it trusts the Step as the
 Environment. So any Step, whether it uses the authority otherwise or not, gets `env=<name>` only

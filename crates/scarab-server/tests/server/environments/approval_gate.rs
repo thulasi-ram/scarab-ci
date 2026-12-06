@@ -562,8 +562,45 @@ async fn an_approver_removed_while_the_timer_holds_the_gate_refuses_the_release(
     s.tick(&run, 4).await;
     assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
     assert_eq!(releases(&s, &run, "approve").await, 0);
-    let events = s.db.events(&run).await.unwrap();
-    let reason = events
+    let reason = gate_failure(&s, &run).await;
+    assert!(reason.contains("approvers changed"), "{reason}");
+    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
+/// flow audit 0.14.0 L9: the approvals met the rules under a 60 s wait
+/// timer, and an admin lengthened the timer to 120 s while it ran. When the
+/// 60 s run out the gate does not release on the old timer: it fails with
+/// the reason, and the deploy behind it never runs. Only the timer changes,
+/// so the approver set still matches.
+/// Kills: a timer release at the time recorded when the approvals met the
+/// rules, which shortens the timer the Environment has now.
+#[tokio::test]
+async fn a_timer_lengthened_while_it_holds_the_gate_refuses_the_release() {
+    let mut protection = rules(&[ME, "carol"]);
+    protection.wait_timer_s = 60;
+    protection.approval_gate.required_approvals = Some(1);
+    let s = Stack::new(protection.clone()).await;
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 6).await;
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["released"], false, "the timer holds it: {body}");
+
+    protection.wait_timer_s = 120;
+    s.set_protection(protection).await;
+    s.clock.advance(60_000);
+    s.tick(&run, 4).await;
+    assert_eq!(s.status(&run, "approve").await, StepStatus::Failed);
+    assert_eq!(releases(&s, &run, "approve").await, 0);
+    let reason = gate_failure(&s, &run).await;
+    assert!(reason.contains("wait timer"), "{reason}");
+    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+}
+
+/// The reason gate `approve` of `run` failed with.
+async fn gate_failure(s: &Stack, run: &RunId) -> String {
+    let events = s.db.events(run).await.unwrap();
+    events
         .iter()
         .find_map(|e| match &e.kind {
             scarab_engine::EventPayload::GateResolved {
@@ -574,9 +611,7 @@ async fn an_approver_removed_while_the_timer_holds_the_gate_refuses_the_release(
             } if step.0 == "approve" => reason.clone(),
             _ => None,
         })
-        .expect("the gate failed with a reason");
-    assert!(reason.contains("approvers changed"), "{reason}");
-    assert_ne!(s.status(&run, "ship").await, StepStatus::Succeeded);
+        .expect("the gate failed with a reason")
 }
 
 /// 220917f: an external gate is never an approval gate. A Run created before

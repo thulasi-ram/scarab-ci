@@ -705,8 +705,8 @@ impl SecretInjectingExecutor {
     /// wait recorded its approvals meeting the rules, when the Environment's
     /// rules changed since in a way a launch behind the gate would refuse
     /// ([`release_recheck`](scarab_policy::environment_rules::release_recheck)),
-    /// with that launch's reason. A gate with no such record, or a Run no
-    /// Environment governs, passes as before.
+    /// with that launch's reason, or lengthened the wait timer. A gate with
+    /// no such record, or a Run no Environment governs, passes as before.
     async fn ensure_approval_still_holds(&self, gate: &StepRun) -> Result<(), ExecError> {
         let Some(governance) = &self.governance else {
             return Ok(());
@@ -724,6 +724,12 @@ impl SecretInjectingExecutor {
         let Some(met) = scarab_engine::environment_approval_met(&events, &gate.step) else {
             return Ok(());
         };
+        // The wait timer counts from when the gate's open wait began.
+        let wait_began_ms = gate
+            .attempts
+            .last()
+            .filter(|a| a.outcome == scarab_engine::AttemptOutcome::Running)
+            .map(|a| a.started_at.0);
         // Gone or no longer admitting the Project: refused by
         // `ensure_still_admitted` before this.
         let Some(g) = governance
@@ -749,6 +755,7 @@ impl SecretInjectingExecutor {
                 protection: &protection,
                 gate: &gate.step.0,
                 met: &met,
+                wait_began_ms,
                 now_ms: self.clock.now().await.0,
             },
         );

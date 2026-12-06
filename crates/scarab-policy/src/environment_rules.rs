@@ -340,6 +340,9 @@ pub struct ReleaseFacts<'a> {
     /// The approver set and required count the gate's approvals met, as
     /// its current wait recorded them.
     pub met: &'a (Vec<String>, Option<u32>),
+    /// When the gate's current wait began: the wait timer counts from it.
+    /// `None` when the gate has no open wait, which no timer holds.
+    pub wait_began_ms: Option<i64>,
     pub now_ms: i64,
 }
 
@@ -352,6 +355,11 @@ pub struct ReleaseFacts<'a> {
 /// of at that launch. The approval's age counts from the release, so the
 /// maximum approval age never refuses here. An Environment that has no
 /// approvers now checks the ref only, as a launch does.
+///
+/// The wait timer is the Environment's as it is now: the release was
+/// scheduled for when the timer the approvals met ran out, and a timer
+/// lengthened since has not run out yet. That release is refused too; a
+/// shortened timer only means the gate released later than it had to.
 pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
     let gates = [UpstreamGateFacts {
         gate: f.gate.to_string(),
@@ -370,7 +378,26 @@ pub fn release_recheck(f: ReleaseFacts<'_>) -> Option<String> {
     if f.protection.approvers.is_empty() {
         return (!f.protection.ref_allowed(f.git_ref)).then(|| ref_no_longer_allowed(launch));
     }
-    refusal(launch)
+    refusal(launch).or_else(|| timer_not_run_out(f))
+}
+
+/// The refusal of a release before the Environment's wait timer, counted
+/// from the start of the gate's wait, has run out.
+fn timer_not_run_out(f: ReleaseFacts<'_>) -> Option<String> {
+    let timer_s = f.protection.wait_timer_s;
+    let release_at = f
+        .wait_began_ms?
+        .saturating_add(i64::from(timer_s).saturating_mul(1000));
+    (f.now_ms < release_at).then(|| {
+        format!(
+            "environment `{}`'s wait timer is now {timer_s} s, longer than when the approvals \
+             of Environment approval gate `{}` met the rules, and runs for {} s more; rerun \
+             the gate to ask the approvers again",
+            f.environment,
+            f.gate,
+            (release_at - f.now_ms + 999) / 1000
+        )
+    })
 }
 
 fn ref_no_longer_allowed(f: LaunchFacts<'_>) -> String {
