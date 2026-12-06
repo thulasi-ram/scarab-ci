@@ -290,6 +290,9 @@ pub struct AppState {
     /// The turns webhook deliveries take ([`DeliverySlots`]); the shutdown
     /// path waits for them with [`drain_webhook_deliveries`].
     delivery_slots: DeliverySlots,
+    /// The Forgejo connections' webhook secrets this replica read lately,
+    /// so a burst of posts with a wrong signature reads the store once.
+    pub(crate) hook_secrets: crate::api::forge::hooks::HookSecretCache,
 }
 
 /// How many webhook deliveries run at once (git-bug 23e3a09): each one holds
@@ -398,6 +401,7 @@ impl AppState {
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
             placement: None,
             delivery_slots: DeliverySlots::new(WEBHOOK_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOT_WAIT),
+            hook_secrets: Default::default(),
         }
     }
 

@@ -15,6 +15,7 @@
 //! `SCARAB_TEST_DATABASE_URL` is unset.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -154,6 +155,48 @@ struct Stack {
     pg: Arc<PostgresDb>,
     secrets: Arc<scarab_secrets_postgres::PostgresSecrets>,
     registry: Arc<RegistryForge>,
+    /// Reads of a webhook secret through the server's secret store.
+    hook_secret_reads: Arc<AtomicUsize>,
+}
+
+/// The production secret store, counting the reads of webhook secrets.
+struct CountingSecrets {
+    inner: Arc<scarab_secrets_postgres::PostgresSecrets>,
+    hook_secret_reads: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl SecretProvider for CountingSecrets {
+    async fn get(
+        &self,
+        scope: &SecretScope,
+        key: &str,
+    ) -> Result<Secret, scarab_secrets::SecretError> {
+        if key.ends_with("-webhook-secret") {
+            self.hook_secret_reads.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.get(scope, key).await
+    }
+    async fn put(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<(), scarab_secrets::SecretError> {
+        self.inner.put(scope, secret).await
+    }
+    async fn list_scoped(
+        &self,
+        scope: &SecretScope,
+    ) -> Result<Vec<String>, scarab_secrets::SecretError> {
+        self.inner.list_scoped(scope).await
+    }
+    async fn delete(
+        &self,
+        scope: &SecretScope,
+        key: &str,
+    ) -> Result<(), scarab_secrets::SecretError> {
+        self.inner.delete(scope, key).await
+    }
 }
 
 impl Stack {
@@ -261,12 +304,17 @@ async fn stack() -> Option<Stack> {
     // real adapter to the stub.
     let reads: Arc<dyn ForgePort> =
         Arc::new(FakeForge::new().with_file(".scarab/ci.yaml", CI_YAML));
+    let hook_secret_reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::new(CountingSecrets {
+        inner: secrets.clone(),
+        hook_secret_reads: hook_secret_reads.clone(),
+    });
     let app = router(
         AppState::new(pg.clone(), Arc::new(FakeClock::new(1_000)), logs)
             .with_public_url(PUBLIC_URL)
             .with_forgejo_webhook_secret(SHARED_SECRET.to_vec())
             .with_forge_connections(pg.clone())
-            .with_secrets(secrets.clone())
+            .with_secrets(counted)
             .with_forge(reads)
             .with_forge_adapters(registry.clone()),
     );
@@ -276,6 +324,7 @@ async fn stack() -> Option<Stack> {
         pg,
         secrets,
         registry,
+        hook_secret_reads,
     })
 }
 
@@ -683,6 +732,49 @@ async fn a_push_sent_to_both_hooks_during_the_move_starts_one_run() {
     s.pg.set_repo_hook(&id, &app, RepoHook::Own).await.unwrap();
     let (st, body) = s
         .send(push(&own, secret.as_bytes(), "acme", "app", "new-hook-2"))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    s.tdb.cleanup().await;
+}
+
+/// A post to a connection's endpoint is unauthenticated until its signature
+/// is checked, so it must cost little before that (review RT-L4). A post
+/// with no signature, or one that is not 64 hex digits, reads no secret;
+/// a burst of well-formed wrong signatures reads the connection's secret
+/// once and then uses the copy the server keeps for a minute. A signed
+/// delivery still runs.
+#[tokio::test]
+async fn unsigned_and_repeated_bad_posts_do_not_read_the_secret_each_time() {
+    let Some(s) = stack().await else { return };
+    let (base, _stub) = stub_forgejo(&[]).await;
+    let id = s.create("acme", &base).await;
+    s.bind(&id, "acme", "app").await;
+    let secret = s.stored_secret(&id).await.unwrap();
+    let own = format!("/webhooks/forgejo/{id}");
+    s.hook_secret_reads.store(0, Ordering::SeqCst);
+
+    let mut unsigned = push(&own, b"x", "acme", "app", "u-1");
+    unsigned.headers_mut().remove("x-forgejo-signature");
+    let (st, _) = s.send(unsigned).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let mut short = push(&own, b"x", "acme", "app", "u-2");
+    short
+        .headers_mut()
+        .insert("x-forgejo-signature", "abc".parse().unwrap());
+    let (st, _) = s.send(short).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.hook_secret_reads.load(Ordering::SeqCst), 0);
+
+    for i in 0..20 {
+        let (st, _) = s
+            .send(push(&own, b"wrong", "acme", "app", &format!("bad-{i}")))
+            .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(s.hook_secret_reads.load(Ordering::SeqCst), 1);
+
+    let (st, body) = s
+        .send(push(&own, secret.as_bytes(), "acme", "app", "real-1"))
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     s.tdb.cleanup().await;

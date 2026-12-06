@@ -1300,6 +1300,7 @@ pub(crate) async fn delete_connection(
             .await
             .map_err(secret_err)?;
     }
+    st.hook_secrets.forget(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 

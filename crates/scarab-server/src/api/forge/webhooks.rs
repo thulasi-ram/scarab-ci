@@ -870,9 +870,27 @@ pub(crate) async fn forgejo_connection_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    let secret = connection_hook_secret(&st, &connection)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    // Unauthenticated until the signature is checked: the body was read
+    // under the server's 2 MiB limit; a post without a signature of the
+    // right shape, or without a delivery id, is refused before any read
+    // of the database or the secret store. Any 64 hex digits pass this, so
+    // the secret itself comes from a cache
+    // ([`forgejo_hooks::HookSecretCache`]).
+    let signature = forgejo_signature(&headers);
+    if !signature.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(ApiError::Unauthorized);
+    }
+    require_delivery_id(&st, &forgejo_delivery_id(&headers))?;
+    let secret = match st.hook_secrets.get(&connection) {
+        Some(secret) => secret,
+        None => {
+            let secret = connection_hook_secret(&st, &connection)
+                .await?
+                .ok_or(ApiError::Unauthorized)?;
+            st.hook_secrets.put(&connection, &secret);
+            secret
+        }
+    };
     forgejo_delivery(
         st,
         secret.as_bytes(),
@@ -912,10 +930,7 @@ async fn forgejo_delivery(
     body: Bytes,
     endpoint: Endpoint,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    let sig = headers
-        .get("x-forgejo-signature")
-        .or_else(|| headers.get("x-gitea-signature"))
-        .and_then(|v| v.to_str().ok());
+    let sig = forgejo_signature(&headers);
     scarab_forge_forgejo::verify_signature(secret, body.as_ref(), sig)
         .map_err(|_| ApiError::Unauthorized)?;
 
@@ -929,16 +944,8 @@ async fn forgejo_delivery(
             forgejo
         }
     };
-    let delivery_id = {
-        let forgejo = header_str(&headers, "x-forgejo-delivery");
-        if forgejo.is_empty() {
-            header_str(&headers, "x-gitea-delivery")
-        } else {
-            forgejo
-        }
-    };
     let delivery = scarab_forge::WebhookDelivery {
-        id: delivery_id,
+        id: forgejo_delivery_id(&headers),
         event: event_header,
         signature: sig.map(str::to_string),
         payload,
@@ -1014,6 +1021,26 @@ async fn moving_hook_try_id(
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&encoded);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     Ok(Some(format!("hook-move:{}:{hex}", bound.connection.id)))
+}
+
+/// A Forgejo delivery's signature header (`X-Forgejo-Signature`, or
+/// Gitea's).
+fn forgejo_signature(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-forgejo-signature")
+        .or_else(|| headers.get("x-gitea-signature"))
+        .and_then(|v| v.to_str().ok())
+}
+
+/// A Forgejo delivery's id (`X-Forgejo-Delivery`, or Gitea's); empty when
+/// it carries none.
+fn forgejo_delivery_id(headers: &HeaderMap) -> String {
+    let forgejo = header_str(headers, "x-forgejo-delivery");
+    if forgejo.is_empty() {
+        header_str(headers, "x-gitea-delivery")
+    } else {
+        forgejo
+    }
 }
 
 fn header_str(headers: &HeaderMap, name: &str) -> String {
