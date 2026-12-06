@@ -589,7 +589,7 @@ pub struct Requires {
 /// Why the library `src` cannot be used on this server, read from its
 /// `requires:` alone: its `scarab` range excludes this version, or
 /// `requires:` is malformed. The text follows the library's name ("library
-/// `x` needs Scarab >=0.14.0; this server is 0.13.2").
+/// `x` needs Scarab >=0.14.0; this Scarab is 0.13.2").
 ///
 /// `None` when the file has no `requires:`, when it is in range, or when the
 /// file is not YAML at all (the strict parse reports that). The version is
@@ -646,7 +646,7 @@ fn requires_out_of_range(range: &serde_yaml::Value) -> Option<String> {
     };
     let this = semver::Version::parse(SCARAB_VERSION).expect("a Cargo package version is semver");
     (!req.matches(&this))
-        .then(|| format!("needs Scarab {written}; this server is {SCARAB_VERSION}"))
+        .then(|| format!("needs Scarab {written}; this Scarab is {SCARAB_VERSION}"))
 }
 
 /// What the server puts between a step id and a sidecar's index to name the

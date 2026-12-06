@@ -446,7 +446,7 @@ async fn a_gate_from_a_yanked_version_does_not_release() {
 async fn a_run_that_invokes_a_library_for_another_scarab_version_is_refused_at_creation() {
     const NEWER: &str = "kind: library\nrequires:\n  scarab: \">=999.0.0\"\nfrom_the_future: true\nsteps:\n  - id: helm\n    image: alpine/helm@sha256:aaaa\n";
     let want = format!(
-        "library `lib:acme/deploy` needs Scarab >=999.0.0; this server is {}",
+        "library `lib:acme/deploy` needs Scarab >=999.0.0; this Scarab is {}",
         env!("CARGO_PKG_VERSION")
     );
     let db = InMemoryDb::new();

@@ -597,7 +597,7 @@ fn a_file_library_out_of_range_is_refused_by_version_before_its_syntax() {
     assert_eq!(
         errs,
         vec![format!(
-            "step `b`: library `.scarab/lib/new.yaml` needs Scarab >=999.0.0; this server is \
+            "step `b`: library `.scarab/lib/new.yaml` needs Scarab >=999.0.0; this Scarab is \
              {THIS}"
         )]
     );
@@ -660,7 +660,7 @@ fn installing_a_library_out_of_range_names_it_and_both_versions() {
     assert_eq!(
         errs,
         vec![format!(
-            "library `acme::libs::new` needs Scarab >=999.0.0; this server is {THIS}"
+            "library `acme::libs::new` needs Scarab >=999.0.0; this Scarab is {THIS}"
         )]
     );
 }
@@ -743,7 +743,7 @@ fn the_version_refusal_comes_before_an_unknown_key_under_requires() {
     assert_eq!(
         errs,
         vec![format!(
-            "step `b`: library `.scarab/lib/l.yaml` needs Scarab >=999; this server is {THIS}"
+            "step `b`: library `.scarab/lib/l.yaml` needs Scarab >=999; this Scarab is {THIS}"
         )]
     );
 }
