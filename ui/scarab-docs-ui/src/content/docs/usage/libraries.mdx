@@ -408,11 +408,19 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
+A library step may take `registry_auth` from one of its `boolean` inputs, written exactly as
+`registry_auth: ${{ inputs.push }}`. Scarab decides the value when the Run is created, as it decides
+the library's `when:`s, and the Run keeps it. When it is `false` the step does not ask for the
+credential: it needs no trust, the Run page shows no notice, and a placement profile marked
+`registry_auth_only` that the step names is left out. A value not known when the Run is created
+(the caller's template reads `event` or `outputs`) counts as `true`. Scarab refuses any other
+expression, an input that is not a `boolean`, and this form in a step written in the Pipeline file.
+
 Scarab refuses a Run with a step written in the Pipeline file, or reached through `invoke: file:`,
 that sets `registry_auth: true`: it would never receive the credential. A step from an installed
 library that may not have the credential is not refused: it runs without one, the Run page says
-why, and a push from it fails at the registry. The build library's push step with `push: false`
-pushes nothing, so it succeeds. Each launch checks the trust again: after an admin removes it, a
+why, and a push from it fails at the registry. The build library's push step asks for the
+credential only with `push: true`, so a build with `push: false` needs no registry trust. Each launch checks the trust again: after an admin removes it, a
 retry or rerun runs without the credential. A fork pull request's push step gets no registry
 credential and pushes nothing. Settings › Libraries shows this trust on the library's page under
 **Registry credential**.

@@ -206,7 +206,7 @@ variable.
 
 ### Where the login goes, and what must not be configured
 
-The push step asks for `registry_auth: true`. When its launch resolves a registry credential,
+With `push: true` the push step asks for the registry credential. When its launch resolves one,
 Scarab mounts it at `/scarab/registry/config.json` and sets `DOCKER_CONFIG=/scarab/registry` on
 the step itself. The profile then sets an env variable Scarab already set, so Scarab does not
 create the Pod and the push step fails to launch, with an error that names `DOCKER_CONFIG` and the

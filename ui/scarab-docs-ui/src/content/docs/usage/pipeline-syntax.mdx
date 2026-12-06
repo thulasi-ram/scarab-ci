@@ -609,12 +609,14 @@ The server collects results when it has a results token secret: the chart value
 ([Environment variables](/scarab-ci/usage/environment-variables/#server-configuration)). A build with `push: false` and a fork pull
 request's push step exit 0 before this check.
 
-- **The registry credential.** Only the push step asks for `registry_auth: true`. It receives a
+- **The registry credential.** Only the push step asks for it, and only with `push: true`
+  (`registry_auth: ${{ inputs.push }}`, decided when the Run is created). It receives a
   credential only when the org trusts the library's source with the registry credential
   ([Libraries](/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
   Scarab refuses a Run with a `registry_auth` step written in your Pipeline file. From a source the
   org does not trust with the registry credential, the push step runs with no credential and the
-  Run page says so; with `push: false` it pushes nothing and needs none. Each time it launches,
+  Run page says so. With `push: false` it asks for none, so it needs no registry trust and the Run
+  page shows no notice. Each time it launches,
   Scarab resolves
   the `REGISTRY_AUTH` secret: a Step that the Environment admits (approved, or no approvers) uses
   the Run's Environment chain
