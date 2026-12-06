@@ -39,6 +39,14 @@ pub enum DispatchError {
     /// No `.scarab` pipeline by that name exists at the resolved commit.
     #[error("no pipeline `{0}` found at the requested ref")]
     PipelineNotFound(String),
+    /// A `pipeline` that is not a bare name, a file name or a `.scarab/`
+    /// path of a file directly under `.scarab/` (pre-release review 0.14.0
+    /// A1). Refused before anything is read.
+    #[error(
+        "`{0}` is not a Pipeline: pass its name (`deploy`), its file name (`deploy.yaml`) or \
+         its path (`.scarab/deploy.yaml`)"
+    )]
+    NotAPipelineName(String),
     /// A bare name that both `.scarab/<name>.yaml` and `.scarab/<name>.yml`
     /// have. Refused rather than guessed (flow audit 0.14.0 L8).
     #[error(
@@ -417,21 +425,38 @@ async fn ref_names_commit(
     Ok(false)
 }
 
-/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to. A
-/// path (it contains `/`) is taken verbatim; a file name (`deploy.yaml`) is
-/// the file of that name under `.scarab/`; a bare name maps to
-/// `.scarab/<name>.yaml` and `.scarab/<name>.yml`.
-fn dispatch_candidate_paths(pipeline: &str) -> Vec<String> {
-    if pipeline.contains('/') {
-        vec![pipeline.to_string()]
-    } else if is_pipeline_file(pipeline) {
-        vec![format!("{CONFIG_DIR}/{pipeline}")]
+/// Candidate `.scarab` paths a dispatch `pipeline` identifier resolves to: a
+/// path `.scarab/<file>` is that file; a file name (`deploy.yaml`) is the
+/// file of that name under `.scarab/`; a bare name maps to
+/// `.scarab/<name>.yaml` and `.scarab/<name>.yml`. A Pipeline is a
+/// `.yaml`/`.yml` file directly under `.scarab/` (what discovery and the
+/// catalog read), so anything else is refused
+/// ([`DispatchError::NotAPipelineName`]): another directory, an empty, `.`
+/// or `..` segment, and a `?`, `#`, `%`, `\` or control character, which
+/// the forge URL the name goes into would read as more than a file name
+/// (pre-release review 0.14.0 A1).
+fn dispatch_candidate_paths(pipeline: &str) -> Result<Vec<String>, DispatchError> {
+    let file = pipeline
+        .strip_prefix(&format!("{CONFIG_DIR}/"))
+        .filter(|file| is_pipeline_file(file))
+        .unwrap_or(pipeline);
+    let plain = !file.is_empty()
+        && file != "."
+        && file != ".."
+        && !file
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'));
+    if !plain {
+        return Err(DispatchError::NotAPipelineName(pipeline.to_string()));
+    }
+    Ok(if is_pipeline_file(file) {
+        vec![format!("{CONFIG_DIR}/{file}")]
     } else {
         vec![
-            format!("{CONFIG_DIR}/{pipeline}.yaml"),
-            format!("{CONFIG_DIR}/{pipeline}.yml"),
+            format!("{CONFIG_DIR}/{file}.yaml"),
+            format!("{CONFIG_DIR}/{file}.yml"),
         ]
-    }
+    })
 }
 
 /// Read the authored YAML of a named pipeline at a resolved commit
@@ -450,7 +475,7 @@ pub(crate) async fn read_named_pipeline(
     pipeline: &str,
 ) -> Result<(String, String), DispatchError> {
     let mut found: Option<(String, Vec<u8>)> = None;
-    for candidate in dispatch_candidate_paths(pipeline) {
+    for candidate in dispatch_candidate_paths(pipeline)? {
         match forge.read_file_at_ref(repo, sha, &candidate).await {
             Ok(bytes) if found.is_none() => found = Some((candidate, bytes)),
             Ok(_) => return Err(DispatchError::AmbiguousPipeline(pipeline.to_string())),
@@ -530,6 +555,8 @@ pub async fn dispatch_run_via(
     // byte-identical config (no branch-moved skew), and the Run is
     // reproducible (ADR-0043 §4). Config is read and pinned at the commit,
     // while allowed_refs (ADR-0037) matches the symbolic ref.
+    // A name that is no Pipeline file is refused before the forge is asked.
+    dispatch_candidate_paths(&pipeline)?;
     let DispatchRef { sym, sha, named } = resolve_dispatch_ref(forge, &repo, &r#ref).await?;
     // The pinned commit reaches `git fetch` in the clone container as an
     // argument; a forge answer that is not a hex SHA never becomes a Run.

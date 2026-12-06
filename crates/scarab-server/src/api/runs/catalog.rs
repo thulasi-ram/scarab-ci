@@ -334,7 +334,7 @@ pub(crate) async fn list_refs(
     responses(
         (status = 200, description = "the compiled typed parameter schema", body = PipelineInterfaceResponse),
         (status = 404, description = "no pipeline by that name at the ref"),
-        (status = 400, description = "the pipeline failed to compile: each error with its fields", body = CompileErrorResponse)
+        (status = 400, description = "the pipeline failed to compile: each error with its fields; or `name` is not a name, a file name or a path of a file directly under `.scarab/`", body = CompileErrorResponse)
     )
 )]
 pub(crate) async fn pipeline_interface(
