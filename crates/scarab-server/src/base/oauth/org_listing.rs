@@ -8,7 +8,8 @@
 //! Members: read) and replaces the org's rows in `forge_org_memberships`
 //! from the listing, for each login provider whose `forge_url` is that host.
 //! A member nobody has signed in as gets no row; someone who left the org
-//! loses theirs without waiting for their next sign-in.
+//! loses theirs without waiting for their next sign-in, and what a forge
+//! import gave them there is taken away first ([`super::left_org`]).
 //!
 //! An org the listing can never serve but a sign-in can check (a
 //! connection of it in token mode, or one App connection of it with no
@@ -43,6 +44,7 @@ use scarab_engine::stores::LeaseStore;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind};
 use scarab_identity::IdentityStore;
 
+use super::left_org::{FoundBy, LeftOrg};
 use super::member_checks::{busy_host, listing_serves, members_unchecked};
 
 /// The lease one replica holds to list org members.
@@ -94,6 +96,9 @@ pub struct OrgMemberListing {
     providers: Vec<(String, String)>,
     /// This replica, as the lease names it.
     owner: String,
+    /// What a listing takes away from someone it no longer lists (flow
+    /// audit 0.14.0 M9). `None` = nothing is taken away.
+    left_org: Option<Arc<LeftOrg>>,
 }
 
 impl OrgMemberListing {
@@ -118,7 +123,16 @@ impl OrgMemberListing {
             leases,
             providers,
             owner,
+            left_org: None,
         }
+    }
+
+    /// When a listing no longer lists someone who had a membership row for
+    /// the org, take away what they held there ([`LeftOrg`]) before their
+    /// row goes.
+    pub fn with_left_org(mut self, left_org: Arc<LeftOrg>) -> Self {
+        self.left_org = Some(left_org);
+        self
     }
 
     /// Take or renew the lease. `Some(term)` while this replica holds it.
@@ -201,8 +215,15 @@ impl OrgMemberListing {
                             )))
                         });
                 match listed {
-                    Ok(ids) => {
+                    Ok(mut ids) => {
                         let seen = now_ms();
+                        match self.leavers(&org, &providers, &ids, seen).await {
+                            Ok(kept) => ids.extend(kept),
+                            Err(()) => {
+                                out.failed += 1;
+                                continue;
+                            }
+                        }
                         let mut stored = true;
                         for provider in &providers {
                             if let Err(e) = self
@@ -236,6 +257,76 @@ impl OrgMemberListing {
             }
         }
         out
+    }
+
+    /// Take away what each person the listing of `org` (account ids `ids`)
+    /// no longer lists held there ([`LeftOrg`]): someone with a row for the
+    /// org through one of `providers`, all of whose rows for it the listing
+    /// is about to drop. The account ids of those whose removals failed are
+    /// returned, for the caller to keep their rows, so the next pass tries
+    /// again. `Err` keeps every row of the org as it is: the rows could not
+    /// be read, or the listing is empty while someone has a row (GitHub
+    /// lists at least one owner of an org, so an empty listing is a broken
+    /// answer, not everyone leaving).
+    async fn leavers(
+        &self,
+        org: &str,
+        providers: &[&str],
+        ids: &[String],
+        seen: i64,
+    ) -> Result<Vec<String>, ()> {
+        let Some(left_org) = self.left_org.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let rows = self
+            .identities
+            .forge_org_memberships(org)
+            .await
+            .map_err(|e| tracing::warn!(org = %org, error = %e, "org listing: could not read the org's rows; they are kept until the next listing"))?;
+        // Each listed provider's row → the account it is pinned to.
+        let mut dropped: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let mut stays: Vec<String> = Vec::new();
+        for r in &rows {
+            if !providers.contains(&r.provider.as_str()) {
+                stays.push(r.principal.clone());
+                continue;
+            }
+            let identities = self
+                .identities
+                .identities_of(&r.principal)
+                .await
+                .map_err(|e| tracing::warn!(org = %org, error = %e, "org listing: could not read a member's accounts; the org's rows are kept until the next listing"))?;
+            let account = identities
+                .into_iter()
+                .find(|i| i.provider == r.provider)
+                .map(|i| i.external_id);
+            match account {
+                Some(id) if !ids.contains(&id) => dropped
+                    .entry(r.principal.clone())
+                    .or_default()
+                    .push((r.provider.clone(), id)),
+                _ => stays.push(r.principal.clone()),
+            }
+        }
+        dropped.retain(|principal, _| !stays.contains(principal));
+        if dropped.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.is_empty() {
+            tracing::warn!(org = %org, "org listing: GitHub listed no members; the org's rows are kept until the next listing");
+            return Err(());
+        }
+        let mut kept = Vec::new();
+        for (principal, accounts) in dropped {
+            let provider = &accounts[0].0;
+            if !left_org
+                .left(org, &principal, provider, FoundBy::Listing, seen)
+                .await
+            {
+                kept.extend(accounts.into_iter().map(|(_, id)| id));
+            }
+        }
+        Ok(kept)
     }
 
     /// Whether every one of an org's `connections` is

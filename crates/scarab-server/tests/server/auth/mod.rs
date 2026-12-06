@@ -4,6 +4,7 @@ mod identity_links;
 mod login;
 mod oauth_flow;
 mod oidc;
+mod left_org;
 mod org_members;
 mod rbac;
 mod redteam_open_bugs;

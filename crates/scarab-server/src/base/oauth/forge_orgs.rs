@@ -6,6 +6,9 @@
 //! Scarab org whose connection is on that forge, and records one membership
 //! for each org they are in. The record lists the person on the org's
 //! Members page; it grants nothing, since roles come only from bindings.
+//! When the forge says someone with a row is not a member, they left: what
+//! a forge import gave them in the org is taken away before the row goes
+//! ([`super::left_org`]).
 //!
 //! How each forge is asked:
 //!
@@ -63,6 +66,7 @@ use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
 
+use super::left_org::{FoundBy, LeftOrg};
 use super::member_checks::{busy_host, listing_serves, members_unchecked};
 
 /// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
@@ -78,9 +82,19 @@ const DEADLINE: Duration = Duration::from_secs(15);
 /// GitHub orgs checked at once.
 const CONCURRENT_CHECKS: usize = 8;
 
-/// One org's answer: the org, and whether the person is a member (`Err`:
-/// the forge did not say, and why).
-type Answer = (String, Result<bool, String>);
+/// What one connection said about the person and its org.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Member,
+    NotMember,
+    /// Nothing can check the org's members ([`members_unchecked`]): counted
+    /// as not a member, but not an answer that they left.
+    Unchecked,
+}
+
+/// One org's answer: the org, and what the forge said (`Err`: the forge
+/// did not say, and why).
+type Answer = (String, Result<Said, String>);
 
 /// One GitHub org's check.
 type GithubCheck<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Answer> + Send + 'a>>;
@@ -128,6 +142,7 @@ impl ForgeOrgMemberships {
     pub(crate) async fn record(
         &self,
         identities: &dyn IdentityStore,
+        left_org: Option<&LeftOrg>,
         forge_url: &str,
         account: &ProviderIdentity,
         principal: &str,
@@ -178,6 +193,16 @@ impl ForgeOrgMemberships {
         }
         let mut kept: Vec<String> = verdicts.unknown.into_keys().collect();
         kept.extend(listed);
+        if let Some(left_org) = left_org {
+            for org in &verdicts.not_members {
+                if !self
+                    .took_away(identities, left_org, org, account, principal, now_ms)
+                    .await
+                {
+                    kept.push(org.clone());
+                }
+            }
+        }
         if let Err(e) = identities
             .replace_forge_org_memberships(
                 principal,
@@ -190,6 +215,38 @@ impl ForgeOrgMemberships {
         {
             tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not record org memberships");
         }
+    }
+
+    /// The forge said `principal` is not a member of `org`. When they had a
+    /// row for it through `account`'s provider and none through another,
+    /// they left: take away what they held there ([`LeftOrg`]). `false`
+    /// when that failed, or the rows could not be read; the row is then
+    /// kept, so the next sign-in tries again.
+    async fn took_away(
+        &self,
+        identities: &dyn IdentityStore,
+        left_org: &LeftOrg,
+        org: &str,
+        account: &ProviderIdentity,
+        principal: &str,
+        now_ms: i64,
+    ) -> bool {
+        let rows = match identities.forge_org_memberships(org).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(provider = %account.provider, org = %org, error = %e, "sign-in: could not read the org's membership rows; the person's row kept");
+                return false;
+            }
+        };
+        let theirs: Vec<_> = rows.iter().filter(|r| r.principal == principal).collect();
+        let had = theirs.iter().any(|r| r.provider == account.provider);
+        let elsewhere = theirs.iter().any(|r| r.provider != account.provider);
+        if !had || elsewhere {
+            return true;
+        }
+        left_org
+            .left(org, principal, &account.provider, FoundBy::SignIn, now_ms)
+            .await
     }
 
     /// The GitHub orgs in `github`, all on one host, that are listed in the
@@ -255,15 +312,15 @@ impl ForgeOrgMemberships {
             };
             checks.push(Box::pin(async move {
                 let answer = if serves_own_account(c, account) {
-                    Ok(true)
+                    Ok(Said::Member)
                 } else if members_unchecked(self.adapters.as_ref(), c).await {
                     // Fails closed: no installation, no answer ever.
-                    Ok(false)
+                    Ok(Said::Unchecked)
                 } else if let Some(login) = login {
                     match tokio::time::timeout_at(deadline, self.github_member(c, &org, login))
                         .await
                     {
-                        Ok(answer) => answer,
+                        Ok(answer) => answer.map(said),
                         Err(_) => Err(format!("no answer within {}s", DEADLINE.as_secs())),
                     }
                 } else {
@@ -311,8 +368,8 @@ impl ForgeOrgMemberships {
             .filter_map(|c| {
                 let org = c.org.clone()?;
                 let answer = match &listed {
-                    _ if serves_own_account(c, account) => Ok(true),
-                    Ok(orgs) => Ok(in_listed_org(c, &org, orgs)),
+                    _ if serves_own_account(c, account) => Ok(Said::Member),
+                    Ok(orgs) => Ok(said(in_listed_org(c, &org, orgs))),
                     Err(why) => Err(why.clone()),
                 };
                 Some((org, answer))
@@ -382,35 +439,54 @@ impl ForgeOrgMemberships {
     }
 }
 
-/// What a sign-in learned: the orgs the person is in, and the orgs the
-/// forge did not answer for, with why.
+/// A membership check's answer as [`Said`].
+fn said(member: bool) -> Said {
+    if member {
+        Said::Member
+    } else {
+        Said::NotMember
+    }
+}
+
+/// What a sign-in learned: the orgs the person is in, the orgs the forge
+/// said they are not in, and the orgs the forge did not answer for, with
+/// why.
 #[derive(Debug, Default)]
 struct Verdicts {
     members: Vec<String>,
+    not_members: BTreeSet<String>,
     unknown: BTreeMap<String, String>,
 }
 
 impl Verdicts {
     /// One connection's answer for `org`. Several connections can serve one
     /// org: one that says member is enough.
-    fn add(&mut self, org: String, answer: Result<bool, String>) {
+    fn add(&mut self, org: String, answer: Result<Said, String>) {
         match answer {
-            Ok(true) => {
+            Ok(Said::Member) => {
                 if !self.members.contains(&org) {
                     self.members.push(org);
                 }
             }
-            Ok(false) => {}
+            Ok(Said::NotMember) => {
+                self.not_members.insert(org);
+            }
+            Ok(Said::Unchecked) => {}
             Err(why) => {
                 self.unknown.entry(org).or_insert(why);
             }
         }
     }
 
-    /// An org another connection answered "member" for is not unknown.
+    /// An org another connection answered "member" for is not unknown, and
+    /// the person has not left an org a connection said they are in or did
+    /// not answer for.
     fn settle(&mut self) {
         let members = &self.members;
         self.unknown.retain(|org, _| !members.contains(org));
+        let unknown = &self.unknown;
+        self.not_members
+            .retain(|org| !members.contains(org) && !unknown.contains_key(org));
     }
 }
 

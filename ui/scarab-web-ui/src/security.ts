@@ -56,6 +56,10 @@ export const EVENT_KINDS: readonly string[] = [
   "passkey.moved_on_merge",
   "guard.not_consulted",
   "binding.operator_grant",
+  "left_org.binding_removed",
+  "left_org.approver_removed",
+  "left_org.approver_kept",
+  "left_org.token_revoked",
 ];
 
 const KIND_LABELS: Record<string, string> = {
@@ -76,6 +80,10 @@ const KIND_LABELS: Record<string, string> = {
   "passkey.moved_on_merge": "Passkey moved by an account merge",
   "guard.not_consulted": "Guard not consulted",
   "binding.operator_grant": "Role granted by an operator",
+  "left_org.binding_removed": "Left the org: imported role removed",
+  "left_org.approver_removed": "Left the org: removed as approver",
+  "left_org.approver_kept": "Left the org: kept as only approver",
+  "left_org.token_revoked": "Left the org: API token revoked",
 };
 
 /** A kind in words; an unknown (newer) kind is shown verbatim. */
@@ -92,7 +100,8 @@ export function eventTone(kind: string): "danger" | "warn" | "ok" | "plain" {
     kind === "passkey.reset" ||
     kind === "passkey.break_glass_reset" ||
     kind === "passkey.removed" ||
-    kind === "passkey.removed_on_merge"
+    kind === "passkey.removed_on_merge" ||
+    kind === "left_org.approver_kept"
   )
     return "warn";
   if (kind === "step_up.confirmed" || kind === "op.completed" || kind === "request.executed")
@@ -105,6 +114,7 @@ export function callerLabel(caller: string): string {
   if (caller === "session:cookie") return "browser";
   if (caller === "session:bearer") return "CLI session";
   if (caller === "operator:break-glass" || caller === "operator:grant") return "operator";
+  if (caller === "server:forge_membership") return "forge membership check";
   if (caller.startsWith("api_token:")) return `API token ${caller.slice("api_token:".length)}`;
   return caller;
 }

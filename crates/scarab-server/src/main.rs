@@ -1239,6 +1239,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // OAuth config the process only booted under SCARAB_DEV_INSECURE (ADR-0048
     // default-deny) — sessions stay unwired and authz is off, loudly.
     if !config.oauth.is_empty() {
+        // Someone the forge says left an org loses the roles a forge import
+        // seeded there, their place on its Environments' approver lists and
+        // their API tokens scoped to it (flow audit 0.14.0 M9).
+        let left_org = Arc::new(scarab_server::oauth::LeftOrg::new(
+            pg.clone(),
+            pg.clone(),
+            pg.clone(),
+            pg.clone(),
+            pg.clone(),
+            pg.clone(),
+        ));
         // Every sign-in is pinned to a Principal by the provider's immutable id
         // (ADR-0069), so a recycled login can never inherit someone's grants.
         let providers: Vec<_> = config
@@ -1251,7 +1262,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .with_identities(pg.clone())
                         // A forge's sign-in records the orgs the person
                         // belongs to there (git-bug 205c39b).
-                        .with_forge_org_memberships(pg.clone(), registry_forge.clone()),
+                        .with_forge_org_memberships(pg.clone(), registry_forge.clone())
+                        .with_left_org(left_org.clone()),
                 )
             })
             .collect();
@@ -1270,6 +1282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect(),
                 replica_id.clone(),
             )
+            .with_left_org(left_org)
             .spawn();
             tracing::info!(
                 "org listing: loop started (lease {})",

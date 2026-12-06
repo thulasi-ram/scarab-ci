@@ -383,6 +383,43 @@ impl scarab_identity::RbacStore for PostgresDb {
         .map_err(identity_err)?
         .rows_affected())
     }
+
+    async fn drop_org_imports(
+        &self,
+        subject: &str,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::Binding>, scarab_identity::IdentityError> {
+        let rows = sqlx::query(
+            "DELETE FROM rbac_bindings
+             WHERE subject = $1 AND org = $2 AND origin = 'import' AND role IS NOT NULL
+             RETURNING project, role",
+        )
+        .bind(subject)
+        .bind(org)
+        .fetch_all(self.pool())
+        .await
+        .map_err(identity_err)?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let role = role_from_str(&r.get::<String, _>("role"))?;
+                let project = r.get::<String, _>("project");
+                let scope = if project.is_empty() {
+                    scarab_identity::Scope::Org(org.to_string())
+                } else {
+                    scarab_identity::Scope::Project {
+                        org: org.to_string(),
+                        name: project,
+                    }
+                };
+                Some(scarab_identity::Binding {
+                    subject: subject.to_string(),
+                    scope,
+                    role,
+                })
+            })
+            .collect())
+    }
 }
 
 // ---------------------------------------------------------------------------

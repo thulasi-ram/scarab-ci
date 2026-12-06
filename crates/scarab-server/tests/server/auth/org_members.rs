@@ -41,8 +41,8 @@ const GLOBEX: (u64, u64) = (600, 72);
 
 /// What the stub forge says right now.
 #[derive(Clone)]
-struct Forge {
-    base: String,
+pub(super) struct Forge {
+    pub(super) base: String,
     /// Who signs in (the `/user` body).
     user: Arc<Mutex<serde_json::Value>>,
     /// GitHub's answer to `/orgs/{org}/members/{login}`; 404 when unset.
@@ -84,7 +84,7 @@ impl Forge {
     }
 
     /// GitHub lists `org`'s members as these pages.
-    fn lists(&self, org: &str, pages: Vec<Result<Vec<u64>, StatusCode>>) {
+    pub(super) fn lists(&self, org: &str, pages: Vec<Result<Vec<u64>, StatusCode>>) {
         self.listings.lock().unwrap().insert(org.into(), pages);
     }
 
@@ -96,7 +96,7 @@ impl Forge {
     }
 }
 
-async fn forge() -> Forge {
+pub(super) async fn forge() -> Forge {
     let elsewhere = elsewhere().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let f = Forge {
@@ -297,7 +297,7 @@ async fn forge() -> Forge {
 }
 
 /// One throwaway App key for the whole binary: 2048-bit keygen is slow.
-fn app_pem() -> String {
+pub(super) fn app_pem() -> String {
     static PEM: OnceLock<String> = OnceLock::new();
     PEM.get_or_init(|| {
         use rsa::pkcs8::EncodePrivateKey;
@@ -775,7 +775,7 @@ async fn seen_at_is_listed_and_kept_when_the_forge_does_not_answer() {
 
 /// `n` GitHub org connections on the stub forge: acme, globex, then
 /// `org3`, `org4`, ... each with its own installation.
-fn github_orgs(f: &Forge, n: usize) -> Vec<ForgeConnection> {
+pub(super) fn github_orgs(f: &Forge, n: usize) -> Vec<ForgeConnection> {
     let mut out = vec![
         github_connection(f, "acme", ACME),
         github_connection(f, "globex", GLOBEX),

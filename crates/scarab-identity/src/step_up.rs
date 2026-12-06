@@ -727,6 +727,21 @@ pub mod security_event_kind {
     /// §9). The detail holds the old and the new setting (`off`,
     /// `agent_started` or `all`).
     pub const FORK_RUN_APPROVAL_CHANGED: &str = "fork_run_approval.changed";
+    /// The forge said a person left the org (flow audit 0.14.0 M9), and the
+    /// server deleted one role binding a forge import had seeded for them.
+    /// The target is the binding's scope; the detail holds its role.
+    pub const LEFT_ORG_BINDING_REMOVED: &str = "left_org.binding_removed";
+    /// The server removed a person who left the org from one approver list
+    /// of an Environment: its baseline, or one Project's overlay (the
+    /// detail's `project`). The target is the Environment.
+    pub const LEFT_ORG_APPROVER_REMOVED: &str = "left_org.approver_removed";
+    /// The server did not remove a person who left the org from an approver
+    /// list because they are its only approver: an Environment with no
+    /// approvers lets anyone with write approve. An admin decides.
+    pub const LEFT_ORG_APPROVER_KEPT: &str = "left_org.approver_kept";
+    /// The server revoked an issued API token, scoped to the org, of a
+    /// person who left it. The target is the token's id.
+    pub const LEFT_ORG_TOKEN_REVOKED: &str = "left_org.token_revoked";
 
     /// The Org-less kinds an Org's log shows about its members: the human's
     /// own confirmations and passkey lifecycle. Org-less operations,

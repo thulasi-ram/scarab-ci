@@ -1,0 +1,464 @@
+//! Someone the forge says has left an org loses what they held there (flow
+//! audit 0.14.0 M9): the role bindings a forge import seeded, their place on
+//! the org's Environment approver lists, and their API tokens scoped to the
+//! org. Bindings an admin granted stay, and each removal is an event in the
+//! org's security log naming the person.
+//!
+//! Real router, real Postgres (identities, role bindings, governance,
+//! tokens, the security log, the membership rows, the lease), and the
+//! background listing on a host with six GitHub org connections. GitHub is
+//! the stub of [`super::org_members`] over real HTTP, the one true external.
+//!
+//! Before the fix the listing dropped the person's membership row and
+//! nothing else: their imported binding still let them approve a gate, and
+//! their token still worked.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tower::ServiceExt;
+
+use super::org_members::{app_pem, forge, github_orgs, Forge};
+use crate::common::{approve_body, fresh_pg, seed_principal};
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::ExecState;
+use scarab_engine::stores::*;
+use scarab_engine::{
+    gate_approvers, Db, RunId, Scheduler, StepId, StepSpec, StepStatus, Timestamp,
+};
+use scarab_forge::ForgeConnectionStore;
+use scarab_identity::{
+    ApiTokenStore, Binding, BindingOrigin, IdentityStore, OrgSecurityEventLog, Principal,
+    PrincipalToken, RbacStore, Role, Scope, SecurityEventFilter,
+};
+use scarab_project::{EnvironmentGovernanceChange, EnvironmentGovernanceStore};
+use scarab_server::forge_router::RegistryForge;
+use scarab_server::oauth::{LeftOrg, ListingPass, OrgMemberListing};
+use scarab_server::{router, AppState, LogService};
+use scarab_testkit::{
+    FakeAuthenticator, FakeClock, FakeExecutor, FakeSecrets, InMemoryObjectStore, InMemorySessions,
+};
+
+/// Ada's and Bob's GitHub account ids.
+const ADA: u64 = 11;
+const BOB: u64 = 12;
+
+fn principal(subject: &str) -> Principal {
+    Principal {
+        subject: subject.into(),
+        handle: subject.into(),
+        display_name: None,
+        roles: vec![],
+    }
+}
+
+struct World {
+    _tdb: crate::common::TestDb,
+    pg: Arc<PostgresDb>,
+    forge: Forge,
+    app: axum::Router,
+    listing: OrgMemberListing,
+}
+
+impl World {
+    async fn pass(&self) -> ListingPass {
+        // Later than any row's time.
+        self.listing.pass(|| 10_000_000).await
+    }
+
+    /// GitHub lists `ids` as acme's members.
+    fn acme_lists(&self, ids: Vec<u64>) {
+        self.forge.lists("acme", vec![Ok(ids)]);
+    }
+
+    /// The live bindings of `subject` in acme, with their origin.
+    async fn bindings_of(&self, subject: &str) -> Vec<(Binding, BindingOrigin)> {
+        let mut out: Vec<_> = self
+            .pg
+            .bindings("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(b, _)| b.subject == subject)
+            .collect();
+        out.sort_by_key(|(b, _)| format!("{:?}", b.scope));
+        out
+    }
+
+    async fn baseline_approvers(&self) -> Vec<String> {
+        self.pg
+            .org_environment("acme", "prod")
+            .await
+            .unwrap()
+            .unwrap()
+            .protection
+            .approvers
+    }
+
+    /// The kinds and targets of the events about `subject` in acme's log,
+    /// oldest first, each checked to come from the membership check.
+    async fn events_about(&self, subject: &str) -> Vec<(String, String)> {
+        let mut events = OrgSecurityEventLog::list(
+            self.pg.as_ref(),
+            &SecurityEventFilter {
+                org: Some("acme".into()),
+                subject: Some(subject.into()),
+                limit: 100,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        events.reverse();
+        events
+            .into_iter()
+            .filter(|e| e.kind.starts_with("left_org."))
+            .map(|e| {
+                assert_eq!(e.caller, "server:forge_membership", "{e:?}");
+                assert_eq!(e.org.as_deref(), Some("acme"), "{e:?}");
+                (e.kind, e.target.unwrap_or_default())
+            })
+            .collect()
+    }
+}
+
+/// Six GitHub orgs on the stub forge (so acme is listed in the
+/// background), all stored in Postgres; Ada and Bob pinned to their GitHub
+/// accounts; the router with role bindings in Postgres; Environment `prod`
+/// of acme, eligible for `web`, with baseline approvers `baseline` and an
+/// overlay for `web` with approvers `overlay`.
+async fn world(baseline: &[&str], overlay: &[&str]) -> Option<World> {
+    let (tdb, pg) = fresh_pg().await?;
+    let f = forge().await;
+    for c in github_orgs(&f, 6) {
+        pg.put_connection(&c).await.unwrap();
+    }
+    seed_principal(&pg, "default", &ADA.to_string(), "ada").await;
+    seed_principal(&pg, "default", &BOB.to_string(), "bob").await;
+    let strings = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    crate::common::governance::seed_project_overlay(
+        &pg,
+        "acme",
+        "web",
+        "prod",
+        scarab_project::EnvironmentProtectionRules {
+            approvers: strings(overlay),
+            ..Default::default()
+        },
+    )
+    .await;
+    let env = pg.org_environment("acme", "prod").await.unwrap().unwrap();
+    let mut rules = env.protection.clone();
+    rules.approvers = strings(baseline);
+    rules.approval_gate.required_approvals = Some(1);
+    pg.change_environment_governance(
+        EnvironmentGovernanceChange::Baseline {
+            org: "acme",
+            environment: "prod",
+            rules: &rules,
+            expected: None,
+        },
+        "test",
+        0,
+    )
+    .await
+    .unwrap();
+
+    let adapters = Arc::new(RegistryForge::new(
+        pg.clone(),
+        Arc::new(FakeSecrets::new()),
+        Some("4323648".into()),
+        Some(app_pem()),
+    ));
+    let left = Arc::new(LeftOrg::new(
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+        pg.clone(),
+    ));
+    let listing = OrgMemberListing::new(
+        pg.clone(),
+        adapters,
+        pg.clone(),
+        pg.clone(),
+        vec![("default".to_string(), f.base.clone())],
+        "replica-a".into(),
+    )
+    .with_left_org(left);
+    let db: Arc<dyn Db> = pg.clone();
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let auth = Arc::new(
+        FakeAuthenticator::new()
+            .with_credential("ada-code", principal("ada"))
+            .with_credential("bob-code", principal("bob")),
+    );
+    let app = router(
+        AppState::new(db, Arc::new(FakeClock::new(1_000)), logs)
+            .with_auth(auth, Arc::new(InMemorySessions::new()))
+            .with_rbac(pg.clone())
+            .with_identities(pg.clone())
+            .with_org_environments(pg.clone())
+            .with_environment_governance(pg.clone())
+            .with_forge_connections(pg.clone()),
+    );
+    Some(World {
+        _tdb: tdb,
+        pg,
+        forge: f,
+        app,
+        listing,
+    })
+}
+
+async fn login(app: &axum::Router, credential: &str) -> String {
+    let req = Request::post("/v1/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({ "credential": credential }).to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A Run of acme/web: `a` → manual `gate`, with the gate's wait open.
+async fn waiting_run(pg: &PostgresDb, id: &str) -> RunId {
+    let run = RunId(id.into());
+    let (a, g) = (StepId("a".into()), StepId("gate".into()));
+    let spec: StepSpec = serde_json::from_value(serde_json::json!({
+        "image": "busybox", "command": ["true"], "env": [],
+    }))
+    .unwrap();
+    pg.create_run(&run, 1, 1, Timestamp(0)).await.unwrap();
+    pg.set_run_tenant(&run, "acme", "web").await.unwrap();
+    pg.create_step_run(&run, &a, Some(&spec), &[], Timestamp(0))
+        .await
+        .unwrap();
+    pg.create_step_run(&run, &g, None, std::slice::from_ref(&a), Timestamp(0))
+        .await
+        .unwrap();
+    pg.set_step_gate(&run, &g, "manual", None).await.unwrap();
+    let (clock, exec) = (FakeClock::new(1_000), FakeExecutor::new());
+    exec.script_outcome(ExecState::Succeeded);
+    let sched = Scheduler::new(pg, &clock, &exec, "sched");
+    sched.tick(&run).await.unwrap();
+    sched.tick(&run).await.unwrap();
+    run
+}
+
+/// `session` approves the gate of `run`.
+async fn approve(w: &World, session: &str, run: &RunId) -> (StatusCode, String) {
+    let body = approve_body(w.pg.as_ref(), run, "gate").await;
+    let req = Request::post(format!("/v1/runs/{}/gates/gate/approve", run.0))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {session}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = w.app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn gate_status(pg: &PostgresDb, run: &RunId) -> StepStatus {
+    pg.steps_of_run(run)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.step.0 == "gate")
+        .unwrap()
+        .status
+}
+
+/// An API token of `owner` scoped to acme.
+async fn token(pg: &PostgresDb, id: &str, owner: &str) {
+    pg.put(
+        &PrincipalToken {
+            id: id.into(),
+            name: format!("{owner}'s CI"),
+            owner_subject: owner.into(),
+            scope: Scope::Org("acme".into()),
+            role: Role::Member,
+            expires_at: i64::MAX,
+            created_by: owner.into(),
+            created_at: 0,
+            last_used_at: None,
+            use_count: 0,
+            revoked_at: None,
+            kind: Default::default(),
+            operations: None,
+            audience: None,
+            oauth_client: None,
+        },
+        &format!("hash-{id}"),
+    )
+    .await
+    .unwrap();
+}
+
+/// Ada, a member of acme with an imported Member binding on `web` and one
+/// an admin granted on `docs`, approves a gate on `web`. Then GitHub's
+/// listing leaves her out: she can no longer approve (the gate stays
+/// waiting, her approval unrecorded), her imported binding is gone and the
+/// granted one stays, she is off the baseline and the overlay approver
+/// lists, and her token is revoked, each in acme's log. Bob, still listed,
+/// keeps everything. An empty listing before that takes nothing away.
+/// Kills: a listing that drops the membership row and leaves the roles.
+#[tokio::test]
+async fn someone_who_left_the_org_can_no_longer_approve_and_keeps_granted_roles() {
+    let Some(w) = world(&["ada", "bob"], &["ada"]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let web = Scope::Project {
+        org: "acme".into(),
+        name: "web".into(),
+    };
+    let docs = Scope::Project {
+        org: "acme".into(),
+        name: "docs".into(),
+    };
+    w.pg.import_seeds(&web, "default", &[("ada".into(), Role::Member)], false)
+        .await
+        .unwrap();
+    let granted = |subject: &str, scope: &Scope| Binding {
+        subject: subject.into(),
+        scope: scope.clone(),
+        role: Role::Member,
+    };
+    w.pg.grant(&granted("ada", &docs), BindingOrigin::Native)
+        .await
+        .unwrap();
+    w.pg.grant(&granted("bob", &web), BindingOrigin::Native)
+        .await
+        .unwrap();
+    token(&w.pg, "t-ada", "ada").await;
+    token(&w.pg, "t-bob", "bob").await;
+    w.acme_lists(vec![ADA, BOB]);
+    let pass = w.pass().await;
+    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+
+    // Before she leaves, her approval releases a gate.
+    let ada = login(&w.app, "ada-code").await;
+    let before = waiting_run(&w.pg, "r-before").await;
+    let (status, body) = approve(&w, &ada, &before).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(gate_status(&w.pg, &before).await, StepStatus::Succeeded);
+
+    // An empty listing is a broken answer: nothing is taken away.
+    w.acme_lists(vec![]);
+    let pass = w.pass().await;
+    assert_eq!((pass.listed, pass.failed), (5, 1), "{pass:?}");
+    assert_eq!(w.bindings_of("ada").await.len(), 2);
+
+    w.acme_lists(vec![BOB]);
+    let pass = w.pass().await;
+    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+
+    let after = waiting_run(&w.pg, "r-after").await;
+    let (status, body) = approve(&w, &ada, &after).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(gate_status(&w.pg, &after).await, StepStatus::Pending);
+    let events = w.pg.events(&after).await.unwrap();
+    assert!(gate_approvers(&events, &StepId("gate".into())).is_empty());
+
+    assert_eq!(
+        w.bindings_of("ada").await,
+        vec![(granted("ada", &docs), BindingOrigin::Native)],
+        "the imported binding goes, the granted one stays"
+    );
+    assert_eq!(
+        w.bindings_of("bob").await,
+        vec![(granted("bob", &web), BindingOrigin::Native)]
+    );
+    assert_eq!(w.baseline_approvers().await, vec!["bob".to_string()]);
+    let overlay =
+        w.pg.deploy_governance("acme", "web", "prod")
+            .await
+            .unwrap()
+            .unwrap()
+            .overlay
+            .unwrap();
+    assert!(overlay.rules.approvers.is_empty(), "{overlay:?}");
+    assert!(w
+        .pg
+        .by_id("t-ada")
+        .await
+        .unwrap()
+        .unwrap()
+        .revoked_at
+        .is_some());
+    assert!(w
+        .pg
+        .by_id("t-bob")
+        .await
+        .unwrap()
+        .unwrap()
+        .revoked_at
+        .is_none());
+    let rows: Vec<String> =
+        w.pg.forge_org_memberships("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.principal)
+            .collect();
+    assert_eq!(rows, vec!["bob".to_string()]);
+
+    let mut events = w.events_about("ada").await;
+    events.sort();
+    assert_eq!(
+        events,
+        vec![
+            ("left_org.approver_removed".to_string(), "prod".to_string()),
+            ("left_org.approver_removed".to_string(), "prod".to_string()),
+            (
+                "left_org.binding_removed".to_string(),
+                "acme/web".to_string()
+            ),
+            ("left_org.token_revoked".to_string(), "t-ada".to_string()),
+        ]
+    );
+    assert!(w.events_about("bob").await.is_empty());
+
+    // Another pass finds nothing more to take away.
+    assert_eq!(w.pass().await.failed, 0);
+    assert_eq!(w.events_about("ada").await.len(), 4);
+}
+
+/// Ada is the only baseline approver of `prod` and leaves: she stays on
+/// the list, since an Environment with no approvers lets anyone with write
+/// approve, and acme's log says she was kept.
+/// Kills: offboarding that turns an Environment's approval into a plain one.
+#[tokio::test]
+async fn the_only_approver_who_left_stays_on_the_list() {
+    let Some(w) = world(&["ada"], &[]).await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    w.acme_lists(vec![ADA, BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+    w.acme_lists(vec![BOB]);
+    assert_eq!(w.pass().await.failed, 0);
+
+    assert_eq!(w.baseline_approvers().await, vec!["ada".to_string()]);
+    assert_eq!(
+        w.events_about("ada").await,
+        vec![("left_org.approver_kept".to_string(), "prod".to_string())]
+    );
+}

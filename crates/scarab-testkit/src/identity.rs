@@ -1018,6 +1018,44 @@ impl scarab_identity::RbacStore for InMemoryRbac {
         }
         Ok(doomed.len() as u64)
     }
+
+    async fn drop_org_imports(
+        &self,
+        subject: &str,
+        org: &str,
+    ) -> Result<Vec<scarab_identity::Binding>, IdentityError> {
+        let doomed: Vec<_> = {
+            let rows = self.rows.lock().unwrap();
+            rows.iter()
+                .filter(|((s, o, _), (role, origin))| {
+                    s == subject
+                        && o == org
+                        && role.is_some()
+                        && *origin == scarab_identity::BindingOrigin::Import
+                })
+                .map(|(k, (role, _))| (k.clone(), role.expect("filtered")))
+                .collect()
+        };
+        let mut out = Vec::new();
+        for (key, role) in doomed {
+            let scope = if key.2.is_empty() {
+                scarab_identity::Scope::Org(key.1.clone())
+            } else {
+                scarab_identity::Scope::Project {
+                    org: key.1.clone(),
+                    name: self.spelled(&key),
+                }
+            };
+            self.rows.lock().unwrap().remove(&key);
+            self.via.lock().unwrap().remove(&key);
+            out.push(scarab_identity::Binding {
+                subject: subject.to_string(),
+                scope,
+                role,
+            });
+        }
+        Ok(out)
+    }
 }
 
 /// An in-memory [`scarab_identity::OAuthStore`] with the Postgres adapter's

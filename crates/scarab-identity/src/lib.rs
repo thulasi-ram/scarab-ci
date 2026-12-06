@@ -280,6 +280,15 @@ pub trait RbacStore: Send + Sync {
     /// scope (ADR-0069 §6 unlink): a forge account the person no longer holds
     /// stops granting roles. Native rows are untouched. Returns how many.
     async fn drop_imports(&self, subject: &str, via: &str) -> Result<u64, IdentityError>;
+    /// Delete every `import` row for `subject` within `org`, Org- and
+    /// Project-scoped, whichever provider seeded it (flow audit 0.14.0 M9):
+    /// the person left the forge org. Native rows and native revokes are
+    /// untouched. Returns the bindings deleted.
+    async fn drop_org_imports(
+        &self,
+        subject: &str,
+        org: &str,
+    ) -> Result<Vec<Binding>, IdentityError>;
 }
 
 /// A server-side login session for a [`Principal`] (ADR-0032: PG-backed in
