@@ -625,7 +625,13 @@ steps:
           code=0
           wait "$pid" || code=$?
         done
-        [ -z "$tee_pid" ] || wait "$tee_pid" || :
+        # Once the build's wrapper is gone, only a process it left behind
+        # can still hold the FIFO open. After a stop signal the copy is not
+        # waited for: tee is ended, as such a process may run on.
+        if [ -n "$tee_pid" ]; then
+          [ "$stop" = false ] || kill "$tee_pid" 2>/dev/null || :
+          wait "$tee_pid" || :
+        fi
         # With BuildKit's process sandbox, ids inside BuildKit run from 0 to
         # 65534. A file owned by a higher uid or gid (in a base image, or
         # from COPY --chown or RUN chown) fails with BuildKit's bare
