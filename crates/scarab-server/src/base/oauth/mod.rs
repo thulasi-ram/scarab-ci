@@ -41,6 +41,7 @@ use crate::base::config::OAuthConfig;
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
 mod forge_orgs;
+mod member_checks;
 mod org_listing;
 use forge_orgs::ForgeOrgMemberships;
 pub use org_listing::{ListingPass, OrgMemberListing, LISTING_EVERY, ORG_LISTING_LEASE};

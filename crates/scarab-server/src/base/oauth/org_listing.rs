@@ -1,6 +1,6 @@
 //! The background listing of GitHub org members (git-bug 14e1dd0).
 //!
-//! On a forge host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org
+//! On a forge host with more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) GitHub org
 //! connections, a sign-in does not ask GitHub about each org (see
 //! [`super::forge_orgs`]). Instead, every [`LISTING_EVERY`], one replica
 //! lists each such org's members with the org's own installation token
@@ -40,12 +40,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scarab_engine::stores::LeaseStore;
-use scarab_forge::{
-    installation_id_of, ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind,
-};
+use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeError, ForgeKind};
 use scarab_identity::IdentityStore;
 
-use super::forge_orgs::SIGN_IN_CHECKS_UP_TO;
+use super::member_checks::{busy_host, listing_serves, members_unchecked};
 
 /// The lease one replica holds to list org members.
 pub const ORG_LISTING_LEASE: &str = "forge-org-listing";
@@ -79,42 +77,6 @@ pub struct ListingPass {
     /// Orgs whose members nothing can check (see [`members_unchecked`]),
     /// on any host; their rows were removed.
     pub unchecked: usize,
-}
-
-/// Whether the background listing can list an org served by `connections`:
-/// each is a connection whose adapter can list org members (a GitHub App
-/// connection pinned to an installation). Decided from the stored
-/// connections and the server's App setting, without a call, so a sign-in
-/// on any replica decides as the listing does; an org it does not serve is
-/// checked at sign-in.
-pub(crate) async fn listing_serves(
-    adapters: &dyn ForgeAdapters,
-    connections: &[ForgeConnection],
-) -> bool {
-    for c in connections {
-        match adapters.adapter_for_connection(c).await {
-            Ok(adapter) if adapter.lists_org_members() => {}
-            _ => return false,
-        }
-    }
-    !connections.is_empty()
-}
-
-/// Whether nothing can check who is in the org connection `c` serves: it is
-/// a GitHub App connection with no installation recorded. Without an
-/// installation there is no token to ask GitHub with, at sign-in or in a
-/// listing, so such an org counts nobody as a member but the connection's
-/// own account (by id). Decided from the stored connection and whether the
-/// server runs in App mode, without a call to the forge. In token mode every connection
-/// can be checked with its own token.
-pub(crate) async fn members_unchecked(adapters: &dyn ForgeAdapters, c: &ForgeConnection) -> bool {
-    c.kind == ForgeKind::GitHub
-        && c.installation_id
-            .or_else(|| installation_id_of(&c.id))
-            .is_none()
-        // `Ok(None)` only in token mode: an `Err` (the App's key not
-        // readable) is still App mode, and the org still cannot be checked.
-        && !matches!(adapters.github_app().await, Ok(None))
 }
 
 /// Why [`members_unchecked`] is true, as the WARN says it.
@@ -176,7 +138,7 @@ impl OrgMemberListing {
     }
 
     /// One pass, when this replica holds the lease: list every org on each
-    /// host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org connections
+    /// host with more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) GitHub org connections
     /// and a login provider, and, on every host with a login provider,
     /// remove the rows of each org whose members nothing can check
     /// ([`members_unchecked`]). Each org's rows are seen at `now_ms()` read
@@ -363,7 +325,7 @@ impl OrgMemberListing {
 }
 
 /// Every host with a GitHub org connection: whether it has more than
-/// [`SIGN_IN_CHECKS_UP_TO`] of them (busy: its orgs are listed), and its
+/// [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) of them (busy: its orgs are listed), and its
 /// orgs with the connections that serve each.
 fn github_hosts(
     all: Vec<ForgeConnection>,
@@ -385,6 +347,6 @@ fn github_hosts(
     }
     hosts
         .into_iter()
-        .map(|(host, (n, orgs))| (host, (n > SIGN_IN_CHECKS_UP_TO, orgs)))
+        .map(|(host, (n, orgs))| (host, (busy_host(n), orgs)))
         .collect()
 }

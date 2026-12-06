@@ -38,7 +38,7 @@
 //! sign-in is never refused over it: membership never decides whether
 //! someone may sign in.
 //!
-//! A forge host with more than [`SIGN_IN_CHECKS_UP_TO`] GitHub org
+//! A forge host with more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) GitHub org
 //! connections is listed in the background instead (git-bug 14e1dd0, see
 //! [`super::org_listing`]): a sign-in there asks GitHub nothing, and keeps
 //! the person's rows for those orgs as they are, unless the person has no
@@ -63,7 +63,7 @@ use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
 
-use super::org_listing::{listing_serves, members_unchecked};
+use super::member_checks::{busy_host, listing_serves, members_unchecked};
 
 /// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
 /// one person belongs to.
@@ -77,11 +77,6 @@ const DEADLINE: Duration = Duration::from_secs(15);
 
 /// GitHub orgs checked at once.
 const CONCURRENT_CHECKS: usize = 8;
-
-/// A forge host with at most this many GitHub org connections is asked
-/// about each of them at every sign-in; one with more is listed in the
-/// background (git-bug 14e1dd0).
-pub(crate) const SIGN_IN_CHECKS_UP_TO: usize = 5;
 
 /// One org's answer: the org, and whether the person is a member (`Err`:
 /// the forge did not say, and why).
@@ -199,7 +194,7 @@ impl ForgeOrgMemberships {
 
     /// The GitHub orgs in `github`, all on one host, that are listed in the
     /// background for this sign-in, or `None` when the sign-in asks about
-    /// every org. There must be more than [`SIGN_IN_CHECKS_UP_TO`]
+    /// every org. There must be more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO)
     /// connections; the orgs are those the listing can serve
     /// ([`listing_serves`]); and `principal` must already have a row for one
     /// of them through `account`'s provider. A failed read counts as no row,
@@ -211,7 +206,7 @@ impl ForgeOrgMemberships {
         account: &ProviderIdentity,
         principal: &str,
     ) -> Option<BTreeSet<String>> {
-        if github.len() <= SIGN_IN_CHECKS_UP_TO {
+        if !busy_host(github.len()) {
             return None;
         }
         let mut by_org: BTreeMap<String, Vec<ForgeConnection>> = BTreeMap::new();
