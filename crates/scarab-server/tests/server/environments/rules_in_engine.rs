@@ -79,6 +79,14 @@ struct Stack {
 
 impl Stack {
     async fn new(protection: EnvironmentProtectionRules) -> Self {
+        Self::with_identities(protection, None).await
+    }
+
+    /// [`Stack::new`], with people pinned in `identities` when given.
+    async fn with_identities(
+        protection: EnvironmentProtectionRules,
+        identities: Option<Arc<scarab_testkit::InMemoryIdentities>>,
+    ) -> Self {
         let governance = Arc::new(InMemoryEnvironmentGovernance::new().with_environment(
             "acme",
             "prod",
@@ -104,11 +112,13 @@ impl Stack {
             Arc::new(InMemoryObjectStore::new()),
             db.clone(),
         ));
-        let app = router(
-            AppState::new(db.clone(), clock.clone(), logs)
-                .with_environment_governance(governance.clone())
-                .with_policies(policies.clone()),
-        );
+        let mut state = AppState::new(db.clone(), clock.clone(), logs)
+            .with_environment_governance(governance.clone())
+            .with_policies(policies.clone());
+        if let Some(identities) = identities {
+            state = state.with_identities(identities);
+        }
+        let app = router(state);
         Self {
             db,
             clock,
@@ -360,6 +370,64 @@ async fn gate_resolve_records_the_release_rule() {
         decisions[0].decision.input
     );
     assert_eq!(s.status(&run, "approve").await, StepStatus::Pending);
+}
+
+/// A Run's decisions name approvers by handle (flow audit 0.14.0 L11): the
+/// release rule compares ids, so the message it records quotes amy's id,
+/// and `GET /v1/runs/{id}/policy-decisions` shows her handle in its place.
+/// Kills: an unreadable `p_…` id on the Run page's decision strip.
+#[tokio::test]
+async fn a_runs_decisions_name_approvers_by_handle() {
+    use scarab_identity::IdentityStore;
+    let identities = Arc::new(scarab_testkit::InMemoryIdentities::new());
+    let amy = identities
+        .sign_in(
+            &scarab_identity::ProviderIdentity {
+                provider: "github".into(),
+                external_id: "7".into(),
+                handle: "amy".into(),
+                email: None,
+                email_verified: false,
+                display_name: None,
+            },
+            "github:amy",
+            scarab_identity::Placeholder::Never,
+            0,
+        )
+        .await
+        .unwrap();
+    let s = Stack::with_identities(rules(&[ME, "github:amy"]), Some(identities)).await;
+    let run = s.dispatch(GATED).await.expect("admitted");
+    s.tick(&run, 4).await;
+    let (status, body) = s.approve(&run, "approve").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let quoted_id = format!("`{}`", amy.id);
+    let decisions = s.decisions(&run, Checkpoint::GateResolve).await;
+    assert!(matches!(
+        builtin(&decisions[0], "builtin:environment_approval_release"),
+        PolicyOutcome::Requires { messages } if messages[0].contains(&quoted_id)
+    ));
+
+    let resp = s
+        .app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v1/runs/{}/policy-decisions", run.0))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains("missing required approval from `github:amy`"),
+        "{text}"
+    );
+    assert!(!text.contains(&quoted_id), "{text}");
 }
 
 /// `gate.resolve`: a CEL Policy denies an approval the release rule would

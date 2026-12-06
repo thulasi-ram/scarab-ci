@@ -1320,7 +1320,76 @@ pub(crate) async fn list_run_policy_decisions(
         .decisions_for_run(&run.0)
         .await
         .map_err(store_api_error)?;
-    Ok(Json(decisions.into_iter().map(Into::into).collect()))
+    Ok(Json(
+        quoted_people_shown(&st, decisions.into_iter().map(Into::into).collect()).await,
+    ))
+}
+
+/// Each decision's messages with the Principal ids they quote (`` `p_…` ``)
+/// shown as handles (flow audit 0.14.0 L11): an Environment approval gate's
+/// release rule compares approvers as ids, so the message it records names
+/// them so. The stored record is unchanged.
+async fn quoted_people_shown(
+    st: &AppState,
+    mut decisions: Vec<PolicyDecisionRecordDto>,
+) -> Vec<PolicyDecisionRecordDto> {
+    let mut ids: Vec<String> = Vec::new();
+    for d in &mut decisions {
+        each_message(&mut d.decision, |m| {
+            ids.extend(quoted_ids(m).map(str::to_string));
+        });
+    }
+    if ids.is_empty() {
+        return decisions;
+    }
+    let people = st.people(ids.iter().map(String::as_str)).await;
+    for d in &mut decisions {
+        each_message(&mut d.decision, |m| {
+            let shown: Vec<String> = m
+                .split('`')
+                .enumerate()
+                .map(|(i, part)| {
+                    if i % 2 == 1 && scarab_identity::is_principal_id(part) {
+                        people.handle(part)
+                    } else {
+                        part.to_string()
+                    }
+                })
+                .collect();
+            *m = shown.join("`");
+        });
+    }
+    decisions
+}
+
+/// The Principal ids `text` quotes in backticks.
+fn quoted_ids(text: &str) -> impl Iterator<Item = &str> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|part| scarab_identity::is_principal_id(part))
+}
+
+/// Call `f` on every message of `decision`: each result's and the
+/// decision's own.
+fn each_message(
+    decision: &mut scarab_policy::decision::PolicyDecision,
+    mut f: impl FnMut(&mut String),
+) {
+    use scarab_policy::decision::{DecisionOutcome, PolicyOutcome};
+    for r in &mut decision.results {
+        match &mut r.outcome {
+            PolicyOutcome::Denied { messages }
+            | PolicyOutcome::WouldDeny { messages }
+            | PolicyOutcome::Requires { messages } => messages.iter_mut().for_each(&mut f),
+            PolicyOutcome::Error { message } => f(message),
+            PolicyOutcome::NotMatched | PolicyOutcome::Passed | PolicyOutcome::GateAdded { .. } => {
+            }
+        }
+    }
+    if let DecisionOutcome::Deny { messages } = &mut decision.outcome {
+        messages.iter_mut().for_each(&mut f);
+    }
 }
 
 // ---------------------------------------------------------------------------
