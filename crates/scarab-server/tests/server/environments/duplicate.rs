@@ -64,6 +64,16 @@ impl SecretProvider for FailingWrites {
         }
         self.inner.put(scope, secret).await
     }
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        if self.writes.fetch_add(1, Ordering::SeqCst) + 1 >= self.fail_at {
+            return Err(SecretError::Backend("the secret store went away".into()));
+        }
+        self.inner.put_if_absent(scope, secret).await
+    }
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
         self.inner.list_scoped(scope).await
     }
@@ -103,6 +113,13 @@ impl SecretProvider for PausingWrites {
             self.resume.notified().await;
         }
         self.inner.put(scope, secret).await
+    }
+    async fn put_if_absent(
+        &self,
+        scope: &SecretScope,
+        secret: Secret,
+    ) -> Result<bool, SecretError> {
+        self.inner.put_if_absent(scope, secret).await
     }
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
         self.inner.list_scoped(scope).await

@@ -255,21 +255,11 @@ pub trait SecretProvider: Send + Sync {
     /// value counts as none, as a reader of a generated secret takes it, so
     /// the caller has a value to read back.
     ///
-    /// The default reads, then writes, so two callers at once may both
-    /// write and the later value stands; an adapter that can decide in one
-    /// step does.
-    async fn put_if_absent(
-        &self,
-        scope: &SecretScope,
-        secret: Secret,
-    ) -> Result<bool, SecretError> {
-        match self.get(scope, &secret.key).await {
-            Ok(stored) if !stored.value.is_empty() => Ok(false),
-            Ok(_) => self.put(scope, secret).await.map(|()| true),
-            Err(SecretError::NotFound) => self.put(scope, secret).await.map(|()| true),
-            Err(e) => Err(e),
-        }
-    }
+    /// Every adapter decides in one step (no default: a read, then a write,
+    /// would let two callers at once both write, and the later value would
+    /// stand while the earlier caller signs with its own).
+    async fn put_if_absent(&self, scope: &SecretScope, secret: Secret)
+        -> Result<bool, SecretError>;
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError>;
     /// Delete a secret at `scope`. Idempotent: deleting an absent key is Ok.
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError>;
@@ -434,6 +424,9 @@ mod tests {
         }
         async fn put(&self, _: &SecretScope, _: Secret) -> Result<(), SecretError> {
             Ok(())
+        }
+        async fn put_if_absent(&self, _: &SecretScope, _: Secret) -> Result<bool, SecretError> {
+            Ok(false)
         }
         async fn list_scoped(&self, _: &SecretScope) -> Result<Vec<String>, SecretError> {
             Ok(vec![])
