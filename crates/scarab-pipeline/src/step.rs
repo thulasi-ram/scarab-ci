@@ -230,12 +230,15 @@ pub struct StepSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
     /// The names of the results this Step declares it writes (ADR-0041 results,
-    /// declared per ADR-0070 §7): each is `/scarab/results/<name>.json`. A
-    /// declaration, not a filter — a Step that declares nothing keeps the open
-    /// ADR-0041 map. What a declaration buys is a compile-time check: every
+    /// declared per ADR-0070 §7): each is `/scarab/results/<name>.json`. Not
+    /// a filter — a Step that declares nothing keeps the open ADR-0041 map.
+    /// A declaration is a contract, checked twice. At compile time every
     /// `${{ outputs.<this step>.<name> }}` read elsewhere in the Pipeline must
-    /// name a result declared here, so a typo is rejected before any Run
-    /// instead of failing the reading Step at launch.
+    /// name a result declared here, so a typo is rejected before any Run. At
+    /// settle a Step that exits 0 fails if a declared result was not
+    /// received (a `config` failure, never retried) or if what it wrote was
+    /// not delivered to the server (post-start infra); a Step that declares
+    /// none is not failed for a lost delivery, only told (git-bug 869e9e3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<String>,
     /// Removed by ADR-0074 (the Step's DeploymentRequests). Kept as raw data

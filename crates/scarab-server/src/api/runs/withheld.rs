@@ -16,10 +16,15 @@ use crate::exec::withheld as stored;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct WithheldDto {
     /// What: `secrets` | `oidc_token` | `forge_token` |
-    /// `registry_credential`. Other values may follow; show one as it is.
+    /// `registry_credential` | `results` | `artifacts` | `resources`. Other
+    /// values may follow; show one as it is.
     pub kind: String,
-    /// Why, as a token: `fork_code` | `before_approval` | `not_set` |
-    /// `capped` | `unavailable` | `no_ref`. Other values may follow.
+    /// Why, as a token: `fork_code` | `no_environment` | `before_approval` |
+    /// `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
+    /// `skipped` | `no_match` | `unreadable` | `not_collected` |
+    /// `overridden` | `too_large`. (`no_environment` and `not_trusted` are
+    /// said only of a Run created before Run creation refused those
+    /// Steps.) Other values may follow.
     pub cause: String,
     /// The sentence the Run page shows. It names only what the Pipeline
     /// file names (secrets, steps, the Environment).
