@@ -7,6 +7,10 @@
 # use it, and with the registry credential before any Run may push with it.
 # A build with `push: false` needs only the build-sandbox trust.
 #
+# It needs Scarab 0.14.0 or later (`requires:` below), the first release
+# that reads `registry_auth: ${{ inputs.push }}`. An older server refuses
+# to install it.
+#
 # One platform, the node's own (`platforms` defaults to `native`):
 #
 #   - id: app
@@ -61,9 +65,9 @@
 #              a user namespace (rootless kind, userns-remap) has another
 #              map and is not caught here: Scarab's checks before it makes
 #              the Pod are the main defence. Otherwise (an operator turned
-#              it off on a cluster without user namespaces for Pods, or an
-#              older Scarab) it runs with --oci-worker-no-process-sandbox,
-#              and a RUN shares buildkitd's PID namespace. They hold no registry credential:
+#              it off on a cluster without user namespaces for Pods) it
+#              runs with --oci-worker-no-process-sandbox, and a RUN shares
+#              buildkitd's PID namespace. They hold no registry credential:
 #              a RUN could reach anything the Step holds when it shares that
 #              namespace. With `push: true` each writes its image as an OCI
 #              image layout at /workspace/.scarab-build/<key>/oci, the key
@@ -241,6 +245,8 @@
 #               only. crane then skips TLS verification too, so the push
 #               Step refuses it (exit 2) when it holds a registry login
 kind: library
+requires:
+  scarab: ">=0.14.0"
 interface:
   inputs:
     - name: image
