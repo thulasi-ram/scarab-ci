@@ -188,7 +188,9 @@ connection's credential when the repository is enabled, re-synced, or its webhoo
 (for a connection declared in `scarab.connections`, at the next start); it never takes
 the id from a delivery. A repository deleted on the forge and created again under the same name
 has another id. Its events are answered `200 {"ignored": "repository created again on the
-forge"}`, logged as a warning, and start nothing, and **Register webhook** refuses it. To make
+forge"}`, logged as a warning, and start nothing, and **Register webhook** refuses it. Its cron
+slots are skipped, each recorded as a refused run that gives the reason, and a manual run answers
+409; Scarab reads none of the new repository's files for them. To make
 the new repository the project, disable it and enable it again; its overlays, grants, secrets
 and role bindings stay, as above. A repository renamed on the forge keeps its id, but Scarab
 does not follow the rename: its events name the new name, which is not enabled, and a warning
