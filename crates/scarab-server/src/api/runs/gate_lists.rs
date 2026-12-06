@@ -52,7 +52,7 @@ use scarab_identity::{Action, Scope};
 use scarab_pipeline::{PipelineIr, StepSpec};
 
 use crate::api::runs::gates::is_environment_approval_gate;
-use crate::api::runs::run_gate_view::{DelegationTrailDto, GateNoteDto, TrailNames};
+use crate::api::runs::read::gate_view::{DelegationTrailDto, GateNoteDto, TrailNames};
 use crate::auth::authenticate;
 use crate::auth::caller::Caller;
 use crate::base::error::ApiError;

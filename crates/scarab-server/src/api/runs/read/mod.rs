@@ -1,6 +1,13 @@
 //! Reading Runs: the Run list, one Run's status with its Steps and
 //! attempts, and its event log.
 
+/// The Run page's gate resolution per step.
+pub(crate) mod gate_view;
+/// What each Step was given less of than its Pipeline declares.
+pub(crate) mod withheld;
+/// The part of that list the server's config or the Run's settings decide.
+mod withheld_config;
+
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, Sse};
@@ -15,13 +22,13 @@ use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use utoipa::ToSchema;
 
-use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
-use crate::api::runs::{run_gate_view, run_origin};
+use crate::api::runs::run_origin;
 use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
 use crate::state::AppState;
+use gate_view::{GateNoteDto, GateResolutionDto};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunStatusResponse {
@@ -93,7 +100,7 @@ pub struct RunStatusResponse {
     /// one entry per kind and cause, naming the Steps: the roll-up of each
     /// Step's `withheld`. Empty when nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub withheld: Vec<super::withheld::RunWithheldDto>,
+    pub withheld: Vec<withheld::RunWithheldDto>,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -442,7 +449,7 @@ pub struct StepStatusDto {
     /// Plugin's frame gets as `gate.state` in its context. Absent for a step
     /// that is not a gate.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gate_state: Option<run_gate_view::GateStateDto>,
+    pub gate_state: Option<gate_view::GateStateDto>,
     /// Co-located sidecar services this step declares — rendered as
     /// sidecar nodes attached to the step, each with its own log stream (fetched
     /// via `?sidecar=<index>` on the step-logs endpoint). Empty for a step with
@@ -495,7 +502,7 @@ pub struct StepStatusDto {
     /// why: what the stored Run says, and what its latest Attempt's launch
     /// recorded. Empty when nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub withheld: Vec<super::withheld::WithheldDto>,
+    pub withheld: Vec<withheld::WithheldDto>,
 }
 
 /// One of a step's co-located **sidecar services** — a throwaway
@@ -830,7 +837,7 @@ pub(crate) async fn get_run(
     // The run's journal, read once: the gate view and each attempt's end time
     // both come from it.
     let events = st.db.events(&run).await?;
-    let mut gate_views = run_gate_view::step_gate_views(&st, &steps, &events).await;
+    let mut gate_views = gate_view::step_gate_views(&st, &steps, &events).await;
     // Only frames a viewer can mint: without login sessions (the
     // dev-insecure posture) or frame sessions, none would load.
     let plugin_frames = match (st.plugins.as_deref(), scope.as_ref()) {
@@ -861,8 +868,8 @@ pub(crate) async fn get_run(
     let withheld_log = scarab_engine::WithheldLog::from_events(&events);
     // What this server's config withholds, and the stored Pipeline, read
     // only when a Step needs it.
-    let server_facts = super::withheld_config::ServerFacts::of(&st);
-    let mut stored_pipeline = super::withheld_config::StoredPipeline::default();
+    let server_facts = withheld_config::ServerFacts::of(&st);
+    let mut stored_pipeline = withheld_config::StoredPipeline::default();
     // What `forge_token:` each Step asked for, read from the stored Pipeline
     // only when a Step's stored config is locked to `read`.
     let mut asked_forge_tokens = None;
@@ -903,7 +910,7 @@ pub(crate) async fn get_run(
         let skipped = s.status == scarab_engine::StepStatus::Skipped;
         let mut withheld = Vec::new();
         if !skipped {
-            withheld = super::withheld::step_withheld(
+            withheld = withheld::step_withheld(
                 &s,
                 spec.as_ref(),
                 deploy_context.as_ref(),
@@ -959,7 +966,7 @@ pub(crate) async fn get_run(
         });
     }
     let secrets_withheld = step_dtos.iter().any(|s| s.secrets_withheld);
-    let mut withheld = super::withheld::roll_up(
+    let mut withheld = withheld::roll_up(
         step_dtos
             .iter()
             .map(|s| (s.id.as_str(), s.withheld.as_slice())),
@@ -973,7 +980,7 @@ pub(crate) async fn get_run(
                 .await?
                 .and_then(|ir| ir.concurrency.as_ref())
                 .map(|c| c.policy.clone());
-            withheld.extend(super::withheld_config::concurrency_overridden(
+            withheld.extend(withheld_config::concurrency_overridden(
                 declared.as_deref(),
                 Some(policy),
             ));
