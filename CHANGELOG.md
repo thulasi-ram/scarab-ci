@@ -18,6 +18,8 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-06
+
 ### Breaking changes
 
 - **A step with `secrets:` needs its pipeline to name an `environment:`.** Such a step got none of
@@ -3811,7 +3813,8 @@ The first release: the `scarab-server`, `scarab-clone`, `scarab-wsfetch` and
 `scarab-results-sidecar` images and the Helm chart at
 `oci://ghcr.io/thulasi-ram/charts/scarab`. It had no GitHub Release notes.
 
-[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.2...HEAD
+[Unreleased]: https://github.com/thulasi-ram/scarab-ci/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.2...v0.14.0
 [0.13.2]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/thulasi-ram/scarab-ci/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/thulasi-ram/scarab-ci/compare/v0.12.0...v0.13.0
