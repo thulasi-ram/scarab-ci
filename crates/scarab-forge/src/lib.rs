@@ -38,16 +38,17 @@ pub use changed_paths::{
 pub use error::ForgeError;
 pub use event::{DelegationTrail, Event, TriggerKind, WebhookDelivery};
 pub use forge_kind::ForgeKind;
-pub use port::ForgePort;
+pub use port::{ForgePort, HookRegistration};
 pub use pull_request::{
     is_commit_sha, pull_request_action_starts_runs, pull_request_head_branch,
     pull_request_head_is_branch, pull_request_head_sha, pull_request_origin, PullRequestOrigin,
 };
 pub use refs::{
-    encode_url_component, filter_refs, ref_name_path, Commit, ForgeRef, RefKind, RepoRef,
+    encode_url_component, filter_refs, project_name_key, ref_name_path, Commit, ForgeRef, RefKind,
+    RepoRef,
 };
 pub use registry::{
     derived_orgs, installation_id_of, is_reserved_org, DeliveryPins, DeliveryTry, ForgeAdapters,
-    ForgeConnection, ForgeConnectionStore, OrgAssignView, RegistryError, ResolvedRepo,
+    ForgeConnection, ForgeConnectionStore, OrgAssignView, RegistryError, RepoHook, ResolvedRepo,
 };
 pub use status::{Status, StatusState};

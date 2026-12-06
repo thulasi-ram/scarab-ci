@@ -123,6 +123,33 @@ async fn an_environment_without_a_repo_is_the_orgs_value_for_it() {
         .is_err());
 }
 
+/// A name no pipeline can reference is refused, and nothing is stored: a
+/// step's `secrets:` entry is a file name of `[A-Za-z0-9._-]`, not starting
+/// with `.` (flow audit C22).
+#[tokio::test]
+async fn a_secret_name_no_pipeline_can_reference_is_refused() {
+    let secrets = Arc::new(FakeSecrets::new());
+    let app = router(state(Some(secrets.clone())));
+    for name in ["NPM TOKEN", "a/b", ".hidden", "DB:URL", "ÄPI_KEY"] {
+        let body = serde_json::json!({ "org": "acme", "name": name, "value": "v" }).to_string();
+        let resp = app.clone().oneshot(put(&body)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
+        let msg = body_string(resp).await;
+        assert!(msg.contains("A-Z"), "the refusal says the rule: {msg}");
+    }
+    assert!(secrets
+        .list_scoped(&SecretScope::Org { org: "acme".into() })
+        .await
+        .unwrap()
+        .is_empty());
+    let resp = app
+        .clone()
+        .oneshot(put(r#"{"org":"acme","name":"db.url-2_X","value":"v"}"#))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+}
+
 /// An empty `environment` names no Environment, with a repo or without: 400,
 /// and nothing is stored.
 #[tokio::test]
@@ -206,4 +233,64 @@ async fn the_plugin_connection_scope_is_not_reachable_through_the_secrets_api() 
     let resp = send(get("/v1/secrets?org=_forge", "GET")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(body_string(resp).await.contains("github-app"));
+}
+
+/// A scope key the secrets API does not read is 400 naming it, on a write
+/// and on a delete (flow audit C21). `project` for `repo` was dropped, so
+/// `{"org","project":"web","environment":"prod"}` stored the org's value
+/// for `prod`, which every eligible project's Runs there get, and the
+/// delete removed that org value. Nothing is stored or deleted.
+#[tokio::test]
+async fn a_misnamed_scope_key_is_refused_on_write_and_delete() {
+    let secrets = Arc::new(FakeSecrets::new());
+    let app = router(state(Some(secrets.clone())));
+    let org_prod = SecretScope::OrgEnvironment {
+        org: "acme".into(),
+        environment: "prod".into(),
+    };
+
+    let resp = app
+        .clone()
+        .oneshot(put(
+            r#"{"org":"acme","project":"web","environment":"prod","name":"K","value":"v"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let msg = body_string(resp).await;
+    assert!(msg.contains("`project`"), "{msg}");
+    assert!(secrets.get(&org_prod, "K").await.is_err());
+
+    // The org's own prod value, then a delete that names `project`.
+    let resp = app
+        .clone()
+        .oneshot(put(
+            r#"{"org":"acme","environment":"prod","name":"K","value":"org"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    for (method, uri) in [
+        (
+            "DELETE",
+            "/v1/secrets?org=acme&project=web&environment=prod&name=K",
+        ),
+        ("GET", "/v1/secrets?org=acme&project=web"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let msg = body_string(resp).await;
+        assert!(msg.contains("`project`"), "{uri}: {msg}");
+    }
+    assert_eq!(secrets.get(&org_prod, "K").await.unwrap().value, b"org");
 }

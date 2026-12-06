@@ -71,6 +71,8 @@ export function describeEvent(e: RunEvent): string {
     // tag.
     case "Raw":
       if (v.event === "SharedServiceFailed") return `shared service \`${s(v.service)}\` failed: ${s(v.reason)}`;
+      // A launch gave the step less than the pipeline declares, and why.
+      if (v.event === "StepWithheld") return `${s(v.step)} — ${s(v.reason)}`;
       return typeof v.note === "string" ? v.note : tag;
     default:
       return tag;
@@ -205,10 +207,12 @@ export function eventCategory(e: RunEvent): EventCat {
     case "RunCreationFailed":
       return "err";
     // A note says something did not happen as written (a path filter that
-    // could not be applied): a warning, since nothing failed. A shared
-    // service that failed fails the steps that use it: an error.
+    // could not be applied), and a step given less than its pipeline
+    // declares: a warning, since nothing failed. A shared service that
+    // failed fails the steps that use it: an error.
     case "Raw":
       if (v.event === "SharedServiceFailed") return "err";
+      if (v.event === "StepWithheld") return "warning";
       return typeof v.note === "string" ? "warning" : "info";
     // Everything else — including the snapshot pin/unpin — is `info`.
     // Those two used to have their own arms returning `info`, which was dead code

@@ -9,8 +9,9 @@
 //! sends everyone who clicks the plugin's link somewhere else, and the
 //! viewer cannot tell. A clear, and an upgrade that drops the slot, keep its
 //! last base URL ([`LinkSlotState::Cleared`]), so clearing and setting again
-//! is a change too. Setting a slot that was never set, setting it to the
-//! base URL it has or had last, and clearing it need none. Administer on the
+//! is a change too, and so is the first base URL set on a slot that was
+//! never set. Setting a slot to the base URL it has or had last, and
+//! clearing it, need none. Administer on the
 //! Org, as for the installation's other settings. Every bind and clear is
 //! logged at WARN with the base URL, as connection binds are.
 
@@ -190,9 +191,10 @@ pub(crate) async fn list_plugin_links(
 /// views a Run with the plugin's page can then open links under it.
 /// Administer on the Org.
 ///
-/// Setting a slot that was never set, or to the base URL it has or had last
-/// (compared as normalized), needs no step-up; any other base URL needs one
-/// of its own (action). Saving the base URL a slot has writes nothing. The
+/// Setting a slot to the base URL it has or had last (compared as
+/// normalized) needs no step-up; any other base URL, the first one set on a
+/// slot included, needs one of its own (action). Saving the base URL a slot
+/// has writes nothing. The
 /// write lands only over the slot as this request read it, so a slot set,
 /// changed or cleared between the server's check and its write is 409.
 #[utoipa::path(
@@ -250,8 +252,10 @@ pub(crate) async fn put_plugin_link(
         LinkSlotState::Cleared { .. } if same => {
             guard.exempt("sets a cleared link slot to its last base URL")
         }
-        LinkSlotState::NeverSet => guard.exempt("sets a link slot that was never set"),
-        LinkSlotState::Set(_) | LinkSlotState::Cleared { .. } => {
+        // A slot never set asks too (flow audit C19): its first base URL
+        // is where every viewer who clicks the link goes, as much as a
+        // later one is.
+        LinkSlotState::NeverSet | LinkSlotState::Set(_) | LinkSlotState::Cleared { .. } => {
             guard.require(change_lines(&base_url, &state)).await?
         }
     }
@@ -292,6 +296,9 @@ pub(crate) async fn put_plugin_link(
     ))
 }
 
+/// The code of the 404 a clear answers when the slot has no base URL.
+const LINK_NOT_SET: &str = "link_not_set";
+
 /// Clear a link slot's base URL: the plugin's page shows no link there from
 /// the next mint on. The slot keeps the base URL as its last, so setting it
 /// to another later needs a step-up. A binding is cleared even when the
@@ -309,7 +316,7 @@ pub(crate) async fn put_plugin_link(
     responses(
         (status = 204, description = "cleared"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such installation, or no binding for the slot, or plugins not configured")
+        (status = 404, description = "no such installation, or plugins not configured; or `{code: \"link_not_set\", message}` when the slot has no base URL to clear")
     )
 )]
 pub(crate) async fn delete_plugin_link(
@@ -323,11 +330,15 @@ pub(crate) async fn delete_plugin_link(
         .delete_link_binding(&installation.id, &slot)
         .await
         .map_err(plugin_store_api_error)?
-        .ok_or_else(|| {
-            ApiError::NotFoundWith(format!(
+        .ok_or_else(|| ApiError::Coded {
+            // Coded, so a client can tell "someone cleared it first" from
+            // "no such installation", which is a plain 404.
+            status: StatusCode::NOT_FOUND,
+            code: LINK_NOT_SET,
+            message: format!(
                 "plugin installation `{}` has no base URL set for link slot `{slot}`",
                 installation.name
-            ))
+            ),
         })?;
     // WARN: the binding is gone, so this line is the only record of who
     // cleared it.

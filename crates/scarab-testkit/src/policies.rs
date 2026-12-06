@@ -24,7 +24,10 @@ struct State {
 impl State {
     fn name_taken(&self, scope: &PolicyScope, name: &str, except: Option<&str>) -> bool {
         self.policies.values().any(|p| {
-            !p.deleted && &p.scope == scope && p.name == name && Some(p.id.as_str()) != except
+            !p.deleted
+                && p.scope.same_project_as(scope)
+                && p.name == name
+                && Some(p.id.as_str()) != except
         })
     }
 }
@@ -61,7 +64,10 @@ impl InMemoryPolicies {
             Some((b, s)) => (b.clone(), s.map(str::to_string)),
             None => (current.body.clone(), current.source.clone()),
         };
-        if !deleted && st.name_taken(&current.scope, &body.name, Some(id)) {
+        if !deleted
+            && body.name != current.name
+            && st.name_taken(&current.scope, &body.name, Some(id))
+        {
             return Err(PolicyStoreError::NameTaken(body.name.clone()));
         }
         let version = current.version + 1;
@@ -167,7 +173,7 @@ impl PolicyStore for InMemoryPolicies {
         let mut out: Vec<StoredPolicy> = st
             .policies
             .values()
-            .filter(|p| !p.deleted && &p.scope == scope)
+            .filter(|p| !p.deleted && p.scope.same_project_as(scope))
             .cloned()
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -225,7 +231,12 @@ impl PolicyStore for InMemoryPolicies {
                 !p.deleted
                     && p.scope.org() == org
                     && p.body.checkpoint == checkpoint
-                    && (p.scope.project().is_none() || p.scope.project() == project)
+                    && p.scope.project().is_none_or(|own| {
+                        project.is_some_and(|project| {
+                            scarab_forge::project_name_key(own)
+                                == scarab_forge::project_name_key(project)
+                        })
+                    })
             })
             .cloned()
             .collect();

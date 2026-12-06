@@ -1,25 +1,34 @@
 //! Reading Runs: the Run list, one Run's status with its Steps and
 //! attempts, and its event log.
 
+/// The Run page's gate resolution per step.
+pub(crate) mod gate_view;
+/// What each Step was given less of than its Pipeline declares.
+pub(crate) mod withheld;
+/// The part of that list the server's config or the Run's settings decide.
+mod withheld_config;
+
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, Sse};
 use axum::Json;
 use futures::stream;
 use futures::stream::Stream;
-use scarab_engine::{EventKind, EventPayload, RunId, RunStatus, StepStatus, Timestamp};
+use scarab_engine::{
+    EventKind, EventPayload, RunId, RunStatus, StepStatus, TenantScope, Timestamp,
+};
 use scarab_identity::Action;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use utoipa::ToSchema;
 
-use crate::api::runs::run_gate_view::{GateNoteDto, GateResolutionDto};
-use crate::api::runs::{run_gate_view, run_origin};
+use crate::api::runs::run_origin;
 use crate::auth::{authenticate, authorize_scoped};
 use crate::base::error::ApiError;
 use crate::base::people;
 use crate::base::run_facts::{run_scope, run_status_name, step_status_name};
 use crate::state::AppState;
+use gate_view::{GateNoteDto, GateResolutionDto};
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunStatusResponse {
@@ -83,9 +92,15 @@ pub struct RunStatusResponse {
     /// The Run is treated as code from a fork (a fork's pull request, or a
     /// run started at a commit rather than a branch or tag), and at least one
     /// of its Steps declares `secrets:`: those Steps get none of the secrets
-    /// they declare. Omitted when false.
+    /// they declare. Omitted when false. The same as a `withheld` entry of
+    /// kind `secrets` and cause `fork_code`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_withheld: bool,
+    /// What the Run's Steps were given less of than its Pipeline declares,
+    /// one entry per kind and cause, naming the Steps: the roll-up of each
+    /// Step's `withheld`. Empty when nothing was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<withheld::RunWithheldDto>,
 }
 
 /// The cold-tier retention promise over one Run's **Workspace Snapshots**.
@@ -434,7 +449,7 @@ pub struct StepStatusDto {
     /// Plugin's frame gets as `gate.state` in its context. Absent for a step
     /// that is not a gate.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gate_state: Option<run_gate_view::GateStateDto>,
+    pub gate_state: Option<gate_view::GateStateDto>,
     /// Co-located sidecar services this step declares — rendered as
     /// sidecar nodes attached to the step, each with its own log stream (fetched
     /// via `?sidecar=<index>` on the step-logs endpoint). Empty for a step with
@@ -479,9 +494,15 @@ pub struct StepStatusDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_note: Option<GateNoteDto>,
     /// This Step declares `secrets:` and gets none of them, because the Run
-    /// is treated as code from a fork. Omitted when false.
+    /// is treated as code from a fork. Omitted when false. The same as a
+    /// `withheld` entry of kind `secrets` and cause `fork_code`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_withheld: bool,
+    /// What this Step was given less of than its Pipeline declares, and
+    /// why: what the stored Run says, and what its latest Attempt's launch
+    /// recorded. Empty when nothing was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<withheld::WithheldDto>,
 }
 
 /// One of a step's co-located **sidecar services** — a throwaway
@@ -715,23 +736,31 @@ pub(crate) async fn list_runs(
     headers: HeaderMap,
     Query(q): Query<ListRunsQuery>,
 ) -> Result<Json<RunListResponse>, ApiError> {
-    // Tenancy scoping (ADR-0049): authenticate, then filter the list to what
-    // the caller may see — global roles see everything; scoped callers see the
-    // runs of orgs/projects their bindings grant Read on, and an issued API
-    // token sees only those its own scope also covers. Untenanted runs (inline
-    // dev submissions) are visible to global roles only.
+    // Tenancy scoping (ADR-0049): global roles see everything; scoped callers
+    // see the runs of orgs/projects their bindings grant Read on, and an
+    // issued API token sees only those its own scope also covers. Untenanted
+    // runs (inline dev submissions) are visible to global roles only. The
+    // store reads only those tenants, so another org's newer Runs never take
+    // a place on the caller's page.
     let caller = authenticate(&st, &headers, Action::Read).await?;
     let limit = q.limit.unwrap_or(DEFAULT_RUNS_LIMIT).min(MAX_RUNS_LIMIT);
-    let mut runs = match q.org.as_deref() {
+    let readable = caller.tenants_where(&st, Action::Read).await?;
+    let tenants = match q.org.as_deref() {
         Some("") => {
             return Err(ApiError::BadRequest(
                 "`org` must name an org; omit it to list every org's runs".into(),
             ))
         }
-        Some(org) => st.db.list_runs_for_org(org, limit).await?,
-        None => st.db.list_runs(limit).await?,
+        Some(org) => readable.intersect(&TenantScope::org(org)),
+        None => readable,
+    };
+    let mut runs = if tenants.is_empty() {
+        Vec::new()
+    } else {
+        st.db.list_runs_in(&tenants, limit).await?
     };
     if !caller.may_globally(Action::Read) {
+        // The store already scoped the page; this check is a second line.
         // Resolve each distinct tenant once, never per run.
         let mut allowed: std::collections::HashMap<(String, String), bool> =
             std::collections::HashMap::new();
@@ -808,7 +837,7 @@ pub(crate) async fn get_run(
     // The run's journal, read once: the gate view and each attempt's end time
     // both come from it.
     let events = st.db.events(&run).await?;
-    let mut gate_views = run_gate_view::step_gate_views(&st, &steps, &events).await;
+    let mut gate_views = gate_view::step_gate_views(&st, &steps, &events).await;
     // Only frames a viewer can mint: without login sessions (the
     // dev-insecure posture) or frame sessions, none would load.
     let plugin_frames = match (st.plugins.as_deref(), scope.as_ref()) {
@@ -833,19 +862,24 @@ pub(crate) async fn get_run(
     let deploy_steps = st.db.deploy_steps_of_run(&run).await?;
     let environment = run_origin::run_environment(&st, &run, environment).await?;
     let attempt_ends = AttemptEnds::from_events(&events);
-    // A Run locked out of its Environment's secrets (fork code) launches
-    // every Step that declares `secrets:` without them; say which.
-    let locked_out = st
-        .db
-        .run_deploy_context(&run)
-        .await?
-        .is_some_and(|ctx| ctx.locked_out);
+    // What each Step was given less of than the Pipeline declares: derived
+    // from the deploy context and the stored specs, and recorded at launch.
+    let deploy_context = st.db.run_deploy_context(&run).await?;
+    let withheld_log = scarab_engine::WithheldLog::from_events(&events);
+    // What this server's config withholds, and the stored Pipeline, read
+    // only when a Step needs it.
+    let server_facts = withheld_config::ServerFacts::of(&st);
+    let mut stored_pipeline = withheld_config::StoredPipeline::default();
+    // What `forge_token:` each Step asked for, read from the stored Pipeline
+    // only when a Step's stored config is locked to `read`.
+    let mut asked_forge_tokens = None;
     let mut step_dtos = Vec::with_capacity(steps.len());
     for s in steps {
         let view = gate_views.remove(&s.step.0).unwrap_or_default();
         let origin_view = origin_views.remove(&s.step.0).unwrap_or_default();
         let deploy = deploy_steps.contains(&s.step);
-        let (services, uses, secrets_withheld) = match st.db.step_spec(&run, &s.step).await? {
+        let spec = st.db.step_spec(&run, &s.step).await?;
+        let (services, uses) = match &spec {
             Some(spec) => (
                 spec.services
                     .iter()
@@ -857,10 +891,64 @@ pub(crate) async fn get_run(
                     })
                     .collect(),
                 spec.uses.clone(),
-                locked_out && !spec.secrets.is_empty(),
             ),
-            None => (Vec::new(), Vec::new(), false),
+            None => (Vec::new(), Vec::new()),
         };
+        let asked = match spec.as_ref().and_then(|s| s.forge_token.as_ref()) {
+            Some(f) if f.read_only => {
+                if asked_forge_tokens.is_none() {
+                    asked_forge_tokens = Some(stored_forge_token_asks(&st, &run).await?);
+                }
+                asked_forge_tokens
+                    .as_ref()
+                    .and_then(|m| m.get(&s.step.0).copied())
+            }
+            _ => None,
+        };
+        // A Skipped Step (its `when:` was false, or a Step it needs did not
+        // succeed) never launched, so it was given nothing less.
+        let skipped = s.status == scarab_engine::StepStatus::Skipped;
+        let mut withheld = Vec::new();
+        if !skipped {
+            // A `registry_auth` Step stored with no library: the stored
+            // Pipeline says whether the repository wrote it.
+            let unlibraried = spec
+                .as_ref()
+                .and_then(|s| s.registry_auth.as_ref())
+                .is_some_and(|r| r.library.is_none() && !r.locked_out);
+            let written_by_repository = unlibraried
+                && stored_pipeline
+                    .get(st.db.as_ref(), &run)
+                    .await?
+                    .and_then(|ir| ir.steps.iter().find(|p| p.id == s.step.0))
+                    .is_some_and(crate::exec::withheld::written_by_repository);
+            withheld = withheld::step_withheld(
+                &s,
+                spec.as_ref(),
+                deploy_context.as_ref(),
+                asked,
+                written_by_repository,
+                &withheld_log,
+            );
+            let declared_results: Vec<String> = if server_facts.needs_declared_results() {
+                stored_pipeline
+                    .get(st.db.as_ref(), &run)
+                    .await?
+                    .and_then(|ir| ir.steps.iter().find(|p| p.id == s.step.0))
+                    .map(|p| p.results.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for w in server_facts.step_withheld(spec.as_ref(), &declared_results) {
+                if !withheld.contains(&w) {
+                    withheld.push(w);
+                }
+            }
+        }
+        let secrets_withheld = withheld
+            .iter()
+            .any(|w| w.kind == "secrets" && w.cause == "fork_code");
         let attempt_list = s
             .attempts
             .iter()
@@ -887,9 +975,30 @@ pub(crate) async fn get_run(
             approval_release_at: view.approval_release_at,
             gate_note: view.gate_note,
             secrets_withheld,
+            withheld,
         });
     }
     let secrets_withheld = step_dtos.iter().any(|s| s.secrets_withheld);
+    let mut withheld = withheld::roll_up(
+        step_dtos
+            .iter()
+            .map(|s| (s.id.as_str(), s.withheld.as_slice())),
+    );
+    // A `cancel-in-progress` the Run waits its turn instead of: the stored
+    // Pipeline is read only for a Run held as queue.
+    if let Some((_, policy)) = st.db.run_concurrency(&run).await? {
+        if policy == scarab_engine::ConcurrencyPolicy::Queue {
+            let declared = stored_pipeline
+                .get(st.db.as_ref(), &run)
+                .await?
+                .and_then(|ir| ir.concurrency.as_ref())
+                .map(|c| c.policy.clone());
+            withheld.extend(withheld_config::concurrency_overridden(
+                declared.as_deref(),
+                Some(policy),
+            ));
+        }
+    }
     Ok(Json(RunStatusResponse {
         id: run.0,
         status: run_status_name(status).to_string(),
@@ -905,7 +1014,29 @@ pub(crate) async fn get_run(
         environment,
         plugin_frames,
         secrets_withheld,
+        withheld,
     }))
+}
+
+/// The `forge_token:` each Step of `run` asks for in its stored Pipeline. A
+/// Run with none stored, or one that does not decode, asks for nothing here.
+async fn stored_forge_token_asks(
+    st: &AppState,
+    run: &RunId,
+) -> Result<std::collections::HashMap<String, scarab_pipeline::ForgeToken>, ApiError> {
+    let ir = st
+        .db
+        .run_ir(run)
+        .await?
+        .and_then(|ir| serde_json::from_value::<scarab_pipeline::PipelineIr>(ir).ok());
+    Ok(ir
+        .map(|ir| {
+            ir.steps
+                .into_iter()
+                .filter_map(|s| Some((s.id, s.forge_token?)))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// Server-Sent-Events tail of the run's append-only event log — the status

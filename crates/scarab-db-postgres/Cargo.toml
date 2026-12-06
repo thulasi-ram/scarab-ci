@@ -21,6 +21,8 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+scarab-secrets = { workspace = true }
+scarab-secrets-postgres = { workspace = true }
 tokio = { workspace = true }
 scarab-testkit = { workspace = true }
 scarab-storage = { workspace = true }

@@ -31,8 +31,19 @@ import {
   approvalReleaseIn,
   environmentGateLabel,
   isEnvironmentApprovalGate,
+  gateNoteFor,
+  gateNoteOn,
+  needMet,
+  openWait,
+  type NeedLike,
 } from "./gates";
 import { mockRuns } from "./mock/runs";
+
+/** A step lookup over plain statuses: what the Run page looks needs up in. */
+const byStatus =
+  (statuses: Record<string, string>) =>
+  (id: string): NeedLike | undefined =>
+    statuses[id] === undefined ? undefined : { status: statuses[id]! };
 
 const gate = (id: string, status: string, kind = "manual", needs: string[] = []) => ({
   id,
@@ -82,7 +93,7 @@ describe("gateBlockers", () => {
     test: "running",
     lint: "failed",
   };
-  const statusOf = (s: string) => statuses[s];
+  const statusOf = byStatus(statuses);
 
   it("is empty when every need succeeded — the only approvable state", () => {
     expect(gateBlockers(gate("g", "pending", "manual", ["build"]), statusOf)).toEqual([]);
@@ -102,6 +113,31 @@ describe("gateBlockers", () => {
 
   it("treats an unknown need as blocking", () => {
     expect(gateBlockers(gate("g", "pending", "manual", ["ghost"]), statusOf)).toEqual(["ghost"]);
+  });
+
+  // Flow audit B2: the server opens a gate's wait once each need succeeded
+  // or failed with an exit code its author allowed (`meets_needs`), and the
+  // run detail sends such a need as `failed` with `allowed_failure: true`.
+  // Counting it as a blocker disabled Approve and Reject on a gate that waits.
+  it("counts an allowed failure as met, as the server does", () => {
+    const steps: Record<string, NeedLike> = {
+      lint: { status: "failed", allowed_failure: true },
+      build: { status: "succeeded" },
+      flaky: { status: "failed" },
+      skipped: { status: "skipped" },
+      cancelled: { status: "cancelled" },
+    };
+    const need = (id: string) => steps[id];
+    const approve = gate("approve-prod", "pending", "manual", ["lint", "build"]);
+    expect(gateBlockers(approve, need)).toEqual([]);
+    expect(isRejectable(approve, need)).toBe(true);
+    expect(gateWaitHint(approve, need)).toBe("waiting for a decision");
+    expect(gateBlockers(gate("g", "pending", "manual", ["flaky", "skipped", "cancelled"]), need)).toEqual([
+      "flaky",
+      "skipped",
+      "cancelled",
+    ]);
+    expect(needMet(undefined)).toBe(false);
   });
 });
 
@@ -183,8 +219,7 @@ describe("currentResolution", () => {
 });
 
 describe("isRejectable", () => {
-  const statuses: Record<string, string> = { bump: "succeeded", test: "running" };
-  const statusOf = (s: string) => statuses[s];
+  const statusOf = byStatus({ bump: "succeeded", test: "running" });
 
   it("covers every gate kind once its needs succeeded", () => {
     for (const kind of ["manual", "timer", "external", "plugin"]) {
@@ -244,7 +279,7 @@ describe("rejectReasonError", () => {
 });
 
 describe("gateWaitHint", () => {
-  const statusOf = (s: string) => (s === "bump" ? "succeeded" : "running");
+  const statusOf = (s: string) => ({ status: s === "bump" ? "succeeded" : "running" });
 
   it("says what an external gate waits for once reached", () => {
     expect(gateWaitHint(gate("live", "pending", "external", ["bump"]), statusOf)).toBe(
@@ -306,7 +341,7 @@ describe("Environment approval gates", () => {
     origin: [{ kind: "environment", name: "production" }],
   };
   const plain = { ...gate("qa", "pending", "manual", ["build"]), environment_approval_gate: false };
-  const statusOf = (s: string) => (s === "build" ? "succeeded" : "pending");
+  const statusOf = (s: string) => ({ status: s === "build" ? "succeeded" : "pending" });
 
   it("names the Environment by its display name and its name, and the one that added a gate", () => {
     expect(environmentGateLabel(authored, prod)).toBe("Environment approval gate · Production (production)");
@@ -369,6 +404,52 @@ describe("Environment approval gates", () => {
   });
 });
 
+// Flow audit C11: the Run page kept a gate's note by step id, so a gate
+// rejected and then armed again by a Rerun showed "rejected" (or "1 approval
+// recorded") on its new wait.
+describe("a gate's note belongs to the wait it was left on", () => {
+  const attempt = (id: string, outcome: string) => ({ id, outcome });
+  const waiting = { attempt_list: [attempt("a1", "running")] };
+  const rejected = { attempt_list: [attempt("a1", "failed")] };
+  const rearmed = { attempt_list: [attempt("a1", "failed")] }; // pending again, not reached yet
+  const second = { attempt_list: [attempt("a1", "failed"), attempt("a2", "running")] };
+
+  it("names the open wait only while its Attempt runs", () => {
+    expect(openWait(waiting)).toBe("a1");
+    expect(openWait(rejected)).toBeNull();
+    expect(openWait({ attempt_list: [] })).toBeNull();
+    expect(openWait({})).toBeNull();
+  });
+
+  it("shows a note on its own wait and not on a later one", () => {
+    const note = { wait: openWait(waiting), text: "rejected" };
+    expect(gateNoteFor(waiting, note)).toBe("rejected");
+    expect(gateNoteFor(rearmed, note)).toBeNull();
+    expect(gateNoteFor(second, note)).toBeNull();
+    expect(gateNoteFor(second, { wait: "a2", text: "1 approval recorded · awaiting more" })).toBe(
+      "1 approval recorded · awaiting more",
+    );
+    expect(gateNoteFor(waiting, undefined)).toBeNull();
+  });
+
+  // Review L4: Approve clicked after a Rerun re-armed the gate and before the
+  // scheduler opened its new wait. The refusal was stored with no wait and
+  // never shown.
+  it("shows a note left while no wait was open, until the gate's Attempts change", () => {
+    const refused = gateNoteOn(rearmed, "only an approver of `prod` may approve this gate");
+    expect(gateNoteFor(rearmed, refused)).toBe("only an approver of `prod` may approve this gate");
+    // The new wait opens: the note does not speak for it.
+    expect(gateNoteFor(second, refused)).toBeNull();
+    // That wait is rejected and a Rerun re-arms the gate again: no wait is
+    // open, as when the note was left, and the note still does not come back.
+    const rejectedAgain = { attempt_list: [attempt("a1", "failed"), attempt("a2", "failed")] };
+    expect(gateNoteFor(rejectedAgain, refused)).toBeNull();
+    // A note left on an open wait is unchanged.
+    expect(gateNoteFor(waiting, gateNoteOn(waiting, "rejected"))).toBe("rejected");
+    expect(gateNoteFor(rearmed, gateNoteOn(waiting, "rejected"))).toBeNull();
+  });
+});
+
 // --- git-bug ffedf7e: the dashboard's gate lists -----------------------------
 
 const wait = (o: Partial<Parameters<typeof gateWaitParts>[0]> = {}) => ({
@@ -407,7 +488,10 @@ describe("waiting gates", () => {
       "its Environment's approvers",
       "1 of 2 approvals",
     ]);
-    expect(waitText({ kind: "fork_approval", fork_author: "octo" })).toEqual(["pull request from a fork by octo"]);
+    // Fork code is not always a pull request, and whoever started the Run
+    // may have dispatched it: the line claims neither.
+    expect(waitText({ kind: "fork_approval", fork_author: "octo" })).toEqual(["code from a fork, started by octo"]);
+    expect(waitText({ kind: "fork_approval" })).toEqual(["code from a fork"]);
     // The plugin's note is its own line under the gate, not part of this text.
     expect(waitText({ kind: "plugin", plugin: { name: "license-check" }, gate_note: { note: "3 of 9 checked" } })).toEqual(
       ["waiting for license-check"],

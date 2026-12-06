@@ -24,6 +24,7 @@ import {
   toDuplicateBody,
   toEditForm,
   toPutBody,
+  unmatchableRefsWarning,
   type DeleteBlockersLike,
   type DuplicateResultLike,
   type EditableEnvironmentLike,
@@ -446,9 +447,11 @@ describe("runSave", () => {
   it("sends nothing and says so when the environment was deleted since the page loaded", async () => {
     const sent: EnvironmentWrite[] = [];
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => false,
       send: async (w) => {
         sent.push(w);
+        return null;
       },
     });
     expect(problem).toBe(DELETED_ELSEWHERE);
@@ -458,20 +461,39 @@ describe("runSave", () => {
   it("sends every write in order when the environment is still there", async () => {
     const sent: string[] = [];
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => true,
       send: async (w) => {
         sent.push(w.part);
+        return null;
       },
     });
     expect(problem).toBeNull();
     expect(sent).toEqual(["details", "eligibility"]);
   });
 
+  // Each write changes the Environment's tag: the first carries the tag the
+  // form was read with, each later one the tag the write before it answered.
+  it("sends each write with the tag the one before it answered", async () => {
+    const sent: (string | null)[] = [];
+    await runSave(writes, {
+      etag: '"read"',
+      stillThere: async () => true,
+      send: async (w, etag) => {
+        sent.push(etag);
+        return `"after-${w.part}"`;
+      },
+    });
+    expect(sent).toEqual(['"read"', '"after-details"']);
+  });
+
   it("stops at the first failed write and names what saved", async () => {
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => true,
       send: async (w) => {
         if (w.part === "eligibility") throw new Error("pattern list is empty");
+        return null;
       },
     });
     expect(problem).toBe(
@@ -479,14 +501,33 @@ describe("runSave", () => {
     );
   });
 
+  // A Save that stops after a part saved changed the tag. The retry starts
+  // from the tag that part answered, not the one the form was read with, or
+  // the server refuses it as a form read before a change.
+  it("reports each answered tag, so a retry after a part saved is not refused", async () => {
+    const tags: (string | null)[] = [];
+    await runSave(writes, {
+      etag: '"read"',
+      stillThere: async () => true,
+      send: async (w) => {
+        if (w.part === "eligibility") throw new Error("pattern list is empty");
+        return '"after-details"';
+      },
+      saved: (etag) => tags.push(etag),
+    });
+    expect(tags).toEqual(['"after-details"']);
+  });
+
   it("sends nothing when the check itself fails", async () => {
     const sent: EnvironmentWrite[] = [];
     const problem = await runSave(writes, {
+      etag: '"t0"',
       stillThere: async () => {
         throw new Error("network down");
       },
       send: async (w) => {
         sent.push(w);
+        return null;
       },
     });
     expect(problem).toBe("Could not check the environment before saving: network down.");
@@ -536,5 +577,21 @@ describe("delete blockers", () => {
       "Secrets of api: DB_PASSWORD",
       "Secrets of web: API_KEY, DB_PASSWORD",
     ]);
+  });
+});
+
+describe("unmatchableRefsWarning", () => {
+  it("is null for full refs, globs over them and blank", () => {
+    expect(unmatchableRefsWarning("")).toBeNull();
+    expect(unmatchableRefsWarning("refs/heads/main, refs/tags/*, *, refs/*, r*, *main")).toBeNull();
+  });
+
+  it("names a short ref with the full ref it likely means", () => {
+    expect(unmatchableRefsWarning("refs/heads/main, main")).toBe(
+      "This ref matches no run: main (did you mean refs/heads/main?). Refs are matched whole, so use full refs.",
+    );
+    expect(unmatchableRefsWarning("heads/*, tags/v1")).toBe(
+      "These refs match no run: heads/* (did you mean refs/heads/*?), tags/v1 (did you mean refs/tags/v1?). Refs are matched whole, so use full refs.",
+    );
   });
 });

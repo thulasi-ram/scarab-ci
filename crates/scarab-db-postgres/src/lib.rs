@@ -397,6 +397,14 @@ fn lease_of(r: &sqlx::postgres::PgRow) -> Lease {
     }
 }
 
+/// The SQL form of [`scarab_forge::project_name_key`] over `column`: the
+/// name with ASCII folded. Under the `"C"` collation `lower` folds ASCII
+/// only, so it agrees with the Rust key on every name; the expression
+/// indexes of migration 0126 are built on exactly this text.
+pub(crate) fn project_key_sql(column: &str) -> String {
+    format!("lower({column} COLLATE \"C\")")
+}
+
 fn reg_err(e: sqlx::Error) -> RegistryError {
     RegistryError::Store(e.to_string())
 }
@@ -519,6 +527,17 @@ fn run_status_str(s: RunStatus) -> &'static str {
         RunStatus::DeadLettered => "dead_lettered",
     }
 }
+
+/// Whether the Run `r` is in a [`TenantScope`](scarab_engine::TenantScope)
+/// bound as `$1`..`$4` ([`TenantScope::as_arrays`]): every tenant, one of
+/// its whole orgs, or one of its repositories. An untenanted Run is in it
+/// only when it holds every tenant.
+///
+/// [`TenantScope::as_arrays`]: scarab_engine::TenantScope::as_arrays
+const TENANT_SCOPE_CONDITION: &str = "($1::boolean
+      OR r.tenant_org = ANY($2::text[])
+      OR (r.tenant_org, r.tenant_project) IN
+         (SELECT o, p FROM unnest($3::text[], $4::text[]) AS t(o, p)))";
 
 /// SQL predicate over a `step_runs` row aliased `s`: the step is an allowed
 /// failure, as [`StepRun::is_allowed_failure`] reads it (`failed`, and its

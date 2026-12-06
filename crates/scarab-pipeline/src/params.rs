@@ -43,6 +43,24 @@ impl Interface {
     pub fn output_names(&self) -> Vec<String> {
         self.outputs.iter().map(|o| o.name.clone()).collect()
     }
+
+    /// This interface with each boolean input's default as the boolean a
+    /// launch resolves it to: `"false"`, `"no"` (a bare YAML `no` is a
+    /// string) and `"true"`, `"yes"` become `false` and `true`, as
+    /// [`coerce`] reads them. A client that reads the compiled interface
+    /// (the Run dialog) then sees the default the server applies. A default
+    /// that does not coerce is left for [`validate_param_specs`] to report.
+    pub(crate) fn with_typed_boolean_defaults(mut self) -> Self {
+        for p in &mut self.inputs {
+            if p.r#type != ParamType::Boolean {
+                continue;
+            }
+            if let Some(typed) = p.default.as_ref().and_then(|d| coerce(d, p.r#type).ok()) {
+                p.default = Some(typed);
+            }
+        }
+        self
+    }
 }
 
 /// One output an [`Interface`] declares (ADR-0076 §7). A library names one of
@@ -705,6 +723,43 @@ mod tests {
         let mut p = spec("x", ParamType::Number);
         p.validate = Some("value >".into());
         assert!(diags(&[p]).iter().any(|m| m.contains("validate")));
+    }
+
+    /// A boolean input's default written as a string (`"false"`, a bare
+    /// YAML `no`, which YAML 1.2 reads as a string) compiles to the boolean
+    /// a launch resolves it to, so the interface the Run dialog reads
+    /// serves `false`, not a string the browser reads as true (flow audit
+    /// A2, bc5bfbb).
+    #[test]
+    fn a_boolean_default_written_as_a_string_compiles_as_a_boolean() {
+        let ir = crate::compile_yaml(
+            r#"
+interface:
+  inputs:
+    - { name: quoted, type: boolean, required: false, default: "false" }
+    - { name: bare_no, type: boolean, required: false, default: no }
+    - { name: yes_caps, type: boolean, required: false, default: " Yes " }
+    - { name: typed, type: boolean, required: false, default: true }
+steps:
+  - { id: s, image: busybox, command: ["true"] }
+"#,
+        )
+        .unwrap();
+        let defaults: Vec<_> = ir
+            .interface
+            .inputs
+            .iter()
+            .map(|p| (p.name.as_str(), p.default.clone()))
+            .collect();
+        assert_eq!(
+            defaults,
+            vec![
+                ("quoted", Some(json!(false))),
+                ("bare_no", Some(json!(false))),
+                ("yes_caps", Some(json!(true))),
+                ("typed", Some(json!(true))),
+            ]
+        );
     }
 
     #[test]

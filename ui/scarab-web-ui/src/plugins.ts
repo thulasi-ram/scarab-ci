@@ -381,12 +381,25 @@ export function toUpgradeBody(
 /** One group of a manifest diff, as the server sends it. */
 export type DiffGroup = { added: readonly string[]; removed: readonly string[]; unchanged: readonly string[] };
 
-/** A group as the upgrade dialog shows it. */
+/** An item both manifests name whose definition changed, as the server
+ *  sends it: its approval line before and after, and what changed. */
+export type ItemChange = { name: string; old: string; new: string; what: string };
+
+/** An item only the new manifest has, with its approval line. */
+export type ItemAdded = { name: string; line: string };
+
+/** A changed item as the upgrade dialog shows it: one line saying what
+ *  changed, then the line before and after. */
+export type ChangedItemView = { line: string; was: string; now: string };
+
+/** A group as the upgrade dialog shows it. An item whose definition changed
+ *  is in `changed`, not in `added` and `removed`. */
 export type DiffGroupView = {
   key: string;
   title: string;
   added: string[];
   removed: string[];
+  changed: ChangedItemView[];
   unchanged: string[];
 };
 
@@ -463,14 +476,35 @@ export function linkSlotChangeLine(c: LinkSlotChange): string {
  *  says that its base URL is cleared; a kept one that changed
  *  (`links_changed`) gives its old and new description. */
 export function upgradeDiffView(diff: {
-  [key: string]: DiffGroup | readonly LinkSlotChange[] | undefined;
+  [key: string]: DiffGroup | readonly LinkSlotChange[] | readonly ItemChange[] | readonly ItemAdded[] | undefined;
   links_changed?: readonly LinkSlotChange[];
+  endpoint_operations_changed?: readonly ItemChange[];
+  new_endpoint_operations?: readonly ItemAdded[];
+  gates_changed?: readonly ItemChange[];
+  ui_changed?: readonly ItemChange[];
 }): DiffGroupView[] {
   const changedLinks = diff.links_changed ?? [];
+  // What each changed endpoint operation, gate and UI entry now does, and
+  // what each new endpoint operation may use: a name alone does not say.
+  const changes: Record<string, readonly ItemChange[]> = {
+    endpoint_operations: diff.endpoint_operations_changed ?? [],
+    gates: diff.gates_changed ?? [],
+    ui: diff.ui_changed ?? [],
+  };
+  const newOperations = diff.new_endpoint_operations ?? [];
   return DIFF_GROUPS.flatMap(([key, title]) => {
     const g = diff[key];
     if (!g || !("added" in g) || g.added.length + g.removed.length + g.unchanged.length === 0) return [];
+    const changed = (changes[key] ?? []).filter((c) => g.added.includes(c.name) && g.removed.includes(c.name));
+    const isChanged = (x: string) => changed.some((c) => c.name === x);
     const say = key === "ui" ? (p: string) => `${p}: ${uiContributionLine(p)}` : (x: string) => x;
+    const added =
+      key === "endpoint_operations"
+        ? (x: string) => {
+            const a = newOperations.find((o) => o.name === x);
+            return a ? `${x}: ${a.line}` : x;
+          }
+        : say;
     const removed = key === "links" ? (x: string) => `${x}: its base URL is cleared` : say;
     const kept =
       key === "links"
@@ -479,24 +513,94 @@ export function upgradeDiffView(diff: {
             return c ? linkSlotChangeLine(c) : x;
           }
         : say;
-    return [{ key, title, added: g.added.map(say), removed: g.removed.map(removed), unchanged: g.unchanged.map(kept) }];
+    return [
+      {
+        key,
+        title,
+        added: g.added.filter((x) => !isChanged(x)).map(added),
+        removed: g.removed.filter((x) => !isChanged(x)).map(removed),
+        changed: changed.map((c) => ({ line: `${c.name}: ${c.what}`, was: c.old, now: c.new })),
+        unchanged: g.unchanged.map(kept),
+      },
+    ];
   });
 }
 
-/** Everything the upgrade adds, removes and keeps, summed over the groups. */
+/** Everything the upgrade adds, removes, changes and keeps, summed over the
+ *  groups. */
 export function upgradeDiffCounts(groups: readonly DiffGroupView[]): {
   added: number;
   removed: number;
+  changed: number;
   unchanged: number;
 } {
   return groups.reduce(
     (n, g) => ({
       added: n.added + g.added.length,
       removed: n.removed + g.removed.length,
+      changed: n.changed + g.changed.length,
       unchanged: n.unchanged + g.unchanged.length,
     }),
-    { added: 0, removed: 0, unchanged: 0 },
+    { added: 0, removed: 0, changed: 0, unchanged: 0 },
   );
+}
+
+/** What an upgrade deletes from the installation as it stands: values of
+ *  config keys the new manifest does not declare, the bindings and
+ *  credentials of connection slots it drops, and the base URLs of link
+ *  slots it drops. Only what is set is listed; an unbound slot loses
+ *  nothing. A list the page could not read (`null`) is not taken as
+ *  empty: each slot the upgrade drops is named, "if set". */
+export function upgradeDrops(
+  upgrade: { diff: { connections: DiffGroup; links: DiffGroup }; manifest: { config_keys: readonly string[] } },
+  installed: {
+    config: Record<string, string>;
+    boundConnections: readonly string[] | null;
+    setLinks: readonly string[] | null;
+  },
+): string[] {
+  const config = Object.keys(installed.config)
+    .filter((k) => !upgrade.manifest.config_keys.includes(k))
+    .map((k) => `the value of config key ${k}`);
+  const dropped = (removed: readonly string[], set: readonly string[] | null, say: (s: string) => string) =>
+    set === null ? removed.map((s) => `${say(s)}, if set`) : removed.filter((s) => set.includes(s)).map(say);
+  const connections = dropped(
+    upgrade.diff.connections.removed,
+    installed.boundConnections,
+    (s) => `connection ${s} and its credential`,
+  );
+  const links = dropped(upgrade.diff.links.removed, installed.setLinks, (s) => `the base URL of link ${s}`);
+  return [...config, ...connections, ...links];
+}
+
+/** The upgrade dialog's line on what the installation keeps and what the
+ *  upgrade deletes: before a manifest is read it can only say what is
+ *  always kept. */
+export function upgradeKeepsLine(drops: readonly string[] | null): { label: string; value: string } {
+  if (drops === null) {
+    return {
+      label: "Kept",
+      value:
+        "the name, id, storage and state. A config value, connection or link the new manifest does not declare is deleted.",
+    };
+  }
+  if (drops.length === 0) {
+    return { label: "Kept", value: "the name, id, config, storage, state, connections and links" };
+  }
+  return {
+    label: "Deleted",
+    value: `${drops.join("; ")}. The name, id, storage, state and everything else are kept.`,
+  };
+}
+
+/** What `PUT …/links/{slot}` carries: the base URL as typed, trimmed, or
+ *  the first reason it cannot be sent. */
+export function toLinkBody(input: string): { body: { base_url: string }; error?: undefined } | { body?: undefined; error: string } {
+  const base_url = input.trim();
+  if (!base_url) return { error: "Enter a base URL." };
+  const problem = connectionBaseUrlError(base_url);
+  if (problem) return { error: problem };
+  return { body: { base_url } };
 }
 
 /** The dialog's line on confirmation, from the server's answer. */

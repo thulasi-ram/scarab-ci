@@ -50,6 +50,10 @@ contract_test!(decisions_round_trip_and_page, decisions);
 contract_test!(names_order_bytewise_in_both_stores, bytewise_name_order);
 contract_test!(decision_log_filters_and_counts, filters_and_counts);
 contract_test!(yaml_sources_are_kept_per_version, yaml_sources);
+contract_test!(
+    names_are_unique_across_spellings_of_a_project,
+    names_across_spellings
+);
 
 /// A server from before migration 0120 updates a Policy's body and leaves
 /// its stored YAML: that YAML no longer describes the Policy and is not
@@ -302,6 +306,39 @@ async fn unique_names(s: &dyn PolicyStore) {
     );
 }
 
+/// A Project's Policies are read by its name ignoring ASCII case (flow
+/// audit B16), so one Project holds one set of names whatever spelling a
+/// Policy was stored under: `a` at `web-api` refuses `a` at `Web-API`, by
+/// create and by rename. An edit that keeps the name is not refused by a
+/// row stored under another spelling before this check (two such rows
+/// can exist from before).
+/// Kills: the exact `(org, project, name)` unique index alone.
+async fn names_across_spellings(s: &dyn PolicyStore) {
+    let a = body("a", "run.create", "true");
+    s.create(&new("p1", project("acme", "web-api"), a.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.create(&new("p2", project("acme", "Web-API"), a.clone()))
+            .await,
+        Err(PolicyStoreError::NameTaken("a".into()))
+    );
+    let b = body("b", "run.create", "true");
+    s.create(&new("p3", project("acme", "WEB-api"), b.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.update("p3", 1, &a, None, &change(2_000, None)).await,
+        Err(PolicyStoreError::NameTaken("a".into()))
+    );
+    // Keeping its own name, an edit passes.
+    let mut a2 = a.clone();
+    a2.mode = Mode::Audit;
+    s.update("p1", 1, &a2, None, &change(3_000, None))
+        .await
+        .unwrap();
+}
+
 /// Both stores order names by their bytes, not by a database collation
 /// (under en_US, `a-x` sorts before `B-x` and `-` is ignored): the order of
 /// a decision's results and deny messages is the same in both.
@@ -374,6 +411,15 @@ async fn effective_policies(s: &dyn PolicyStore) {
             .unwrap()),
         ["o-a", "o-z", "p-api"]
     );
+    // The Project is matched ignoring ASCII case (flow audit B16): a Run of
+    // `API` is held to the Policies written for `api`.
+    assert_eq!(
+        ids(s
+            .effective("acme", Some("API"), Checkpoint::RunCreate)
+            .await
+            .unwrap()),
+        ["o-a", "o-z", "p-api"]
+    );
     assert_eq!(
         ids(s
             .effective("acme", None, Checkpoint::RunCreate)
@@ -391,6 +437,11 @@ async fn effective_policies(s: &dyn PolicyStore) {
     assert_eq!(
         ids(s.list(&project("acme", "web")).await.unwrap()),
         ["p-web"]
+    );
+    assert_eq!(
+        ids(s.list(&project("acme", "WEB")).await.unwrap()),
+        ["p-web"],
+        "listed for any spelling of the Project, as `effective` reads it"
     );
     // Every live Policy of the org at any level: the Org's by name, then each
     // Project's (what an Environment duplicate checks).

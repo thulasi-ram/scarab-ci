@@ -55,8 +55,13 @@ pub struct StepSpec {
     /// `DOCKER_CONFIG` pointing at it. Never an environment variable. A
     /// fork pull request gets none, and the forge-derived credential reaches
     /// only a Step whose library the org trusts with forge credentials.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub registry_auth: bool,
+    ///
+    /// A library Step may take it from one of its `boolean` inputs
+    /// ([`RegistryAuth::Input`]); Run creation decides it
+    /// ([`decide_registry_auth`](crate::decide_registry_auth)), and the Run
+    /// stores the decided value.
+    #[serde(default, skip_serializing_if = "RegistryAuth::is_unset")]
+    pub registry_auth: RegistryAuth,
     /// Removed by the ADR-0018 amendment of 2026-11-12: the `build` Step
     /// kind, replaced by `invoke: lib:scarab-ci::image::build`. Kept as raw data
     /// only so the Pipeline check can refuse it with [`retired_build`]
@@ -117,7 +122,8 @@ pub struct StepSpec {
     /// file `/scarab/secrets/<name>`; an entry with `env: true` is also an
     /// environment variable ([`SecretRef`]). Resolved against the run's scope
     /// with `env → repo → org` inheritance; a fork-PR run is locked out and
-    /// receives none.
+    /// receives none. Only a Pipeline that names an `environment:` may list
+    /// any (flow audit S2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretRef>,
     /// Privilege escalation this step *requests* above the hardened baseline
@@ -229,12 +235,15 @@ pub struct StepSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
     /// The names of the results this Step declares it writes (ADR-0041 results,
-    /// declared per ADR-0070 §7): each is `/scarab/results/<name>.json`. A
-    /// declaration, not a filter — a Step that declares nothing keeps the open
-    /// ADR-0041 map. What a declaration buys is a compile-time check: every
+    /// declared per ADR-0070 §7): each is `/scarab/results/<name>.json`. Not
+    /// a filter — a Step that declares nothing keeps the open ADR-0041 map.
+    /// A declaration is a contract, checked twice. At compile time every
     /// `${{ outputs.<this step>.<name> }}` read elsewhere in the Pipeline must
-    /// name a result declared here, so a typo is rejected before any Run
-    /// instead of failing the reading Step at launch.
+    /// name a result declared here, so a typo is rejected before any Run. At
+    /// settle a Step that exits 0 fails if a declared result was not
+    /// received (a `config` failure, never retried) or if what it wrote was
+    /// not delivered to the server (post-start infra); a Step that declares
+    /// none is not failed for a lost delivery, only told (git-bug 869e9e3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<String>,
     /// Removed by ADR-0074 (the Step's DeploymentRequests). Kept as raw data
@@ -657,6 +666,91 @@ impl Sandbox {
 
 pub(crate) fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// A Step's `registry_auth`: `true`, `false`, or, in a library only, exactly
+/// `${{ inputs.<name> }}` for one of its `boolean` inputs, so a build with
+/// `push: false` does not ask for the registry credential. Run creation
+/// decides an input's value in the library's scope, as it decides the
+/// library's `when:`s ([`decide_registry_auth`](crate::decide_registry_auth)),
+/// and the Run stores [`Fixed`](Self::Fixed). An IR stored before the input
+/// form existed holds a bool, which reads unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryAuth {
+    /// Written `true` or `false`, or decided at Run creation.
+    Fixed(bool),
+    /// The text written in place of a bool. Valid only when it is exactly
+    /// `${{ inputs.<name> }}` in a library and the input is a `boolean`;
+    /// the compiler refuses it anywhere else.
+    Input(String),
+}
+
+impl Default for RegistryAuth {
+    fn default() -> Self {
+        RegistryAuth::Fixed(false)
+    }
+}
+
+impl From<bool> for RegistryAuth {
+    fn from(b: bool) -> Self {
+        RegistryAuth::Fixed(b)
+    }
+}
+
+impl RegistryAuth {
+    /// Whether the Step asks for the registry credential. A Step whose
+    /// value is an input not decided yet asks: a check made before Run
+    /// creation decides it treats the Step as one that may hold the
+    /// credential.
+    pub fn asks(&self) -> bool {
+        !matches!(self, RegistryAuth::Fixed(false))
+    }
+
+    /// `false` as written or as decided: the field is left out of the IR.
+    pub(crate) fn is_unset(&self) -> bool {
+        !self.asks()
+    }
+
+    /// The input the value is taken from, when it is written as exactly
+    /// `${{ inputs.<name> }}`.
+    pub(crate) fn input_name(&self) -> Option<String> {
+        match self {
+            RegistryAuth::Fixed(_) => None,
+            RegistryAuth::Input(text) => exact_input_name(text),
+        }
+    }
+}
+
+impl Serialize for RegistryAuth {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            RegistryAuth::Fixed(b) => b.serialize(serializer),
+            RegistryAuth::Input(t) => t.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RegistryAuth {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FormVisitor;
+        impl<'de> serde::de::Visitor<'de> for FormVisitor {
+            type Value = RegistryAuth;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(
+                    "`true`, `false`, or (in a library) `${{ inputs.<name> }}` for a `boolean` \
+                     input",
+                )
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<RegistryAuth, E> {
+                Ok(RegistryAuth::Fixed(v))
+            }
+            // Any text is kept, so the compiler's refusal can name the Step.
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<RegistryAuth, E> {
+                Ok(RegistryAuth::Input(v.to_string()))
+            }
+        }
+        deserializer.deserialize_any(FormVisitor)
+    }
 }
 
 /// A **sidecar service** (ADR-0058): a throwaway backing container co-located
@@ -1247,9 +1341,9 @@ impl<'de> Deserialize<'de> for MatrixDimension {
     }
 }
 
-/// The input a matrix dimension written as text reads: `name` when the
-/// text is exactly one `${{ inputs.<name> }}` and nothing else.
-pub(crate) fn matrix_input_name(text: &str) -> Option<String> {
+/// The input a matrix dimension or a `registry_auth` written as text reads:
+/// `name` when the text is exactly one `${{ inputs.<name> }}` and nothing else.
+pub(crate) fn exact_input_name(text: &str) -> Option<String> {
     let (found, unterminated) = cel::scan_interpolations(text);
     match (found.as_slice(), unterminated) {
         ([only], None) if only.outer == (0..text.len()) => {

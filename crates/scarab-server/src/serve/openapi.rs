@@ -39,14 +39,15 @@ use crate::api::runs::gate_lists::{
     GateRunDto, GateWaitDto, GateWaitsPage,
 };
 use crate::api::runs::gates::{ExternalGateVerdict, GateApprovalDto, RejectGateRequest};
+use crate::api::runs::read::gate_view::{
+    DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto,
+};
+use crate::api::runs::read::withheld;
 use crate::api::runs::read::{
     AttemptDto, RunListResponse, RunStatusResponse, RunSummaryDto, ServiceStatusDto,
     SnapshotRetentionDto, StepServiceDto, StepStatusDto, WaitingForDto, WaitingGateDto,
 };
 use crate::api::runs::rerun::{ExpiredInputDto, PlanReasonDto, PlannedStepDto, RerunPlanResponse};
-use crate::api::runs::run_gate_view::{
-    DelegationTrailDto, GateNoteDto, GateResolutionDto, GateStateDto,
-};
 use crate::api::runs::{refused_runs, run_origin};
 use crate::api::schedules;
 use crate::api::secret_match;
@@ -443,6 +444,7 @@ impl utoipa::Modify for StepUpResponses {
         api::auth::rbac::import_bindings,
         api::forge::webhooks::github_webhook,
         api::forge::webhooks::forgejo_webhook,
+        api::forge::webhooks::forgejo_connection_webhook,
         api::secrets::put_environment,
         api::secrets::get_environment,
         api::secrets::list_environments,
@@ -740,6 +742,8 @@ impl utoipa::Modify for StepUpResponses {
         libraries::YankImpactRunDto,
         run_origin::OriginLinkDto,
         run_origin::RunYankDto,
+        withheld::WithheldDto,
+        withheld::RunWithheldDto,
         run_origin::RunEnvironmentDto,
         run_origin::GateOutputDto,
         run_origin::PluginGateViewDto,
@@ -809,6 +813,8 @@ impl utoipa::Modify for StepUpResponses {
         api::plugin::admin::PutPluginLinkRequest,
         api::plugin::admin::LinkSlotDto,
         api::plugin::admin::LinkSlotChangeDto,
+        api::plugin::admin::ManifestItemDto,
+        api::plugin::admin::ManifestItemChangeDto,
         api::plugin::admin::PutPluginConnectionRequest,
         api::plugin::admin::BrokerJournalPhaseDto,
         api::plugin::admin::BrokerJournalEntryDto,

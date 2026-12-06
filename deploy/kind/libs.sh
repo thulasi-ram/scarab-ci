@@ -109,6 +109,21 @@ for c in json.load(sys.stdin):
       return 0
     fi
   fi
+  # An org takes connections to one Forgejo address only: the quick-tunnel
+  # connection an earlier `just test e2e` left would refuse this one.
+  if [ "$mode" = e2e ]; then
+    for id in $(call GET /v1/connections | V_ORG="$org" python3 -I -c '
+import json, os, sys
+for c in json.load(sys.stdin):
+    url = c.get("base_url", "").rstrip("/")
+    if c.get("org") == os.environ["V_ORG"] and url.startswith("https://") \
+       and url.endswith(".trycloudflare.com"):
+        print(c["id"])
+'); do
+      echo "    deleting quick-tunnel connection $id of $org left by an earlier run" >&2
+      call DELETE "/v1/connections/$id?unbind_repos=true" >/dev/null
+    done
+  fi
   call POST /v1/connections \
     "$(V_ORG="$org" V_URL="$server_url" V_TOKEN="$token" python3 -I -c '
 import json, os
@@ -123,11 +138,13 @@ if [ "$cmd" = connection ]; then
   exit 0
 fi
 
-# install_lib FILE NAME GRANT: fetch FILE.yaml from the seeded repo through
-# the connection, install it as lib:NAME (or upgrade what is there), and
-# trust its source with GRANT (forge_credentials or build_sandbox).
+# install_lib FILE NAME GRANT...: fetch FILE.yaml from the seeded repo
+# through the connection, install it as lib:NAME (or upgrade what is there),
+# and trust its source with each GRANT (forge_credentials, build_sandbox,
+# registry_credential).
 install_lib() {
-  local file="$1" name="$2" grant="$3" source fetched hash current replaces carry
+  local file="$1" name="$2" source fetched hash current replaces carry grant
+  shift 2
   source="$host/$org/$libs_repo//$file.yaml@$commit"
   echo "==> installing lib:$name into $org from $source"
   if ! fetched="$(call POST "/v1/orgs/$org/libraries/fetch" \
@@ -153,10 +170,16 @@ install_lib() {
     echo "    ${hash:0:12} is installed already"
   fi
   # Trust is per source and grant, without the commit: later seeds keep it.
-  call POST "/v1/orgs/$org/library-trust" \
-    "{\"source\":\"${source%@*}\",\"grant\":\"$grant\"}" >/dev/null
-  echo "    trusted ${source%@*} with $grant"
+  for grant in "$@"; do
+    call POST "/v1/orgs/$org/library-trust" \
+      "{\"source\":\"${source%@*}\",\"grant\":\"$grant\"}" >/dev/null
+    echo "    trusted ${source%@*} with $grant"
+  done
 }
 
 install_lib clone scarab-ci::source::clone forge_credentials
-install_lib build scarab-ci::image::build build_sandbox
+# No pipeline of the stack pushes, and a build with `push: false` needs no
+# registry-credential trust (its push Step runs with no credential). The grant
+# is kept so the push Step launches as a trusted one does, and a pipeline
+# added to the stack can push.
+install_lib build scarab-ci::image::build build_sandbox registry_credential

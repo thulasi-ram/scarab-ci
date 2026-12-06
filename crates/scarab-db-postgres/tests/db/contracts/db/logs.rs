@@ -1464,7 +1464,7 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
     .await
     .unwrap();
 
-    // Back past the links' last base URLs, the link bindings, the frame sessions, the Policy source columns, the
+    // Back past the case-blind secret scopes, the case-blind Project key, the plugins' last storages, the links' last base URLs, the link bindings, the frame sessions, the Policy source columns, the
     // allowed-failure columns, the
     // Run intervention counter,
     // the gate list indexes and the
@@ -1474,6 +1474,22 @@ async fn the_0099_revert_leaves_a_schema_the_migrator_can_upgrade_again() {
     // (the gate note), then to 0.7.5 (the leak-check limits), then to 0.7.2
     // (the saved Pipeline file, the supersede mark and the pull request
     // head), then to 0.7.1 (ADR-0083's migrations), then to 0.6.
+    sqlx::raw_sql(include_str!("../../../../rollback/0127_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0126_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0125_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../../rollback/0124_revert.sql"))
+        .execute(&tdb.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../../../rollback/0123_revert.sql"))
         .execute(&tdb.pool)
         .await

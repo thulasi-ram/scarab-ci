@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use crate::{
     BrokerJournalEntry, BrokerJournalFilter, BrokerJournalRecord, InstallationState, LinkSlotState,
     PluginConnection, PluginInstallation, PluginLinkBinding, PluginManifest, PluginStorage,
-    RuntimeStatus,
+    PluginStorageState, RuntimeStatus,
 };
 
 /// A list read's page size when none is asked for, and the most one page
@@ -46,10 +46,39 @@ pub struct PluginUpgrade {
     pub step_up_ref: Option<String>,
 }
 
+/// The version an upgrade was judged against: the installed manifest and
+/// image the caller read, and the source and connection recorded for them.
+/// Whether the upgrade needed a step-up was decided from all four (an
+/// upgrade to the version installed that records another source asks for
+/// one), so the store writes only over all four.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeBase {
+    pub manifest_sha256: String,
+    pub image: String,
+    pub source: Option<String>,
+    pub source_connection: Option<String>,
+}
+
+impl UpgradeBase {
+    /// The version `installation` runs, and where it was read.
+    pub fn of(installation: &PluginInstallation) -> Self {
+        Self {
+            manifest_sha256: installation.manifest_sha256.clone(),
+            image: installation.image.clone(),
+            source: installation.source.clone(),
+            source_connection: installation.source_connection.clone(),
+        }
+    }
+}
+
 /// What an upgrade stored, and what it unbound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginUpgraded {
     pub installation: PluginInstallation,
+    /// Whether another image or manifest replaced the installed one. An
+    /// upgrade to the version installed replaces nothing: at most it records
+    /// the source it was read from, and it does not restart the plugin.
+    pub replaced: bool,
     /// The SecretProvider keys of the connections bound to slots the new
     /// manifest no longer declares: those rows went with the upgrade, and
     /// the caller deletes the secrets.
@@ -160,23 +189,38 @@ pub trait PluginStore: Send + Sync {
         at: i64,
     ) -> Result<Option<PluginInstallation>, PluginStoreError>;
 
-    /// Set (`Some`) or clear (`None`) the installation's storage claim
-    /// (ADR-0074 §7) — **only if its storage is still `expected`**, what the
-    /// caller read and judged the change against
-    /// ([`PluginStoreError::Changed`] otherwise). `None` if there is no such
-    /// installation.
+    /// Set (`Some`) or remove (`None`) the installation's storage claim
+    /// (ADR-0074 §7) — **only if its storage still stands as `expected`**,
+    /// current and last alike, what the caller read and judged the change
+    /// against; [`PluginStoreError::Changed`] otherwise, read under the
+    /// installation's lock with the write. A set remembers the storage as the
+    /// last; a removal keeps the removed storage as the last
+    /// ([`PluginStorageState::Removed`]) until the installation is
+    /// uninstalled. `None` if there is no such installation.
     async fn set_installation_storage(
         &self,
         org: &str,
         name: &str,
         storage: Option<&PluginStorage>,
-        expected: Option<&PluginStorage>,
+        expected: &PluginStorageState,
     ) -> Result<Option<PluginInstallation>, PluginStoreError>;
 
+    /// Where the installation's storage stands: set, removed with its last
+    /// storage, or never set. `None` if there is no such installation.
+    async fn storage_state(
+        &self,
+        org: &str,
+        name: &str,
+    ) -> Result<Option<PluginStorageState>, PluginStoreError>;
+
     /// Upgrade the installation to `upgrade`'s image and manifest — **only if
-    /// its manifest is still `expected_manifest_sha256`**, the one the caller
-    /// read and judged the upgrade against ([`PluginStoreError::Changed`]
-    /// otherwise; nothing is written). In one transaction: the version it
+    /// its manifest and image are still `expected`'s**, the version the
+    /// caller read and judged the upgrade against ([`PluginStoreError::Changed`]
+    /// otherwise; nothing is written). An upgrade to the image and manifest
+    /// installed replaces nothing: it records the source and connection it
+    /// was read through when they differ, and keeps who approved the
+    /// installation, its versions and its runtime record. Otherwise, in one
+    /// transaction: the version it
     /// replaces is recorded ([`Self::installation_versions`]); config keys,
     /// connection slots and link bindings the new manifest does not declare
     /// are dropped (a dropped link slot keeps its last base URL, as a clear
@@ -189,7 +233,7 @@ pub trait PluginStore: Send + Sync {
         &self,
         org: &str,
         name: &str,
-        expected_manifest_sha256: &str,
+        expected: &UpgradeBase,
         upgrade: &PluginUpgrade,
     ) -> Result<Option<PluginUpgraded>, PluginStoreError>;
 
@@ -231,8 +275,9 @@ pub trait PluginStore: Send + Sync {
     /// Bind (or re-bind) a PluginConnection, replacing the slot's previous
     /// binding whole. Returns the previous binding's `credential_ref`, whose
     /// secret the caller now deletes. [`PluginStoreError::NotFound`] if the
-    /// installation is gone (an uninstall won the race); nothing is stored
-    /// then. Whether the slot exists in the manifest is the caller's check.
+    /// installation is gone (an uninstall won the race), or if the manifest
+    /// it has under its lock declares no such slot (an upgrade that dropped
+    /// it won the race); nothing is stored then.
     async fn put_connection(
         &self,
         connection: &PluginConnection,

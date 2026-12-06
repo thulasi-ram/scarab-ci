@@ -547,6 +547,7 @@ async fn drive_to_gate(pg: &Arc<PostgresDb>, run: &RunId) {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -622,7 +623,8 @@ async fn deploy_gate_releases_only_when_admitted() {
         .oneshot(approve("deploy-blocked"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    // Not an approver: refused, nothing recorded (flow audit B4).
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         pg.run_status(&run1).await.unwrap(),
         Some(RunStatus::Suspended),
@@ -741,6 +743,143 @@ async fn secret_matrix_reports_effective_status() {
         serde_json::json!({ "": "unset", "prod": "set", "staging": "unset" })
     );
     assert_eq!(find("PROD_ONLY")["inherited_from"], serde_json::json!({}));
+
+    tdb.cleanup().await;
+}
+
+/// Flow audit B5 (git-bug 3558d96): a rerun into an Environment with no
+/// approvers checks its allowed refs again, as one with approvers does. A
+/// Run from `feature/x` deploys to `staging` (no approvers, any ref); an
+/// admin then restricts `staging` to `main`; the rerun of the deploy Step
+/// is refused, with the reason the approvers case gives, and resolves no
+/// secret.
+#[tokio::test]
+async fn a_rerun_rechecks_allowed_refs_without_approvers() {
+    use scarab_engine::FailureKind;
+    use scarab_forge::{Event, RepoRef};
+    use scarab_server::{trigger_run_from_event, AdmissionPorts, SecretInjectingExecutor};
+    use scarab_testkit::FakeForge;
+
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let app = app(pg.clone());
+    create_environment_for_web(&app, "staging").await;
+
+    const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+    const YAML: &str = r#"
+on:
+  push: {}
+environment: staging
+steps:
+  - { id: ship, image: busybox, command: ["true"], secrets: [DEPLOY_TOKEN] }
+"#;
+    let forge = FakeForge::new()
+        .with_file(".scarab/ci.yaml", YAML)
+        .with_commit("refs/heads/feature/x", SHA);
+    let clock = FakeClock::new(1_000);
+    let event = Event::Push {
+        actor: "octocat".into(),
+        actor_id: String::new(),
+        repo: RepoRef {
+            owner: "acme".into(),
+            name: "web".into(),
+        },
+        r#ref: "refs/heads/feature/x".into(),
+        after: SHA.into(),
+        message: "ship it".into(),
+        before: String::new(),
+        changed_paths: Default::default(),
+    };
+    let runs = trigger_run_from_event(
+        &forge,
+        pg.as_ref(),
+        &clock,
+        AdmissionPorts::governance(Some(pg.as_ref())),
+        &event,
+    )
+    .await
+    .expect("admitted: `staging` allows any ref");
+    let run = runs[0].clone();
+
+    let secrets = Arc::new(FakeSecrets::new().with_secret(
+        &SecretScope::EnvironmentProject {
+            org: "acme".into(),
+            project: "web".into(),
+            environment: "staging".into(),
+        },
+        "DEPLOY_TOKEN",
+        b"s3cret",
+    ));
+    let backend = Arc::new(FakeExecutor::new());
+    let logs = Arc::new(LogService::new(
+        Arc::new(InMemoryObjectStore::new()),
+        pg.clone(),
+    ));
+    let exec = SecretInjectingExecutor::new(backend.clone(), pg.clone(), secrets, logs)
+        .with_environment_governance(pg.clone());
+    let sched = Scheduler::new(pg.as_ref(), &clock, &exec, "sched");
+    let ship = StepId("ship".into());
+    let tick = || async {
+        backend.script_outcome(ExecState::Succeeded);
+        sched.tick(&run).await.unwrap();
+    };
+    tick().await;
+    tick().await;
+    let step = |pg: Arc<PostgresDb>| {
+        let run = run.clone();
+        async move {
+            pg.steps_of_run(&run)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|s| s.step.0 == "ship")
+                .unwrap()
+        }
+    };
+    assert_eq!(step(pg.clone()).await.status, StepStatus::Succeeded);
+
+    // An admin restricts `staging` to `main`.
+    let (status, msg) = send(
+        &app,
+        "PUT",
+        "/v1/orgs/acme/environments/staging/protection",
+        Some(serde_json::json!({ "allowed_refs": ["refs/heads/main"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{msg}");
+
+    let (status, msg) = send(
+        &app,
+        "POST",
+        &format!("/v1/runs/{}/steps/ship/rerun", run.0),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {msg}");
+    tick().await;
+    tick().await;
+
+    let rerun = step(pg.clone()).await;
+    assert_eq!(rerun.status, StepStatus::Failed, "{rerun:?}");
+    let attempts = pg.attempts_of_step(&run, &ship).await.unwrap();
+    let last = attempts.last().unwrap();
+    assert_eq!(last.failure, Some(FailureKind::Config), "{attempts:?}");
+    let why = last.failure_detail.clone().unwrap_or_default();
+    assert!(
+        why.contains(
+            "ref `refs/heads/feature/x` is no longer allowed to deploy to environment `staging`"
+        ),
+        "{why}"
+    );
+    assert_eq!(
+        backend.launch_count(&FakeExecutor::handle_for(&rerun)),
+        0,
+        "the rerun is not started, so no secret reaches it"
+    );
 
     tdb.cleanup().await;
 }

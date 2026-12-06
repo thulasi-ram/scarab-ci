@@ -20,7 +20,9 @@ import {
 // An upgrade-fetch of `argocd-staging` reads a wider manifest (a read rule
 // and a gate added); of any other installation, a narrower one (the version
 // rule removed). Either needs a passkey with an image other than the
-// installed one; only the narrower one on the installed image needs none.
+// installed one; only the narrower one on the installed image, read from
+// the recorded repository and file at any commit, needs none. A source in
+// another repository or file needs a passkey.
 const ARGOCD_REPO = "ghcr.io/thulasi-ram/scarab-plugin-argocd";
 const argocdManifest: PluginManifestDto = {
   plugin: "argocd",
@@ -114,6 +116,10 @@ export const fetchedPluginUpgrade = (
       ui: group([], [], ["step_panel"]),
       links: group([], [], ["dashboard"]),
       links_changed: [],
+      new_endpoint_operations: [],
+      endpoint_operations_changed: [],
+      gates_changed: [],
+      ui_changed: [],
     },
     ...(() => {
       const reasons = [
@@ -122,6 +128,21 @@ export const fetchedPluginUpgrade = (
           ? [`runs new code: image \`${image}\` instead of \`${installed.image}\``]
           : []),
       ];
+      // Where a manifest comes from is its source less the commit.
+      const origin = (s: string | null | undefined) => (s ? s.slice(0, s.lastIndexOf("@")) : null);
+      const recorded = (v: string | null | undefined) => v || "(none recorded)";
+      if (reasons.length === 0) {
+        const was = installed.source;
+        if (!origin(was) || origin(was) !== origin(source)) {
+          reasons.push(`manifest_source = ${source}`, `was manifest_source = ${recorded(was)}`);
+        }
+        if ((installed.source_connection ?? null) !== connection) {
+          reasons.push(
+            `manifest_connection = ${recorded(connection)}`,
+            `was manifest_connection = ${recorded(installed.source_connection)}`,
+          );
+        }
+      }
       return { step_up_reasons: reasons, needs_step_up: reasons.length > 0 };
     })(),
   };

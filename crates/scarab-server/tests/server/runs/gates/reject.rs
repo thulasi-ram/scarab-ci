@@ -380,3 +380,52 @@ async fn an_external_gates_token_with_a_fail_body_fails_it_with_that_reason() {
 
     tdb.cleanup().await;
 }
+
+/// An external gate's verdict body names `passed`, and nothing else but
+/// `reason` (flow audit B1). A misspelt key, as a change-management tool
+/// that sends `pass` or `approved` would, released the gate: the key was
+/// dropped and `passed` defaulted to true. Each body below is 400 naming
+/// the key, and the gate keeps waiting with no verdict. No body at all
+/// still releases it.
+#[tokio::test]
+async fn an_external_verdict_with_an_unknown_or_missing_key_is_400_and_the_gate_waits() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+    pg.migrate().await.unwrap();
+    let app = app(pg.clone());
+    let run = RunId("r-ext-keys".into());
+    seed(&pg, &run, "external", true).await;
+    let token = scarab_forge_github::sign_hex(SECRET, b"r-ext-keys:gate");
+    let release = "/v1/runs/r-ext-keys/gates/gate/release";
+
+    for (body, names) in [
+        (
+            serde_json::json!({ "pass": false, "reason": "CAB rejected" }),
+            "`pass`",
+        ),
+        (serde_json::json!({ "approved": false }), "`approved`"),
+        (
+            serde_json::json!({ "passed": false, "reason": "no", "by": "cab" }),
+            "`by`",
+        ),
+        (serde_json::json!({ "reason": "CAB rejected" }), "`passed`"),
+        (serde_json::json!({}), "`passed`"),
+    ] {
+        let (status, msg) = post(&app, release, Some(body.clone()), Some(&token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {msg}");
+        assert!(msg.contains(names), "{body}: {msg}");
+        assert_eq!(step_of(&pg, &run, "gate").await.status, StepStatus::Pending);
+        assert!(verdicts(&pg, &run).await.is_empty(), "{body}");
+    }
+
+    let (status, msg) = post(&app, release, None, Some(&token)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{msg}");
+    let released = verdicts(&pg, &run).await;
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert!(released[0].1, "{released:?}");
+
+    tdb.cleanup().await;
+}

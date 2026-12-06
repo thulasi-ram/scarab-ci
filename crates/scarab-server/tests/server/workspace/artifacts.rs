@@ -346,8 +346,7 @@ async fn published_artifacts_are_indexed_through_the_decorated_executor_stack() 
                             "steps": [{
                                 "id": "build",
                                 "image": "busybox",
-                                "command": ["true"],
-                                "artifacts": ["dist/*"]
+                                "command": ["true"]
                             }]
                         }
                     })
@@ -470,8 +469,7 @@ async fn a_failing_steps_artifacts_are_indexed_and_downloadable() {
                             "steps": [{
                                 "id": "test",
                                 "image": "busybox",
-                                "command": ["false"],
-                                "artifacts": ["junit.xml"]
+                                "command": ["false"]
                             }]
                         }
                     })
@@ -624,6 +622,7 @@ async fn published_artifacts_are_durably_indexed_in_postgres() {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

@@ -245,7 +245,7 @@ impl Config {
                 on_off(self.github_webhook_secret.is_some())
             ),
             format!(
-                "forgejo webhook: {}",
+                "forgejo shared webhook (hooks not yet moved): {}",
                 on_off(self.forgejo_webhook_secret.is_some())
             ),
             format!(

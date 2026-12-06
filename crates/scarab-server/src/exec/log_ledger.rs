@@ -198,6 +198,18 @@ impl Executor for RedactionLedgerExecutor {
         self.inner.results(handle).await
     }
 
+    async fn results_skipped(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<scarab_engine::SkippedResults, ExecError> {
+        // Forward: the default would hide the wrapped executor's list.
+        self.inner.results_skipped(handle).await
+    }
+
+    fn collects_artifacts(&self) -> bool {
+        self.inner.collects_artifacts()
+    }
+
     async fn results_delivery_failure(
         &self,
         handle: &ExecHandle,

@@ -90,7 +90,14 @@ async fn forgejo_adapter_passes_the_port_contract() {
     // register_webhook is idempotent: a second call with the same URL replaces
     // the hook and does not create a duplicate.
     forge
-        .register_webhook(&repo, "https://scarab.example/webhooks/x")
+        .register_webhook(
+            &repo,
+            &scarab_forge::HookRegistration {
+                callback_url: "https://scarab.example/webhooks/x".into(),
+                secret: Some("contract-secret".into()),
+                replaces: Vec::new(),
+            },
+        )
         .await
         .expect("re-register replaces the hook");
 

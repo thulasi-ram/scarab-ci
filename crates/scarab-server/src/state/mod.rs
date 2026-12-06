@@ -26,7 +26,10 @@ use crate::{auth, plugin, step_up};
 
 /// The converged driver's health, which `/livez` reads.
 pub mod health;
+mod hook_secrets;
 pub mod step_path;
+
+pub(crate) use hook_secrets::HookSecretCache;
 
 /// The cold-tier Workspace-Snapshot retention default, in days — mirrors
 /// `config::Config::retention_workspace_days`'s default so a hand-built
@@ -42,8 +45,10 @@ pub struct AppState {
     /// HMAC secret for verifying inbound GitHub webhooks (ADR-0032). `None`
     /// disables the ingest endpoint (rejects with 401).
     pub github_webhook_secret: Option<Vec<u8>>,
-    /// HMAC secret for verifying inbound Forgejo webhooks (ADR-0046 — each
-    /// forge endpoint binds its own secret). `None` disables `/webhooks/forgejo`.
+    /// The server-wide secret the shared `/webhooks/forgejo` verifies with,
+    /// kept while hooks made before each Forgejo connection had its own
+    /// secret move (flow audit A1). `None` refuses every delivery there;
+    /// `/webhooks/forgejo/{connection}` verifies with the connection's own.
     pub forgejo_webhook_secret: Option<Vec<u8>>,
     /// The ForgeConnection registry (ADR-0046): RepoRef→Project resolution,
     /// installation auto-registration, and the webhook delivery-id replay
@@ -288,6 +293,9 @@ pub struct AppState {
     /// The turns webhook deliveries take ([`DeliverySlots`]); the shutdown
     /// path waits for them with [`drain_webhook_deliveries`].
     delivery_slots: DeliverySlots,
+    /// The Forgejo connections' webhook secrets this replica read lately,
+    /// so a burst of posts with a wrong signature reads the store once.
+    pub(crate) hook_secrets: HookSecretCache,
 }
 
 /// How many webhook deliveries run at once (git-bug 23e3a09): each one holds
@@ -396,6 +404,7 @@ impl AppState {
             author_overlay: scarab_executor_k8s::AuthorOverlayConfig::default(),
             placement: None,
             delivery_slots: DeliverySlots::new(WEBHOOK_DELIVERY_SLOTS, WEBHOOK_DELIVERY_SLOT_WAIT),
+            hook_secrets: Default::default(),
         }
     }
 
@@ -776,7 +785,7 @@ impl AppState {
         self
     }
 
-    /// Set the Forgejo webhook HMAC secret (from `SCARAB_FORGEJO_WEBHOOK_SECRET`).
+    /// Set the shared Forgejo endpoint's secret (from `SCARAB_FORGEJO_WEBHOOK_SECRET`).
     pub fn with_forgejo_webhook_secret(mut self, secret: Vec<u8>) -> Self {
         self.forgejo_webhook_secret = Some(secret);
         self

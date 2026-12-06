@@ -266,6 +266,12 @@ Library policies and Plugin policies. A project's
 list only narrows the org's: a Run must pass both. Project admins write these lists only, never
 CEL.
 
+A project's name is matched ignoring case, as the forge names repositories: the lists saved for
+`web-api` apply to `Web-API`. The API reads and saves them under the project as the repository is
+spelled, checks the caller's role on that project, and refuses a list for a name that is not a
+project of the org with `409`. Two lists of one project cannot share a name, whatever case each
+was saved under.
+
 ## API
 
 | Call | What it does |

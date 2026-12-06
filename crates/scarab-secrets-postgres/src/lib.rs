@@ -182,6 +182,47 @@ enum WrapArm {
 /// or contends on it.
 const MIGRATE_LOCK_KEY: i64 = 0x5363_7262_5365_6372; // "ScrbSecr"
 
+/// The SQL form of [`SecretScope::project_folded`] over a stored scope
+/// string: the Project of a `repo:{org}/{project}` or
+/// `env:{org}/{project}/{environment}` scope folded by `lower(… COLLATE
+/// "C")` (ASCII only, as `scarab_forge::project_name_key`), everything else
+/// byte for byte. An org holds no `/`, so the first `/` ends it; in an
+/// `env:` scope the Project ends at the next one. Every read, write and
+/// delete matches a row by this, never by the stored text, and the unique
+/// index [`SCOPE_MATCH_INDEX`] holds one row per (folded scope, key).
+///
+/// The stored `scope` keeps the spelling the row was written under: it is
+/// the row's AEAD associated data ([`row_aad`]), so a row opens only under
+/// it. Migration 0127 of the main store creates the same function, and
+/// sets aside the rows that already shared a folded scope and key.
+pub const SCOPE_MATCH_FUNCTION: &str = r#"
+CREATE FUNCTION scarab_secret_scope_match(scope TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $fn$
+    SELECT CASE
+        WHEN starts_with(scope, 'repo:') AND strpos(scope, '/') > 0 THEN
+            substr(scope, 1, strpos(scope, '/'))
+                || lower(substr(scope, strpos(scope, '/') + 1) COLLATE "C")
+        WHEN starts_with(scope, 'env:') AND strpos(scope, '/') > 0 THEN
+            substr(scope, 1, strpos(scope, '/'))
+                || lower(split_part(substr(scope, strpos(scope, '/') + 1), '/', 1) COLLATE "C")
+                || substr(substr(scope, strpos(scope, '/') + 1),
+                          length(split_part(substr(scope, strpos(scope, '/') + 1), '/', 1)) + 1)
+        ELSE scope
+    END
+$fn$"#;
+
+/// One row per (folded scope, key): a second spelling of a Project's scope
+/// cannot hold a key the first holds.
+const SCOPE_MATCH_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS secrets_scope_match_key
+     ON secrets (scarab_secret_scope_match(scope), key)";
+
+/// A row's scope matched as [`SCOPE_MATCH_FUNCTION`] folds it, against the
+/// scope bound as `$1`.
+const MATCHES_SCOPE: &str = "scarab_secret_scope_match(scope) = scarab_secret_scope_match($1)";
+
+/// SQLSTATE `unique_violation`.
+const UNIQUE_VIOLATION: &str = "23505";
+
 /// A Postgres-backed, envelope-encrypting secret provider. Always connected:
 /// Postgres is mandatory (ADR-0048) — the unconnected construction was
 /// deleted, not guarded.
@@ -255,6 +296,31 @@ impl PostgresSecrets {
                 .await
                 .map_err(|e| SecretError::Backend(e.to_string()))?;
         }
+        // A Project's scope matched ignoring case. Migration 0127 of the
+        // main store made both on a database that had this table; this
+        // makes them where the table is new.
+        let has_function: bool = sqlx::query_scalar(
+            "SELECT to_regprocedure('scarab_secret_scope_match(text)') IS NOT NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| SecretError::Backend(e.to_string()))?;
+        if !has_function {
+            sqlx::raw_sql(SCOPE_MATCH_FUNCTION)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| SecretError::Backend(e.to_string()))?;
+        }
+        sqlx::query(SCOPE_MATCH_INDEX)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                SecretError::Backend(format!(
+                    "secrets: could not index scopes by Project ignoring case \
+                     (rows that differ only in a Project's case hold the same key; \
+                     migration 0127 of the main store sets them aside): {e}"
+                ))
+            })?;
         tx.commit()
             .await
             .map_err(|e| SecretError::Backend(e.to_string()))?;
@@ -522,17 +588,19 @@ impl PostgresSecrets {
 #[async_trait]
 impl SecretProvider for PostgresSecrets {
     async fn get(&self, scope: &SecretScope, key: &str) -> Result<Secret, SecretError> {
-        let scope_text = scope_key(scope);
-        let db_row = sqlx::query(
-            "SELECT ciphertext, value_nonce, wrapped_key, key_nonce, key_id
-             FROM secrets WHERE scope = $1 AND key = $2",
-        )
-        .bind(&scope_text)
+        // Matched by the folded scope; opened under the scope text the row
+        // was written under, which is its associated data.
+        let db_row = sqlx::query(&format!(
+            "SELECT scope, ciphertext, value_nonce, wrapped_key, key_nonce, key_id
+             FROM secrets WHERE {MATCHES_SCOPE} AND key = $2"
+        ))
+        .bind(scope_key(scope))
         .bind(key)
         .fetch_optional(self.pool())
         .await
         .map_err(|e| SecretError::Backend(e.to_string()))?
         .ok_or(SecretError::NotFound)?;
+        let scope_text = db_row.get::<String, _>("scope");
 
         let row = SealedRow {
             ciphertext: db_row.get::<Vec<u8>, _>("ciphertext"),
@@ -593,43 +661,71 @@ impl SecretProvider for PostgresSecrets {
         // fingerprint. Both seals bind the row identity (scope, key) as AAD
         // so the sealed bytes cannot be replayed onto a different row
         // (git-bug 4e1e40d).
+        //
+        // A row already holding the key for this scope in another spelling
+        // of its Project is overwritten under its own spelling, which its
+        // seals must bind. Two first writes in two spellings race on the
+        // unique folded index: the one that loses finds the winner's row on
+        // its second pass and overwrites that.
         let (active_fp, active_key) = self.keys.active();
-        let aad = row_aad(&scope_key(scope), &secret.key);
-        let data_key: [u8; 32] = random_bytes();
-        let (ciphertext, value_nonce) = encrypt(&data_key, &secret.value, &aad)?;
-        let (wrapped_key, key_nonce) = encrypt(active_key, &data_key, &aad)?;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let stored: Option<String> = sqlx::query_scalar(&format!(
+                "SELECT scope FROM secrets WHERE {MATCHES_SCOPE} AND key = $2"
+            ))
+            .bind(scope_key(scope))
+            .bind(&secret.key)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|e| SecretError::Backend(e.to_string()))?;
+            let scope_text = stored.unwrap_or_else(|| scope_key(scope));
+            let aad = row_aad(&scope_text, &secret.key);
+            let data_key: [u8; 32] = random_bytes();
+            let (ciphertext, value_nonce) = encrypt(&data_key, &secret.value, &aad)?;
+            let (wrapped_key, key_nonce) = encrypt(active_key, &data_key, &aad)?;
 
-        sqlx::query(
-            "INSERT INTO secrets
-                 (scope, key, ciphertext, value_nonce, wrapped_key, key_nonce, key_id, wrapped_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-             ON CONFLICT (scope, key) DO UPDATE SET
-                 ciphertext = EXCLUDED.ciphertext,
-                 value_nonce = EXCLUDED.value_nonce,
-                 wrapped_key = EXCLUDED.wrapped_key,
-                 key_nonce = EXCLUDED.key_nonce,
-                 key_id = EXCLUDED.key_id,
-                 wrapped_at = EXCLUDED.wrapped_at",
-        )
-        .bind(scope_key(scope))
-        .bind(&secret.key)
-        .bind(ciphertext)
-        .bind(value_nonce)
-        .bind(wrapped_key)
-        .bind(key_nonce)
-        .bind(active_fp)
-        .execute(self.pool())
-        .await
-        .map_err(|e| SecretError::Backend(e.to_string()))?;
-        Ok(())
+            let written = sqlx::query(
+                "INSERT INTO secrets
+                     (scope, key, ciphertext, value_nonce, wrapped_key, key_nonce, key_id, wrapped_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+                 ON CONFLICT (scope, key) DO UPDATE SET
+                     ciphertext = EXCLUDED.ciphertext,
+                     value_nonce = EXCLUDED.value_nonce,
+                     wrapped_key = EXCLUDED.wrapped_key,
+                     key_nonce = EXCLUDED.key_nonce,
+                     key_id = EXCLUDED.key_id,
+                     wrapped_at = EXCLUDED.wrapped_at",
+            )
+            .bind(&scope_text)
+            .bind(&secret.key)
+            .bind(ciphertext)
+            .bind(value_nonce)
+            .bind(wrapped_key)
+            .bind(key_nonce)
+            .bind(active_fp)
+            .execute(self.pool())
+            .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(sqlx::Error::Database(e))
+                    if attempt == 1 && e.code().as_deref() == Some(UNIQUE_VIOLATION) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(SecretError::Backend(e.to_string())),
+            }
+        }
     }
 
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
-        let rows = sqlx::query("SELECT key FROM secrets WHERE scope = $1 ORDER BY key")
-            .bind(scope_key(scope))
-            .fetch_all(self.pool())
-            .await
-            .map_err(|e| SecretError::Backend(e.to_string()))?;
+        let rows = sqlx::query(&format!(
+            "SELECT key FROM secrets WHERE {MATCHES_SCOPE} ORDER BY key"
+        ))
+        .bind(scope_key(scope))
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| SecretError::Backend(e.to_string()))?;
         Ok(rows
             .into_iter()
             .map(|r| r.get::<String, _>("key"))
@@ -637,12 +733,14 @@ impl SecretProvider for PostgresSecrets {
     }
 
     async fn delete(&self, scope: &SecretScope, key: &str) -> Result<(), SecretError> {
-        sqlx::query("DELETE FROM secrets WHERE scope = $1 AND key = $2")
-            .bind(scope_key(scope))
-            .bind(key)
-            .execute(self.pool())
-            .await
-            .map_err(|e| SecretError::Backend(e.to_string()))?;
+        sqlx::query(&format!(
+            "DELETE FROM secrets WHERE {MATCHES_SCOPE} AND key = $2"
+        ))
+        .bind(scope_key(scope))
+        .bind(key)
+        .execute(self.pool())
+        .await
+        .map_err(|e| SecretError::Backend(e.to_string()))?;
         Ok(())
     }
 

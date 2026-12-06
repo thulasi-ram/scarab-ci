@@ -439,7 +439,7 @@ impl<'a> Scheduler<'a> {
                     // for this attempt; it never fails or delays the launch.
                     // Deterministic on re-drive, like `workspace_inputs`:
                     // the same inputs fold the same key.
-                    self.enrich_cache(&run, &mut spec).await;
+                    self.enrich_cache(&run, &step, &mut spec).await;
 
                     // Launch-time interpolation (ADR-0041): resolve
                     // `${{ outputs.… }}` against upstream results before
@@ -545,6 +545,42 @@ impl<'a> Scheduler<'a> {
 
             match self.executor.poll(&handle).await? {
                 ExecState::Succeeded => {
+                    // Capture the step's named results (ADR-0041) under the fence,
+                    // so a dependent can read them via `${{ outputs.<step>.… }}`.
+                    // On k8s they arrived already, through the sidecar's POST.
+                    let results = self.executor.results(&handle).await?;
+                    if !results.is_empty() {
+                        self.db
+                            .set_step_results(&run, &step, &attempt, &results)
+                            .await?;
+                    }
+                    // The files the backend did not read as results, said on
+                    // the step (git-bug 869e9e3, RS1), before the verdict, so
+                    // a step that fails for a missing result says why.
+                    let skipped = self.executor.results_skipped(&handle).await?;
+                    if !skipped.is_empty() {
+                        self.record_skipped_results(&run, &step, &attempt, &skipped)
+                            .await;
+                    }
+                    // Exit 0 is not yet success (git-bug 869e9e3): results the
+                    // step wrote that were not delivered, or a result it
+                    // declares that is missing, fail the attempt as a failed
+                    // step does, before anything records it as succeeded.
+                    if let Some(failure) =
+                        self.results_verdict(&run, &step, &attempt, &handle).await?
+                    {
+                        let artifacts = self.executor.artifacts(&handle).await?;
+                        if !artifacts.is_empty() {
+                            let now = self.clock.now().await;
+                            self.db
+                                .put_artifacts(&run, &step, &attempt, false, &artifacts, now)
+                                .await?;
+                        }
+                        self.settle_failed_attempt(&run, &step, &attempt, failure)
+                            .await?;
+                        self.db.mark_dispatched(msg.id).await?;
+                        return Ok(());
+                    }
                     // Record the output workspace snapshot (if the backend
                     // produced one) so dependents can materialize it, plus its
                     // content identity so restart can ask whether the content
@@ -566,14 +602,6 @@ impl<'a> Scheduler<'a> {
                             .set_step_output(&run, &step, &attempt, &output, identity.as_deref())
                             .await?;
                     }
-                    // Capture the step's named results (ADR-0041) under the fence,
-                    // so a dependent can read them via `${{ outputs.<step>.… }}`.
-                    let results = self.executor.results(&handle).await?;
-                    if !results.is_empty() {
-                        self.db
-                            .set_step_results(&run, &step, &attempt, &results)
-                            .await?;
-                    }
                     // Persist the artifacts of record the step published
                     // (ADR-0052) — blobs are already in the object store;
                     // this durably indexes them for list/download, keyed by
@@ -585,6 +613,10 @@ impl<'a> Scheduler<'a> {
                             .put_artifacts(&run, &step, &attempt, true, &artifacts, now)
                             .await?;
                     }
+                    // A declared glob that published nothing is said on the
+                    // step (git-bug 869e9e3, A2).
+                    self.record_unmatched_artifact_globs(&run, &step, &attempt, &artifacts)
+                        .await;
                     // Keyed-cache saves (ADR-0065 s1): upsert the key→root
                     // mapping, best-effort BOTH ways — a read or upsert
                     // failure never fails the step (the drain already treats
@@ -753,6 +785,306 @@ impl<'a> Scheduler<'a> {
         Ok(())
     }
 
+    /// Whether a step that exited 0 failed on its results (git-bug
+    /// 869e9e3), read before anything records it as succeeded:
+    ///
+    /// - **Not delivered** (RS3): the backend reports that the results it
+    ///   collected did not reach the server (on k8s, the results sidecar
+    ///   gave up or was killed), and the attempt has none stored. The
+    ///   sidecar posts every result in one write, so stored results mean
+    ///   that write landed whatever the sidecar did after. For a step that
+    ///   declares `results:`, a post-start infra failure, as the drain's
+    ///   lost evidence is (ADR-0047): the step ran, so only its `retry:`
+    ///   re-runs it, and a Run that runs out of attempts dead-letters, the
+    ///   operator's signal. Results the server refused as too large are the
+    ///   author's: `Config`. A step that declares none does not fail: the
+    ///   delivery is said on the step and logged (a stray file left in
+    ///   /scarab/results, or a results endpoint down, would otherwise fail
+    ///   every step).
+    /// - **Not written** (RS2): a result the step declares in `results:` is
+    ///   not among the attempt's stored results. A `Config` failure, as a
+    ///   declared `outputs:` path missing is: the author's to fix, never
+    ///   retried, and not an exit code `allow_failure` can allow.
+    ///
+    /// `Err` is the store, or, for a step that declares results, a backend
+    /// that could not say whether it delivered (never read as delivered).
+    async fn results_verdict(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        handle: &ExecHandle,
+    ) -> Result<Option<AttemptFailure>, SchedulerError> {
+        let declared = self.step_declared_results(run, step).await?;
+        let delivery = if declared.is_empty() {
+            // Nothing depends on the delivery: a backend that cannot say
+            // does not hold the settle.
+            match self.executor.results_delivery_failure(handle).await {
+                Ok(how) => how,
+                Err(e) => {
+                    tracing::warn!(
+                        run = %run.0,
+                        step = %step.0,
+                        attempt = %attempt.0,
+                        error = %e,
+                        "could not check that the step's results were delivered; it declares \
+                         none, so it is not failed"
+                    );
+                    None
+                }
+            }
+        } else {
+            self.executor.results_delivery_failure(handle).await?
+        };
+        let stored = self.db.attempt_results(run, step, attempt).await?;
+        if let Some(how) = delivery {
+            if stored.is_empty() {
+                // The server refused them as too large: the author's to fix,
+                // not the delivery's (the ingest recorded why).
+                let log = crate::WithheldLog::from_events(&self.db.events(run).await?);
+                let too_large = log
+                    .of_attempt(step, attempt)
+                    .iter()
+                    .find(|w| w.is(crate::WithheldKind::Results, crate::WithheldCause::TooLarge))
+                    .cloned();
+                if declared.is_empty() {
+                    tracing::warn!(
+                        run = %run.0,
+                        step = %step.0,
+                        attempt = %attempt.0,
+                        delivery = %how,
+                        "the step's results were not delivered; it declares none, so it is not \
+                         failed"
+                    );
+                    if too_large.is_none() {
+                        self.record_withheld(
+                            run,
+                            step,
+                            attempt,
+                            crate::Withheld::new(
+                                crate::WithheldKind::Results,
+                                crate::WithheldCause::Unavailable,
+                                "what the step wrote under /scarab/results was not delivered to \
+                                 the server; the step declares no `results:`, so it does not fail",
+                            ),
+                        )
+                        .await;
+                    }
+                    return Ok(None);
+                }
+                if let Some(w) = too_large {
+                    return Ok(Some(AttemptFailure::new(
+                        FailureKind::Config,
+                        Some(w.reason.clone()),
+                    )));
+                }
+                tracing::warn!(
+                    run = %run.0,
+                    step = %step.0,
+                    attempt = %attempt.0,
+                    delivery = %how,
+                    "the step's results were not delivered; the attempt fails"
+                );
+                return Ok(Some(AttemptFailure::new(
+                    FailureKind::Infra {
+                        never_started: false,
+                    },
+                    Some(format!("the step's results were not delivered: {how}")),
+                )));
+            }
+        }
+        let missing: Vec<&String> = declared
+            .iter()
+            .filter(|name| !stored.contains_key(*name))
+            .collect();
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let names = missing
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let files = missing
+            .iter()
+            .map(|n| format!("/scarab/results/{n}.json"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::warn!(
+            run = %run.0,
+            step = %step.0,
+            attempt = %attempt.0,
+            missing = %names,
+            "the step exited 0 without a result it declares; the attempt fails"
+        );
+        let reason = if missing.len() == 1 {
+            format!(
+                "the step declares result {names} in `results:`, and it was not received: \
+                 write it as valid JSON to {files}"
+            )
+        } else {
+            format!(
+                "the step declares results {names} in `results:`, and they were not \
+                 received: write each as valid JSON to {files}"
+            )
+        };
+        Ok(Some(AttemptFailure::new(FailureKind::Config, Some(reason))))
+    }
+
+    /// The names step `step` of `run` declares in `results:`, from the Run's
+    /// stored IR (the same lookup as its `timeout:`). Empty when it declares
+    /// none, or the IR does not say.
+    async fn step_declared_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+    ) -> Result<Vec<String>, SchedulerError> {
+        let Some(ir) = self.db.run_ir(run).await? else {
+            return Ok(Vec::new());
+        };
+        Ok(crate::render::ir_step(&ir, step)
+            .and_then(|s| s.get("results"))
+            .and_then(|r| serde_json::from_value::<Vec<String>>(r.clone()).ok())
+            .unwrap_or_default())
+    }
+
+    /// Record `withheld` on Attempt `attempt` of `step`, and warn of it
+    /// once. Best effort, as every narrative record is.
+    async fn record_withheld(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        withheld: crate::Withheld,
+    ) {
+        let record = crate::StepWithheld {
+            step: step.clone(),
+            attempt: attempt.clone(),
+            withheld,
+        };
+        let now = self.clock.now().await;
+        for r in crate::withheld::record(self.db, run, vec![record], now).await {
+            tracing::warn!(
+                run = %run.0,
+                step = %step.0,
+                attempt = %attempt.0,
+                reason = %r.withheld.reason,
+                "the step published less than it declares"
+            );
+        }
+    }
+
+    /// Record, on the step, the files under /scarab/results the backend did
+    /// not read (git-bug 869e9e3, RS1), in the words the results ingest uses
+    /// for the k8s sidecar's list. Best effort.
+    async fn record_skipped_results(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        skipped: &crate::SkippedResults,
+    ) {
+        let declared = self
+            .step_declared_results(run, step)
+            .await
+            .unwrap_or_default();
+        if let Some(w) = skipped.clone().capped().withheld(&declared) {
+            self.record_withheld(run, step, attempt, w).await;
+        }
+    }
+
+    /// Record, on the step, each `artifacts:` glob it declares that matched
+    /// none of the files it published (git-bug 869e9e3, A2). A notice, not a
+    /// failure: the step still succeeds. Best effort, as every narrative
+    /// record is.
+    async fn record_unmatched_artifact_globs(
+        &self,
+        run: &RunId,
+        step: &StepId,
+        attempt: &AttemptId,
+        published: &[crate::ArtifactMeta],
+    ) {
+        let globs = match self.db.step_spec(run, step).await {
+            Ok(Some(spec)) => spec.artifacts,
+            _ => return,
+        };
+        // A backend that publishes no artifacts: said once on the step, not
+        // a glob at a time as if each matched nothing. The log says it once
+        // at start (the local executor) or at the Pod's settle (k8s with no
+        // artifact store), so no warning here.
+        if !self.executor.collects_artifacts() {
+            if globs.is_empty() {
+                return;
+            }
+            let names = globs
+                .iter()
+                .map(|g| format!("`{g}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let record = crate::StepWithheld {
+                step: step.clone(),
+                attempt: attempt.clone(),
+                withheld: crate::Withheld::new(
+                    crate::WithheldKind::Artifacts,
+                    crate::WithheldCause::NotCollected,
+                    format!(
+                        "this server's executor does not collect artifacts, so `artifacts:` \
+                         ({names}) published nothing"
+                    ),
+                ),
+            };
+            let now = self.clock.now().await;
+            crate::withheld::record(self.db, run, vec![record], now).await;
+            return;
+        }
+        let unmatched: Vec<&String> = globs
+            .iter()
+            .filter(|g| {
+                !published
+                    .iter()
+                    .any(|a| crate::artifact_glob_matches(g, &a.name))
+            })
+            .collect();
+        if unmatched.is_empty() {
+            return;
+        }
+        let names = unmatched
+            .iter()
+            .map(|g| format!("`{g}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reason = if unmatched.len() == 1 {
+            format!(
+                "artifact glob {names} matched no file under /scarab/artifacts, so it published \
+                 nothing"
+            )
+        } else {
+            format!(
+                "artifact globs {names} matched no file under /scarab/artifacts, so they \
+                 published nothing"
+            )
+        };
+        let record = crate::StepWithheld {
+            step: step.clone(),
+            attempt: attempt.clone(),
+            withheld: crate::Withheld::new(
+                crate::WithheldKind::Artifacts,
+                crate::WithheldCause::NoMatch,
+                reason,
+            ),
+        };
+        let now = self.clock.now().await;
+        for r in crate::withheld::record(self.db, run, vec![record], now).await {
+            tracing::warn!(
+                run = %run.0,
+                step = %step.0,
+                attempt = %attempt.0,
+                reason = %r.withheld.reason,
+                "the step published less than it declares"
+            );
+        }
+    }
+
     /// Settle-time cache recording (ADR-0065 s1): upsert each reported save
     /// into the `cache_entries` mapping. **Best-effort both ways** — nothing
     /// here may fail the step: a save is an optimisation hint, and the drain
@@ -770,24 +1102,36 @@ impl<'a> Scheduler<'a> {
         attempt: &AttemptId,
         handle: &ExecHandle,
     ) {
+        // A save that is not recorded is logged at INFO with the Run and the
+        // Step (git-bug 869e9e3, C4); the next Run is only slower.
         let saves = match self.executor.cache_saves(handle).await {
             Ok(Some(saves)) => saves,
-            _ => return,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::info!(run = %run.0, step = %step.0, error = %e, "cache save not recorded: the backend could not report it");
+                return;
+            }
         };
         if saves.key.is_empty() || saves.roots.is_empty() {
             return;
         }
         let project = match self.db.run_project(run).await {
             Ok(Some(p)) if !p.is_empty() => p,
-            _ => return,
+            _ => {
+                tracing::info!(run = %run.0, step = %step.0, "cache save not recorded: the run's repository could not be read");
+                return;
+            }
         };
         let now = self.clock.now().await;
         for (dir, root) in &saves.roots {
             // Per-row best-effort: one failed upsert must not lose the rest.
-            let _ = self
+            if let Err(e) = self
                 .db
                 .cache_record(&project, &saves.key, dir, root, run, step, attempt, now)
-                .await;
+                .await
+            {
+                tracing::info!(run = %run.0, step = %step.0, dir = %dir, error = %e, "cache save not recorded");
+            }
         }
     }
 
@@ -900,7 +1244,7 @@ impl<'a> Scheduler<'a> {
     /// line rather than an error), or a transient oracle/lookup failure. None
     /// of these may fail or delay the launch; a mis-keyed cache would be
     /// wrong, a disabled one is only slower.
-    async fn enrich_cache(&self, run: &RunId, spec: &mut StepSpec) {
+    async fn enrich_cache(&self, run: &RunId, step: &StepId, spec: &mut StepSpec) {
         let Some(cache) = &spec.cache else { return };
         if cache.dirs.is_empty() || cache.key_files.is_empty() {
             return;
@@ -909,16 +1253,23 @@ impl<'a> Scheduler<'a> {
         // Cache rows are namespaced by the run's project (org/repo): an
         // untenanted inline run has no namespace to save under, so its cache
         // stays off rather than sharing a global one across tenants.
+        // Each way the cache stays off is logged at INFO with the Run and
+        // the Step (git-bug 869e9e3, C2): a cache is performance only, so
+        // the Run page does not show it.
+        let off = |why: &str| {
+            tracing::info!(run = %run.0, step = %step.0, "cache off for this attempt: {why}");
+        };
         let project = match self.db.run_project(run).await {
             Ok(Some(p)) if !p.is_empty() => p,
-            _ => return,
+            _ => return off("the run belongs to no repository"),
         };
         // No scope (no ref and no Environment, or a Run created before
         // scopes were stored), or a failed read: the cache stays off. A Run
         // must never fall into some other scope's entries.
         let scope = match self.db.run_cache_scope(run).await {
             Ok(Some(scope)) => scope,
-            _ => return,
+            Ok(None) => return off("the run names no branch, tag or Environment"),
+            Err(_) => return off("its scope could not be read"),
         };
         let mut resolved: Vec<(String, String)> = Vec::new();
         'files: for path in &cache.key_files {
@@ -935,12 +1286,14 @@ impl<'a> Scheduler<'a> {
                     // Transient: NOT proof of absence. Disabling beats
                     // mis-keying (a key folded over a partial view would
                     // restore the wrong tree as if it were right).
-                    Err(_) => return,
+                    Err(_) => return off("a key file's content could not be read"),
                 }
             }
             // Absent from every input ⇒ the author keyed on a file this step
             // never receives — cache off for the attempt, never an error.
-            return;
+            return off(&format!(
+                "key file `{path}` is in none of the step's inputs"
+            ));
         }
         // What a scope's key restores: every authored dir it holds an entry
         // for. Lookup failures degrade to a cold cache (key still set, so the

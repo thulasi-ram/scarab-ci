@@ -39,7 +39,7 @@ pub(crate) struct StepGateView {
     /// wait timer runs out and the scheduler releases it (Unix ms).
     pub approval_release_at: Option<i64>,
     /// A waiting plugin gate's note on its open wait.
-    pub gate_note: Option<crate::api::runs::run_gate_view::GateNoteDto>,
+    pub gate_note: Option<crate::api::runs::read::gate_view::GateNoteDto>,
 }
 
 /// The gate view of every step that has one, by step id. `events` is the run's
@@ -81,7 +81,7 @@ pub(crate) async fn step_gate_views(
         match st.db.gate_wait_note(&gate.run, &gate.step, &open.id).await {
             Ok(Some((note, at))) => {
                 views.entry(gate.step.0.clone()).or_default().gate_note =
-                    Some(crate::api::runs::run_gate_view::GateNoteDto { note, at: at.0 });
+                    Some(crate::api::runs::read::gate_view::GateNoteDto { note, at: at.0 });
             }
             Ok(None) => {}
             // A status line: the page renders without it.

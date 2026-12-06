@@ -335,6 +335,19 @@ impl K8sExecutor {
                             return Err(DriveErr::Transient(format!("artifact harvest: {e}")));
                         }
                     }
+                } else if declared_artifact_globs(pod).is_some() {
+                    // No artifact store: nothing the step wrote to
+                    // /scarab/artifacts is published (git-bug 869e9e3, A1).
+                    // A server always wires one; only a hand-built executor
+                    // reaches this.
+                    let (run, step, _) = pod_fence(pod).unwrap_or_default();
+                    tracing::warn!(
+                        run = %run,
+                        step = %step,
+                        pod = %name,
+                        "the step declares `artifacts:`, and this executor has no artifact \
+                         store, so none of them is published"
+                    );
                 }
                 // Release the sidecar (idempotent): failed steps snapshot
                 // nothing — their workspace is not an output (their artifacts,
@@ -488,13 +501,7 @@ impl K8sExecutor {
             .and_then(|l| l.get("scarab.io/run"))
             .cloned()
             .unwrap_or_default();
-        let globs: Vec<String> = pod
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(ANNOTATION_ARTIFACT_GLOBS))
-            .and_then(|v| serde_json::from_str(v).ok())
-            .unwrap_or_default();
+        let globs: Vec<String> = declared_artifact_globs(pod).unwrap_or_default();
         // ADR-0061 s3-drain: this is the LAST `exec` tar tunnel, kept on
         // purpose. The workspace drain rides the Depot now, but artifacts are
         // an independent store with an independent lifecycle, so their tunnel
@@ -553,7 +560,11 @@ impl K8sExecutor {
                     .map_err(|e| e.to_string())?
                     .to_string_lossy()
                     .into_owned();
-                if !globs.is_empty() && !globs.iter().any(|g| glob_match(g, &rel)) {
+                if !globs.is_empty()
+                    && !globs
+                        .iter()
+                        .any(|g| scarab_engine::artifact_glob_matches(g, &rel))
+                {
                     continue;
                 }
                 // An unreadable entry (a broken symlink the step left behind) is
@@ -562,10 +573,22 @@ impl K8sExecutor {
                 // holds the settle barrier — would wedge the step until its
                 // timeout over one junk file. Nothing was uploaded for it, so
                 // the uploaded-implies-indexed invariant is untouched.
+                // Logged with the Run and the Step (git-bug 869e9e3, A3); the
+                // file's name is the step's to choose, so the warning keeps it
+                // out of the message and in its own field.
                 let bytes = match std::fs::read(&path) {
                     Ok(bytes) => bytes,
                     Err(e) => {
-                        eprintln!("scarab-executor: skipping unreadable artifact {rel}: {e}");
+                        let (run, step, _) = pod_fence(pod).unwrap_or_default();
+                        tracing::warn!(
+                            run = %run,
+                            step = %step,
+                            pod = %name,
+                            file = %rel,
+                            error = %e,
+                            "an artifact the step wrote could not be read (a broken symlink?), \
+                             so it is not published"
+                        );
                         continue;
                     }
                 };
@@ -610,19 +633,16 @@ impl K8sExecutor {
     }
 }
 
-/// Minimal artifact glob (ADR-0052): `*` matches any run of characters
-/// (including `/`); everything else is literal. Enough for `dist/*`,
-/// `*.tar.gz`, `coverage/*.html`.
-fn glob_match(pattern: &str, name: &str) -> bool {
-    fn inner(p: &[u8], n: &[u8]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => inner(&p[1..], n) || (!n.is_empty() && inner(p, &n[1..])),
-            (Some(pc), Some(nc)) if pc == nc => inner(&p[1..], &n[1..]),
-            _ => false,
-        }
-    }
-    inner(pattern.as_bytes(), name.as_bytes())
+/// The `artifacts:` globs the step declares, off the Pod
+/// (`scarab.io/artifact-globs`, set by `build_pod`), or `None` when it
+/// declares none.
+fn declared_artifact_globs(pod: &Pod) -> Option<Vec<String>> {
+    pod.metadata
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(ANNOTATION_ARTIFACT_GLOBS))
+        .and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
+        .filter(|globs| !globs.is_empty())
 }
 
 /// A pragmatic content type from the artifact's extension.
@@ -654,19 +674,4 @@ fn content_type_of(name: &str) -> &'static str {
 pub(crate) fn unpack_dir(bytes: &[u8], dir: &std::path::Path) -> Result<(), String> {
     let mut archive = tar::Archive::new(bytes);
     archive.unpack(dir).map_err(|e| format!("tar unpack: {e}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::glob_match;
-
-    #[test]
-    fn artifact_globs_match_segments_and_extensions() {
-        assert!(glob_match("dist/*", "dist/app.tar.gz"));
-        assert!(glob_match("*.tar.gz", "release.tar.gz"));
-        assert!(glob_match("coverage/*.html", "coverage/index.html"));
-        assert!(!glob_match("*.html", "coverage.txt"));
-        assert!(glob_match("exact.txt", "exact.txt"));
-        assert!(!glob_match("exact.txt", "other.txt"));
-    }
 }

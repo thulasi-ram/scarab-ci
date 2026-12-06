@@ -436,10 +436,13 @@ pub(crate) async fn cancel_run(
     .await
     {
         Ok(true) => Ok(StatusCode::ACCEPTED),
+        // Known run, nothing to cancel: already terminal. The text is what
+        // the Run page shows.
         Ok(false) => {
-            // Known run, nothing to cancel: already terminal.
             let _ = status;
-            Ok(StatusCode::CONFLICT)
+            Err(ApiError::Conflict(
+                "the run has already ended; there is nothing to cancel".into(),
+            ))
         }
         Err(e @ scarab_engine::SchedulerError::Contended(_)) => {
             Err(ApiError::Conflict(e.to_string()))

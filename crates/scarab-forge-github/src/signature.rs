@@ -17,6 +17,10 @@ pub fn verify_signature(
         .and_then(|h| h.strip_prefix("sha256="))
         .ok_or(ForgeError::BadSignature)?;
     let provided = decode_hex(hex).ok_or(ForgeError::BadSignature)?;
+    // A zero-length key is no secret: anyone can compute its HMAC.
+    if secret.is_empty() {
+        return Err(ForgeError::BadSignature);
+    }
     let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| ForgeError::BadSignature)?;
     mac.update(body);
     mac.verify_slice(&provided)
@@ -67,5 +71,14 @@ mod tests {
         assert!(verify_signature(SECRET, b"tampered", Some(&sig)).is_err());
         assert!(verify_signature(SECRET, body, None).is_err());
         assert!(verify_signature(SECRET, body, Some("sha256=zz")).is_err());
+    }
+
+    /// A zero-length key is no secret: anyone can compute its HMAC, so a
+    /// delivery signed with it is refused (review RT-L3).
+    #[test]
+    fn an_empty_secret_verifies_nothing() {
+        let body = br#"{"zen":"keep it simple"}"#;
+        let sig = sign_hex(b"", body);
+        assert!(verify_signature(b"", body, Some(&sig)).is_err());
     }
 }

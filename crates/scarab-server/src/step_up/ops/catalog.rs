@@ -314,6 +314,17 @@ pub static WEBHOOK_FORGEJO: Op = op(
     &[],
 );
 
+pub static WEBHOOK_FORGEJO_CONNECTION: Op = op(
+    "webhook.forgejo.connection",
+    "Forgejo webhook delivery for one connection",
+    Class::NotGoverned("an HMAC-verified machine delivery"),
+    "-",
+    ANYONE,
+    OrgOf::None,
+    &[],
+    &[],
+);
+
 // --- exempt (tightening) ----------------------------------------------------
 
 pub static TOKEN_REVOKE: Op = op(
@@ -630,7 +641,7 @@ pub static CONNECTION_CREATE: Op = op(
     Class::CrownJewel(W),
     "§3 ForgeConnection edits",
     ADMIN,
-    OrgOf::Body("/org"),
+    OrgOf::BodyTrimmed("/org"),
     &["/credential"],
     &["body:/org", "body:/kind", "body:/base_url"],
 );
@@ -652,7 +663,7 @@ pub static CONNECTION_ASSIGN_ORG: Op = op(
     Class::CrownJewel(W),
     "§3 ForgeConnection edits",
     ADMIN,
-    OrgOf::Body("/org"),
+    OrgOf::BodyTrimmed("/org"),
     &[],
     &["path:id", "body:/org"],
 )
@@ -1045,7 +1056,8 @@ pub static PLUGIN_UPGRADE: Op = op(
         rule: "the image is not the installed one (a new digest is new code), or the new \
                manifest asks for a capability, connection slot, auth scheme, read rule, gate, \
                endpoint operation, UI contribution or link slot the installed one did not, or \
-               stops naming its image or names another; a \
+               stops naming its image or names another, or (the image and manifest installed) \
+               records another manifest source or connection than the installed one; a \
                same-or-narrower manifest on the installed image is exempt",
     },
     "§3 plugin upgrade (ADR-0072 §8, §10: a new digest is new code; only a narrowing on the \
@@ -1056,15 +1068,22 @@ pub static PLUGIN_UPGRADE: Op = op(
     &["path:org", "path:name", "body:/image"],
 );
 
+// A plugin installation's storage: the claim its Pod reads and writes.
+// Re-pointing it to another claim or mount path changes what data the plugin
+// sees. Each change asks for its own confirmation, as a link slot's base URL
+// does, and a removal keeps the last storage, so removing and setting again
+// is a change too.
 pub static PLUGIN_STORAGE_PUT: Op = op(
     "plugin.storage.put",
     "Set a plugin's storage",
     Class::Conditional {
-        mode: W,
-        rule: "moves existing storage to another claim or mount path; adding storage to an \
-               installation that has none is exempt",
+        mode: A,
+        rule: "sets a claim or mount path other than the one the installation has, or had \
+               last (a removal keeps it); setting storage on an installation that never had \
+               any, or to the claim and mount path it has or had last, is exempt",
     },
-    "§3 ADR-0074 §7 plugin storage (AMBIG: closest to a plugin upgrade)",
+    "§3 ADR-0074 §7 plugin storage (as plugin_link.put: removing and setting again is a \
+     change)",
     ADMIN,
     OrgOf::Path("org"),
     &[],
@@ -1072,8 +1091,8 @@ pub static PLUGIN_STORAGE_PUT: Op = op(
 );
 
 // A plugin link slot's base URL: what the plugin's page may ask the Run page
-// to open, for everyone who views a Run. Re-aiming a slot that is or was set
-// sends every viewer who clicks the plugin's link somewhere else. Each
+// to open, for everyone who views a Run. Setting it, the first time
+// included, sends every viewer who clicks the plugin's link there. Each
 // change asks for its own confirmation, as a plugin connection's
 // destination does.
 pub static PLUGIN_LINK_PUT: Op = op(
@@ -1082,8 +1101,8 @@ pub static PLUGIN_LINK_PUT: Op = op(
     Class::Conditional {
         mode: A,
         rule: "sets a base URL other than the one the slot has, or had last (a clear, or an \
-               upgrade that dropped the slot, keeps it); setting a slot that was never set, \
-               or to the base URL it has or had last, is exempt",
+               upgrade that dropped the slot, keeps it), a slot's first base URL included; \
+               setting a slot to the base URL it has or had last is exempt",
     },
     "framed plugin UI (as plugin_connection.put: a link is a destination every viewer \
      follows)",
@@ -1404,7 +1423,7 @@ pub static LIBRARY_UNTRUST: Op = op(
 /// registers each route with one of them; its tests hold this list and the
 /// route table to the same set, so an operation cannot be declared without
 /// a route, or registered without being here.
-pub static ALL: [&Op; 110] = [
+pub static ALL: [&Op; 111] = [
     &SERVER_READ,
     &ACCOUNT_READ,
     &REPO_READ,
@@ -1433,6 +1452,7 @@ pub static ALL: [&Op; 110] = [
     &DISPATCH,
     &WEBHOOK_GITHUB,
     &WEBHOOK_FORGEJO,
+    &WEBHOOK_FORGEJO_CONNECTION,
     &TOKEN_REVOKE,
     &TOKEN_REVOKE_OWN,
     &RUN_CANCEL,

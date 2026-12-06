@@ -438,6 +438,15 @@ async fn write_run_from_ir(
         let policy = if cancellable {
             ConcurrencyPolicy::from_wire(&c.policy)
         } else {
+            // Said on the Run page and here (git-bug 869e9e3, X1).
+            if ConcurrencyPolicy::from_wire(&c.policy) == ConcurrencyPolicy::CancelInProgress {
+                tracing::warn!(
+                    run = %run.0,
+                    group = %group,
+                    "the pipeline's `cancel-in-progress` does not apply: a run an Environment \
+                     governs, or a deploy run, waits its turn and never cancels another"
+                );
+            }
             ConcurrencyPolicy::Queue
         };
         db.set_run_concurrency(run, group, policy).await?;
@@ -544,19 +553,20 @@ async fn write_run_from_ir(
             // The registry credential: a fork pull request's Pipeline is read
             // at the PR head, so like a Run locked out of its Environment it
             // gets none at any launch.
-            let registry_auth = step
-                .registry_auth
-                .then(|| scarab_engine::RegistryAuthConfig {
-                    owner: event.repo().map(|r| r.owner.clone()).unwrap_or_default(),
-                    name: event.repo().map(|r| r.name.clone()).unwrap_or_default(),
-                    locked_out: locked_out || event.is_fork_code(),
-                    library: admitted.registry.library.get(&step.id).cloned(),
-                    forge_library: admitted.registry.forge.get(&step.id).cloned(),
-                    registry_auth_json: None,
-                    derived_auth: None,
-                    // Decided at each launch, never at Run creation.
-                    credential_eligible: false,
-                });
+            let registry_auth =
+                step.registry_auth
+                    .asks()
+                    .then(|| scarab_engine::RegistryAuthConfig {
+                        owner: event.repo().map(|r| r.owner.clone()).unwrap_or_default(),
+                        name: event.repo().map(|r| r.name.clone()).unwrap_or_default(),
+                        locked_out: locked_out || event.is_fork_code(),
+                        library: admitted.registry.library.get(&step.id).cloned(),
+                        forge_library: admitted.registry.forge.get(&step.id).cloned(),
+                        registry_auth_json: None,
+                        derived_auth: None,
+                        // Decided at each launch, never at Run creation.
+                        credential_eligible: false,
+                    });
             let (granted, k8s_overlay) = admit_step_privileges(
                 step,
                 gov,
@@ -621,6 +631,7 @@ async fn write_run_from_ir(
                 k8s_overlay,
                 oidc_token: None,
                 service_take: None,
+                registry_auth_decided_off: admitted.registry_auth_off.contains(&step.id),
                 resolved_secrets: Default::default(),
                 // Sidecar services (ADR-0058) co-locate in this executed step's Pod.
                 services: step.services.clone(),

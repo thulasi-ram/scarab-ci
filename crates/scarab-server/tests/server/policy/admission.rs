@@ -427,7 +427,7 @@ async fn an_authored_origin_is_refused_and_inlined_steps_carry_the_library_hash(
 async fn a_run_over_an_input_cap_is_refused_only_when_a_policy_applies() {
     let secrets: Vec<String> = (0..33).map(|i| format!("S{i}")).collect();
     let ci = format!(
-        "on: {{ push: {{}} }}\nsteps:\n  - {{ id: big, image: busybox, secrets: [{}] }}\n",
+        "on: {{ push: {{}} }}\nenvironment: prod\nsteps:\n  - {{ id: big, image: busybox, secrets: [{}] }}\n",
         secrets.join(", ")
     );
     let any_deploy = json!({

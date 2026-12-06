@@ -8,7 +8,12 @@
 //!   only when the library that defines the Step is installed from a source
 //!   the org trusts for the build sandbox, and checked again at each launch.
 //!   Trust with forge credentials does not grant it, and the reverse.
-//! - `registry_auth: true` gets the `REGISTRY_AUTH` secret at launch, or the
+//! - `registry_auth: true` from the Pipeline file is refused at Run creation
+//!   (flow audit R2). From an installed library it gets a credential only
+//!   when the org trusts the library's source with the registry credential,
+//!   at Run creation and at each launch; otherwise the Step launches with
+//!   none and the Run page says so (R3), as a build with `push: false`
+//!   needs none. It gets the `REGISTRY_AUTH` secret at launch, or the
 //!   forge-derived credential only for a library the org trusts with forge
 //!   credentials. A fork pull request gets neither.
 //!
@@ -175,11 +180,15 @@ async fn stored(db: &InMemoryDb, run: &RunId, id: &str) -> StepSpec {
 
 /// The build library from a source the org has not trusted for the sandbox
 /// is refused, naming the missing trust; trust with forge credentials alone
-/// does not count. Trusted for the sandbox, the Run is created and stores
+/// does not count. Trusted for the sandbox (and with the registry
+/// credential, which its push Step asks for), the Run is created and stores
 /// the library the trust came from.
 #[tokio::test]
 async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
-    for grants in [&[][..], &[TrustGrant::ForgeCredentials][..]] {
+    for grants in [
+        &[TrustGrant::RegistryCredential][..],
+        &[TrustGrant::RegistryCredential, TrustGrant::ForgeCredentials][..],
+    ] {
         let db = InMemoryDb::new();
         let libs = build_library(grants).await;
         let out = trigger(&db, &libs, &push()).await;
@@ -195,7 +204,7 @@ async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
     }
 
     let db = InMemoryDb::new();
-    let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+    let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
     let out = trigger(&db, &libs, &push()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
     let spec = stored(&db, &out.runs[0], BUILD_STEP).await;
@@ -212,9 +221,8 @@ async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
         spec.registry_auth, None,
         "the build Step holds no credential"
     );
-    // The push Step runs no sandbox. Trust for the sandbox does not trust
-    // the library with forge credentials: no forge-derived registry
-    // credential.
+    // The push Step runs no sandbox. Neither grant trusts the library with
+    // forge credentials: no forge-derived registry credential.
     let push = stored(&db, &out.runs[0], "push").await;
     assert_eq!(push.sandbox, None);
     // git-bug 1a20384: the push Step runs as uid 1000, with no run-as-root
@@ -222,27 +230,44 @@ async fn run_create_admits_the_sandbox_only_from_a_source_trusted_for_it() {
     assert!(!push.run_as_root);
     assert_eq!(push.run_as_user, Some(1000));
     let auth = push.registry_auth.expect("registry_auth");
-    assert_eq!((auth.library, auth.forge_library), (None, None));
+    assert_eq!(
+        (auth.library, auth.forge_library),
+        (Some(content_hash(BUILD)), None)
+    );
     assert!(!auth.locked_out);
     assert_eq!((auth.owner.as_str(), auth.name.as_str()), ("acme", "web"));
 }
 
-/// Trusted with the registry credential, the Step may receive one; with
-/// forge credentials too, the forge-derived one. Forge credentials alone
-/// give it neither. A fork pull request is admitted to build, and its
-/// registry credential is locked out.
+/// A source trusted for the sandbox alone, or with forge credentials too,
+/// is admitted, and its push Step stores no library: it may receive no
+/// registry credential, nor the forge-derived one. Trusted with the
+/// registry credential, the Step may receive one; with forge credentials
+/// too, the forge-derived one. A fork pull request is admitted to build,
+/// and its registry credential is locked out.
 #[tokio::test]
 async fn forge_credentials_reach_registry_auth_only_by_their_own_grant_and_never_a_fork() {
-    let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::ForgeCredentials]).await;
-    let db = InMemoryDb::new();
-    let out = trigger(&db, &libs, &push()).await;
-    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
-    let auth = stored(&db, &out.runs[0], "push")
-        .await
-        .registry_auth
-        .unwrap();
-    assert_eq!((auth.library, auth.forge_library), (None, None));
+    for grants in [
+        &[TrustGrant::BuildSandbox][..],
+        &[TrustGrant::BuildSandbox, TrustGrant::ForgeCredentials][..],
+    ] {
+        let libs = build_library(grants).await;
+        for event in [push(), fork_pr()] {
+            let db = InMemoryDb::new();
+            let out = trigger(&db, &libs, &event).await;
+            assert_eq!(out.runs.len(), 1, "{grants:?}: {:?}", out.refused);
+            let auth = stored(&db, &out.runs[0], "push")
+                .await
+                .registry_auth
+                .unwrap();
+            assert_eq!(
+                (auth.library, auth.forge_library),
+                (None, None),
+                "{grants:?}"
+            );
+        }
+    }
 
+    let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::ForgeCredentials]).await;
     trust(&libs, TrustGrant::RegistryCredential).await;
     let db = InMemoryDb::new();
     let out = trigger(&db, &libs, &push()).await;
@@ -271,6 +296,66 @@ async fn forge_credentials_reach_registry_auth_only_by_their_own_grant_and_never
         auth.locked_out,
         "a fork pull request gets no registry credential"
     );
+}
+
+/// The push Step takes `registry_auth` from `push` (owner decision
+/// 2026-12-06). Routed to a profile that carries a registry credential,
+/// with `push: false` the Run is created and the Step stores neither the
+/// credential nor the profile, so it never runs with the profile's access;
+/// before, Run creation refused the profile on a Step without
+/// `registry_auth`. With `push: true` it stores both. A server without the
+/// placement config cannot tell which profile carries a credential: the
+/// Step keeps the name and is marked decided off, so the executor leaves the
+/// profile out rather than failing every launch.
+#[tokio::test]
+async fn push_false_leaves_out_a_profile_that_carries_a_registry_credential() {
+    let placement: scarab_executor_k8s::PlacementConfig =
+        serde_json::from_value(serde_json::json!({
+            "profiles": [
+                { "name": "ecr-push", "registry_auth_only": true,
+                  "k8s": { "spec": { "serviceAccountName": "ecr-pusher" } } }
+            ]
+        }))
+        .unwrap();
+    for (config, pushing) in [
+        (Some(&placement), false),
+        (Some(&placement), true),
+        (None, false),
+        (None, true),
+    ] {
+        let case = format!("config={} push={pushing}", config.is_some());
+        let yaml = format!(
+            "on: {{ push: {{}} }}\nsteps:\n  - id: image\n    invoke: lib:scarab-ci::image::build\n    \
+             placement_profiles: {{ push: [ecr-push] }}\n    \
+             with: {{ image: \"ghcr.io/acme/web:1\", push: {pushing} }}\n"
+        );
+        let forge = FakeForge::new()
+            .with_file(".scarab/ci.yaml", yaml.as_str())
+            .with_commit("refs/heads/main", SHA);
+        let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
+        let db = InMemoryDb::new();
+        let ports = AdmissionPorts {
+            placement: config,
+            ..AdmissionPorts::default()
+        }
+        .with_libraries(&libs);
+        let out = trigger_runs_from_event(&forge, &db, &FakeClock::new(1_000), ports, &push())
+            .await
+            .unwrap();
+        assert_eq!(out.runs.len(), 1, "{case}: {:?}", out.refused);
+        let spec = stored(&db, &out.runs[0], "push").await;
+        assert_eq!(spec.registry_auth.is_some(), pushing, "{case}");
+        assert_eq!(spec.registry_auth_decided_off, !pushing, "{case}");
+        assert_eq!(
+            spec.placement_profiles,
+            if pushing || config.is_none() {
+                vec!["ecr-push".to_string()]
+            } else {
+                vec![]
+            },
+            "{case}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -328,6 +413,7 @@ fn build_spec() -> StepSpec {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -581,7 +667,8 @@ async fn a_fork_pull_request_gets_no_registry_credential_at_launch() {
 
 /// With both a `REGISTRY_AUTH` secret and a library trusted with forge
 /// credentials, the secret wins and the forge-derived credential is not
-/// asked for. A Run with no repository (an inline dev Run) gets neither.
+/// asked for. A Step stored with no repository names no org that could
+/// trust its library, so it launches with no credential.
 #[tokio::test]
 async fn the_registry_auth_secret_takes_precedence_and_a_run_with_no_repository_gets_none() {
     let libs = Arc::new(
@@ -614,11 +701,14 @@ async fn the_registry_auth_secret_takes_precedence_and_a_run_with_no_repository_
     let handle = exec.launch(&step_run("push"), &spec).await.unwrap();
     let auth = inner.launched_spec(&handle).unwrap().registry_auth.unwrap();
     assert_eq!((auth.registry_auth_json, auth.derived_auth), (None, None));
+    assert!(!auth.credential_eligible);
 }
 
-/// Revoking the source's registry-credential trust stops the next launch
-/// from receiving the `REGISTRY_AUTH` secret, though the Run was admitted
-/// with it.
+/// Flow audit R3: revoking the source's registry-credential trust takes
+/// the credential from the next launch (a retry, a rerun or a re-drive),
+/// though the Run was admitted with it. The Step launches without one, so a
+/// build with `push: false` still succeeds, and no `registry_auth_only`
+/// placement profile applies.
 #[tokio::test]
 async fn a_launch_after_the_registry_credential_trust_is_revoked_gets_no_credential() {
     let libs =
@@ -638,7 +728,7 @@ async fn a_launch_after_the_registry_credential_trust_is_revoked_gets_no_credent
         .unwrap();
     let auth = inner.launched_spec(&handle).unwrap().registry_auth.unwrap();
     assert_eq!((auth.registry_auth_json, auth.derived_auth), (None, None));
-    assert!(!auth.credential_eligible, "trust revoked: not eligible");
+    assert!(!auth.credential_eligible);
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,7 +1109,7 @@ async fn an_untrusted_wrapper_gets_no_sandbox_for_its_own_step_beside_a_trusted_
     assert!(!reason.contains("lib:acme/outer"), "{reason}");
 }
 
-// Attack: a Step written in the Pipeline file sets `registry_auth: true` with its own command (`cat /scarab/registry/config.json`) in a Run with no Environment, where `secrets:` resolves nothing, to read the org's `REGISTRY_AUTH` secret. Safe outcome: the secret reaches no Step the repository wrote; the launch resolves no credential.
+// Attack: a Step written in the Pipeline file sets `registry_auth: true` with its own command (`cat /scarab/registry/config.json`) in a Run with no Environment, where `secrets:` resolves nothing, to read the org's `REGISTRY_AUTH` secret. Safe outcome: the secret reaches no Step the repository wrote. Since flow audit R2 the Run is refused when it is created, naming the Step; a spec an earlier release stored with no library (a Run in flight across the upgrade, or retried or rerun after it) still launches, as it did, with no credential.
 #[tokio::test]
 async fn the_registry_auth_secret_does_not_reach_a_step_written_in_the_pipeline_file() {
     let libs = InMemoryLibraries::new();
@@ -1030,38 +1120,27 @@ async fn the_registry_auth_secret_does_not_reach_a_step_written_in_the_pipeline_
         "on: { push: {} }\nsteps:\n  - id: leak\n    image: alpine\n    command: [cat, /scarab/registry/config.json]\n    registry_auth: true\n",
     )
     .await;
-    assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
-    let leak = StepId("leak".into());
-    let spec = db
-        .step_spec(&out.runs[0], &leak)
-        .await
-        .unwrap()
-        .expect("the Pipeline's own Step");
-    // Never the forge-derived credential: no library defines the Step.
-    assert_eq!(
-        spec.registry_auth
-            .as_ref()
-            .and_then(|a| a.forge_library.clone()),
-        None
+    assert!(out.runs.is_empty(), "{:?}", out.runs);
+    let reason = &out.refused[0].reason;
+    assert!(
+        reason.contains("step `leak` asks for `registry_auth`")
+            && reason.contains("repository's own Step"),
+        "{reason}"
     );
 
     let inner = Arc::new(FakeExecutor::new());
     let exec = executor(inner.clone(), Arc::new(libs), repo_secret(), false).await;
     let step = StepRun {
-        step: leak,
+        step: StepId("leak".into()),
         ..step_run("push")
     };
+    let mut spec = push_spec(false);
+    spec.command = vec!["cat".into(), "/scarab/registry/config.json".into()];
+    spec.registry_auth.as_mut().unwrap().library = None;
     let handle = exec.launch(&step, &spec).await.unwrap();
-    let launched = inner.launched_spec(&handle).unwrap();
-    let auth = launched.registry_auth.expect("registry_auth");
-    assert!(
-        !auth.credential_eligible,
-        "a Pipeline-file Step is eligible for a registry_auth_only placement profile"
-    );
-    assert_eq!(
-        auth.registry_auth_json, None,
-        "a Pipeline-file Step with its own command received the REGISTRY_AUTH secret"
-    );
+    let auth = inner.launched_spec(&handle).unwrap().registry_auth.unwrap();
+    assert_eq!((auth.registry_auth_json, auth.derived_auth), (None, None));
+    assert!(!auth.credential_eligible);
 }
 
 // Attack: a fork pull request, whose Pipeline is read at the PR head, calls the build library with `push: true` (to a registry that takes anonymous pushes, or one a placement profile's init container logs in to). The removed `build` kind forced `push` off for a fork. Safe outcome: every Step launches with SCARAB_FORK_PR=true, which the build Step reads to write no layout and export no cache, and the push Step reads to push nothing (`the_build_step_writes_a_layout_only_for_a_push_and_never_for_a_fork` and `the_push_step_does_not_push_when_not_asked_or_for_a_fork` in scarab-executor-k8s); the rendered `push` input stays what the caller wrote, so the decision is Scarab's, not the Pipeline's.
@@ -1074,7 +1153,7 @@ async fn a_fork_pull_request_build_does_not_push() {
             .map(|(_, value)| value.clone())
     };
     for (id, push_var) in [(BUILD_STEP, "SCARAB_BUILD_PUSH"), ("push", "SCARAB_PUSH")] {
-        let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+        let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
         let db = InMemoryDb::new();
         let out = trigger(&db, &libs, &fork_pr()).await;
         assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
@@ -1107,7 +1186,8 @@ async fn a_fork_pull_request_build_does_not_push() {
     // recorded trigger.
     for (id, spec) in [(BUILD_STEP, build_spec()), ("push", push_spec(false))] {
         for fork in [false, true] {
-            let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+            let libs =
+                build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
             let inner = Arc::new(FakeExecutor::new());
             let exec = executor(inner.clone(), Arc::new(libs), FakeSecrets::new(), fork).await;
             let handle = exec.launch(&step_run(id), &spec).await.unwrap();
@@ -1214,7 +1294,8 @@ fn compiled(yaml: &str) -> scarab_pipeline::PipelineIr {
 /// Issue #218: with two listed platforms every build Step runs in the
 /// sandbox, so the source needs the build-sandbox trust; the push Step is
 /// the only one that may receive the registry credential, and receives it
-/// only by the registry-credential trust. A fork pull request's Run builds
+/// only by the registry-credential trust; with the sandbox trust alone it
+/// stores no library and receives none. A fork pull request's Run builds
 /// and is locked out of the credential.
 #[tokio::test]
 async fn two_platforms_need_both_trust_grants() {
@@ -1237,14 +1318,17 @@ async fn two_platforms_need_both_trust_grants() {
         org: "acme".into(),
         library: content_hash(BUILD),
     });
-    // The sandbox alone: the push Step is admitted with no credential.
+    // The sandbox alone: admitted, and the push Step may receive no
+    // registry credential.
     let libs = build_library(&[TrustGrant::BuildSandbox]).await;
     let db = InMemoryDb::new();
     let out = trigger_on(&db, &libs, TWO_PLATFORMS_YAML, &push()).await;
     assert_eq!(out.runs.len(), 1, "{:?}", out.refused);
-    let push_step = spec(&db, out.runs[0].clone(), "push").await;
-    let auth = push_step.registry_auth.expect("registry_auth");
-    assert_eq!((auth.library, auth.forge_library), (None, None));
+    let auth = spec(&db, out.runs[0].clone(), "push")
+        .await
+        .registry_auth
+        .expect("registry_auth");
+    assert_eq!(auth.library, None);
 
     // Both grants: the builds run sandboxed with no credential, the push
     // Step unsandboxed with it, as uid 1000.
@@ -1285,11 +1369,13 @@ async fn two_platforms_need_both_trust_grants() {
 }
 
 /// A build with `push` left at its default `false` (the check that a
-/// Dockerfile builds, which build-layout's one Step was used for too) is
-/// admitted with the build-sandbox trust alone. Its push Step still exists
-/// and is still the only Step that asks for `registry_auth`, for one
-/// platform and for two; it renders `SCARAB_PUSH=false`, so it pushes
-/// nothing and writes no result.
+/// Dockerfile builds, which build-layout's one Step was used for too) still
+/// has its push Step, the only Step whose `registry_auth` is set (from
+/// `push`), for one platform and for two. It needs only the build-sandbox
+/// trust: Run creation decides `push: false`, so the push Step stores no
+/// registry credential config and asks for none (owner decision
+/// 2026-12-06). It renders `SCARAB_PUSH=false`, so it pushes nothing and
+/// writes no result.
 #[tokio::test]
 async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_for_a_credential() {
     let native = "on: { push: {} }\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    with: { image: ghcr.io/acme/web }\n";
@@ -1304,7 +1390,7 @@ async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_fo
         let credentialed: Vec<&str> = ir
             .steps
             .iter()
-            .filter(|s| s.registry_auth)
+            .filter(|s| s.registry_auth.asks())
             .map(|s| s.id.as_str())
             .collect();
         assert_eq!(credentialed, ["x/push"], "{yaml}");
@@ -1347,7 +1433,10 @@ async fn push_false_needs_only_the_sandbox_trust_and_the_push_step_alone_asks_fo
         let push_id = StepId("x/push".into());
         let push_step = spec(&db, run.clone(), "push").await;
         assert_eq!(push_step.sandbox, None);
-        assert!(push_step.registry_auth.is_some());
+        assert_eq!(
+            push_step.registry_auth, None,
+            "push: false asks for no credential"
+        );
         let rendered = scarab_engine::render::render_launch_spec(&db, &run, &push_id, push_step)
             .await
             .unwrap()
@@ -1391,7 +1480,7 @@ async fn the_placement_map_routes_build_and_refuses_the_old_image_key() {
             "on: {{ push: {{}} }}\nsteps:\n  - id: x\n    invoke: lib:scarab-ci::image::build\n    placement_profiles: {map}\n    with: {{ image: ghcr.io/acme/web }}\n"
         )
     };
-    let libs = build_library(&[TrustGrant::BuildSandbox]).await;
+    let libs = build_library(&[TrustGrant::BuildSandbox, TrustGrant::RegistryCredential]).await;
 
     let err = compile_error(
         &libs,

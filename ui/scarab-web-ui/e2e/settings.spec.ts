@@ -242,6 +242,34 @@ test("an org the caller does not administer shows no org sections", async ({ pag
   await expect(nav.getByRole("link", { name: "Members" })).toHaveCount(0);
 });
 
+// Review M2: Discard changes rebuilt the form from the read the page started
+// with, and its tag, so after a part of a Save stored (or another admin's
+// change) the next Save was refused 412. It reads the Environment again.
+test("Discard changes reads the environment again", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __scarabMockSlow: unknown }).__scarabMockSlow = {
+      method: "GET",
+      path: "^/v1/orgs/acme/environments/production$",
+      delayMs: 400,
+    };
+  });
+  await page.goto("/orgs/acme/settings/environments/production/manage");
+  const manage = page.locator("section.page");
+  const description = manage.getByRole("textbox", { name: "description", exact: true });
+  await expect(description).toHaveValue("customer-facing, eu-west-1 + us-east-1");
+  const reads = () =>
+    page.evaluate(() => (window as unknown as { __scarabMockSlow: { seen: number } }).__scarabMockSlow.seen);
+  expect(await reads()).toBe(1);
+  await description.fill("customer-facing, eu-west-1");
+  const discard = manage.getByRole("button", { name: "Discard changes" });
+  await discard.click();
+  // The button says it is reading while the request runs.
+  await expect(manage.getByRole("button", { name: "Reading…" })).toHaveAttribute("aria-busy", "true");
+  await expect(description).toHaveValue("customer-facing, eu-west-1 + us-east-1");
+  expect(await reads()).toBe(2);
+  await expect(manage.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+});
+
 test("an environment is managed on one page, and its old addresses redirect there", async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto("/orgs/acme/settings/environments");
@@ -728,7 +756,7 @@ test("a plugin installation's manage page holds its state, config, kill and unin
   expect(errors).toEqual([]);
 });
 
-test("a plugin's link slots are set from its manage page, prefilled from a connection and cleared after a confirm", async ({
+test("a plugin's link slot is set from its manage page, prefilled from a connection, with a passkey", async ({
   page,
 }) => {
   const errors = collectErrors(page);
@@ -749,25 +777,19 @@ test("a plugin's link slots are set from its manage page, prefilled from a conne
   // Typed over the connection's value, the form still says who sees it.
   await field.fill("https://argocd.acme.example/");
   await expect(links).toContainText(visible);
+  // A slot's first base URL asks for a passkey too, naming the URL and its
+  // host. Cancelled, the slot stays unset.
+  await expect(links).toContainText("Setting it asks you to confirm with your passkey.");
   await links.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByText(
-      "dashboard now opens under https://argocd.acme.example. Run pages already open pick up the change within about 10 minutes.",
-    ),
-  ).toBeVisible();
-  await expect(links.locator(".plg-link-text.mono")).toHaveText("https://argocd.acme.example");
-  await expect(links).not.toContainText("Not set");
-
-  // Clear asks first; the row then says it is not set.
-  await links.getByRole("button", { name: "clear" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Run pages already open pick up the change within about 10 minutes.");
-  await dialog.getByRole("textbox").fill("dashboard");
-  await dialog.getByRole("button", { name: "Clear link" }).click();
+  await expect(dialog).toContainText("Set a plugin link");
+  for (const line of ["base_url = https://argocd.acme.example/", "base_url host = argocd.acme.example"]) {
+    await expect(dialog.getByText(line, { exact: true })).toBeVisible();
+  }
+  await expect(dialog.getByText(/^was/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText(/^dashboard is cleared: the plugin's page shows no link there\./)).toBeVisible();
   await expect(links).toContainText("Not set — the page shows no link");
-  await expect(links.locator(".plg-link-text.mono")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -819,14 +841,18 @@ test("changing a link slot that is or was set asks for a passkey each time; the 
   await expect(page.getByText("This needs a step-up confirmation: confirm with your passkey.")).toBeVisible();
   await expect(url).toHaveText("https://argocd.acme.example");
 
-  // Cleared, the slot keeps its last URL: the form starts from it, and
-  // another URL asks for a passkey as a change does.
+  // Clear asks first and needs no passkey. Cleared, the slot keeps its
+  // last URL: the form starts from it, and another URL asks for a passkey
+  // as a change does.
   await row.getByRole("button", { name: "clear" }).click();
   const clear = page.getByRole("dialog");
+  await expect(clear).toContainText("Run pages already open pick up the change within about 10 minutes.");
   await clear.getByRole("textbox").fill("dashboard");
   await clear.getByRole("button", { name: "Clear link" }).click();
   await expect(clear).toBeHidden();
+  await expect(page.getByText(/^dashboard is cleared: the plugin's page shows no link there\./)).toBeVisible();
   await expect(row).toContainText("Not set — the page shows no link");
+  await expect(url).toHaveCount(0);
   await expect(row).toContainText("Last set to https://argocd.acme.example");
   await row.getByRole("button", { name: "set" }).click();
   await expect(field).toHaveValue("https://argocd.acme.example");
@@ -1882,7 +1908,7 @@ test("an admin disables an unreachable repository from its Settings tab", async 
 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Disable acme/messaging?" })).toBeVisible();
-  await expect(dialog).toContainText("environments, secrets and access grants");
+  await expect(dialog).toContainText("Its settings stay");
   const go = dialog.getByRole("button", { name: "Disable repository" });
   await expect(go).toBeDisabled();
   await dialog.getByRole("textbox").fill("acme/messaging");

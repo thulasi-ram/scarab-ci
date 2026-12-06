@@ -11,6 +11,20 @@ use crate::pull_request::PullRequestOrigin;
 use crate::refs::{Commit, ForgeRef, RefKind, RepoRef};
 use crate::status::Status;
 
+/// A repository hook Scarab asks a forge to deliver to.
+///
+/// Not `Debug`: it holds the secret the forge signs deliveries with.
+pub struct HookRegistration {
+    /// Where the forge posts deliveries.
+    pub callback_url: String,
+    /// The HMAC secret the forge signs each delivery with. `None` makes a hook
+    /// whose deliveries are unsigned, which no Scarab endpoint accepts.
+    pub secret: Option<String>,
+    /// Earlier callback URLs of this Scarab whose hooks on the repo this one
+    /// replaces: they are removed once it is created.
+    pub replaces: Vec<String>,
+}
+
 /// Outbound port to a code forge, expressed as **forge-agnostic capabilities**
 /// (ADR-0046): resolve a ref to a commit, read a file/dir at a ref, post a
 /// status, ingest a normalized event, register a webhook, mint a scoped
@@ -79,7 +93,16 @@ pub trait ForgePort: Send + Sync {
             .map(|r| r.sha))
     }
 
-    async fn register_webhook(&self, repo: &RepoRef, callback_url: &str) -> Result<(), ForgeError>;
+    /// Put `hook` on `repo`: create it, then remove the repo's hooks that
+    /// post to its callback URL or to one it [`replaces`](HookRegistration::replaces).
+    /// Created first, so a failure leaves a hook that delivers. A forge whose
+    /// hooks Scarab does not manage (a GitHub App's) accepts it and does
+    /// nothing.
+    async fn register_webhook(
+        &self,
+        repo: &RepoRef,
+        hook: &HookRegistration,
+    ) -> Result<(), ForgeError>;
 
     /// Every repo this connection's credential can reach, as the forge reports
     /// it *now* (ADR-0060).
@@ -116,6 +139,36 @@ pub trait ForgePort: Send + Sync {
     /// or the call failed), and a caller keeps what it knew before.
     async fn is_org_member(&self, _org: &str, _user: &str) -> Result<bool, ForgeError> {
         Err(ForgeError::Unsupported("checking org membership".into()))
+    }
+
+    /// The forge account ids of **every** member of the org account `org`,
+    /// asked with this connection's own credential (git-bug 14e1dd0): what a
+    /// background listing replaces an org's recorded memberships from.
+    /// `account_id` is the forge's immutable id of the account the
+    /// connection serves, when known: the adapter refuses to list unless
+    /// the account its credential belongs to is that one (or, unknown, is
+    /// named `org`), so a renamed org's old name, taken by someone else, is
+    /// never listed in its place.
+    ///
+    /// All or nothing, as [`list_collaborators`](Self::list_collaborators):
+    /// a failed page, or a credential that may see only the public members,
+    /// is an `Err`, never a shorter list, because the caller drops everyone
+    /// absent from it. Defaults to [`Unsupported`](ForgeError::Unsupported).
+    async fn list_org_members(
+        &self,
+        _org: &str,
+        _account_id: Option<u64>,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported("listing org members".into()))
+    }
+
+    /// Whether this adapter can ever answer
+    /// [`list_org_members`](Self::list_org_members), decided without a
+    /// call: `false` means the call is always
+    /// [`Unsupported`](ForgeError::Unsupported), so a sign-in must check
+    /// such an org's members itself.
+    fn lists_org_members(&self) -> bool {
+        false
     }
 
     /// What this connection's credential is **actually** granted and subscribed

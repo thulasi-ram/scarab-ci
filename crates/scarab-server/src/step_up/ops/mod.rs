@@ -107,6 +107,10 @@ pub enum OrgOf {
     Path(&'static str),
     /// A JSON pointer into the request body.
     Body(&'static str),
+    /// A JSON pointer into the request body, trimmed: for a handler that
+    /// trims the Org it acts on (the connection writes), so the guard
+    /// records and scopes the same Org (flow audit C15).
+    BodyTrimmed(&'static str),
     /// A query parameter.
     Query(&'static str),
     /// The org of the plugin endpoint whose canonical URL is the string at

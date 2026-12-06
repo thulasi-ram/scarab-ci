@@ -32,6 +32,7 @@ pub mod render;
 pub mod scheduler;
 pub mod schedules;
 mod state_machine;
+pub mod withheld;
 
 /// The [`Db`] port and the sub-traits it is made of, to import together:
 /// `use scarab_engine::stores::*;` brings every store method into scope on
@@ -84,6 +85,9 @@ pub use scheduler::{
     SUPERSEDE_TEARDOWN, UNRECORDED_HANDLE_WAIT_MS,
 };
 pub use schedules::{ScheduleEntry, ScheduleFire, ScheduleStore};
+pub use withheld::{
+    SkippedResults, StepWithheld, Withheld, WithheldCause, WithheldKind, WithheldLog,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -817,6 +821,12 @@ impl TenantScope {
                 .contains(&(org.to_string(), project.to_string()))
     }
 
+    /// Does it hold every tenant, the untenanted Runs (inline dev
+    /// submissions) among them?
+    pub fn holds_every(&self) -> bool {
+        self.every
+    }
+
     /// Does it hold no tenant at all?
     pub fn is_empty(&self) -> bool {
         !self.every && self.orgs.is_empty() && self.projects.is_empty()
@@ -1127,6 +1137,17 @@ pub struct StepSpec {
     /// resolved when each Attempt launches and never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_auth: Option<RegistryAuthConfig>,
+    /// A library Step whose `registry_auth: ${{ inputs.<name> }}` Run
+    /// creation decided `false`. It asks for no registry credential
+    /// ([`registry_auth`](Self::registry_auth) is `None`), and the executor
+    /// leaves out of its Pod a placement profile that carries one, where a
+    /// Step that never asked fails its launch. Run creation also drops such
+    /// a profile from the stored list when the server holds the placement
+    /// config; this covers a launch whose config holds one Run creation did
+    /// not see. `false` for every other Step and for a spec stored before
+    /// it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub registry_auth_decided_off: bool,
     /// Set on a spec stored as a `build` Step, a kind the ADR-0018
     /// amendment of 2026-11-12 removed. Kept as raw data only so the launch
     /// can refuse it naming `lib:scarab-ci::image::build`; nothing else reads it.
@@ -1640,6 +1661,38 @@ pub struct ArtifactMeta {
     pub content_type: String,
     /// Object-store key holding the bytes.
     pub object_key: String,
+}
+
+/// Whether artifact glob `pattern` (ADR-0052) matches `name`, a path
+/// under `/scarab/artifacts/`: `*` matches any run of characters
+/// (including `/`); everything else is literal. Enough for `dist/*`,
+/// `*.tar.gz`, `coverage/*.html`. The one matcher: the k8s harvest filters
+/// with it, and the settle names a glob that matched nothing with it.
+pub fn artifact_glob_matches(pattern: &str, name: &str) -> bool {
+    fn inner(p: &[u8], n: &[u8]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => inner(&p[1..], n) || (!n.is_empty() && inner(p, &n[1..])),
+            (Some(pc), Some(nc)) if pc == nc => inner(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    inner(pattern.as_bytes(), name.as_bytes())
+}
+
+#[cfg(test)]
+mod artifact_glob_tests {
+    use super::artifact_glob_matches as glob_match;
+
+    #[test]
+    fn artifact_globs_match_segments_and_extensions() {
+        assert!(glob_match("dist/*", "dist/app.tar.gz"));
+        assert!(glob_match("*.tar.gz", "release.tar.gz"));
+        assert!(glob_match("coverage/*.html", "coverage/index.html"));
+        assert!(!glob_match("*.html", "coverage.txt"));
+        assert!(glob_match("exact.txt", "exact.txt"));
+        assert!(!glob_match("exact.txt", "other.txt"));
+    }
 }
 
 /// A persisted artifact version (ADR-0056): [`ArtifactMeta`] plus the

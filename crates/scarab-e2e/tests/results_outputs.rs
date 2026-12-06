@@ -22,14 +22,15 @@ async fn a_result_is_interpolated_into_a_later_step() {
     let client = client();
 
     // busybox runs as root, so each step takes the self-service run_as_root
-    // grant; the hardened baseline refuses the image otherwise.
+    // grant; the hardened baseline refuses the image otherwise. An inline
+    // step declares no `results` (the inline API has no such key): what the
+    // step writes under /scarab/results/ is published all the same.
     let run = create_inline_run(
         &client,
         &base,
         serde_json::json!([
             { "id": "version", "image": "busybox:latest",
               "security": { "run_as_root": true },
-              "results": ["tag", "commits"],
               "command": ["sh", "-c",
                 "printf '\"v1.2.3\"' > /scarab/results/tag.json && \
                  printf '42' > /scarab/results/commits.json"] },

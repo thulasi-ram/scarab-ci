@@ -17,6 +17,9 @@ async-trait = { workspace = true }
 # pipeline's (`scarab_pipeline::cel`), so a `when:` and a Policy rule are
 # held to one measured limit. A pure crate.
 scarab-pipeline = { workspace = true }
+# `project_name_key`: a Policy's project globs compare Project names as
+# every Project-keyed lookup does (flow audit B16). A pure crate.
+scarab-forge = { workspace = true }
 # The Environment's typed approval-gate settings (`EffectiveProtection`),
 # which the built-in Environment rules evaluate (ADR-0078 §6). A pure crate.
 scarab-project = { workspace = true }

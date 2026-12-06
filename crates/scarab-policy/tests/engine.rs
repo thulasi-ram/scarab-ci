@@ -252,6 +252,19 @@ fn match_globs_exceptions_environments_and_trigger_kinds() {
             ctx("payments-sandbox", None),
             false,
         ),
+        // Project names match ignoring ASCII case, as the forge names them
+        // (flow audit B16): a deny for `payments-*` holds for `Payments-API`,
+        // and an exception typed in another case still excepts.
+        (
+            json!({ "projects": ["payments-*"] }),
+            ctx("Payments-API", None),
+            true,
+        ),
+        (
+            json!({ "projects": ["Payments-*"], "except_projects": ["PAYMENTS-sandbox"] }),
+            ctx("payments-Sandbox", None),
+            false,
+        ),
         (
             json!({ "environments": ["prod*"] }),
             ctx("x", Some("production")),

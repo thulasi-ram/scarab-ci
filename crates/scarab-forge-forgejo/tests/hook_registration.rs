@@ -1,22 +1,25 @@
-//! Registering a hook that already exists (git-bug 27006cc).
+//! Registering a hook that already exists (git-bug 27006cc), and moving one
+//! to a new callback URL (flow audit A1).
 //!
 //! Forgejo never returns a hook's secret, so the adapter cannot tell whether
 //! an existing hook signs with the connection's current secret, and its hook
 //! edit keeps the old secret. A hook made before the secret changed kept the
-//! old one, and the server refused every delivery with 401. Registration now
-//! deletes the existing hook and creates it again with the current secret.
-//! Served over a real socket, because the requests on the wire are what is
-//! checked.
+//! old one, and the server refused every delivery with 401. Registration
+//! creates the hook with the current secret, then deletes the old one, and
+//! the hooks at a URL it replaces. Served over a real socket, because the
+//! requests on the wire are what is checked.
 
 use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use scarab_forge::{ForgePort, RepoRef};
+use scarab_forge::{ForgePort, HookRegistration, RepoRef};
 use scarab_forge_forgejo::ForgejoForge;
 use serde_json::{json, Value};
 
-const CALLBACK: &str = "http://scarab.example/webhooks/forgejo";
+const CALLBACK: &str = "http://scarab.example/webhooks/forgejo/forgejo-1a2b3c4d";
+/// The shared endpoint hooks posted to before each connection had its own.
+const SHARED: &str = "http://scarab.example/webhooks/forgejo";
 
 /// What the stub saw: each request's method, path and JSON body.
 type Seen = Arc<Mutex<Vec<(Method, String, Value)>>>;
@@ -60,6 +63,24 @@ fn repo() -> RepoRef {
     }
 }
 
+fn hook(replaces: &[&str]) -> HookRegistration {
+    HookRegistration {
+        callback_url: CALLBACK.into(),
+        secret: Some("secret-now".into()),
+        replaces: replaces.iter().map(|u| u.to_string()).collect(),
+    }
+}
+
+/// The requests that changed something, in order.
+fn writes(seen: &Seen) -> Vec<(Method, String, Value)> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _, _)| *m != Method::GET)
+        .cloned()
+        .collect()
+}
+
 #[tokio::test]
 async fn an_existing_hook_is_created_again_with_the_current_secret() {
     // Forgejo 16 lists the callback at top-level `url`; the secret is never
@@ -69,48 +90,69 @@ async fn an_existing_hook_is_created_again_with_the_current_secret() {
         { "id": 3, "url": "http://elsewhere.example/hook" }
     ]))
     .await;
-    let forge = ForgejoForge::new(&base, "token").with_webhook_secret("secret-now");
+    let forge = ForgejoForge::new(&base, "token");
 
     forge
-        .register_webhook(&repo(), CALLBACK)
+        .register_webhook(&repo(), &hook(&[]))
         .await
         .expect("register over an existing hook");
 
-    let seen = seen.lock().unwrap().clone();
-    let writes: Vec<_> = seen
-        .iter()
-        .filter(|(m, _, _)| *m != Method::GET)
-        .map(|(m, p, b)| (m.clone(), p.as_str(), b))
-        .collect();
-    assert_eq!(writes.len(), 2, "a delete, then a create: {seen:?}");
-    assert_eq!(
-        (writes[0].0.clone(), writes[0].1),
-        (Method::DELETE, "/api/v1/repos/acme/app/hooks/7"),
-        "only the matching hook goes, and it goes first"
-    );
-    let (method, path, body) = &writes[1];
-    assert_eq!(*method, Method::POST);
-    assert_eq!(*path, "/api/v1/repos/acme/app/hooks");
+    let writes = writes(&seen);
+    assert_eq!(writes.len(), 2, "a create, then a delete: {writes:?}");
+    let (method, path, body) = &writes[0];
+    assert_eq!(*method, Method::POST, "the new hook comes first");
+    assert_eq!(path, "/api/v1/repos/acme/app/hooks");
     assert_eq!(body["config"]["secret"], "secret-now");
     assert_eq!(body["config"]["url"], CALLBACK);
     assert_eq!(body["active"], true);
+    assert_eq!(
+        (writes[1].0.clone(), writes[1].1.as_str()),
+        (Method::DELETE, "/api/v1/repos/acme/app/hooks/7"),
+        "only the matching hook goes"
+    );
 }
 
 #[tokio::test]
 async fn a_repo_without_the_hook_gets_one_with_the_secret() {
     let (base, seen) = forgejo_with_hooks(json!([])).await;
-    let forge = ForgejoForge::new(&base, "token").with_webhook_secret("secret-now");
+    let forge = ForgejoForge::new(&base, "token");
 
     forge
-        .register_webhook(&repo(), CALLBACK)
+        .register_webhook(&repo(), &hook(&[]))
         .await
         .expect("register on a repo with no hook");
 
-    let seen = seen.lock().unwrap().clone();
-    let writes: Vec<_> = seen.iter().filter(|(m, _, _)| *m != Method::GET).collect();
-    assert_eq!(writes.len(), 1, "{seen:?}");
-    let (method, path, body) = writes[0];
-    assert_eq!(method, Method::POST);
+    let writes = writes(&seen);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    let (method, path, body) = &writes[0];
+    assert_eq!(*method, Method::POST);
     assert_eq!(path, "/api/v1/repos/acme/app/hooks");
     assert_eq!(body["config"]["secret"], "secret-now");
+}
+
+/// A hook on the shared endpoint is replaced by the connection's own: the
+/// new one is created, then the old one deleted, and a hook to another
+/// address stays.
+#[tokio::test]
+async fn a_hook_on_a_replaced_url_is_deleted_after_the_new_one_is_made() {
+    let (base, seen) = forgejo_with_hooks(json!([
+        { "id": 4, "url": SHARED },
+        { "id": 3, "url": "http://elsewhere.example/hook" }
+    ]))
+    .await;
+    let forge = ForgejoForge::new(&base, "token");
+
+    forge
+        .register_webhook(&repo(), &hook(&[SHARED]))
+        .await
+        .expect("move the hook");
+
+    let writes = writes(&seen);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes[0].0, Method::POST);
+    assert_eq!(writes[0].2["config"]["url"], CALLBACK);
+    assert_eq!(
+        (writes[1].0.clone(), writes[1].1.as_str()),
+        (Method::DELETE, "/api/v1/repos/acme/app/hooks/4")
+    );
 }

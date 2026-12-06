@@ -11,7 +11,7 @@ use crate::compile::limits::{
 use crate::ir::SIDECAR_LOG_SEPARATOR;
 use crate::scope::{BoundValue, ScopeInputs};
 use crate::step::{
-    matrix_input_name, AllowFailure, CoordinatePlacement, Matrix, MatrixDimension,
+    exact_input_name, AllowFailure, CoordinatePlacement, Matrix, MatrixDimension,
     PlacementProfiles, StepSpec,
 };
 use crate::validate::interface::MATRIX_INPUT_VALUE_FORBIDDEN;
@@ -59,7 +59,7 @@ pub(crate) fn resolve_matrix_inputs(
         let MatrixDimension::Input(text) = values else {
             continue;
         };
-        let Some(name) = matrix_input_name(text) else {
+        let Some(name) = exact_input_name(text) else {
             diagnostics.push(format!(
                 "{at}: matrix dimension `{dim}` is `{}`; a dimension is a list of values, or \
                  exactly `${{{{ inputs.<name> }}}}` to take its values from an input",
@@ -191,7 +191,7 @@ pub(crate) fn expand_step(step: &StepSpec, work: &mut MatrixWork) -> Result<Vec<
         let values = match values {
             MatrixDimension::Values(v) => v,
             MatrixDimension::Input(text) => {
-                return Err(match matrix_input_name(text) {
+                return Err(match exact_input_name(text) {
                     Some(_) => format!(
                         "step `{}`: matrix dimension `{dim}` is `{}`; only a library \
                          Step's matrix may take its values from an input (the invoke's \

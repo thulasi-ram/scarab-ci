@@ -40,6 +40,8 @@ import {
   linkSavedNotice,
   upgradeStepUpLine,
   imageChangesTheAnswer,
+  upgradeDrops,
+  upgradeKeepsLine,
 } from "./plugins";
 
 const REPO = "ghcr.io/acme/scarab-plugin-argocd";
@@ -519,9 +521,42 @@ describe("the upgrade dialog", () => {
       title: "Read rules",
       added: ["argocd: GET /api/v1/account"],
       removed: ["argocd: GET /api/version"],
+      changed: [],
       unchanged: ["argocd: GET /x"],
     });
-    expect(upgradeDiffCounts(groups)).toEqual({ added: 1, removed: 1, unchanged: 3 });
+    expect(upgradeDiffCounts(groups)).toEqual({ added: 1, removed: 1, changed: 0, unchanged: 3 });
+  });
+  // An endpoint operation the server lists as both removed and added is one
+  // change, shown with what it may now do before and after; a new one shows
+  // what it may use. A name alone hid the new `may` list (flow audit B13).
+  it("shows a changed endpoint operation's may list before and after, and a new one's", () => {
+    const [ops] = upgradeDiffView({
+      endpoint_operations: { added: ["mcp/tools_call", "mcp/read_run"], removed: ["mcp/tools_call"], unchanged: [] },
+      endpoint_operations_changed: [
+        {
+          name: "mcp/tools_call",
+          old: 'POST "/method"="tools/call"; may run.read',
+          new: 'POST "/method"="tools/call"; may repo.dispatch, run.cancel, run.read',
+          what: "may now also: repo.dispatch, run.cancel",
+        },
+      ],
+      new_endpoint_operations: [{ name: "mcp/read_run", line: 'POST "/method"="read"; may run.read' }],
+    });
+    expect(ops).toEqual({
+      key: "endpoint_operations",
+      title: "Endpoint operations",
+      added: ['mcp/read_run: POST "/method"="read"; may run.read'],
+      removed: [],
+      changed: [
+        {
+          line: "mcp/tools_call: may now also: repo.dispatch, run.cancel",
+          was: 'POST "/method"="tools/call"; may run.read',
+          now: 'POST "/method"="tools/call"; may repo.dispatch, run.cancel, run.read',
+        },
+      ],
+      unchanged: [],
+    });
+    expect(upgradeDiffCounts([ops!])).toEqual({ added: 1, removed: 0, changed: 1, unchanged: 0 });
   });
   it("says what a UI contribution in the diff lets the plugin do", () => {
     const [ui] = upgradeDiffView({ ui: { added: ["run_panel"], removed: [], unchanged: ["step_panel"] } });
@@ -556,12 +591,50 @@ describe("the upgrade dialog", () => {
       title: "Links",
       added: ["logs"],
       removed: ["docs: its base URL is cleared"],
+      changed: [],
       unchanged: [
         'dashboard: its description was "The app", now "The app in Argo CD". Its base URL is kept.',
         "status: the connection its form starts from was none, now argocd. Its base URL is kept.",
       ],
     });
     expect(links!.unchanged.join(" ")).not.toMatch(/prefill/);
+  });
+  // The banner said config, connections and links were kept while the
+  // upgrade deleted them (flow audit C17): it names each value, credential
+  // and base URL this upgrade deletes, and only those that are set.
+  it("names what an upgrade deletes from the installation as it stands", () => {
+    const g = (removed: string[]) => ({ added: [], removed, unchanged: [] });
+    const upgrade = {
+      diff: { connections: g(["github", "slack"]), links: g(["docs", "status"]) },
+      manifest: { config_keys: ["ARGOCD_UI_URL"] },
+    };
+    const drops = upgradeDrops(upgrade, {
+      config: { ARGOCD_UI_URL: "https://argo", OLD_KEY: "x" },
+      boundConnections: ["argocd", "github"],
+      setLinks: ["docs"],
+    });
+    expect(drops).toEqual([
+      "the value of config key OLD_KEY",
+      "connection github and its credential",
+      "the base URL of link docs",
+    ]);
+    expect(upgradeKeepsLine(drops)).toEqual({
+      label: "Deleted",
+      value:
+        "the value of config key OLD_KEY; connection github and its credential; the base URL of link docs. The name, id, storage, state and everything else are kept.",
+    });
+    expect(upgradeDrops(upgrade, { config: {}, boundConnections: ["argocd"], setLinks: [] })).toEqual([]);
+    // Lists the page could not read are not taken as empty.
+    expect(upgradeDrops(upgrade, { config: {}, boundConnections: null, setLinks: null })).toEqual([
+      "connection github and its credential, if set",
+      "connection slack and its credential, if set",
+      "the base URL of link docs, if set",
+      "the base URL of link status, if set",
+    ]);
+    expect(upgradeKeepsLine([]).label).toBe("Kept");
+    // Before the new manifest is read, nothing is claimed as kept that it
+    // may delete.
+    expect(upgradeKeepsLine(null).value).toMatch(/is deleted/);
   });
   it("gives a changed link slot's old and new description and form connection together", () => {
     expect(

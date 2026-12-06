@@ -17,7 +17,8 @@ use scarab_plugin::{
     ConnectionSlot, DelegatedCallJournalEntry, DelegatedCallSpend, DelegatedCallStore,
     DelegatedCallerHandle, InstallationState, LinkSlotState, PluginCapability, PluginConnection,
     PluginConnectionAuthScheme, PluginInstallation, PluginLinkBinding, PluginManifest,
-    PluginStorage, PluginStore, PluginStoreError, PluginUpgrade, RequestRule, RuntimeStatus,
+    PluginStorage, PluginStorageState, PluginStore, PluginStoreError, PluginUpgrade, RequestRule,
+    RuntimeStatus, UpgradeBase,
 };
 
 async fn migrated() -> Option<(crate::common::TestDb, PostgresDb)> {
@@ -330,9 +331,11 @@ async fn uninstall_retires_its_name() {
     tdb.cleanup().await;
 }
 
-/// ADR-0074 §7: the storage write is conditional on the storage the caller
-/// read, so a step-up judged against one claim never lands on another
-/// admin's newer one; and a half-written storage row cannot exist.
+/// ADR-0074 §7: the storage write is conditional on where the storage stood
+/// when the caller read it, current and last alike, so a step-up judged
+/// against one claim never lands on another admin's newer one. A removal
+/// keeps the last storage until the installation is uninstalled; and a
+/// half-written storage row cannot exist.
 #[tokio::test]
 async fn storage_writes_only_over_the_storage_the_caller_read() {
     let Some((tdb, db)) = migrated().await else {
@@ -343,9 +346,12 @@ async fn storage_writes_only_over_the_storage_the_caller_read() {
         .unwrap();
     let a = PluginStorage::new("state-a", None).unwrap();
     let b = PluginStorage::new("state-b", Some("/srv/b")).unwrap();
+    let state = || async { db.storage_state("acme", "argocd").await.unwrap().unwrap() };
+    let never = PluginStorageState::NeverSet;
+    assert_eq!(state().await, never);
 
     let set = db
-        .set_installation_storage("acme", "argocd", Some(&a), None)
+        .set_installation_storage("acme", "argocd", Some(&a), &never)
         .await
         .unwrap()
         .unwrap();
@@ -358,43 +364,153 @@ async fn storage_writes_only_over_the_storage_the_caller_read() {
             .storage,
         Some(a.clone())
     );
-    // Judged against "no storage", but A is there now.
+    assert_eq!(state().await, PluginStorageState::Set(a.clone()));
+    // Judged against "never set", but A is there now.
     assert!(matches!(
-        db.set_installation_storage("acme", "argocd", Some(&b), None)
+        db.set_installation_storage("acme", "argocd", Some(&b), &never)
             .await,
         Err(PluginStoreError::Changed(_))
     ));
     let moved = db
-        .set_installation_storage("acme", "argocd", Some(&b), Some(&a))
+        .set_installation_storage(
+            "acme",
+            "argocd",
+            Some(&b),
+            &PluginStorageState::Set(a.clone()),
+        )
         .await
         .unwrap()
         .unwrap();
     assert_eq!(moved.storage, Some(b.clone()));
-    // A stale clear is refused too.
+    // A stale removal is refused too.
     assert!(matches!(
-        db.set_installation_storage("acme", "argocd", None, Some(&a))
+        db.set_installation_storage("acme", "argocd", None, &PluginStorageState::Set(a.clone()))
             .await,
         Err(PluginStoreError::Changed(_))
     ));
-    let cleared = db
-        .set_installation_storage("acme", "argocd", None, Some(&b))
+    let removed = db
+        .set_installation_storage("acme", "argocd", None, &PluginStorageState::Set(b.clone()))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cleared.storage, None);
+    assert_eq!(removed.storage, None);
+    let was_b = PluginStorageState::Removed { last: b.clone() };
+    assert_eq!(state().await, was_b);
+    // No storage now, as when it was never set, but a write judged against
+    // "never set" is refused: the last storage counts.
+    assert!(matches!(
+        db.set_installation_storage("acme", "argocd", Some(&a), &never)
+            .await,
+        Err(PluginStoreError::Changed(_))
+    ));
+    db.set_installation_storage("acme", "argocd", Some(&a), &was_b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state().await, PluginStorageState::Set(a.clone()));
     // No such installation.
     assert_eq!(
-        db.set_installation_storage("acme", "nope", Some(&a), None)
+        db.set_installation_storage("acme", "nope", Some(&a), &never)
             .await
             .unwrap(),
         None
     );
+    assert_eq!(db.storage_state("acme", "nope").await.unwrap(), None);
     // A claim without a mount path cannot be stored.
-    let half =
-        sqlx::query("UPDATE plugin_installations SET storage_claim = 'x' WHERE id = '0000000001'")
-            .execute(&tdb.pool)
-            .await;
+    let half = sqlx::query(
+        "UPDATE plugin_installations SET storage_mount_path = NULL WHERE id = '0000000001'",
+    )
+    .execute(&tdb.pool)
+    .await;
     assert!(half.is_err(), "the CHECK keeps storage whole");
+    // The last storage goes with the installation.
+    db.uninstall("acme", "argocd", "amy", 2_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM plugin_last_storages")
+        .fetch_one(&tdb.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    tdb.cleanup().await;
+}
+
+/// Storage given at install time is set without a last storage row (as a
+/// server before 0124 sets it): it stands as set, and removing it keeps it
+/// as the last.
+#[tokio::test]
+async fn storage_set_at_install_is_kept_as_the_last_when_removed() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let a = PluginStorage::new("state-a", None).unwrap();
+    let mut argo = installation("acme", "argocd", "0000000001");
+    argo.storage = Some(a.clone());
+    db.install(&argo).await.unwrap();
+    let state = db.storage_state("acme", "argocd").await.unwrap().unwrap();
+    assert_eq!(state, PluginStorageState::Set(a.clone()));
+    db.set_installation_storage("acme", "argocd", None, &state)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db.storage_state("acme", "argocd").await.unwrap().unwrap(),
+        PluginStorageState::Removed { last: a }
+    );
+    tdb.cleanup().await;
+}
+
+/// The revert drops the table and runs twice; storage set while the
+/// database is back at 0123 (as a 0.13.2 server sets it) becomes the last
+/// storage when the migrator runs 0124 again, so a removal after the
+/// upgrade keeps it.
+#[tokio::test]
+async fn migration_0124_remembers_the_storage_set_before_it_and_its_revert_runs_twice() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let pool = tdb.pool.clone();
+    sqlx::raw_sql(REVERT_0124).execute(&pool).await.unwrap();
+    sqlx::raw_sql(REVERT_0124)
+        .execute(&pool)
+        .await
+        .expect("the revert runs twice");
+    let table: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('plugin_last_storages')::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(table, None);
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 124")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 0);
+
+    let mut argo = installation("acme", "argocd", "0000000001");
+    argo.storage = Some(PluginStorage::new("state-a", Some("/srv")).unwrap());
+    db.install(&argo).await.unwrap();
+    db.install(&installation("acme", "bare", "0000000002"))
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT installation_id, claim, mount_path FROM plugin_last_storages
+          ORDER BY installation_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![(
+            "0000000001".to_string(),
+            "state-a".to_string(),
+            "/srv".to_string()
+        )]
+    );
     tdb.cleanup().await;
 }
 
@@ -475,8 +591,16 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
 
     // Judged against another manifest: refused, nothing written.
     assert_eq!(
-        db.upgrade_installation("acme", "argocd", &"f".repeat(64), &upgrade)
-            .await,
+        db.upgrade_installation(
+            "acme",
+            "argocd",
+            &UpgradeBase {
+                manifest_sha256: "f".repeat(64),
+                ..UpgradeBase::of(&argo)
+            },
+            &upgrade
+        )
+        .await,
         Err(PluginStoreError::Changed("argocd".into()))
     );
     let unchanged = db.installation("acme", "argocd").await.unwrap().unwrap();
@@ -484,13 +608,13 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
     assert_eq!(db.connections(&argo.id).await.unwrap().len(), 2);
     assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
     assert_eq!(
-        db.upgrade_installation("acme", "nope", &argo.manifest_sha256, &upgrade)
+        db.upgrade_installation("acme", "nope", &UpgradeBase::of(&argo), &upgrade)
             .await,
         Ok(None)
     );
 
     let done = db
-        .upgrade_installation("acme", "argocd", &argo.manifest_sha256, &upgrade)
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &upgrade)
         .await
         .unwrap()
         .unwrap();
@@ -553,6 +677,92 @@ async fn an_upgrade_is_conditional_on_the_manifest_and_records_the_version_it_re
 
     // The history goes with the installation.
     db.uninstall("acme", "argocd", "amy", 10_000).await.unwrap();
+    assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
+    tdb.cleanup().await;
+}
+
+/// An upgrade is written only over the image it was judged against too: one
+/// judged on an image another upgrade has since replaced would put the old
+/// image back (flow audit B14). An upgrade to the version installed
+/// replaces nothing: it records where it was read, and keeps who approved
+/// the installation, its runtime record and its versions.
+#[tokio::test]
+async fn an_upgrade_is_conditional_on_the_image_and_the_installed_version_replaces_nothing() {
+    let Some((tdb, db)) = migrated().await else {
+        return;
+    };
+    let argo = installation("acme", "argocd", "0000000001");
+    db.install(&argo).await.unwrap();
+    db.set_runtime_status(
+        &argo.id,
+        InstallationState::Enabled,
+        0,
+        RuntimeStatus::Running,
+        "",
+        Some(5_000),
+    )
+    .await
+    .unwrap();
+    let same = PluginUpgrade {
+        image: argo.image.clone(),
+        manifest: argo.manifest.clone(),
+        manifest_sha256: argo.manifest_sha256.clone(),
+        source: format!("github.com/acme/argocd//manifest.json@{}", "2".repeat(40)),
+        source_connection: None,
+        approved_by: "bob".into(),
+        approved_at: 9_000,
+        step_up_ref: None,
+    };
+
+    // Judged on another image: refused, nothing written.
+    let other_image = UpgradeBase {
+        image: format!("ghcr.io/acme/argocd@sha256:{}", "b".repeat(64)),
+        ..UpgradeBase::of(&argo)
+    };
+    assert_eq!(
+        db.upgrade_installation("acme", "argocd", &other_image, &same)
+            .await,
+        Err(PluginStoreError::Changed("argocd".into()))
+    );
+    assert_eq!(
+        db.installation("acme", "argocd")
+            .await
+            .unwrap()
+            .unwrap()
+            .source,
+        argo.source
+    );
+
+    // Judged on another recorded source: refused too. Whether recording a
+    // source asks for a step-up is judged on the source read, so an
+    // exempt upgrade cannot put back a source another one changed.
+    let other_source = UpgradeBase {
+        source: Some(format!(
+            "github.com/acme/argocd//manifest.json@{}",
+            "3".repeat(40)
+        )),
+        ..UpgradeBase::of(&argo)
+    };
+    assert_eq!(
+        db.upgrade_installation("acme", "argocd", &other_source, &same)
+            .await,
+        Err(PluginStoreError::Changed("argocd".into()))
+    );
+
+    // The version installed: the source is recorded, nothing else moves.
+    let done = db
+        .upgrade_installation("acme", "argocd", &UpgradeBase::of(&argo), &same)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!done.replaced);
+    let now = db.installation("acme", "argocd").await.unwrap().unwrap();
+    assert_eq!(done.installation, now);
+    assert_eq!(now.source.as_deref(), Some(same.source.as_str()));
+    assert_eq!((now.approved_by.as_str(), now.approved_at), ("amy", 1_000));
+    assert_eq!(now.runtime_status, RuntimeStatus::Running);
+    assert_eq!(now.probe_passed_at, Some(5_000));
+    assert_eq!(now.state_version, 0);
     assert_eq!(db.installation_versions(&argo.id).await.unwrap(), vec![]);
     tdb.cleanup().await;
 }
@@ -1222,6 +1432,7 @@ async fn the_0122_revert_refuses_while_a_plugin_declares_links() {
     )
     .await;
     assert!(table().await.is_some());
+    sqlx::raw_sql(REVERT_0124).execute(&tdb.pool).await.unwrap();
     sqlx::raw_sql(REVERT_0123).execute(&tdb.pool).await.unwrap();
 
     refuses("the revert must refuse while a plugin declares links").await;
@@ -1296,6 +1507,7 @@ async fn migration_0123_remembers_the_links_bound_before_it_and_its_revert_runs_
     let db = PostgresDb::with_pool(pool.clone());
     db.migrate().await.unwrap();
     assert_eq!(last_base_urls(&pool).await, Some(vec![]));
+    sqlx::raw_sql(REVERT_0124).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT_0123).execute(&pool).await.unwrap();
     sqlx::raw_sql(REVERT_0123)
         .execute(&pool)
@@ -1336,3 +1548,4 @@ async fn migration_0123_remembers_the_links_bound_before_it_and_its_revert_runs_
 
 const REVERT_0122: &str = include_str!("../../../rollback/0122_revert.sql");
 const REVERT_0123: &str = include_str!("../../../rollback/0123_revert.sql");
+const REVERT_0124: &str = include_str!("../../../rollback/0124_revert.sql");

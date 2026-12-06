@@ -3,8 +3,8 @@
 // resolves it to a concrete SHA that the dialog reads the inputs at and the
 // dispatch pins to, so the form and the run see the same config.
 import { createResource, createSignal, createEffect, For, Show } from "solid-js";
-import { useParams } from "@solidjs/router";
-import { listRefs, listPipelines } from "../api/client";
+import { useLocation, useParams } from "@solidjs/router";
+import { listRefs, listPipelines, type ForgeRef } from "../api/client";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
 import { Input } from "../components/Field";
@@ -12,10 +12,13 @@ import Doodle from "../components/Doodle";
 import Pill from "../components/Pill";
 import RunPipelineDialog from "../components/RunPipelineDialog";
 import BusyButton from "../components/BusyButton";
-import { formRefTyped } from "../dispatch-request";
+import { formRefTyped, matchRefs } from "../dispatch-request";
 
 export default function RunPipeline() {
   const params = useParams();
+  // "New run with these inputs" from a run that recorded nowhere to start
+  // (a comment's run) comes here with its inputs left behind.
+  const inputsNotCarried = !!(useLocation().state as { inputsNotCarried?: boolean } | undefined)?.inputsNotCarried;
   const org = () => params.org!;
   const repo = () => params.repo!;
 
@@ -43,14 +46,22 @@ export default function RunPipeline() {
 
   // ---- ref combobox -------------------------------------------------------
   // The repo's branches + tags, fetched once. Filtering is client-side over the
-  // typed text (the list is small and it keeps the dropdown instant); a repo
-  // with no forge / an error yields `[]`, so the field degrades to the plain
-  // free-text entry it was before — you can still type a branch or full SHA.
+  // typed text (the list is small and it keeps the dropdown instant). When
+  // the list cannot be read the field takes a typed branch, tag or full SHA
+  // as it is, and says why there are no suggestions.
   const [refs] = createResource(
     () => ({ org: org(), repo: repo() }),
     (k) =>
-      listRefs(k.org, k.repo).catch(() => ({ refs: [], defaultBranch: null })),
+      listRefs(k.org, k.repo).then(
+        (r): { refs: ForgeRef[]; defaultBranch: string | null; error?: string } => r,
+        (e: unknown) => ({
+          refs: [],
+          defaultBranch: null,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+      ),
   );
+  const refsError = () => refs()?.error ?? null;
 
   // Start on the default branch once the refs call answers. A forge that
   // cannot name it leaves the field empty and reads the catalog at `HEAD`,
@@ -64,11 +75,7 @@ export default function RunPipeline() {
   const [refOpen, setRefOpen] = createSignal(false);
   const [refHi, setRefHi] = createSignal(0);
 
-  const refMatches = () => {
-    const q = ref().trim().toLowerCase();
-    const all = refs()?.refs ?? [];
-    return q ? all.filter((r) => r.name.toLowerCase().includes(q)) : all;
-  };
+  const refMatches = () => matchRefs(ref(), refs()?.refs ?? []);
 
   // Commit a picked ref and load its catalog in one gesture.
   const pickRef = (name: string) => {
@@ -109,6 +116,14 @@ export default function RunPipeline() {
           <span class="crumb-head-title">Run pipeline</span>
         </h1>
       </div>
+
+      <Show when={inputsNotCarried}>
+        <p class="rpd-notice">
+          <Icon icon="info" size={13} />
+          <span>The run you came from recorded no branch, tag or commit to start from, so its
+          inputs are not carried over. Pick a ref and fill them in.</span>
+        </p>
+      </Show>
 
       {/* ---- ref picker ---- */}
       {/* overflow-visible so the combobox dropdown can spill past the card edge
@@ -152,7 +167,10 @@ export default function RunPipeline() {
                         </li>
                       )}
                     </For>
-                    <li class="rp-combo-hint">…or type a full SHA to pin directly</li>
+                    <li class="rp-combo-hint">
+                      …or type a full SHA. A run started at a commit is treated as code from a fork:
+                      its steps get no secrets.
+                    </li>
                   </ul>
                 </Show>
               </div>
@@ -161,6 +179,13 @@ export default function RunPipeline() {
               <Icon icon="search" size={14} /> Load pipelines
             </BusyButton>
           </div>
+          <Show when={refsError()}>
+            {(e) => (
+              <p class="error">
+                Could not list branches and tags: {e()}. Type a branch, tag or full SHA.
+              </p>
+            )}
+          </Show>
           <Show when={catalogValue()}>
             {(c) => (
               <span class="mono rp-sha" title={`resolved to ${c().sha}`}>

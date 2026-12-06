@@ -29,7 +29,10 @@ use crate::plugin;
 /// were unknown, and so counted as true (git-bug 418f55e): one line in the
 /// Run's event log naming the reason and where, so a path filter that was
 /// not applied is never silent. Nothing is recorded when the paths are known
-/// or no `when:` needed them. Best effort, like the follow-up record.
+/// or no `when:` needed them. `params` are the Run's launch parameters, which
+/// a library's `when:` may read through its inputs. Best effort, like the
+/// follow-up record.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_path_filter_note(
     db: &dyn Db,
     clock: &dyn Clock,
@@ -37,12 +40,13 @@ pub(crate) async fn record_path_filter_note(
     ir: &scarab_pipeline::PipelineIr,
     kind: &str,
     ctx: &serde_json::Value,
+    params: &std::collections::BTreeMap<String, serde_json::Value>,
     paths: &scarab_forge::ChangedPaths,
 ) {
     let scarab_forge::ChangedPaths::Unknown(why) = paths else {
         return;
     };
-    let places = match scarab_pipeline::changed_paths_unapplied(ir, kind, ctx) {
+    let places = match scarab_pipeline::changed_paths_unapplied_with_params(ir, kind, ctx, params) {
         Ok(p) if !p.is_empty() => p,
         _ => return,
     };
@@ -372,6 +376,7 @@ pub(crate) fn admission_refusal_record(
         AdmissionRefusal::EventField { messages } => ("event_field", messages),
         AdmissionRefusal::ForgeToken { messages } => ("forge_token", messages),
         AdmissionRefusal::Sandbox { messages } => ("sandbox", messages),
+        AdmissionRefusal::RegistryCredential { messages } => ("registry_credential", messages),
         AdmissionRefusal::MissingApprovalGate { messages } => ("approval_gate", messages),
     };
     let message = admission_refusal_message(refusal, org, project);
@@ -491,6 +496,7 @@ pub(crate) fn admission_refusal_status(
         | AdmissionRefusal::EventField { .. }
         | AdmissionRefusal::ForgeToken { .. }
         | AdmissionRefusal::Sandbox { .. }
+        | AdmissionRefusal::RegistryCredential { .. }
         | AdmissionRefusal::MissingApprovalGate { .. } => Some((
             admission_refusal_message(refusal, org, project),
             repo_page_path(org, project),
@@ -517,6 +523,10 @@ async fn admit_unrecorded(
     let repo = event
         .repo()
         .ok_or_else(|| TriggerError::Pipeline("event carries no repository".into()))?;
+    // A library Step's `registry_auth` taken from an input is decided first,
+    // so every check below and the stored Run read the decided value.
+    let (decided, registry_auth_off) = registry_auth_ir(ir, params, ports.placement);
+    let ir: &scarab_pipeline::PipelineIr = &decided;
 
     let gov = match admission_before_policies(ports.governance, event, ir, repo).await? {
         Ok(gov) => gov,
@@ -596,6 +606,7 @@ async fn admit_unrecorded(
         cache_scope: run_cache_scope(forge, event, ir, &gov).await,
         author_overlay: ports.author_overlay.unwrap_or(&shipped_overlay_keys),
         placement: ports.placement,
+        registry_auth_off: &registry_auth_off,
     };
     // Rendered before the Policies are consulted: a key that cannot be
     // rendered refuses the Run before an allow decision naming it is
@@ -656,6 +667,45 @@ async fn admit_unrecorded(
         Persisted::Claimed => Admission::Claimed,
         Persisted::Ended => Admission::Ended(run),
     })
+}
+
+/// `ir` with each library Step's `registry_auth: ${{ inputs.<name> }}`
+/// decided from the Run's launch parameters `params`
+/// ([`scarab_pipeline::decide_registry_auth`]), and the ids of the Steps
+/// decided `false`; `ir` itself when no Step takes it from an input. A Step
+/// decided `false` asks for no registry credential and gets no notice that
+/// it got none. A placement profile it names that carries a registry
+/// credential is left out: here, from the stored list, when the server holds
+/// the placement config, so `placement_profiles: { push: [ecr-push] }` beside
+/// `push: false` does not refuse the Run; and by the executor at launch
+/// otherwise (`StepSpec::registry_auth_decided_off`). Run creation and the
+/// policy test both call it.
+pub(crate) fn registry_auth_ir<'a>(
+    ir: &'a scarab_pipeline::PipelineIr,
+    params: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    placement: Option<&scarab_executor_k8s::PlacementConfig>,
+) -> (
+    std::borrow::Cow<'a, scarab_pipeline::PipelineIr>,
+    Vec<String>,
+) {
+    use std::borrow::Cow;
+    if !ir
+        .steps
+        .iter()
+        .any(|s| matches!(s.registry_auth, scarab_pipeline::RegistryAuth::Input(_)))
+    {
+        return (Cow::Borrowed(ir), Vec::new());
+    }
+    let mut ir = ir.clone();
+    let off = scarab_pipeline::decide_registry_auth(&mut ir, params.unwrap_or(&Default::default()));
+    if let Some(placement) = placement {
+        for step in ir.steps.iter_mut().filter(|s| off.contains(&s.id)) {
+            if let scarab_pipeline::PlacementProfiles::List(names) = &mut step.placement_profiles {
+                names.retain(|name| !placement.carries_registry_credential(name));
+            }
+        }
+    }
+    (Cow::Owned(ir), off)
 }
 
 /// What the library and credential PolicyInvariants decided for a Run
@@ -735,6 +785,11 @@ pub(crate) async fn library_admission(
     let registry = forge_token::registry_libraries(ports.libraries, &repo.owner, ir)
         .await
         .map_err(store)?;
+    if !registry.refusals.is_empty() {
+        return Ok(Err(AdmissionRefusal::RegistryCredential {
+            messages: registry.refusals,
+        }));
+    }
     Ok(Ok(LibraryAdmission {
         clone_url,
         tokens,

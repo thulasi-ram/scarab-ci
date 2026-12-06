@@ -149,8 +149,13 @@ export function csrfToken(): string | undefined {
  * provider is associated with the forge at …" — and a generic "failed" would
  * hide the one thing the admin needs to know.
  */
-export async function send(path: string, method: string, body?: unknown): Promise<Response> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
+export async function send(
+  path: string,
+  method: string,
+  body?: unknown,
+  extra: Record<string, string> = {},
+): Promise<Response> {
+  const headers: Record<string, string> = { ...extra, "content-type": "application/json" };
   const csrf = csrfToken();
   if (csrf) headers["x-csrf-token"] = csrf;
   const init: RequestInit = {

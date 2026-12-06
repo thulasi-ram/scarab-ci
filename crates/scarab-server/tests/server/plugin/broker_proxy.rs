@@ -1229,21 +1229,28 @@ impl scarab_plugin::PluginStore for HeldJournal {
         org: &str,
         name: &str,
         storage: Option<&scarab_plugin::PluginStorage>,
-        expected: Option<&scarab_plugin::PluginStorage>,
+        expected: &scarab_plugin::PluginStorageState,
     ) -> Result<Option<scarab_plugin::PluginInstallation>, scarab_plugin::PluginStoreError> {
         self.inner
             .set_installation_storage(org, name, storage, expected)
             .await
     }
+    async fn storage_state(
+        &self,
+        org: &str,
+        name: &str,
+    ) -> Result<Option<scarab_plugin::PluginStorageState>, scarab_plugin::PluginStoreError> {
+        self.inner.storage_state(org, name).await
+    }
     async fn upgrade_installation(
         &self,
         org: &str,
         name: &str,
-        expected_manifest_sha256: &str,
+        expected: &scarab_plugin::UpgradeBase,
         upgrade: &scarab_plugin::PluginUpgrade,
     ) -> Result<Option<scarab_plugin::PluginUpgraded>, scarab_plugin::PluginStoreError> {
         self.inner
-            .upgrade_installation(org, name, expected_manifest_sha256, upgrade)
+            .upgrade_installation(org, name, expected, upgrade)
             .await
     }
     async fn installation_versions(

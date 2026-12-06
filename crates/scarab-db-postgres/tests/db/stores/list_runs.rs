@@ -215,3 +215,50 @@ async fn run_tenants_maps_only_stamped_runs() {
 
     tdb.cleanup().await;
 }
+
+/// `list_runs_in` for exactly one whole org takes the plain `tenant_org =`
+/// query (index-friendly); any other scope takes the general one. Both
+/// return the same rows in the same order: the org's Runs, newest first
+/// (ties broken by id), none of another org's or untenanted ones, capped by
+/// the limit.
+#[tokio::test]
+async fn one_whole_org_lists_the_same_rows_on_either_query() {
+    let Some(tdb) = fresh_db().await else {
+        eprintln!("skipping: SCARAB_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PostgresDb::with_pool(tdb.pool.clone());
+    db.migrate().await.unwrap();
+    for (id, at, tenant) in [
+        ("a1", 1_000, Some(("acme", "web"))),
+        ("b1", 2_000, Some(("beta", "web"))),
+        ("a2", 3_000, Some(("acme", "api"))),
+        ("a3", 3_000, Some(("acme", "web"))),
+        ("u1", 4_000, None),
+        ("a4", 5_000, Some(("acme", "web"))),
+    ] {
+        let run = RunId(id.into());
+        db.create_run(&run, 1, 1, Timestamp(at)).await.unwrap();
+        if let Some((org, project)) = tenant {
+            db.set_run_tenant(&run, org, project).await.unwrap();
+        }
+    }
+    let ids = |rows: Vec<scarab_engine::RunSummary>| {
+        rows.into_iter().map(|r| r.run.0).collect::<Vec<_>>()
+    };
+    let fast = scarab_engine::TenantScope::org("acme");
+    // The same tenants through the general query: a repository of an org
+    // with no Runs adds none.
+    let mut general = scarab_engine::TenantScope::org("acme");
+    general.add_project("nobody", "none");
+    for limit in [50, 2] {
+        let a = ids(db.list_runs_in(&fast, limit).await.unwrap());
+        let b = ids(db.list_runs_in(&general, limit).await.unwrap());
+        assert_eq!(a, b, "limit {limit}");
+    }
+    assert_eq!(
+        ids(db.list_runs_in(&fast, 50).await.unwrap()),
+        ["a4", "a3", "a2", "a1"]
+    );
+    tdb.cleanup().await;
+}

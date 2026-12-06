@@ -662,7 +662,7 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
         "PUT",
         "/v1/orgs/{org}/plugins/{name}/storage",
         "plugin.storage.put",
-        "COND-W",
+        "COND-A",
     ),
     (
         "DELETE",
@@ -872,6 +872,12 @@ const EXPECTED: &[(&str, &str, &str, &str)] = &[
     ),
     ("POST", "/webhooks/github", "webhook.github", "NG"),
     ("POST", "/webhooks/forgejo", "webhook.forgejo", "NG"),
+    (
+        "POST",
+        "/webhooks/forgejo/{connection}",
+        "webhook.forgejo.connection",
+        "NG",
+    ),
 ];
 
 #[test]

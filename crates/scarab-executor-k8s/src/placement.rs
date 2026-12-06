@@ -160,6 +160,12 @@ impl PlacementConfig {
             .collect()
     }
 
+    /// Whether the profile `name` carries a registry credential
+    /// (`registry_auth_only`). `false` for a name the registry does not hold.
+    pub fn carries_registry_credential(&self, name: &str) -> bool {
+        self.profile(name).is_some_and(|p| p.registry_auth_only)
+    }
+
     /// The refusal for a profile name the registry does not hold. It names
     /// the step and the name the author wrote, and no other profile: the
     /// repo author reads it, and naming a bogus profile must not list the
@@ -181,6 +187,46 @@ impl PlacementConfig {
         scarab_pipeline::default_profile(&self.profiles)
     }
 
+    /// The operator layers that replace the `resources:` a Step declares
+    /// (git-bug 869e9e3, P3): the baseline and each profile the Step gets
+    /// (the ones it names, or the `default` one) whose Pod fragment sets the
+    /// step container's `resources`. They are merged after the Step's own
+    /// values, and nothing limits what an operator layer sets, so the
+    /// layer's values win. Empty when the Step declares no resources, or no
+    /// layer sets them. Each is named as the Run page says it, quoting only
+    /// what the Pipeline names: "the placement baseline", "the operator's
+    /// default placement profile", "placement profile `gpu`".
+    pub fn layers_replacing_resources(&self, spec: &StepSpec) -> Vec<String> {
+        let declared = spec.resources.cpu_millis.is_some() || spec.resources.memory_mib.is_some();
+        if !declared {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if self.baseline.as_ref().is_some_and(sets_step_resources) {
+            out.push("the placement baseline".to_string());
+        }
+        if spec.placement_profiles.is_empty() {
+            if self
+                .default_profile()
+                .and_then(|p| p.k8s.as_ref())
+                .is_some_and(sets_step_resources)
+            {
+                out.push("the operator's default placement profile".to_string());
+            }
+            return out;
+        }
+        for name in &spec.placement_profiles {
+            if self
+                .profile(name)
+                .and_then(|p| p.k8s.as_ref())
+                .is_some_and(sets_step_resources)
+            {
+                out.push(format!("placement profile `{name}`"));
+            }
+        }
+        out
+    }
+
     pub(crate) fn profile(&self, name: &str) -> Option<&scarab_pipeline::PlacementProfile> {
         // The shared named-registry lookup (ADR-0065 consequence): two
         // operator profile types exist now, so the machinery lives in
@@ -188,6 +234,20 @@ impl PlacementConfig {
         // behavior as the local `find` it replaces.
         scarab_pipeline::profile_named(&self.profiles, name)
     }
+}
+
+/// Whether Pod fragment `layer` sets the step container's `resources`.
+fn sets_step_resources(layer: &serde_json::Value) -> bool {
+    layer
+        .get("spec")
+        .and_then(|s| s.get("containers"))
+        .and_then(|c| c.as_array())
+        .into_iter()
+        .flatten()
+        .any(|c| {
+            c.get("name").and_then(|n| n.as_str()) == Some(crate::names::STEP_CONTAINER)
+                && c.get("resources").is_some_and(|r| !r.is_null())
+        })
 }
 
 /// Whether a `registry_auth_only` profile (one that carries a registry
@@ -198,6 +258,11 @@ impl PlacementConfig {
 /// - a Step without `registry_auth` (a run Step, the build library's
 ///   sandboxed build Step) may not name it: `Err`, which fails the Step
 ///   (Run creation refuses the Run first, [`PlacementConfig::profile_refusals`]);
+/// - a library Step whose `registry_auth` Run creation decided `false` from
+///   an input asked for no credential: `Ok(false)`, the profile left out
+///   (Run creation drops it from the stored list when the server holds the
+///   placement config, so this is the launch whose config Run creation did
+///   not see);
 /// - a `registry_auth` Step the launch did not find eligible for a
 ///   credential (a fork pull request, a Run locked out of its Environment, a
 ///   Step from the Pipeline file or an untrusted library) runs without it:
@@ -210,17 +275,10 @@ pub(crate) fn registry_auth_only_applies(
     spec: &StepSpec,
 ) -> Result<bool, String> {
     match &spec.registry_auth {
+        None if spec.registry_auth_decided_off => Ok(false),
         None => Err(registry_auth_only_refusal(step, name)),
-        Some(auth) if !auth.credential_eligible => {
-            tracing::info!(
-                %step,
-                profile = %name,
-                "placement profile left out: it carries a registry credential, and this launch \
-                 did not find the step eligible for one (a fork pull request, a locked-out Run, \
-                 or a step its library's trust does not cover)"
-            );
-            Ok(false)
-        }
+        // The launch warns of it, naming the Run (`port.rs`).
+        Some(auth) if !auth.credential_eligible => Ok(false),
         // A sidecar service would run under the profile's ServiceAccount as
         // `service-N`, which an IRSA skip list does not name (git-bug
         // d2a8efc). The compiler refuses `services:` beside `registry_auth`;
@@ -286,9 +344,10 @@ mod tests {
 
     /// A `registry_auth` Step gets the marked profile only when the launch
     /// found it eligible for a credential. A fork pull request's push Step (and a
-    /// locked-out Run's, and one from the Pipeline file or an untrusted
-    /// library) runs without the profile and does not fail, so its build
-    /// stays green and pushes nothing; a trusted push Step gets it.
+    /// locked-out Run's, and one from an untrusted library) runs without the
+    /// profile and does not fail, so its build stays green and pushes nothing;
+    /// a trusted push Step gets it. A push Step from the Pipeline file never
+    /// gets here: the Run is refused before launch.
     #[test]
     fn a_registry_auth_only_profile_applies_only_to_an_eligible_push_step() {
         let placement = with_push_profile();
@@ -354,18 +413,36 @@ mod tests {
             spec.placement_profiles = s.placement_profiles.compiled().unwrap().to_vec();
             // As Run creation stores it for a fork, and the launch decorator
             // passes it on: locked out, no library, not eligible.
-            spec.registry_auth = s.registry_auth.then(|| scarab_engine::RegistryAuthConfig {
-                owner: "acme".into(),
-                name: "web".into(),
-                locked_out: true,
-                ..Default::default()
-            });
+            spec.registry_auth =
+                s.registry_auth
+                    .asks()
+                    .then(|| scarab_engine::RegistryAuthConfig {
+                        owner: "acme".into(),
+                        name: "web".into(),
+                        locked_out: true,
+                        ..Default::default()
+                    });
             spec
         };
         let steal = stored("steal");
         assert!(apply_placement(pod_for(&steal), "steal", &steal, &placement).is_err());
         let steal2 = stored("steal2");
         let pod = apply_placement(pod_for(&steal2), "steal2", &steal2, &placement).unwrap();
+        assert_eq!(service_account(pod), None);
+    }
+
+    /// `push: false` decided at Run creation by a server without the
+    /// placement config (or with one that held no such profile then): the
+    /// stored list still names `ecr-push`. The Step asked for no credential,
+    /// so the profile is left out and the Step runs, where a Step that never
+    /// asked fails its launch.
+    #[test]
+    fn a_step_whose_registry_auth_was_decided_off_runs_without_a_registry_auth_only_profile() {
+        let placement = with_push_profile();
+        let mut spec = busybox();
+        spec.placement_profiles = vec!["ecr-push".into()];
+        spec.registry_auth_decided_off = true;
+        let pod = apply_placement(pod_for(&spec), "image/push", &spec, &placement).unwrap();
         assert_eq!(service_account(pod), None);
     }
 
@@ -925,5 +1002,66 @@ mod tests {
         assert!(placement
             .profile_refusals("image/push", &["ecr-push".into(), "big".into()], true)
             .is_empty());
+    }
+
+    /// P3 (git-bug 869e9e3): an operator profile that sets the step
+    /// container's resources replaces the ones the Step declares, because
+    /// the operator's layers are merged after them and nothing limits what
+    /// they set. `layers_replacing_resources` names that profile, so the
+    /// launch and the Run page can say so; a Step that declares none, or a
+    /// profile that sets none, is not named.
+    #[test]
+    fn an_operator_profile_replaces_the_resources_a_step_declares() {
+        let placement = PlacementConfig {
+            profiles: vec![
+                profile(
+                    "small",
+                    serde_json::json!({ "spec": { "containers": [{
+                        "name": STEP_CONTAINER,
+                        "resources": { "limits": { "cpu": "100m" } }
+                    }] } }),
+                ),
+                profile(
+                    "gpu",
+                    serde_json::json!({ "spec": { "nodeSelector": { "gpu": "yes" } } }),
+                ),
+            ],
+            ..PlacementConfig::default()
+        };
+        let mut spec = busybox();
+        spec.resources = scarab_pipeline::Resources {
+            cpu_millis: Some(2000),
+            memory_mib: None,
+        };
+        spec.placement_profiles = vec!["gpu".into(), "small".into()];
+        let pod = apply_placement(pod_for(&spec), "build", &spec, &placement).unwrap();
+        let limits = step_container(pod.spec.as_ref().unwrap())
+            .resources
+            .as_ref()
+            .and_then(|r| r.limits.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            limits.get("cpu").map(|q| q.0.as_str()),
+            Some("100m"),
+            "the profile's value won over the step's 2000m"
+        );
+        assert_eq!(
+            placement.layers_replacing_resources(&spec),
+            vec!["placement profile `small`".to_string()]
+        );
+        spec.resources = scarab_pipeline::Resources::default();
+        assert!(placement.layers_replacing_resources(&spec).is_empty());
+        spec.resources.memory_mib = Some(512);
+        spec.placement_profiles = vec!["gpu".into()];
+        assert!(placement.layers_replacing_resources(&spec).is_empty());
+        // The default profile a Step gets without naming one is not quoted
+        // by name: its name is the operator's, not the Pipeline's.
+        let mut placement = placement;
+        placement.profiles[0].default = true;
+        spec.placement_profiles = Vec::new();
+        assert_eq!(
+            placement.layers_replacing_resources(&spec),
+            vec!["the operator's default placement profile".to_string()]
+        );
     }
 }

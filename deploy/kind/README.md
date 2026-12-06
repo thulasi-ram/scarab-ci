@@ -220,9 +220,9 @@ build library's source is not trusted for the build sandbox:
    `build/push` would push.
 5. On the build library's page, trust its source,
    `github.com/scarab-ci/image//build.yaml`, for the build sandbox.
-   The dogfood build does not push (its push Step exits without pushing), so
-   the source needs no trust with the registry credential or forge
-   credentials.
+   The dogfood build does not push (its push Step runs with no credential
+   and exits without pushing), so the source needs no trust with the
+   registry credential or forge credentials.
 6. To call the API, issue a token in Org settings > API tokens.
 
 To check that the member is refused an admin action, sign in as the member and
@@ -580,9 +580,11 @@ pushed first.
   source with forge credentials through `/library-trust`, so its Step receives
   the connection's token. It installs `build.yaml` the same way as
   `lib:scarab-ci::image::build` and trusts that source for the build
-  sandbox, so its build Step may run rootless BuildKit. The build library is not trusted with
-  the registry credential or forge credentials: no pipeline of the stack
-  pushes, so its push Step exits without pushing. Both Steps pull the images
+  sandbox, so its build Step may run rootless BuildKit, and with the registry
+  credential, so its push Step launches as a trusted one does. No pipeline of
+  the stack pushes, so its push Step exits without pushing; without that
+  trust it would run with no credential and exit the same way. The build
+  library is not trusted with forge credentials. Both Steps pull the images
   the library pins by digest (BuildKit from Docker Hub, crane from gcr.io).
   `just stack up` runs it for `SCARAB_DEV_ORG`; `just test e2e` runs it for
   `scarab-admin`, the org of the forge_token cases.

@@ -15,6 +15,18 @@ pub struct RepoRef {
     pub name: String,
 }
 
+/// A Project (repository) name as Scarab compares it: ASCII case folded.
+/// GitHub and Forgejo both name a repository case-insensitively (`Web-API`
+/// and `web-api` are one repository, and an owner cannot hold both), and
+/// their names are ASCII, so two Project names are one Project exactly when
+/// their keys are equal. Every Project-keyed governance lookup compares this
+/// way: Environment eligibility, overlays, privilege grants, Policy matches
+/// and the Project lookup itself. Postgres compares the same key as
+/// `lower(project COLLATE "C")`, which folds ASCII only, as this does.
+pub fn project_name_key(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
 /// A resolved commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {

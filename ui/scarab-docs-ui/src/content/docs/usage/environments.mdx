@@ -152,6 +152,10 @@ labels, annotations and tolerations whose keys the operator lists in the placeme
 `author_overlay`. It never reaches a Secret, a ServiceAccount, the host, or a privileged
 container, and it cannot change what the placement baseline or a profile set.
 
+An overlay or a grant names its Project as the repository is named, ignoring case: `web-api` and
+`Web-API` are one Project, as on GitHub and Forgejo, and the row is stored as the forge spells it.
+A name that is not a Project of the org is refused, so enable the repository first.
+
 A Run that names an Environment is also never cancelled by newest-wins: a newer push to the same
 branch does not cancel it, and its concurrency group queues even if the pipeline declares
 `cancel-in-progress`.

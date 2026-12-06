@@ -46,10 +46,10 @@ pub use dto::{
     ConnectionSlotDto, FetchPluginManifestRequest, FetchPluginUpgradeRequest,
     FetchedPluginManifestDto, FetchedPluginUpgradeDto, GateDefinitionDto, GateFieldDto,
     InstallPluginRequest, InstallationStateDto, InstalledPluginManifestDto, LinkSlotChangeDto,
-    LinkSlotDto, ManifestDiffDto, ManifestDiffGroupDto, PluginCapabilityDto, PluginConnectionDto,
-    PluginInstallationDto, PluginManifestDto, PluginStorageDto, PluginStorageRequest,
-    PluginUiContributionDto, PutPluginConnectionRequest, RequestRuleDto, RuntimeStatusDto,
-    UninstalledPluginDto, UpgradePluginRequest,
+    LinkSlotDto, ManifestDiffDto, ManifestDiffGroupDto, ManifestItemChangeDto, ManifestItemDto,
+    PluginCapabilityDto, PluginConnectionDto, PluginInstallationDto, PluginManifestDto,
+    PluginStorageDto, PluginStorageRequest, PluginUiContributionDto, PutPluginConnectionRequest,
+    RequestRuleDto, RuntimeStatusDto, UninstalledPluginDto, UpgradePluginRequest,
 };
 
 use axum::extract::{Path, Query, State};
@@ -59,9 +59,9 @@ use scarab_identity::Action;
 use scarab_plugin::{
     validate_installation_name, AdmittedManifest, BrokerJournalFilter, ConnectionSlot, ImageToRun,
     InstallationState, ManifestDiff, PluginConnection, PluginConnectionAuthScheme,
-    PluginInstallation, PluginManifest, PluginStorage, PluginStoreError, PluginUpgrade,
-    RuntimeStatus, MAX_CONNECTION_BASE_URL_CHARS, MAX_CONNECTION_CA_PEM_BYTES,
-    MAX_CONNECTION_CREDENTIAL_BYTES,
+    PluginInstallation, PluginManifest, PluginStorage, PluginStorageState, PluginStoreError,
+    PluginUpgrade, RuntimeStatus, UpgradeBase, MAX_CONNECTION_BASE_URL_CHARS,
+    MAX_CONNECTION_CA_PEM_BYTES, MAX_CONNECTION_CREDENTIAL_BYTES,
 };
 
 use crate::auth::authorize_scoped;
@@ -643,7 +643,20 @@ fn upgrade_source(
             .map(String::from)
     };
     if let Some(source) = given(&body.source) {
-        return Ok((source, given(&body.connection)));
+        // Another file or commit of the repository the recorded source is
+        // in is read through the connection that one was read through, as
+        // a bare commit is: a private repository stays readable.
+        let connection = given(&body.connection).or_else(|| {
+            let same_repository = |a: &LibrarySource, b: &LibrarySource| {
+                (&a.host, &a.owner, &a.repo) == (&b.host, &b.owner, &b.repo)
+            };
+            let new = LibrarySource::parse_manifest(&source).ok()?;
+            let recorded = LibrarySource::parse_manifest(current.source.as_deref()?).ok()?;
+            same_repository(&new, &recorded)
+                .then(|| current.source_connection.clone())
+                .flatten()
+        });
+        return Ok((source, connection));
     }
     let Some(commit) = given(&body.commit) else {
         return Err(ApiError::BadRequest(
@@ -722,13 +735,19 @@ pub(crate) async fn fetch_plugin_upgrade(
         },
         None,
     )?;
-    let (diff, reasons) =
-        ManifestDiff::upgrade(&current, &manifest, image.map(|image| image.as_str()));
+    let sha = manifest_sha256(&manifest);
+    let (diff, reasons) = upgrade_step_up(
+        &current,
+        &manifest,
+        image.map(|image| image.as_str()),
+        &src.to_string(),
+        connection.as_deref(),
+    );
     Ok(Json(FetchedPluginUpgradeDto {
         source: src.to_string(),
         connection,
         content,
-        manifest_sha256: manifest_sha256(&manifest),
+        manifest_sha256: sha,
         manifest: (&*manifest).into(),
         current_manifest_sha256: current.manifest_sha256,
         current_image: current.image,
@@ -758,12 +777,19 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
 /// deleted). The version replaced is recorded. Administer on the Org.
 ///
 /// A new image digest is new code and is confirmed like an install, whatever
-/// the manifest; so is a manifest that asks for more.
-/// Only a same-or-narrower manifest on the installed image needs no step-up.
+/// the manifest; so is a manifest that asks for more, and so is recording
+/// another source or connection than the installed one has, on every path:
+/// another repository or file path, or another connection. The commit is
+/// not compared, so a same-or-narrower manifest on the installed image,
+/// read from the recorded file at another commit through the recorded
+/// connection, needs no step-up.
 /// The server decides from the installed installation and the manifest it
 /// reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
 /// 409 when the installed manifest is no longer `expected_current_sha256`,
-/// and when the source no longer reads as `manifest_sha256`.
+/// when the source no longer reads as `manifest_sha256`, and when another
+/// upgrade landed between the server's check and its write. An upgrade to
+/// the image and manifest installed replaces nothing and keeps who approved
+/// the installation and its running plugin.
 #[utoipa::path(
     post,
     path = "/v1/orgs/{org}/plugins/{name}/upgrade",
@@ -776,7 +802,7 @@ fn same_plugin(current: &PluginInstallation, manifest: &PluginManifest) -> Resul
     responses(
         (status = 200, body = PluginInstallationDto),
         (status = 400, description = "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"),
-        (status = 403, description = "not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org"),
+        (status = 403, description = "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org"),
         (status = 404, description = "no such installation, or plugins not configured"),
         (status = 409, description = "plugins are off, the installation changed since the review, or the source no longer reads as the reviewed manifest")
     )
@@ -833,23 +859,28 @@ pub(crate) async fn upgrade_plugin(
         None,
     )?;
     let manifest = manifest.into_manifest();
-    let (_, reasons) = ManifestDiff::upgrade(&current, &manifest, Some(&body.image));
-    if reasons.is_empty() {
-        guard.exempt("a same-or-narrower manifest on the installed image");
-    } else {
+    let source = src.to_string();
+    let (_, reasons) = upgrade_step_up(&current, &manifest, Some(&body.image), &source, connection);
+    if !reasons.is_empty() {
         guard.require(reasons).await?;
+    } else if body.image == current.image && sha == current.manifest_sha256 {
+        guard.exempt("the version installed, from its recorded file: nothing is replaced");
+    } else {
+        guard.exempt("a same-or-narrower manifest on the installed image, from its recorded file");
     }
     let now = st.clock.now().await.0;
+    // Written only over the manifest and image judged here: an upgrade that
+    // landed since `current` was read is 409, never undone.
     let upgraded = store
         .upgrade_installation(
             &org,
             &name,
-            &body.expected_current_sha256,
+            &UpgradeBase::of(&current),
             &PluginUpgrade {
                 image: body.image.clone(),
                 manifest,
                 manifest_sha256: sha,
-                source: src.to_string(),
+                source,
                 source_connection: connection.map(String::from),
                 approved_by: by.clone(),
                 approved_at: now,
@@ -857,8 +888,18 @@ pub(crate) async fn upgrade_plugin(
             },
         )
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(|e| match e {
+            PluginStoreError::Changed(_) => ApiError::Conflict(format!(
+                "installation `{name}` was upgraded by someone else after this request read \
+                 it; nothing was saved. Review the upgrade again"
+            )),
+            e => plugin_store_api_error(e),
+        })?
         .ok_or(ApiError::NotFound)?;
+    if !upgraded.replaced {
+        // The version installed: nothing was approved again or restarted.
+        return Ok(Json(installation_view(&st, &upgraded.installation).await));
+    }
     for credential_ref in &upgraded.connection_credential_refs {
         delete_connection_credential(&st, credential_ref).await;
     }
@@ -877,8 +918,99 @@ pub(crate) async fn upgrade_plugin(
     Ok(Json(installation_view(&st, &upgraded.installation).await))
 }
 
+/// What upgrading `current` to `manifest` on `image` (the installed one
+/// when `None`), read from `source` through `connection`, changes, and why
+/// it needs a step-up: what the manifest or image asks for that the
+/// installed version did not, or else a source other than the recorded
+/// one ([`source_change_lines`]). Its page says where the manifest was read
+/// and the next review starts there, so recording another one asks on
+/// every upgrade path (flow audit B14): the version installed, and a
+/// same-or-narrower manifest on the installed image. When the manifest or
+/// image already asks, the human confirms that, and the source is recorded
+/// with it. The review and the upgrade judge with this.
+fn upgrade_step_up(
+    current: &PluginInstallation,
+    manifest: &PluginManifest,
+    image: Option<&str>,
+    source: &str,
+    connection: Option<&str>,
+) -> (ManifestDiff, Vec<String>) {
+    let (diff, reasons) = ManifestDiff::upgrade(current, manifest, image);
+    if reasons.is_empty() {
+        return (diff, source_change_lines(current, source, connection));
+    }
+    (diff, reasons)
+}
+
+/// What recording `source`, read through `connection`, changes on
+/// `current`: lines for the source and for the connection, each with what
+/// it replaces, escaped as a summary's lines are. None when the manifest
+/// comes from where the recorded one came from: the same repository (host,
+/// owner and name), file path and connection. The commit it pins is not
+/// where it comes from: a newer commit of the recorded file is the
+/// upgrade an admin reviews, and asks for nothing by itself. No source
+/// recorded, or one that does not read as a source, asks.
+fn source_change_lines(
+    current: &PluginInstallation,
+    source: &str,
+    connection: Option<&str>,
+) -> Vec<String> {
+    let recorded =
+        |v: Option<&str>| crate::step_up::ops::escape_invisible(v.unwrap_or("(none recorded)"));
+    let origin = |s: &str| {
+        LibrarySource::parse_manifest(s)
+            .ok()
+            .map(|src| (src.host, src.owner, src.repo, src.path))
+    };
+    let same_origin = match (current.source.as_deref().and_then(origin), origin(source)) {
+        (Some(was), Some(now)) => was == now,
+        _ => false,
+    };
+    let mut lines = Vec::new();
+    if !same_origin {
+        lines.push(format!("manifest_source = {}", recorded(Some(source))));
+        lines.push(format!(
+            "was manifest_source = {}",
+            recorded(current.source.as_deref())
+        ));
+    }
+    if current.source_connection.as_deref() != connection {
+        lines.push(format!("manifest_connection = {}", recorded(connection)));
+        lines.push(format!(
+            "was manifest_connection = {}",
+            recorded(current.source_connection.as_deref())
+        ));
+    }
+    lines
+}
+
 fn describe_storage(s: &PluginStorage) -> String {
     format!("claim `{}` at `{}`", s.claim, s.mount_path)
+}
+
+/// Where an installation's storage stands, or 404.
+async fn storage_state(
+    st: &PluginState,
+    org: &str,
+    name: &str,
+) -> Result<PluginStorageState, ApiError> {
+    store(st)?
+        .storage_state(org, name)
+        .await
+        .map_err(plugin_store_api_error)?
+        .ok_or(ApiError::NotFound)
+}
+
+/// The 409 for a storage write that lost a race, or the store's own error.
+fn storage_write_error(name: &str, e: PluginStoreError) -> ApiError {
+    match e {
+        PluginStoreError::Changed(_) => ApiError::Conflict(format!(
+            "the storage of plugin installation `{name}` was set, moved or removed by someone \
+             else after this request read it; nothing was saved. Read the installation again \
+             before you save"
+        )),
+        e => plugin_store_api_error(e),
+    }
 }
 
 /// Set the installation's storage (ADR-0074 §7): the PersistentVolumeClaim,
@@ -886,9 +1018,14 @@ fn describe_storage(s: &PluginStorage) -> String {
 /// installation, that the runtime mounts read-write into its Pod. Scarab does
 /// not create, back up or read it. Administer on the Org.
 ///
-/// Adding storage to an installation that has none needs no step-up; moving
-/// it to another claim or path does (window), since that
-/// re-aims what the plugin reads and writes.
+/// Setting storage on an installation that never had any, or to the claim
+/// and mount path it has or had last, needs no step-up. Any other claim or
+/// mount path needs one of its own (action), since that re-aims what the
+/// plugin reads and writes. A removal keeps the removed storage as the last,
+/// so removing and setting again is a change too. Saving the storage an
+/// installation has writes nothing. The write lands only over the storage as
+/// this request read it, so storage set, moved or removed between the
+/// server's check and its write is 409.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/plugins/{name}/storage",
@@ -903,7 +1040,7 @@ fn describe_storage(s: &PluginStorage) -> String {
         (status = 400, description = "invalid claim or mount path"),
         (status = 403, description = "not an org admin, or a step-up is required"),
         (status = 404, description = "no such installation, or plugins not configured"),
-        (status = 409, description = "the storage changed meanwhile")
+        (status = 409, description = "the storage was set, moved or removed between the server's check and its write")
     )
 )]
 pub(crate) async fn put_plugin_storage(
@@ -915,36 +1052,61 @@ pub(crate) async fn put_plugin_storage(
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
     let storage = body.validated()?;
-    let store = store(&st)?;
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    match &current.storage {
-        None => guard.exempt("adds storage to an installation that has none"),
-        Some(was) if *was == storage => guard.exempt("unchanged"),
-        Some(was) => {
+    let state = storage_state(&st, &org, &name).await?;
+    let was = match &state {
+        PluginStorageState::Set(was) if *was == storage => {
+            // Nothing changes, so nothing is written.
+            guard.exempt("unchanged");
+            let current = store(&st)?
+                .installation(&org, &name)
+                .await
+                .map_err(plugin_store_api_error)?
+                .ok_or(ApiError::NotFound)?;
+            return Ok(Json(installation_view(&st, &current).await));
+        }
+        PluginStorageState::Removed { last } if *last == storage => {
+            guard.exempt("sets removed storage back to the last claim and mount path");
+            describe_storage(last)
+        }
+        PluginStorageState::NeverSet => {
+            guard.exempt("adds storage to an installation that never had any");
+            "(never set)".to_string()
+        }
+        PluginStorageState::Set(was) => {
+            let was = describe_storage(was);
             guard
                 .require(vec![format!(
-                    "storage moves from {} to {}",
-                    describe_storage(was),
+                    "storage moves from {was} to {}",
                     describe_storage(&storage)
                 )])
-                .await?
+                .await?;
+            was
         }
-    }
-    let updated = store
-        .set_installation_storage(&org, &name, Some(&storage), current.storage.as_ref())
+        PluginStorageState::Removed { last } => {
+            let was = format!("{} (removed)", describe_storage(last));
+            guard
+                .require(vec![format!(
+                    "storage moves from {was} to {}",
+                    describe_storage(&storage)
+                )])
+                .await?;
+            was
+        }
+    };
+    let updated = store(&st)?
+        .set_installation_storage(&org, &name, Some(&storage), &state)
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(|e| storage_write_error(&name, e))?
         .ok_or(ApiError::NotFound)?;
-    tracing::info!(
+    // WARN: the rows keep only the current and the last storage, so this
+    // line is the only record of earlier ones.
+    tracing::warn!(
         org,
         installation = name,
         by,
         claim = storage.claim,
         mount_path = storage.mount_path,
+        was,
         "plugin installation storage set (ADR-0074 §7)"
     );
     Ok(Json(installation_view(&st, &updated).await))
@@ -952,7 +1114,8 @@ pub(crate) async fn put_plugin_storage(
 
 /// Remove the installation's storage: the runtime stops mounting the claim.
 /// The claim and its data stay in the cluster; Scarab never deletes them.
-/// Administer on the Org.
+/// The installation keeps the storage as its last, so setting another later
+/// needs a step-up. Administer on the Org; no step-up.
 #[utoipa::path(
     delete,
     path = "/v1/orgs/{org}/plugins/{name}/storage",
@@ -965,7 +1128,7 @@ pub(crate) async fn put_plugin_storage(
         (status = 200, body = PluginInstallationDto),
         (status = 403, description = "not an org admin"),
         (status = 404, description = "no such installation, or plugins not configured"),
-        (status = 409, description = "the storage changed meanwhile")
+        (status = 409, description = "the storage was set, moved or removed between the server's check and its write")
     )
 )]
 pub(crate) async fn delete_plugin_storage(
@@ -974,25 +1137,26 @@ pub(crate) async fn delete_plugin_storage(
     Path((org, name)): Path<(String, String)>,
 ) -> Result<Json<PluginInstallationDto>, ApiError> {
     let by = org_admin(&st, &headers, &org).await?;
-    let store = store(&st)?;
-    let current = store
-        .installation(&org, &name)
-        .await
-        .map_err(plugin_store_api_error)?
-        .ok_or(ApiError::NotFound)?;
-    let Some(was) = &current.storage else {
+    let state = storage_state(&st, &org, &name).await?;
+    let PluginStorageState::Set(was) = &state else {
+        let current = store(&st)?
+            .installation(&org, &name)
+            .await
+            .map_err(plugin_store_api_error)?
+            .ok_or(ApiError::NotFound)?;
         return Ok(Json(installation_view(&st, &current).await));
     };
-    let updated = store
-        .set_installation_storage(&org, &name, None, Some(was))
+    let updated = store(&st)?
+        .set_installation_storage(&org, &name, None, &state)
         .await
-        .map_err(plugin_store_api_error)?
+        .map_err(|e| storage_write_error(&name, e))?
         .ok_or(ApiError::NotFound)?;
-    tracing::info!(
+    tracing::warn!(
         org,
         installation = name,
         by,
         claim = was.claim,
+        mount_path = was.mount_path,
         "plugin installation storage removed (ADR-0074 §7); the claim is left as it is"
     );
     Ok(Json(installation_view(&st, &updated).await))
@@ -1319,5 +1483,65 @@ mod tests {
         for _ in 0..32 {
             assert!(scarab_plugin::is_installation_id(&mint_installation_id()));
         }
+    }
+
+    /// An upgrade read from a whole source in the repository the recorded
+    /// source is in keeps the connection that one was read through, as a
+    /// bare commit does: the upgrade dialog has no connection field, and a
+    /// private repository read anonymously fails (flow audit C18). Another
+    /// repository is read anonymously unless one is named.
+    #[test]
+    fn a_whole_source_in_the_recorded_repository_keeps_its_connection() {
+        let commit = |c: char| c.to_string().repeat(40);
+        let mut current: PluginInstallation = PluginInstallation {
+            id: "0000000001".into(),
+            org: "acme".into(),
+            name: "argocd".into(),
+            plugin: "argocd".into(),
+            image: format!("ghcr.io/acme/argocd@sha256:{}", "a".repeat(64)),
+            manifest: serde_json::from_str(crate::test_support::ARGOCD_MANIFEST).unwrap(),
+            manifest_sha256: "0".repeat(64),
+            source: Some(format!(
+                "github.com/acme/private//plugin/manifest.json@{}",
+                commit('1')
+            )),
+            source_connection: Some("gh-acme".into()),
+            config: Default::default(),
+            state: InstallationState::Enabled,
+            state_version: 0,
+            runtime_status: RuntimeStatus::Pending,
+            runtime_message: String::new(),
+            probe_passed_at: None,
+            approved_by: "amy".into(),
+            approved_at: 1,
+            killed_by: None,
+            killed_at: None,
+            storage: None,
+        };
+        let read = |current: &PluginInstallation, source: &str, connection: Option<&str>| {
+            let body = FetchPluginUpgradeRequest {
+                source: Some(source.into()),
+                commit: None,
+                connection: connection.map(String::from),
+                image: None,
+            };
+            let Ok((_, connection)) = upgrade_source(current, &body) else {
+                panic!("a whole source reads");
+            };
+            connection
+        };
+        let same_repo = format!(
+            "github.com/acme/private//other/manifest.yaml@{}",
+            commit('2')
+        );
+        let other_repo = format!("github.com/acme/public//manifest.json@{}", commit('2'));
+        assert_eq!(read(&current, &same_repo, None).as_deref(), Some("gh-acme"));
+        assert_eq!(read(&current, &other_repo, None), None);
+        assert_eq!(
+            read(&current, &other_repo, Some("gh-other")).as_deref(),
+            Some("gh-other")
+        );
+        current.source = None;
+        assert_eq!(read(&current, &same_repo, None), None);
     }
 }

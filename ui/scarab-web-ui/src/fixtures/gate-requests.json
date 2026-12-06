@@ -1,0 +1,20 @@
+{
+  "about": "The requests the Run page sends to approve and to reject a waiting gate: POST /v1/runs/{id}/gates/{step}/<action>, with the body below (null: no body) and the content type (null: none). The Run page trims a reject reason before it sends it. src/gate-requests.test.ts checks approveGate and rejectGate send exactly these; crates/scarab-server/tests/server/runs/gates/contract.rs posts each of them, with that content type, to an Environment approval gate and to a plain manual gate, and fails on a request it has no expectation for. Change both sides together.",
+  "requests": [
+    {
+      "name": "approve",
+      "action": "approve",
+      "body": null,
+      "content_type": null
+    },
+    {
+      "name": "reject",
+      "action": "reject",
+      "reason": "CAB said no",
+      "body": {
+        "reason": "CAB said no"
+      },
+      "content_type": "application/json"
+    }
+  ]
+}

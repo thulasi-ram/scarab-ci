@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use scarab_forge::project_name_key;
 use scarab_project::{
     DeployGovernance, EnvironmentCascadeDeletion, EnvironmentGovernanceChange,
     EnvironmentGovernanceStore, EnvironmentNameClaim, EnvironmentProjectEligibility,
@@ -20,6 +21,8 @@ use scarab_project::{
 };
 
 type EnvironmentKey = (String, String);
+/// `(org, environment, project_name_key(project))`: a Project is matched
+/// ignoring ASCII case, as the Postgres store matches it.
 type ProjectKey = (String, String, String);
 
 #[derive(Default)]
@@ -177,7 +180,7 @@ impl InMemoryEnvironmentGovernance {
                 (
                     org.to_string(),
                     environment.to_string(),
-                    project.to_string(),
+                    project_name_key(project),
                 ),
                 overlay,
             );
@@ -200,7 +203,7 @@ impl InMemoryEnvironmentGovernance {
     }
 
     fn governance(state: &State, env: &OrgEnvironment, project: &str) -> DeployGovernance {
-        let key = (env.org.clone(), env.name.clone(), project.to_string());
+        let key = (env.org.clone(), env.name.clone(), project_name_key(project));
         DeployGovernance::new(
             env.clone(),
             project,
@@ -286,7 +289,7 @@ impl InMemoryEnvironmentGovernance {
         let key = (
             overlay.org.clone(),
             overlay.environment.clone(),
-            overlay.project.clone(),
+            project_name_key(&overlay.project),
         );
         if let Some(expected) = expected {
             if state.overlays.get(&key).map(overlay_values) != expected.map(overlay_values) {
@@ -318,7 +321,7 @@ impl InMemoryEnvironmentGovernance {
         let key = (
             grant.org.clone(),
             grant.environment.clone(),
-            grant.project.clone(),
+            project_name_key(&grant.project),
         );
         if let Some(expected) = expected {
             if state.grants.get(&key).map(grant_values) != expected.map(grant_values) {
@@ -429,7 +432,7 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
             .remove(&(
                 org.to_string(),
                 environment.to_string(),
-                project.to_string(),
+                project_name_key(project),
             ))
             .is_some())
     }
@@ -448,7 +451,7 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
             .remove(&(
                 org.to_string(),
                 environment.to_string(),
-                project.to_string(),
+                project_name_key(project),
             ))
             .is_some())
     }
@@ -557,14 +560,24 @@ impl EnvironmentGovernanceStore for InMemoryEnvironmentGovernance {
             })
             .collect();
         for o in overlays {
-            state
-                .overlays
-                .insert((o.org.clone(), o.environment.clone(), o.project.clone()), o);
+            state.overlays.insert(
+                (
+                    o.org.clone(),
+                    o.environment.clone(),
+                    project_name_key(&o.project),
+                ),
+                o,
+            );
         }
         for g in grants {
-            state
-                .grants
-                .insert((g.org.clone(), g.environment.clone(), g.project.clone()), g);
+            state.grants.insert(
+                (
+                    g.org.clone(),
+                    g.environment.clone(),
+                    project_name_key(&g.project),
+                ),
+                g,
+            );
         }
         state
             .environments

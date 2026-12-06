@@ -25,6 +25,15 @@ steps:
     check_installed_library("acme/deploy-helm", lib, &none()).unwrap();
 }
 
+/// A library Step may declare `secrets:`: the Pipeline that invokes it names
+/// the Environment (flow audit S2 refuses `secrets:` only in a Pipeline
+/// with none).
+#[test]
+fn a_library_whose_step_declares_secrets_installs() {
+    let lib = "kind: library\nsteps:\n  - { id: up, image: alpine, secrets: [KUBECONFIG] }\n";
+    check_installed_library("acme/deploy", lib, &none()).unwrap();
+}
+
 #[test]
 fn a_pipeline_is_not_a_library() {
     let errs = check_installed_library(

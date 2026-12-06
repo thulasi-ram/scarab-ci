@@ -36,9 +36,9 @@
 //! | `SCARAB_WSFETCH_IMAGE` | env | the workspace **helper** image every workspace Step Pod carries (ADR-0061): the fetch init container (s3-feed) AND the egress hold/drain sidecar (`scarab-wsfetch hold` / the in-Pod `drain` the control plane execs); default `ghcr.io/thulasi-ram/scarab-wsfetch:edge`. ADR-0062 stage 2 replaces only the **eager-fetch** role; the egress role survives it — the old "dies with the node driver" note (git-bug 0628369) applied to the fetch role alone and is closed as superseded |
 //! | `SCARAB_WSFETCH_CPU_MILLIS` | env | requests==limits CPU (millicpu) for BOTH wsfetch helper containers (ticket 16a7768). Unset (or `0`), the helpers get a 50m CPU request and no CPU limit (git-bug e8b5967): a CPU limit throttles the drain's hashing |
 //! | `SCARAB_WSFETCH_MEMORY_MIB` | env | requests==limits memory (MiB) for both wsfetch helper containers. Unset (or `0`), the helpers get a 64 MiB request and a 4096 MiB limit (git-bug e8b5967), set high because a lower default could OOM-loop a workspace holding one large file, and no derived budget: the wsfetch binary's own 256 MiB budget bounds transfer memory. When set it also derives the helper's transfer byte budget (half the limit, `SCARAB_WORKSPACE_TRANSFER_BUDGET_BYTES` on the containers) so the limit and the in-flight cap move on one knob. The helper whole-reads each file: a single workspace file approaching the limit needs it raised |
-//! | `SCARAB_GITHUB_WEBHOOK_SECRET` | env | HMAC secret for `/webhooks/github` |
-//! | `SCARAB_FORGEJO_WEBHOOK_SECRET` | env | HMAC secret for `/webhooks/forgejo` (ADR-0046 — each forge endpoint binds its own secret) |
-//! | `SCARAB_GATE_TOKEN_SECRET` | env | enables external-gate release tokens (ADR-0034) |
+//! | `SCARAB_GITHUB_WEBHOOK_SECRET` | env | HMAC secret for `/webhooks/github`; empty = unset |
+//! | `SCARAB_FORGEJO_WEBHOOK_SECRET` | env | HMAC secret for the shared `/webhooks/forgejo`, kept while older hooks move (each connection has its own); empty = unset |
+//! | `SCARAB_GATE_TOKEN_SECRET` | env | enables external-gate release tokens (ADR-0034); empty = unset |
 //! | `SCARAB_OIDC_ISSUER` | env | enables the OIDC issuer (keyless federation, ADR-0015) |
 //! | `SCARAB_OIDC_SIGNING_KEY_FILE` | env | PKCS#8 RSA PEM the issuer signs with — **required** when the issuer is enabled (persistent across restarts/replicas) |
 //! | `SCARAB_OIDC_AUDIENCE` | env | `aud` of minted per-run tokens (ADR-0015); default `scarab` |
@@ -407,6 +407,11 @@ impl StepUpMode {
             (false, Some(other)) => Err(ConfigError::InvalidStepUpMode(other.to_string())),
         }
     }
+}
+
+/// An HMAC secret from the environment: `None` when unset or empty.
+fn hmac_secret(raw: Option<String>) -> Option<Vec<u8>> {
+    raw.filter(|v| !v.is_empty()).map(String::into_bytes)
 }
 
 /// `SCARAB_UI_URL`, or `public_url` when it is unset or blank, without a
@@ -875,9 +880,11 @@ impl Config {
             store,
             results_egress,
             workspace,
-            github_webhook_secret: env("SCARAB_GITHUB_WEBHOOK_SECRET").map(String::into_bytes),
-            forgejo_webhook_secret: env("SCARAB_FORGEJO_WEBHOOK_SECRET").map(String::into_bytes),
-            gate_token_secret: env("SCARAB_GATE_TOKEN_SECRET").map(String::into_bytes),
+            // An HMAC secret set to "" is unset, not a zero-length key that
+            // anyone can sign with (an env file's `KEY=` line).
+            github_webhook_secret: hmac_secret(env("SCARAB_GITHUB_WEBHOOK_SECRET")),
+            forgejo_webhook_secret: hmac_secret(env("SCARAB_FORGEJO_WEBHOOK_SECRET")),
+            gate_token_secret: hmac_secret(env("SCARAB_GATE_TOKEN_SECRET")),
             oidc,
             master_keys,
             master_key_warnings,

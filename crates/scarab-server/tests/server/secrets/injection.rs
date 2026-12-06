@@ -167,6 +167,7 @@ fn spec_with_secret() -> StepSpec {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -283,8 +284,13 @@ async fn fork_pr_lockout_injects_no_secrets() {
     assert!(launched_secrets(&inner).await.is_empty());
 }
 
+/// Flow audit S2: a Step that declares secrets in a Run that names no
+/// Environment is refused when the Run is created. A Run stored before that
+/// refusal (in flight across the upgrade, or retried or rerun after it) is
+/// not stranded: its Step launches as it did, with none of the secrets, and
+/// the Run page says so (`secrets`/`no_environment`).
 #[tokio::test]
-async fn non_deploy_run_injects_no_secrets() {
+async fn a_step_stored_with_secrets_and_no_environment_launches_without_them() {
     let db = Arc::new(InMemoryDb::new()); // no deploy context set for r1
     let secrets: Arc<dyn SecretProvider> = Arc::new(FakeSecrets::new().with_secret(
         &SecretScope::EnvironmentProject {
@@ -308,7 +314,7 @@ async fn non_deploy_run_injects_no_secrets() {
     let env = launched_env(&inner).await;
     assert!(
         !env.iter().any(|(k, _)| k == "TOKEN"),
-        "no scope → no secret: {env:?}"
+        "a Run no Environment governs gets no secrets: {env:?}"
     );
     assert!(launched_secrets(&inner).await.is_empty());
 }
@@ -416,6 +422,7 @@ fn plain_spec() -> StepSpec {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),

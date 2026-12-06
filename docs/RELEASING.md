@@ -57,6 +57,30 @@ On a branch from main:
 Merge the pull request once `just release X.Y.Z` and the required checks
 (`just pr <n>`) pass.
 
+### Flow audit (minor releases)
+
+Reviews read a diff, so a flow that no diff touches is never read again. In
+0.13.2 we found that the web UI's Run dialog had sent a commit instead of a
+branch since July: manual runs got no secrets and Environments refused them.
+Before each minor release (`X.Y.0`), one audit follows each flow below from
+the click to the result: the request the UI sends, what the server checks
+(step-up, admission, Environment rules, fork detection, policy), and what the
+step gets.
+
+- manual run, rerun, and "New run with these inputs";
+- gate approve and reject;
+- repository enable and its webhook;
+- plugin install, upgrade and links;
+- secrets and Environment edits.
+
+Run it as a Fable review with these flows as its scope instead of a diff. Fix
+what it finds before the release, or file a ticket for what needs a decision.
+Name the audit, its date and its findings in the release pull request.
+
+| Date | Release | Findings |
+|---|---|---|
+| 2026-12-05 | 0.13.2 (first run, after the release) | 2 high, 17 medium, 22 low; git-bug a1bc9e9, bc5bfbb, 3558d96, 062187a, 976a8e9, 75ecb50, 0364456, 8d1b97b |
+
 ## 3. Tag
 
 ```sh

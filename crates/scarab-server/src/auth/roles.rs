@@ -65,29 +65,22 @@ impl LiveRoles {
     }
 }
 
-/// [`LiveRoles`] of `principal`: its bindings in every org it holds one in.
+/// [`LiveRoles`] of `principal`: its global roles and its own bindings, in
+/// one read of each.
 pub(crate) async fn live_roles<S: AuthState + ?Sized>(
     st: &S,
     principal: &Principal,
 ) -> Result<LiveRoles, ApiError> {
     let global = principal.roles.iter().copied().max();
-    let mut bound = Vec::new();
-    if let Some(rbac) = st.auth_ports().rbac {
-        let subject = &principal.subject;
-        let orgs = rbac
-            .orgs_of(subject)
+    let bound = match st.auth_ports().rbac {
+        Some(rbac) => rbac
+            .bindings_of(&principal.subject)
             .await
-            .map_err(|_| ApiError::Forbidden)?;
-        for org in orgs {
-            let bindings = rbac.bindings(&org).await.map_err(|_| ApiError::Forbidden)?;
-            bound.extend(
-                bindings
-                    .into_iter()
-                    .map(|(b, _)| b)
-                    .filter(|b| &b.subject == subject)
-                    .map(|b| (b.scope, b.role)),
-            );
-        }
-    }
+            .map_err(|_| ApiError::Forbidden)?
+            .into_iter()
+            .map(|b| (b.scope, b.role))
+            .collect(),
+        None => Vec::new(),
+    };
     Ok(LiveRoles { global, bound })
 }

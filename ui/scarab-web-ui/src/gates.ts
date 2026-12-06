@@ -41,15 +41,29 @@ export function isApprovable(s: GateLike): boolean {
   return isGateOpen(s) && s.gate === "manual";
 }
 
-/** Upstream ids that have not succeeded yet.
+/** What a need's step tells about it (`StepStatusDto`): its status, and
+ * whether it is a failure its author allowed. */
+export type NeedLike = { status: string; allowed_failure?: boolean | null };
+
+/** Looks a step up by id; `undefined` for one the page does not know. */
+export type NeedOf = (step: string) => NeedLike | undefined;
+
+/** Whether a need lets the steps after it start, as the server decides it:
+ * it succeeded, or it failed with an exit code its author allowed. A
+ * skipped, cancelled or unknown need does not. */
+export function needMet(n: NeedLike | undefined): boolean {
+  return n?.status === "succeeded" || (n?.status === "failed" && n.allowed_failure === true);
+}
+
+/** Upstream ids that are not met yet ({@link needMet}).
  *
  * An open gate means one of two quite different things, and conflating them is
  * what makes a gate UI lie: either it is genuinely your turn, or it is simply
  * not reachable yet because something it needs is still running. Naming the
  * unmet needs keeps those apart — and an empty list is the only state in which
  * approving is meaningful. */
-export function gateBlockers(s: GateLike, statusOf: (step: string) => string | undefined): string[] {
-  return (s.needs ?? []).filter((n) => statusOf(n) !== "succeeded");
+export function gateBlockers(s: GateLike, needOf: NeedOf): string[] {
+  return (s.needs ?? []).filter((n) => !needMet(needOf(n)));
 }
 
 /** Every gate in a run that a human could act on, in step order.
@@ -141,11 +155,11 @@ export function gateStatusText(s: GateStatusLike): string | null {
   return gateStatus(s)?.text ?? null;
 }
 /** Can a human reject this gate right now? Any gate kind, while it waits on a
- * verdict: open, and REACHED — every need succeeded. The server 409s a gate
+ * verdict: open, and REACHED — every need met ({@link needMet}). The server 409s a gate
  * whose needs are unmet ("not reached yet"), so offering Reject there would
  * always fail. */
-export function isRejectable(s: GateLike, statusOf: (step: string) => string | undefined): boolean {
-  return isGateOpen(s) && REJECTABLE_KINDS.has(s.gate ?? "") && gateBlockers(s, statusOf).length === 0;
+export function isRejectable(s: GateLike, needOf: NeedOf): boolean {
+  return isGateOpen(s) && REJECTABLE_KINDS.has(s.gate ?? "") && gateBlockers(s, needOf).length === 0;
 }
 
 /** The gates the run page's gate bar lists, in step order: every open gate a
@@ -180,9 +194,9 @@ export function rejectReasonError(reason: string): string | null {
 /** The gate bar's hint for an open gate: what it is waiting for. */
 export function gateWaitHint(
   s: GateStatusLike & EnvironmentGateLike,
-  statusOf: (step: string) => string | undefined,
+  needOf: NeedOf,
 ): string {
-  const blockers = gateBlockers(s, statusOf);
+  const blockers = gateBlockers(s, needOf);
   if (blockers.length > 0) return `waiting on ${blockers.join(", ")}`;
   if (isEnvironmentApprovalGate(s) || addedByEnvironment(s) !== null) {
     return s.approval_release_at != null
@@ -322,6 +336,41 @@ export function approvalNote(res: GateApprovalLike, time: (ms: number) => string
   return `${n} approval${n === 1 ? "" : "s"} recorded · awaiting more`;
 }
 
+/** A gate's open wait: its latest Attempt while that Attempt runs, else
+ *  `null` (the gate is not reached yet, or it is settled). A Rerun or a retry
+ *  puts the gate back to `pending` while its latest Attempt is still the
+ *  closed one, so the latest Attempt alone does not say which wait is open. */
+export function openWait(s: { attempt_list?: readonly { id: string; outcome?: string | null }[] | null }): string | null {
+  const last = s.attempt_list?.[s.attempt_list.length - 1];
+  return last?.outcome === "running" ? last.id : null;
+}
+
+type AttemptsLike = { attempt_list?: readonly { id: string; outcome?: string | null }[] | null };
+
+/** A note the Run page leaves on a gate's row after an approve or a reject:
+ *  the wait it was left on, and the gate's latest Attempt then (`null`: it
+ *  had none). */
+export type GateNote = { wait: string | null; latest?: string | null; text: string };
+
+/** The note `text` left on gate `s` as it is now. */
+export function gateNoteOn(s: AttemptsLike, text: string): GateNote {
+  return { wait: openWait(s), latest: s.attempt_list?.[s.attempt_list.length - 1]?.id ?? null, text };
+}
+
+/** The note to show on gate `s`'s row, or `null`. A note left on an open
+ *  wait shows while that wait is open: one left on an earlier wait (the gate
+ *  was rejected, then a Rerun armed it again) does not speak for this one. A
+ *  note left while no wait was open (a Rerun armed the gate and its new wait
+ *  has not opened yet), an approve refused then for one, shows until the
+ *  gate's Attempts change. */
+export function gateNoteFor(s: AttemptsLike, note: GateNote | undefined): string | null {
+  if (!note) return null;
+  const wait = openWait(s);
+  if (note.wait !== null) return note.wait === wait ? note.text : null;
+  const latest = s.attempt_list?.[s.attempt_list.length - 1]?.id ?? null;
+  return wait === null && (note.latest ?? null) === latest ? note.text : null;
+}
+
 // --- Runs waiting on a gate, from the run list (git-bug c489346) -------------
 // The org page counts them. A waiting gate holds only its dependents: a Run whose gate is
 // reached while an independent sibling still runs stays `running`. So "this
@@ -450,11 +499,14 @@ export function gateWaitParts(g: WaitingGateRowLike): Segment[][] {
         g.environment ? [{ text: g.environment, role: "val" }] : [{ text: "its Environment's approvers" }],
         [{ text: approvalsText(g.approvals) }],
       ];
+    // The gate Fork Run approval added: the Run builds code from a fork
+    // (a fork's pull request, or a commit no branch or tag names), started
+    // by a webhook or by an app. `fork_author` is whoever started it.
     case "fork_approval":
       return [
         g.fork_author
-          ? [{ text: "pull request from a fork by " }, { text: g.fork_author, role: "val" }]
-          : [{ text: "pull request from a fork" }],
+          ? [{ text: "code from a fork, started by " }, { text: g.fork_author, role: "val" }]
+          : [{ text: "code from a fork" }],
       ];
     case "plugin":
       return [[{ text: "waiting for " }, g.plugin ? { text: g.plugin.name, role: "val" } : { text: "its plugin" }]];

@@ -1,0 +1,119 @@
+{
+  "about": "The requests the web UI sends to write a secret and to edit an Environment: the manage page's Save (details, baseline, eligibility), the repository's overlay dialog and the New secret dialog. `stored` is the Environment the form was read from: GET /v1/orgs/acme/environments/prod answers each of its fields with these values. Each case is an edit of that form and the request it makes, with its content type and the precondition it carries (`if_match`: the ETag the form was read with; `if_none_match`: `*`, the overlay did not exist). src/environment-requests.test.ts checks the UI builds and sends exactly these; crates/scarab-server/tests/server/environments/edit_contract.rs reads `stored` back, posts each request with its headers and asserts the outcome and whether a step-up is asked. Change both sides together.",
+  "org": "acme",
+  "project": "web",
+  "stored": {
+    "name": "prod",
+    "display_name": null,
+    "description": "",
+    "protection": {
+      "approvers": ["amy", "bob"],
+      "allowed_refs": ["refs/heads/main"],
+      "wait_timer_s": 0,
+      "require_reason": false,
+      "approval_gate": {
+        "missing_gate_mode": "add",
+        "added_gate_expiry_s": null,
+        "required_approvals": null,
+        "max_approval_age_s": 86400
+      }
+    },
+    "eligibility": { "all_projects": false, "projects": ["web"] }
+  },
+  "cases": [
+    {
+      "name": "details",
+      "edit": { "description": "Production" },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod",
+        "precondition": "if_match",
+        "content_type": "application/json",
+        "body": { "display_name": null, "description": "Production" }
+      },
+      "expect": { "status": 200, "step_up": false }
+    },
+    {
+      "name": "baseline-tightened",
+      "edit": { "baseline": { "requireReason": true } },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod/protection",
+        "precondition": "if_match",
+        "content_type": "application/json",
+        "body": {
+          "approvers": ["amy", "bob"],
+          "allowed_refs": ["refs/heads/main"],
+          "wait_timer_s": 0,
+          "require_reason": true,
+          "approval_gate": {
+            "missing_gate_mode": "add",
+            "added_gate_expiry_s": null,
+            "required_approvals": null,
+            "max_approval_age_s": 86400
+          }
+        }
+      },
+      "expect": { "status": 200, "step_up": false }
+    },
+    {
+      "name": "baseline-loosened",
+      "edit": { "baseline": { "approvers": "amy" } },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod/protection",
+        "precondition": "if_match",
+        "content_type": "application/json",
+        "body": {
+          "approvers": ["amy"],
+          "allowed_refs": ["refs/heads/main"],
+          "wait_timer_s": 0,
+          "require_reason": false,
+          "approval_gate": {
+            "missing_gate_mode": "add",
+            "added_gate_expiry_s": null,
+            "required_approvals": null,
+            "max_approval_age_s": 86400
+          }
+        }
+      },
+      "expect": { "status": 403, "step_up": true, "change": "removes approver `bob`" }
+    },
+    {
+      "name": "eligibility-widened",
+      "edit": { "allProjects": true },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod/eligibility",
+        "precondition": "if_match",
+        "content_type": "application/json",
+        "body": { "all_projects": true, "projects": [] }
+      },
+      "expect": { "status": 403, "step_up": true, "change": "admits every project" }
+    },
+    {
+      "name": "overlay-created",
+      "overlay_form": { "approvers": "carol", "allowedRefs": "", "waitTimerS": "", "requireReason": true },
+      "request": {
+        "method": "PUT",
+        "path": "/v1/orgs/acme/environments/prod/projects/web/overlay",
+        "precondition": "if_none_match",
+        "content_type": "application/json",
+        "body": { "approvers": ["carol"], "allowed_refs": [], "wait_timer_s": 0, "require_reason": true }
+      },
+      "expect": { "status": 200, "step_up": false }
+    },
+    {
+      "name": "secret",
+      "secret": { "environment": "prod", "name": "DEPLOY_TOKEN", "value": "s3cret-value" },
+      "request": {
+        "method": "POST",
+        "path": "/v1/secrets",
+        "precondition": null,
+        "content_type": "application/json",
+        "body": { "org": "acme", "environment": "prod", "name": "DEPLOY_TOKEN", "value": "s3cret-value" }
+      },
+      "expect": { "status": 403, "step_up": true }
+    }
+  ]
+}

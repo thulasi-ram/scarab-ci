@@ -1,0 +1,1020 @@
+//! A Step given fewer credentials than its Pipeline declares says so
+//! (git-bug 869e9e3): secrets, the OIDC token, the forge token, the
+//! registry credential. (`injection.rs` tests the secrets decorator alone.)
+//! The Run detail lists, on the Step and in the Run's roll-up, what was
+//! withheld and why, and the launch logs a warning naming the Run and the
+//! Step, once per Step.
+//!
+//! Each case goes through the real paths: a forge event creates the Run
+//! (`trigger_run_from_event`), the scheduler launches its Steps through the
+//! production executor stack (forge credentials over secrets over the value
+//! ledger) on a fake backend, and the router serves `GET /v1/runs/{id}`.
+//! The forge, the backend and the secret store are fakes. The ungoverned
+//! case runs on Postgres as well (skipped without
+//! `SCARAB_TEST_DATABASE_URL`), so a launch's record is read back from the
+//! events table.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::Value;
+use tower::ServiceExt;
+
+use scarab_db_postgres::PostgresDb;
+use scarab_engine::ports::{ExecState, Executor};
+use scarab_engine::{Attempt, AttemptId, AttemptOutcome, Clock, Db, RunId, Scheduler, Timestamp};
+use scarab_forge::{Event, RepoRef};
+use scarab_project::EnvironmentProtectionRules;
+use scarab_server::forge_token::ForgeCredentialExecutor;
+use scarab_server::oidc::Rs256Issuer;
+use scarab_server::{
+    router, trigger_run_from_event, AdmissionPorts, AppState, LogService, SecretInjectingExecutor,
+};
+use scarab_testkit::{
+    FakeClock, FakeExecutor, FakeForge, FakeSecrets, InMemoryDb, InMemoryEnvironmentGovernance,
+    InMemoryLibraries, InMemoryObjectStore,
+};
+
+const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+
+/// An ordinary CI Pipeline: no Environment. `build` has a timeout longer
+/// than the server's OIDC limit, `fetch` asks for a forge read token. (A
+/// Step that declares secrets, or the repository's own `registry_auth`
+/// Step, is refused when the Run is created: flow audit S2, R2.)
+const CI_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"], timeout: 7200 }
+  - { id: fetch, image: busybox, command: ["true"], forge_token: read }
+"#;
+
+/// A deploy into `prod` that runs on pull requests too, and builds with the
+/// build library, whose push Step asks for the registry credential.
+const FORK_DEPLOY_YAML: &str = r#"
+on:
+  pull_request: {}
+environment: prod
+steps:
+  - { id: ship, image: busybox, command: ["true"], secrets: [DEPLOY_TOKEN], forge_token: write }
+  - id: image
+    invoke: lib:scarab-ci::image::build
+    with:
+      image: "ghcr.io/acme/web:1"
+      push: "true"
+"#;
+
+/// CI on pull requests, naming no Environment.
+const FORK_CI_YAML: &str = r#"
+on:
+  pull_request: {}
+steps:
+  - { id: test, image: busybox, command: ["true"] }
+"#;
+
+/// A deploy into `prod`, whose approvers add an approval gate before `ship`.
+const GATED_YAML: &str = r#"
+on:
+  push: {}
+environment: prod
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: ship, image: busybox, command: ["true"], deploy: true, needs: [build] }
+"#;
+
+/// A deploy into `prod` whose Step declares a secret no scope sets.
+const MISSING_SECRET_YAML: &str = r#"
+on:
+  push: {}
+environment: prod
+steps:
+  - { id: ship, image: busybox, command: ["true"], secrets: [DEPLOY_TOKEN] }
+"#;
+
+/// The longest a step's OIDC token lives on this server.
+const OIDC_MAX_TTL: u32 = 3600;
+
+fn repo() -> RepoRef {
+    RepoRef {
+        owner: "acme".into(),
+        name: "web".into(),
+    }
+}
+
+fn push() -> Event {
+    Event::Push {
+        actor: "octocat".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        r#ref: "refs/heads/main".into(),
+        after: SHA.into(),
+        message: "ship it".into(),
+        before: String::new(),
+        changed_paths: Default::default(),
+    }
+}
+
+fn fork_pr() -> Event {
+    Event::PullRequest {
+        actor: "mallory".into(),
+        actor_id: String::new(),
+        repo: repo(),
+        number: 7,
+        head: SHA.into(),
+        title: "fix".into(),
+        base: "main".into(),
+        head_branch: "feature".into(),
+        fork: true,
+    }
+}
+
+/// The store a case runs on.
+enum Store {
+    InMemory,
+    Postgres,
+}
+
+struct Stack {
+    db: Arc<dyn Db>,
+    clock: Arc<FakeClock>,
+    forge: Arc<FakeForge>,
+    governance: Arc<InMemoryEnvironmentGovernance>,
+    libraries: Arc<InMemoryLibraries>,
+    secrets: Arc<FakeSecrets>,
+    backend: Arc<FakeExecutor>,
+    app: axum::Router,
+    /// Keeps the Postgres test database alive.
+    _pg: Option<crate::common::TestDb>,
+}
+
+impl Stack {
+    /// The stack on `store`, its forge serving `yaml` as `.scarab/ci.yaml`
+    /// and minting short-lived tokens, `prod` admitting `acme/web` with
+    /// `rules`. `None` when Postgres is asked for and not configured.
+    async fn new(store: Store, yaml: &str, rules: EnvironmentProtectionRules) -> Option<Self> {
+        let (db, pg): (Arc<dyn Db>, _) = match store {
+            Store::InMemory => (Arc::new(InMemoryDb::new()), None),
+            Store::Postgres => {
+                let tdb = crate::common::fresh_db().await?;
+                let pg = Arc::new(PostgresDb::with_pool(tdb.pool.clone()));
+                pg.migrate().await.unwrap();
+                (pg, Some(tdb))
+            }
+        };
+        let clock = Arc::new(FakeClock::new(1_000));
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            db.clone(),
+        ));
+        let app = router(AppState::new(db.clone(), clock.clone(), logs));
+        let forge = FakeForge::new()
+            .with_minted_tokens()
+            .with_file(".scarab/ci.yaml", yaml)
+            .with_commit("refs/heads/main", SHA);
+        Some(Self {
+            db,
+            clock,
+            forge: Arc::new(forge),
+            governance: Arc::new(
+                InMemoryEnvironmentGovernance::new()
+                    .with_project_overlay("acme", "web", "prod", rules),
+            ),
+            libraries: Arc::new(InMemoryLibraries::new()),
+            secrets: Arc::new(FakeSecrets::new()),
+            backend: Arc::new(FakeExecutor::new()),
+            app,
+            _pg: pg,
+        })
+    }
+
+    /// The Run `event` creates.
+    async fn trigger(&self, event: &Event) -> RunId {
+        let runs = trigger_run_from_event(
+            self.forge.as_ref(),
+            self.db.as_ref(),
+            self.clock.as_ref(),
+            AdmissionPorts::governance(Some(self.governance.as_ref()))
+                .with_libraries(self.libraries.as_ref()),
+            event,
+        )
+        .await
+        .expect("the Run is created");
+        assert_eq!(runs.len(), 1);
+        runs[0].clone()
+    }
+
+    /// The production executor stack over the fake backend, with an OIDC
+    /// issuer whose tokens live at most [`OIDC_MAX_TTL`].
+    fn executor(&self) -> Arc<dyn Executor> {
+        let logs = Arc::new(LogService::new(
+            Arc::new(InMemoryObjectStore::new()),
+            self.db.clone(),
+        ));
+        let issuer = Arc::new(Rs256Issuer::generate("https://scarab.example").unwrap());
+        let (db, clock, secrets, governance, forge, libraries) = (
+            self.db.clone(),
+            self.clock.clone(),
+            self.secrets.clone(),
+            self.governance.clone(),
+            self.forge.clone(),
+            self.libraries.clone(),
+        );
+        let (db2, clock2, secrets2, governance2) = (
+            db.clone(),
+            clock.clone(),
+            secrets.clone(),
+            governance.clone(),
+        );
+        scarab_server::build_executor_stack(
+            self.backend.clone(),
+            logs.clone(),
+            self.clock.clone(),
+            move |ledger| {
+                SecretInjectingExecutor::new(ledger, db, secrets, logs)
+                    .with_oidc(issuer, "https://scarab.example", "sts.example.com")
+                    .with_oidc_token_max_ttl(OIDC_MAX_TTL)
+                    .with_environment_governance(governance)
+                    .with_clock(clock)
+            },
+            move |with_secrets, ledger_logs| {
+                ForgeCredentialExecutor::new(with_secrets, forge, ledger_logs)
+                    .with_secrets(secrets2)
+                    .with_libraries(db2.clone(), libraries)
+                    .with_environment_governance(db2, governance2)
+                    .with_clock(clock2)
+            },
+        )
+    }
+
+    /// Tick `run` `n` times, every launched Step succeeding.
+    async fn tick(&self, run: &RunId, n: usize) -> Result<(), String> {
+        let exec = self.executor();
+        let sched = Scheduler::new(
+            self.db.as_ref(),
+            self.clock.as_ref() as &dyn Clock,
+            exec.as_ref(),
+            "sched",
+        );
+        for _ in 0..n {
+            self.backend.script_outcome(ExecState::Succeeded);
+            sched.tick(run).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn detail(&self, run: &RunId) -> Value {
+        let resp = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/runs/{}", run.0))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+/// The `withheld` list of Step `id` in `detail`, as `(kind, cause, reason)`.
+fn step_withheld(detail: &Value, id: &str) -> Vec<(String, String, String)> {
+    let step = detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .unwrap_or_else(|| panic!("no step `{id}` in {detail}"));
+    step["withheld"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|w| {
+                    (
+                        w["kind"].as_str().unwrap().to_string(),
+                        w["cause"].as_str().unwrap().to_string(),
+                        w["reason"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The reason Step `id` gives for `kind` withheld for `cause`; panics,
+/// naming what the Step does list, when it gives none.
+fn reason(detail: &Value, id: &str, kind: &str, cause: &str) -> String {
+    let list = step_withheld(detail, id);
+    list.iter()
+        .find(|(k, c, _)| k == kind && c == cause)
+        .map(|(_, _, r)| r.clone())
+        .unwrap_or_else(|| panic!("step `{id}` lists no {kind}/{cause}: {list:?}"))
+}
+
+/// The Steps the Run's roll-up names for `kind` and `cause`.
+fn rolled_up(detail: &Value, kind: &str, cause: &str) -> Vec<String> {
+    detail["withheld"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|w| w["kind"] == kind && w["cause"] == cause)
+        .map(|w| {
+            w["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A Run that names no Environment: `build`'s OIDC token is capped below
+/// its timeout (O7); `fetch`'s read token cannot be minted (F2). On both
+/// stores, so a launch's record is read back from the events table.
+async fn an_ungoverned_run_says_what_its_steps_are_withheld(store: Store) {
+    let Some(s) = Stack::new(store, CI_YAML, Default::default()).await else {
+        return;
+    };
+    s.forge.fail_checkout_credentials(true);
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    let detail = s.detail(&run).await;
+
+    let ttl = reason(&detail, "build", "oidc_token", "capped");
+    assert!(
+        ttl.contains("7200 s") && ttl.contains(&format!("{OIDC_MAX_TTL} s")),
+        "{ttl}"
+    );
+    let forge = reason(&detail, "fetch", "forge_token", "unavailable");
+    assert!(forge.contains("no read token"), "{forge}");
+    assert!(
+        !forge.contains("credential material"),
+        "the forge's error stays in the log: {forge}"
+    );
+    // Not fork code: no fork notice.
+    assert!(detail.get("secrets_withheld").is_none(), "{detail}");
+    assert_eq!(rolled_up(&detail, "oidc_token", "capped"), ["build"]);
+    assert_eq!(rolled_up(&detail, "forge_token", "unavailable"), ["fetch"]);
+}
+
+#[tokio::test]
+async fn an_ungoverned_run_says_what_its_steps_are_withheld_in_memory() {
+    an_ungoverned_run_says_what_its_steps_are_withheld(Store::InMemory).await;
+}
+
+#[tokio::test]
+async fn an_ungoverned_run_says_what_its_steps_are_withheld_on_postgres() {
+    an_ungoverned_run_says_what_its_steps_are_withheld(Store::Postgres).await;
+}
+
+/// A fork's pull request into a deploy Pipeline: `ship` gets none of its
+/// secrets (S1), the `env/none` OIDC subject (O1) and `read` for the
+/// `write` it asks (F1); the build library's push Step gets no registry
+/// credential (R1). The Run's roll-up names each, all for the cause
+/// `fork_code`.
+#[tokio::test]
+async fn a_governed_fork_run_lists_everything_withheld_as_fork_code() {
+    let s = Stack::new(Store::InMemory, FORK_DEPLOY_YAML, Default::default())
+        .await
+        .unwrap();
+    s.install_build_library().await;
+    let run = s.trigger(&fork_pr()).await;
+    s.tick(&run, 4).await.unwrap();
+    let detail = s.detail(&run).await;
+
+    assert_eq!(detail["secrets_withheld"], true, "{detail}");
+    let secrets = reason(&detail, "ship", "secrets", "fork_code");
+    assert!(secrets.contains("`DEPLOY_TOKEN`"), "{secrets}");
+    let subject = reason(&detail, "ship", "oidc_token", "fork_code");
+    assert!(subject.contains("`env/none`"), "{subject}");
+    let write = reason(&detail, "ship", "forge_token", "fork_code");
+    assert!(write.contains("`forge_token: write`"), "{write}");
+    reason(&detail, PUSH_STEP, "registry_credential", "fork_code");
+    assert_eq!(rolled_up(&detail, "secrets", "fork_code"), ["ship"]);
+    let token = rolled_up(&detail, "oidc_token", "fork_code");
+    assert!(
+        token.iter().any(|t| t == "ship") && token.iter().any(|t| t == PUSH_STEP),
+        "{token:?}"
+    );
+    assert_eq!(rolled_up(&detail, "forge_token", "fork_code"), ["ship"]);
+    assert_eq!(
+        rolled_up(&detail, "registry_credential", "fork_code"),
+        [PUSH_STEP]
+    );
+}
+
+/// A fork's pull request into a Pipeline that names no Environment: `test`
+/// gets no OIDC token (O5).
+#[tokio::test]
+async fn an_ungoverned_fork_run_says_its_steps_get_no_oidc_token() {
+    let s = Stack::new(Store::InMemory, FORK_CI_YAML, Default::default())
+        .await
+        .unwrap();
+    let run = s.trigger(&fork_pr()).await;
+    s.tick(&run, 2).await.unwrap();
+    let detail = s.detail(&run).await;
+
+    let token = reason(&detail, "test", "oidc_token", "fork_code");
+    assert!(token.contains("no OIDC token"), "{token}");
+    // No secrets are declared, so none are withheld.
+    assert!(detail.get("secrets_withheld").is_none(), "{detail}");
+}
+
+/// A Step before its Environment's approval gate gets the `env/none` OIDC
+/// subject (O2); `ship`, not launched yet, lists nothing.
+#[tokio::test]
+async fn a_step_before_approval_says_its_token_names_no_environment() {
+    let rules = EnvironmentProtectionRules {
+        approvers: vec!["amy".into()],
+        ..Default::default()
+    };
+    let s = Stack::new(Store::InMemory, GATED_YAML, rules)
+        .await
+        .unwrap();
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 3).await.unwrap();
+    let detail = s.detail(&run).await;
+
+    let subject = reason(&detail, "build", "oidc_token", "before_approval");
+    assert!(
+        subject.contains("Environment `prod`") && subject.contains("`env/none`"),
+        "{subject}"
+    );
+    assert!(step_withheld(&detail, "ship").is_empty(), "{detail}");
+}
+
+/// A declared secret set in no scope: the launch fails as before (the
+/// scheduler tries it again at each tick, then dead-letters the Run), and
+/// the Step names the secret (S3), once however often the launch is tried.
+#[tokio::test]
+async fn a_missing_secret_is_named_on_its_step() {
+    let s = Stack::new(Store::InMemory, MISSING_SECRET_YAML, Default::default())
+        .await
+        .unwrap();
+    let run = s.trigger(&push()).await;
+    // The scheduler isolates the failed launch from the tick and tries it
+    // again at each one.
+    for _ in 0..4 {
+        let _ = s.tick(&run, 1).await;
+    }
+    let ship =
+        s.db.steps_of_run(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|st| st.step.0 == "ship")
+            .unwrap();
+    assert_eq!(
+        s.backend.launch_count(&FakeExecutor::handle_for(&ship)),
+        0,
+        "the step is not started"
+    );
+    let detail = s.detail(&run).await;
+    let list = step_withheld(&detail, "ship");
+    assert_eq!(list.len(), 1, "{list:?}");
+    let (kind, cause, why) = &list[0];
+    assert_eq!((kind.as_str(), cause.as_str()), ("secrets", "not_set"));
+    assert!(
+        why.contains("`DEPLOY_TOKEN`") && why.contains("Environment `prod`"),
+        "{why}"
+    );
+}
+
+/// Two Steps, no Environment: what a Run an earlier release stored is
+/// written over `publish`'s stored spec.
+const OLD_RUN_YAML: &str = r#"
+on:
+  push: {}
+steps:
+  - { id: build, image: busybox, command: ["true"] }
+  - { id: publish, image: busybox, command: ["true"], needs: [build] }
+"#;
+
+/// `publish`'s latest Attempt of `run` succeeded, launched with no secret
+/// and no registry credential.
+async fn launched_as_before(s: &Stack, run: &RunId, take: &str) {
+    let publish = scarab_engine::StepId("publish".into());
+    let attempts = s.db.attempts_of_step(run, &publish).await.unwrap();
+    let last = attempts
+        .last()
+        .unwrap_or_else(|| panic!("{take}: never tried"));
+    assert_eq!(last.failure, None, "{take}: {:?}", last.failure_detail);
+    let handle =
+        scarab_engine::ports::ExecHandle(format!("fake://{}/publish/{}", run.0, last.id.0));
+    let launched = s
+        .backend
+        .launched_spec(&handle)
+        .unwrap_or_else(|| panic!("{take}: not launched"));
+    assert!(launched.resolved_secrets.is_empty(), "{take}");
+    assert!(
+        !launched.env.iter().any(|(k, _)| k == "NPM_TOKEN"),
+        "{take}: {:?}",
+        launched.env
+    );
+    let auth = launched.registry_auth.unwrap();
+    assert_eq!(
+        (auth.registry_auth_json, auth.derived_auth),
+        (None, None),
+        "{take}"
+    );
+}
+
+/// Flow audit S2 and R2 refuse, at Run creation, a Step that declares
+/// secrets in a Run no Environment governs, and the repository's own
+/// `registry_auth` Step. A Run created before the upgrade is not stranded:
+/// its next Step launches as it did (no secrets, no registry credential)
+/// and the Run page says why, and so does a rerun of that Step after the
+/// Run finished. On Postgres, where the stored spec is written over as an
+/// earlier release stored it.
+#[tokio::test]
+async fn a_run_stored_before_the_s2_and_r2_refusals_launches_as_it_did() {
+    use scarab_secrets::{Secret, SecretProvider, SecretScope};
+    let Some(s) = Stack::new(Store::Postgres, OLD_RUN_YAML, Default::default()).await else {
+        return;
+    };
+    for (scope, key, value) in [
+        (
+            SecretScope::Org { org: "acme".into() },
+            "NPM_TOKEN",
+            b"npm-s3cr3t".to_vec(),
+        ),
+        (
+            SecretScope::Repo {
+                org: "acme".into(),
+                repo: "web".into(),
+            },
+            "REGISTRY_AUTH",
+            br#"{"auths":{"registry.corp":{"auth":"eDp5"}}}"#.to_vec(),
+        ),
+    ] {
+        s.secrets
+            .put(
+                &scope,
+                Secret {
+                    key: key.into(),
+                    value,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let run = s.trigger(&push()).await;
+    // In flight: `build` runs, then the servers roll.
+    s.tick(&run, 1).await.unwrap();
+    let publish = scarab_engine::StepId("publish".into());
+    let mut spec = s.db.step_spec(&run, &publish).await.unwrap().unwrap();
+    spec.secrets = vec![scarab_pipeline::SecretRef::file_and_env("NPM_TOKEN")];
+    spec.registry_auth = Some(scarab_engine::RegistryAuthConfig {
+        owner: "acme".into(),
+        name: "web".into(),
+        ..Default::default()
+    });
+    let pool = &s._pg.as_ref().unwrap().pool;
+    sqlx::query("UPDATE step_runs SET spec = $1 WHERE run_id = $2 AND step_id = 'publish'")
+        .bind(serde_json::to_value(&spec).unwrap())
+        .bind(&run.0)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    s.tick(&run, 4).await.unwrap();
+    assert_eq!(
+        s.db.run_status(&run).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
+    launched_as_before(&s, &run, "in flight").await;
+    let detail = s.detail(&run).await;
+    let secrets = reason(&detail, "publish", "secrets", "no_environment");
+    assert!(
+        secrets.contains("names no Environment") && secrets.contains("`NPM_TOKEN`"),
+        "{secrets}"
+    );
+    // The repository wrote `publish`: the notice blames no library.
+    let registry = reason(&detail, "publish", "registry_credential", "not_trusted");
+    assert!(
+        registry.contains("written in the repository") && !registry.contains("library is not"),
+        "{registry}"
+    );
+
+    // A rerun of the old Run's Step launches its stored spec the same way.
+    scarab_engine::rerun_step(s.db.as_ref(), s.clock.as_ref(), &run, &publish, None)
+        .await
+        .unwrap();
+    s.tick(&run, 4).await.unwrap();
+    assert_eq!(
+        s.db.run_status(&run).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
+    assert_eq!(
+        s.db.attempts_of_step(&run, &publish).await.unwrap().len(),
+        2
+    );
+    launched_as_before(&s, &run, "rerun").await;
+}
+
+// ---------------------------------------------------------------------------
+// The registry credential of the build library's push Step
+// ---------------------------------------------------------------------------
+
+const BUILD: &str = include_str!("../../../../scarab-testkit/fixtures/libraries/build.yaml");
+const BUILD_SOURCE: &str =
+    "github.com/scarab-ci/image//build.yaml@1111111111111111111111111111111111111111";
+const BUILD_NAME: &str = "scarab-ci::image::build";
+
+/// The build library, pushing, in a Pipeline that names `environment`.
+fn build_yaml(environment: Option<&str>) -> String {
+    build_yaml_pushing(environment, true)
+}
+
+/// The build library with `push`, in a Pipeline that names `environment`.
+fn build_yaml_pushing(environment: Option<&str>, push: bool) -> String {
+    let environment = environment
+        .map(|e| format!("environment: {e}\n"))
+        .unwrap_or_default();
+    format!(
+        r#"
+on:
+  push: {{}}
+{environment}steps:
+  - id: image
+    invoke: lib:{BUILD_NAME}
+    with:
+      image: "ghcr.io/acme/web:${{{{ event.sha }}}}"
+      push: {push}
+"#
+    )
+}
+
+/// The push Step the build library inlines.
+const PUSH_STEP: &str = "image/push";
+
+impl Stack {
+    /// Install the build library in `acme` and trust its source for the
+    /// build sandbox and with the registry credential.
+    async fn install_build_library(&self) {
+        self.install_build_library_trusted(&[
+            TrustGrant::BuildSandbox,
+            TrustGrant::RegistryCredential,
+        ])
+        .await;
+    }
+
+    /// Install the build library in `acme` and trust its source with
+    /// `grants`.
+    async fn install_build_library_trusted(&self, grants: &[TrustGrant]) {
+        use scarab_policy::library::{
+            content_hash, LibraryStore, LibraryVersion, NewInstallation, Replaces,
+        };
+        self.libraries
+            .put_version(&LibraryVersion {
+                org: "acme".into(),
+                content_hash: content_hash(BUILD),
+                content: BUILD.into(),
+                source: BUILD_SOURCE.into(),
+                name: BUILD_NAME.into(),
+                fetched_by: "amy".into(),
+                fetched_at: 1,
+                requested_ref: None,
+                resolved_commit: String::new(),
+            })
+            .await
+            .unwrap();
+        self.libraries
+            .install(
+                &NewInstallation {
+                    org: "acme".into(),
+                    name: BUILD_NAME.into(),
+                    content_hash: content_hash(BUILD),
+                    installed_by: "amy".into(),
+                    installed_at: 1,
+                    step_up_ref: None,
+                    requested_ref: None,
+                    resolved_commit: String::new(),
+                },
+                &Replaces::Nothing,
+            )
+            .await
+            .unwrap();
+        for &grant in grants {
+            self.libraries
+                .trust_source(&scarab_policy::library::TrustedSource {
+                    org: "acme".into(),
+                    source: trust_key(BUILD_SOURCE).into(),
+                    grant,
+                    trusted_by: "amy".into(),
+                    trusted_at: 2,
+                    step_up_ref: Some("su-1".into()),
+                })
+                .await
+                .unwrap();
+        }
+    }
+}
+
+use scarab_policy::library::{trust_key, LibraryStore, TrustGrant};
+
+/// A trusted push Step with no `REGISTRY_AUTH` set gets no credential
+/// (R5). In a Run created before the org revoked the library's trust and
+/// launched after, the push Step launches with no credential, succeeds
+/// (the Run pushes nothing it could not), and says why (flow audit R3).
+#[tokio::test]
+async fn a_push_step_says_why_it_gets_no_registry_credential() {
+    let s = Stack::new(Store::InMemory, &build_yaml(None), Default::default())
+        .await
+        .unwrap();
+    s.install_build_library().await;
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    let detail = s.detail(&run).await;
+    let none = reason(&detail, PUSH_STEP, "registry_credential", "not_set");
+    assert!(
+        none.contains("no `REGISTRY_AUTH` is set for this repository or its org"),
+        "{none}"
+    );
+
+    // A Run created while the library was trusted, launched after the org
+    // revoked the trust.
+    let run = s.trigger(&push()).await;
+    s.libraries
+        .untrust_source(
+            "acme",
+            trust_key(BUILD_SOURCE),
+            TrustGrant::RegistryCredential,
+        )
+        .await
+        .unwrap();
+    s.tick(&run, 4).await.unwrap();
+    let attempts =
+        s.db.attempts_of_step(&run, &scarab_engine::StepId(PUSH_STEP.into()))
+            .await
+            .unwrap();
+    let last = attempts.last().expect("the push Step was tried");
+    assert_eq!(last.failure, None, "{:?}", last.failure_detail);
+    let detail = s.detail(&run).await;
+    let why = reason(&detail, PUSH_STEP, "registry_credential", "not_trusted");
+    assert!(
+        why.contains("no longer trusts") && why.contains("registry credential"),
+        "{why}"
+    );
+    assert_eq!(
+        rolled_up(&detail, "registry_credential", "not_trusted"),
+        [PUSH_STEP]
+    );
+}
+
+/// The build library from a source the org trusts for the build sandbox
+/// only (owner decision 2026-12-06). With `push: false` the push Step
+/// asks for no registry credential: it launches, and neither it nor the
+/// Run lists a registry credential withheld. With `push: true` it asks,
+/// and the Run page still says the library is not trusted with one.
+#[tokio::test]
+async fn a_build_with_push_false_asks_for_no_registry_credential() {
+    for pushing in [false, true] {
+        let s = Stack::new(
+            Store::InMemory,
+            &build_yaml_pushing(None, pushing),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        s.install_build_library_trusted(&[TrustGrant::BuildSandbox])
+            .await;
+        let run = s.trigger(&push()).await;
+        s.tick(&run, 4).await.unwrap();
+        let attempts =
+            s.db.attempts_of_step(&run, &scarab_engine::StepId(PUSH_STEP.into()))
+                .await
+                .unwrap();
+        let last = attempts.last().expect("the push Step launched");
+        assert_eq!(
+            last.failure, None,
+            "push={pushing}: {:?}",
+            last.failure_detail
+        );
+        let handle =
+            scarab_engine::ports::ExecHandle(format!("fake://{}/{PUSH_STEP}/{}", run.0, last.id.0));
+        let launched = s.backend.launched_spec(&handle).expect("launched");
+        assert_eq!(launched.registry_auth.is_some(), pushing, "push={pushing}");
+        let detail = s.detail(&run).await;
+        let registry: Vec<_> = step_withheld(&detail, PUSH_STEP)
+            .into_iter()
+            .filter(|(kind, _, _)| kind == "registry_credential")
+            .collect();
+        if pushing {
+            let why = reason(&detail, PUSH_STEP, "registry_credential", "not_trusted");
+            assert!(why.contains("not one the org trusts"), "{why}");
+            assert_eq!(
+                rolled_up(&detail, "registry_credential", "not_trusted"),
+                [PUSH_STEP]
+            );
+        } else {
+            assert!(registry.is_empty(), "{registry:?}");
+            assert!(
+                rolled_up(&detail, "registry_credential", "not_trusted").is_empty(),
+                "{detail}"
+            );
+        }
+    }
+}
+
+/// A library from a source the org has not trusted with the registry
+/// credential: its `registry_auth` Step is admitted, launches with no
+/// credential, and the Run page says why (flow audit R2: only the
+/// repository's own Step is refused). The same Step skipped by its `when:`
+/// never launches and lists nothing withheld.
+#[tokio::test]
+async fn an_untrusted_librarys_registry_step_runs_without_a_credential_and_a_skipped_one_says_nothing(
+) {
+    use scarab_policy::library::{content_hash, LibraryVersion, NewInstallation, Replaces};
+    const LIB: &str = "kind: library\ninterface:\n  inputs:\n    - { name: push, type: boolean, required: false, default: false }\nsteps:\n  - { id: p, image: busybox, command: [\"true\"], registry_auth: true, when: inputs.push }\n";
+    const SOURCE: &str = "github.com/acme/libs//push.yaml@1111111111111111111111111111111111111111";
+    const YAML: &str = "on: { push: {} }\nsteps:\n  - { id: on, invoke: \"lib:acme::push\", with: { push: true } }\n  - { id: off, invoke: \"lib:acme::push\" }\n";
+    let s = Stack::new(Store::InMemory, YAML, Default::default())
+        .await
+        .unwrap();
+    s.libraries
+        .put_version(&LibraryVersion {
+            org: "acme".into(),
+            content_hash: content_hash(LIB),
+            content: LIB.into(),
+            source: SOURCE.into(),
+            name: "acme::push".into(),
+            fetched_by: "amy".into(),
+            fetched_at: 1,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        })
+        .await
+        .unwrap();
+    s.libraries
+        .install(
+            &NewInstallation {
+                org: "acme".into(),
+                name: "acme::push".into(),
+                content_hash: content_hash(LIB),
+                installed_by: "amy".into(),
+                installed_at: 1,
+                step_up_ref: None,
+                requested_ref: None,
+                resolved_commit: String::new(),
+            },
+            &Replaces::Nothing,
+        )
+        .await
+        .unwrap();
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    assert_eq!(
+        s.db.run_status(&run).await.unwrap(),
+        Some(scarab_engine::RunStatus::Succeeded)
+    );
+    let detail = s.detail(&run).await;
+    let why = reason(&detail, "on/p", "registry_credential", "not_trusted");
+    assert!(why.contains("not one the org trusts"), "{why}");
+    let off = detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|st| st["id"] == "off/p")
+        .unwrap();
+    assert_eq!(off["status"], "skipped", "{off}");
+    assert!(step_withheld(&detail, "off/p").is_empty(), "{detail}");
+    assert_eq!(
+        rolled_up(&detail, "registry_credential", "not_trusted"),
+        ["on/p"]
+    );
+}
+
+/// In a Run of an Environment with approvers, a push Step no approval
+/// admits yet resolves the repository's `REGISTRY_AUTH`, not the
+/// Environment's (R4).
+#[tokio::test]
+async fn a_push_step_before_approval_says_it_gets_the_repository_credential() {
+    use scarab_secrets::{Secret, SecretProvider, SecretScope};
+    let rules = EnvironmentProtectionRules {
+        approvers: vec!["amy".into()],
+        ..Default::default()
+    };
+    let s = Stack::new(Store::InMemory, &build_yaml(Some("prod")), rules)
+        .await
+        .unwrap();
+    s.install_build_library().await;
+    s.secrets
+        .put(
+            &SecretScope::Repo {
+                org: "acme".into(),
+                repo: "web".into(),
+            },
+            Secret {
+                key: "REGISTRY_AUTH".into(),
+                value: br#"{"auths":{}}"#.to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let run = s.trigger(&push()).await;
+    s.tick(&run, 4).await.unwrap();
+    let detail = s.detail(&run).await;
+    let before = reason(&detail, PUSH_STEP, "registry_credential", "before_approval");
+    assert!(
+        before.contains("Environment `prod`") && before.contains("the repository's"),
+        "{before}"
+    );
+    assert!(
+        !step_withheld(&detail, PUSH_STEP)
+            .iter()
+            .any(|(_, c, _)| c == "not_set"),
+        "the repository's value resolved: {detail}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The warning
+// ---------------------------------------------------------------------------
+
+/// A writer the test reads back.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn lines(&self) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|l| l.contains("less than its pipeline declares"))
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// The one test of the log line, shared by every path: it is a WARN naming
+/// the Run, the Step and the reason, logged at the Step's first Attempt and
+/// not again at its second (the model's defect 1: it repeated at every
+/// retry).
+#[tokio::test]
+async fn the_warning_names_run_and_step_once_per_step() {
+    let out = Captured::default();
+    let writer = out.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let s = Stack::new(Store::InMemory, FORK_CI_YAML, Default::default())
+        .await
+        .unwrap();
+    let run = s.trigger(&fork_pr()).await;
+    s.tick(&run, 2).await.unwrap();
+    let first = out.lines();
+    assert_eq!(first.len(), 1, "the OIDC token: {first:#?}");
+    for line in &first {
+        assert!(
+            line.contains(" WARN ")
+                && line.contains(&format!("run={}", run.0))
+                && line.contains("step=test")
+                && line.contains("attempt=1")
+                && line.contains("reason="),
+            "{line}"
+        );
+    }
+
+    // The second Attempt of the same Step: no new warning.
+    let mut step =
+        s.db.steps_of_run(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|st| st.step.0 == "test")
+            .unwrap();
+    step.attempts = vec![Attempt {
+        id: AttemptId("a2".into()),
+        started_at: Timestamp(2_000),
+        failure: None,
+        failure_detail: None,
+        outcome: AttemptOutcome::Running,
+        exit_code: None,
+        allowed_failure: false,
+    }];
+    let spec = s.db.step_spec(&run, &step.step).await.unwrap().unwrap();
+    s.executor().launch(&step, &spec).await.unwrap();
+    assert_eq!(out.lines(), first, "no warning at the second Attempt");
+}

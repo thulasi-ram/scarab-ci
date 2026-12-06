@@ -104,8 +104,8 @@ on:
 ### Changed files: `event.changed_paths`
 
 A `when:` can read the files a push or pull request changed, as `event.changed_paths`: a sorted
-list of repository paths. This Pipeline builds an image only when something under
-`docker/ci-tools/` changed:
+list of repository paths. A step's `when:` in a library reads it the same way. This Pipeline
+builds an image only when something under `docker/ci-tools/` changed:
 
 ```yaml
 on:
@@ -381,7 +381,8 @@ the Run's launch parameters (see [Reuse: `invoke`](#reuse-invoke)).
 The step contract is an OCI `image` plus a `command`; everything else is a modifier. `env` is a list
 of `[NAME, VALUE]` pairs; `artifacts` publishes globs of files the step wrote to `/scarab/artifacts/`.
 A step names the secrets it needs with `secrets: [KEY, ...]`; each one is a file,
-`/scarab/secrets/KEY` (resolution, scoping and the env form are covered under
+`/scarab/secrets/KEY`, and the pipeline must name an `environment:` (resolution, scoping and the
+env form are covered under
 [Environments & gates](#environments--gates)).
 
 ```yaml
@@ -476,7 +477,8 @@ The `clone` step kind is gone. A `clone:` step fails the pipeline check with a m
 
 Scarab's build library, `lib:scarab-ci::image::build`, builds an image from the Run's workspace with
 rootless BuildKit, for the node's own platform or for each platform you list, and pushes it when you
-ask. An org admin installs it and trusts its source for the build sandbox; no org has it until then
+ask. An org admin installs it and trusts its source for the build sandbox, and with the registry
+credential to push; no org has it until then
 ([Install Scarab's build library](/scarab-ci/usage/libraries/#install-scarabs-build-library)).
 
 ```yaml
@@ -607,10 +609,15 @@ The server collects results when it has a results token secret: the chart value
 ([Environment variables](/scarab-ci/usage/environment-variables/#server-configuration)). A build with `push: false` and a fork pull
 request's push step exit 0 before this check.
 
-- **The registry credential.** Only the push step asks for `registry_auth: true`. It receives a
+- **The registry credential.** Only the push step asks for it, and only with `push: true`
+  (`registry_auth: ${{ inputs.push }}`, decided when the Run is created). It receives a
   credential only when the org trusts the library's source with the registry credential
-  ([Libraries](/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)); a
-  step written in your Pipeline file never receives one. Each time it launches, Scarab resolves
+  ([Libraries](/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
+  Scarab refuses a Run with a `registry_auth` step written in your Pipeline file. From a source the
+  org does not trust with the registry credential, the push step runs with no credential and the
+  Run page says so. With `push: false` it asks for none, so it needs no registry trust and the Run
+  page shows no notice. Each time it launches,
+  Scarab resolves
   the `REGISTRY_AUTH` secret: a Step that the Environment admits (approved, or no approvers) uses
   the Run's Environment chain
   ([Secrets](/scarab-ci/usage/secrets/#scoping-and-inheritance)); any other Step uses the
@@ -661,7 +668,7 @@ request's push step exit 0 before this check.
   the launch found eligible for a credential, which here is the push step of a Run that is not a
   fork. Named on any other step it fails that step's launch, so a list that holds one fails the
   build steps: route it with the map form. On a fork's push step it is left out, and the step
-  pushes nothing.
+  pushes nothing; with `push: false` it is left out too.
 
   ```yaml
   - id: image
@@ -1066,22 +1073,36 @@ result's name is the filename minus `.json`, and the file must hold **valid JSON
   command: ["sh", "-c", 'echo "release $TAG"']
 ```
 
-A step can also list the results it writes, with `results: [tag, build]`. The list is a
-declaration, not a filter: a step that declares nothing still publishes every file it writes.
+A step can also list the results it writes, with `results: [tag, build]`. Each result it lists
+must arrive: a step that exits 0 without one fails, and the failure names the result and the file
+to write. That failure is not retried, and `allow_failure` does not cover it, because it is not an
+exit code. The list is not a filter: a step that declares nothing still publishes every file it
+writes.
 
 Beyond writing the file, capture needs no setup in the pipeline: on Kubernetes a trusted per-Pod egress sidecar
 drains the step's results back to the control plane. The build library's step
 publishes an `image` result (BuildKit writes `--metadata-file /scarab/results/image.json`);
 its caller writes nothing.
 
-### The trap: a bare filename publishes nothing, and the step still goes green
+### A bare filename publishes nothing
 
-The sidecar drains **`*.json` files only**. Writing a bare `/scarab/results/tag`, the obvious
-guess, publishes **nothing**: the glob matches no file, the sidecar logs only
-`no results to drain`, and the step still **exits 0**. A step that reads
-`${{ outputs.version.tag }}` then fails before it starts, as a config failure with the reason,
-and the Run fails. The step that wrote the file stays green, so the fix is there: write
-`/scarab/results/tag.json`.
+The sidecar reads **`<name>.json` files only**. Writing a bare `/scarab/results/tag`, the obvious
+guess, publishes **nothing**. The Run page says so on the step: "result `tag` was written to a
+file not named `tag.json`". A file of invalid JSON is not read either. If the step declares `tag`
+in `results:`, the step fails there. If it does not, it exits 0 and stays green, and a step that
+reads `${{ outputs.version.tag }}` fails before it starts. Declare the results a step writes, so
+the step that wrote the wrong file is the one that fails.
+
+### When results do not arrive
+
+- **The sidecar could not deliver them.** Its retries ran out, or it was stopped first. The step
+  fails as an infrastructure failure with the sidecar's reason, and the Run is dead-lettered
+  unless the step's `retry:` runs it again.
+- **They are too large.** The server takes at most 64 KiB of results per step. Larger ones are
+  refused, and the step fails with that reason. A file belongs in `artifacts:`.
+- **The server collects none.** A server without results egress (`SCARAB_RESULTS_TOKEN_SECRET`
+  unset) never receives a step's results. It warns when it starts, the Run page says so on each
+  step that declares results, and such a step fails.
 
 A result that is published can still be empty. To fail where the value is used, check it in the
 consumer. The value goes in through `env:`, not into the script (see
@@ -1218,7 +1239,9 @@ checked against its protection rules at admission, get its scoped secrets, and a
 by newest-wins. It does not mark them as deploys; for that, see
 [Deploys: `deploy: true`](#deploys-deploy-true). **Secrets** a step needs are named with
 `secrets: [KEY, ...]`; each key is resolved against the run's scope (a run from a fork's pull
-request is locked out and receives none).
+request is locked out and receives none). Only a run an environment governs is given secrets, so
+a pipeline with a step that lists `secrets:` must name an `environment:`. `scarab validate` and
+Run creation refuse one that does not, naming the step.
 
 Each secret is a file, `/scarab/secrets/KEY`, on a read-only in-memory volume in the step's
 container; `$SCARAB_SECRETS` names the directory. The values come from a Kubernetes Secret for the
@@ -1266,8 +1289,11 @@ manual gate is the approval mechanism for a governed environment:
 ```
 
 Any gate can fail with a reason: by expiry, by a human reject, or by an external gate released
-with `{"passed": false, "reason": "..."}`. A waiting gate holds only the steps that depend on it,
-and each gate has its own clock, measured from when its `needs` finished.
+with `{"passed": false, "reason": "..."}`. An external gate's release with no body, or with
+`{"passed": true}`, passes it. A body without `passed`, or with a key other than `passed` and
+`reason`, is refused with 400 naming the key, and the gate keeps waiting. A waiting gate holds only
+the steps that depend on it, and each gate has its own clock, measured from when its `needs`
+finished.
 
 ### Plugin gates
 
@@ -1578,10 +1604,10 @@ request or locked out of its Environment's secrets. It applies whether or not a 
 resolves, so a profile that logs in itself works with no `REGISTRY_AUTH` secret
 ([Pushing images to Amazon ECR](/scarab-ci/usage/pushing-to-ecr/)). Named on a step without
 `registry_auth`, it refuses the Run when it is created (with the k8s executor), and the step fails
-as a configuration error if such a Run reaches launch; on a `registry_auth` step the launch did
-not find eligible it is left out. A marked profile cannot be the
-`default` ([Building an image](#building-an-image) shows the map form that routes one to the push
-step).
+as a configuration error if such a Run reaches launch. It is left out on a `registry_auth` step the
+launch did not find eligible, and on a library step whose `registry_auth` input was `false`. A
+marked profile cannot be the `default` ([Building an image](#building-an-image) shows the map form
+that routes one to the push step).
 
 ## Retries, timeouts & reruns
 

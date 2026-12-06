@@ -168,3 +168,30 @@ impl IntoResponse for ApiError {
         }
     }
 }
+
+/// A JSON request body, as [`axum::Json`] reads it, except that a body that
+/// parses but does not fit `T` (an unknown key under
+/// `#[serde(deny_unknown_fields)]`, a missing or mistyped one) is
+/// [`ApiError::BadRequest`] with serde's message, which names the key and
+/// where it is, rather than axum's 422. Other rejections (no JSON content
+/// type, a body that is not JSON) answer as `axum::Json`'s do.
+pub struct StrictJson<T>(pub T);
+
+impl<T, S> axum::extract::FromRequest<S> for StrictJson<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Response> {
+        use axum::extract::rejection::JsonRejection;
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(body)) => Ok(Self(body)),
+            Err(JsonRejection::JsonDataError(e)) => {
+                Err(ApiError::BadRequest(e.body_text()).into_response())
+            }
+            Err(e) => Err(e.into_response()),
+        }
+    }
+}

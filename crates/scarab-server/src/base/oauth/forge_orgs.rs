@@ -37,14 +37,33 @@
 //! [`DEADLINE`]) keeps its earlier row with its earlier `seen_at`, and a
 //! sign-in is never refused over it: membership never decides whether
 //! someone may sign in.
+//!
+//! A forge host with more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO) GitHub org
+//! connections is listed in the background instead (git-bug 14e1dd0, see
+//! [`super::org_listing`]): a sign-in there asks GitHub nothing, and keeps
+//! the person's rows for those orgs as they are, unless the person has no
+//! row for any of them yet. Then it asks as above, so a new member is
+//! listed at once. An org there that the listing cannot serve (a token-mode
+//! connection, or an App connection with no installation recorded beside
+//! one that has it) is asked about at every sign-in, so someone who left it
+//! does not keep its row.
+//!
+//! An org whose members nothing can check (a GitHub App connection with no
+//! installation recorded, [`members_unchecked`]) fails closed on any host:
+//! a sign-in counts the person as not a member, so their row goes, unless
+//! the connection serves their own account. The listing pass removes the
+//! rows of such an org for people who do not sign in, and warns once
+//! naming it; a sign-in does not warn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
+
+use super::member_checks::{busy_host, listing_serves, members_unchecked};
 
 /// Pages asked for at most. 10 pages of 50 Forgejo orgs is far more than
 /// one person belongs to.
@@ -122,9 +141,28 @@ impl ForgeOrgMemberships {
                 return;
             }
         };
-        let (github, forgejo): (Vec<ForgeConnection>, Vec<ForgeConnection>) = served
+        let (mut github, forgejo): (Vec<ForgeConnection>, Vec<ForgeConnection>) = served
             .into_iter()
             .partition(|c| c.kind == ForgeKind::GitHub);
+        // On a host listed in the background, a person it already lists
+        // somewhere is not asked about the orgs it lists; their rows stay as
+        // the listing left them, except one for their own account, which
+        // costs no call. An org the listing cannot serve is asked about.
+        let listed = match self
+            .listed_in_background(identities, &github, account, principal)
+            .await
+        {
+            Some(served) => {
+                let (asked, listed): (Vec<ForgeConnection>, Vec<ForgeConnection>) =
+                    github.into_iter().partition(|c| {
+                        serves_own_account(c, account)
+                            || c.org.as_ref().is_none_or(|o| !served.contains(o))
+                    });
+                github = asked;
+                listed.into_iter().filter_map(|c| c.org).collect()
+            }
+            None => Vec::new(),
+        };
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let (github, forgejo) = tokio::join!(
             self.github(&github, account, deadline),
@@ -138,7 +176,8 @@ impl ForgeOrgMemberships {
         for (org, why) in &verdicts.unknown {
             tracing::warn!(provider = %account.provider, org = %org, error = %why, "sign-in: the forge did not say whether the person is a member of the org; its membership row left as it was");
         }
-        let kept: Vec<String> = verdicts.unknown.into_keys().collect();
+        let mut kept: Vec<String> = verdicts.unknown.into_keys().collect();
+        kept.extend(listed);
         if let Err(e) = identities
             .replace_forge_org_memberships(
                 principal,
@@ -153,8 +192,55 @@ impl ForgeOrgMemberships {
         }
     }
 
+    /// The GitHub orgs in `github`, all on one host, that are listed in the
+    /// background for this sign-in, or `None` when the sign-in asks about
+    /// every org. There must be more than [`SIGN_IN_CHECKS_UP_TO`](super::member_checks::SIGN_IN_CHECKS_UP_TO)
+    /// connections; the orgs are those the listing can serve
+    /// ([`listing_serves`]); and `principal` must already have a row for one
+    /// of them through `account`'s provider. A failed read counts as no row,
+    /// so the sign-in asks.
+    async fn listed_in_background(
+        &self,
+        identities: &dyn IdentityStore,
+        github: &[ForgeConnection],
+        account: &ProviderIdentity,
+        principal: &str,
+    ) -> Option<BTreeSet<String>> {
+        if !busy_host(github.len()) {
+            return None;
+        }
+        let mut by_org: BTreeMap<String, Vec<ForgeConnection>> = BTreeMap::new();
+        for c in github {
+            if let Some(org) = &c.org {
+                by_org.entry(org.clone()).or_default().push(c.clone());
+            }
+        }
+        let mut served = BTreeSet::new();
+        for (org, connections) in by_org {
+            if listing_serves(self.adapters.as_ref(), &connections).await {
+                served.insert(org);
+            }
+        }
+        let orgs: Vec<String> = served.iter().cloned().collect();
+        if orgs.is_empty() {
+            return None;
+        }
+        match identities
+            .has_forge_org_membership(principal, &account.provider, &orgs)
+            .await
+        {
+            Ok(true) => Some(served),
+            Ok(false) => None,
+            Err(e) => {
+                tracing::warn!(provider = %account.provider, error = %e, "sign-in: could not read the person's org memberships; asking the forge");
+                None
+            }
+        }
+    }
+
     /// Check `account` against every GitHub connection in `served`, each
     /// with its own installation token, a few at once, all by `deadline`.
+    /// A connection whose members nothing can check answers "not a member".
     async fn github(
         &self,
         served: &[ForgeConnection],
@@ -170,6 +256,9 @@ impl ForgeOrgMemberships {
             checks.push(Box::pin(async move {
                 let answer = if serves_own_account(c, account) {
                     Ok(true)
+                } else if members_unchecked(self.adapters.as_ref(), c).await {
+                    // Fails closed: no installation, no answer ever.
+                    Ok(false)
                 } else if let Some(login) = login {
                     match tokio::time::timeout_at(deadline, self.github_member(c, &org, login))
                         .await

@@ -118,6 +118,42 @@ pub struct ResolvedRepo {
     /// binding and its Project stay; nothing is read from or posted to the
     /// forge for it until the mark clears.
     pub unreachable_since: Option<i64>,
+    /// Where the repo's webhook posts, as far as Scarab knows: `None` when
+    /// Scarab has not registered it since the repo was bound through this
+    /// connection.
+    pub hook: Option<RepoHook>,
+}
+
+/// Where a repo's webhook posts (flow audit A1). Only Forgejo hooks are
+/// tracked: a GitHub App has one webhook for every repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepoHook {
+    /// The shared `/webhooks/forgejo` endpoint, signed with the server-wide
+    /// secret: a repo enabled before each connection had its own secret,
+    /// whose hook has not moved yet. Only such a repo's deliveries are taken
+    /// there.
+    Shared,
+    /// Its connection's own endpoint, signed with the connection's secret.
+    Own,
+}
+
+impl RepoHook {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepoHook::Shared => "shared",
+            RepoHook::Own => "own",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn from_str_token(s: &str) -> Option<Self> {
+        match s {
+            "shared" => Some(RepoHook::Shared),
+            "own" => Some(RepoHook::Own),
+            _ => None,
+        }
+    }
 }
 
 /// What deciding a connection's Org rests on (git-bug 19b0a45), read by
@@ -300,7 +336,9 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// cannot both win, and a bind cannot race an
     /// [`assign_connection_org`](Self::assign_connection_org).
     /// An implementation also records `org` (and a connection's `org`) in its
-    /// Org list ([`list_orgs`](Self::list_orgs)).
+    /// Org list ([`list_orgs`](Self::list_orgs)). A repo that moves to another
+    /// connection loses its [`RepoHook`]: its hook posts to the old
+    /// connection's endpoint.
     async fn upsert_repo_binding(
         &self,
         connection_id: &str,
@@ -336,11 +374,52 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// The repos a connection owns.
     async fn repos_of(&self, connection_id: &str) -> Result<Vec<RepoRef>, RegistryError>;
 
+    /// Record where `repo`'s webhook posts now (flow audit A1). No-op when
+    /// the repo is not bound through `connection_id`. A bind through another
+    /// connection clears it ([`upsert_repo_binding`](Self::upsert_repo_binding)).
+    async fn set_repo_hook(
+        &self,
+        connection_id: &str,
+        repo: &RepoRef,
+        hook: RepoHook,
+    ) -> Result<(), RegistryError>;
+
+    /// The repos a connection owns, each with where its webhook posts.
+    async fn repo_hooks(
+        &self,
+        connection_id: &str,
+    ) -> Result<Vec<(RepoRef, Option<RepoHook>)>, RegistryError>;
+
     /// How many repos a connection owns: [`repos_of`](Self::repos_of)'s
     /// length, without the list. The connections list shows this count, and
     /// a connection can hold thousands of repos, so Postgres counts in SQL.
     async fn repo_count_of(&self, connection_id: &str) -> Result<u64, RegistryError> {
         Ok(self.repos_of(connection_id).await?.len() as u64)
+    }
+
+    /// The Project of `org` that `name` names, as the registry stores it
+    /// (flow audit B16): matched by [`project_name_key`](crate::project_name_key),
+    /// so `web-api` finds `Web-API`. `None` when `org` has no such Project.
+    /// Should the registry hold two bindings whose names differ only in
+    /// case (bound before the bind API refused a second spelling, or by
+    /// two binds at once, or declared so in configuration), the one spelled
+    /// exactly as `name` wins, then the first in byte order.
+    ///
+    /// The default walks every binding; Postgres asks in SQL.
+    async fn project_named(&self, org: &str, name: &str) -> Result<Option<String>, RegistryError> {
+        let key = crate::project_name_key(name);
+        let mut found: Vec<String> = Vec::new();
+        for conn in self.list_connections().await? {
+            for repo in self.repos_of(&conn.id).await? {
+                if let Some(resolved) = self.resolve(&repo).await? {
+                    if resolved.org == org && crate::project_name_key(&resolved.project) == key {
+                        found.push(resolved.project);
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| (a != name).cmp(&(b != name)).then_with(|| a.cmp(b)));
+        Ok(found.into_iter().next())
     }
 
     /// Resolve a forge coordinate to its owning Project + serving connection —
@@ -544,5 +623,22 @@ pub trait ForgeConnectionStore: Send + Sync {
     /// config-owned", so everything stays editable rather than silently frozen.
     async fn config_owned_connection_ids(&self) -> Result<Vec<String>, RegistryError> {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RepoHook;
+
+    /// The token Postgres stores reads back as the same hook, and no other
+    /// text reads as one: an unknown token is not taken for either endpoint.
+    #[test]
+    fn a_repo_hook_reads_back_from_its_stored_token_and_from_nothing_else() {
+        for hook in [RepoHook::Shared, RepoHook::Own] {
+            assert_eq!(RepoHook::from_str_token(hook.as_str()), Some(hook));
+        }
+        for other in ["Own", "SHARED", "", "own "] {
+            assert_eq!(RepoHook::from_str_token(other), None, "{other:?}");
+        }
     }
 }

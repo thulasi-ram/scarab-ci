@@ -209,6 +209,10 @@ pub(crate) enum AdmissionRefusal {
     /// A Step asks for a sandbox its library is not trusted for (ADR-0018,
     /// amendment of 2026-11-12), a PolicyInvariant like a yank.
     Sandbox { messages: Vec<String> },
+    /// The repository's own Step (the Pipeline file, a `file:` library)
+    /// asks for the registry credential, which it never receives (flow
+    /// audit R2), a PolicyInvariant like the sandbox.
+    RegistryCredential { messages: Vec<String> },
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment, which has approvers, refuses such a Run instead
     /// of adding a gate (missing-gate mode `refuse`, ADR-0078 §3).
@@ -240,6 +244,9 @@ pub(crate) struct AdmittedFacts<'a> {
     /// The placement config whose profile registry each Step's
     /// `placement_profiles` are checked against ([`AdmissionPorts::placement`]).
     pub(crate) placement: Option<&'a scarab_executor_k8s::PlacementConfig>,
+    /// The library Steps whose `registry_auth` Run creation decided `false`
+    /// from an input ([`registry_auth_ir`](super::admission::registry_auth_ir)).
+    pub(crate) registry_auth_off: &'a [String],
 }
 
 /// The cache scope a new Run gets (git-bug efcec77, 31a2533): its symbolic
@@ -496,6 +503,9 @@ pub(crate) fn admission_refusal_message(
         AdmissionRefusal::EventField { messages } => Refusal::EventField(messages).to_string(),
         AdmissionRefusal::ForgeToken { messages } => Refusal::ForgeToken(messages).to_string(),
         AdmissionRefusal::Sandbox { messages } => Refusal::Sandbox(messages).to_string(),
+        AdmissionRefusal::RegistryCredential { messages } => {
+            Refusal::RegistryCredential(messages).to_string()
+        }
         AdmissionRefusal::MissingApprovalGate { messages } => messages.join("; "),
     }
 }
@@ -645,7 +655,8 @@ pub(crate) fn admit_step_privileges(
     // A map left by a Step that was not inlined is refused when the Run is
     // written; there are no names to check here.
     if let Ok(names) = step.placement_profiles.compiled() {
-        let refused = placement_profile_refusals(placement, &step.id, names, step.registry_auth);
+        let refused =
+            placement_profile_refusals(placement, &step.id, names, step.registry_auth.asks());
         if !refused.is_empty() {
             return Err(refused.join("; "));
         }

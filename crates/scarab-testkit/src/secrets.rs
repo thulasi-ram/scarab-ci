@@ -7,10 +7,14 @@ use async_trait::async_trait;
 use scarab_secrets::{Secret, SecretError, SecretProvider, SecretScope};
 
 /// An in-memory [`SecretProvider`] for tests: values seeded per scope, resolved
-/// by exact scope (no crypto, no database).
+/// by exact scope (no crypto, no database). A scope's Project is matched
+/// ignoring case, as the Postgres store matches it
+/// ([`SecretScope::project_folded`]), and a row keeps the spelling it was
+/// first written under.
 #[derive(Default)]
 pub struct FakeSecrets {
-    values: Mutex<HashMap<(String, String), Vec<u8>>>,
+    /// `(folded scope, key)` → `(scope as written, value)`.
+    values: Mutex<HashMap<(String, String), (String, Vec<u8>)>>,
 }
 
 impl FakeSecrets {
@@ -20,12 +24,22 @@ impl FakeSecrets {
 
     /// Seed `key`=`value` at `scope`.
     pub fn with_secret(self, scope: &SecretScope, key: &str, value: &[u8]) -> Self {
-        self.values
-            .lock()
-            .unwrap()
-            .insert((scope_key(scope), key.to_string()), value.to_vec());
+        self.write(scope, key.to_string(), value.to_vec());
         self
     }
+
+    fn write(&self, scope: &SecretScope, key: String, value: Vec<u8>) {
+        let mut values = self.values.lock().unwrap();
+        let slot = values
+            .entry((matched(scope), key))
+            .or_insert_with(|| (scope_key(scope), Vec::new()));
+        slot.1 = value;
+    }
+}
+
+/// The key a scope is matched by: its Project folded.
+fn matched(scope: &SecretScope) -> String {
+    scope_key(&scope.project_folded())
 }
 
 fn scope_key(scope: &SecretScope) -> String {
@@ -49,8 +63,8 @@ impl SecretProvider for FakeSecrets {
         self.values
             .lock()
             .unwrap()
-            .get(&(scope_key(scope), key.to_string()))
-            .map(|v| Secret {
+            .get(&(matched(scope), key.to_string()))
+            .map(|(_, v)| Secret {
                 key: key.to_string(),
                 value: v.clone(),
             })
@@ -58,15 +72,12 @@ impl SecretProvider for FakeSecrets {
     }
 
     async fn put(&self, scope: &SecretScope, secret: Secret) -> Result<(), SecretError> {
-        self.values
-            .lock()
-            .unwrap()
-            .insert((scope_key(scope), secret.key), secret.value);
+        self.write(scope, secret.key, secret.value);
         Ok(())
     }
 
     async fn list_scoped(&self, scope: &SecretScope) -> Result<Vec<String>, SecretError> {
-        let sk = scope_key(scope);
+        let sk = matched(scope);
         Ok(self
             .values
             .lock()
@@ -81,11 +92,17 @@ impl SecretProvider for FakeSecrets {
         self.values
             .lock()
             .unwrap()
-            .remove(&(scope_key(scope), key.to_string()));
+            .remove(&(matched(scope), key.to_string()));
         Ok(())
     }
 
     async fn scope_key_rows(&self, _org: &str) -> Result<Vec<(String, String)>, SecretError> {
-        Ok(self.values.lock().unwrap().keys().cloned().collect())
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|((_, key), (scope, _))| (scope.clone(), key.clone()))
+            .collect())
     }
 }

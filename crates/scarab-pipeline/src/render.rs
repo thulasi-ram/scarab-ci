@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::scope::{BoundValue, InputSources, OutputSource, Scope, ScopeInputs, Shape, Source};
+use crate::step::RegistryAuth;
 use crate::{cel, params, ParamSpec};
 
 /// The results of a launching Step's `needs`, by Step id, then result name.
@@ -393,26 +394,101 @@ pub fn render_inputs(
 
 /// Evaluate a guard (`when:`) of a library Step or gate at Run creation, in
 /// `scope` (ADR-0076): `inputs` are the scope's bound inputs, `matrix` its
-/// coordinate. No Step has run, so `outputs` is not readable, and an input
-/// bound to a caller's template that reads `outputs` is absent; the compiler
-/// refuses a guard that reads one.
+/// coordinate, and `event` the trigger's values, which a `when:` in the
+/// Pipeline file reads too. No Step has run, so `outputs` is not readable,
+/// and an input bound to a caller's template that reads `outputs` is absent;
+/// the compiler refuses a guard that reads one.
+///
+/// Only the inputs the guard reads are bound, through every caller: the
+/// guard's value depends on no other. An input it does not read may need a
+/// value only a launch has (`event.repo.clone_url`), and a value that does
+/// not render is the launch's to refuse, for the Step that reads it.
 pub(crate) fn guard_holds(
     expr: &str,
     scope: &Scope,
     params: &BTreeMap<String, Value>,
+    event: &Map<String, Value>,
 ) -> Result<bool, crate::PipelineError> {
-    let bound = bind(
+    let bound = bind_inputs(
         Some(scope),
         &BTreeMap::new(),
         params,
-        &Map::new(),
+        event,
         None,
         Mode::Guard,
+        inputs_read([expr]).as_ref(),
     )
     .map_err(crate::PipelineError::Cel)?;
     let mut ctx = bound.ctx;
     ctx.remove("outputs");
     cel::eval_bool(expr, &Value::Object(ctx))
+}
+
+/// The input names `exprs` read; `None` when one reads `inputs` whole, with
+/// a computed key, or does not parse, so every input may be read.
+fn inputs_read<'a>(exprs: impl IntoIterator<Item = &'a str>) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for expr in exprs {
+        let reads = cel::reads(expr).ok()?;
+        for read in reads.iter().filter(|r| r.var == "inputs") {
+            names.insert(read.first.clone()?);
+        }
+    }
+    Some(names)
+}
+
+/// The CEL expressions of `template`'s `${{ … }}`s.
+fn template_exprs(template: &str) -> Vec<&str> {
+    let (found, _) = cel::scan_interpolations(template);
+    found
+        .iter()
+        .map(|i| template[i.inner.clone()].trim())
+        .collect()
+}
+
+/// Decide, at Run creation, each library Step whose `registry_auth` is
+/// `${{ inputs.<name> }}` ([`RegistryAuth::Input`]): the input's value in the
+/// Step's own scope, bound by the renderer the launch uses, with the Run's
+/// launch parameters `params`. Each such Step then holds
+/// [`RegistryAuth::Fixed`], which the Run stores and every later check reads.
+///
+/// A value that is not known when the Run is created counts as `true`: an
+/// input bound, through any number of callers, to a template that reads
+/// `outputs` or `event`, or one that does not render. `event` counts as not
+/// known even though the trigger is: the launch renders the Step's `push`
+/// from the Run's checked facts, and a `false` decided from other values
+/// could leave a Step that pushes without the credential. The Step then
+/// asks for the credential, as it did before the input form existed.
+/// Returns the ids of the Steps decided `false`.
+pub fn decide_registry_auth(
+    ir: &mut crate::PipelineIr,
+    params: &BTreeMap<String, Value>,
+) -> Vec<String> {
+    let mut off = Vec::new();
+    for step in &mut ir.steps {
+        if !matches!(step.registry_auth, RegistryAuth::Input(_)) {
+            continue;
+        }
+        let value = match (step.registry_auth.input_name(), step.scope.as_ref()) {
+            (Some(name), Some(scope)) => bind(
+                Some(scope),
+                &BTreeMap::new(),
+                params,
+                &Map::new(),
+                None,
+                Mode::Decide,
+            )
+            .ok()
+            .and_then(|bound| bound.inputs.get(&name).and_then(Value::as_bool)),
+            _ => None,
+        };
+        let asks = value.unwrap_or(true);
+        if !asks {
+            off.push(step.id.clone());
+        }
+        step.registry_auth = RegistryAuth::Fixed(asks);
+    }
+    off
 }
 
 /// How [`bind`] treats a value that is not known.
@@ -426,6 +502,20 @@ enum Mode {
     /// Run creation, for a preview: as for a guard, and a caller's template
     /// that does not render (the launch will refuse it) is left unknown.
     Preview,
+    /// Run creation, deciding a value the launch does not render again
+    /// ([`decide_registry_auth`]): as for a preview, and `event` has no
+    /// value, so a caller's template that reads it is left unknown. The
+    /// launch renders `event` from the Run's checked facts, which Run
+    /// creation does not have yet; a value decided from anything else could
+    /// differ from what the Step is given.
+    Decide,
+}
+
+impl Mode {
+    /// Whether a caller's template that does not render is left unknown.
+    fn leaves_unknown(self) -> bool {
+        matches!(self, Mode::Preview | Mode::Decide)
+    }
 }
 
 /// Which names of a scope have a value.
@@ -435,6 +525,8 @@ struct Known {
     inputs: Option<BTreeSet<String>>,
     /// Whether `outputs` and `run` have their values (only at launch).
     outputs: bool,
+    /// Whether `event` has its values (not when deciding at Run creation).
+    event: bool,
 }
 
 impl Known {
@@ -445,7 +537,8 @@ impl Known {
             return false;
         };
         reads.iter().all(|r| match r.var.as_str() {
-            "matrix" | "event" => true,
+            "matrix" => true,
+            "event" => self.event,
             "outputs" | "run" => self.outputs,
             "inputs" => match (&self.inputs, &r.first) {
                 (None, _) => true,
@@ -487,6 +580,20 @@ fn bind(
     launched: Option<(&Results, &StepStatuses)>,
     mode: Mode,
 ) -> Result<Bound, String> {
+    bind_inputs(scope, matrix_values, params, event, launched, mode, None)
+}
+
+/// [`bind`], binding only the inputs named in `wanted` (`None`: every one),
+/// and in each caller only the inputs their templates read.
+fn bind_inputs(
+    scope: Option<&Scope>,
+    matrix_values: &BTreeMap<String, String>,
+    params: &BTreeMap<String, Value>,
+    event: &Map<String, Value>,
+    launched: Option<(&Results, &StepStatuses)>,
+    mode: Mode,
+    wanted: Option<&BTreeSet<String>>,
+) -> Result<Bound, String> {
     let results = launched.map(|(r, _)| r);
     let coordinate = |m: &BTreeMap<String, String>| {
         Value::Object(
@@ -524,6 +631,7 @@ fn bind(
             known: Known {
                 inputs: None,
                 outputs: results.is_some(),
+                event: mode != Mode::Decide,
             },
             inputs: params.clone(),
         });
@@ -532,27 +640,50 @@ fn bind(
     let (inputs, known_inputs) = match &scope.inputs {
         ScopeInputs::Run => (params.clone(), None),
         ScopeInputs::Bound(bindings) => {
-            let any_template = bindings
-                .values()
-                .any(|b| matches!(b.value, BoundValue::Template(_)));
-            let caller = if !any_template {
+            let bindings: Vec<_> = bindings
+                .iter()
+                .filter(|(name, _)| wanted.is_none_or(|w| w.contains(*name)))
+                .collect();
+            let templates: Vec<&str> = bindings
+                .iter()
+                .filter_map(|(_, b)| match &b.value {
+                    BoundValue::Template(t) => Some(t.as_str()),
+                    BoundValue::Literal(_) => None,
+                })
+                .collect();
+            // The caller's inputs these templates read, when only some are
+            // wanted here.
+            let caller_wanted =
+                wanted.and_then(|_| inputs_read(templates.iter().flat_map(|t| template_exprs(t))));
+            let caller_wanted = caller_wanted.as_ref();
+            let caller = if templates.is_empty() {
                 None
-            } else if mode == Mode::Preview {
+            } else if mode.leaves_unknown() {
                 // A preview renders what it can and leaves the rest.
                 scope.caller.as_deref().and_then(|c| {
-                    bind(Some(c), &BTreeMap::new(), params, event, launched, mode).ok()
+                    bind_inputs(
+                        Some(c),
+                        &BTreeMap::new(),
+                        params,
+                        event,
+                        launched,
+                        mode,
+                        caller_wanted,
+                    )
+                    .ok()
                 })
             } else {
                 let caller = scope.caller.as_deref().ok_or_else(|| {
                     "a caller's `with:` value has no caller scope to render in".to_string()
                 })?;
-                Some(bind(
+                Some(bind_inputs(
                     Some(caller),
                     &BTreeMap::new(),
                     params,
                     event,
                     launched,
                     mode,
+                    caller_wanted,
                 )?)
             };
             let mut values = BTreeMap::new();
@@ -586,7 +717,7 @@ fn bind(
                         values.insert(name.clone(), v);
                     }
                     // What the launch will refuse, a preview leaves unknown.
-                    Err(_) if mode == Mode::Preview => {}
+                    Err(_) if mode.leaves_unknown() => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -664,6 +795,7 @@ fn bind(
         known: Known {
             inputs: known_inputs,
             outputs: results.is_some(),
+            event: mode != Mode::Decide,
         },
         inputs,
     })

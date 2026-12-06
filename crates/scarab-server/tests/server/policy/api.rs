@@ -1347,8 +1347,55 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
     }
 
     // A name the registry holds, and the push profile on a `registry_auth`
-    // Step, are admitted.
-    let yaml = "on: { push: {} }\nsteps:\n  - { id: b, image: busybox, placement_profiles: [big] }\n  - { id: p, image: busybox, registry_auth: true, placement_profiles: [ecr-push] }\n";
+    // Step, are admitted. The `registry_auth` Step comes from a library the
+    // org trusts with the registry credential: a Pipeline-file one is
+    // refused (flow audit R2).
+    use scarab_policy::library::{
+        content_hash, trust_key, LibraryStore, LibraryVersion, NewInstallation, Replaces,
+        TrustGrant, TrustedSource,
+    };
+    const LIB: &str = "kind: library\nsteps:\n  - { id: p, image: busybox, registry_auth: true }\n";
+    const SOURCE: &str = "github.com/acme/libs//push.yaml@1111111111111111111111111111111111111111";
+    let libs = scarab_testkit::InMemoryLibraries::new();
+    libs.put_version(&LibraryVersion {
+        org: "acme".into(),
+        content_hash: content_hash(LIB),
+        content: LIB.into(),
+        source: SOURCE.into(),
+        name: "acme::push".into(),
+        fetched_by: "amy".into(),
+        fetched_at: 1,
+        requested_ref: None,
+        resolved_commit: String::new(),
+    })
+    .await
+    .unwrap();
+    libs.install(
+        &NewInstallation {
+            org: "acme".into(),
+            name: "acme::push".into(),
+            content_hash: content_hash(LIB),
+            installed_by: "amy".into(),
+            installed_at: 1,
+            step_up_ref: None,
+            requested_ref: None,
+            resolved_commit: String::new(),
+        },
+        &Replaces::Nothing,
+    )
+    .await
+    .unwrap();
+    libs.trust_source(&TrustedSource {
+        org: "acme".into(),
+        source: trust_key(SOURCE).into(),
+        grant: TrustGrant::RegistryCredential,
+        trusted_by: "amy".into(),
+        trusted_at: 2,
+        step_up_ref: Some("su-1".into()),
+    })
+    .await
+    .unwrap();
+    let yaml = "on: { push: {} }\nsteps:\n  - { id: b, image: busybox, placement_profiles: [big] }\n  - { id: p, invoke: lib:acme::push, placement_profiles: [ecr-push] }\n";
     let forge = FakeForge::new()
         .with_file(".scarab/ci.yaml", yaml)
         .with_commit("refs/heads/main", SHA);
@@ -1356,12 +1403,51 @@ async fn run_creation_and_the_policy_test_refuse_a_placement_profile_the_registr
         &forge,
         h.db.as_ref(),
         &FakeClock::new(1_000),
-        ports,
+        ports.with_libraries(&libs),
         &push(),
     )
     .await
     .expect("admitted");
-    assert_eq!(created.runs.len(), 1);
+    assert_eq!(created.runs.len(), 1, "{:?}", created.refused);
+}
+
+// The policy test decides a library Step's `registry_auth: ${{ inputs.push }}`
+// as Run creation does (owner decision 2026-12-06). With `push: false` the
+// Step asks for no credential: neither its `file:` library (the repository's
+// own Step) nor the push profile it names refuses the Run, and the answer is
+// allow. With `push: true` it asks, and the answer is the deny Run creation
+// gives a repository's own `registry_auth` Step.
+#[tokio::test]
+async fn the_policy_test_decides_registry_auth_from_a_library_input() {
+    let h = harness_with(|st| {
+        st.with_policies(Arc::new(InMemoryPolicies::new()))
+            .with_placement(placement())
+    });
+    let (s, _) = admin(&h).await;
+    const LIB: &str = "kind: library\ninterface:\n  inputs:\n    - { name: push, type: boolean, required: false, default: false }\nsteps:\n  - { id: p, image: busybox, registry_auth: \"${{ inputs.push }}\" }\n";
+    for push in [false, true] {
+        let yaml = format!(
+            "on: {{ push: {{}} }}\nsteps:\n  - {{ id: x, invoke: file:.scarab/lib/push.yaml, placement_profiles: [ecr-push], with: {{ push: {push} }} }}\n"
+        );
+        let trigger = json!({ "kind": "push", "ref": "refs/heads/main", "sha": SHA });
+        let mut body = form(&yaml, trigger);
+        body["pipeline"]["libs"] = json!({ ".scarab/lib/push.yaml": LIB });
+        let (st, b) = h
+            .cookie("POST", "/v1/orgs/acme/policy-test", Some(body), &s)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        if push {
+            assert_eq!(b["decision"]["outcome"]["kind"], "deny", "{b}");
+            let refusal = b["refusal"].as_str().expect("a refusal");
+            assert!(
+                refusal.contains("step `x/p` asks for `registry_auth`"),
+                "{refusal}"
+            );
+        } else {
+            assert_eq!(b["decision"]["outcome"]["kind"], "allow", "{b}");
+            assert!(b.get("refusal").is_none(), "{b}");
+        }
+    }
 }
 
 // RT-R2-T4: the operator's `author_overlay` lists reach Run creation

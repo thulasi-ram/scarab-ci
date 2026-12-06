@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use scarab_plugin::{
-    BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, LinkSlot,
-    LinkSlotChange, ManifestDiff, PluginCapability, PluginConnection, PluginInstallation,
+    BrokerJournalPhase, BrokerJournalRecord, ConnectionSlot, InstallationState, ItemChange,
+    LinkSlot, LinkSlotChange, ManifestDiff, PluginCapability, PluginConnection, PluginInstallation,
     PluginManifest, PluginStorage, RequestRule, RuntimeStatus, SetDiff,
     PLUGIN_STORAGE_OWNER_ANNOTATION,
 };
@@ -494,9 +494,10 @@ pub struct FetchPluginUpgradeRequest {
     /// no branch resolution: the admin names the commit.
     #[serde(default)]
     pub commit: Option<String>,
-    /// A ForgeConnection id to read it through. Omitted with `source`: read
-    /// anonymously. Omitted with `commit`: the connection the recorded source
-    /// was read through.
+    /// A ForgeConnection id to read it through. Omitted with `commit`, or
+    /// with a `source` in the repository the recorded source is in: the
+    /// connection the recorded source was read through. Omitted with a
+    /// `source` in another repository: read anonymously.
     #[serde(default)]
     pub connection: Option<String>,
     /// The image the upgrade would run, `<repository>@sha256:<64 hex>`. When
@@ -552,8 +553,7 @@ pub struct ManifestDiffDto {
     /// UI contributions by point (`step_panel`), each compared whole; one
     /// whose page or height changed is both removed and added.
     pub ui: ManifestDiffGroupDto,
-    /// Link slot names. An added slot asks for a step-up: the first base
-    /// URL set on a slot that was never set needs no passkey. A removed
+    /// Link slot names. An added slot asks for a step-up. A removed
     /// slot's binding is deleted when the upgrade applies, and its last base
     /// URL is kept.
     pub links: ManifestDiffGroupDto,
@@ -561,6 +561,49 @@ pub struct ManifestDiffDto {
     /// `prefill_from_connection` changed, as each manifest has them; their
     /// bindings are kept.
     pub links_changed: Vec<LinkSlotChangeDto>,
+    /// Endpoint operations only the new manifest has, each with its approval
+    /// line: match, what it may use, writes.
+    pub new_endpoint_operations: Vec<ManifestItemDto>,
+    /// Endpoint operations in both manifests whose definition changed, with
+    /// the approval line in each.
+    pub endpoint_operations_changed: Vec<ManifestItemChangeDto>,
+    /// Gates in both manifests whose definition changed, with the
+    /// description and interface in each.
+    pub gates_changed: Vec<ManifestItemChangeDto>,
+    /// UI contributions at a point both manifests use whose page, tier or
+    /// height changed, with each.
+    pub ui_changed: Vec<ManifestItemChangeDto>,
+}
+
+/// An item only the new manifest has.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ManifestItemDto {
+    pub name: String,
+    /// Its approval line.
+    pub line: String,
+}
+
+/// An item both manifests name whose definition changed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ManifestItemChangeDto {
+    pub name: String,
+    /// Its approval line in the installed manifest.
+    pub old: String,
+    /// Its approval line in the new manifest.
+    pub new: String,
+    /// What changed, short: `may now also: repo.dispatch, run.cancel`.
+    pub what: String,
+}
+
+impl From<&ItemChange> for ManifestItemChangeDto {
+    fn from(c: &ItemChange) -> Self {
+        Self {
+            name: c.name.clone(),
+            old: c.old.clone(),
+            new: c.new.clone(),
+            what: c.what.clone(),
+        }
+    }
 }
 
 /// A link slot both manifests declare, whose description or
@@ -605,6 +648,21 @@ impl From<&ManifestDiff> for ManifestDiffDto {
             ui: (&d.ui).into(),
             links: (&d.links).into(),
             links_changed: d.links_changed.iter().map(Into::into).collect(),
+            new_endpoint_operations: d
+                .new_endpoint_operations
+                .iter()
+                .map(|a| ManifestItemDto {
+                    name: a.name.clone(),
+                    line: a.line.clone(),
+                })
+                .collect(),
+            endpoint_operations_changed: d
+                .endpoint_operations_changed
+                .iter()
+                .map(Into::into)
+                .collect(),
+            gates_changed: d.gates_changed.iter().map(Into::into).collect(),
+            ui_changed: d.ui_changed.iter().map(Into::into).collect(),
         }
     }
 }
@@ -628,9 +686,12 @@ pub struct FetchedPluginUpgradeDto {
     pub diff: ManifestDiffDto,
     /// Why `…/upgrade` asks for a step-up, each as a sentence: what the new
     /// manifest asks for that the installed one did not, and a new image
-    /// (any digest other than the installed one is new code). Judged with
-    /// the request's `image`, or the installed image when it has none.
-    /// Empty = a narrowing on the same image, which needs none.
+    /// (any digest other than the installed one is new code); else a source
+    /// in another repository or file, or another connection, than the
+    /// recorded one (another commit of the recorded file is not). Judged
+    /// with the request's `image`, or the installed image when it has none.
+    /// Empty = the same or a narrower manifest on the same image, read from
+    /// the recorded file and connection, which needs none.
     pub step_up_reasons: Vec<String>,
     /// Whether `…/upgrade` asks for a step-up: exactly when there is a
     /// reason. Decided again by the server at the upgrade.

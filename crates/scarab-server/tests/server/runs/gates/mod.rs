@@ -1,3 +1,4 @@
+mod contract;
 mod lists;
 mod reject;
 mod release;

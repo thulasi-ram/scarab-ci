@@ -14,6 +14,8 @@ serde_json = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+# A refused answer's body goes to the DEBUG log, never into the error.
+tracing = { workspace = true }
 
 # The LIVE verification tier (tests/live.rs, git-bug 3863d5e) — env-gated behind
 # SCARAB_TEST_FORGEJO=1, so none of this is on the default test path.

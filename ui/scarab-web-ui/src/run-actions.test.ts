@@ -1,0 +1,178 @@
+// The Run page's actions show the server's words when it refuses one, and a
+// dispatch that never reached the server says so. Each call goes through the
+// real API client; only `fetch` is replaced (flow audit B3, B7, B8, C7).
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The client keeps the `fetch` and `Request` it finds when it is created, so
+// they are replaced before it loads. Node's `Request` refuses a path alone.
+const net = vi.hoisted(() => {
+  const state = {
+    seen: [] as { method: string; url: string; body: string; contentType: string | null }[],
+    answer: (_r: Request): Promise<Response> | Response => new Response(null, { status: 500 }),
+  };
+  (globalThis as { document?: unknown }).document = { cookie: "" };
+  const Base = globalThis.Request;
+  globalThis.Request = class extends Base {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      super(typeof input === "string" && input.startsWith("/") ? `http://scarab.test${input}` : input, init);
+    }
+  } as typeof Request;
+  globalThis.fetch = (async (input: Request) => {
+    state.seen.push({
+      method: input.method,
+      url: new URL(input.url).pathname,
+      body: await input.clone().text(),
+      contentType: input.headers.get("content-type"),
+    });
+    return state.answer(input);
+  }) as typeof fetch;
+  return state;
+});
+
+import { approveGate, cancelRun, dispatchRun, getRun, listRefs, rejectGate, relaunchParams, rerunStep, retryStep } from "./api/client";
+import contract from "./fixtures/run-action-requests.json";
+
+const text = (status: number, body: string) => () => new Response(body, { status });
+
+beforeEach(() => {
+  net.seen.length = 0;
+});
+
+describe("a refused run action shows the server's text", () => {
+  it("rerun", async () => {
+    net.answer = text(409, "the run is still running; cancel it or wait");
+    await expect(rerunStep("r1", "build")).rejects.toThrow("the run is still running; cancel it or wait");
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/rerun", body: "", contentType: null }]);
+  });
+
+  it("retry", async () => {
+    net.answer = text(409, "the services of `build` were torn down; rerun it to start them again");
+    await expect(retryStep("r1", "build")).rejects.toThrow(
+      "the services of `build` were torn down; rerun it to start them again",
+    );
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/steps/build/retry", body: "", contentType: null }]);
+  });
+
+  it("cancel", async () => {
+    net.answer = text(409, "run already finished");
+    await expect(cancelRun("r1")).rejects.toThrow("run already finished");
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/cancel", body: "", contentType: null }]);
+  });
+
+  it("approve, where the approval was recorded but the gate holds", async () => {
+    net.answer = text(403, "approval recorded, but the gate does not release: policy `cab` denies");
+    await expect(approveGate("r1", "approve-prod")).rejects.toThrow(
+      "approval recorded, but the gate does not release: policy `cab` denies",
+    );
+    expect(net.seen).toEqual([{ method: "POST", url: "/v1/runs/r1/gates/approve-prod/approve", body: "", contentType: null }]);
+  });
+
+  it("reject", async () => {
+    net.answer = text(409, "the gate is not pending");
+    await expect(rejectGate("r1", "approve-prod", "no")).rejects.toThrow("the gate is not pending");
+  });
+
+  it("says what failed, with the status, when the server gives no text", async () => {
+    net.answer = text(502, "");
+    await expect(rerunStep("r1", "build")).rejects.toThrow("Could not rerun build (502).");
+    await expect(retryStep("r1", "build")).rejects.toThrow("Could not retry build (502).");
+    await expect(cancelRun("r1")).rejects.toThrow("Could not cancel the run (502).");
+    await expect(approveGate("r1", "g")).rejects.toThrow("Could not approve g (502).");
+  });
+});
+
+describe("a dispatch that does not reach the server", () => {
+  it("says the run may have started, and where to look", async () => {
+    net.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    const res = await dispatchRun("acme", "web", {
+      ref: "refs/heads/main",
+      sha: "1234567890abcdef1234567890abcdef12345678",
+      pipeline: "deploy",
+      params: {},
+      kind: "manual",
+    });
+    expect(res).toEqual({
+      ok: false,
+      status: 0,
+      unreached: true,
+      message:
+        "Could not reach the server (Failed to fetch), so the run may or may not have started. " +
+        "Check the repository's runs before you run it again.",
+    });
+  });
+});
+
+describe("a dispatch refused with no text", () => {
+  const body = {
+    ref: "refs/heads/main",
+    sha: "1234567890abcdef1234567890abcdef12345678",
+    pipeline: "deploy",
+    params: {},
+    kind: "manual" as const,
+  };
+
+  const empty = (status: number) => () =>
+    new Response(null, { status, headers: { "content-length": "0" } });
+
+  it("says what failed, with the status", async () => {
+    net.answer = empty(403);
+    const res = await dispatchRun("acme", "web", body);
+    expect(res).toEqual({ ok: false, status: 403, message: "Could not start the run (403)." });
+  });
+
+  // A gateway in front of the server answers 502 or 504 with no body, and it
+  // may have passed the request on before it failed.
+  it("from a gateway, says the run may have started", async () => {
+    net.answer = empty(502);
+    const res = await dispatchRun("acme", "web", body);
+    expect(res).toEqual({
+      ok: false,
+      status: 502,
+      unreached: true,
+      message:
+        "Could not start the run (502), and the answer does not say whether it started. " +
+        "Check the repository's runs before you run it again.",
+    });
+  });
+});
+
+// "New run with these inputs" fills the form from the run the page read,
+// each number with the text the server wrote.
+describe("a run's params for a new run", () => {
+  it("keep each number's text from the answer", async () => {
+    net.answer = text(200, '{"id":"r1","status":"succeeded","steps":[],"params":{"build_id":9007199254740993,"ratio":1.0}}');
+    const run = await getRun("r1");
+    expect(relaunchParams(run)).toEqual({ build_id: "9007199254740993", ratio: "1.0" });
+  });
+});
+
+describe("the branch and tag list", () => {
+  it("fails with the server's text, so a caller can say it could not check", async () => {
+    net.answer = text(400, "no forge configured");
+    await expect(listRefs("acme", "web")).rejects.toThrow("no forge configured");
+  });
+});
+
+// The server suite sends these same requests, with the same content type
+// (rerun/actions_contract.rs).
+describe("the requests Retry, Rerun and Cancel send", () => {
+  const send: Record<string, (run: string) => Promise<unknown>> = {
+    retry: (run) => retryStep(run, "work"),
+    rerun: (run) => rerunStep(run, "work"),
+    cancel: (run) => cancelRun(run),
+  };
+  for (const c of contract.cases) {
+    it(`${c.name} is the request the server is tested with`, async () => {
+      net.answer = () => new Response("{}", { status: 202 });
+      await send[c.name]!("r-contract");
+      expect(net.seen).toEqual([
+        {
+          method: c.method,
+          url: c.path.replace("{run}", "r-contract"),
+          body: c.body === null ? "" : JSON.stringify(c.body),
+          contentType: c.content_type,
+        },
+      ]);
+    });
+  }
+});

@@ -2749,6 +2749,8 @@ dependencies = [
  "scarab-plugin",
  "scarab-policy",
  "scarab-project",
+ "scarab-secrets",
+ "scarab-secrets-postgres",
  "scarab-storage",
  "scarab-storage-s3",
  "scarab-testkit",
@@ -2825,6 +2827,7 @@ dependencies = [
  "scarab-pipeline",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2851,6 +2854,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2941,6 +2945,7 @@ dependencies = [
  "cel",
  "chrono",
  "regex",
+ "scarab-forge",
  "scarab-pipeline",
  "scarab-project",
  "serde",
@@ -2965,6 +2970,7 @@ name = "scarab-secrets"
 version = "0.13.2"
 dependencies = [
  "async-trait",
+ "scarab-forge",
  "serde",
  "serde_json",
  "thiserror",

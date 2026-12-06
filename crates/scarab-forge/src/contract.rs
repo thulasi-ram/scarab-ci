@@ -84,9 +84,16 @@ pub async fn assert_contract(port: &dyn ForgePort, fx: &ContractFixture) {
 
     // Capability: register a webhook (real on Forgejo; a no-op adapter
     // must still ACCEPT it).
-    port.register_webhook(&fx.repo, "https://scarab.example/webhooks/x")
-        .await
-        .expect("register_webhook accepted");
+    port.register_webhook(
+        &fx.repo,
+        &crate::HookRegistration {
+            callback_url: "https://scarab.example/webhooks/x".into(),
+            secret: Some("contract-secret".into()),
+            replaces: Vec::new(),
+        },
+    )
+    .await
+    .expect("register_webhook accepted");
 
     // Capability: list the repo's branches/tags for the ref picker.
     let refs = port

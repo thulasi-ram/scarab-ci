@@ -231,12 +231,13 @@ source the trust its steps need:
    Confirm with your passkey.
 3. Trust its source for the build sandbox
    ([below](#trusting-a-library-for-the-build-sandbox)). Without that, a Run that invokes it is
-   refused with the reason.
+   refused with the reason. That is all a build with `push: false` needs.
 4. To push, trust its source with the registry credential
-   ([below](#trusting-a-library-with-the-registry-credential)), so its push step receives the
-   `REGISTRY_AUTH` secret. Without that the push runs anonymously and fails at a registry that
-   needs a login. To push to the forge's own registry (GHCR, the Forgejo package registry) with
-   no `REGISTRY_AUTH` secret, also trust its source with forge credentials
+   ([below](#trusting-a-library-with-the-registry-credential)) and set a `REGISTRY_AUTH` secret,
+   which the push step receives. Without the trust the push step gets no credential, the Run page
+   says so, and the push fails at a registry that needs a login. To push to the forge's own
+   registry (GHCR, the Forgejo package registry) with no `REGISTRY_AUTH` secret, also trust its
+   source with forge credentials
    ([below](#trusting-a-library-with-forge-credentials)). The build steps never receive a
    credential, so they pull only public base images, unless a placement profile logs their Pods
    in to ECR ([Private base images in ECR](/scarab-ci/usage/pushing-to-ecr/#private-base-images-in-ecr)).
@@ -407,10 +408,22 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
-A step that may not have the credential is not refused: it runs without one, and a push fails at
-the registry. Each launch checks the trust again. A fork pull request never receives a registry
-credential. Settings › Libraries shows this trust on the library's page under **Registry
-credential**.
+A library step may take `registry_auth` from one of its `boolean` inputs, written exactly as
+`registry_auth: ${{ inputs.push }}`. Scarab decides the value when the Run is created, as it decides
+the library's `when:`s, and the Run keeps it. When it is `false` the step does not ask for the
+credential: it needs no trust, the Run page shows no notice, and a placement profile marked
+`registry_auth_only` that the step names is left out. A value not known when the Run is created
+(the caller's template reads `event` or `outputs`) counts as `true`. Scarab refuses any other
+expression, an input that is not a `boolean`, and this form in a step written in the Pipeline file.
+
+Scarab refuses a Run with a step written in the Pipeline file, or reached through `invoke: file:`,
+that sets `registry_auth: true`: it would never receive the credential. A step from an installed
+library that may not have the credential is not refused: it runs without one, the Run page says
+why, and a push from it fails at the registry. The build library's push step asks for the
+credential only with `push: true`, so a build with `push: false` needs no registry trust. Each launch checks the trust again: after an admin removes it, a
+retry or rerun runs without the credential. A fork pull request's push step gets no registry
+credential and pushes nothing. Settings › Libraries shows this trust on the library's page under
+**Registry credential**.
 
 ## A matrix from an input
 

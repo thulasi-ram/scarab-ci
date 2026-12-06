@@ -123,6 +123,10 @@ pub enum DispatchError {
     /// amendment of 2026-11-12).
     #[error("{}", Refusal::Sandbox(.0))]
     Sandbox(Vec<String>),
+    /// The repository's own Step asks for the registry credential (flow
+    /// audit R2).
+    #[error("{}", Refusal::RegistryCredential(.0))]
+    RegistryCredential(Vec<String>),
     /// Steps use the Environment's authority with no `manual` gate upstream,
     /// and the Environment refuses such a Run (ADR-0078 §3).
     #[error("{}", .0.join("; "))]
@@ -156,6 +160,7 @@ impl From<DispatchError> for ApiError {
             | DispatchError::LibraryYanked(_)
             | DispatchError::ForgeToken(_)
             | DispatchError::Sandbox(_)
+            | DispatchError::RegistryCredential(_)
             | DispatchError::MissingApprovalGate(_)) => ApiError::Denied(refused.to_string()),
             other => ApiError::BadRequest(other.to_string()),
         }
@@ -643,6 +648,7 @@ pub async fn dispatch_run_via(
                 &ir,
                 kind.as_str(),
                 &ctx,
+                &resolved,
                 &event.changed_paths(),
             )
             .await;
@@ -684,6 +690,9 @@ pub async fn dispatch_run_via(
         AdmissionRefusal::EventField { messages } => DispatchError::EventField(messages),
         AdmissionRefusal::ForgeToken { messages } => DispatchError::ForgeToken(messages),
         AdmissionRefusal::Sandbox { messages } => DispatchError::Sandbox(messages),
+        AdmissionRefusal::RegistryCredential { messages } => {
+            DispatchError::RegistryCredential(messages)
+        }
         AdmissionRefusal::MissingApprovalGate { messages } => {
             DispatchError::MissingApprovalGate(messages)
         }

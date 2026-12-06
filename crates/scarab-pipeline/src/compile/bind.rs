@@ -682,10 +682,18 @@ pub(crate) fn library_step_scope(
 /// Step as text, so it is refused. An expression that mentions `inputs` and
 /// does not parse is refused too, since what it reads cannot be checked.
 pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
-    /// The fields that render (or, for `when`, are evaluated), and what the
-    /// compiler writes.
-    const RENDERED: [&str; 8] = [
-        "image", "command", "env", "with", "when", "scope", "guards", "origin",
+    /// The fields that render (or, for `when` and `registry_auth`, are
+    /// decided at Run creation), and what the compiler writes.
+    const RENDERED: [&str; 9] = [
+        "image",
+        "command",
+        "env",
+        "with",
+        "when",
+        "registry_auth",
+        "scope",
+        "guards",
+        "origin",
     ];
     fn walk(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
         match value {
@@ -704,7 +712,7 @@ pub(crate) fn uninterpolated_input_reads(step: &StepSpec) -> Vec<String> {
                         Ok(_) => out.push(format!(
                             "`{path}` reads `inputs`, but `{top}` is not interpolated when the \
                              Step launches; a library can read its inputs only in image, \
-                             command, env, when and a nested invoke's with:"
+                             command, env, when, registry_auth and a nested invoke's with:"
                         )),
                         Err(e) => out.push(format!(
                             "`{path}` mentions `inputs` and does not parse, so its reads cannot \

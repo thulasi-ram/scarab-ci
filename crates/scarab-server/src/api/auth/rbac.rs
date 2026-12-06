@@ -9,14 +9,16 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::{note_org, resolve_typed_subject};
 use crate::base::people;
 use crate::state::AppState;
 
 /// `PUT /v1/orgs/{org}/bindings` body — a native grant. `project` absent =
-/// org-scoped (inherits down to every project of the org).
+/// org-scoped (inherits down to every project of the org). A key it does
+/// not name is 400: a misspelt `project` must not grant org-wide.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BindingRequest {
     /// The person: a handle (`github:alice`) or a Principal id (ADR-0080).
     pub subject: String,
@@ -26,7 +28,9 @@ pub struct BindingRequest {
     pub project: Option<String>,
 }
 
+/// `DELETE /v1/orgs/{org}/bindings` query; a key it does not name is 400.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct BindingQuery {
     subject: String,
     #[serde(default)]
@@ -60,8 +64,10 @@ pub struct BindingDto {
 }
 
 /// `POST /v1/repos/{org}/{repo}/bindings/import` body: the forge users whose
-/// repo permissions to import as seed bindings.
+/// repo permissions to import as seed bindings. A key it does not name is
+/// 400: a misspelt `subjects` must not re-sync everyone.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ImportBindingsRequest {
     /// Forge logins to import, as a filter over the collaborator list. Empty
     /// or absent = everyone, which is a re-sync (ADR-0069 §5).
@@ -188,7 +194,7 @@ pub(crate) async fn put_binding(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(org): Path<String>,
-    Json(req): Json<BindingRequest>,
+    StrictJson(req): StrictJson<BindingRequest>,
 ) -> Result<StatusCode, ApiError> {
     let org_scope = scarab_identity::Scope::Org(org.clone());
     authorize_scoped(&st, &headers, Action::Administer, Some(&org_scope)).await?;
@@ -331,7 +337,7 @@ pub(crate) async fn import_bindings(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
-    Json(req): Json<ImportBindingsRequest>,
+    StrictJson(req): StrictJson<ImportBindingsRequest>,
 ) -> Result<Json<Vec<BindingDto>>, ApiError> {
     let scope = scarab_identity::Scope::Project {
         org: org.clone(),

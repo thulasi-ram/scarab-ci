@@ -82,6 +82,39 @@ pub struct ManifestDiff {
     /// Link slots in both manifests whose description or
     /// `prefill_from_connection` changed: kept, with their binding.
     pub links_changed: Vec<LinkSlotChange>,
+    /// Endpoint operations only the new manifest has, each with its approval
+    /// line (match, `may`, writes).
+    pub new_endpoint_operations: Vec<ItemAdded>,
+    /// Endpoint operations in both manifests whose definition changed, each
+    /// as its approval line (match, `may`, writes) before and after.
+    pub endpoint_operations_changed: Vec<ItemChange>,
+    /// Gates in both manifests whose definition changed, before and after.
+    pub gates_changed: Vec<ItemChange>,
+    /// UI contributions at a point both manifests use whose entry, tier or
+    /// height changed, before and after.
+    pub ui_changed: Vec<ItemChange>,
+}
+
+/// An item only the new manifest has: its approval line, and what it lets
+/// the plugin do, short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemAdded {
+    pub name: String,
+    pub line: String,
+    /// As the step-up reason says it: `may: repo.dispatch, run.read`.
+    pub what: String,
+}
+
+/// An item both manifests name whose definition changed: its approval line
+/// in the installed manifest and in the new one, and what changed, short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemChange {
+    pub name: String,
+    pub old: String,
+    pub new: String,
+    /// What changed, as the step-up reason says it: `may now also:
+    /// repo.dispatch, run.cancel`.
+    pub what: String,
 }
 
 /// A link slot both manifests declare, as the installed manifest and the
@@ -166,6 +199,50 @@ impl ManifestDiff {
             xs.into_iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()
         };
         let ui = SetDiff::of(&old.ui, &new.ui);
+        let old_operations = old.endpoint_operations();
+        let new_endpoint_operations = new
+            .endpoint_operations()
+            .into_iter()
+            .filter(|(name, _)| !old_operations.iter().any(|(n, _)| n == name))
+            .map(|(name, op)| ItemAdded {
+                line: op.describe(),
+                what: may_and_writes(op),
+                name,
+            })
+            .collect();
+        let endpoint_operations_changed = new
+            .endpoint_operations()
+            .into_iter()
+            .filter_map(|(name, now)| {
+                let (_, was) = old_operations.iter().find(|(n, _)| *n == name)?;
+                endpoint_operation_change(&name, was, now)
+            })
+            .collect();
+        let gates_changed = new
+            .gates
+            .iter()
+            .filter_map(|(name, now)| {
+                let was = old.gates.get(name).filter(|was| *was != now)?;
+                Some(gate_change(name, was, now))
+            })
+            .collect();
+        let ui_changed = new
+            .ui
+            .iter()
+            .filter_map(|now| {
+                let was = old
+                    .ui
+                    .iter()
+                    .find(|was| was.point == now.point)
+                    .filter(|was| *was != now)?;
+                Some(ItemChange {
+                    name: now.point.as_str().to_string(),
+                    old: was.describe(),
+                    new: now.describe(),
+                    what: format!("{} → {}", ui_line(was), ui_line(now)),
+                })
+            })
+            .collect();
         let points = |xs: Vec<crate::PluginUiContribution>| {
             xs.into_iter()
                 .map(|c| c.point.as_str().to_string())
@@ -206,6 +283,10 @@ impl ManifestDiff {
                     })
                 })
                 .collect(),
+            new_endpoint_operations,
+            endpoint_operations_changed,
+            gates_changed,
+            ui_changed,
         }
     }
 
@@ -225,29 +306,44 @@ impl ManifestDiff {
         for r in &self.read_rules.added {
             out.push(format!("adds read rule `{r}`"));
         }
+        // A changed item says what it is now, before and after, so the
+        // passkey prompt names what the admin confirms.
+        let changed = |changes: &[ItemChange], name: &str| {
+            changes
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.what.clone())
+        };
         for g in &self.gates.added {
-            if self.gates.removed.contains(g) {
-                out.push(format!("changes gate `{g}`"));
-            } else {
-                out.push(format!("adds gate `{g}`"));
+            match changed(&self.gates_changed, g) {
+                Some(what) => out.push(format!("changes gate `{g}`: {what}")),
+                None => out.push(format!("adds gate `{g}`")),
             }
         }
         // An endpoint operation is one approval: a new one, or any change to
         // one, is asked about again (ADR-0086 §1).
         for name in &self.endpoint_operations.added {
-            if self.endpoint_operations.removed.contains(name) {
-                out.push(format!("changes endpoint operation `{name}`"));
-            } else {
-                out.push(format!("adds endpoint operation `{name}`"));
+            match changed(&self.endpoint_operations_changed, name) {
+                Some(what) => out.push(format!("endpoint operation `{name}` {what}")),
+                None => match self
+                    .new_endpoint_operations
+                    .iter()
+                    .find(|a| a.name == *name)
+                {
+                    Some(added) => out.push(format!(
+                        "adds endpoint operation `{name}`, which {}",
+                        added.what
+                    )),
+                    None => out.push(format!("adds endpoint operation `{name}`")),
+                },
             }
         }
         // A page at a new place, or another page at one, is shown to every
         // viewer of a Run: asked about again.
         for point in &self.ui.added {
-            if self.ui.removed.contains(point) {
-                out.push(format!("changes UI at `{point}`"));
-            } else {
-                out.push(format!("adds UI at `{point}`"));
+            match changed(&self.ui_changed, point) {
+                Some(what) => out.push(format!("changes UI at `{point}`: {what}")),
+                None => out.push(format!("adds UI at `{point}`")),
             }
         }
         // A new link slot's first base URL is set with no passkey, so the
@@ -270,6 +366,146 @@ impl ManifestDiff {
     pub fn widens(&self) -> bool {
         !self.widenings().is_empty()
     }
+}
+
+/// What an endpoint operation lets a request do: `may: repo.dispatch,
+/// run.read; writes 1`, `may use nothing`.
+fn may_and_writes(op: &crate::PluginEndpointOperation) -> String {
+    let mut may = op.may.clone();
+    may.sort();
+    let mut line = if may.is_empty() {
+        "may use nothing".to_string()
+    } else {
+        format!("may: {}", may.join(", "))
+    };
+    if op.writes > 0 {
+        line.push_str(&format!("; writes {}", op.writes));
+    }
+    line
+}
+
+/// An endpoint operation both manifests have, when its definition changed:
+/// what it may now use that it could not, what it no longer may, its
+/// writes and its match, each only when it changed.
+fn endpoint_operation_change(
+    name: &str,
+    was: &crate::PluginEndpointOperation,
+    now: &crate::PluginEndpointOperation,
+) -> Option<ItemChange> {
+    if canonical_endpoint_operation(was) == canonical_endpoint_operation(now) {
+        return None;
+    }
+    let sorted = |xs: &[String]| {
+        let mut xs = xs.to_vec();
+        xs.sort();
+        xs.dedup();
+        xs
+    };
+    let (was_may, now_may) = (sorted(&was.may), sorted(&now.may));
+    let also: Vec<&str> = now_may
+        .iter()
+        .filter(|m| !was_may.contains(m))
+        .map(String::as_str)
+        .collect();
+    let dropped: Vec<&str> = was_may
+        .iter()
+        .filter(|m| !now_may.contains(m))
+        .map(String::as_str)
+        .collect();
+    let mut parts = Vec::new();
+    if !also.is_empty() {
+        parts.push(format!("may now also: {}", also.join(", ")));
+    }
+    if !dropped.is_empty() {
+        parts.push(format!("may no longer: {}", dropped.join(", ")));
+    }
+    if was.writes != now.writes {
+        parts.push(format!("writes {} instead of {}", now.writes, was.writes));
+    }
+    let (was_match, now_match) = (was.request_rule.describe(), now.request_rule.describe());
+    if was_match != now_match {
+        parts.push(format!("matches {now_match} instead of {was_match}"));
+    }
+    if parts.is_empty() {
+        // A change none of the lines above shows, such as one `may`
+        // listed twice: still a change, asked about again.
+        parts.push("changes its definition".to_string());
+    }
+    Some(ItemChange {
+        name: name.to_string(),
+        old: was.describe(),
+        new: now.describe(),
+        what: parts.join("; "),
+    })
+}
+
+/// A gate's interface as one line: `inputs app (string), wait (number,
+/// optional); outputs synced (boolean)`.
+fn gate_line(g: &crate::GateDefinition) -> String {
+    let wire = |t: &scarab_pipeline::ParamType| {
+        serde_json::to_value(t)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    };
+    let list = |xs: Vec<String>| {
+        if xs.is_empty() {
+            "none".to_string()
+        } else {
+            xs.join(", ")
+        }
+    };
+    let inputs = g
+        .interface
+        .inputs
+        .iter()
+        .map(|p| {
+            let optional = if p.required { "" } else { ", optional" };
+            format!("{} ({}{optional})", p.name, wire(&p.r#type))
+        })
+        .collect();
+    let outputs = g
+        .interface
+        .outputs
+        .iter()
+        .map(|o| format!("{} ({})", o.name, wire(&o.r#type)))
+        .collect();
+    format!("inputs {}; outputs {}", list(inputs), list(outputs))
+}
+
+/// A gate both manifests have whose definition changed.
+fn gate_change(name: &str, was: &crate::GateDefinition, now: &crate::GateDefinition) -> ItemChange {
+    let describe = |g: &crate::GateDefinition| {
+        if g.description.is_empty() {
+            gate_line(g)
+        } else {
+            format!("{}: {}", g.description, gate_line(g))
+        }
+    };
+    let mut parts = Vec::new();
+    let (was_line, now_line) = (gate_line(was), gate_line(now));
+    if was_line != now_line {
+        parts.push(format!("{was_line} → {now_line}"));
+    }
+    if was.description != now.description {
+        parts.push("its description".to_string());
+    }
+    if parts.is_empty() {
+        // Another default, choice or check on an input: the line above
+        // does not show it.
+        parts.push("its inputs' defaults or checks".to_string());
+    }
+    ItemChange {
+        name: name.to_string(),
+        old: describe(was),
+        new: describe(now),
+        what: parts.join("; "),
+    }
+}
+
+/// A UI contribution's page, tier and height: `step.html (framed, 300 px)`.
+fn ui_line(c: &crate::PluginUiContribution) -> String {
+    format!("{} ({}, {} px)", c.entry, c.tier.as_str(), c.height)
 }
 
 /// A manifest's link slot names, in name order.
@@ -410,7 +646,7 @@ mod tests {
             ),
             (
                 Box::new(|m| m.gates.get_mut("wait-live").unwrap().description = "x".into()),
-                "changes gate `wait-live`",
+                "changes gate `wait-live`: its description",
             ),
             (
                 Box::new(|m| m.image = None),
@@ -511,7 +747,19 @@ mod tests {
         let d = ManifestDiff::between(&old, &taller);
         assert_eq!(
             d.widenings(),
-            vec!["changes UI at `step_panel`".to_string()]
+            vec![
+                "changes UI at `step_panel`: step.html (framed, 300 px) → step.html (framed, 400 px)"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            d.ui_changed,
+            vec![ItemChange {
+                name: "step_panel".into(),
+                old: "step_panel: step.html (framed, 300 px)".into(),
+                new: "step_panel: step.html (framed, 400 px)".into(),
+                what: "step.html (framed, 300 px) → step.html (framed, 400 px)".into(),
+            }]
         );
 
         let mut none = old.clone();
@@ -558,9 +806,15 @@ mod tests {
         );
         assert!(!d.widens(), "{:?}", d.widenings());
 
-        for new in [
-            with_endpoint(&["run.read", "repo.dispatch", "step.rerun"], 1),
-            with_endpoint(&["run.read", "repo.dispatch"], 2),
+        for (new, says) in [
+            (
+                with_endpoint(&["run.read", "repo.dispatch", "step.rerun"], 1),
+                "endpoint operation `mcp/trigger_run` may now also: step.rerun",
+            ),
+            (
+                with_endpoint(&["run.read", "repo.dispatch"], 2),
+                "endpoint operation `mcp/trigger_run` writes 2 instead of 1",
+            ),
         ] {
             let d = ManifestDiff::between(&old, &new);
             assert_eq!(
@@ -571,16 +825,24 @@ mod tests {
                 d.endpoint_operations.removed,
                 vec!["mcp/trigger_run".to_string()]
             );
-            assert_eq!(
-                d.widenings(),
-                vec!["changes endpoint operation `mcp/trigger_run`".to_string()]
-            );
+            assert_eq!(d.widenings(), vec![says.to_string()]);
         }
 
         let d = ManifestDiff::between(&manifest(), &old);
-        assert!(d
-            .widenings()
-            .contains(&"adds endpoint operation `mcp/trigger_run`".to_string()));
+        assert!(
+            d.widenings().contains(
+                &"adds endpoint operation `mcp/trigger_run`, which may: repo.dispatch, run.read; \
+                  writes 1"
+                    .to_string()
+            ),
+            "{:?}",
+            d.widenings()
+        );
+        assert_eq!(d.new_endpoint_operations.len(), 1);
+        assert_eq!(
+            d.new_endpoint_operations[0].line,
+            "POST \"/method\"=\"tools/call\"; may repo.dispatch, run.read; writes 1"
+        );
     }
 
     /// [`with_endpoint`] with `trigger_run`'s JSON checks replaced by `json`.
@@ -601,13 +863,17 @@ mod tests {
     fn a_match_rule_change_is_a_change_and_a_removal_is_narrower() {
         let two_checks = with_checks(serde_json::json!({ "/a": "b", "/c": "d" }));
         let one_check = with_checks(serde_json::json!({ "/a": "b /c=d" }));
-        for (old, new) in [(&two_checks, &one_check), (&one_check, &two_checks)] {
-            let d = ManifestDiff::between(old, new);
-            assert_eq!(
-                d.widenings(),
-                vec!["changes endpoint operation `mcp/trigger_run`".to_string()]
-            );
-        }
+        let d = ManifestDiff::between(&two_checks, &one_check);
+        assert_eq!(
+            d.widenings(),
+            vec![
+                "endpoint operation `mcp/trigger_run` matches POST \"/a\"=\"b /c=d\" instead of \
+                 POST \"/a\"=\"b\" \"/c\"=\"d\""
+                    .to_string()
+            ]
+        );
+        let d = ManifestDiff::between(&one_check, &two_checks);
+        assert_eq!(d.widenings().len(), 1, "{:?}", d.widenings());
 
         let mut no_endpoint = with_endpoint(&["run.read"], 0);
         no_endpoint.extensions.clear();
@@ -617,5 +883,69 @@ mod tests {
             vec!["mcp/trigger_run".to_string()]
         );
         assert!(!d.widens(), "{:?}", d.widenings());
+    }
+    /// The audit's case (B13): a new version gives `mcp/tools_call` two more
+    /// operations. The diff carries the old and new approval lines, and the
+    /// step-up reason names what it may now also use, so the passkey prompt
+    /// shows the new `may` list, not only the operation's name.
+    #[test]
+    fn a_changed_endpoint_operation_says_what_it_may_now_also_use() {
+        let old = with_endpoint(&["run.read"], 0);
+        let new = with_endpoint(&["run.read", "repo.dispatch", "run.cancel"], 0);
+        let d = ManifestDiff::between(&old, &new);
+        assert_eq!(
+            d.widenings(),
+            vec![
+                "endpoint operation `mcp/trigger_run` may now also: repo.dispatch, run.cancel"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            d.endpoint_operations_changed,
+            vec![ItemChange {
+                name: "mcp/trigger_run".into(),
+                old: "POST \"/method\"=\"tools/call\"; may run.read".into(),
+                new: "POST \"/method\"=\"tools/call\"; may repo.dispatch, run.cancel, run.read"
+                    .into(),
+                what: "may now also: repo.dispatch, run.cancel".into(),
+            }]
+        );
+
+        // Narrowed and widened at once: both are said.
+        let swapped = with_endpoint(&["repo.dispatch"], 0);
+        let d = ManifestDiff::between(&old, &swapped);
+        assert_eq!(
+            d.widenings(),
+            vec![
+                "endpoint operation `mcp/trigger_run` may now also: repo.dispatch; may no \
+                 longer: run.read"
+                    .to_string()
+            ]
+        );
+    }
+
+    /// A gate whose inputs changed says its interface before and after.
+    #[test]
+    fn a_changed_gate_says_its_interface_before_and_after() {
+        let mut new = manifest();
+        new.gates.get_mut("wait-live").unwrap().interface =
+            serde_json::from_value(serde_json::json!({ "inputs": [
+                { "name": "app", "type": "string" },
+                { "name": "namespace", "type": "string" }
+            ] }))
+            .unwrap();
+        let d = ManifestDiff::between(&manifest(), &new);
+        assert_eq!(
+            d.widenings(),
+            vec![
+                "changes gate `wait-live`: inputs app (string); outputs none → inputs app \
+                 (string), namespace (string); outputs none"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            d.gates_changed[0].old,
+            "Pass when live.: inputs app (string); outputs none"
+        );
     }
 }

@@ -41,6 +41,7 @@ import {
   approveGate,
   rejectGate,
   isTerminal,
+  relaunchParams,
   runParams,
   listArtifacts,
   artifactUrl,
@@ -81,11 +82,14 @@ import {
   stepGateEnvironment,
   stepGateKind,
   gateBlockers,
+  gateNoteFor,
+  gateNoteOn,
   gateStatus,
   gateWaitHint,
   isApprovable,
   isRejectable,
   rejectReasonError,
+  type GateNote,
 } from "../gates";
 import { isWidened, rerunLabel, rerunTitle, retentionNote, widenedNote } from "../snapshot-retention";
 import { planDivergence, type ConfirmKind } from "../rerun-confirm";
@@ -120,6 +124,7 @@ import RunFacts from "../components/RunFacts";
 import { pipelineShortName } from "../schedules";
 import StatusBadge from "../components/StatusBadge";
 import RunPolicies, { useRunPolicyDecisions } from "../components/RunPolicies";
+import { RunWithheldNotices } from "../components/Withheld";
 import { GateKindChip } from "../components/GateInbox";
 import Icon from "../components/Icon";
 import { HomeCrumb, RepoCrumb } from "../components/PageCrumbs";
@@ -145,7 +150,7 @@ import RunActivity from "../components/RunActivity";
 import RunManifest from "../components/RunManifest";
 import RunInputs from "../components/RunInputs";
 import RunPipelineDialog from "../components/RunPipelineDialog";
-import { formRefOfRun, type FormRef } from "../dispatch-request";
+import { relaunchAt, type FormRef } from "../dispatch-request";
 
 const POLL_MS = 1200;
 
@@ -191,7 +196,8 @@ export default function RunDetail() {
   const [events, setEvents] = createSignal<RunEvent[]>([]);
   const [live, setLive] = createSignal(true);
   const [sel, setSel] = createSignal<string | null>(null);
-  const [gateNotes, setGateNotes] = createSignal<Record<string, string>>({});
+  // Each gate's last approve/reject note, kept with its wait (gateNoteFor).
+  const [gateNotes, setGateNotes] = createSignal<Record<string, GateNote>>({});
   // Reject: the gate whose in-page reason form is open, its draft reason, and
   // the gate a reject is in flight for. Confirmation is the form itself (a
   // required reason and an explicit second click), never a browser
@@ -583,9 +589,9 @@ export default function RunDetail() {
 
   // Gates a person can act on now: open, and nothing before them unfinished.
   const readyGates = (steps: StepStatus[]): string[] => {
-    const status = (sid: string) => steps.find((s) => s.id === sid)?.status;
+    const need = (sid: string) => steps.find((s) => s.id === sid);
     return actionableGates(steps)
-      .filter((g) => gateBlockers(g, status).length === 0)
+      .filter((g) => gateBlockers(g, need).length === 0)
       .map((g) => g.id);
   };
 
@@ -888,9 +894,12 @@ export default function RunDetail() {
   const pendingGateIds = () => actionableGateIds(run()?.steps ?? []);
   const gateStep = (gid: string) => pendingGates().find((s) => s.id === gid);
 
-  const statusOf = (step: string) => (run()?.steps ?? []).find((s) => s.id === step)?.status;
+  const needOf = (step: string) => (run()?.steps ?? []).find((s) => s.id === step);
 
-  const blockersOf = (g: StepStatus) => gateBlockers(g, statusOf);
+  const blockersOf = (g: StepStatus) => gateBlockers(g, needOf);
+
+  const noteGate = (step: string, text: string) =>
+    setGateNotes({ ...gateNotes(), [step]: gateNoteOn(gateStep(step) ?? {}, text) });
 
   function onApprove(step: string) {
     void gateActs.run(step, async () => {
@@ -898,15 +907,12 @@ export default function RunDetail() {
         const res = await approveGate(id(), step);
         // `released: false` is normal: the approval counted, and either more
         // approvals are needed or the wait timer still runs.
-        setGateNotes({
-          ...gateNotes(),
-          [step]: approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()),
-        });
+        noteGate(step, approvalNote(res, (ms) => new Date(ms).toLocaleTimeString()));
         setLive(true);
         await refresh();
         if (!poll && live()) poll = setInterval(() => void refresh(), POLL_MS);
       } catch (e) {
-        setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "approve failed" });
+        noteGate(step, e instanceof Error ? e.message : "approve failed");
       }
     });
   }
@@ -920,7 +926,7 @@ export default function RunDetail() {
     const reason = rejectReason();
     const invalid = rejectReasonError(reason);
     if (invalid) {
-      setGateNotes({ ...gateNotes(), [step]: invalid });
+      noteGate(step, invalid);
       return;
     }
     void gateActs.run(step, async () => {
@@ -928,10 +934,10 @@ export default function RunDetail() {
         await rejectGate(id(), step, reason.trim());
       } catch (e) {
         // The server's own words; the reason form stays open to fix and retry.
-        setGateNotes({ ...gateNotes(), [step]: e instanceof Error ? e.message : "reject failed" });
+        noteGate(step, e instanceof Error ? e.message : "reject failed");
         return;
       }
-      setGateNotes({ ...gateNotes(), [step]: "rejected" });
+      noteGate(step, "rejected");
       // The form closes once the run is read again, so its button shows the
       // request running until then. The gate is rejected whether or not that
       // read works: a failed read leaves the note, and the poll reads again.
@@ -987,6 +993,8 @@ export default function RunDetail() {
     branch?: string;
     ref?: string;
     sha?: string;
+    /** The tag a tag push or a release recorded. */
+    tag?: string;
     owner?: string;
     name?: string;
     /** PR number, when the trigger was a pull request. */
@@ -1004,6 +1012,7 @@ export default function RunDetail() {
           branch: t.branch,
           ref: t.ref,
           sha: t.sha,
+          tag: t.tag,
           owner: t.repo?.owner,
           name: t.repo?.name,
           pr: t.pr ?? t.pr_number ?? t.number ?? undefined,
@@ -1027,8 +1036,10 @@ export default function RunDetail() {
   // "New run with these inputs": the run form for this run's pipeline at the
   // latest commit on this run's branch (the run's own commit when it names no
   // branch; the default branch when the run's branch has since been deleted),
-  // filled in with this run's inputs. Without a pipeline name or a commit (an
-  // inline run), the launcher page instead.
+  // filled in with this run's inputs; a tag push's or a release's run, at its
+  // tag. Without a pipeline name (an inline run), or with nothing recorded to
+  // start from (a comment's run), the launcher page instead, saying the inputs
+  // were not carried over.
   const [relaunch, setRelaunch] = createSignal<{
     pipeline: string;
     gitRef: string;
@@ -1040,20 +1051,14 @@ export default function RunDetail() {
   const newRunWithInputs = () => {
     const r = run();
     const t = triggerInfo();
-    if (r?.pipeline && t?.sha) {
-      const branch = headBranch(t);
-      const at = formRefOfRun(t);
-      setRelaunch({
-        pipeline: r.pipeline,
-        gitRef: branch ?? t.sha,
-        refName: branch,
-        at,
-        branchMayBeGone: at.kind === "branch",
-        params: runParams(r),
-      });
-    } else {
-      nav(`/${org()}/${repo()}/run`);
+    const start = t ? relaunchAt(t) : null;
+    if (r?.pipeline && start) {
+      setRelaunch({ pipeline: r.pipeline, ...start, params: relaunchParams(r) });
+      return;
     }
+    // The launcher says why the inputs did not come along.
+    const dropped = !!r?.pipeline && Object.keys(runParams(r)).length > 0;
+    nav(`/${org()}/${repo()}/run`, dropped ? { state: { inputsNotCarried: true } } : undefined);
   };
 
   // Every attempt's version and try number, so an artifact names the try that
@@ -1346,8 +1351,8 @@ export default function RunDetail() {
                                   </span>
                                 )}
                               </Show>
-                              <span class="gate-hint" title={gateWaitHint(g(), statusOf)}>
-                                {gateWaitHint(g(), statusOf)}
+                              <span class="gate-hint" title={gateWaitHint(g(), needOf)}>
+                                {gateWaitHint(g(), needOf)}
                               </span>
                               <Show when={approvalReleaseIn(g(), nowTick())}>
                                 {(left) => (
@@ -1378,7 +1383,7 @@ export default function RunDetail() {
                                   </>
                                 )}
                               </Show>
-                              <Show when={gateNotes()[g().id]}>
+                              <Show when={gateNoteFor(g(), gateNotes()[g().id])}>
                                 {(note) => <span class="gate-note">{note()}</span>}
                               </Show>
                               <Show
@@ -1388,7 +1393,7 @@ export default function RunDetail() {
                                     <button
                                       class="btn btn-sm btn-ghost"
                                       onClick={() => openReject(g().id)}
-                                      disabled={gateActs.busy(g().id) || !isRejectable(g(), statusOf)}
+                                      disabled={gateActs.busy(g().id) || !isRejectable(g(), needOf)}
                                       title={
                                         blockersOf(g()).length > 0
                                           ? `blocked — ${blockersOf(g()).join(", ")} has not succeeded`
@@ -1465,19 +1470,9 @@ export default function RunDetail() {
                 <RunPolicies views={policyViews()} />
               </div>
             </Show>
-            {/* The Run is treated as code from a fork, and steps of it that
-                declare secrets get none: say so, and what to start instead. */}
-            <Show when={r().secrets_withheld}>
-              <p class="rp-notice rd-withheld" role="status">
-                <Icon icon="key-round" size={13} />
-                <span>
-                  Secrets withheld: this run is treated as code from a fork, so steps that declare
-                  secrets get none of them. A fork's pull request, or a run started at a commit rather
-                  than a branch or tag, is treated this way. To give a run its secrets, start it from a
-                  branch or tag of this repository.
-                </span>
-              </p>
-            </Show>
+            {/* What steps got less of than the pipeline declares: for fork
+                code, with what to start instead; then the rest. */}
+            <RunWithheldNotices run={r()} />
             {/* A version this Run uses was yanked: say what ran, what was
                 refused, and offer a new run, which compiles against the
                 installed version. */}

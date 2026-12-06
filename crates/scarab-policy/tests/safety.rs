@@ -112,7 +112,7 @@ fn chain_yaml(n: usize, gate_every: Option<usize>) -> String {
 fn a_run_over_the_step_cap_is_refused_before_its_steps_are_built() {
     let secrets: Vec<String> = (0..=MAX_SECRETS).map(|i| format!("S{i}")).collect();
     let mut yaml = format!(
-        "steps:\n  - {{ id: s0, image: busybox, secrets: [{}] }}\n",
+        "environment: prod\nsteps:\n  - {{ id: s0, image: busybox, secrets: [{}] }}\n",
         secrets.join(", ")
     );
     yaml.push_str(

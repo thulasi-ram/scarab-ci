@@ -4,28 +4,31 @@
 //!
 //! The forge is a stub over real HTTP (the one true external). As GitHub it
 //! serves the sign-in (`/token`, `/user`), mints installation tokens, and
-//! answers `GET /orgs/{org}/members/{login}` only to that org's own
-//! installation token. As Forgejo it serves `GET /api/v1/user/orgs` to the
+//! answers `GET /orgs/{org}/members/{login}` and the paged
+//! `GET /orgs/{org}/members` only to that org's own installation token. As
+//! Forgejo it serves `GET /api/v1/user/orgs` to the
 //! person's own token. A second stub, on another port, answers every
 //! membership check with 204: where a redirect to another host leads. The
 //! forge router is the production one in App mode; stores are the in-memory
 //! fakes.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::body::Body;
-use axum::extract::Path;
+use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use tower::ServiceExt;
 
+use scarab_engine::stores::LeaseStore;
 use scarab_forge::{ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{Binding, BindingOrigin, RbacStore, Role, Scope};
 use scarab_server::config::OAuthConfig;
 use scarab_server::forge_router::RegistryForge;
-use scarab_server::oauth::OAuthAuthenticator;
+use scarab_server::oauth::{OAuthAuthenticator, OrgMemberListing, ORG_LISTING_LEASE};
 use scarab_server::{router, AppState, LogService};
 use scarab_testkit::{
     FakeClock, FakeSecrets, InMemoryDb, InMemoryIdentities, InMemoryObjectStore, InMemoryRbac,
@@ -46,6 +49,20 @@ struct Forge {
     members: Arc<Mutex<HashMap<(String, String), StatusCode>>>,
     /// Forgejo's answer to `/api/v1/user/orgs`.
     user_orgs: Arc<Mutex<serde_json::Value>>,
+    /// Each org's installation; only its token is answered for the org.
+    installations: Arc<Mutex<HashMap<String, u64>>>,
+    /// GitHub's pages of `/orgs/{org}/members`: each a list of account ids,
+    /// or the status that page fails with. Unset: one empty page.
+    listings: Arc<Mutex<HashMap<String, Vec<Result<Vec<u64>, StatusCode>>>>>,
+    /// Installations that have not approved Members: read.
+    no_members_read: Arc<Mutex<Vec<u64>>>,
+    /// Each installation's account, `(id, login)`, as
+    /// `/app/installations/{id}` names it.
+    accounts: Arc<Mutex<HashMap<u64, (u64, String)>>>,
+    /// Calls to `/orgs/{org}/members/{login}`.
+    checks: Arc<AtomicUsize>,
+    /// Calls to `/orgs/{org}/members`.
+    lists: Arc<AtomicUsize>,
 }
 
 /// A host that says "member" (204) to every membership check, asked by
@@ -66,6 +83,11 @@ impl Forge {
         *self.user.lock().unwrap() = user;
     }
 
+    /// GitHub lists `org`'s members as these pages.
+    fn lists(&self, org: &str, pages: Vec<Result<Vec<u64>, StatusCode>>) {
+        self.listings.lock().unwrap().insert(org.into(), pages);
+    }
+
     fn says(&self, org: &str, login: &str, status: StatusCode) {
         self.members
             .lock()
@@ -82,8 +104,25 @@ async fn forge() -> Forge {
         user: Arc::new(Mutex::new(serde_json::Value::Null)),
         members: Arc::new(Mutex::new(HashMap::new())),
         user_orgs: Arc::new(Mutex::new(serde_json::json!([]))),
+        installations: Arc::new(Mutex::new(HashMap::from([
+            ("acme".to_string(), ACME.1),
+            ("globex".to_string(), GLOBEX.1),
+        ]))),
+        listings: Arc::new(Mutex::new(HashMap::new())),
+        no_members_read: Arc::new(Mutex::new(Vec::new())),
+        accounts: Arc::new(Mutex::new(HashMap::new())),
+        checks: Arc::new(AtomicUsize::new(0)),
+        lists: Arc::new(AtomicUsize::new(0)),
     };
     let (user, members, user_orgs) = (f.user.clone(), f.members.clone(), f.user_orgs.clone());
+    let installations = f.installations.clone();
+    let (installations2, listings, no_members_read) = (
+        f.installations.clone(),
+        f.listings.clone(),
+        f.no_members_read.clone(),
+    );
+    let accounts = f.accounts.clone();
+    let (checks, lists, base) = (f.checks.clone(), f.lists.clone(), f.base.clone());
     let app = axum::Router::new()
         .route(
             "/token",
@@ -108,17 +147,94 @@ async fn forge() -> Forge {
             }),
         )
         .route(
+            "/app/installations/{id}",
+            get(move |Path(id): Path<u64>| {
+                let no_members_read = no_members_read.clone();
+                let accounts = accounts.clone();
+                async move {
+                    let members = if no_members_read.lock().unwrap().contains(&id) {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!("read")
+                    };
+                    let account = accounts.lock().unwrap().get(&id).cloned().map(
+                        |(account, login)| {
+                            serde_json::json!({ "id": account, "login": login, "type": "Organization" })
+                        },
+                    );
+                    axum::Json(serde_json::json!({
+                        "id": id,
+                        "account": account,
+                        "permissions": { "members": members, "metadata": "read" },
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/orgs/{org}/members",
+            get(
+                move |Path(org): Path<String>,
+                      Query(q): Query<HashMap<String, String>>,
+                      headers: HeaderMap| {
+                    let (installations, listings) = (installations2.clone(), listings.clone());
+                    let (lists, base) = (lists.clone(), base.clone());
+                    async move {
+                        lists.fetch_add(1, Ordering::SeqCst);
+                        let Some(installation) = installations.lock().unwrap().get(&org).copied()
+                        else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        let bearer = format!("Bearer ghs_{installation}");
+                        if headers.get("authorization").and_then(|v| v.to_str().ok())
+                            != Some(bearer.as_str())
+                        {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let page: usize = q.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+                        let pages = listings
+                            .lock()
+                            .unwrap()
+                            .get(&org)
+                            .cloned()
+                            .unwrap_or_else(|| vec![Ok(vec![])]);
+                        let Some(this) = pages.get(page - 1).cloned() else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        let ids = match this {
+                            Ok(ids) => ids,
+                            Err(status) => return status.into_response(),
+                        };
+                        let body: Vec<_> = ids
+                            .iter()
+                            .map(|id| serde_json::json!({ "id": id, "login": format!("user{id}") }))
+                            .collect();
+                        let mut resp = axum::Json(body).into_response();
+                        if page < pages.len() {
+                            let next = format!(
+                                "<{base}/orgs/{org}/members?per_page=100&page={}>; rel=\"next\"",
+                                page + 1
+                            );
+                            resp.headers_mut().insert("link", next.parse().unwrap());
+                        }
+                        resp
+                    }
+                },
+            ),
+        )
+        .route(
             "/orgs/{org}/members/{login}",
             get(
                 move |Path((org, login)): Path<(String, String)>, headers: HeaderMap| {
                     let members = members.clone();
                     let elsewhere = elsewhere.clone();
+                    let installations = installations.clone();
+                    let checks = checks.clone();
                     async move {
+                        checks.fetch_add(1, Ordering::SeqCst);
                         // Only the org's own installation token is answered.
-                        let installation = match org.as_str() {
-                            "acme" => ACME.1,
-                            "globex" => GLOBEX.1,
-                            _ => return StatusCode::NOT_FOUND.into_response(),
+                        let Some(installation) = installations.lock().unwrap().get(&org).copied()
+                        else {
+                            return StatusCode::NOT_FOUND.into_response();
                         };
                         let bearer = format!("Bearer ghs_{installation}");
                         if headers.get("authorization").and_then(|v| v.to_str().ok())
@@ -199,6 +315,10 @@ fn github_connection(
     org: &str,
     (account_id, installation): (u64, u64),
 ) -> ForgeConnection {
+    f.accounts
+        .lock()
+        .unwrap()
+        .insert(installation, (account_id, org.to_string()));
     ForgeConnection {
         id: format!("github-install-{installation}"),
         kind: ForgeKind::GitHub,
@@ -232,16 +352,50 @@ async fn app_with(
     rbac: Arc<InMemoryRbac>,
     connections: Vec<ForgeConnection>,
 ) -> axum::Router {
+    served(f, rbac, connections).await.0
+}
+
+/// [`app_with`], and the background listing over the same stores as
+/// replica `owner`.
+async fn served(
+    f: &Forge,
+    rbac: Arc<InMemoryRbac>,
+    connections: Vec<ForgeConnection>,
+) -> (
+    axum::Router,
+    impl Fn(&str) -> OrgMemberListing,
+    Arc<InMemoryDb>,
+) {
+    served_as(f, rbac, connections, true, FakeSecrets::new()).await
+}
+
+/// [`served`], in App mode (`app`) or token mode, with the connections'
+/// credentials in `secrets`.
+async fn served_as(
+    f: &Forge,
+    rbac: Arc<InMemoryRbac>,
+    connections: Vec<ForgeConnection>,
+    app: bool,
+    secrets: FakeSecrets,
+) -> (
+    axum::Router,
+    impl Fn(&str) -> OrgMemberListing,
+    Arc<InMemoryDb>,
+) {
     let db = Arc::new(InMemoryDb::new());
     for c in &connections {
         db.put_connection(c).await.unwrap();
     }
-    let adapters = Arc::new(RegistryForge::new(
-        db.clone(),
-        Arc::new(FakeSecrets::new()),
-        Some("4323648".into()),
-        Some(app_pem()),
-    ));
+    let adapters = Arc::new(if app {
+        RegistryForge::new(
+            db.clone(),
+            Arc::new(secrets),
+            Some("4323648".into()),
+            Some(app_pem()),
+        )
+    } else {
+        RegistryForge::new(db.clone(), Arc::new(secrets), None, None)
+    });
     let identities = Arc::new(InMemoryIdentities::new());
     let login = Arc::new(
         OAuthAuthenticator::new(OAuthConfig {
@@ -259,21 +413,35 @@ async fn app_with(
             forge_url: Some(f.base.clone()),
         })
         .with_identities(identities.clone())
-        .with_forge_org_memberships(db.clone(), adapters),
+        .with_forge_org_memberships(db.clone(), adapters.clone()),
     );
+    let listing = {
+        let (db, identities, base) = (db.clone(), identities.clone(), f.base.clone());
+        move |owner: &str| {
+            OrgMemberListing::new(
+                db.clone(),
+                adapters.clone(),
+                identities.clone(),
+                db.clone(),
+                vec![("default".to_string(), base.clone())],
+                owner.to_string(),
+            )
+        }
+    };
     let logs = Arc::new(LogService::new(
         Arc::new(InMemoryObjectStore::new()),
         db.clone(),
     ));
-    router(
+    let app = router(
         AppState::new(db.clone(), Arc::new(FakeClock::new(1_000)), logs)
             .with_public_url("https://scarab.example.com")
             .with_auth(login.clone(), Arc::new(InMemorySessions::new()))
             .with_oauth_login(login)
             .with_rbac(rbac)
             .with_identities(identities)
-            .with_forge_connections(db),
-    )
+            .with_forge_connections(db.clone()),
+    );
+    (app, listing, db)
 }
 
 /// acme and globex as GitHub App installations.
@@ -603,4 +771,373 @@ async fn seen_at_is_listed_and_kept_when_the_forge_does_not_answer() {
     .unwrap();
     let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
     assert_eq!(seen_at(&list, &dan), serde_json::Value::Null);
+}
+
+/// `n` GitHub org connections on the stub forge: acme, globex, then
+/// `org3`, `org4`, ... each with its own installation.
+fn github_orgs(f: &Forge, n: usize) -> Vec<ForgeConnection> {
+    let mut out = vec![
+        github_connection(f, "acme", ACME),
+        github_connection(f, "globex", GLOBEX),
+    ];
+    for i in 3..=n {
+        let org = format!("org{i}");
+        let installation = 70 + i as u64;
+        f.installations
+            .lock()
+            .unwrap()
+            .insert(org.clone(), installation);
+        out.push(github_connection(f, &org, (500 + i as u64, installation)));
+    }
+    out.truncate(n);
+    out
+}
+
+/// Six GitHub orgs on one host (git-bug 14e1dd0): the background listing
+/// replaces acme's rows from GitHub's two pages. Ada, listed, keeps her row
+/// with the listing's time; Bob, recorded at his sign-in and no longer
+/// listed, is dropped without signing in again; a listed account nobody
+/// signed in as adds nothing.
+#[tokio::test]
+async fn a_listing_replaces_the_orgs_rows_and_drops_a_leaver() {
+    let f = forge().await;
+    let (app, listing, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 6)).await;
+    let boss = boss(&f, &app).await;
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.says("acme", "bob", StatusCode::NO_CONTENT);
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (_, ada) = sign_in(&app).await;
+    f.signs_in(serde_json::json!({ "id": 12, "login": "bob" }));
+    let (_, bob) = sign_in(&app).await;
+    let mut both = member_ids(&app, &boss, "acme").await;
+    both.sort();
+    let mut want = vec![ada.clone(), bob];
+    want.sort();
+    assert_eq!(both, want);
+
+    f.lists("acme", vec![Ok(vec![11, 500]), Ok(vec![77])]);
+    // After the sign-ins, which stamp the wall clock.
+    let later = wall_ms() + 60_000;
+    let pass = listing("replica-a").pass(|| later).await;
+    assert!(pass.led);
+    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    let rows = list.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["id"], ada.as_str());
+    assert_eq!(rows[0]["seen_at"], later);
+
+    // A listing stamped before her sign-in does not move her time back
+    // (review F6).
+    let pass = listing("replica-a").pass(|| 5_000).await;
+    assert_eq!((pass.listed, pass.failed), (6, 0), "{pass:?}");
+    let list = get_json(&app, &boss, "/v1/orgs/acme/members").await;
+    assert_eq!(list.as_array().unwrap()[0]["seen_at"], later, "{list}");
+}
+
+/// Milliseconds since the epoch, as a sign-in stamps them.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// A listing that fails on its second page, or from an installation that
+/// has not approved Members: read, keeps that org's rows as they were;
+/// the other orgs are still listed in the same pass.
+#[tokio::test]
+async fn a_failed_listing_keeps_the_orgs_rows() {
+    let f = forge().await;
+    let (app, listing, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 6)).await;
+    let boss = boss(&f, &app).await;
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.says("globex", "ada", StatusCode::NO_CONTENT);
+    f.says("org3", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (_, ada) = sign_in(&app).await;
+
+    f.lists(
+        "acme",
+        vec![Ok(vec![]), Err(StatusCode::INTERNAL_SERVER_ERROR)],
+    );
+    f.no_members_read.lock().unwrap().push(GLOBEX.1);
+    let pass = listing("replica-a").pass(|| 5_000).await;
+    assert_eq!((pass.listed, pass.failed), (4, 2), "{pass:?}");
+
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada.clone()]);
+    assert_eq!(member_ids(&app, &boss, "globex").await, vec![ada]);
+    // org3 listed fully, without Ada.
+    assert!(member_ids(&app, &boss, "org3").await.is_empty());
+}
+
+/// Five GitHub orgs on the host: no background listing, and each sign-in
+/// asks GitHub about every org, so a 404 drops the row at once.
+#[tokio::test]
+async fn up_to_five_orgs_are_checked_at_each_sign_in() {
+    let f = forge().await;
+    let (app, listing, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 5)).await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let (_, id) = sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id]);
+
+    let before = f.checks.load(Ordering::SeqCst);
+    f.says("acme", "ada", StatusCode::NOT_FOUND);
+    f.signs_in(ada);
+    sign_in(&app).await;
+    assert_eq!(f.checks.load(Ordering::SeqCst) - before, 5);
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+
+    let pass = listing("replica-a").pass(|| 5_000).await;
+    assert_eq!((pass.listed, pass.failed), (0, 0));
+    assert_eq!(f.lists.load(Ordering::SeqCst), 0);
+}
+
+/// Six GitHub orgs on the host: a person with no row for any of them is
+/// asked about at sign-in, so a new member is listed at once. Once they
+/// have a row, a sign-in asks GitHub nothing and keeps their rows; the
+/// listing is what drops them.
+#[tokio::test]
+async fn more_than_five_orgs_are_asked_at_sign_in_only_on_a_cache_miss() {
+    let f = forge().await;
+    let (app, _, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 6)).await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let before = f.checks.load(Ordering::SeqCst);
+    let (_, id) = sign_in(&app).await;
+    assert_eq!(
+        f.checks.load(Ordering::SeqCst) - before,
+        6,
+        "a cache miss asks"
+    );
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id.clone()]);
+
+    f.says("acme", "ada", StatusCode::NOT_FOUND);
+    f.says("globex", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada);
+    let before = f.checks.load(Ordering::SeqCst);
+    sign_in(&app).await;
+    assert_eq!(
+        f.checks.load(Ordering::SeqCst),
+        before,
+        "a listed person is not asked"
+    );
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id]);
+    assert!(member_ids(&app, &boss, "globex").await.is_empty());
+}
+
+/// Another replica holds the listing lease: this one lists nothing and
+/// leaves every row alone.
+#[tokio::test]
+async fn a_replica_without_the_lease_lists_nothing() {
+    let f = forge().await;
+    let (app, listing, db) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 6)).await;
+    let boss = boss(&f, &app).await;
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (_, ada) = sign_in(&app).await;
+
+    db.lease(ORG_LISTING_LEASE, "replica-b", 60_000)
+        .await
+        .unwrap();
+    let pass = listing("replica-a").pass(|| 5_000).await;
+    assert!(!pass.led);
+    assert_eq!(f.lists.load(Ordering::SeqCst), 0);
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada]);
+
+    // The holder lists (acme lists nobody) and drops her.
+    let pass = listing("replica-b").pass(|| 5_000).await;
+    assert!(pass.led);
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+}
+
+/// The listing reads the installation's account before it lists (review
+/// RT-L1). acme was renamed `acme-inc` and someone else took the name
+/// `acme`: the connection still says `acme`, and the installation, still
+/// account 500, is listed under its login now, so the other `acme`'s
+/// members never replace Ada's row. globex's installation names another
+/// account than the connection's: its listing fails and its rows stay.
+#[tokio::test]
+async fn a_listing_lists_the_installations_own_account_and_no_other() {
+    let f = forge().await;
+    let (app, listing, _) = served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, 6)).await;
+    let boss = boss(&f, &app).await;
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.says("globex", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+    let (_, ada) = sign_in(&app).await;
+
+    f.accounts
+        .lock()
+        .unwrap()
+        .insert(ACME.1, (ACME.0, "acme-inc".into()));
+    f.installations
+        .lock()
+        .unwrap()
+        .insert("acme-inc".into(), ACME.1);
+    f.lists("acme-inc", vec![Ok(vec![11])]);
+    f.lists("acme", vec![Ok(vec![99])]);
+    f.accounts
+        .lock()
+        .unwrap()
+        .insert(GLOBEX.1, (999, "globex".into()));
+    f.lists("globex", vec![Ok(vec![])]);
+
+    let pass = listing("replica-a").pass(|| wall_ms() + 60_000).await;
+    assert_eq!((pass.listed, pass.failed), (5, 1), "{pass:?}");
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada.clone()]);
+    assert_eq!(member_ids(&app, &boss, "globex").await, vec![ada]);
+}
+
+/// Six GitHub orgs in token mode (git-bug 14e1dd0 review): the listing
+/// cannot list any of them, so it skips them, and a sign-in asks about
+/// every org even for a person who already has a row. Before, the sign-in
+/// asked nothing once she had a row and the listing never ran, so someone
+/// who left an org kept its row.
+#[tokio::test]
+async fn orgs_the_listing_cannot_serve_are_asked_at_every_sign_in() {
+    let f = forge().await;
+    let scope = scarab_secrets::SecretScope::Org {
+        org: scarab_server::FORGE_CREDENTIALS_ORG.into(),
+    };
+    let mut secrets = FakeSecrets::new();
+    let mut connections = Vec::new();
+    for mut c in github_orgs(&f, 6) {
+        let org = c.org.clone().unwrap();
+        let installation = c.installation_id.unwrap();
+        c.credential_ref = format!("token-{org}");
+        secrets = secrets.with_secret(
+            &scope,
+            &c.credential_ref,
+            format!("ghs_{installation}").as_bytes(),
+        );
+        connections.push(c);
+    }
+    let (app, listing, _) = served_as(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        connections,
+        false,
+        secrets,
+    )
+    .await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let (_, id) = sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id]);
+
+    let pass = listing("replica-a").pass(|| wall_ms()).await;
+    assert_eq!(
+        (pass.listed, pass.failed, pass.skipped),
+        (0, 0, 6),
+        "{pass:?}"
+    );
+    assert_eq!(f.lists.load(Ordering::SeqCst), 0);
+
+    // Ada leaves acme; her next sign-in asks and drops the row.
+    f.says("acme", "ada", StatusCode::NOT_FOUND);
+    f.signs_in(ada);
+    let before = f.checks.load(Ordering::SeqCst);
+    sign_in(&app).await;
+    assert_eq!(f.checks.load(Ordering::SeqCst) - before, 6);
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+}
+
+/// `org`'s connection replaced by a GitHub App connection with no
+/// installation recorded (a legacy row assigned to the org): neither the
+/// listing nor a sign-in can ask GitHub about its members.
+async fn unpin(db: &InMemoryDb, f: &Forge, org: &str, (account_id, installation): (u64, u64)) {
+    db.delete_connection(&format!("github-install-{installation}"))
+        .await
+        .unwrap();
+    db.put_connection(&ForgeConnection {
+        id: format!("github-legacy-{org}"),
+        installation_id: None,
+        ..github_connection(f, org, (account_id, installation))
+    })
+    .await
+    .unwrap();
+}
+
+/// acme's App connection has no installation recorded (git-bug 14e1dd0):
+/// its members cannot be checked, so the org fails closed. Ada's earlier
+/// acme row goes at her next sign-in; globex, which has an installation,
+/// is checked as before and keeps her.
+#[tokio::test]
+async fn a_sign_in_drops_the_row_of_an_org_whose_app_is_not_installed() {
+    let f = forge().await;
+    let (app, _, db) = served(
+        &f,
+        Arc::new(InMemoryRbac::new()),
+        vec![
+            github_connection(&f, "acme", ACME),
+            github_connection(&f, "globex", GLOBEX),
+        ],
+    )
+    .await;
+    let boss = boss(&f, &app).await;
+    let ada = serde_json::json!({ "id": 11, "login": "ada" });
+    f.says("acme", "ada", StatusCode::NO_CONTENT);
+    f.says("globex", "ada", StatusCode::NO_CONTENT);
+    f.signs_in(ada.clone());
+    let (_, id) = sign_in(&app).await;
+    assert_eq!(member_ids(&app, &boss, "acme").await, vec![id.clone()]);
+
+    unpin(&db, &f, "acme", ACME).await;
+    f.signs_in(ada);
+    let before = f.checks.load(Ordering::SeqCst);
+    sign_in(&app).await;
+    assert_eq!(
+        f.checks.load(Ordering::SeqCst) - before,
+        1,
+        "globex is asked, acme is not"
+    );
+    assert!(member_ids(&app, &boss, "acme").await.is_empty());
+    assert_eq!(member_ids(&app, &boss, "globex").await, vec![id]);
+}
+
+/// The same org, and Ada, who left acme, never signs in again: the next
+/// listing pass removes acme's rows, on a host with up to five orgs (where
+/// nothing else is listed) and on a busier one. globex, which has an
+/// installation, keeps her: listed on the busy host, untouched on the
+/// small one.
+#[tokio::test]
+async fn a_listing_pass_drops_the_rows_of_an_org_whose_app_is_not_installed() {
+    for (n, listed) in [(2, 0), (6, 5)] {
+        let f = forge().await;
+        let (app, listing, db) =
+            served(&f, Arc::new(InMemoryRbac::new()), github_orgs(&f, n)).await;
+        let boss = boss(&f, &app).await;
+        f.says("acme", "ada", StatusCode::NO_CONTENT);
+        f.says("globex", "ada", StatusCode::NO_CONTENT);
+        f.signs_in(serde_json::json!({ "id": 11, "login": "ada" }));
+        let (_, ada) = sign_in(&app).await;
+        assert_eq!(member_ids(&app, &boss, "acme").await, vec![ada.clone()]);
+
+        unpin(&db, &f, "acme", ACME).await;
+        f.lists("globex", vec![Ok(vec![11])]);
+        let pass = listing("replica-a").pass(|| wall_ms() + 60_000).await;
+        assert_eq!(
+            (pass.listed, pass.failed, pass.unchecked),
+            (listed, 0, 1),
+            "{n} orgs: {pass:?}"
+        );
+        assert!(member_ids(&app, &boss, "acme").await.is_empty(), "{n} orgs");
+        assert_eq!(
+            member_ids(&app, &boss, "globex").await,
+            vec![ada],
+            "{n} orgs"
+        );
+    }
 }

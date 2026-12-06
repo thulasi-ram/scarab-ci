@@ -280,6 +280,26 @@ export function idleTimerWarning(rules: { approvers: readonly string[]; wait_tim
   return `The ${durationText(rules.wait_timer_s)} wait timer does nothing until this environment has approvers: it waits on the approval gate, which only an environment with approvers has.`;
 }
 
+/** The warning for allowed refs that can never match, or `null`. A Run's
+ *  ref is matched whole against each pattern (`*` matches any run of
+ *  characters), and it is always a full ref (`refs/heads/main`,
+ *  `refs/tags/v1`). A pattern whose text before its first `*` neither
+ *  starts with `refs/` nor is the start of `refs/` can match none: `main`,
+ *  `heads/*`. They are warned about, not refused: an Environment that already
+ *  stores one must still save. Each comes with the full ref it likely
+ *  means. */
+export function unmatchableRefsWarning(allowedRefs: string): string | null {
+  const bad = splitList(allowedRefs).filter((p) => {
+    const literal = p.split("*")[0]!;
+    return !(literal.startsWith("refs/") || "refs/".startsWith(literal));
+  });
+  if (bad.length === 0) return null;
+  const hint = (p: string) =>
+    p.startsWith("heads/") || p.startsWith("tags/") ? `refs/${p}` : `refs/heads/${p}`;
+  const each = bad.map((p) => `${p} (did you mean ${hint(p)}?)`).join(", ");
+  return `${bad.length === 1 ? "This ref matches" : "These refs match"} no run: ${each}. Refs are matched whole, so use full refs.`;
+}
+
 /** What the manage page's form holds: the display name, the description, the
  *  baseline and its approval gate settings, eligibility. */
 export type EnvironmentEditForm = {
@@ -396,13 +416,22 @@ export const DELETED_ELSEWHERE = "This environment was deleted by someone else."
  * it back with the default baseline and eligibility, and the delete would be
  * lost. A missing Environment stops the Save with nothing sent.
  *
+ * Each write carries `etag`, the tag of the Environment the form was read
+ * from, as `If-Match`; `send` answers the tag after it, which the next write
+ * carries. Each part is a full replace, so a form read before another
+ * admin's change would otherwise undo it; the server refuses it (412)
+ * instead.
+ *
  * Stops at the first write that fails and names the parts that did save.
  */
 export async function runSave(
   writes: readonly EnvironmentWrite[],
   io: {
+    etag: string | null;
     stillThere: () => Promise<boolean>;
-    send: (write: EnvironmentWrite) => Promise<unknown>;
+    send: (write: EnvironmentWrite, etag: string | null) => Promise<string | null>;
+    /** Each part's answered tag: a retry after a later part fails starts from it. */
+    saved?: (etag: string | null) => void;
   },
 ): Promise<string | null> {
   if (writes.length === 0) return null;
@@ -413,9 +442,11 @@ export async function runSave(
     return `Could not check the environment before saving: ${why}.`;
   }
   const done: string[] = [];
+  let etag = io.etag;
   for (const w of writes) {
     try {
-      await io.send(w);
+      etag = await io.send(w, etag);
+      io.saved?.(etag);
       done.push(PART_LABEL[w.part]);
     } catch (e) {
       const why = e instanceof Error ? e.message : "the server refused it";

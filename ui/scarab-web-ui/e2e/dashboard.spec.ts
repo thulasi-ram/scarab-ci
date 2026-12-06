@@ -48,7 +48,7 @@ test("the inbox lists Runs with their waiting gates, then the rejected-or-expire
   await inbox(page).getByRole("button", { name: "2 more Runs" }).click();
   await expect(runs).toHaveCount(5);
   await expect(inbox(page).getByRole("button", { name: /more Runs/ })).toHaveCount(0);
-  await expect(runs.nth(2)).toContainText("pull request from a fork by octo-contrib");
+  await expect(runs.nth(2)).toContainText("code from a fork, started by octo-contrib");
   await expect(runs.nth(3).locator(".gi-what")).toHaveText(["production", "1 of 3 approvals"]);
   await expect(runs.nth(4).locator(".gi-what")).toHaveText(["production", "0 of 2 approvals"]);
   for (let i = 0; i < 5; i++) {

@@ -222,6 +222,29 @@ pub trait Executor: Send + Sync {
         Ok(std::collections::BTreeMap::new())
     }
 
+    /// The files under the results dir that [`results`](Self::results) did
+    /// not read (git-bug 869e9e3, RS1): not named `<name>.json`, or not
+    /// valid JSON. The orchestrator says them on the Step. Default none: a
+    /// backend that reads no results, or whose list reaches the server
+    /// another way (the k8s results sidecar sends it to the ingest).
+    /// A **decorator** MUST forward this: the default would hide the list of
+    /// the executor it wraps.
+    async fn results_skipped(
+        &self,
+        _handle: &ExecHandle,
+    ) -> Result<crate::SkippedResults, ExecError> {
+        Ok(crate::SkippedResults::default())
+    }
+
+    /// Whether this backend publishes the files a Step's `artifacts:` globs
+    /// match (ADR-0052). When it does not (the local executor, or a k8s
+    /// executor with no artifact store), a Step's page says its `artifacts:`
+    /// were not collected, rather than that each glob matched no file.
+    /// Default `true`. A **decorator** MUST forward this.
+    fn collects_artifacts(&self) -> bool {
+        true
+    }
+
     /// How the backend **failed to deliver** a finished execution's results,
     /// or `Ok(None)` when it did not fail (delivered, nothing to deliver, or a
     /// backend that hands results over in-process through

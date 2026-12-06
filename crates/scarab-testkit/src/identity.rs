@@ -460,6 +460,39 @@ impl IdentitiesState {
         }
     }
 
+    fn replace_org_forge_members(
+        &mut self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) {
+        let members: Vec<String> = external_ids
+            .iter()
+            .filter_map(|id| {
+                self.identities
+                    .get(&(provider.to_string(), id.clone()))
+                    .map(|(p, _)| p.clone())
+            })
+            .collect();
+        self.memberships
+            .retain(|(o, p, prov), _| !(o == org && prov == provider) || members.contains(p));
+        for p in members {
+            // Never back, as Postgres's GREATEST.
+            let seen = self
+                .memberships
+                .entry((org.to_string(), p, provider.to_string()))
+                .or_insert(now_ms);
+            *seen = (*seen).max(now_ms);
+        }
+    }
+
+    fn has_forge_org_membership(&self, principal: &str, provider: &str, orgs: &[String]) -> bool {
+        self.memberships
+            .keys()
+            .any(|(o, p, prov)| p == principal && prov == provider && orgs.contains(o))
+    }
+
     fn forge_org_memberships(&self, org: &str) -> Vec<scarab_identity::ForgeOrgMembership> {
         self.memberships
             .iter()
@@ -693,6 +726,29 @@ impl scarab_identity::IdentityStore for InMemoryIdentities {
     ) -> Result<Vec<scarab_identity::ForgeOrgMembership>, IdentityError> {
         Ok(self.state().forge_org_memberships(org))
     }
+
+    async fn replace_org_forge_members(
+        &self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) -> Result<(), IdentityError> {
+        self.state()
+            .replace_org_forge_members(org, provider, external_ids, now_ms);
+        Ok(())
+    }
+
+    async fn has_forge_org_membership(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+    ) -> Result<bool, IdentityError> {
+        Ok(self
+            .state()
+            .has_forge_org_membership(principal, provider, orgs))
+    }
 }
 
 /// An in-memory [`scarab_identity::RbacStore`] with the same origin semantics
@@ -841,6 +897,34 @@ impl scarab_identity::RbacStore for InMemoryRbac {
             .map(|((_, org, _), _)| org.clone())
             .collect();
         Ok(orgs.into_iter().collect())
+    }
+
+    async fn bindings_of(
+        &self,
+        subject: &str,
+    ) -> Result<Vec<scarab_identity::Binding>, IdentityError> {
+        let rows = self.rows.lock().unwrap();
+        Ok(rows
+            .iter()
+            .filter_map(|((s, org, project), (role, _))| {
+                let role = (*role)?;
+                if s != subject {
+                    return None;
+                }
+                Some(scarab_identity::Binding {
+                    subject: s.clone(),
+                    scope: if project.is_empty() {
+                        scarab_identity::Scope::Org(org.clone())
+                    } else {
+                        scarab_identity::Scope::Project {
+                            org: org.clone(),
+                            name: project.clone(),
+                        }
+                    },
+                    role,
+                })
+            })
+            .collect())
     }
 
     async fn import_seeds(

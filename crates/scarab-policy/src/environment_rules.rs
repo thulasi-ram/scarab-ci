@@ -260,22 +260,26 @@ pub struct LaunchFacts<'a> {
 /// What the launch-time re-check decided.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaunchCheck {
-    /// The rule's result; `None` when the Environment has no approvers.
+    /// The rule's result; `None` when the Environment has no approvers and
+    /// the Run's ref is still allowed.
     pub result: Option<PolicyResult>,
     /// Why the Step may not use the Environment's authority now.
     pub refusal: Option<String>,
     /// No Environment approval gate upstream admits the Step now, in an
     /// Environment with approvers: none has released, or none that did
     /// passes the checks an authority Step's launch makes (the ref, the
-    /// approver set, the maximum approval age). The Step's OIDC subject is
+    /// approver set, the maximum approval age). In an Environment with no
+    /// approvers, the Run's ref is no longer allowed. The Step's OIDC subject is
     /// `env=none` (ADR-0075 §3); the Step is refused only when it uses the
     /// Environment's authority.
     pub before_approval: bool,
 }
 
 /// The launch-time re-check at `step.admit` (ADR-0075 §3, ADR-0078 §5), at
-/// every launch, reruns and retries included. In an Environment with
-/// approvers, a Step that uses its authority is refused unless the Run's
+/// every launch, reruns and retries included. In any Environment, a Step
+/// that uses its authority is refused when the Run's ref is no longer
+/// allowed, and every other Step is treated as before approval. In an
+/// Environment with approvers, a Step that uses its authority is refused unless the Run's
 /// ref is still allowed and an Environment approval gate upstream of it has
 /// released, recorded the approver set the Environment has now, and is no
 /// older than the maximum approval age. One such gate is enough; when none
@@ -289,14 +293,21 @@ pub struct LaunchCheck {
 /// ([`LaunchCheck::before_approval`]).
 pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
     let p = f.protection;
-    if p.approvers.is_empty() {
-        return LaunchCheck {
-            result: None,
-            refusal: None,
-            before_approval: false,
-        };
-    }
-    let unqualified = refusal(f);
+    // With no approvers only the ref is checked again (flow audit B5): an
+    // admin who restricts the refs stops a rerun from a ref no longer
+    // allowed, as with approvers. A ref still allowed records nothing.
+    let unqualified = if p.approvers.is_empty() {
+        if p.ref_allowed(f.git_ref) {
+            return LaunchCheck {
+                result: None,
+                refusal: None,
+                before_approval: false,
+            };
+        }
+        Some(ref_no_longer_allowed(f))
+    } else {
+        refusal(f)
+    };
     let before_approval = unqualified.is_some();
     let refusal = unqualified.filter(|_| f.uses_authority == Some(true));
     let outcome = match &refusal {
@@ -314,6 +325,13 @@ pub fn launch_recheck(f: LaunchFacts<'_>) -> LaunchCheck {
     }
 }
 
+fn ref_no_longer_allowed(f: LaunchFacts<'_>) -> String {
+    format!(
+        "ref `{}` is no longer allowed to deploy to environment `{}`",
+        f.git_ref, f.environment
+    )
+}
+
 fn refusal(f: LaunchFacts<'_>) -> Option<String> {
     let (env, id, p) = (f.environment, f.step, f.protection);
     if f.approval_gates.is_empty() {
@@ -324,10 +342,7 @@ fn refusal(f: LaunchFacts<'_>) -> Option<String> {
         ));
     }
     if !p.ref_allowed(f.git_ref) {
-        return Some(format!(
-            "ref `{}` is no longer allowed to deploy to environment `{env}`",
-            f.git_ref
-        ));
+        return Some(ref_no_longer_allowed(f));
     }
     let max_age_ms = i64::from(p.approval_gate.max_approval_age_s) * 1000;
     // One released approval gate upstream that passes every check admits
@@ -566,5 +581,47 @@ steps:
             assert!(c.before_approval, "{case}: the subject is env=none");
             assert_eq!(c.refusal, None, "{case}: the Step is not refused");
         }
+    }
+
+    /// Flow audit B5: with no approvers, the ref is checked again. A ref
+    /// still allowed records nothing; one no longer allowed refuses a Step
+    /// that uses the authority, with the words the approvers case uses, and
+    /// gives any other Step the `env=none` subject.
+    #[test]
+    fn with_no_approvers_a_ref_no_longer_allowed_is_refused() {
+        let main_only = scarab_project::effective_protection(
+            &EnvironmentProtectionRules {
+                allowed_refs: vec!["refs/heads/main".into()],
+                ..Default::default()
+            },
+            None,
+        );
+        let check = |git_ref, uses_authority| {
+            launch_recheck(LaunchFacts {
+                environment: "staging",
+                git_ref,
+                protection: &main_only,
+                step: "ship",
+                uses_authority: Some(uses_authority),
+                approval_gates: &[],
+                now_ms: 0,
+            })
+        };
+        assert_eq!(
+            check("refs/heads/main", true),
+            LaunchCheck {
+                result: None,
+                refusal: None,
+                before_approval: false,
+            }
+        );
+        let refused = check("refs/heads/feature/x", true);
+        assert_eq!(
+            refused.refusal.as_deref(),
+            Some("ref `refs/heads/feature/x` is no longer allowed to deploy to environment `staging`")
+        );
+        assert!(refused.result.is_some(), "the decision names the rule");
+        let other = check("refs/heads/feature/x", false);
+        assert_eq!((other.refusal, other.before_approval), (None, true));
     }
 }

@@ -206,7 +206,7 @@ variable.
 
 ### Where the login goes, and what must not be configured
 
-The push step asks for `registry_auth: true`. When its launch resolves a registry credential,
+With `push: true` the push step asks for the registry credential. When its launch resolves one,
 Scarab mounts it at `/scarab/registry/config.json` and sets `DOCKER_CONFIG=/scarab/registry` on
 the step itself. The profile then sets an env variable Scarab already set, so Scarab does not
 create the Pod and the push step fails to launch, with an error that names `DOCKER_CONFIG` and the
@@ -251,9 +251,9 @@ checks on the image layout.
 
 ## 3. Trust the build library
 
-Install `lib:scarab-ci::image::build` and trust its source for the build sandbox, as
-[Libraries](/scarab-ci/usage/libraries/#install-scarabs-build-library) describes. Then trust the
-same source with the registry credential:
+Install `lib:scarab-ci::image::build` and trust its source for the build sandbox and with the
+registry credential, as [Libraries](/scarab-ci/usage/libraries/#install-scarabs-build-library)
+describes. The grant for the registry credential:
 
 ```sh
 curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
@@ -262,8 +262,9 @@ curl -X POST "$SCARAB/v1/orgs/acme/library-trust" \
   -d '{"source": "github.com/scarab-ci/image//build.yaml", "grant": "registry_credential"}'
 ```
 
-Without that trust, `ecr-push` is left out of the push step, and crane pushes with no login, which
-ECR refuses.
+Without that trust, the push step runs with no credential: `ecr-push` is left out, the Run page
+says the registry credential was withheld, and crane pushes with no login, which ECR refuses. The
+same holds for a launch after an admin removes the trust.
 
 The push step also needs the server to collect step results: it checks each layout against its
 build step's `image` result, and with no results it refuses (exit 2) with a message that names
@@ -361,13 +362,16 @@ Pipeline authors name profiles, so without `registry_auth_only` any step could a
 - **The build library's push step**, in a Run that is not a fork pull request and not locked out
   of its Environment's secrets, from a library source the org trusted with the registry credential when
   the Run was created and still trusts: the profile applies.
-- **The same push step otherwise**: the profile is left out, and the server logs that it was. A
-  fork pull request's push step pushes nothing and succeeds. Without the trust, crane pushes with
-  no login and ECR refuses the push.
+- **The same push step in a fork pull request's Run**: the profile is left out, and the server
+  logs that it was. The push step pushes nothing and succeeds.
+- **The same push step from a source the org does not trust with the registry credential**, at
+  Run creation or at this launch: the profile is left out, the server logs that it was, and the
+  Run page says the step got no registry credential. With `push: false` the step pushes nothing
+  and succeeds; with `push: true` ECR refuses the push.
 - **Any step without `registry_auth`**, such as a build step or a step a fork pull request adds
   to the Pipeline file: the launch fails, and the error names the profile and the step.
 - **A step written in the Pipeline file with `registry_auth: true`**: it comes from no library, so
-  the profile is left out.
+  Scarab refuses the Run when it is created.
 
 These checks are about the step, not about who wrote the Pipeline: anyone who can push to a
 branch the Pipeline triggers on can push images through the push step. Limit that with branch

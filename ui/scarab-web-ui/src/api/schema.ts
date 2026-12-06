@@ -443,11 +443,13 @@ export interface paths {
         post?: never;
         /**
          * Unbind a repo from a connection, removing its Project
-         * @description The inverse of the bind above, and destructive in the same measure: the
-         *     binding is the Project, so its Environments, scoped secrets and RBAC go with
-         *     it. That is why re-sync never does this on a forge's say-so and why this is an
-         *     explicit, human-addressed endpoint. It is permanent: no installation delivery
-         *     or re-sync binds the repo again; only another explicit bind does.
+         * @description The inverse of the bind above: the binding is the Project, so the repo
+         *     stops running. Only the binding is deleted: the Project's overlays,
+         *     privilege grants, scoped secrets and role bindings are keyed by its name
+         *     and stay, and apply again if the repo (or a new one of that name) is bound
+         *     later (flow audit B10). Re-sync never does this on a forge's say-so; this is
+         *     an explicit, human-addressed endpoint. It is permanent: no installation
+         *     delivery or re-sync binds the repo again; only another explicit bind does.
          *
          *     The forge-side webhook is deliberately **left in place**. Deleting hooks is
          *     not in the forge port (it exposes registration only), and a stale hook is
@@ -1054,6 +1056,10 @@ export interface paths {
          *     (ON DELETE RESTRICT), so a stray one would let any Project admin block an
          *     org admin's delete. An existing overlay stays editable after eligibility
          *     is withdrawn.
+         *
+         *     `{project}` is matched ignoring ASCII case and stored as the Project is
+         *     spelled (`web-api` writes `Web-API`'s overlay); a name that is no
+         *     Project of the org is refused (409), since no Run would read it.
          */
         put: operations["put_environment_project_overlay"];
         post?: never;
@@ -1556,9 +1562,10 @@ export interface paths {
         get?: never;
         /**
          * Bind a plugin link slot to a base URL
-         * @description Setting a slot that was never set, or to the base URL it has or had last
-         *     (compared as normalized), needs no step-up; any other base URL needs one
-         *     of its own (action). Saving the base URL a slot has writes nothing. The
+         * @description Setting a slot to the base URL it has or had last (compared as
+         *     normalized) needs no step-up; any other base URL, the first one set on a
+         *     slot included, needs one of its own (action). Saving the base URL a slot
+         *     has writes nothing. The
          *     write lands only over the slot as this request read it, so a slot set,
          *     changed or cleared between the server's check and its write is 409.
          */
@@ -1581,9 +1588,14 @@ export interface paths {
         get?: never;
         /**
          * Set a plugin installation's storage claim
-         * @description Adding storage to an installation that has none needs no step-up; moving
-         *     it to another claim or path does (window), since that
-         *     re-aims what the plugin reads and writes.
+         * @description Setting storage on an installation that never had any, or to the claim
+         *     and mount path it has or had last, needs no step-up. Any other claim or
+         *     mount path needs one of its own (action), since that re-aims what the
+         *     plugin reads and writes. A removal keeps the removed storage as the last,
+         *     so removing and setting again is a change too. Saving the storage an
+         *     installation has writes nothing. The write lands only over the storage as
+         *     this request read it, so storage set, moved or removed between the
+         *     server's check and its write is 409.
          */
         put: operations["put_plugin_storage"];
         post?: never;
@@ -1606,12 +1618,19 @@ export interface paths {
         /**
          * Upgrade a plugin installation to a reviewed manifest and image
          * @description A new image digest is new code and is confirmed like an install, whatever
-         *     the manifest; so is a manifest that asks for more.
-         *     Only a same-or-narrower manifest on the installed image needs no step-up.
+         *     the manifest; so is a manifest that asks for more, and so is recording
+         *     another source or connection than the installed one has, on every path:
+         *     another repository or file path, or another connection. The commit is
+         *     not compared, so a same-or-narrower manifest on the installed image,
+         *     read from the recorded file at another commit through the recorded
+         *     connection, needs no step-up.
          *     The server decides from the installed installation and the manifest it
          *     reads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.
          *     409 when the installed manifest is no longer `expected_current_sha256`,
-         *     and when the source no longer reads as `manifest_sha256`.
+         *     when the source no longer reads as `manifest_sha256`, and when another
+         *     upgrade landed between the server's check and its write. An upgrade to
+         *     the image and manifest installed replaces nothing and keeps who approved
+         *     the installation and its running plugin.
          */
         post: operations["upgrade_plugin"];
         delete?: never;
@@ -2528,8 +2547,11 @@ export interface paths {
          *     Run's Environment's authority) releases only once the accumulated
          *     approvals satisfy the Environment's effective rules for the run's Project
          *     (`admits`) and its wait timer has run out on the gate's wait
-         *     clock. Approvals that complete the rules early are kept: the gate is
-         *     released by the scheduler when the timer runs out. On release the
+         *     clock. Only its approvers approve it: anyone else is refused (403
+         *     `not_an_approver`) before a step-up is asked, and the approvals a 202
+         *     lists are the approvers' only. Approvals that complete the rules early
+         *     are kept: the gate is released by the scheduler when the timer runs out.
+         *     On release the
          *     deployment is written to the legacy history. Every other `manual` gate is
          *     a plain gate: it releases on the first approval, with no step-up. An API
          *     token never approves a gate by itself: its approval of any gate, a plain
@@ -2597,6 +2619,8 @@ export interface paths {
          *     `{"passed": false, "reason": "…"}` rejects it (journalled `by
          *     external:{step}`). A fail is never held — it only stops the deploy — so it
          *     skips the Environment check. No body, or `"passed": true`, is a release.
+         *     A body without `passed`, or with a key other than `passed` and `reason`,
+         *     is 400 and changes nothing.
          */
         post: operations["release_gate_external"];
         delete?: never;
@@ -2975,8 +2999,9 @@ export interface paths {
          *     sidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped
          *     token, and the control plane persists them to `step_runs.results`. The
          *     untrusted step never calls this — only the sidecar holds the token.
-         * @description 404 when no token secret is configured; 401 on a bad/missing token; 404 for
-         *     an unknown step; 413 for an over-large body; 409 when the attempt is no
+         * @description 404 when no token secret is configured; 401 on a bad/missing token; 400
+         *     for an over-large body (the reason recorded on the step) or one that is
+         *     not a JSON object; 404 for an unknown step; 409 when the attempt is no
          *     longer the step's running frontier. The write is idempotent on the fence
          *     (a re-drive overwrites deterministically).
          */
@@ -3064,6 +3089,11 @@ export interface paths {
          * Define (or overwrite) a secret at a scope. The value is stored
          *     envelope-encrypted and is **never** returned by any endpoint. Administering
          *     secrets requires the Administer capability.
+         * @description `repo` is matched ignoring ASCII case: a value for `web-api` is
+         *     `Web-API`'s, a new one is stored as the Project is spelled, and one the
+         *     Project already holds under another spelling is overwritten in place. A
+         *     `repo` that is no Project of the org is refused (409), since no Run
+         *     would read its value.
          */
         post: operations["put_secret"];
         /** Delete a secret at a scope. Idempotent. */
@@ -3150,8 +3180,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Forgejo webhook ingest (HMAC-verified) */
+        /** Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified) */
         post: operations["forgejo_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/forgejo/{connection}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Forgejo webhook ingest for one connection (HMAC-verified with its own secret) */
+        post: operations["forgejo_connection_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3311,7 +3358,7 @@ export interface components {
             step: string;
             succeeded: boolean;
         };
-        /** @description `PUT /v1/connections/{id}/org` body. */
+        /** @description `PUT /v1/connections/{id}/org` body. A key it does not name is 400. */
         AssignConnectionOrgRequest: {
             /**
              * @description The Org the connection is to serve: the forge owner whose
@@ -3400,7 +3447,10 @@ export interface components {
             name: string;
             owner: string;
         };
-        /** @description `POST /v1/connections/{id}/repos` body: the repo to bring under governance. */
+        /**
+         * @description `POST /v1/connections/{id}/repos` body: the repo to bring under governance.
+         *     A key it does not name is 400.
+         */
         BindRepoRequest: {
             name: string;
             owner: string;
@@ -3794,7 +3844,7 @@ export interface components {
          *     `credential` is **write-only** — it is written through to `SecretProvider`
          *     under a server-generated handle and never appears in any response. There is
          *     deliberately no "update the credential" field on the read DTO: a secret you
-         *     can read back is a secret you have leaked.
+         *     can read back is a secret you have leaked. A key it does not name is 400.
          */
         CreateConnectionRequest: {
             /**
@@ -3837,7 +3887,8 @@ export interface components {
         };
         /**
          * @description `POST /v1/runs` body: an inline pipeline to run immediately, plus any launch
-         *     parameters declared by the pipeline's `interface`.
+         *     parameters declared by the pipeline's `interface`. A key this body, its
+         *     pipeline or a step does not name is 400, naming it (flow audit B9).
          */
         CreateRunRequest: {
             /**
@@ -3908,7 +3959,8 @@ export interface components {
          * @description `POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at
          *     a `ref`, supplying its declared launch parameters. Unlike
          *     the inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile
-         *     → admission machinery — a dispatched deploy hits Environment governance.
+         *     → admission machinery — a dispatched deploy hits Environment governance. A
+         *     key this body does not name is 400, naming it (flow audit B9).
          */
         DispatchRequest: {
             /**
@@ -4150,12 +4202,13 @@ export interface components {
         };
         /**
          * @description Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's
-         *     verdict. Absent (or `passed: true`) releases the gate; `passed: false`
-         *     fails it with `reason`.
+         *     verdict. No body, or `passed: true`, releases the gate; `passed: false`
+         *     fails it with `reason`. A body must name `passed`, and a key other than
+         *     these two is 400 (flow audit B1): a misspelt `pass` must not release.
          */
         ExternalGateVerdict: {
-            /** @description `false` fails the gate; `true` (the default) releases it. */
-            passed?: boolean;
+            /** @description `false` fails the gate; `true` releases it. */
+            passed: boolean;
             /**
              * @description Why the gate failed — required (1 to 1024 bytes, trimmed) with
              *     `passed: false`; ignored on a release.
@@ -4214,9 +4267,10 @@ export interface components {
              */
             commit?: string | null;
             /**
-             * @description A ForgeConnection id to read it through. Omitted with `source`: read
-             *     anonymously. Omitted with `commit`: the connection the recorded source
-             *     was read through.
+             * @description A ForgeConnection id to read it through. Omitted with `commit`, or
+             *     with a `source` in the repository the recorded source is in: the
+             *     connection the recorded source was read through. Omitted with a
+             *     `source` in another repository: read anonymously.
              */
             connection?: string | null;
             /**
@@ -4320,9 +4374,12 @@ export interface components {
             /**
              * @description Why `…/upgrade` asks for a step-up, each as a sentence: what the new
              *     manifest asks for that the installed one did not, and a new image
-             *     (any digest other than the installed one is new code). Judged with
-             *     the request's `image`, or the installed image when it has none.
-             *     Empty = a narrowing on the same image, which needs none.
+             *     (any digest other than the installed one is new code); else a source
+             *     in another repository or file, or another connection, than the
+             *     recorded one (another commit of the recorded file is not). Judged
+             *     with the request's `image`, or the installed image when it has none.
+             *     Empty = the same or a narrower manifest on the same image, read from
+             *     the recorded file and connection, which needs none.
              */
             step_up_reasons: string[];
         };
@@ -4358,8 +4415,9 @@ export interface components {
         /** @description The answer to a gate approval. */
         GateApprovalDto: {
             /**
-             * @description The approvers recorded on the gate so far. Absent when the gate had
-             *     already released.
+             * @description The approvals recorded on the gate's current wait that count: on an
+             *     Environment approval gate, its approvers' only. Absent when the gate
+             *     had already released.
              */
             approvals?: string[] | null;
             /** @description The gate has released (now or before this approval). */
@@ -4558,7 +4616,10 @@ export interface components {
              * @description When the wait expires and fails the gate (Unix ms), if it does.
              */
             expires_at?: number | null;
-            /** @description A Fork Run approval gate's Run's author: who opened the pull request. */
+            /**
+             * @description Who started a Fork Run approval gate's Run (its trigger's actor): the
+             *     person whose push or pull request triggered it, or who dispatched it.
+             */
             fork_author?: string | null;
             gate_note?: null | components["schemas"]["GateNoteDto"];
             /** @description The gate's step key: the `{step}` of the approve and reject routes. */
@@ -4922,15 +4983,24 @@ export interface components {
              */
             endpoint_operations: components["schemas"]["ManifestDiffGroupDto"];
             /**
+             * @description Endpoint operations in both manifests whose definition changed, with
+             *     the approval line in each.
+             */
+            endpoint_operations_changed: components["schemas"]["ManifestItemChangeDto"][];
+            /**
              * @description Gate names; a gate whose definition changed is both removed and
              *     added.
              */
             gates: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description Gates in both manifests whose definition changed, with the
+             *     description and interface in each.
+             */
+            gates_changed: components["schemas"]["ManifestItemChangeDto"][];
             /** @description The image repository the manifest names. */
             image: components["schemas"]["ManifestDiffGroupDto"];
             /**
-             * @description Link slot names. An added slot asks for a step-up: the first base
-             *     URL set on a slot that was never set needs no passkey. A removed
+             * @description Link slot names. An added slot asks for a step-up. A removed
              *     slot's binding is deleted when the upgrade applies, and its last base
              *     URL is kept.
              */
@@ -4942,6 +5012,11 @@ export interface components {
              */
             links_changed: components["schemas"]["LinkSlotChangeDto"][];
             /**
+             * @description Endpoint operations only the new manifest has, each with its approval
+             *     line: match, what it may use, writes.
+             */
+            new_endpoint_operations: components["schemas"]["ManifestItemDto"][];
+            /**
              * @description `<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key
              *     is a new rule.
              */
@@ -4951,6 +5026,11 @@ export interface components {
              *     whose page or height changed is both removed and added.
              */
             ui: components["schemas"]["ManifestDiffGroupDto"];
+            /**
+             * @description UI contributions at a point both manifests use whose page, tier or
+             *     height changed, with each.
+             */
+            ui_changed: components["schemas"]["ManifestItemChangeDto"][];
         };
         /** @description One group of an upgrade's manifest diff. */
         ManifestDiffGroupDto: {
@@ -4960,6 +5040,22 @@ export interface components {
             removed: string[];
             /** @description In both. */
             unchanged: string[];
+        };
+        /** @description An item both manifests name whose definition changed. */
+        ManifestItemChangeDto: {
+            name: string;
+            /** @description Its approval line in the new manifest. */
+            new: string;
+            /** @description Its approval line in the installed manifest. */
+            old: string;
+            /** @description What changed, short: `may now also: repo.dispatch, run.cancel`. */
+            what: string;
+        };
+        /** @description An item only the new manifest has. */
+        ManifestItemDto: {
+            /** @description Its approval line. */
+            line: string;
+            name: string;
         };
         /** @description The authenticated principal — powers the UI's identity menu. */
         MeResponse: {
@@ -5081,7 +5177,7 @@ export interface components {
         MemberVia: "binding" | "forge_membership";
         /**
          * @description `POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the
-         *     personal route cannot take from its path.
+         *     personal route cannot take from its path. Unknown keys are 400, as there.
          */
         MintOwnTokenRequest: {
             /**
@@ -5146,7 +5242,8 @@ export interface components {
         /**
          * @description `POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a
          *     credential with no verb and no expiry is the shape this repo already learned
-         *     not to mint twice.
+         *     not to mint twice. A key it does not name is 400: a misspelt `project` or
+         *     `operations` must not mint a wider token.
          */
         MintTokenRequest: {
             /**
@@ -5309,6 +5406,13 @@ export interface components {
              *     `null`. Disable is the only way to remove it.
              */
             unreachable_since?: number | null;
+            /**
+             * @description An enabled Forgejo repository whose webhook still posts to the shared
+             *     `/webhooks/forgejo`, signed with the server-wide secret, because it
+             *     has not moved to its connection's own endpoint and secret yet.
+             *     Register webhook moves it.
+             */
+            webhook_not_moved: boolean;
         };
         /** @description `GET /v1/orgs/{org}/repos` response: one page of the org's repositories. */
         OrgReposPageDto: {
@@ -6386,6 +6490,11 @@ export interface components {
             eligible: boolean;
             name: string;
             overlay?: null | components["schemas"]["EnvironmentProtectionRulesDto"];
+            /**
+             * @description The overlay's entity tag, for `If-Match` on its PUT; `null` with no
+             *     overlay (send `If-None-Match: *` to create one).
+             */
+            overlay_etag?: string | null;
             privilege_grant?: null | components["schemas"]["EnvironmentProjectPrivilegeGrantDto"];
         };
         /**
@@ -6517,7 +6626,9 @@ export interface components {
         };
         /**
          * @description `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
-         *     `value` is **write-only** — no endpoint ever returns it.
+         *     `value` is **write-only** — no endpoint ever returns it. Another key is
+         *     400, naming it (flow audit C21): a dropped `project` would store the
+         *     org's value.
          */
         PutSecretRequest: {
             /**
@@ -6580,8 +6691,8 @@ export interface components {
             /**
              * @description `compile`, `when` (a `when:` that could not be decided), `yanked`,
              *     `policy`, `environment`, `event_field`, `forge_token`, `sandbox`,
-             *     `approval_gate`, `schedule` or `upstream` (a loop or too long a chain
-             *     of follow-ups).
+             *     `registry_credential`, `approval_gate`, `schedule` or `upstream` (a
+             *     loop or too long a chain of follow-ups).
              */
             reason_kind: string;
             sha?: string | null;
@@ -6818,7 +6929,8 @@ export interface components {
              * @description The Run is treated as code from a fork (a fork's pull request, or a
              *     run started at a commit rather than a branch or tag), and at least one
              *     of its Steps declares `secrets:`: those Steps get none of the secrets
-             *     they declare. Omitted when false.
+             *     they declare. Omitted when false. The same as a `withheld` entry of
+             *     kind `secrets` and cause `fork_code`.
              */
             secrets_withheld?: boolean;
             /**
@@ -6836,6 +6948,12 @@ export interface components {
              *     trigger carried no headline and on runs created before headline-stamping.
              */
             trigger_title?: string | null;
+            /**
+             * @description What the Run's Steps were given less of than its Pipeline declares,
+             *     one entry per kind and cause, naming the Steps: the roll-up of each
+             *     Step's `withheld`. Empty when nothing was.
+             */
+            withheld?: components["schemas"]["RunWithheldDto"][];
             /**
              * @description The library versions this Run uses that are yanked in its org now.
              *     A Rerun or Retry of a Step from one is refused at
@@ -6964,6 +7082,13 @@ export interface components {
              *     terminal or queued Run).
              */
             waiting_gates?: components["schemas"]["WaitingGateDto"][];
+        };
+        /** @description One kind of thing withheld from Steps of a Run, for one cause. */
+        RunWithheldDto: {
+            cause: string;
+            kind: string;
+            /** @description The Steps it was withheld from, in the Run's order. */
+            steps: string[];
         };
         /** @description A library version a Run uses that is yanked in its org. */
         RunYankDto: {
@@ -7354,7 +7479,11 @@ export interface components {
              *     failures auto-retry regardless.
              */
             retry?: Record<string, never>;
-            /** @description Secret keys to resolve and inject at launch. */
+            /**
+             * @description Secret keys. An inline run names no Environment, and only a Run an
+             *     Environment governs is given secrets, so a step that lists any is
+             *     refused (400).
+             */
             secrets?: string[];
             /**
              * @description Privilege escalation requested above the hardened baseline.
@@ -7496,7 +7625,8 @@ export interface components {
             plugin_gate?: null | components["schemas"]["PluginGateViewDto"];
             /**
              * @description This Step declares `secrets:` and gets none of them, because the Run
-             *     is treated as code from a fork. Omitted when false.
+             *     is treated as code from a fork. Omitted when false. The same as a
+             *     `withheld` entry of kind `secrets` and cause `fork_code`.
              */
             secrets_withheld?: boolean;
             /**
@@ -7512,6 +7642,12 @@ export interface components {
              *     — the DAG's service edges. Empty for a step that uses none.
              */
             uses?: string[];
+            /**
+             * @description What this Step was given less of than its Pipeline declares, and
+             *     why: what the stored Run says, and what its latest Attempt's launch
+             *     recorded. Empty when nothing was.
+             */
+            withheld?: components["schemas"]["WithheldDto"][];
         };
         /** @description `POST /v1/me/step-up`. */
         StepUpConfirmRequest: {
@@ -7635,6 +7771,10 @@ export interface components {
          * @enum {string}
          */
         TrustGrantDto: "forge_credentials" | "build_sandbox" | "registry_credential";
+        /**
+         * @description A key it does not read is a 400: a misspelt `grant` must not fall back
+         *     to `forge_credentials`, a trust other than the one asked for.
+         */
         TrustSourceRequest: {
             /** @description What the trust grants; `forge_credentials` when omitted. */
             grant?: components["schemas"]["TrustGrantDto"];
@@ -7743,6 +7883,29 @@ export interface components {
              *     for enrollment) — feed it to `parse*OptionsFromJSON`.
              */
             public_key: Record<string, never>;
+        };
+        /** @description One thing a Step was given less of than its Pipeline declares. */
+        WithheldDto: {
+            /**
+             * @description Why, as a token: `fork_code` | `no_environment` | `before_approval` |
+             *     `not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |
+             *     `skipped` | `no_match` | `unreadable` | `not_collected` |
+             *     `overridden` | `too_large`. (`no_environment` is said only of a Run
+             *     created before Run creation refused such Steps.) Other values may
+             *     follow.
+             */
+            cause: string;
+            /**
+             * @description What: `secrets` | `oidc_token` | `forge_token` |
+             *     `registry_credential` | `results` | `artifacts` | `resources`. Other
+             *     values may follow; show one as it is.
+             */
+            kind: string;
+            /**
+             * @description The sentence the Run page shows. It names only what the Pipeline
+             *     file names (secrets, steps, the Environment).
+             */
+            reason: string;
         };
         /**
          * @description One entry in a workspace directory listing — the merkle-tree children under a
@@ -8286,7 +8449,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the org already has a connection to that forge and base URL */
+            /** @description the org already has a connection to that forge and base URL, or one to another forge or host */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8545,7 +8708,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the repo is already bound to a different connection */
+            /** @description the repo is already bound to a different connection, or the org already has the Project under another case-spelling */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10015,7 +10178,10 @@ export interface operations {
     put_environment_eligibility: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only if the Environment's `ETag` is this one */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -10032,13 +10198,15 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the Environment's entity tag as stored */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["EnvironmentEligibilityDto"];
                 };
             };
-            /** @description an empty, `*`-only or duplicated pattern (after trimming, case ignored), or patterns with all_projects */
+            /** @description an empty, `*`-only or duplicated pattern (after trimming, case ignored), patterns with all_projects, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10063,6 +10231,13 @@ export interface operations {
             };
             /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Environment changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10133,6 +10308,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the overlay's entity tag, for `If-Match` on its PUT */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -10158,7 +10335,12 @@ export interface operations {
     put_environment_project_overlay: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only the overlay whose `ETag` this is */
+                "If-Match"?: string | null;
+                /** @description `*`: create only, when the project has no overlay */
+                "If-None-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -10177,13 +10359,15 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the overlay's entity tag as stored */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["EnvironmentProjectOverlayDto"];
                 };
             };
-            /** @description an approver who is not a Scarab user, or an empty entry */
+            /** @description an approver who is not a Scarab user, an empty entry, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10206,8 +10390,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the project is not eligible for the Environment */
+            /** @description the org has no such project, or the project is not eligible for the Environment */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` or `If-None-Match: *` did not hold: the overlay changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10361,7 +10552,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
+            /** @description the org has no such project */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10457,7 +10648,10 @@ export interface operations {
     put_environment_protection: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description replace only if the Environment's `ETag` is this one */
+                "If-Match"?: string | null;
+            };
             path: {
                 /** @description org */
                 org: string;
@@ -10474,13 +10668,15 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description the Environment's entity tag as stored */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["OrgEnvironmentDto"];
                 };
             };
-            /** @description an approver who is not a Scarab user, or an empty entry */
+            /** @description an approver who is not a Scarab user, an empty entry, or a malformed precondition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10505,6 +10701,13 @@ export interface operations {
             };
             /** @description the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `If-Match` did not hold: the Environment changed since it was read; reload */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12047,7 +12250,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description no such installation, or no binding for the slot, or plugins not configured */
+            /** @description no such installation, or plugins not configured; or `{code: "link_not_set", message}` when the slot has no base URL to clear */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -12105,7 +12308,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the storage changed meanwhile */
+            /** @description the storage was set, moved or removed between the server's check and its write */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12157,7 +12360,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description the storage changed meanwhile */
+            /** @description the storage was set, moved or removed between the server's check and its write */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12199,7 +12402,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
+            /** @description not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12981,7 +13184,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description a live Policy here has that name, or the scope holds its 256 Policies */
+            /** @description the org has no such project, a live Policy of the Project (under any spelling of its name) has that name, or the scope holds its 256 Policies */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14706,7 +14909,7 @@ export interface operations {
                     "application/json": components["schemas"]["GateApprovalDto"];
                 };
             };
-            /** @description the caller may not approve (insufficient role), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy) */
+            /** @description the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14798,7 +15001,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description external gate (`x-scarab-gate-token`): optional, `{"passed": false, "reason": "…"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
+        /** @description external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{"passed": false, "reason": "…"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{"attempt", "passed": true, "outputs": {…}}` or `{"attempt", "passed": false, "reason": "…"}` */
         requestBody?: {
             content: {
                 "application/json": null | components["schemas"]["ExternalGateVerdict"];
@@ -14812,7 +15015,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description malformed body, or a fail without a 1..1024-byte reason */
+            /** @description malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15543,6 +15746,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description results too large, or not a JSON object */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description bad or missing token */
             401: {
                 headers: {
@@ -15745,7 +15955,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description an Environment-scoped secret whose Environment does not exist */
+            /** @description a repository that is no Project of the org, or an Environment-scoped secret whose Environment does not exist */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16054,7 +16264,63 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description bad signature */
+            /** @description bad signature, or no server-wide Forgejo secret */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description another try is processing this delivery; redeliver later */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description too many deliveries running; redeliver later */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    forgejo_connection_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description connection id */
+                connection: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description delivery accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description malformed delivery, or no delivery id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad signature, or no such Forgejo connection */
             401: {
                 headers: {
                     [name: string]: unknown;

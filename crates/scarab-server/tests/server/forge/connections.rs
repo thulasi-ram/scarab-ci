@@ -35,7 +35,7 @@ use scarab_testkit::{
 };
 
 const CRED_REF: &str = "github-app";
-/// The secret `/webhooks/forgejo` verifies deliveries with (ADR-0046).
+/// The server-wide secret the shared `/webhooks/forgejo` verifies with.
 const FORGEJO_WEBHOOK_SECRET: &[u8] = b"forgejo-hook-secret";
 
 struct Harness {
@@ -61,6 +61,16 @@ impl Harness {
             .await
             .ok()
             .map(|s| s.value)
+    }
+
+    /// Re-point the seeded GitHub installation at `org`, or at no Org. An
+    /// Org served by one forge takes no new connection to another (flow
+    /// audit C15), so a test that adds a Forgejo connection to `acme` first
+    /// takes `acme` off the installation.
+    async fn set_github_org(&self, org: Option<&str>) {
+        let mut gh = self.db.get_connection("gh").await.unwrap().unwrap();
+        gh.org = org.map(str::to_string);
+        self.db.put_connection(&gh).await.unwrap();
     }
 }
 
@@ -866,6 +876,7 @@ fn create_forgejo(base_url: &str) -> serde_json::Value {
 #[tokio::test]
 async fn creating_a_connection_writes_the_credential_through_and_never_echoes_it() {
     let h = harness(&[("acme", "web")], Arc::new(FakeForge::new()), true).await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
 
     // A trailing slash on the base URL is normalized away — the adapter appends
@@ -1007,6 +1018,7 @@ async fn a_second_connection_to_the_same_host_is_refused() {
     // Two rows for one host would each carry their own credential and each claim
     // to serve it — the shape a double-submitted form produces.
     let h = harness(&[], Arc::new(FakeForge::new()), true).await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
 
     let first = h
@@ -1041,6 +1053,7 @@ async fn a_second_connection_to_the_same_host_is_refused() {
 #[tokio::test]
 async fn deleting_a_connection_removes_it_and_its_unreferenced_credential() {
     let h = harness(&[], Arc::new(FakeForge::new()), true).await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
 
     let created: serde_json::Value = serde_json::from_str(
@@ -1061,6 +1074,9 @@ async fn deleting_a_connection_removes_it_and_its_unreferenced_credential() {
     .unwrap();
     let id = created["id"].as_str().unwrap().to_string();
     let credential_ref = created["credential_ref"].as_str().unwrap().to_string();
+    // The connection's own webhook secret was made with it (flow audit A1).
+    let webhook_secret_ref = format!("{id}-webhook-secret");
+    assert!(h.stored_credential(&webhook_secret_ref).await.is_some());
 
     let resp = h
         .app
@@ -1070,6 +1086,10 @@ async fn deleting_a_connection_removes_it_and_its_unreferenced_credential() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     assert!(h.db.get_connection(&id).await.unwrap().is_none());
+    assert!(
+        h.stored_credential(&webhook_secret_ref).await.is_none(),
+        "the webhook secret goes with its connection"
+    );
     // The write-through secret goes with the row it existed for — otherwise a
     // deleted connection leaves live forge credentials behind forever.
     assert!(
@@ -1242,8 +1262,15 @@ async fn bind(
         .unwrap()
 }
 
-/// A signed Forgejo push delivery for `owner/name`.
-fn forgejo_push(owner: &str, name: &str, delivery: &str) -> Request<Body> {
+/// A Forgejo push delivery for `owner/name`, posted to `uri` and signed with
+/// `secret`.
+fn forgejo_push(
+    uri: &str,
+    secret: &[u8],
+    owner: &str,
+    name: &str,
+    delivery: &str,
+) -> Request<Body> {
     let body = serde_json::to_vec(&serde_json::json!({
         "ref": "refs/heads/main",
         "after": "c0ffee1",
@@ -1253,10 +1280,10 @@ fn forgejo_push(owner: &str, name: &str, delivery: &str) -> Request<Body> {
         "sender": { "username": "pusher" }
     }))
     .unwrap();
-    let sig = scarab_forge_forgejo::sign_hex(FORGEJO_WEBHOOK_SECRET, &body);
+    let sig = scarab_forge_forgejo::sign_hex(secret, &body);
     Request::builder()
         .method("POST")
-        .uri("/webhooks/forgejo")
+        .uri(uri)
         .header("content-type", "application/json")
         .header("x-forgejo-event", "push")
         .header("x-forgejo-delivery", delivery)
@@ -1281,6 +1308,7 @@ async fn onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, credential_ref) = add_forgejo(&h, &root, "https://git.acme.test").await;
 
@@ -1328,8 +1356,8 @@ async fn onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run() {
     );
     assert!(bound["webhook_error"].is_null());
 
-    // The hook points at THIS forge's ingest endpoint (ADR-0046: one endpoint per
-    // forge, each with its own verification secret — no payload sniffing).
+    // The hook points at THIS connection's ingest endpoint, signed with its
+    // own secret (flow audit A1), and replaces one on the shared endpoint.
     assert_eq!(
         h.forge.webhooks(),
         vec![(
@@ -1337,8 +1365,15 @@ async fn onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run() {
                 owner: "acme".into(),
                 name: "web".into()
             },
-            "http://localhost:8080/webhooks/forgejo".to_string()
+            format!("http://localhost:8080/webhooks/forgejo/{id}")
         )]
+    );
+    let hook = h.forge.registered_hooks().remove(0);
+    let hook_secret = hook.secret.clone().expect("the hook is signed");
+    assert_ne!(hook_secret.as_bytes(), FORGEJO_WEBHOOK_SECRET);
+    assert_eq!(
+        hook.replaces,
+        vec!["http://localhost:8080/webhooks/forgejo".to_string()]
     );
 
     // 3. The Project is real: it appears on the Repos page and resolves to its
@@ -1369,7 +1404,13 @@ async fn onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run() {
     let resp = h
         .app
         .clone()
-        .oneshot(forgejo_push("acme", "web", "fj-onboard-1"))
+        .oneshot(forgejo_push(
+            &format!("/webhooks/forgejo/{id}"),
+            hook_secret.as_bytes(),
+            "acme",
+            "web",
+            "fj-onboard-1",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
@@ -1400,16 +1441,30 @@ async fn onboarding_a_forgejo_repo_creates_a_project_whose_pushes_run() {
     assert_eq!(listed["runs"][0]["project"], "web");
     assert_eq!(listed["runs"][0]["trigger_kind"], "push");
 
-    // 5. Not one of these responses carries the credential.
+    // 5. Not one of these responses carries the credential or the webhook
+    //    secret.
+    let connections_raw = body_bytes(
+        h.app
+            .clone()
+            .oneshot(authed("GET", "/v1/connections", &root))
+            .await
+            .unwrap(),
+    )
+    .await;
     for (what, raw) in [
         ("available-repos", &available_raw),
         ("bind", &bind_raw),
         ("repos", &repos),
         ("project runs", &project_runs),
+        ("connections", &connections_raw),
     ] {
         assert!(
             !raw.contains(FORGEJO_TOKEN),
             "the credential leaked into the {what} response: {raw}"
+        );
+        assert!(
+            !raw.contains(&hook_secret),
+            "the webhook secret leaked into the {what} response: {raw}"
         );
     }
     // The material is still exactly where the write-through put it — nothing on
@@ -1428,6 +1483,7 @@ async fn unbinding_removes_the_project() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
     bind(
@@ -1557,6 +1613,7 @@ async fn binding_a_repo_owned_by_a_reserved_org_is_refused() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
     for owner in ["_forge", "_plugin_connections", " _anything"] {
@@ -1597,6 +1654,7 @@ async fn a_failed_webhook_leaves_the_project_and_says_so() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
 
@@ -1682,6 +1740,7 @@ async fn a_webhook_registers_against_the_configured_public_url() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
 
@@ -1729,7 +1788,7 @@ async fn a_webhook_registers_against_the_configured_public_url() {
                 owner: "acme".into(),
                 name: "web".into()
             },
-            format!("{PUBLIC_URL}/webhooks/forgejo")
+            format!("{PUBLIC_URL}/webhooks/forgejo/{id}")
         )],
         "a hook registered against {DEV_PUBLIC_URL} is delivered to the forge's \
          own host and never arrives"
@@ -1769,8 +1828,12 @@ async fn a_repo_bound_elsewhere_cannot_be_rebound() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
+    // Both serve `acme`, as on a server that held both before the create
+    // rule: the bind rule still has to hold there.
+    h.set_github_org(Some("acme")).await;
 
     let resp = bind(
         &h,
@@ -1874,6 +1937,7 @@ async fn a_forgejo_connection_offers_resync_too() {
         true,
     )
     .await;
+    h.set_github_org(None).await;
     let root = login(&h.app, "root-code").await;
     let (id, _) = add_forgejo(&h, &root, "https://git.acme.test").await;
 

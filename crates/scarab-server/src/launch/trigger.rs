@@ -917,7 +917,17 @@ pub(crate) async fn trigger_runs_from_files(
         };
         match admission {
             Admission::Created(run) => {
-                record_path_filter_note(db, clock, &run, &ir, kind.as_str(), &ctx, &paths).await;
+                record_path_filter_note(
+                    db,
+                    clock,
+                    &run,
+                    &ir,
+                    kind.as_str(),
+                    &ctx,
+                    &std::collections::BTreeMap::new(),
+                    &paths,
+                )
+                .await;
                 if complete {
                     let at = clock.now().await;
                     record_followups(db, &run, &name, files, at).await;
@@ -1048,6 +1058,7 @@ fn refused_pipeline_entry(
         | AdmissionRefusal::EventField { messages }
         | AdmissionRefusal::ForgeToken { messages }
         | AdmissionRefusal::Sandbox { messages }
+        | AdmissionRefusal::RegistryCredential { messages }
         | AdmissionRefusal::MissingApprovalGate { messages } => {
             tracing::warn!(
                 org = %repo.owner,

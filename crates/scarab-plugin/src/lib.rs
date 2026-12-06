@@ -72,13 +72,13 @@ pub use link::{
 
 pub use storage::{
     storage_owner, validate_storage_claim, validate_storage_mount_path, PluginStorage,
-    DEFAULT_PLUGIN_STORAGE_MOUNT_PATH, MAX_STORAGE_CLAIM_CHARS, MAX_STORAGE_MOUNT_PATH_CHARS,
-    PLUGIN_STORAGE_OWNER_ANNOTATION, RESERVED_PLUGIN_MOUNT_PATHS,
+    PluginStorageState, DEFAULT_PLUGIN_STORAGE_MOUNT_PATH, MAX_STORAGE_CLAIM_CHARS,
+    MAX_STORAGE_MOUNT_PATH_CHARS, PLUGIN_STORAGE_OWNER_ANNOTATION, RESERVED_PLUGIN_MOUNT_PATHS,
 };
 
 pub use store::{
     PluginInstallationVersion, PluginStore, PluginStoreError, PluginUninstall, PluginUpgrade,
-    PluginUpgraded, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
+    PluginUpgraded, UpgradeBase, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT,
 };
 
 pub use ui::{
@@ -86,7 +86,7 @@ pub use ui::{
     UiPath, MAX_UI_CONTRIBUTIONS, MAX_UI_ENTRY_CHARS, UI_DATA_SEGMENT, UI_PATH_PREFIX,
 };
 
-pub use upgrade::{LinkSlotChange, ManifestDiff, SetDiff};
+pub use upgrade::{ItemAdded, ItemChange, LinkSlotChange, ManifestDiff, SetDiff};
 
 /// The longest installation or plugin name: a DNS-1123 label. Both name
 /// Kubernetes objects in slice (d2).

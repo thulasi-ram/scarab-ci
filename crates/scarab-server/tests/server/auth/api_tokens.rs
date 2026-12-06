@@ -1307,3 +1307,47 @@ async fn a_mint_checks_and_stores_the_operation_list() {
     let record = h.tokens.by_id(&id).await.unwrap().expect("stored");
     assert_eq!(record.operations, Some(vec!["step.logs.read".to_string()]));
 }
+
+/// A scope key the mint does not read is 400 naming it, on both mint
+/// routes (review RT-M1). `repo` for `project` was dropped and minted an
+/// org-wide token; `operation` for `operations` minted one for every
+/// operation. Nothing is minted.
+#[tokio::test]
+async fn a_misnamed_scope_key_mints_nothing() {
+    let h = harness();
+    let root = root_owning(&h, "acme").await;
+    let base = serde_json::json!({ "name": "ci", "role": "member", "expires_in_days": 30 });
+    let with = |key: &str, value: serde_json::Value| {
+        let mut b = base.clone();
+        b[key] = value;
+        b
+    };
+    for body in [
+        with("repo", serde_json::json!("web")),
+        with("operation", serde_json::json!(["run.read"])),
+    ] {
+        let key = if body.get("repo").is_some() {
+            "repo"
+        } else {
+            "operation"
+        };
+        let (st, v) = call(
+            &h,
+            send("POST", "/v1/orgs/acme/tokens", &root, Some(body.clone())),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+        let mut own = body;
+        own["org"] = serde_json::json!("acme");
+        let resp = h
+            .app
+            .clone()
+            .oneshot(send("POST", "/v1/me/tokens", &root, Some(own)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let msg = body_text(resp).await;
+        assert!(msg.contains(&format!("`{key}`")), "{msg}");
+    }
+    assert!(h.tokens.list("acme").await.unwrap().is_empty());
+}

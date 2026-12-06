@@ -9,7 +9,7 @@ use scarab_identity::Action;
 use scarab_project::{
     EnvironmentGovernanceChange, EnvironmentGovernanceStore, EnvironmentProjectEligibility,
     EnvironmentProjectOverlay, EnvironmentProjectPrivilegeGrant, EnvironmentProjectRecord,
-    ImageGrant, Loosening, NewEnvironmentProjectEligibility, OrgEnvironment,
+    ImageGrant, Loosening, NewEnvironmentProjectEligibility, OrgEnvironment, WritePrecondition,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -21,8 +21,8 @@ use crate::govern::state::GovernState;
 use crate::step_up::GuardCtx;
 
 use crate::api::org_environments::{
-    EnvironmentProjectPrivilegeGrantDto, EnvironmentProtectionRulesDto, ImageGrantDto,
-    MissingGateModeDto, OrgEnvironmentDto,
+    etag_header, write_precondition, EnvironmentProjectPrivilegeGrantDto,
+    EnvironmentProtectionRulesDto, ImageGrantDto, MissingGateModeDto, OrgEnvironmentDto,
 };
 use crate::govern::org_environments::checked_rules;
 
@@ -96,15 +96,19 @@ pub(crate) async fn get_environment_eligibility(
     path = "/v1/orgs/{org}/environments/{env}/eligibility",
     params(
         ("org" = String, Path, description = "org"),
-        ("env" = String, Path, description = "environment name")
+        ("env" = String, Path, description = "environment name"),
+        ("If-Match" = Option<String>, Header, description = "replace only if the Environment's `ETag` is this one")
     ),
     request_body = EnvironmentEligibilityDto,
     summary = "Replace which projects may deploy into an org Environment",
     responses(
-        (status = 200, body = EnvironmentEligibilityDto),
-        (status = 400, description = "an empty, `*`-only or duplicated pattern (after trimming, case ignored), or patterns with all_projects"),
+        (status = 200, body = EnvironmentEligibilityDto, headers(
+            ("ETag" = String, description = "the Environment's entity tag as stored")
+        )),
+        (status = 400, description = "an empty, `*`-only or duplicated pattern (after trimming, case ignored), patterns with all_projects, or a malformed precondition"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such Environment, or not configured")
+        (status = 404, description = "no such Environment, or not configured"),
+        (status = 412, description = "`If-Match` did not hold: the Environment changed since it was read; reload")
     )
 )]
 pub(crate) async fn put_environment_eligibility(
@@ -113,9 +117,10 @@ pub(crate) async fn put_environment_eligibility(
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<EnvironmentEligibilityDto>,
-) -> Result<Json<EnvironmentEligibilityDto>, ApiError> {
+) -> Result<(HeaderMap, Json<EnvironmentEligibilityDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let eligibility = match (body.all_projects, body.projects.is_empty()) {
         (true, true) => EnvironmentProjectEligibility::AllProjects,
@@ -132,6 +137,8 @@ pub(crate) async fn put_environment_eligibility(
     let eligibility = NewEnvironmentProjectEligibility::parse(eligibility)?;
     // ADR-0073 §3 rule E2: widening who may deploy is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
+    // Judged against what the form was read from, before any step-up.
+    unchanged_since_read(&precondition, Some(&current.etag()))?;
     let change = EnvironmentGovernanceChange::Eligibility {
         org: &org,
         environment: &env,
@@ -140,7 +147,57 @@ pub(crate) async fn put_environment_eligibility(
     };
     step_up_unless_tightening(&guard, change.loosenings()).await?;
     let stored = changed_environment(&st, store, change, &principal.subject).await?;
-    Ok(Json((&stored.eligibility).into()))
+    Ok((etag_header(&stored), Json((&stored.eligibility).into())))
+}
+
+/// What a governance write's `If-Match` (or `If-None-Match: *`) asks of the
+/// record it replaces, held against `current`, that record's tag as read for
+/// this write (`None`: there is none). The baseline, eligibility and overlay
+/// forms each send the whole record, so a form read before another admin's
+/// change would undo it, and an open step-up window would let a loosening
+/// through unasked (flow audit B15). The write itself is then conditional
+/// on that same read (`expected`), so nothing can change in between. No
+/// header: no requirement, as before.
+fn unchanged_since_read(
+    precondition: &WritePrecondition,
+    current: Option<&str>,
+) -> Result<(), ApiError> {
+    let holds = match (precondition, current) {
+        (WritePrecondition::Any, _) => true,
+        (WritePrecondition::Absent, current) => current.is_none(),
+        (WritePrecondition::Matches(tags), Some(current)) => {
+            tags.iter().any(|t| t == "*" || t == current)
+        }
+        (WritePrecondition::Matches(_), None) => false,
+    };
+    if holds {
+        Ok(())
+    } else {
+        Err(ApiError::PreconditionFailed(
+            "this Environment changed since you opened it; reload".into(),
+        ))
+    }
+}
+
+/// A Project overlay's entity tag: FNV-1a over its rules, as
+/// [`OrgEnvironment::etag`] is over the Environment. A change detector for
+/// `If-Match`, not a security boundary.
+pub(super) fn overlay_etag(overlay: &EnvironmentProjectOverlay) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{:?}", overlay.rules).bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("\"{h:016x}\"")
+}
+
+/// The `ETag` response header for a Project overlay.
+fn overlay_etag_header(overlay: &EnvironmentProjectOverlay) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    if let Ok(v) = axum::http::HeaderValue::from_str(&overlay_etag(overlay)) {
+        h.insert(axum::http::header::ETAG, v);
+    }
+    h
 }
 
 // ---------------------------------------------------------------------------
@@ -172,6 +229,41 @@ pub(super) async fn stored_environment(
         .org_environment(org, env)
         .await?
         .ok_or(ApiError::NotFound)
+}
+
+/// The Project of `org` that `typed` names, spelled as the forge registry
+/// stores it (flow audit B16): `web-api` finds `Web-API`, the one rule
+/// being [`scarab_forge::project_name_key`]. `Ok(None)` when the org has no
+/// such Project. A server with no registry wired (some tests) has no
+/// Project list to check against, and answers `typed` as given.
+async fn stored_project_name(
+    st: &GovernState,
+    org: &str,
+    typed: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(connections) = st.connections.as_deref() else {
+        return Ok(Some(typed.to_string()));
+    };
+    connections
+        .project_named(org, typed)
+        .await
+        .map_err(|e| ApiError::Db(DbError::Other(e.to_string())))
+}
+
+/// The Project name an overlay or grant read or delete uses: the stored
+/// spelling when the org has the Project, else the name as typed, so a row
+/// left behind by a Project since removed can still be read and removed.
+async fn project_or_typed(st: &GovernState, org: &str, typed: String) -> Result<String, ApiError> {
+    Ok(stored_project_name(st, org, &typed).await?.unwrap_or(typed))
+}
+
+/// 409 for an overlay or grant write naming no Project of `org`: it would
+/// be stored and listed, and no Run would ever read it.
+fn no_such_project(org: &str, typed: &str) -> ApiError {
+    ApiError::Conflict(format!(
+        "`{org}` has no project `{typed}`; enable its repository on the org's \
+         Repositories page first, or check the name"
+    ))
 }
 
 /// ADR-0073 §3: a conditional crown jewel's one decision. A write that
@@ -373,15 +465,19 @@ pub(crate) async fn get_environment_protection(
     path = "/v1/orgs/{org}/environments/{env}/protection",
     params(
         ("org" = String, Path, description = "org"),
-        ("env" = String, Path, description = "environment name")
+        ("env" = String, Path, description = "environment name"),
+        ("If-Match" = Option<String>, Header, description = "replace only if the Environment's `ETag` is this one")
     ),
     request_body = PutEnvironmentProtectionRequest,
     summary = "Replace an org Environment's baseline protection rules",
     responses(
-        (status = 200, body = OrgEnvironmentDto),
-        (status = 400, description = "an approver who is not a Scarab user, or an empty entry"),
+        (status = 200, body = OrgEnvironmentDto, headers(
+            ("ETag" = String, description = "the Environment's entity tag as stored")
+        )),
+        (status = 400, description = "an approver who is not a Scarab user, an empty entry, or a malformed precondition"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such Environment, or not configured")
+        (status = 404, description = "no such Environment, or not configured"),
+        (status = 412, description = "`If-Match` did not hold: the Environment changed since it was read; reload")
     )
 )]
 pub(crate) async fn put_environment_protection(
@@ -390,9 +486,10 @@ pub(crate) async fn put_environment_protection(
     headers: HeaderMap,
     Path((org, env)): Path<(String, String)>,
     Json(body): Json<PutEnvironmentProtectionRequest>,
-) -> Result<Json<OrgEnvironmentDto>, ApiError> {
+) -> Result<(HeaderMap, Json<OrgEnvironmentDto>), ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let rules = checked_rules(
         st.identities.as_deref(),
@@ -416,6 +513,8 @@ pub(crate) async fn put_environment_protection(
     .await?;
     // ADR-0073 §3 rule E1: loosening the baseline is a crown jewel.
     let current = stored_environment(store, &org, &env).await?;
+    // Judged against what the form was read from, before any step-up.
+    unchanged_since_read(&precondition, Some(&current.etag()))?;
     // Judged over handles, so the person confirming reads "removes approver
     // `github:amy`" and not an id (ADR-0080 §3).
     let people = crate::base::people::People::lookup(
@@ -441,8 +540,9 @@ pub(crate) async fn put_environment_protection(
     .await?;
     let stored = changed_environment(&st, store, change, &principal.subject).await?;
     let dto: OrgEnvironmentDto = (&stored).into();
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dto).await,
+    Ok((
+        etag_header(&stored),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
     ))
 }
 
@@ -490,7 +590,9 @@ pub(crate) async fn list_environment_projects(
     ),
     summary = "A project's tighten-only overlay in an org Environment",
     responses(
-        (status = 200, body = EnvironmentProjectOverlayDto),
+        (status = 200, body = EnvironmentProjectOverlayDto, headers(
+            ("ETag" = String, description = "the overlay's entity tag, for `If-Match` on its PUT")
+        )),
         (status = 403, description = "no Read on the project"),
         (status = 404, description = "no such Environment, no overlay, or not configured")
     )
@@ -499,7 +601,8 @@ pub(crate) async fn get_environment_project_overlay(
     State(st): State<GovernState>,
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
-) -> Result<Json<EnvironmentProjectOverlayDto>, ApiError> {
+) -> Result<(HeaderMap, Json<EnvironmentProjectOverlayDto>), ApiError> {
+    let project = project_or_typed(&st, &org, project).await?;
     let scope = rbac_scope(&org, Some(&project));
     authorize_scoped(&st, &headers, Action::Read, Some(&scope)).await?;
     let governance = governance_store(&st)?
@@ -508,8 +611,9 @@ pub(crate) async fn get_environment_project_overlay(
         .ok_or(ApiError::NotFound)?;
     let overlay = governance.overlay.as_ref().ok_or(ApiError::NotFound)?;
     let dto: EnvironmentProjectOverlayDto = overlay.into();
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dto).await,
+    Ok((
+        overlay_etag_header(overlay),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
     ))
 }
 
@@ -524,22 +628,31 @@ pub(crate) async fn get_environment_project_overlay(
 /// (ON DELETE RESTRICT), so a stray one would let any Project admin block an
 /// org admin's delete. An existing overlay stays editable after eligibility
 /// is withdrawn.
+///
+/// `{project}` is matched ignoring ASCII case and stored as the Project is
+/// spelled (`web-api` writes `Web-API`'s overlay); a name that is no
+/// Project of the org is refused (409), since no Run would read it.
 #[utoipa::path(
     put,
     path = "/v1/orgs/{org}/environments/{env}/projects/{project}/overlay",
     params(
         ("org" = String, Path, description = "org"),
         ("env" = String, Path, description = "environment name"),
-        ("project" = String, Path, description = "project (repo) name")
+        ("project" = String, Path, description = "project (repo) name"),
+        ("If-Match" = Option<String>, Header, description = "replace only the overlay whose `ETag` this is"),
+        ("If-None-Match" = Option<String>, Header, description = "`*`: create only, when the project has no overlay")
     ),
     request_body = PutEnvironmentProjectOverlayRequest,
     summary = "Tighten an org Environment for one project",
     responses(
-        (status = 200, body = EnvironmentProjectOverlayDto),
-        (status = 400, description = "an approver who is not a Scarab user, or an empty entry"),
+        (status = 200, body = EnvironmentProjectOverlayDto, headers(
+            ("ETag" = String, description = "the overlay's entity tag as stored")
+        )),
+        (status = 400, description = "an approver who is not a Scarab user, an empty entry, or a malformed precondition"),
         (status = 403, description = "not an admin of the project or org"),
         (status = 404, description = "no such Environment, or not configured"),
-        (status = 409, description = "the project is not eligible for the Environment")
+        (status = 409, description = "the org has no such project, or the project is not eligible for the Environment"),
+        (status = 412, description = "`If-Match` or `If-None-Match: *` did not hold: the overlay changed since it was read; reload")
     )
 )]
 pub(crate) async fn put_environment_project_overlay(
@@ -548,14 +661,25 @@ pub(crate) async fn put_environment_project_overlay(
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
     Json(body): Json<PutEnvironmentProjectOverlayRequest>,
-) -> Result<Json<EnvironmentProjectOverlayDto>, ApiError> {
-    let scope = rbac_scope(&org, Some(&project));
+) -> Result<(HeaderMap, Json<EnvironmentProjectOverlayDto>), ApiError> {
+    // Authorized on the Project as stored, so a role on it covers any
+    // spelling of its name; refused only after that, so a caller with no
+    // role there learns nothing about which Projects exist.
+    let stored = stored_project_name(&st, &org, &project).await?;
+    let scope = rbac_scope(&org, Some(stored.as_deref().unwrap_or(&project)));
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let project = stored.ok_or_else(|| no_such_project(&org, &project))?;
+    let precondition = write_precondition(&headers)?;
     let store = governance_store(&st)?;
     let governance = store
         .deploy_governance(&org, &project, &env)
         .await?
         .ok_or(ApiError::NotFound)?;
+    // Judged against the overlay the form was read from, before any step-up.
+    unchanged_since_read(
+        &precondition,
+        governance.overlay.as_ref().map(overlay_etag).as_deref(),
+    )?;
     if !governance.eligible && governance.overlay.is_none() {
         return Err(ApiError::Conflict(format!(
             "`{project}` is not eligible for environment `{env}`, so it has nothing to \
@@ -608,8 +732,9 @@ pub(crate) async fn put_environment_project_overlay(
         .change_environment_governance(change, &principal.subject, now)
         .await?;
     let dto: EnvironmentProjectOverlayDto = (&overlay).into();
-    Ok(Json(
-        crate::base::people::shown(st.identities.as_deref(), dto).await,
+    Ok((
+        overlay_etag_header(&overlay),
+        Json(crate::base::people::shown(st.identities.as_deref(), dto).await),
     ))
 }
 
@@ -635,6 +760,7 @@ pub(crate) async fn delete_environment_project_overlay(
     headers: HeaderMap,
     Path((org, env, project)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
+    let project = project_or_typed(&st, &org, project).await?;
     let scope = rbac_scope(&org, Some(&project));
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     if governance_store(&st)?
@@ -682,8 +808,10 @@ pub(crate) async fn get_environment_project_privilege_grant(
     Ok(Json(grant.into()))
 }
 
-/// Create or replace one Project's privilege grant. Administer on the
-/// **Org** only: a Project admin who could grant their own images
+/// Create or replace one Project's privilege grant. `{project}` is matched
+/// ignoring ASCII case and stored as the Project is spelled; a name that is
+/// no Project of the org is refused (409), since no Run would read it.
+/// Administer on the **Org** only: a Project admin who could grant their own images
 /// `privileged` would hold node-escape power nobody else approved (ADR-0071
 /// §8; under ADR-0037 a Project admin could — owner default 6 retires that).
 #[utoipa::path(
@@ -700,7 +828,8 @@ pub(crate) async fn get_environment_project_privilege_grant(
         (status = 200, body = EnvironmentProjectPrivilegeGrantDto),
         (status = 400, description = "a digest that is not `sha256:…`, or one listed twice"),
         (status = 403, description = "not an org admin"),
-        (status = 404, description = "no such Environment, or not configured")
+        (status = 404, description = "no such Environment, or not configured"),
+        (status = 409, description = "the org has no such project")
     )
 )]
 pub(crate) async fn put_environment_project_privilege_grant(
@@ -712,6 +841,9 @@ pub(crate) async fn put_environment_project_privilege_grant(
 ) -> Result<Json<EnvironmentProjectPrivilegeGrantDto>, ApiError> {
     let scope = rbac_scope(&org, None);
     let principal = authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
+    let project = stored_project_name(&st, &org, &project)
+        .await?
+        .ok_or_else(|| no_such_project(&org, &project))?;
     let store = governance_store(&st)?;
     let mut privileged_images: Vec<ImageGrant> = Vec::with_capacity(body.privileged_images.len());
     for g in body.privileged_images {

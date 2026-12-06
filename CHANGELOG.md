@@ -18,6 +18,195 @@ release.yml uses that version's section as the GitHub Release text. See
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **A step with `secrets:` needs its pipeline to name an `environment:`.** Such a step got none of
+  its secrets and said nothing. Validation and Run creation now refuse it and name the step; an
+  inline `POST /v1/runs` step with `secrets` gets 400. Add an `environment:` to the pipeline.
+- **A step that declares a result and does not deliver it fails.** A declared result the step did
+  not write fails the step as a config failure that names the file. Results the sidecar could not
+  deliver fail it as an infrastructure failure, and the Run dead-letters. A Kubernetes server
+  without `SCARAB_RESULTS_TOKEN_SECRET` fails every step that declares results, and says so at
+  start.
+  Runs created before this release are not affected: their steps launch as before, without the
+  secrets, and the Run page says so.
+- **A `registry_auth` step written in the pipeline file is refused when the Run is created.** The
+  registry credential goes only to a step from a library the org trusts with it. Before, such a
+  step ran without the credential and said nothing. A `registry_auth` step from a library the org
+  does not trust with the registry credential, or no longer trusts, still runs without it, and now
+  the server logs a WARN and the Run page says why. A build with `push: false` needs only the
+  build-sandbox trust and shows no notice (see Features).
+- **A secret stored for a repository name in another case now reaches that repository's Runs.**
+  Secrets match a repository's name ignoring case, so a value stored for `web-api` is delivered to
+  Runs of `Web-API`. Before you upgrade, review secrets stored under a name that differs from the
+  repository's only in case. Where two spellings hold the same key, migration 0127 keeps the bound
+  spelling, else the one written last, and moves the others to the table
+  `secret_project_case_duplicates`; to roll back, run `rollback/0127_revert.sql`. `POST /v1/secrets`
+  answers 409 for a `repo` that is not a repository of the org.
+- **Request bodies with a key the server does not read are refused.** `POST /v1/runs`,
+  `POST /v1/repos/{org}/{repo}/dispatch`, `POST /v1/secrets`, and the `GET` and `DELETE
+  /v1/secrets` query answer 400 and name the key; remove the key from the request. An external
+  gate's release body must name `passed`, and only `passed` and `reason`, so a body of `{}`, which
+  released before, is now 400; a release with no body still releases. The forge bindings, token,
+  repository bind and connection routes and `POST /v1/orgs/{org}/library-trust` refuse an unknown
+  key the same way. `POST /v1/secrets` also refuses a secret name a pipeline cannot reference
+  (letters, digits, `.`, `_` and `-`).
+- **Forgejo hooks move to each connection's own endpoint.** At start the server moves every
+  existing Forgejo hook to `/webhooks/forgejo/<connection id>`. If a Forgejo cannot be reached,
+  its hooks stay on `/webhooks/forgejo` and keep working, and the move is tried again at the next
+  start. During a rolling upgrade older servers answer the new path with 404: replay from Forgejo
+  any push they received, and press **Register webhook** on a repository an older server enabled
+  during the rollout. A push sent to both hooks during the move starts one Run. Each start warns
+  of Forgejo repositories whose hook has not moved, and the org page marks them; unset the old
+  secret once none is listed. A connection declared in the config needs a token that may manage the
+  repository's hooks. `SCARAB_FORGEJO_WEBHOOK_SECRET` is needed only until every hook has moved.
+  Migration 0125 records which hooks moved; to roll back, run `rollback/0125_revert.sql`, then
+  register each Forgejo repository's webhook again by hand, because the older server answers the
+  moved hooks with 404.
+- **Project names are matched ignoring case, so stored grants, overlays and Policies typed in
+  another case start to apply.** A privilege grant for `web-api` now applies to Runs of `Web-API`,
+  so a grant that never worked can let a Project run a privileged image after the upgrade. Before
+  you upgrade, list each Environment's privilege grants and overlays and each Project Policy whose
+  Project name differs in case from the repository's, and delete the ones you do not want. Where
+  two spellings of one Project collided in one Environment, migration 0126 keeps the row spelled as
+  the bound Project, else the one updated last, and moves the others to the table
+  `environment_project_case_duplicates`; to roll back, run `rollback/0126_revert.sql`. An overlay or
+  grant for a name that is not a Project of the org is now refused with 409, so enable the
+  repository before you write them.
+
+### Security
+
+- **A Forgejo connection has its own webhook secret.** One server-wide secret was sent to every
+  connected Forgejo, so the admin of one Forgejo could sign a push for another org's repository
+  and start a Run there. Each connection now signs with its own secret, and a delivery reaches only
+  repositories enabled through that connection. A delivery signed by one forge no longer starts a
+  Run in a repository bound through another kind of forge.
+- **A misspelt key no longer releases an external gate.** `{"pass": false}` released it.
+- **An overlay or Policy for a Project typed in another case was shown but not enforced.**
+  `web-api` did not match `Web-API`, so an overlay that added approvers was not in force. See the
+  Breaking changes entry on Project names.
+- **Setting a plugin link slot for the first time asks for a passkey.**
+- **An upgrade to the installed plugin version that records another source asks for a passkey.**
+- **Forgejo errors no longer quote the forge's response body.**
+- **A Project's Policies are authorized and saved under the Project as the repository spells
+  it**, so a role on another spelling no longer reaches them, and a Policy for a name that is no
+  Project is refused with 409. A role on another spelling of a Project's name reaches none of its
+  secrets either.
+- **Refusing someone who is not an approver no longer lists the Environment's approvers.**
+- **An empty `SCARAB_GITHUB_WEBHOOK_SECRET`, `SCARAB_FORGEJO_WEBHOOK_SECRET` or
+  `SCARAB_GATE_TOKEN_SECRET` counts as unset**; an empty gate token secret turns external gate
+  tokens off.
+- **An org whose GitHub App connection has no installation recorded no longer keeps members
+  nobody can check.** A sign-in counts the person as not a member, and the background pass removes
+  the org's membership rows on every forge host and logs a warning naming the org. The member
+  listing lists only the installation's own org.
+- **Moving a plugin's storage asks for a passkey each time, also after the storage was removed.**
+  Removing an installation's storage and then setting another claim or mount path needed no
+  passkey, so two calls moved a plugin to any claim. The installation now keeps its last storage
+  when the storage is removed, until it is uninstalled. Setting a claim or mount path other than
+  the one it has, or had last, asks for a passkey, and a passkey given for another action does not
+  count. Adding storage to an installation that never had any, setting the last storage again, and
+  removing storage need none. A change that loses a race with another admin's is answered 409 and
+  saves nothing. Migration 0124 adds the table of last storages and fills it from the current
+  storage; to roll back, run `rollback/0124_revert.sql` before `0123_revert.sql`. During a rolling
+  upgrade an older replica still sets storage on an installation without storage with no passkey:
+  finish the rollout before you rely on it, and check the storage changed during it.
+
+### Features
+
+- **A library step may take `registry_auth` from one of its boolean inputs:**
+  `registry_auth: ${{ inputs.push }}`. Scarab decides it when the Run is created, and a value not
+  known then counts as `true`. The compiler refuses any other expression, an input that is not
+  boolean, and this form in a step written in the pipeline file. The build library's push step
+  uses it, so a build with `push: false` asks for no registry credential, shows no "no registry
+  credential" notice, and a `registry_auth_only` placement profile routed to its push step is left
+  out instead of refusing the Run
+  ([Libraries](https://thulasi-ram.github.io/scarab-ci/usage/libraries/#trusting-a-library-with-the-registry-credential)).
+
+### Enhancement
+
+- **The Run page says what a step got less of than its pipeline declared, and the server logs
+  it.** A WARN names the run, the step and the reason, and the Run page shows it on the step and
+  in one notice for the run: secrets and the OIDC token withheld from code from a fork or before
+  approval, forge write access cut to read, no registry credential, results files not read,
+  artifact globs that matched nothing, `resources:` a placement profile replaced, and a deploy
+  Run's queued `cancel-in-progress`. The notices about results need the new sidecar image.
+- **A forge host with more than 5 GitHub org connections lists their members in the background.**
+  Every 6 hours one server lists each org's members with its installation token and replaces the
+  org's Members rows from the list, so someone who left drops off without signing in again.
+  Sign-in on that host asks GitHub nothing, except for someone not yet recorded in any of its
+  orgs. An org whose list fails keeps its rows until the next listing.
+
+### Bug Fixes
+
+- **A library step's `when:` reads the trigger's `event`.** Run creation decided such a `when:`
+  with no event, so `event.branch == 'main'` failed the Run and `has(event.branch) && ...` skipped
+  the step on every branch. It now reads the same event a pipeline's own `when:` reads. For
+  `event.changed_paths` Scarab asks the forge for the list, and while the list is unknown a
+  `when:` that needs it counts as true. A library `when:` also no longer fails the Run because an
+  input it does not read has no value until the step launches, such as one bound to
+  `${{ event.repo.clone_url }}`.
+- **A boolean input whose default is written `"false"` starts unchecked in the Run dialog.** The
+  dialog read the string as true and dispatched `true`. The compiler now stores the default as a
+  boolean, and the dialog reads one as the server does. Numbers and empty strings go as typed.
+- **Rerun, Retry, Cancel, Approve and Reject show the server's reason when it refuses**, including
+  "approval recorded, but the gate does not release". A dispatch that gets no answer says the run
+  may have started.
+- **"New run with these inputs" on a pull request's run warns before it runs.** A run started at a
+  commit is code from a fork, and its steps get no secrets.
+- **Approve and Reject work on a gate that waits behind a step whose failure is allowed.**
+- **On an Environment approval gate, someone who is not one of its approvers is refused** before
+  any passkey is asked, and the approval count shows only approvals that count.
+- **A gate's note on the Run page belongs to its current wait**, so after a Rerun it no longer
+  shows the previous wait's "rejected" or approval count.
+- **The dashboard calls a Fork Run approval gate "code from a fork, started by" a person**, not a
+  pull request by an author.
+- **A rerun into an Environment with no approvers checks its allowed refs again**, and is refused
+  with the text the approvers case gives.
+- **A plugin upgrade that needs no passkey can no longer put back an older image** that another
+  upgrade replaced meanwhile; it answers 409. An upgrade to the version installed changes nothing.
+- **The plugin upgrade review and passkey prompt say what a changed endpoint operation may now
+  use**, and the dialog names each config value, connection credential and link URL the upgrade
+  deletes instead of saying they are kept. Binding a connection slot that an upgrade dropped at the
+  same moment stores nothing.
+- **Saving Environment protection, eligibility or an overlay from a form opened before another
+  admin's change is refused** with 412; reload and save again.
+- **Secret errors show the server's text.** Allowed refs that can never match, such as `main` for
+  `refs/heads/main`, show a warning.
+- **An org connected to one forge cannot add a connection to another.**
+- **Disable repository says what it does:** the repository stops running, and its settings stay.
+- **The secrets-withheld warning in the server log no longer repeats at every retry.**
+- **The Run page lists nothing withheld for a skipped step.**
+- **A step that declares no `results:` no longer fails when what it wrote under `/scarab/results`
+  is not delivered**; its page says so. Results over 2 MiB fail the step as a config failure, like
+  results over 64 KiB, instead of dead-lettering the Run. The results sidecar names
+  sub-directories and dotfiles it did not read, and the local executor names result files it did
+  not read and says once that it does not collect artifacts.
+- **Binding a second spelling, in another case, of a bound repository answers 409.**
+- **A Forgejo delivery with no signature is answered 401**, and one with a well-formed signature
+  but no delivery id 400, before the signature is checked.
+- **Discard changes on an Environment reads it again**, so the next Save is no longer refused
+  with 412.
+- **A run start or secret write refused with no text shows the status**; a 5xx says the run may
+  have started. An approve refused before a re-armed gate opens its wait is shown.
+- **"New run with these inputs" keeps large integers and `1.0`**, and a short SHA in the launcher
+  gets the code-from-a-fork notice.
+- **The overlay dialog saves during a rolling upgrade.**
+- **Build library: a build that fails on lchown in the process sandbox names the id limit.**
+- **The runs list across orgs is no longer cut short by Runs the caller cannot read.**
+  `GET /v1/runs` read the newest Runs on the server and then dropped the ones the caller may not
+  read, so on a server with several orgs, newer Runs elsewhere could push the caller's own off the
+  page and leave it short or empty. The query now reads only the orgs and repositories the caller
+  may read, with an API token's scope and role applied, so the page holds the caller's newest Runs.
+
+### Tests
+
+- **`every_eager_feed_is_counted` counts only its own Pods.** It read a counter every test in its
+  binary bumps, so under `cargo test`'s threads and a loaded machine it failed (8cff1e8).
+- **The Argo CD pass of `just test e2e` waits for its fake Argo CD.** The fake's Pod is Ready only
+  once its server answers, the port-forward to it is started again if it exits, the health check
+  gets a minute instead of 15 s, and a failure prints the port-forward's output (68dc9de).
+
 ## [0.13.2] - 2026-12-05
 
 ### Enhancement

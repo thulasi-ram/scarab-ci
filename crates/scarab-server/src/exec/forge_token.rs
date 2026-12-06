@@ -40,10 +40,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use scarab_engine::ports::{ExecHandle, ExecState, LogChunks};
-use scarab_engine::{Db, ExecError, Executor, ForgeCredential, StepRun, StepSpec};
+use scarab_engine::{
+    Db, ExecError, Executor, ForgeCredential, StepRun, StepSpec, Withheld, WithheldCause,
+};
 use scarab_forge::{ForgeConnectionStore, ForgeKind, ForgePort, RepoRef};
 use scarab_pipeline::{ForgeToken, PipelineIr};
 use scarab_policy::library::{LibraryStore, TrustGrant};
+
+use crate::exec::withheld;
 
 /// Derive the credential-free clone URL for a repo from its connection
 /// (ADR-0045 §Token delivery: the URL NEVER carries a credential).
@@ -360,15 +364,20 @@ pub async fn sandbox_refusals(
 }
 
 /// What Run creation decided about a Run's `registry_auth` Steps (ADR-0018,
-/// amendment of 2026-11-12). Not a refusal: a Step that may have no
-/// credential runs without one, and a push it makes fails at the registry.
+/// amendment of 2026-11-12).
 #[derive(Debug, Default)]
 pub struct RegistryAdmission {
+    /// Each Step the Run is refused for, and why: one written in the
+    /// Pipeline file or in a `file:` library is the repository's own Step,
+    /// which never receives the registry credential, so asking for it is an
+    /// error in the file (flow audit R2).
+    pub refusals: Vec<String>,
     /// Each Step that may receive the Run's registry credential, with the
     /// content hash of the library version that defines it: the org trusts
-    /// that library's source with the registry credential. A Step written in
-    /// the Pipeline file, in a `file:` library or in an untrusted library
-    /// runs its repository's own command, so it never gets one.
+    /// that library's source with the registry credential. A Step from an
+    /// installed library the org does not trust with it is in neither list:
+    /// it runs without the credential, and the Run page says so (a build
+    /// with `push: false` needs none).
     pub library: BTreeMap<String, String>,
     /// Those of them that may receive the forge-derived credential too: the
     /// org also trusts the source with forge credentials. The credential can
@@ -385,7 +394,7 @@ pub async fn registry_libraries(
 ) -> Result<RegistryAdmission, String> {
     let mut out = RegistryAdmission::default();
     let asking: Vec<&scarab_pipeline::StepSpec> =
-        ir.steps.iter().filter(|s| s.registry_auth).collect();
+        ir.steps.iter().filter(|s| s.registry_auth.asks()).collect();
     if asking.is_empty() {
         return Ok(out);
     }
@@ -397,6 +406,19 @@ pub async fn registry_libraries(
         None => (BTreeSet::new(), BTreeSet::new()),
     };
     for step in asking {
+        let from_library = step
+            .origin
+            .last()
+            .is_some_and(|link| link.kind == scarab_pipeline::OriginKind::Library);
+        if !from_library {
+            out.refusals.push(format!(
+                "step `{}` asks for `registry_auth`, and it is the repository's own Step, which \
+                 never receives the registry credential; only a step from an installed library \
+                 whose source an org admin trusts with it (Org settings > Libraries) receives it",
+                step.id
+            ));
+            continue;
+        }
         let Some(hash) = trusted_library_step(step, libraries, org, &registry).await? else {
             continue;
         };
@@ -601,6 +623,22 @@ impl ForgeCredentialExecutor {
         self
     }
 
+    /// Whether the Run's stored Pipeline says `step` is the repository's own
+    /// ([`withheld::written_by_repository`]). `false` when there is no store
+    /// or no stored Pipeline to read: the notice then names a library.
+    async fn stored_step_written_by_repository(&self, step: &StepRun) -> bool {
+        let Some((db, _)) = &self.libraries else {
+            return false;
+        };
+        let Ok(Some(ir)) = db.run_ir(&step.run).await else {
+            return false;
+        };
+        serde_json::from_value::<scarab_pipeline::PipelineIr>(ir)
+            .ok()
+            .and_then(|ir| ir.steps.into_iter().find(|s| s.id == step.step.0))
+            .is_some_and(|s| withheld::written_by_repository(&s))
+    }
+
     async fn ensure_not_yanked(&self, step: &StepRun) -> Result<(), ExecError> {
         let Some((db, libraries)) = &self.libraries else {
             return Ok(());
@@ -654,6 +692,40 @@ impl ForgeCredentialExecutor {
     /// With no Run store wired (inline dev runs), or no recorded trigger, it is
     /// `false`, and the Step's stored `locked_out` flag decides alone. A failed
     /// read fails the launch.
+    /// The Run store this layer was given (with the governance store, or
+    /// with the library store), where what a launch withholds is recorded.
+    fn run_db(&self) -> Option<&dyn Db> {
+        self.governance
+            .as_ref()
+            .map(|(db, _)| db.as_ref())
+            .or_else(|| self.libraries.as_ref().map(|(db, _)| db.as_ref()))
+    }
+
+    /// Warn, at the first Attempt, that a `forge_token: write` Step of fork
+    /// code launches with `read` (the Run page derives the same from the
+    /// stored Run). What the Step asked for is in the stored Pipeline: its
+    /// stored config says `read`.
+    async fn warn_write_downgraded(&self, step: &StepRun, spec: &StepSpec) {
+        if withheld::attempt_number(step) != 1
+            || !spec.forge_token.as_ref().is_some_and(|f| f.read_only)
+        {
+            return;
+        }
+        let Some(db) = self.run_db() else {
+            return;
+        };
+        let asked = match db.run_ir(&step.run).await {
+            Ok(Some(ir)) => serde_json::from_value::<PipelineIr>(ir)
+                .ok()
+                .and_then(|ir| ir.steps.into_iter().find(|s| s.id == step.step.0))
+                .and_then(|s| s.forge_token),
+            _ => None,
+        };
+        if let Some(w) = withheld::stored_forge_token(spec, asked) {
+            withheld::warn(step, &w);
+        }
+    }
+
     async fn run_is_fork_code(&self, step: &StepRun) -> Result<bool, ExecError> {
         let Some((db, _)) = &self.governance else {
             return Ok(false);
@@ -686,6 +758,7 @@ impl ForgeCredentialExecutor {
     /// scope or to the forge-derived credential.
     async fn resolve_registry_auth(
         &self,
+        step: &StepRun,
         owner: &str,
         name: &str,
         ctx: Option<&scarab_engine::DeployContext>,
@@ -741,7 +814,18 @@ impl ForgeCredentialExecutor {
                     token: cred.token,
                 }),
             ),
-            _ => (None, None),
+            Ok(None) => (None, None),
+            // An anonymous build, as with no credential; the cause is the
+            // operator's to read.
+            Err(e) => {
+                tracing::warn!(
+                    run = %step.run.0,
+                    step = %step.step.0,
+                    error = %e,
+                    "reading the forge's registry credential failed; the step runs without one"
+                );
+                (None, None)
+            }
         })
     }
 
@@ -798,23 +882,33 @@ impl ForgeCredentialExecutor {
     /// A `registry_auth` Step's credential for this launch (ADR-0018,
     /// amendment of 2026-11-12): none for a fork pull request (the stored
     /// lock, or the Run's recorded trigger), a Run locked out of its
-    /// Environment's secrets, or a Step whose library the org no longer
-    /// trusts with the registry credential (or never did: a Step the
-    /// repository wrote); else the `REGISTRY_AUTH` secret, or the
-    /// forge-derived credential when the org still trusts the Step's
-    /// library with forge credentials too. The value ledger records each
-    /// value from the final spec.
+    /// Environment's secrets, a Step stored with no library (one from a
+    /// library the org did not trust with the registry credential when the
+    /// Run was created, or, in a Run created before flow audit R2, the
+    /// repository's own Step), or a Step whose library the org no longer
+    /// trusts with it (flow audit R3: revoking the trust takes the
+    /// credential from retries, reruns and re-drives); else the
+    /// `REGISTRY_AUTH` secret, or the forge-derived credential when the org
+    /// still trusts the Step's library with forge credentials too. Each
+    /// Step without a credential still launches, and the Run page says why:
+    /// a build library's push Step with `push: false` needs none. The value
+    /// ledger records each value from the final spec.
     ///
     /// `admission` is the Environment re-admission this launch made (`None`
     /// when no governance store is wired). The Environment's `REGISTRY_AUTH`
     /// values reach only a Step the Environment admits now: approved, or in
     /// an Environment with no approvers. A Step before approval, or with no
     /// admission, resolves the repository's value, then the org's.
+    ///
+    /// A credential the Step gets none of, or the Environment's it does not
+    /// get, is pushed onto `withheld`; one its stored config already says it
+    /// gets none of is only logged (the Run page derives it).
     async fn step_registry_auth(
         &self,
         step: &StepRun,
         config: &scarab_engine::RegistryAuthConfig,
         admission: Option<crate::exec::secret_executor::StepAdmission>,
+        withheld: &mut Vec<Withheld>,
     ) -> Result<scarab_engine::RegistryAuthConfig, ExecError> {
         let mut out = config.clone();
         out.registry_auth_json = None;
@@ -822,16 +916,40 @@ impl ForgeCredentialExecutor {
         out.credential_eligible = false;
         if config.locked_out || self.run_is_fork_code(step).await? {
             out.locked_out = true;
+            if config.locked_out {
+                withheld::warn(step, &withheld::registry_fork_code());
+            } else {
+                // A fork Run stored by a release that did not lock its
+                // config: the stored Run does not say it.
+                withheld.push(withheld::registry_fork_code());
+            }
             return Ok(out);
         }
         let Some(library) = &config.library else {
+            let written_by_repository = self.stored_step_written_by_repository(step).await;
+            if let Some(w) = withheld::stored_registry_credential(config, written_by_repository) {
+                withheld::warn(step, &w);
+            }
             return Ok(out);
         };
-        if self
+        let trusted = self
             .library_still_trusted(&config.owner, library, TrustGrant::RegistryCredential)
-            .await?
-            != Some(true)
-        {
+            .await?;
+        if trusted != Some(true) {
+            withheld.push(withheld::registry(
+                WithheldCause::NotTrusted,
+                match trusted {
+                    Some(_) => {
+                        "the org no longer trusts this step's library with the registry \
+                         credential, so it gets none; a push from it fails at the registry"
+                    }
+                    None => {
+                        "this server cannot check that the org trusts this step's library with \
+                         the registry credential, so it gets none; a push from it fails at the \
+                         registry"
+                    }
+                },
+            ));
             return Ok(out);
         }
         // The Run's deploy context, read now and used as stored, when this
@@ -855,10 +973,23 @@ impl ForgeCredentialExecutor {
         // returns first.
         if ctx.as_ref().is_some_and(|ctx| ctx.locked_out) {
             out.locked_out = true;
+            withheld.push(withheld::registry_fork_code());
             return Ok(out);
         }
         // The Environment's chain only for a Step its Environment admits now
         // (approved, or no approvers); any other resolves the repository's.
+        if let Some(ctx) = ctx.as_ref().filter(|_| before_approval) {
+            withheld.push(withheld::registry(
+                WithheldCause::BeforeApproval,
+                format!(
+                    "Environment `{}` does not admit this step now (no approval admits it, or \
+                     the Run's ref is no longer allowed), so it does not get \
+                     the Environment's `REGISTRY_AUTH`; it gets the repository's or the org's, \
+                     when one is set",
+                    ctx.environment
+                ),
+            ));
+        }
         let ctx = ctx.filter(|_| !before_approval);
         // Not a fork, not locked out, and the library is still trusted with
         // the registry credential: a placement profile that carries one may
@@ -872,8 +1003,35 @@ impl ForgeCredentialExecutor {
             None => false,
         };
         let (json, derived) = self
-            .resolve_registry_auth(&config.owner, &config.name, ctx.as_ref(), forge_derived)
+            .resolve_registry_auth(
+                step,
+                &config.owner,
+                &config.name,
+                ctx.as_ref(),
+                forge_derived,
+            )
             .await?;
+        if json.is_none() && derived.is_none() && !config.owner.is_empty() {
+            let set_for = match &ctx {
+                Some(ctx) => format!(
+                    "Environment `{}`, this repository or its org",
+                    ctx.environment
+                ),
+                None => "this repository or its org".to_string(),
+            };
+            let forge = if forge_derived {
+                ", and the forge gave no registry credential"
+            } else {
+                ""
+            };
+            withheld.push(withheld::registry(
+                WithheldCause::NotSet,
+                format!(
+                    "no `REGISTRY_AUTH` is set for {set_for}{forge}, so the step runs without a \
+                     registry credential; a push from it fails at the registry"
+                ),
+            ));
+        }
         out.registry_auth_json = json;
         out.derived_auth = derived;
         Ok(out)
@@ -1080,12 +1238,17 @@ impl Executor for ForgeCredentialExecutor {
             // pull request (or a Run locked out of its Environment's secrets), as
             // `SCARAB_FORK_PR`, so a build library neither exports its cache from
             // the build Step nor pushes from the push Step for one.
+            // What this launch gives the Step less of than its Pipeline
+            // declares, recorded before the Step launches.
+            let mut withheld = Vec::new();
             let with_registry;
             let spec = if spec.registry_auth.is_some() || spec.sandbox.is_some() {
                 let mut enriched = spec.clone();
                 if let Some(config) = &spec.registry_auth {
-                    enriched.registry_auth =
-                        Some(self.step_registry_auth(step, config, admission).await?);
+                    enriched.registry_auth = Some(
+                        self.step_registry_auth(step, config, admission, &mut withheld)
+                            .await?,
+                    );
                 }
                 let fork = enriched
                     .registry_auth
@@ -1104,8 +1267,10 @@ impl Executor for ForgeCredentialExecutor {
                 spec
             };
             let Some(config) = &spec.forge_token else {
+                withheld::record(self.run_db(), step, withheld, self.clock.now().await).await;
                 return self.inner.launch(step, spec).await;
             };
+            self.warn_write_downgraded(step, spec).await;
             let repo = RepoRef {
                 owner: config.owner.clone(),
                 name: config.name.clone(),
@@ -1141,10 +1306,13 @@ impl Executor for ForgeCredentialExecutor {
                     Ok(c) => Some(c),
                     Err(e) => {
                         tracing::warn!(
+                            run = %step.run.0,
+                            step = %step.step.0,
                             repo = %format!("{}/{}", repo.owner, repo.name),
                             error = %e,
                             "forge credential unavailable — launching without one"
                         );
+                        withheld.push(withheld::forge_read_unavailable());
                         None
                     }
                 },
@@ -1168,6 +1336,7 @@ impl Executor for ForgeCredentialExecutor {
                     )));
                 }
             }
+            withheld::record(self.run_db(), step, withheld, self.clock.now().await).await;
             let mut enriched = spec.clone();
             if let Some(f) = enriched.forge_token.as_mut() {
                 f.access = access;
@@ -1299,6 +1468,18 @@ impl Executor for ForgeCredentialExecutor {
         handle: &ExecHandle,
     ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, ExecError> {
         self.inner.results(handle).await
+    }
+
+    async fn results_skipped(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<scarab_engine::SkippedResults, ExecError> {
+        // Forward: the default would hide the wrapped executor's list.
+        self.inner.results_skipped(handle).await
+    }
+
+    fn collects_artifacts(&self) -> bool {
+        self.inner.collects_artifacts()
     }
 
     async fn results_delivery_failure(

@@ -2,7 +2,7 @@
 // matrix.
 import type { components } from "./schema";
 import { withStepUp } from "./step-up";
-import { api, csrfToken, send, setUnauthenticated, stepUpCeremony } from "./http";
+import { api, csrfToken, errorText, send, setUnauthenticated, stepUpCeremony } from "./http";
 
 // --- Secrets. Values are write-only; the API never returns them. ---
 
@@ -10,28 +10,31 @@ export type SecretScope = { org: string; repo?: string; environment?: string };
 
 /** List secret NAMES at a scope (`GET /v1/secrets`). Never returns values. */
 export async function listSecrets(scope: SecretScope): Promise<string[]> {
-  const { data, error } = await api.GET("/v1/secrets", { params: { query: scope } });
+  const { data, error, response } = await api.GET("/v1/secrets", { params: { query: scope } });
   if (error || !data) {
-    throw new Error("failed to list secrets");
+    throw new Error(errorText(error) || `could not list secrets (${response.status})`);
   }
   return data.names;
 }
 
 /** Define/overwrite a secret (`POST /v1/secrets`). */
 export async function putSecret(req: SecretScope & { name: string; value: string }): Promise<void> {
-  const { error } = await api.POST("/v1/secrets", { body: req });
-  if (error) {
-    throw new Error("failed to save secret");
+  const { error, response } = await api.POST("/v1/secrets", { body: req });
+  // A refusal with no body (a proxy's 502) carries no `error`.
+  if (error !== undefined || !response.ok) {
+    // The server's own text: "environment `prod` does not exist in `acme`:
+    // create it before setting its secrets" is what the admin needs.
+    throw new Error(errorText(error) || `could not save the secret (${response.status})`);
   }
 }
 
 /** Delete a secret (`DELETE /v1/secrets`). */
 export async function deleteSecret(scope: SecretScope, name: string): Promise<void> {
-  const { error } = await api.DELETE("/v1/secrets", {
+  const { error, response } = await api.DELETE("/v1/secrets", {
     params: { query: { ...scope, name } },
   });
-  if (error) {
-    throw new Error("failed to delete secret");
+  if (error !== undefined || !response.ok) {
+    throw new Error(errorText(error) || `could not delete the secret (${response.status})`);
   }
 }
 

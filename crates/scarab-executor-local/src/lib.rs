@@ -443,36 +443,103 @@ impl Executor for LocalExecutor {
 
     /// Read the step's named results (ADR-0041) from its results dir: every
     /// `<name>.json` file becomes result `<name>` with the file's parsed JSON
-    /// value. An absent dir (the step emitted nothing) yields an empty map; a
-    /// malformed result file fails fast (surfaces rather than being swallowed).
+    /// value. An absent dir (the step emitted nothing) yields an empty map.
+    /// A file not read (see [`Self::scan_results`]) is logged naming the Run,
+    /// the Step and the file, and listed by
+    /// [`results_skipped`](Executor::results_skipped), which the scheduler
+    /// says on the Step (git-bug 869e9e3, RS1), as the k8s sidecar's list is;
+    /// a result the step declares and did not deliver fails the step at
+    /// settle.
     async fn results(
         &self,
         handle: &ExecHandle,
     ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, ExecError> {
-        let mut out = std::collections::BTreeMap::new();
-        let Some(workdir) = Self::workdir_for(handle) else {
-            return Ok(out);
-        };
-        let dir = Self::results_dir(&workdir);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => return Ok(out), // no results emitted
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let bytes = std::fs::read(&path)
-                .map_err(|e| ExecError::Other(format!("read result `{name}`: {e}")))?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|e| ExecError::Other(format!("parse result `{name}`: {e}")))?;
-            out.insert(name.to_string(), value);
+        let (out, skipped) = Self::scan_results(handle);
+        let mut fence = handle.0.trim_start_matches("local://").splitn(3, '/');
+        let (run, step) = (
+            fence.next().unwrap_or_default(),
+            fence.next().unwrap_or_default(),
+        );
+        for (file, why) in skipped
+            .misnamed
+            .iter()
+            .map(|f| (f, "a result is read only from a file named `<name>.json`"))
+            .chain(
+                skipped
+                    .invalid
+                    .iter()
+                    .map(|f| (f, "it does not hold valid JSON")),
+            )
+        {
+            tracing::warn!(
+                run,
+                step,
+                file = %file,
+                "a file in the step's results directory is not read: {why}"
+            );
         }
         Ok(out)
+    }
+
+    async fn results_skipped(
+        &self,
+        handle: &ExecHandle,
+    ) -> Result<scarab_engine::SkippedResults, ExecError> {
+        Ok(Self::scan_results(handle).1)
+    }
+
+    /// No artifacts are collected locally; the start-up warning says so.
+    fn collects_artifacts(&self) -> bool {
+        false
+    }
+}
+
+impl LocalExecutor {
+    /// The results in `handle`'s results dir, and the entries not read as
+    /// one: a sub-directory (listed as `<dir>/`), a dotfile, a name not
+    /// `<name>.json` (misnamed), or a `<name>.json` that cannot be read or
+    /// does not hold valid JSON (invalid), as the k8s sidecar lists them.
+    fn scan_results(
+        handle: &ExecHandle,
+    ) -> (
+        std::collections::BTreeMap<String, serde_json::Value>,
+        scarab_engine::SkippedResults,
+    ) {
+        let mut out = std::collections::BTreeMap::new();
+        let mut skipped = scarab_engine::SkippedResults::default();
+        let Some(workdir) = Self::workdir_for(handle) else {
+            return (out, skipped);
+        };
+        let Ok(entries) = std::fs::read_dir(Self::results_dir(&workdir)) else {
+            return (out, skipped); // no results emitted
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                skipped.misnamed.push(format!("{file}/"));
+                continue;
+            }
+            let name = file
+                .strip_suffix(".json")
+                .filter(|n| !n.is_empty() && !file.starts_with('.') && path.is_file());
+            let Some(name) = name else {
+                skipped.misnamed.push(file);
+                continue;
+            };
+            let value = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+            match value {
+                Some(value) => {
+                    out.insert(name.to_string(), value);
+                }
+                None => skipped.invalid.push(file),
+            }
+        }
+        (out, skipped)
     }
 }
 

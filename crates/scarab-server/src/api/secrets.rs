@@ -11,14 +11,17 @@ use utoipa::ToSchema;
 
 use crate::api::org_environments::release_claim;
 use crate::auth::authorize_scoped;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::{note_org, rbac_scope, refuse_reserved_secret_org, secret_err};
 use crate::base::people;
 use crate::state::AppState;
 
 /// `POST /v1/secrets` body: define (or overwrite) a secret at a scope. The
-/// `value` is **write-only** — no endpoint ever returns it.
+/// `value` is **write-only** — no endpoint ever returns it. Another key is
+/// 400, naming it (flow audit C21): a dropped `project` would store the
+/// org's value.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PutSecretRequest {
     /// Owning org (required).
     pub org: String,
@@ -36,8 +39,10 @@ pub struct PutSecretRequest {
     pub value: String,
 }
 
-/// Scope selector for listing/deleting secrets (query params).
+/// Scope selector for listing/deleting secrets (query params). Another
+/// parameter is 400, naming it.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretScopeQuery {
     pub org: String,
     pub repo: Option<String>,
@@ -176,9 +181,41 @@ fn scope_environment(scope: &scarab_secrets::SecretScope) -> Option<(&str, &str)
     }
 }
 
+/// The Project of `org` that `typed` names, spelled as the forge registry
+/// stores it: matched by [`scarab_forge::project_name_key`], as the secret
+/// store matches a scope's Project, so `web-api` finds `Web-API`. `Ok(None)`
+/// when the org has no such Project. A server with no registry wired (some
+/// tests) has no Project list to check against, and answers `typed` as
+/// given.
+async fn stored_project(st: &AppState, org: &str, typed: &str) -> Result<Option<String>, ApiError> {
+    let Some(connections) = st.connections.as_deref() else {
+        return Ok(Some(typed.to_string()));
+    };
+    connections
+        .project_named(org, typed)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+/// The repository a secret read, list or delete names: the Project as
+/// stored when the org has it, else the name as typed, so a value left by
+/// a repository since removed can still be listed and removed. The caller
+/// is authorized on what this answers: a role on `Web-API` covers every
+/// spelling of its name, and a role bound to another spelling covers none
+/// of its values.
+async fn project_or_typed(st: &AppState, org: &str, typed: String) -> Result<String, ApiError> {
+    Ok(stored_project(st, org, &typed).await?.unwrap_or(typed))
+}
+
 /// Define (or overwrite) a secret at a scope. The value is stored
 /// envelope-encrypted and is **never** returned by any endpoint. Administering
 /// secrets requires the Administer capability.
+///
+/// `repo` is matched ignoring ASCII case: a value for `web-api` is
+/// `Web-API`'s, a new one is stored as the Project is spelled, and one the
+/// Project already holds under another spelling is overwritten in place. A
+/// `repo` that is no Project of the org is refused (409), since no Run
+/// would read its value.
 #[utoipa::path(
     post,
     path = "/v1/secrets",
@@ -186,20 +223,51 @@ fn scope_environment(scope: &scarab_secrets::SecretScope) -> Option<(&str, &str)
     responses(
         (status = 204, description = "secret stored"),
         (status = 404, description = "secrets not configured"),
-        (status = 409, description = "an Environment-scoped secret whose Environment does not exist")
+        (status = 409, description = "a repository that is no Project of the org, or an Environment-scoped secret whose Environment does not exist")
     )
 )]
 pub(crate) async fn put_secret(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<PutSecretRequest>,
+    StrictJson(mut req): StrictJson<PutSecretRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let scope = rbac_scope(&req.org, req.repo.as_deref());
+    // Authorized on the Project as stored, so a role on it covers any
+    // spelling of its name; refused only after that, so a caller with no
+    // role there learns nothing about which Projects exist.
+    let stored = match req.repo.as_deref() {
+        Some(typed) => Some(stored_project(&st, &req.org, typed).await?),
+        None => None,
+    };
+    let rbac_repo = match (&stored, &req.repo) {
+        (Some(Some(project)), _) => Some(project.as_str()),
+        (_, typed) => typed.as_deref(),
+    };
+    let scope = rbac_scope(&req.org, rbac_repo);
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     refuse_reserved_secret_org(&req.org)?;
+    if let Some(stored) = stored {
+        let typed = req.repo.take().unwrap_or_default();
+        req.repo = Some(stored.ok_or_else(|| {
+            ApiError::Conflict(format!(
+                "`{}` has no project `{typed}`; enable its repository on the org's \
+                 Repositories page first, or check the name",
+                req.org
+            ))
+        })?);
+    }
     let secrets = st.secrets.as_ref().ok_or(ApiError::NotFound)?;
     if req.name.is_empty() {
         return Err(ApiError::BadRequest("name is required".into()));
+    }
+    // A name a step's `secrets:` entry cannot name would be stored and never
+    // delivered (flow audit C22). Refused on write only: a stored one can
+    // still be listed and deleted.
+    if !scarab_pipeline::is_secret_file_name(&req.name) {
+        return Err(ApiError::BadRequest(format!(
+            "secret name `{}` cannot be referenced by a pipeline: use `A-Z`, `a-z`, `0-9`, \
+             `.`, `_` and `-`, not starting with `.`, at most 253 characters",
+            req.name.escape_debug()
+        )));
     }
     note_org(st.connections.as_deref(), &req.org).await?;
     let scope = secret_scope(req.org, req.repo, req.environment)?;
@@ -273,8 +341,11 @@ pub(crate) async fn put_secret(
 pub(crate) async fn list_secrets(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<SecretScopeQuery>,
+    Query(mut q): Query<SecretScopeQuery>,
 ) -> Result<Json<SecretListResponse>, ApiError> {
+    if let Some(typed) = q.repo.take() {
+        q.repo = Some(project_or_typed(&st, &q.org, typed).await?);
+    }
     let rscope = rbac_scope(&q.org, q.repo.as_deref());
     authorize_scoped(&st, &headers, Action::Administer, Some(&rscope)).await?;
     refuse_reserved_secret_org(&q.org)?;
@@ -302,8 +373,11 @@ pub(crate) async fn list_secrets(
 pub(crate) async fn delete_secret(
     State(st): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<SecretScopeQuery>,
+    Query(mut q): Query<SecretScopeQuery>,
 ) -> Result<StatusCode, ApiError> {
+    if let Some(typed) = q.repo.take() {
+        q.repo = Some(project_or_typed(&st, &q.org, typed).await?);
+    }
     let rscope = rbac_scope(&q.org, q.repo.as_deref());
     authorize_scoped(&st, &headers, Action::Administer, Some(&rscope)).await?;
     refuse_reserved_secret_org(&q.org)?;
@@ -419,6 +493,7 @@ pub(crate) async fn secret_matrix(
     headers: HeaderMap,
     Path((org, repo)): Path<(String, String)>,
 ) -> Result<Json<SecretMatrix>, ApiError> {
+    let repo = project_or_typed(&st, &org, repo).await?;
     let scope = rbac_scope(&org, Some(&repo));
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     // The matrix is a read (and annotation) surface over the same scopes
@@ -620,6 +695,9 @@ pub(crate) async fn org_secret_matrix(
         .map(|name| (name.clone(), Keys::new()))
         .collect();
     let mut own: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    // A repository is named as the registry spells it: a value stored for
+    // `web-api` is `Web-API`'s.
+    let mut spelled: std::collections::BTreeMap<String, String> = Default::default();
     for (scope, keys) in secrets.secret_scopes(&org).await.map_err(secret_err)? {
         use scarab_secrets::SecretScope;
         let (column, project) = match scope {
@@ -642,6 +720,14 @@ pub(crate) async fn org_secret_matrix(
                 ..
             } if org_env_keys.contains_key(&environment) => (environment, project),
             SecretScope::EnvironmentProject { .. } => continue,
+        };
+        let project = match spelled.get(&project) {
+            Some(project) => project.clone(),
+            None => {
+                let stored = project_or_typed(&st, &org, project.clone()).await?;
+                spelled.insert(project, stored.clone());
+                stored
+            }
         };
         for key in keys {
             own.entry((column.clone(), key))
@@ -730,6 +816,7 @@ pub(crate) async fn silence_secret_cell(
     Path((org, repo)): Path<(String, String)>,
     Json(req): Json<SilenceCellRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let repo = project_or_typed(&st, &org, repo).await?;
     let scope = rbac_scope(&org, Some(&repo));
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     // The matrix is a read (and annotation) surface over the same scopes
@@ -766,6 +853,7 @@ pub(crate) async fn unsilence_secret_cell(
     Path((org, repo)): Path<(String, String)>,
     Query(q): Query<SilenceCellRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let repo = project_or_typed(&st, &org, repo).await?;
     let scope = rbac_scope(&org, Some(&repo));
     authorize_scoped(&st, &headers, Action::Administer, Some(&scope)).await?;
     // The matrix is a read (and annotation) surface over the same scopes

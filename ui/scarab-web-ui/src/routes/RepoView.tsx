@@ -52,6 +52,7 @@ import {
 } from "../api/client";
 import {
   isPermissive,
+  listedOverlayTag,
   rulesSummary,
   rulesToForm,
   tightenable,
@@ -119,7 +120,7 @@ import {
   type RunListRow,
   type StatusSegment,
 } from "../runs-filter";
-import { environmentLabel, nameBeside, shownName } from "../org-environments";
+import { environmentLabel, nameBeside, shownName, unmatchableRefsWarning } from "../org-environments";
 import { refusalSummary } from "../compile-errors";
 import { fireOutcome, isScheduled, pipelineShortName, scheduledRunsHref } from "../schedules";
 import ponderIdle from "../../../brand/ascii/generated/ponder-ponder.json";
@@ -1124,10 +1125,20 @@ function EnvDialog(props: {
       waitTimerS: waitTimer(),
       requireReason: requireReason(),
     });
-  const problem = () => (picked() ? (built().error ?? null) : "Pick an environment.");
+  // Save waits for the stored overlay: before it is in, the form holds the
+  // blank rules, and saving them would replace the stored ones.
+  const problem = () =>
+    envs.state !== "ready"
+      ? "The stored rules have not loaded."
+      : picked()
+        ? (built().error ?? null)
+        : "Pick an environment.";
 
   const saveAction = useAction(async (body: NonNullable<ReturnType<typeof built>["body"]>) => {
-    await putEnvironmentOverlay(props.org, picked(), props.repo, body);
+    // The tag of the overlay the form was filled from (none: it had none),
+    // so a save never replaces one another admin made or changed since.
+    const listed = pickedEnv();
+    await putEnvironmentOverlay(props.org, picked(), props.repo, body, listed ? listedOverlayTag(listed) : null);
     props.onSaved();
     props.onClose();
   });
@@ -1240,6 +1251,13 @@ function EnvDialog(props: {
         >
           <Input mono value={allowedRefs()} onValue={setAllowedRefs} placeholder="blank allows any ref" />
         </Field>
+        <Show when={unmatchableRefsWarning(allowedRefs())}>
+          {(w) => (
+            <p class="tok-warn env-warn" role="status">
+              <Icon icon="alert-triangle" size={14} /> {w()}
+            </p>
+          )}
+        </Show>
         <Field label="Wait timer" help="A minimum wait on the approval gate. The longer of this and the baseline's applies, and only when there are approvers." error={waitError()}>
           <Input mono inputmode="numeric" suffix="seconds" value={waitTimer()} onValue={setWaitTimer} />
         </Field>

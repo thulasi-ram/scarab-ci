@@ -244,6 +244,9 @@ pub trait RbacStore: Send + Sync {
     /// Project-scoped), sorted (ADR-0073 §10: an Owner may reset a member's
     /// passkeys only when Owner of every one of them).
     async fn orgs_of(&self, subject: &str) -> Result<Vec<String>, IdentityError>;
+    /// Every live binding of `subject`, in every Org: one read of the
+    /// subject's own rows, where [`RbacStore::bindings`] reads a whole Org.
+    async fn bindings_of(&self, subject: &str) -> Result<Vec<Binding>, IdentityError>;
     /// A forge import at `scope` through login provider `via` (ADR-0069 §5),
     /// atomically: each `(subject, role)` is seeded as an `import` row — never
     /// clobbering a native grant or a native revoke — recording `via`. With
@@ -1037,6 +1040,30 @@ pub trait IdentityStore: Send + Sync {
         &self,
         org: &str,
     ) -> Result<Vec<ForgeOrgMembership>, IdentityError>;
+    /// Replace `org`'s memberships through `provider` with the Principals
+    /// pinned to `(provider, id)` for each id in `external_ids`, each seen
+    /// at `now_ms` or its later stored time (a sign-in during the listing
+    /// is not moved back), in one transaction (git-bug 14e1dd0): a background
+    /// listing of the org's members. A member nobody has signed in as (no
+    /// Principal pinned) records nothing and mints nothing; a row for
+    /// someone the listing left out goes. Other orgs and other providers'
+    /// rows are kept.
+    async fn replace_org_forge_members(
+        &self,
+        org: &str,
+        provider: &str,
+        external_ids: &[String],
+        now_ms: i64,
+    ) -> Result<(), IdentityError>;
+    /// Whether `principal` has a membership through `provider` in any of
+    /// `orgs` (git-bug 14e1dd0): a sign-in that finds none asks the forge
+    /// itself rather than wait for the background listing.
+    async fn has_forge_org_membership(
+        &self,
+        principal: &str,
+        provider: &str,
+        orgs: &[String],
+    ) -> Result<bool, IdentityError>;
 }
 
 /// The Principal `reference` names, by id or by exact handle (ADR-0080 §3):

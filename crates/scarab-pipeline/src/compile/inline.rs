@@ -15,6 +15,7 @@ use crate::compile::limits::{
 };
 use crate::compile::matrix::resolve_matrix_inputs;
 use crate::ir::{PipelineKind, RETIRED_DEPLOYMENTS};
+use crate::params::{ParamSpec, ParamType};
 use crate::scope::{Guard, Scope, ScopeInputs};
 use crate::step::{Needs, OriginEntry, OriginKind, PlacementProfiles, StepSpec, When};
 use crate::validate::interface::validate_interface;
@@ -127,7 +128,7 @@ fn invoke_step_extra_fields(step: &StepSpec) -> Vec<&'static str> {
         ("gate_after", step.gate_after.is_some()),
         ("clone", step.clone.is_some()),
         ("forge_token", step.forge_token.is_some()),
-        ("registry_auth", step.registry_auth),
+        ("registry_auth", step.registry_auth.asks()),
         ("build", step.build.is_some()),
         ("artifacts", !step.artifacts.is_empty()),
         ("inputs", step.inputs.is_some()),
@@ -145,6 +146,35 @@ fn invoke_step_extra_fields(step: &StepSpec) -> Vec<&'static str> {
         .filter(|(_, s)| *s)
         .map(|(f, _)| f)
         .collect()
+}
+
+/// A library Step's `registry_auth` taken from an input must name one the
+/// library declares as a `boolean`: Run creation decides it from that
+/// input's value in the library's scope. Text that is not one input read is
+/// refused by [`validate`](crate::validate), with every Step's.
+fn check_registry_auth_input(
+    step: &StepSpec,
+    label: &str,
+    declared: &[ParamSpec],
+    diagnostics: &mut Vec<String>,
+) {
+    let Some(name) = step.registry_auth.input_name() else {
+        return;
+    };
+    let at = format!(
+        "library `{label}`, step `{}`: `registry_auth` reads `inputs.{name}`",
+        step.id
+    );
+    match declared.iter().find(|p| p.name == name) {
+        None => diagnostics.push(format!(
+            "{at}, which the library does not declare in `interface.inputs`"
+        )),
+        Some(p) if p.r#type != ParamType::Boolean => diagnostics.push(format!(
+            "{at}, which is not a `boolean`; `registry_auth` takes its value only from a \
+             `boolean` input"
+        )),
+        Some(_) => {}
+    }
 }
 
 /// Resolve every `invoke:` in `steps` into a flat list, ids relative to *this*
@@ -291,7 +321,8 @@ fn inline_level(
             }
             let mut step = step.clone();
             match level.library {
-                Some((label, _)) => {
+                Some((label, declared)) => {
+                    check_registry_auth_input(&step, label, declared, diagnostics);
                     library_step_scope(&mut step, level, label, steps, &exposed, diagnostics)
                 }
                 None => invoke_output_scope(&mut step, &exposed),

@@ -335,6 +335,7 @@ pub async fn dispatch_cron(
                     &ir,
                     "cron",
                     &ctx,
+                    &params,
                     &event.changed_paths(),
                 )
                 .await;

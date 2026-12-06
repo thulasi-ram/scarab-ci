@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::forge::connections::{
-    authorize_connection, deny_if_config_owned, forge_webhook_url, is_loopback_callback,
-    may_administer_connection, web_repo_url,
+    authorize_connection, deny_if_config_owned, may_administer_connection, web_repo_url,
 };
+use crate::api::forge::hooks::try_register_webhook;
 use crate::auth::authenticate;
 use crate::base::connections_config::connection_adapter;
-use crate::base::error::ApiError;
+use crate::base::error::{ApiError, StrictJson};
 use crate::base::orgs::refuse_reserved_org;
 use crate::state::AppState;
 
@@ -138,7 +138,9 @@ pub struct AvailableRepoDto {
 }
 
 /// `POST /v1/connections/{id}/repos` body: the repo to bring under governance.
+/// A key it does not name is 400.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BindRepoRequest {
     pub owner: String,
     pub name: String,
@@ -272,6 +274,11 @@ pub struct OrgRepoDto {
     /// May the caller enable or disable it here? Needs Administer on the
     /// connection's org, and a connection not managed by configuration.
     pub can_change: bool,
+    /// An enabled Forgejo repository whose webhook still posts to the shared
+    /// `/webhooks/forgejo`, signed with the server-wide secret, because it
+    /// has not moved to its connection's own endpoint and secret yet.
+    /// Register webhook moves it.
+    pub webhook_not_moved: bool,
 }
 
 /// A connection of the org that could not list its repositories, and why.
@@ -387,6 +394,7 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
+                    webhook_not_moved: resolved.hook == Some(scarab_forge::RepoHook::Shared),
                 },
             );
         }
@@ -441,6 +449,7 @@ pub(crate) async fn org_repos(
                     connection_id: conn.id.clone(),
                     kind: conn.kind.as_str().to_string(),
                     can_change: may_change.get(&conn.id).copied().unwrap_or(false),
+                    webhook_not_moved: false,
                 });
         }
     }
@@ -508,14 +517,14 @@ pub(crate) async fn org_repos(
         (status = 400, description = "missing owner/name, or a repo not owned by the connection's org"),
         (status = 403, description = "requires Administer on the org"),
         (status = 404, description = "no such connection, or no registry wired"),
-        (status = 409, description = "the repo is already bound to a different connection")
+        (status = 409, description = "the repo is already bound to a different connection, or the org already has the Project under another case-spelling")
     )
 )]
 pub(crate) async fn bind_repo(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(req): Json<BindRepoRequest>,
+    StrictJson(req): StrictJson<BindRepoRequest>,
 ) -> Result<Json<BindRepoResultDto>, ApiError> {
     let conn = authorize_connection(&st, &headers, &id).await?;
     let connections = st.connections.as_ref().ok_or(ApiError::NotFound)?;
@@ -564,6 +573,25 @@ pub(crate) async fn bind_repo(
         }
     }
 
+    // A Project is one repository whatever the case of its name (flow audit
+    // B16): a second spelling of a bound one would be a second Project
+    // sharing the first one's overlays and Policies. Checked here, not in the
+    // write, so two binds of two spellings at once can still both land.
+    if let Some(bound) = connections
+        .project_named(&repo.owner, &repo.name)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+    {
+        if bound != repo.name {
+            return Err(ApiError::Conflict(format!(
+                "{}/{bound} is already enabled; a repository's name is matched ignoring case, \
+                 so {}/{} is the same Project. Disable {}/{bound} first to enable it under \
+                 another spelling",
+                repo.owner, repo.owner, repo.name, repo.owner
+            )));
+        }
+    }
+
     // Project name = repo name, org = repo owner — the mapping every bind uses
     // (and that GitHub installations used when they bound repos), so a Project
     // bound here is indistinguishable from an older auto-registered one.
@@ -575,7 +603,7 @@ pub(crate) async fn bind_repo(
             e => ApiError::BadRequest(e.to_string()),
         })?;
     let (webhook_registered, webhook_error) = if req.register_webhook {
-        match try_register_webhook(&st, &conn, &repo).await {
+        match try_register_webhook(&st, &conn, &repo, Vec::new()).await {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e)),
         }
@@ -588,35 +616,6 @@ pub(crate) async fn bind_repo(
         webhook_registered,
         webhook_error,
     }))
-}
-
-/// Register the forge-side webhook for `repo` on `conn`, returning the failure as
-/// a human string. Idempotent by adapter contract (Forgejo replaces a hook that
-/// already points at the same callback URL, so it carries the current secret);
-/// a documented no-op on GitHub, where
-/// the App receives every installation's events on one endpoint.
-async fn try_register_webhook(
-    st: &AppState,
-    conn: &scarab_forge::ForgeConnection,
-    repo: &scarab_forge::RepoRef,
-) -> Result<(), String> {
-    let forge = connection_adapter(st.forge.as_ref(), st.forge_adapters.as_deref(), conn)
-        .await
-        .map_err(|_| "no forge adapter is wired for this connection".to_string())?;
-    let callback = forge_webhook_url(&st.public_url, conn.kind);
-    if is_loopback_callback(&callback) {
-        tracing::warn!(
-            callback = %callback,
-            repo = %format!("{}/{}", repo.owner, repo.name),
-            "registering a webhook whose callback is loopback: only a forge on \
-             this host can ever deliver to it. Set SCARAB_PUBLIC_URL to the URL \
-             the forge reaches Scarab on."
-        );
-    }
-    forge
-        .register_webhook(repo, &callback)
-        .await
-        .map_err(|e| e.to_string())
 }
 
 /// Register (or re-register) a bound repo's webhook — the retry for the one step
@@ -662,7 +661,7 @@ pub(crate) async fn register_repo_webhook(
         .filter(|r| r.connection.id == id)
         .ok_or(ApiError::NotFound)?;
 
-    try_register_webhook(&st, &conn, &repo)
+    try_register_webhook(&st, &conn, &repo, Vec::new())
         .await
         .map_err(ApiError::BadRequest)?;
     Ok(Json(BindRepoResultDto {
@@ -675,11 +674,13 @@ pub(crate) async fn register_repo_webhook(
 
 /// Unbind a repo — **which removes its Project** (ADR-0060 part C).
 ///
-/// The inverse of the bind above, and destructive in the same measure: the
-/// binding is the Project, so its Environments, scoped secrets and RBAC go with
-/// it. That is why re-sync never does this on a forge's say-so and why this is an
-/// explicit, human-addressed endpoint. It is permanent: no installation delivery
-/// or re-sync binds the repo again; only another explicit bind does.
+/// The inverse of the bind above: the binding is the Project, so the repo
+/// stops running. Only the binding is deleted: the Project's overlays,
+/// privilege grants, scoped secrets and role bindings are keyed by its name
+/// and stay, and apply again if the repo (or a new one of that name) is bound
+/// later (flow audit B10). Re-sync never does this on a forge's say-so; this is
+/// an explicit, human-addressed endpoint. It is permanent: no installation
+/// delivery or re-sync binds the repo again; only another explicit bind does.
 ///
 /// The forge-side webhook is deliberately **left in place**. Deleting hooks is
 /// not in the forge port (it exposes registration only), and a stale hook is

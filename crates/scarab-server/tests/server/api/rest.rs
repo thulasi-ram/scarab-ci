@@ -597,3 +597,87 @@ async fn shared_service_status_and_logs_are_exposed() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+/// `POST /v1/runs` and `POST …/dispatch` name every key they read, and a key
+/// they do not read is 400 naming it (flow audit B9): `inputs` for `params`
+/// ran on the pipeline's defaults, `commit` for `sha` skipped the moved-ref
+/// check. That holds at each level of an inline run (the request, its
+/// pipeline, a step), and no run is created.
+#[tokio::test]
+async fn a_run_or_dispatch_body_with_an_unknown_key_is_400_naming_it() {
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    let app = router(app_state(db, Arc::new(FakeClock::new(1_000))));
+    let post = |uri: &'static str, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            (resp.status(), body_string(resp).await)
+        }
+    };
+    let step = serde_json::json!({ "id": "build", "image": "busybox:latest" });
+    let cases = [
+        (
+            "/v1/runs",
+            serde_json::json!({
+                "pipeline": { "ir_version": 1, "steps": [step] },
+                "inputs": { "region": "eu" },
+            }),
+            "`inputs`",
+        ),
+        (
+            "/v1/runs",
+            serde_json::json!({ "pipeline": { "ir_version": 1, "budjet": 60, "steps": [step] } }),
+            "`budjet`",
+        ),
+        (
+            "/v1/runs",
+            serde_json::json!({
+                "pipeline": {
+                    "ir_version": 1,
+                    "steps": [{ "id": "build", "image": "busybox:latest", "comand": ["true"] }],
+                },
+            }),
+            "`comand`",
+        ),
+        (
+            "/v1/repos/acme/web/dispatch",
+            serde_json::json!({ "ref": "main", "pipeline": "deploy", "inputs": { "region": "eu" } }),
+            "`inputs`",
+        ),
+        (
+            "/v1/repos/acme/web/dispatch",
+            serde_json::json!({
+                "ref": "main",
+                "pipeline": "deploy",
+                "commit": "1234567890abcdef1234567890abcdef12345678",
+            }),
+            "`commit`",
+        ),
+    ];
+    for (uri, body, key) in cases {
+        let (status, msg) = post(uri, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {msg}");
+        assert!(msg.contains(key), "{body}: {msg}");
+    }
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/runs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let doc = body_json(resp).await;
+    assert_eq!(doc["runs"], serde_json::json!([]), "{doc}");
+}

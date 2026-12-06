@@ -1,0 +1,26 @@
+{
+  "about": "The requests the Run page sends for Retry, Rerun and Cancel: a POST with no body and no content type, the step named by its id when the page has not read its key. `{run}` stands for the run id. src/run-actions.test.ts checks the client sends exactly these, the content type included; crates/scarab-server/tests/server/runs/rerun/actions_contract.rs sends each one with that content type and fails on a case it has no expectation for. Change both sides together.",
+  "cases": [
+    {
+      "name": "retry",
+      "method": "POST",
+      "path": "/v1/runs/{run}/steps/work/retry",
+      "body": null,
+      "content_type": null
+    },
+    {
+      "name": "rerun",
+      "method": "POST",
+      "path": "/v1/runs/{run}/steps/work/rerun",
+      "body": null,
+      "content_type": null
+    },
+    {
+      "name": "cancel",
+      "method": "POST",
+      "path": "/v1/runs/{run}/cancel",
+      "body": null,
+      "content_type": null
+    }
+  ]
+}

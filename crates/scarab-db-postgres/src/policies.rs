@@ -4,7 +4,9 @@
 //! one the caller read, and writes the row and a `policy_versions` row in one
 //! transaction. Names are unique per scope among live Policies, held by a
 //! partial unique index; a unique violation on it is
-//! [`PolicyStoreError::NameTaken`]. A `step.admit` decision is held to one
+//! [`PolicyStoreError::NameTaken`]. That index compares a Project's name
+//! exactly, so a create or rename also checks the name among the Policies
+//! of every spelling of the Project (flow audit B16). A `step.admit` decision is held to one
 //! per Attempt by another partial unique index; a violation there is
 //! [`PolicyStoreError::Conflict`].
 //!
@@ -155,6 +157,52 @@ fn body_json(body: &Policy) -> Result<Value, PolicyStoreError> {
     serde_json::to_value(body).map_err(|e| PolicyStoreError::Invalid(e.to_string()))
 }
 
+/// [`PolicyStoreError::NameTaken`] when a live Policy of `org`, at the
+/// Project whose name has the key of `project` (or at the org when `None`),
+/// other than `except`, is named `name`. The unique index compares the
+/// Project's name exactly, and a Project's Policies are read by its key
+/// (flow audit B16): `deny-prod` stored at `web-api` must refuse another
+/// `deny-prod` at `Web-API`. A transaction-scoped advisory lock on the key
+/// and name serializes two writes of one name under two spellings.
+async fn name_free_by_key(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    project: Option<&str>,
+    name: &str,
+    except: Option<&str>,
+) -> Result<(), PolicyStoreError> {
+    let key = project.map(scarab_forge::project_name_key);
+    let lock_key = key.as_deref().unwrap_or("");
+    // Lengths first, so no two (org, key, name) give one text.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "policies-name:{}:{}:{org}{lock_key}{name}",
+            org.len(),
+            lock_key.len()
+        ))
+        .execute(&mut **tx)
+        .await
+        .map_err(store_err)?;
+    let taken: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM policies \
+           WHERE org = $1 AND name = $3 AND NOT deleted \
+             AND id IS DISTINCT FROM $4 \
+             AND (project IS NULL AND $2::text IS NULL OR {} = $2::text))",
+        crate::project_key_sql("project"),
+    ))
+    .bind(org)
+    .bind(key.as_deref())
+    .bind(name)
+    .bind(except)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(store_err)?;
+    if taken {
+        return Err(PolicyStoreError::NameTaken(name.to_string()));
+    }
+    Ok(())
+}
+
 impl PostgresDb {
     /// Locks a live Policy, checks its version, and writes `body` and its
     /// `source` as the next version; `None` deletes, keeping the last body
@@ -186,6 +234,16 @@ impl PostgresDb {
         }
         let deleted = body.is_none();
         let (body, source) = body.unwrap_or((&current.body, current.source.as_deref()));
+        if body.name != current.name {
+            name_free_by_key(
+                &mut tx,
+                current.scope.org(),
+                current.scope.project(),
+                &body.name,
+                Some(id),
+            )
+            .await?;
+        }
         let json = body_json(body)?;
         let hash = body.content_hash();
         let version = current.version + 1;
@@ -266,6 +324,14 @@ impl PolicyStore for PostgresDb {
         let json = body_json(body)?;
         let hash = body.content_hash();
         let mut tx = self.pool().begin().await.map_err(store_err)?;
+        name_free_by_key(
+            &mut tx,
+            new.scope.org(),
+            new.scope.project(),
+            &body.name,
+            None,
+        )
+        .await?;
         let row = sqlx::query(&format!(
             "INSERT INTO policies \
              (id, org, project, name, checkpoint, version, body, content_hash, deleted, \
@@ -340,8 +406,11 @@ impl PolicyStore for PostgresDb {
     async fn list(&self, scope: &PolicyScope) -> Result<Vec<StoredPolicy>, PolicyStoreError> {
         let rows = sqlx::query(&format!(
             "SELECT {POLICY_COLUMNS} FROM policies \
-             WHERE org = $1 AND project IS NOT DISTINCT FROM $2 AND NOT deleted \
-             ORDER BY name COLLATE \"C\""
+             WHERE org = $1 AND NOT deleted \
+               AND (project IS NULL AND $2::text IS NULL OR {} = {}) \
+             ORDER BY name COLLATE \"C\"",
+            crate::project_key_sql("project"),
+            crate::project_key_sql("$2::text"),
         ))
         .bind(scope.org())
         .bind(scope.project())
@@ -404,8 +473,10 @@ impl PolicyStore for PostgresDb {
         let rows = sqlx::query(&format!(
             "SELECT {EVALUATED_POLICY_COLUMNS} FROM policies \
              WHERE org = $1 AND checkpoint = $2 AND NOT deleted \
-               AND (project IS NULL OR project = $3) \
-             ORDER BY project IS NOT NULL, name COLLATE \"C\""
+               AND (project IS NULL OR {} = {}) \
+             ORDER BY project IS NOT NULL, name COLLATE \"C\"",
+            crate::project_key_sql("project"),
+            crate::project_key_sql("$3::text"),
         ))
         .bind(org)
         .bind(checkpoint.as_str())

@@ -950,20 +950,59 @@ async fn search(
 ) -> Result<(Vec<SecretMatch>, SecretMatchSearched), ApiError> {
     let registry = |e: scarab_forge::RegistryError| ApiError::Internal(e.to_string());
 
+    // The org's repositories enabled through a connection, as the registry
+    // spells them.
+    let mut bound: Vec<String> = Vec::new();
+    let forge_connections = match st.connections.as_ref() {
+        Some(connections) => {
+            let all = connections.list_connections().await.map_err(registry)?;
+            for conn in &all {
+                for repo in connections.repos_of(&conn.id).await.map_err(registry)? {
+                    if let Some(resolved) = connections.resolve(&repo).await.map_err(registry)? {
+                        if resolved.org == org {
+                            bound.push(resolved.project);
+                        }
+                    }
+                }
+            }
+            all.into_iter()
+                .filter(|c| c.org.as_deref() == Some(org))
+                .collect()
+        }
+        None => Vec::new(),
+    };
+
     // Every key the org holds, by where it is stored, in one read: its own,
     // its values for each Environment (including one left under an
-    // Environment that no longer exists) and its repositories'.
+    // Environment that no longer exists) and its repositories'. A
+    // repository is named as the registry spells it: a value stored for
+    // `web-api` is `Web-API`'s, which is the repository whose Runs get it.
+    let scopes = secrets.secret_scopes(org).await.map_err(secret_err)?;
+    let mut spelled: std::collections::BTreeMap<String, String> = Default::default();
+    for project in bound
+        .iter()
+        .chain(scopes.iter().filter_map(|(scope, _)| match scope {
+            SecretScope::Repo { repo, .. } => Some(repo),
+            SecretScope::EnvironmentProject { project, .. } => Some(project),
+            SecretScope::Org { .. } | SecretScope::OrgEnvironment { .. } => None,
+        }))
+    {
+        spelled
+            .entry(scarab_forge::project_name_key(project))
+            .or_insert_with(|| project.clone());
+    }
+    let spelling = |project: &str| spelled[&scarab_forge::project_name_key(project)].clone();
     let mut present: BTreeSet<(Place, String)> = BTreeSet::new();
-    for (scope, keys) in secrets.secret_scopes(org).await.map_err(secret_err)? {
+    for (scope, keys) in scopes {
         let place = match scope {
             SecretScope::Org { .. } => Place::Org,
             SecretScope::OrgEnvironment { environment, .. } => Place::OrgEnvironment(environment),
-            SecretScope::Repo { repo, .. } => Place::Repo(repo),
+            SecretScope::Repo { repo, .. } => Place::Repo(spelling(&repo)),
             SecretScope::EnvironmentProject {
                 project,
                 environment,
                 ..
-            } => Place::RepoEnvironment(project, environment),
+            } => Place::RepoEnvironment(spelling(&project), environment),
         };
         present.extend(keys.into_iter().map(|key| (place.clone(), key)));
     }
@@ -980,32 +1019,8 @@ async fn search(
     };
 
     // The org's repositories: those holding a secret and those enabled
-    // through a connection.
-    let mut projects: BTreeSet<String> = present
-        .iter()
-        .filter_map(|(place, _)| match place {
-            Place::Repo(p) | Place::RepoEnvironment(p, _) => Some(p.clone()),
-            _ => None,
-        })
-        .collect();
-    let forge_connections = match st.connections.as_ref() {
-        Some(connections) => {
-            let all = connections.list_connections().await.map_err(registry)?;
-            for conn in &all {
-                for repo in connections.repos_of(&conn.id).await.map_err(registry)? {
-                    if let Some(resolved) = connections.resolve(&repo).await.map_err(registry)? {
-                        if resolved.org == org {
-                            projects.insert(resolved.project);
-                        }
-                    }
-                }
-            }
-            all.into_iter()
-                .filter(|c| c.org.as_deref() == Some(org))
-                .collect()
-        }
-        None => Vec::new(),
-    };
+    // through a connection, one per name ignoring case.
+    let projects: BTreeSet<String> = spelled.into_values().collect();
     // The Environments a Run of the org can run in: the org's, or, with no
     // Environment store, every one a value is stored for.
     let environments: BTreeSet<String> = known_environments.unwrap_or_else(|| {

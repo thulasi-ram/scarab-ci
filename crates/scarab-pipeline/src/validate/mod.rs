@@ -63,6 +63,34 @@ fn sidecar_separator_errors(ir: &PipelineIr) -> Vec<String> {
     out
 }
 
+/// One diagnostic for each Step that declares `secrets:` in a Pipeline that
+/// names no `environment:` (flow audit S2): only a Run an Environment
+/// governs is given secrets, so the Step would run without them. A
+/// matrix's copies of one Step, and a library's Step, are named as the
+/// compiled Pipeline names them, once.
+fn secrets_without_environment(ir: &PipelineIr) -> Vec<String> {
+    if ir.environment.is_some() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for step in ir.steps.iter().filter(|s| !s.secrets.is_empty()) {
+        let id = if step.matrix_values.is_empty() {
+            step.id.as_str()
+        } else {
+            step.id.split('[').next().unwrap_or(&step.id)
+        };
+        let message = format!(
+            "step `{id}`: declares `secrets:`, and the Pipeline names no `environment:`; only a \
+             Run an Environment governs is given secrets, so add `environment: <name>` to the \
+             Pipeline, naming the Environment whose secrets the step reads"
+        );
+        if !out.contains(&message) {
+            out.push(message);
+        }
+    }
+    out
+}
+
 /// [`validate`], given the `needs` each `build:` Step was written with
 /// (by id), for the replacement its diagnostic suggests; a Step not listed
 /// uses its compiled `needs`.
@@ -108,6 +136,7 @@ pub(crate) fn validate_with(
         ids.insert(step.id.as_str());
     }
     diagnostics.extend(sidecar_separator_errors(ir));
+    diagnostics.extend(secrets_without_environment(ir));
 
     let mut retired_builds = BTreeSet::new();
     for step in &ir.steps {
@@ -237,7 +266,27 @@ pub(crate) fn validate_with(
                 ));
             }
         }
-        if step.registry_auth && step.is_gate() {
+        // `registry_auth` from an input: exactly one input read, and only in
+        // a library, whose Step Run creation decides in the library's scope
+        // (the input's type is checked where the library is inlined).
+        if let crate::step::RegistryAuth::Input(text) = &step.registry_auth {
+            match step.registry_auth.input_name() {
+                None => diagnostics.push(format!(
+                    "step `{}`: `registry_auth` is `{}`; it is `true`, `false`, or, in a \
+                     library, exactly `${{{{ inputs.<name> }}}}` for one of its `boolean` inputs",
+                    step.id,
+                    cel::shown(text)
+                )),
+                Some(name) if step.origin.is_empty() => diagnostics.push(format!(
+                    "step `{}`: `registry_auth` reads `inputs.{name}`; only a Step from a \
+                     library may take `registry_auth` from an input, and a Step written in the \
+                     Pipeline file never receives the registry credential",
+                    step.id
+                )),
+                Some(_) => {}
+            }
+        }
+        if step.registry_auth.asks() && step.is_gate() {
             diagnostics.push(format!(
                 "step `{}`: `registry_auth` is only valid on a step that runs an image (not a \
                  gate)",
@@ -248,7 +297,7 @@ pub(crate) fn validate_with(
         // ServiceAccount a `registry_auth_only` placement profile gives that
         // Pod: it would get the cloud role unless the profile's IRSA skip
         // list named it.
-        if step.registry_auth && !step.services.is_empty() {
+        if step.registry_auth.asks() && !step.services.is_empty() {
             diagnostics.push(format!(
                 "step `{}`: a step with `registry_auth` must not set `services:`",
                 step.id
@@ -267,7 +316,7 @@ pub(crate) fn validate_with(
                 "`security.sandbox`",
                 "the Step runs with seccomp and AppArmor off",
             ))
-        } else if step.registry_auth {
+        } else if step.registry_auth.asks() {
             Some((
                 "`registry_auth`",
                 "a registry credential is mounted beside them",

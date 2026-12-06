@@ -66,11 +66,22 @@ export default function RepoSettings(props: {
   project: Project | null;
 }) {
   const canAdmin = () => administers(me(), props.org);
-  // Connections are listed to org admins only. A failure leaves the rows out.
-  const [connection] = createResource(
+  // Connections are listed to org admins only. A failed list is said, not
+  // read as "no connection": that would hide Disable and Register webhook.
+  const [loaded] = createResource(
     () => (canAdmin() && props.project ? { org: props.org, id: props.project.connection_id } : false),
-    async (k) => (await listConnections(k.org).catch(() => [])).find((c) => c.id === k.id) ?? null,
+    async (k) => {
+      try {
+        const list = await listConnections(k.org);
+        return { connection: list.find((c) => c.id === k.id) ?? null, error: null };
+      } catch (e) {
+        const why = e instanceof Error ? e.message : "the server did not answer";
+        return { connection: null, error: why };
+      }
+    },
   );
+  const connection = () => loaded()?.connection ?? null;
+  const connectionError = () => loaded()?.error ?? null;
   const forge = () => forgeName(connection()?.kind);
   // What Disable unbinds, when the caller may: the connection is listed only
   // to org admins, and one managed by configuration is read-only here.
@@ -107,6 +118,9 @@ export default function RepoSettings(props: {
                 </a>
               </div>
             )}
+          </Show>
+          <Show when={connectionError()}>
+            {(why) => <p class="error">Could not load the connection: {why()}</p>}
           </Show>
           <Show when={connection()}>
             {(c) => (

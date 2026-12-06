@@ -20,7 +20,7 @@ use crate::base::orgs::rbac_scope;
 use crate::state::AppState;
 
 use crate::api::policies::dry_run::{draft_row, input_over_cap, match_context};
-use crate::api::policies::{blocking, compiled_body, org_scope, store, store_api_error, stored_at};
+use crate::api::policies::{blocking, compiled_body, store, store_api_error, stored_at, At};
 
 /// `POST …/policy-test/replay`.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -197,7 +197,7 @@ pub(crate) async fn policy_test_replay(
     let policy = compiled_body(body.policy, Level::Org).await?;
     if let Some(id) = &body.policy_id {
         // The Policy being edited: an org Policy of this org, live or not.
-        stored_at(store, &org_scope(&org), id).await?;
+        stored_at(store, &At::org(&org), id).await?;
     }
     let checkpoint = policy.checkpoint;
     let limit = body.limit.unwrap_or(MAX_REPLAY).clamp(1, MAX_REPLAY);

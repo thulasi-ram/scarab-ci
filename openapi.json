@@ -452,7 +452,7 @@
             "description": "no connection registry or secret store wired"
           },
           "409": {
-            "description": "the org already has a connection to that forge and base URL"
+            "description": "the org already has a connection to that forge and base URL, or one to another forge or host"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -760,7 +760,7 @@
             "description": "no such connection, or no registry wired"
           },
           "409": {
-            "description": "the repo is already bound to a different connection"
+            "description": "the repo is already bound to a different connection, or the org already has the Project under another case-spelling"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -782,7 +782,7 @@
           "Forge Connections"
         ],
         "summary": "Unbind a repo from a connection, removing its Project",
-        "description": "The inverse of the bind above, and destructive in the same measure: the\nbinding is the Project, so its Environments, scoped secrets and RBAC go with\nit. That is why re-sync never does this on a forge's say-so and why this is an\nexplicit, human-addressed endpoint. It is permanent: no installation delivery\nor re-sync binds the repo again; only another explicit bind does.\n\nThe forge-side webhook is deliberately **left in place**. Deleting hooks is\nnot in the forge port (it exposes registration only), and a stale hook is\nharmless: an unbound repo's deliveries resolve to nothing and are dropped.",
+        "description": "The inverse of the bind above: the binding is the Project, so the repo\nstops running. Only the binding is deleted: the Project's overlays,\nprivilege grants, scoped secrets and role bindings are keyed by its name\nand stay, and apply again if the repo (or a new one of that name) is bound\nlater (flow audit B10). Re-sync never does this on a forge's say-so; this is\nan explicit, human-addressed endpoint. It is permanent: no installation\ndelivery or re-sync binds the repo again; only another explicit bind does.\n\nThe forge-side webhook is deliberately **left in place**. Deleting hooks is\nnot in the forge port (it exposes registration only), and a stale hook is\nharmless: an unbound repo's deliveries resolve to nothing and are dropped.",
         "operationId": "unbind_repo",
         "parameters": [
           {
@@ -2586,6 +2586,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "replace only if the Environment's `ETag` is this one",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -2601,6 +2613,14 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "the Environment's entity tag as stored"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2610,7 +2630,7 @@
             }
           },
           "400": {
-            "description": "an empty, `*`-only or duplicated pattern (after trimming, case ignored), or patterns with all_projects"
+            "description": "an empty, `*`-only or duplicated pattern (after trimming, case ignored), patterns with all_projects, or a malformed precondition"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2627,6 +2647,9 @@
           },
           "409": {
             "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the Environment changed since it was read; reload"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -2739,6 +2762,14 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "the overlay's entity tag, for `If-Match` on its PUT"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2768,7 +2799,7 @@
           "Environments"
         ],
         "summary": "Tighten an org Environment for one project",
-        "description": "Refused (409) for a Project the Environment does not admit and which\nholds no overlay there yet: a Project that may not deploy here has\nnothing to tighten, and an overlay pins the Environment against deletion\n(ON DELETE RESTRICT), so a stray one would let any Project admin block an\norg admin's delete. An existing overlay stays editable after eligibility\nis withdrawn.",
+        "description": "Refused (409) for a Project the Environment does not admit and which\nholds no overlay there yet: a Project that may not deploy here has\nnothing to tighten, and an overlay pins the Environment against deletion\n(ON DELETE RESTRICT), so a stray one would let any Project admin block an\norg admin's delete. An existing overlay stays editable after eligibility\nis withdrawn.\n\n`{project}` is matched ignoring ASCII case and stored as the Project is\nspelled (`web-api` writes `Web-API`'s overlay); a name that is no\nProject of the org is refused (409), since no Run would read it.",
         "operationId": "put_environment_project_overlay",
         "parameters": [
           {
@@ -2797,6 +2828,30 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "replace only the overlay whose `ETag` this is",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "`*`: create only, when the project has no overlay",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -2812,6 +2867,14 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "the overlay's entity tag as stored"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2821,7 +2884,7 @@
             }
           },
           "400": {
-            "description": "an approver who is not a Scarab user, or an empty entry"
+            "description": "an approver who is not a Scarab user, an empty entry, or a malformed precondition"
           },
           "403": {
             "description": "not an admin of the project or org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -2837,7 +2900,10 @@
             "description": "no such Environment, or not configured"
           },
           "409": {
-            "description": "the project is not eligible for the Environment"
+            "description": "the org has no such project, or the project is not eligible for the Environment"
+          },
+          "412": {
+            "description": "`If-Match` or `If-None-Match: *` did not hold: the overlay changed since it was read; reload"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -3054,7 +3120,7 @@
             "description": "no such Environment, or not configured"
           },
           "409": {
-            "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+            "description": "the org has no such project"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -3203,6 +3269,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "replace only if the Environment's `ETag` is this one",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -3218,6 +3296,14 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "the Environment's entity tag as stored"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3227,7 +3313,7 @@
             }
           },
           "400": {
-            "description": "an approver who is not a Scarab user, or an empty entry"
+            "description": "an approver who is not a Scarab user, an empty entry, or a malformed precondition"
           },
           "403": {
             "description": "not an org admin — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
@@ -3244,6 +3330,9 @@
           },
           "409": {
             "description": "the governed state changed between this request's read and its write (reload and retry), or the request conflicts with the current state"
+          },
+          "412": {
+            "description": "`If-Match` did not hold: the Environment changed since it was read; reload"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -5150,7 +5239,7 @@
           "Plugins"
         ],
         "summary": "Bind a plugin link slot to a base URL",
-        "description": "Setting a slot that was never set, or to the base URL it has or had last\n(compared as normalized), needs no step-up; any other base URL needs one\nof its own (action). Saving the base URL a slot has writes nothing. The\nwrite lands only over the slot as this request read it, so a slot set,\nchanged or cleared between the server's check and its write is 409.",
+        "description": "Setting a slot to the base URL it has or had last (compared as\nnormalized) needs no step-up; any other base URL, the first one set on a\nslot included, needs one of its own (action). Saving the base URL a slot\nhas writes nothing. The\nwrite lands only over the slot as this request read it, so a slot set,\nchanged or cleared between the server's check and its write is 409.",
         "operationId": "put_plugin_link",
         "parameters": [
           {
@@ -5277,7 +5366,7 @@
             "description": "not an org admin"
           },
           "404": {
-            "description": "no such installation, or no binding for the slot, or plugins not configured"
+            "description": "no such installation, or plugins not configured; or `{code: \"link_not_set\", message}` when the slot has no base URL to clear"
           }
         },
         "security": [
@@ -5296,7 +5385,7 @@
           "Plugins"
         ],
         "summary": "Set a plugin installation's storage claim",
-        "description": "Adding storage to an installation that has none needs no step-up; moving\nit to another claim or path does (window), since that\nre-aims what the plugin reads and writes.",
+        "description": "Setting storage on an installation that never had any, or to the claim\nand mount path it has or had last, needs no step-up. Any other claim or\nmount path needs one of its own (action), since that re-aims what the\nplugin reads and writes. A removal keeps the removed storage as the last,\nso removing and setting again is a change too. Saving the storage an\ninstallation has writes nothing. The write lands only over the storage as\nthis request read it, so storage set, moved or removed between the\nserver's check and its write is 409.",
         "operationId": "put_plugin_storage",
         "parameters": [
           {
@@ -5356,7 +5445,7 @@
             "description": "no such installation, or plugins not configured"
           },
           "409": {
-            "description": "the storage changed meanwhile"
+            "description": "the storage was set, moved or removed between the server's check and its write"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -5415,7 +5504,7 @@
             "description": "no such installation, or plugins not configured"
           },
           "409": {
-            "description": "the storage changed meanwhile"
+            "description": "the storage was set, moved or removed between the server's check and its write"
           }
         },
         "security": [
@@ -5434,7 +5523,7 @@
           "Plugins"
         ],
         "summary": "Upgrade a plugin installation to a reviewed manifest and image",
-        "description": "A new image digest is new code and is confirmed like an install, whatever\nthe manifest; so is a manifest that asks for more.\nOnly a same-or-narrower manifest on the installed image needs no step-up.\nThe server decides from the installed installation and the manifest it\nreads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.\n409 when the installed manifest is no longer `expected_current_sha256`,\nand when the source no longer reads as `manifest_sha256`.",
+        "description": "A new image digest is new code and is confirmed like an install, whatever\nthe manifest; so is a manifest that asks for more, and so is recording\nanother source or connection than the installed one has, on every path:\nanother repository or file path, or another connection. The commit is\nnot compared, so a same-or-narrower manifest on the installed image,\nread from the recorded file at another commit through the recorded\nconnection, needs no step-up.\nThe server decides from the installed installation and the manifest it\nreads here. Refused while `SCARAB_PLUGINS=off` (409), as an install is.\n409 when the installed manifest is no longer `expected_current_sha256`,\nwhen the source no longer reads as `manifest_sha256`, and when another\nupgrade landed between the server's check and its write. An upgrade to\nthe image and manifest installed replaces nothing and keeps who approved\nthe installation and its running plugin.",
         "operationId": "upgrade_plugin",
         "parameters": [
           {
@@ -5481,7 +5570,7 @@
             "description": "a bad image or source, another plugin's manifest, a manifest that is not admissible, or an image the manifest does not name"
           },
           "403": {
-            "description": "not an org admin, a step-up is required (a new image, or a manifest that asks for more), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
+            "description": "not an org admin, a step-up is required (a new image, a manifest that asks for more, or another repository, file or connection than the recorded one), a host Scarab does not fetch from, or a private repository outside the org — or `step_up_required`: a crown-jewel operation needs a fresh StepUpConfirmation — a passkey in the caller's own browser (`mode` `window` or `action`; `enroll` when there is no passkey yet). An API token or a Bearer session gets `confirmation_url` instead: a one-time StepUpConfirmationRequest its human confirms.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6530,7 +6619,7 @@
             "description": "policies not configured"
           },
           "409": {
-            "description": "a live Policy here has that name, or the scope holds its 256 Policies"
+            "description": "the org has no such project, a live Policy of the Project (under any spelling of its name) has that name, or the scope holds its 256 Policies"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -9051,7 +9140,7 @@
           "Runs"
         ],
         "summary": "Approve a `manual` gate. The authenticated principal's\napproval is recorded on the event log (append-only, idempotent).",
-        "description": "An **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Approvals that complete the rules early are kept: the gate is\nreleased by the scheduler when the timer runs out. On release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
+        "description": "An **Environment approval gate** (a Step after it uses the\nRun's Environment's authority) releases only once the accumulated\napprovals satisfy the Environment's effective rules for the run's Project\n(`admits`) and its wait timer has run out on the gate's wait\nclock. Only its approvers approve it: anyone else is refused (403\n`not_an_approver`) before a step-up is asked, and the approvals a 202\nlists are the approvers' only. Approvals that complete the rules early\nare kept: the gate is released by the scheduler when the timer runs out.\nOn release the\ndeployment is written to the legacy history. Every other `manual` gate is\na plain gate: it releases on the first approval, with no step-up. An API\ntoken never approves a gate by itself: its approval of any gate, a plain\none included, raises a StepUpConfirmationRequest its owner confirms. If the\nEnvironment no longer exists or no longer admits the Project, no gate of\nthe Run releases (409). Authz'd as a write.",
         "operationId": "approve_gate",
         "parameters": [
           {
@@ -9085,7 +9174,7 @@
             }
           },
           "403": {
-            "description": "the caller may not approve (insufficient role), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)",
+            "description": "the caller may not approve (insufficient role), is not one of the Environment's approvers on an Environment approval gate (`not_an_approver`, JSON; asked before any step-up, nothing recorded), a step-up is required (`step_up_required`, JSON), or a `gate.resolve` Policy refused the approval or holds the gate (plain text naming the Policy)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9182,7 +9271,7 @@
           "Runs"
         ],
         "summary": "Release an **external** gate by presenting its token — the path an\noutside system (a deploy webhook, a change-management tool) uses instead of an\ninteractive approval. The token is `HMAC-SHA256(secret, \"{run}:{step}\")`\n(`sha256=<hex>`), verified in constant time; no per-gate storage. The endpoint\nis 404 when no token secret is configured, and only releases gates of kind\n`external` (manual gates stay approval-only). In a Deploy Run, the gate is\nheld (409) when the run's Environment no longer exists or no longer admits\nits Project — the same check `approve_gate` makes. The token\nproves who is releasing, not that the deploy is still allowed.",
-        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.",
+        "description": "The same token can instead **fail** the gate with a reason: a body of\n`{\"passed\": false, \"reason\": \"…\"}` rejects it (journalled `by\nexternal:{step}`). A fail is never held — it only stops the deploy — so it\nskips the Environment check. No body, or `\"passed\": true`, is a release.\nA body without `passed`, or with a key other than `passed` and `reason`,\nis 400 and changes nothing.",
         "operationId": "release_gate_external",
         "parameters": [
           {
@@ -9205,7 +9294,7 @@
           }
         ],
         "requestBody": {
-          "description": "external gate (`x-scarab-gate-token`): optional, `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`",
+          "description": "external gate (`x-scarab-gate-token`): optional; a body names `passed` and no key but `passed` and `reason`. `{\"passed\": false, \"reason\": \"…\"}` fails the gate instead of releasing it. Plugin gate (a plugin's `scarab-api` bearer token): a `PluginGateRelease`, `{\"attempt\", \"passed\": true, \"outputs\": {…}}` or `{\"attempt\", \"passed\": false, \"reason\": \"…\"}`",
           "content": {
             "application/json": {
               "schema": {
@@ -9226,7 +9315,7 @@
             "description": "gate released (or, with a fail body, failed)"
           },
           "400": {
-            "description": "malformed body, or a fail without a 1..1024-byte reason"
+            "description": "malformed body, a body without `passed` or with another key (the message names it), or a fail without a 1..1024-byte reason"
           },
           "401": {
             "description": "bad or missing token"
@@ -10281,7 +10370,7 @@
           "Runs"
         ],
         "summary": "Ingest a step's named results: the trusted per-Pod egress\nsidecar POSTs `{ name: value, … }` here, authenticated by a fence-scoped\ntoken, and the control plane persists them to `step_runs.results`. The\nuntrusted step never calls this — only the sidecar holds the token.",
-        "description": "404 when no token secret is configured; 401 on a bad/missing token; 404 for\nan unknown step; 413 for an over-large body; 409 when the attempt is no\nlonger the step's running frontier. The write is idempotent on the fence\n(a re-drive overwrites deterministically).",
+        "description": "404 when no token secret is configured; 401 on a bad/missing token; 400\nfor an over-large body (the reason recorded on the step) or one that is\nnot a JSON object; 404 for an unknown step; 409 when the attempt is no\nlonger the step's running frontier. The write is idempotent on the fence\n(a re-drive overwrites deterministically).",
         "operationId": "ingest_step_results",
         "parameters": [
           {
@@ -10306,6 +10395,9 @@
         "responses": {
           "202": {
             "description": "results recorded"
+          },
+          "400": {
+            "description": "results too large, or not a JSON object"
           },
           "401": {
             "description": "bad or missing token"
@@ -10580,6 +10672,7 @@
           "Secrets"
         ],
         "summary": "Define (or overwrite) a secret at a scope. The value is stored\nenvelope-encrypted and is **never** returned by any endpoint. Administering\nsecrets requires the Administer capability.",
+        "description": "`repo` is matched ignoring ASCII case: a value for `web-api` is\n`Web-API`'s, a new one is stored as the Project is spelled, and one the\nProject already holds under another spelling is overwritten in place. A\n`repo` that is no Project of the org is refused (409), since no Run\nwould read its value.",
         "operationId": "put_secret",
         "requestBody": {
           "content": {
@@ -10609,7 +10702,7 @@
             "description": "secrets not configured"
           },
           "409": {
-            "description": "an Environment-scoped secret whose Environment does not exist"
+            "description": "a repository that is no Project of the org, or an Environment-scoped secret whose Environment does not exist"
           },
           "429": {
             "description": "an API token or Bearer session already has 10 step-up confirmation requests waiting"
@@ -10990,7 +11083,7 @@
         "tags": [
           "Webhooks"
         ],
-        "summary": "Forgejo webhook ingest (HMAC-verified)",
+        "summary": "Forgejo webhook ingest for hooks not yet moved to their connection's endpoint (HMAC-verified)",
         "operationId": "forgejo_webhook",
         "responses": {
           "202": {
@@ -11000,7 +11093,48 @@
             "description": "malformed delivery, or no delivery id"
           },
           "401": {
-            "description": "bad signature"
+            "description": "bad signature, or no server-wide Forgejo secret"
+          },
+          "409": {
+            "description": "another try is processing this delivery; redeliver later"
+          },
+          "502": {
+            "description": "the forge could not be read, or a Pipeline was left undecided; the body names what ran, what did not and what is undecided; redeliver"
+          },
+          "503": {
+            "description": "too many deliveries running; redeliver later"
+          }
+        },
+        "security": []
+      }
+    },
+    "/webhooks/forgejo/{connection}": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Forgejo webhook ingest for one connection (HMAC-verified with its own secret)",
+        "operationId": "forgejo_connection_webhook",
+        "parameters": [
+          {
+            "name": "connection",
+            "in": "path",
+            "description": "connection id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "delivery accepted"
+          },
+          "400": {
+            "description": "malformed delivery, or no delivery id"
+          },
+          "401": {
+            "description": "bad signature, or no such Forgejo connection"
           },
           "409": {
             "description": "another try is processing this delivery; redeliver later"
@@ -11278,7 +11412,7 @@
       },
       "AssignConnectionOrgRequest": {
         "type": "object",
-        "description": "`PUT /v1/connections/{id}/org` body.",
+        "description": "`PUT /v1/connections/{id}/org` body. A key it does not name is 400.",
         "required": [
           "org"
         ],
@@ -11287,7 +11421,8 @@
             "type": "string",
             "description": "The Org the connection is to serve: the forge owner whose\nrepositories it binds."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AttemptDto": {
         "type": "object",
@@ -11394,7 +11529,7 @@
       },
       "BindRepoRequest": {
         "type": "object",
-        "description": "`POST /v1/connections/{id}/repos` body: the repo to bring under governance.",
+        "description": "`POST /v1/connections/{id}/repos` body: the repo to bring under governance.\nA key it does not name is 400.",
         "required": [
           "owner",
           "name"
@@ -11410,7 +11545,8 @@
             "type": "boolean",
             "description": "Also create the forge-side webhook, so a push actually reaches Scarab.\nDefaults to **true**: a bound repo with no hook is a Project that silently\nnever builds, which is not a state anyone asks for on purpose."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BindRepoResultDto": {
         "type": "object",
@@ -12047,7 +12183,7 @@
       },
       "CreateConnectionRequest": {
         "type": "object",
-        "description": "`POST /v1/connections` body (the manual path): the forge to\nconnect and the credential to reach it with.\n\n`credential` is **write-only** — it is written through to `SecretProvider`\nunder a server-generated handle and never appears in any response. There is\ndeliberately no \"update the credential\" field on the read DTO: a secret you\ncan read back is a secret you have leaked.",
+        "description": "`POST /v1/connections` body (the manual path): the forge to\nconnect and the credential to reach it with.\n\n`credential` is **write-only** — it is written through to `SecretProvider`\nunder a server-generated handle and never appears in any response. There is\ndeliberately no \"update the credential\" field on the read DTO: a secret you\ncan read back is a secret you have leaked. A key it does not name is 400.",
         "required": [
           "org",
           "kind",
@@ -12071,7 +12207,8 @@
             "type": "string",
             "description": "The Org the connection serves (git-bug 19b0a45): the forge owner whose\nrepositories it binds. The caller must administer it; the first\nconnection of an Org that does not exist yet needs a global admin."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CreatePolicyRequest": {
         "type": "object",
@@ -12103,7 +12240,7 @@
       },
       "CreateRunRequest": {
         "type": "object",
-        "description": "`POST /v1/runs` body: an inline pipeline to run immediately, plus any launch\nparameters declared by the pipeline's `interface`.",
+        "description": "`POST /v1/runs` body: an inline pipeline to run immediately, plus any launch\nparameters declared by the pipeline's `interface`. A key this body, its\npipeline or a step does not name is 400, naming it (flow audit B9).",
         "required": [
           "pipeline"
         ],
@@ -12122,7 +12259,8 @@
             ],
             "description": "Optional caller-supplied **reason** for this inline run,\nstamped as the run **Headline** (`trigger_title`) for this `api`-style\ndispatch. Accepted and stamped verbatim, no requiredness check. Absent =\nno headline."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CreateRunResponse": {
         "type": "object",
@@ -12212,7 +12350,7 @@
       },
       "DispatchRequest": {
         "type": "object",
-        "description": "`POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at\na `ref`, supplying its declared launch parameters. Unlike\nthe inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile\n→ admission machinery — a dispatched deploy hits Environment governance.",
+        "description": "`POST /v1/repos/{org}/{repo}/dispatch` body: dispatch a **named** pipeline at\na `ref`, supplying its declared launch parameters. Unlike\nthe inline `POST /v1/runs` escape hatch, this rides the read-at-ref → compile\n→ admission machinery — a dispatched deploy hits Environment governance. A\nkey this body does not name is 400, naming it (flow audit B9).",
         "required": [
           "ref",
           "pipeline"
@@ -12248,7 +12386,8 @@
             ],
             "description": "The commit the caller read the pipeline's form at: 40 lowercase hex\ncharacters. When given and `ref` now resolves to another commit, the\ndispatch is refused with 409 and no run is created. Absent = no check."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "DuplicateCopiedDto": {
         "type": "object",
@@ -12731,11 +12870,14 @@
       },
       "ExternalGateVerdict": {
         "type": "object",
-        "description": "Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's\nverdict. Absent (or `passed: true`) releases the gate; `passed: false`\nfails it with `reason`.",
+        "description": "Optional `POST /v1/runs/{id}/gates/{step}/release` body: an external gate's\nverdict. No body, or `passed: true`, releases the gate; `passed: false`\nfails it with `reason`. A body must name `passed`, and a key other than\nthese two is 400 (flow audit B1): a misspelt `pass` must not release.",
+        "required": [
+          "passed"
+        ],
         "properties": {
           "passed": {
             "type": "boolean",
-            "description": "`false` fails the gate; `true` (the default) releases it."
+            "description": "`false` fails the gate; `true` releases it."
           },
           "reason": {
             "type": [
@@ -12744,7 +12886,8 @@
             ],
             "description": "Why the gate failed — required (1 to 1024 bytes, trimmed) with\n`passed: false`; ignored on a release."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "FetchLibraryRequest": {
         "type": "object",
@@ -12817,7 +12960,7 @@
               "string",
               "null"
             ],
-            "description": "A ForgeConnection id to read it through. Omitted with `source`: read\nanonymously. Omitted with `commit`: the connection the recorded source\nwas read through."
+            "description": "A ForgeConnection id to read it through. Omitted with `commit`, or\nwith a `source` in the repository the recorded source is in: the\nconnection the recorded source was read through. Omitted with a\n`source` in another repository: read anonymously."
           },
           "image": {
             "type": [
@@ -12993,7 +13136,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Why `…/upgrade` asks for a step-up, each as a sentence: what the new\nmanifest asks for that the installed one did not, and a new image\n(any digest other than the installed one is new code). Judged with\nthe request's `image`, or the installed image when it has none.\nEmpty = a narrowing on the same image, which needs none."
+            "description": "Why `…/upgrade` asks for a step-up, each as a sentence: what the new\nmanifest asks for that the installed one did not, and a new image\n(any digest other than the installed one is new code); else a source\nin another repository or file, or another connection, than the\nrecorded one (another commit of the recorded file is not). Judged\nwith the request's `image`, or the installed image when it has none.\nEmpty = the same or a narrower manifest on the same image, read from\nthe recorded file and connection, which needs none."
           }
         }
       },
@@ -13053,7 +13196,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The approvers recorded on the gate so far. Absent when the gate had\nalready released."
+            "description": "The approvals recorded on the gate's current wait that count: on an\nEnvironment approval gate, its approvers' only. Absent when the gate\nhad already released."
           },
           "released": {
             "type": "boolean",
@@ -13495,7 +13638,7 @@
                   "string",
                   "null"
                 ],
-                "description": "A Fork Run approval gate's Run's author: who opened the pull request."
+                "description": "Who started a Fork Run approval gate's Run (its trigger's actor): the\nperson whose push or pull request triggered it, or who dispatched it."
               },
               "gate_note": {
                 "oneOf": [
@@ -14196,7 +14339,11 @@
           "endpoint_operations",
           "ui",
           "links",
-          "links_changed"
+          "links_changed",
+          "new_endpoint_operations",
+          "endpoint_operations_changed",
+          "gates_changed",
+          "ui_changed"
         ],
         "properties": {
           "auth_schemes": {
@@ -14217,9 +14364,23 @@
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
             "description": "Endpoint operations by `<path>/<operation>`, each compared as its\nwhole definition; one that changed is both removed and added."
           },
+          "endpoint_operations_changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManifestItemChangeDto"
+            },
+            "description": "Endpoint operations in both manifests whose definition changed, with\nthe approval line in each."
+          },
           "gates": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
             "description": "Gate names; a gate whose definition changed is both removed and\nadded."
+          },
+          "gates_changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManifestItemChangeDto"
+            },
+            "description": "Gates in both manifests whose definition changed, with the\ndescription and interface in each."
           },
           "image": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
@@ -14227,7 +14388,7 @@
           },
           "links": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
-            "description": "Link slot names. An added slot asks for a step-up: the first base\nURL set on a slot that was never set needs no passkey. A removed\nslot's binding is deleted when the upgrade applies, and its last base\nURL is kept."
+            "description": "Link slot names. An added slot asks for a step-up. A removed\nslot's binding is deleted when the upgrade applies, and its last base\nURL is kept."
           },
           "links_changed": {
             "type": "array",
@@ -14236,6 +14397,13 @@
             },
             "description": "Link slots in both manifests whose description or\n`prefill_from_connection` changed, as each manifest has them; their\nbindings are kept."
           },
+          "new_endpoint_operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManifestItemDto"
+            },
+            "description": "Endpoint operations only the new manifest has, each with its approval\nline: match, what it may use, writes."
+          },
           "read_rules": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
             "description": "`<slot>: <method> <path>[ ?<query keys>]`. One more allowed query key\nis a new rule."
@@ -14243,6 +14411,13 @@
           "ui": {
             "$ref": "#/components/schemas/ManifestDiffGroupDto",
             "description": "UI contributions by point (`step_panel`), each compared whole; one\nwhose page or height changed is both removed and added."
+          },
+          "ui_changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManifestItemChangeDto"
+            },
+            "description": "UI contributions at a point both manifests use whose page, tier or\nheight changed, with each."
           }
         }
       },
@@ -14275,6 +14450,50 @@
               "type": "string"
             },
             "description": "In both."
+          }
+        }
+      },
+      "ManifestItemChangeDto": {
+        "type": "object",
+        "description": "An item both manifests name whose definition changed.",
+        "required": [
+          "name",
+          "old",
+          "new",
+          "what"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string",
+            "description": "Its approval line in the new manifest."
+          },
+          "old": {
+            "type": "string",
+            "description": "Its approval line in the installed manifest."
+          },
+          "what": {
+            "type": "string",
+            "description": "What changed, short: `may now also: repo.dispatch, run.cancel`."
+          }
+        }
+      },
+      "ManifestItemDto": {
+        "type": "object",
+        "description": "An item only the new manifest has.",
+        "required": [
+          "name",
+          "line"
+        ],
+        "properties": {
+          "line": {
+            "type": "string",
+            "description": "Its approval line."
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -14471,7 +14690,7 @@
       },
       "MintOwnTokenRequest": {
         "type": "object",
-        "description": "`POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the\npersonal route cannot take from its path.",
+        "description": "`POST /v1/me/tokens` body: [`MintTokenRequest`] plus the org, which the\npersonal route cannot take from its path. Unknown keys are 400, as there.",
         "required": [
           "org",
           "name",
@@ -14514,7 +14733,8 @@
             "type": "string",
             "description": "The **ceiling**: `viewer` | `member` | `admin` | `owner`, never more\nthan the caller holds in this scope."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MintPluginFrameRequest": {
         "type": "object",
@@ -14578,7 +14798,7 @@
       },
       "MintTokenRequest": {
         "type": "object",
-        "description": "`POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a\ncredential with no verb and no expiry is the shape this repo already learned\nnot to mint twice.",
+        "description": "`POST /v1/orgs/{org}/tokens` body. Every field is required on purpose: a\ncredential with no verb and no expiry is the shape this repo already learned\nnot to mint twice. A key it does not name is 400: a misspelt `project` or\n`operations` must not mint a wider token.",
         "required": [
           "name",
           "role",
@@ -14616,7 +14836,8 @@
             "type": "string",
             "description": "The **ceiling**: `viewer` | `member` | `admin` | `owner`. Never more than\nthe minter holds in this scope, and capped again at each request by what\nthe owner holds *then*."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MintedTokenDto": {
         "type": "object",
@@ -14826,7 +15047,8 @@
           "connection_id",
           "kind",
           "repo_url",
-          "can_change"
+          "can_change",
+          "webhook_not_moved"
         ],
         "properties": {
           "can_change": {
@@ -14869,6 +15091,10 @@
             ],
             "format": "int64",
             "description": "For an enabled repo: unix-ms since when its connection has not\nreached it (the GitHub App's installation stopped covering it), or\n`null`. Disable is the only way to remove it."
+          },
+          "webhook_not_moved": {
+            "type": "boolean",
+            "description": "An enabled Forgejo repository whose webhook still posts to the shared\n`/webhooks/forgejo`, signed with the server-wide secret, because it\nhas not moved to its connection's own endpoint and secret yet.\nRegister webhook moves it."
           }
         }
       },
@@ -15373,7 +15599,8 @@
               "$ref": "#/components/schemas/StepDto"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "PipelineInterfaceResponse": {
         "type": "object",
@@ -17022,6 +17249,13 @@
               }
             ]
           },
+          "overlay_etag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The overlay's entity tag, for `If-Match` on its PUT; `null` with no\noverlay (send `If-None-Match: *` to create one)."
+          },
           "privilege_grant": {
             "oneOf": [
               {
@@ -17216,7 +17450,7 @@
       },
       "PutSecretRequest": {
         "type": "object",
-        "description": "`POST /v1/secrets` body: define (or overwrite) a secret at a scope. The\n`value` is **write-only** — no endpoint ever returns it.",
+        "description": "`POST /v1/secrets` body: define (or overwrite) a secret at a scope. The\n`value` is **write-only** — no endpoint ever returns it. Another key is\n400, naming it (flow audit C21): a dropped `project` would store the\norg's value.",
         "required": [
           "org",
           "name",
@@ -17249,7 +17483,8 @@
             "type": "string",
             "description": "Secret value — stored envelope-encrypted, never returned."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "RefDto": {
         "type": "object",
@@ -17346,7 +17581,7 @@
           },
           "reason_kind": {
             "type": "string",
-            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`approval_gate`, `schedule` or `upstream` (a loop or too long a chain\nof follow-ups)."
+            "description": "`compile`, `when` (a `when:` that could not be decided), `yanked`,\n`policy`, `environment`, `event_field`, `forge_token`, `sandbox`,\n`registry_credential`, `approval_gate`, `schedule` or `upstream` (a\nloop or too long a chain of follow-ups)."
           },
           "sha": {
             "type": [
@@ -17775,7 +18010,7 @@
           },
           "secrets_withheld": {
             "type": "boolean",
-            "description": "The Run is treated as code from a fork (a fork's pull request, or a\nrun started at a commit rather than a branch or tag), and at least one\nof its Steps declares `secrets:`: those Steps get none of the secrets\nthey declare. Omitted when false."
+            "description": "The Run is treated as code from a fork (a fork's pull request, or a\nrun started at a commit rather than a branch or tag), and at least one\nof its Steps declares `secrets:`: those Steps get none of the secrets\nthey declare. Omitted when false. The same as a `withheld` entry of\nkind `secrets` and cause `fork_code`."
           },
           "snapshot_retention": {
             "$ref": "#/components/schemas/SnapshotRetentionDto",
@@ -17796,6 +18031,13 @@
               "null"
             ],
             "description": "The run **Headline** — the one human line saying what this run\nis about (a push's commit subject; later a PR title / dispatch reason),\ndisambiguated by the trigger kind. Display/audit only; absent when the\ntrigger carried no headline and on runs created before headline-stamping."
+          },
+          "withheld": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunWithheldDto"
+            },
+            "description": "What the Run's Steps were given less of than its Pipeline declares,\none entry per kind and cause, naming the Steps: the roll-up of each\nStep's `withheld`. Empty when nothing was."
           },
           "yanked_libraries": {
             "type": "array",
@@ -17975,6 +18217,30 @@
               "$ref": "#/components/schemas/WaitingGateDto"
             },
             "description": "The run's **waiting gates** (git-bug `c489346`): gate steps that are\n`Pending`, reached (every need `Succeeded` or an allowed failure) and\nhave an open Attempt —\nthe engine's \"waiting gate\". Since a waiting gate holds only its\ndependents, a Run with one can still be `running` while\nindependent steps run, so this — not `status == suspended` — is what\nsays a Run waits on a gate. Omitted when empty (and always for a\nterminal or queued Run)."
+          }
+        }
+      },
+      "RunWithheldDto": {
+        "type": "object",
+        "description": "One kind of thing withheld from Steps of a Run, for one cause.",
+        "required": [
+          "kind",
+          "cause",
+          "steps"
+        ],
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The Steps it was withheld from, in the Run's order."
           }
         }
       },
@@ -18709,7 +18975,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Secret keys to resolve and inject at launch."
+            "description": "Secret keys. An inline run names no Environment, and only a Run an\nEnvironment governs is given secrets, so a step that lists any is\nrefused (400)."
           },
           "security": {
             "type": "object",
@@ -18735,7 +19001,8 @@
             },
             "description": "Shared-service opt-in: names of pipeline-level shared services\nthis step reaches over the network (DNS `<name>:<port>` + readiness gate)."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "StepOriginDto": {
         "type": "object",
@@ -18952,7 +19219,7 @@
           },
           "secrets_withheld": {
             "type": "boolean",
-            "description": "This Step declares `secrets:` and gets none of them, because the Run\nis treated as code from a fork. Omitted when false."
+            "description": "This Step declares `secrets:` and gets none of them, because the Run\nis treated as code from a fork. Omitted when false. The same as a\n`withheld` entry of kind `secrets` and cause `fork_code`."
           },
           "services": {
             "type": "array",
@@ -18970,6 +19237,13 @@
               "type": "string"
             },
             "description": "Names of pipeline-level shared services this step opts into via `uses:`\n— the DAG's service edges. Empty for a step that uses none."
+          },
+          "withheld": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithheldDto"
+            },
+            "description": "What this Step was given less of than its Pipeline declares, and\nwhy: what the stored Run says, and what its latest Attempt's launch\nrecorded. Empty when nothing was."
           }
         }
       },
@@ -19246,6 +19520,7 @@
       },
       "TrustSourceRequest": {
         "type": "object",
+        "description": "A key it does not read is a 400: a misspelt `grant` must not fall back\nto `forge_credentials`, a trust other than the one asked for.",
         "required": [
           "source"
         ],
@@ -19258,7 +19533,8 @@
             "type": "string",
             "description": "`<host>/<owner>/<repo>//<path>`; an `@<commit>` is dropped, since\ntrust is for every version from the source."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "TrustedSourceDto": {
         "type": "object",
@@ -19453,6 +19729,29 @@
           "public_key": {
             "type": "object",
             "description": "`PublicKeyCredentialRequestOptionsJSON` (or `…CreationOptionsJSON`\nfor enrollment) — feed it to `parse*OptionsFromJSON`."
+          }
+        }
+      },
+      "WithheldDto": {
+        "type": "object",
+        "description": "One thing a Step was given less of than its Pipeline declares.",
+        "required": [
+          "kind",
+          "cause",
+          "reason"
+        ],
+        "properties": {
+          "cause": {
+            "type": "string",
+            "description": "Why, as a token: `fork_code` | `no_environment` | `before_approval` |\n`not_set` | `capped` | `unavailable` | `not_trusted` | `no_ref` |\n`skipped` | `no_match` | `unreadable` | `not_collected` |\n`overridden` | `too_large`. (`no_environment` is said only of a Run\ncreated before Run creation refused such Steps.) Other values may\nfollow."
+          },
+          "kind": {
+            "type": "string",
+            "description": "What: `secrets` | `oidc_token` | `forge_token` |\n`registry_credential` | `results` | `artifacts` | `resources`. Other\nvalues may follow; show one as it is."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The sentence the Run page shows. It names only what the Pipeline\nfile names (secrets, steps, the Environment)."
           }
         }
       },

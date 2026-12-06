@@ -799,9 +799,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.github_app_id.clone(),
             github_app_pem.clone(),
         )
-        // Hooks this server registers must be signed with the secret its own
-        // `/webhooks/forgejo` verifies, or every delivery comes back 401.
-        .with_forgejo_webhook_secret(config.forgejo_webhook_secret.clone())
         .with_credential_overrides(credential_overrides.clone()),
     );
     let forge: Arc<dyn scarab_forge::ForgePort> = registry_forge.clone();
@@ -857,6 +854,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let executor: Option<Arc<dyn Executor>> = match config.executor {
             ExecutorKind::Local => {
                 tracing::info!("using the local (host-process) executor — dev/CLI backend");
+                // What it does not do, said once (git-bug 869e9e3, X3).
+                tracing::warn!(
+                    "the local executor ignores these step settings: privileged, \
+                     add_capabilities, run_as_root, resources, placement_profiles, k8s_overlay, \
+                     artifacts, cache, outputs and the OIDC token (a minted token is not \
+                     delivered); use the k8s executor for a run that needs them"
+                );
                 Some(Arc::new(
                     LocalExecutor::new().with_default_step_timeout_secs(config.step_timeout_secs),
                 ))
@@ -918,6 +922,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(egress) = results_egress.clone() {
                         exec = exec.with_results_egress(egress);
                         tracing::info!("results egress sidecar enabled (ADR-0042)");
+                    } else {
+                        // Git-bug 869e9e3, RS4.
+                        tracing::warn!(
+                            "no results egress configured (SCARAB_RESULTS_TOKEN_SECRET unset): \
+                             no step's results reach the server, so a step that declares \
+                             `results:` fails, and `${{{{ outputs.… }}}}` reads nothing"
+                        );
                     }
                     Some(Arc::new(exec))
                 }
@@ -1231,6 +1242,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             })
             .collect();
+        // A forge host with more than 5 GitHub org connections has its orgs'
+        // members listed in the background instead of asked at each sign-in
+        // (git-bug 14e1dd0): one replica, under its own lease.
+        if config.role.runs_driver() {
+            scarab_server::oauth::OrgMemberListing::new(
+                pg.clone(),
+                registry_forge.clone(),
+                pg.clone(),
+                pg.clone(),
+                providers
+                    .iter()
+                    .filter_map(|p| Some((p.provider_id().to_string(), p.forge_url()?.to_string())))
+                    .collect(),
+                replica_id.clone(),
+            )
+            .spawn();
+            tracing::info!(
+                "org listing: loop started (lease {})",
+                scarab_server::oauth::ORG_LISTING_LEASE
+            );
+        }
         // The port-level authenticator is the DEFAULT provider (the
         // unqualified one, else the first); every login path that names its
         // provider routes by id instead, and an unnamed login with several
@@ -1536,6 +1568,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 scarab_server::flush_api_token_uses(&st).await;
             }
         })
+    });
+    // Forgejo hooks still on the shared `/webhooks/forgejo` move to their
+    // connection's own endpoint and secret (flow audit A1): once, under a
+    // lease, on whichever replica takes it.
+    scarab_server::forgejo_hook_move::spawn_hook_move(scarab_server::forgejo_hook_move::HookMove {
+        db: db.clone(),
+        connections: pg.clone(),
+        secrets: secrets.clone(),
+        adapters: registry_forge.clone(),
+        public_url: config.public_url.clone(),
+        owner: replica_id.clone(),
     });
     // `on: cron:` fires (git-bug 5d5fc8a): a leader-gated loop on the
     // replicas that drive Runs, like the retention sweeper.

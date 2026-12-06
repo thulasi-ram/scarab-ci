@@ -580,3 +580,48 @@ async fn a_when_that_reads_only_the_flag_asks_the_forge() {
     assert!(trigger(&forge, &db, &pr(1)).await.is_empty());
     assert_eq!(forge.pr_files_calls(), 1);
 }
+
+/// A library's `when:` reads the paths as a Pipeline's does: the pull
+/// request's files are asked for, once per delivery, and decide the Step.
+/// Before, they were never asked for a library's `when:`, so `has(…) && …`
+/// skipped the Step whatever the pull request changed.
+#[tokio::test]
+async fn a_library_when_reading_the_paths_asks_for_a_pull_requests_files() {
+    let caller = r#"
+on: { pull_request: {} }
+steps:
+  - { id: test, image: busybox }
+  - { id: docs, invoke: file:.scarab/lib/docs.yaml }
+"#;
+    let library = r#"
+kind: library
+steps:
+  - id: build
+    image: busybox
+    when: 'has(event.changed_paths) && event.changed_paths.exists(p, p.startsWith("docs/"))'
+"#;
+    let forge = FakeForge::new()
+        .with_file(".scarab/main.yaml", caller)
+        .with_file(".scarab/lib/docs.yaml", library);
+    forge.set_pr_files(7, &["README.md"]);
+    forge.set_pr_files(8, &["docs/index.md"]);
+    let db = Arc::new(InMemoryDb::new());
+
+    for (number, skipped) in [(7, true), (8, false)] {
+        let runs = trigger(&forge, &db, &pr(number)).await;
+        assert_eq!(runs.len(), 1, "pull request {number}");
+        let build = db
+            .steps_of_run(&runs[0])
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.step.0 == "docs/build")
+            .map(|s| s.status);
+        assert_eq!(
+            build == Some(StepStatus::Skipped),
+            skipped,
+            "pull request {number}: {build:?}"
+        );
+    }
+    assert_eq!(forge.pr_files_calls(), 2, "one files request per delivery");
+}

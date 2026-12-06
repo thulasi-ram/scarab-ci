@@ -27,13 +27,12 @@ import {
   getOrgEnvironment,
   listEnvironmentProjects,
   listOrgEnvironments,
-  putEnvironmentEligibility,
-  putEnvironmentProtection,
-  putOrgEnvironment,
   putPrivilegeGrant,
+  sendEnvironmentWrite,
   type DuplicateEnvironmentResult,
   type EnvironmentDeleteBlockers,
   type OrgEnvironment,
+  type Tagged,
 } from "../api/client";
 import {
   isPermissive,
@@ -50,6 +49,7 @@ import {
   displayNameError,
   formHasApprovers,
   idleTimerWarning,
+  unmatchableRefsWarning,
   requiredApprovalsError,
   type ApprovalGateForm,
   duplicateChecklist,
@@ -113,8 +113,8 @@ export function EnvironmentRedirect() {
 /** The Environment by name (`GET …/environments/{env}`). `undefined` while
  *  loading; `null` when there is none of that name. */
 function useEnvironment(org: string, name: string) {
-  const [env, { refetch }] = createResource(() => getOrgEnvironment(org, name));
-  return [env, refetch] as const;
+  const [env, { refetch, mutate }] = createResource(() => getOrgEnvironment(org, name));
+  return [env, refetch, mutate] as const;
 }
 
 /** The trail at the top of the settings main column. It shows the display
@@ -153,10 +153,10 @@ function Head(props: { org: string; name: string; env?: OrgEnvironment | null })
 function Guard(props: {
   org: string;
   name: string;
-  env: OrgEnvironment | null | undefined;
+  env: Tagged<OrgEnvironment> | null | undefined;
   loading: boolean;
   error: unknown;
-  children: (env: OrgEnvironment) => JSX.Element;
+  children: (env: Tagged<OrgEnvironment>) => JSX.Element;
 }) {
   return (
     <Show when={!props.error} fallback={<p class="error">Could not load this environment.</p>}>
@@ -189,11 +189,9 @@ export function EnvironmentManage() {
 }
 
 function Manage(props: { org: string; name: string }) {
-  const [env, refetch] = useEnvironment(props.org, props.name);
+  const [env, refetch, mutate] = useEnvironment(props.org, props.name);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [duplicating, setDuplicating] = createSignal(false);
-  // Bumped by Discard changes: the form is built again from what is stored.
-  const [formKey, setFormKey] = createSignal(0);
   const [grantsEpoch, setGrantsEpoch] = createSignal(0);
   return (
     <>
@@ -218,20 +216,21 @@ function Manage(props: { org: string; name: string }) {
                 protects it: only each project's own overlay does. Set a baseline below.
               </p>
             </Show>
-            <Show when={formKey() + 1} keyed>
-              {(_k) => (
-                <EditForm
-                  org={props.org}
-                  env={e}
-                  onEdited={() => setNotice(null)}
-                  onDiscard={() => setFormKey((k) => k + 1)}
-                  onSaved={() => {
-                    setNotice(`${shownName(e)} is saved.`);
-                    void refetch();
-                  }}
-                />
-              )}
-            </Show>
+            <EditForm
+              org={props.org}
+              env={e}
+              onEdited={() => setNotice(null)}
+              // Read again, so the form and its tag are what is stored now:
+              // a part of a Save, or another admin, may have changed it since
+              // the page read it. The new record renders the page afresh.
+              onDiscard={async () => {
+                mutate(await getOrgEnvironment(props.org, props.name));
+              }}
+              onSaved={() => {
+                setNotice(`${shownName(e)} is saved.`);
+                void refetch();
+              }}
+            />
             <GrantsSection
               org={props.org}
               env={e.name}
@@ -313,12 +312,13 @@ function ProjectsPanel(props: {
 
 /** The Environment's details as one form: display name, description,
  *  baseline, approval gate and eligibility. Save sends only the parts that
- *  changed; Discard changes builds the form again from what is stored. */
+ *  changed; Discard changes reads the Environment again and builds the form
+ *  from what is stored. */
 function EditForm(props: {
   org: string;
-  env: OrgEnvironment;
+  env: Tagged<OrgEnvironment>;
   onSaved: () => void;
-  onDiscard: () => void;
+  onDiscard: () => Promise<void>;
   /** Any change to the form: a "saved" notice no longer describes it. */
   onEdited: () => void;
 }) {
@@ -330,6 +330,9 @@ function EditForm(props: {
   const [allProjects, setAllProjects] = createSignal(initial.allProjects);
   const [patterns, setPatterns] = createSignal(initial.patterns);
   const [problem, setProblem] = createSignal<string | null>(null);
+  // The tag of the record the form was read from, moved on by each part a
+  // Save stores: a retry after a part failed is sent with the latest one.
+  const [tag, setTag] = createSignal(props.env.etag);
   const setRule = (patch: Partial<RulesForm>) => setBaseline((b) => ({ ...b, ...patch }));
   const setGateField = (patch: Partial<ApprovalGateForm>) => setGate((g) => ({ ...g, ...patch }));
   const hasApprovers = () => formHasApprovers(baseline());
@@ -352,15 +355,14 @@ function EditForm(props: {
   const saveAction = useAction(async (writes: NonNullable<ReturnType<typeof plan>["writes"]>) => {
     setProblem(null);
     const refusal = await runSave(writes, {
+      // A Save from a form read before another admin's change is refused,
+      // not applied over it.
+      etag: tag(),
+      saved: setTag,
       // Re-read first: the details write would recreate an
       // Environment another admin deleted since this page loaded.
       stillThere: async () => (await getOrgEnvironment(props.org, props.env.name)) !== null,
-      send: (w) =>
-        w.part === "details"
-          ? putOrgEnvironment(props.org, props.env.name, w.body)
-          : w.part === "baseline"
-            ? putEnvironmentProtection(props.org, props.env.name, w.body)
-            : putEnvironmentEligibility(props.org, props.env.name, w.body),
+      send: (w, etag) => sendEnvironmentWrite(props.org, props.env.name, w, etag),
     });
     if (refusal !== null) {
       setProblem(refusal);
@@ -369,7 +371,9 @@ function EditForm(props: {
     props.onSaved();
   });
   const saving = saveAction.busy;
-  const error = () => problem() ?? saveAction.failure();
+  const discardAction = useAction(() => props.onDiscard());
+  const discarding = discardAction.busy;
+  const error = () => problem() ?? saveAction.failure() ?? discardAction.failure();
   const save = () => {
     const writes = plan().writes;
     if (writes && writes.length > 0) void saveAction.run(writes);
@@ -452,6 +456,13 @@ function EditForm(props: {
                 onValue={(v) => setRule({ allowedRefs: v })}
               />
             </Field>
+            <Show when={unmatchableRefsWarning(baseline().allowedRefs)}>
+              {(w) => (
+                <p class="tok-warn env-warn" role="status">
+                  <Icon icon="alert-triangle" size={14} /> {w()}
+                </p>
+              )}
+            </Show>
             <Field
               id="env-wait"
               label="Wait timer"
@@ -600,14 +611,20 @@ function EditForm(props: {
               class="btn btn-primary"
               busy={saving()}
               busyLabel="Saving…"
-              disabled={!!plan().error || !pending()}
+              disabled={!!plan().error || !pending() || discarding()}
               onClick={save}
             >
               Save
             </BusyButton>
-            <button class="btn btn-ghost" disabled={!pending() || saving()} onClick={props.onDiscard}>
+            <BusyButton
+              class="btn btn-ghost"
+              busy={discarding()}
+              busyLabel="Reading…"
+              disabled={!pending() || saving()}
+              onClick={() => void discardAction.run()}
+            >
               Discard changes
-            </button>
+            </BusyButton>
           </div>
         </div>
       </div>
@@ -659,6 +676,17 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
   const [project, setProject] = createSignal("");
   const [rows, setRows] = createSignal<ImageGrantRow[]>([blank()]);
   const [permitOverlay, setPermitOverlay] = createSignal(false);
+  // The project whose grant the form was loaded with. Typing another name
+  // starts a blank grant, so a loaded grant is never saved to another project.
+  const [loadedFor, setLoadedFor] = createSignal<string | null>(null);
+  const retype = (name: string) => {
+    setProject(name);
+    if (loadedFor() !== null && name.trim() !== loadedFor()) {
+      setLoadedFor(null);
+      setRows([blank()]);
+      setPermitOverlay(false);
+    }
+  };
   const [error, setError] = createSignal<string | null>(null);
   const built = () => toGrantBody(rows(), permitOverlay());
   const problem = () => (project().trim() ? (built().error ?? null) : "Name a project.");
@@ -674,6 +702,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
         (p) => p.project === name,
       )?.privilege_grant;
       setProject(name);
+      setLoadedFor(name);
       setPermitOverlay(grant?.permit_k8s_overlay ?? false);
       setRows(
         grant && grant.privileged_images.length > 0
@@ -748,7 +777,7 @@ function GrantsSection(props: { org: string; env: string; epoch: number; onChang
             grant.
           </p>
           <Field id="env-grant-project" label="Project">
-            <Input mono placeholder="project (repository) name" value={project()} onValue={setProject} />
+            <Input mono placeholder="project (repository) name" value={project()} onValue={retype} />
           </Field>
           <div class="f">
             <div class="f-l">

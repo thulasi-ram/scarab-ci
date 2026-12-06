@@ -1,14 +1,12 @@
-mod environment_migration;
-mod migration_0067;
-mod migration_0076;
-mod migration_0090;
-mod migration_0091;
-mod migration_0092;
-mod migration_0093;
-mod migration_0096;
-mod migration_0097;
-mod migration_0098;
-mod migration_0101;
-mod migration_0104;
-mod migration_0106;
-mod migration_0111;
+//! Migration tests, grouped by what each migration changes. Each test walks
+//! a database up to just before its migration, seeds the rows an older
+//! server stored, and runs the migration (and its rollback, where it has
+//! one) over them.
+
+mod environments;
+mod forge;
+mod identity;
+mod libraries;
+mod plugins;
+mod runs;
+mod secrets;

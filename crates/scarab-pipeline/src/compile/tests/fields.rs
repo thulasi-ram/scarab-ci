@@ -10,13 +10,49 @@ use crate::validate::checks::{mentions_shell_var, secret_env_warnings};
 use crate::validate::lint::lint;
 use serde_json::json;
 
+/// Flow audit S2: `secrets:` in a Pipeline that names no `environment:` is
+/// refused, naming the Step (a matrix Step once, a library's Step by its
+/// compiled id), since only a Run an Environment governs is given secrets.
+#[test]
+fn secrets_without_an_environment_are_refused() {
+    let e = errors(
+        "steps:\n  - id: s\n    image: busybox\n    secrets: [TOKEN]\n    matrix: { dimensions: { os: [a, b] } }\n  - { id: plain, image: busybox }\n",
+    );
+    let hits: Vec<_> = e
+        .iter()
+        .filter(|d| d.contains("declares `secrets:`"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{e:?}");
+    assert!(
+        hits[0].starts_with("step `s`:") && hits[0].contains("add `environment: <name>`"),
+        "{e:?}"
+    );
+    let mut libs = std::collections::BTreeMap::new();
+    libs.insert(
+        ".scarab/lib/deploy.yaml".to_string(),
+        "kind: library\nsteps:\n  - { id: up, image: busybox, secrets: [KUBECONFIG] }\n"
+            .to_string(),
+    );
+    let e = super::errors_with(
+        "steps:\n  - { id: deploy, invoke: file:.scarab/lib/deploy.yaml }\n",
+        &libs,
+    );
+    assert!(
+        e.iter()
+            .any(|d| d.starts_with("step `deploy/up`: declares `secrets:`")),
+        "{e:?}"
+    );
+    // With an Environment, the same Pipeline compiles.
+    compile("environment: prod\nsteps:\n  - { id: s, image: busybox, secrets: [TOKEN] }\n");
+}
+
 /// git-bug bcf2c11: `secrets:` mixes bare names (a file only) with
 /// `{ name, env: true }` entries (a file and an env var). A bare-name list
 /// serializes as it did before the map form existed.
 #[test]
 fn secrets_accept_names_and_env_entries_mixed() {
     let ir = compile(
-        "steps:\n  - id: s\n    image: busybox\n    secrets: [DB_PASSWORD, { name: ARGOCD_AUTH_TOKEN, env: true }, { name: plain-file }]\n",
+        "environment: prod\nsteps:\n  - id: s\n    image: busybox\n    secrets: [DB_PASSWORD, { name: ARGOCD_AUTH_TOKEN, env: true }, { name: plain-file }]\n",
     );
     assert_eq!(
         ir.steps[0].secrets,
@@ -85,7 +121,7 @@ fn bad_secret_entries_are_refused() {
 #[test]
 fn a_command_reading_a_file_only_secret_as_env_warns() {
     let ir = compile(
-        "steps:\n  - id: s\n    image: busybox\n    secrets: [TOKEN, { name: ARGO, env: true }, OTHER]\n    command: [sh, -c, 'curl -H \"x: ${TOKEN}\" && argocd --auth $ARGO && echo $OTHERS']\n",
+        "environment: prod\nsteps:\n  - id: s\n    image: busybox\n    secrets: [TOKEN, { name: ARGO, env: true }, OTHER]\n    command: [sh, -c, 'curl -H \"x: ${TOKEN}\" && argocd --auth $ARGO && echo $OTHERS']\n",
     );
     let w = secret_env_warnings(&ir);
     assert_eq!(w.len(), 1, "{w:?}");

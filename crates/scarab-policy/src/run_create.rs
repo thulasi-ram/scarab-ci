@@ -648,7 +648,7 @@ pub fn input_from_pipeline(
                 scarab_pipeline::ForgeToken::Write => ForgeToken::Write,
             }),
             sandbox: s.sandbox().map(|x| x.as_str().to_string()),
-            registry_auth: Some(s.registry_auth),
+            registry_auth: Some(s.registry_auth.asks()),
             run_as_user: s
                 .security
                 .as_ref()

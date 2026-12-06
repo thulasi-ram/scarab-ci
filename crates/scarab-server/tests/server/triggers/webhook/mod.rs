@@ -172,6 +172,8 @@ fn multi_forge_app_with(db: Arc<InMemoryDb>, forge: FakeForge) -> axum::Router {
 
 /// Enable `acme/app` (the repo the push bodies name) through a connection of
 /// `kind`: with a registry wired, only an enabled repo's events start runs.
+/// A Forgejo repo is enabled as before each connection had its own endpoint
+/// (its hook on the shared `/webhooks/forgejo`, which these cases post to).
 async fn enable_app(db: &InMemoryDb, kind: scarab_forge::ForgeKind) {
     use scarab_forge::{ForgeConnection, ForgeConnectionStore, RepoRef};
     db.put_connection(&ForgeConnection {
@@ -193,6 +195,11 @@ async fn enable_app(db: &InMemoryDb, kind: scarab_forge::ForgeKind) {
     db.bind_repo("acme-conn", &app, "acme", "app")
         .await
         .unwrap();
+    if kind == scarab_forge::ForgeKind::Forgejo {
+        db.set_repo_hook("acme-conn", &app, scarab_forge::RepoHook::Shared)
+            .await
+            .unwrap();
+    }
 }
 
 fn forgejo_request(event: &str, delivery: &str, body: &[u8], signature: &str) -> Request<Body> {
@@ -242,6 +249,56 @@ async fn forgejo_endpoint_verifies_with_its_own_secret_and_creates_a_run() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     assert_eq!(db.active_runs().await.unwrap().len(), 1);
+}
+
+/// A delivery reaches only a repository bound through a connection of the
+/// endpoint's forge: a GitHub-signed push naming a Forgejo-bound `acme/app`
+/// starts nothing, and a Forgejo-signed push naming a GitHub-bound one
+/// neither (flow audit A1).
+#[tokio::test]
+async fn a_delivery_does_not_reach_a_repo_bound_through_another_forge() {
+    // GitHub endpoint, Forgejo-bound repo.
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    enable_app(&db, scarab_forge::ForgeKind::Forgejo).await;
+    let app = multi_forge_app(db.clone());
+    let body = push_body();
+    let sig = scarab_forge_github::sign_hex(SECRET, &body);
+    let resp = app
+        .clone()
+        .oneshot(webhook_request_with_id("push", "cross-gh-1", &body, &sig))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["ignored"], "repository not enabled", "{answer}");
+    assert!(db.active_runs().await.unwrap().is_empty(), "no run");
+
+    // Forgejo endpoint, GitHub-bound repo.
+    let db: Arc<InMemoryDb> = Arc::new(InMemoryDb::new());
+    enable_app(&db, scarab_forge::ForgeKind::GitHub).await;
+    let app = multi_forge_app(db.clone());
+    let body = serde_json::to_vec(&serde_json::json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": { "name": "app", "owner": { "username": "acme" } }
+    }))
+    .unwrap();
+    let sig = scarab_forge_forgejo::sign_hex(b"forgejo-secret", &body);
+    let resp = app
+        .clone()
+        .oneshot(forgejo_request("push", "cross-fj-1", &body, &sig))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["ignored"], "repository not enabled", "{answer}");
+    assert!(db.active_runs().await.unwrap().is_empty(), "no run");
 }
 
 /// A replayed (still correctly-signed) delivery is acknowledged WITHOUT

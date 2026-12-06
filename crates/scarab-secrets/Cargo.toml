@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# `project_name_key`: a secret's Project is matched ignoring case, the rule
+# every Project-keyed lookup uses.
+scarab-forge = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }

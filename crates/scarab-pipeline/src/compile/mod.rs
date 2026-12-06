@@ -453,7 +453,7 @@ fn compile_libs(yaml: &str, libs: LibsRef<'_>) -> Result<PipelineIr, PipelineErr
         environment: authored.environment,
         deploy: authored.deploy,
         retention_profile: authored.retention_profile,
-        interface: authored.interface,
+        interface: authored.interface.with_typed_boolean_defaults(),
         budget: authored.budget,
         // Pipeline-level shared services (ADR-0058) are not DAG nodes and are not
         // matrix-expanded — they pass through compilation unchanged.
@@ -788,7 +788,10 @@ pub fn check_installed_library(
             );
         }
     }
+    // Invoked from a Pipeline that names an Environment, as a caller whose
+    // Steps read secrets must: a library Step may declare `secrets:`.
     let wrapper = serde_json::json!({
+        "environment": "library-check",
         "interface": { "inputs": inputs },
         "steps": [{ "id": "library", "invoke": format!("lib:{qualified}"), "with": with }],
     });

@@ -35,6 +35,7 @@ fn spec(cmd: &[&str]) -> StepSpec {
         k8s_overlay: None,
         oidc_token: None,
         service_take: None,
+        registry_auth_decided_off: false,
         resolved_secrets: Default::default(),
         services: Vec::new(),
         uses: Vec::new(),
@@ -213,6 +214,66 @@ async fn named_results_are_read_back_from_the_results_dir() {
         &serde_json::json!(3),
         "int type preserved"
     );
+}
+
+/// RS1 (git-bug 869e9e3): a file not named `<name>.json`, or one that is
+/// not valid JSON, is not read, as the k8s sidecar skips it, and the other
+/// results still are. It used to fail the settle with a store-shaped error
+/// the scheduler retried until the Run dead-lettered.
+#[tokio::test]
+async fn a_misnamed_or_invalid_results_file_is_skipped_and_the_rest_are_read() {
+    let exec = LocalExecutor::new();
+    let s = step("r1", "emit-some");
+    let handle = exec
+        .launch(
+            &s,
+            &spec(&[
+                "sh",
+                "-c",
+                "printf 'v1' > \"$SCARAB_RESULTS/tag\"; printf 'not json' > \"$SCARAB_RESULTS/bad.json\"; printf '3' > \"$SCARAB_RESULTS/n.json\"",
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drive(&exec, &handle).await, ExecState::Succeeded);
+    let results = exec
+        .results(&handle)
+        .await
+        .expect("a skipped file is not an error");
+    assert_eq!(
+        results,
+        std::collections::BTreeMap::from([("n".to_string(), serde_json::json!(3))])
+    );
+}
+
+/// Every entry not read is listed for the scheduler to say on the Step, as
+/// the k8s sidecar lists them (review F3, F4): a misnamed file, invalid
+/// JSON, a sub-directory and a dotfile named like a result, which is not
+/// read as one.
+#[tokio::test]
+async fn every_entry_not_read_is_listed() {
+    let exec = LocalExecutor::new();
+    let s = step("r1", "emit-strays");
+    let handle = exec
+        .launch(
+            &s,
+            &spec(&[
+                "sh",
+                "-c",
+                "cd \"$SCARAB_RESULTS\"; printf 'v1' > tag; printf 'nope' > bad.json; mkdir out; printf '{}' > out/digest.json; printf '1' > .digest.json; printf '3' > n.json",
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drive(&exec, &handle).await, ExecState::Succeeded);
+    assert_eq!(
+        exec.results(&handle).await.unwrap(),
+        std::collections::BTreeMap::from([("n".to_string(), serde_json::json!(3))])
+    );
+    let skipped = exec.results_skipped(&handle).await.unwrap();
+    assert_eq!(skipped.misnamed, [".digest.json", "out/", "tag"]);
+    assert_eq!(skipped.invalid, ["bad.json"]);
+    assert!(!exec.collects_artifacts());
 }
 
 /// A step that emits nothing yields an empty result map (not an error).

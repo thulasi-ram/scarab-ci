@@ -378,12 +378,18 @@ export class LinkChangedError extends Error {
 
 /** Bind a link slot to a base URL, replacing any earlier one
  *  (`PUT …/links/{slot}`). A base URL other than the one the slot has, or
- *  had last before a clear, asks for a step-up every time; a slot never set,
- *  or the same URL, does not. Throws [`LinkChangedError`] on a 409. */
-export async function putPluginLink(org: string, name: string, slot: string, base_url: string): Promise<PluginLink> {
+ *  had last before a clear, asks for a step-up every time, the first one
+ *  set on a slot included; the same URL does not. Throws
+ *  [`LinkChangedError`] on a 409. */
+export async function putPluginLink(
+  org: string,
+  name: string,
+  slot: string,
+  body: components["schemas"]["PutPluginLinkRequest"],
+): Promise<PluginLink> {
   const { data, error, response } = await api.PUT("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
     params: { path: { org, name, slot } },
-    body: { base_url },
+    body,
   });
   if (response.status === 409) {
     throw new LinkChangedError(errorText(error) || `the ${slot} link changed while you saved it`);
@@ -395,13 +401,14 @@ export async function putPluginLink(org: string, name: string, slot: string, bas
 }
 
 /** Clear a link slot's base URL (`DELETE …/links/{slot}`). `true` when it
- *  removed one; `false` when the slot had none (a 404: someone cleared it
- *  first), which the caller treats as cleared. */
+ *  removed one; `false` when the slot had none (the 404 coded
+ *  `link_not_set`: someone cleared it first), which the caller treats as
+ *  cleared. Any other 404 (no such installation) is an error. */
 export async function deletePluginLink(org: string, name: string, slot: string): Promise<boolean> {
   const { error, response } = await api.DELETE("/v1/orgs/{org}/plugins/{name}/links/{slot}", {
     params: { path: { org, name, slot } },
   });
-  if (response.status === 404) return false;
+  if (response.status === 404 && (error as { code?: unknown } | undefined)?.code === "link_not_set") return false;
   if (error || !response.ok) {
     throw new Error(errorText(error) || `could not clear the ${slot} link (${response.status})`);
   }

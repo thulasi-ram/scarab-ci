@@ -305,6 +305,44 @@ impl Executor for K8sExecutor {
         let unplaced = spec.k8s_overlay.is_some().then(|| pod.clone());
         let pod = apply_placement(pod, &step.step.0, spec, &self.placement)
             .map_err(PlacementError::into_exec_error)?;
+        // An operator layer that sets the step container's resources
+        // replaces the ones the Step declares (git-bug 869e9e3, P3).
+        let replacing = self.placement.layers_replacing_resources(spec);
+        let first_attempt = step
+            .current_attempt()
+            .and_then(|a| a.id.number())
+            .is_none_or(|n| n == 1);
+        if !replacing.is_empty() && first_attempt {
+            tracing::warn!(
+                run = %step.run.0,
+                step = %step.step.0,
+                layers = %replacing.join(", "),
+                "the step's declared `resources:` are replaced by the operator's placement config"
+            );
+        }
+        // A profile that carries a registry credential, named by a Step the
+        // launch found not eligible for one, was left out: the Step runs
+        // without it (git-bug 869e9e3). Said here, where the Run is known.
+        if spec
+            .registry_auth
+            .as_ref()
+            .is_some_and(|a| !a.credential_eligible)
+        {
+            for name in spec
+                .placement_profiles
+                .iter()
+                .filter(|name| self.placement.carries_registry_credential(name))
+            {
+                tracing::warn!(
+                    run = %step.run.0,
+                    step = %step.step.0,
+                    profile = %name,
+                    "placement profile left out: it carries a registry credential, and this \
+                     launch did not find the step eligible for one (a fork pull request, a \
+                     locked-out Run, or a step its library's trust does not cover)"
+                );
+            }
+        }
         // On the host network the kubelet ignores the hosts entries set
         // above (git-bug 4f065ab): the Step would resolve its services
         // through the node's DNS. The operator's placement is the cause, and
@@ -882,6 +920,12 @@ impl Executor for K8sExecutor {
 
     /// The artifacts the step published (ADR-0052), from the Pod annotation
     /// the harvest recorded (durable with the Pod across restarts).
+    /// Only with an artifact store: without one nothing the step writes to
+    /// /scarab/artifacts is published.
+    fn collects_artifacts(&self) -> bool {
+        self.artifact_store.is_some()
+    }
+
     async fn artifacts(
         &self,
         handle: &ExecHandle,
