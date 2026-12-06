@@ -40,6 +40,8 @@ use tokio::sync::RwLock;
 use crate::base::config::OAuthConfig;
 
 /// The orgs a person belongs to as their forge reports it at sign-in.
+/// The forge account a Forgejo connection serves, by its immutable id.
+pub(crate) mod forge_account;
 mod forge_orgs;
 mod left_org;
 mod member_checks;

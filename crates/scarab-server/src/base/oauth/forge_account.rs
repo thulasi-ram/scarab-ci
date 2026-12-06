@@ -3,7 +3,7 @@
 //! ([`ForgeConnection::account_id`]) and its current login.
 //!
 //! A sign-in matches the orgs a person's Forgejo token lists to a
-//! connection by this id ([`super::oauth`]), so renaming the org on Forgejo
+//! connection by this id ([`super::forge_orgs`]), so renaming the org on Forgejo
 //! changes nothing in Scarab. The id is read only from the forge, with the
 //! connection's own credential: never from a delivery body or from a
 //! person's token. It is read when a connection is created or assigned to

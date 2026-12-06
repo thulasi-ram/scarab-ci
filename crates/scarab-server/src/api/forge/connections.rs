@@ -19,7 +19,7 @@ use crate::auth::{authenticate, Caller};
 use crate::base::connections_config;
 use crate::base::connections_config::{connection_adapter, connection_credential};
 use crate::base::error::{ApiError, StrictJson};
-use crate::base::forge_account::record_forgejo_account;
+use crate::base::oauth::forge_account::record_forgejo_account;
 use crate::base::orgs::{secret_err, validate_org_name, FORGE_CREDENTIALS_ORG};
 use crate::state::AppState;
 

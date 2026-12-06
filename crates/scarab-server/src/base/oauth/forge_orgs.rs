@@ -30,7 +30,7 @@
 //!   [`MAX_PAGES`] is no answer.
 //!   An org it lists is matched to a connection by the account's immutable
 //!   id, which the connection records from the forge with its own
-//!   credential ([`crate::base::forge_account`]); a connection that has not
+//!   credential ([`super::forge_account`]); a connection that has not
 //!   recorded it yet reads it first. Renaming the org on Forgejo changes
 //!   nothing: the person is still listed in an org with that id. When the id
 //!   cannot be read (the forge does not answer the connection's credential),
@@ -79,9 +79,9 @@ use futures::StreamExt;
 use scarab_forge::{ForgeAdapters, ForgeConnection, ForgeConnectionStore, ForgeKind};
 use scarab_identity::{IdentityStore, ProviderIdentity};
 
+use super::forge_account::record_forgejo_account;
 use super::left_org::{FoundBy, LeftOrg};
 use super::member_checks::{busy_host, listing_serves, members_unchecked};
-use crate::base::forge_account::record_forgejo_account;
 
 /// Pages asked for at most. A list not ended by an empty page within them
 /// is no answer: an org past them would read as left.
